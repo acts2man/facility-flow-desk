@@ -62,6 +62,7 @@ import { Route as SecuritySessionsRouteImport } from './routes/security/sessions
 import { Route as SecurityPhiAccessRouteImport } from './routes/security/phi-access'
 import { Route as SecurityLoginEventsRouteImport } from './routes/security/login-events'
 import { Route as SecurityAuditRouteImport } from './routes/security/audit'
+import { Route as ResidentsIdRouteImport } from './routes/residents.$id'
 import { Route as ReportsRevenueRouteImport } from './routes/reports/revenue'
 import { Route as ReportsOccupancyRouteImport } from './routes/reports/occupancy'
 import { Route as ReportsCustomRouteImport } from './routes/reports/custom'
@@ -337,6 +338,11 @@ const SecurityAuditRoute = SecurityAuditRouteImport.update({
   path: '/security/audit',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ResidentsIdRoute = ResidentsIdRouteImport.update({
+  id: '/$id',
+  path: '/$id',
+  getParentRoute: () => ResidentsRoute,
+} as any)
 const ReportsRevenueRoute = ReportsRevenueRouteImport.update({
   id: '/reports/revenue',
   path: '/reports/revenue',
@@ -414,7 +420,7 @@ export interface FileRoutesByFullPath {
   '/pipeline': typeof PipelineRoute
   '/pto': typeof PtoRoute
   '/rates': typeof RatesRoute
-  '/residents': typeof ResidentsRoute
+  '/residents': typeof ResidentsRouteWithChildren
   '/rooms': typeof RoomsRoute
   '/scheduling': typeof SchedulingRoute
   '/staff': typeof StaffRoute
@@ -432,6 +438,7 @@ export interface FileRoutesByFullPath {
   '/reports/custom': typeof ReportsCustomRoute
   '/reports/occupancy': typeof ReportsOccupancyRoute
   '/reports/revenue': typeof ReportsRevenueRoute
+  '/residents/$id': typeof ResidentsIdRoute
   '/security/audit': typeof SecurityAuditRoute
   '/security/login-events': typeof SecurityLoginEventsRoute
   '/security/phi-access': typeof SecurityPhiAccessRoute
@@ -478,7 +485,7 @@ export interface FileRoutesByTo {
   '/pipeline': typeof PipelineRoute
   '/pto': typeof PtoRoute
   '/rates': typeof RatesRoute
-  '/residents': typeof ResidentsRoute
+  '/residents': typeof ResidentsRouteWithChildren
   '/rooms': typeof RoomsRoute
   '/scheduling': typeof SchedulingRoute
   '/staff': typeof StaffRoute
@@ -496,6 +503,7 @@ export interface FileRoutesByTo {
   '/reports/custom': typeof ReportsCustomRoute
   '/reports/occupancy': typeof ReportsOccupancyRoute
   '/reports/revenue': typeof ReportsRevenueRoute
+  '/residents/$id': typeof ResidentsIdRoute
   '/security/audit': typeof SecurityAuditRoute
   '/security/login-events': typeof SecurityLoginEventsRoute
   '/security/phi-access': typeof SecurityPhiAccessRoute
@@ -543,7 +551,7 @@ export interface FileRoutesById {
   '/pipeline': typeof PipelineRoute
   '/pto': typeof PtoRoute
   '/rates': typeof RatesRoute
-  '/residents': typeof ResidentsRoute
+  '/residents': typeof ResidentsRouteWithChildren
   '/rooms': typeof RoomsRoute
   '/scheduling': typeof SchedulingRoute
   '/staff': typeof StaffRoute
@@ -561,6 +569,7 @@ export interface FileRoutesById {
   '/reports/custom': typeof ReportsCustomRoute
   '/reports/occupancy': typeof ReportsOccupancyRoute
   '/reports/revenue': typeof ReportsRevenueRoute
+  '/residents/$id': typeof ResidentsIdRoute
   '/security/audit': typeof SecurityAuditRoute
   '/security/login-events': typeof SecurityLoginEventsRoute
   '/security/phi-access': typeof SecurityPhiAccessRoute
@@ -627,6 +636,7 @@ export interface FileRouteTypes {
     | '/reports/custom'
     | '/reports/occupancy'
     | '/reports/revenue'
+    | '/residents/$id'
     | '/security/audit'
     | '/security/login-events'
     | '/security/phi-access'
@@ -691,6 +701,7 @@ export interface FileRouteTypes {
     | '/reports/custom'
     | '/reports/occupancy'
     | '/reports/revenue'
+    | '/residents/$id'
     | '/security/audit'
     | '/security/login-events'
     | '/security/phi-access'
@@ -755,6 +766,7 @@ export interface FileRouteTypes {
     | '/reports/custom'
     | '/reports/occupancy'
     | '/reports/revenue'
+    | '/residents/$id'
     | '/security/audit'
     | '/security/login-events'
     | '/security/phi-access'
@@ -802,7 +814,7 @@ export interface RootRouteChildren {
   PipelineRoute: typeof PipelineRoute
   PtoRoute: typeof PtoRoute
   RatesRoute: typeof RatesRoute
-  ResidentsRoute: typeof ResidentsRoute
+  ResidentsRoute: typeof ResidentsRouteWithChildren
   RoomsRoute: typeof RoomsRoute
   SchedulingRoute: typeof SchedulingRoute
   StaffRoute: typeof StaffRoute
@@ -1209,6 +1221,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SecurityAuditRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/residents/$id': {
+      id: '/residents/$id'
+      path: '/$id'
+      fullPath: '/residents/$id'
+      preLoaderRoute: typeof ResidentsIdRouteImport
+      parentRoute: typeof ResidentsRoute
+    }
     '/reports/revenue': {
       id: '/reports/revenue'
       path: '/reports/revenue'
@@ -1275,6 +1294,18 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface ResidentsRouteChildren {
+  ResidentsIdRoute: typeof ResidentsIdRoute
+}
+
+const ResidentsRouteChildren: ResidentsRouteChildren = {
+  ResidentsIdRoute: ResidentsIdRoute,
+}
+
+const ResidentsRouteWithChildren = ResidentsRoute._addFileChildren(
+  ResidentsRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AdmissionsRoute: AdmissionsRoute,
@@ -1306,7 +1337,7 @@ const rootRouteChildren: RootRouteChildren = {
   PipelineRoute: PipelineRoute,
   PtoRoute: PtoRoute,
   RatesRoute: RatesRoute,
-  ResidentsRoute: ResidentsRoute,
+  ResidentsRoute: ResidentsRouteWithChildren,
   RoomsRoute: RoomsRoute,
   SchedulingRoute: SchedulingRoute,
   StaffRoute: StaffRoute,
