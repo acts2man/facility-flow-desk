@@ -13,6 +13,7 @@ import { Route as WhoIsWhereRouteImport } from './routes/who-is-where'
 import { Route as TransactionsRouteImport } from './routes/transactions'
 import { Route as TimeClockRouteImport } from './routes/time-clock'
 import { Route as TestBillingRunRouteImport } from './routes/test-billing-run'
+import { Route as TemplatesRouteImport } from './routes/templates'
 import { Route as StaffRouteImport } from './routes/staff'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SchedulingRouteImport } from './routes/scheduling'
@@ -35,6 +36,7 @@ import { Route as HospitalizedRouteImport } from './routes/hospitalized'
 import { Route as FinanceReportsRouteImport } from './routes/finance-reports'
 import { Route as FacilitiesRouteImport } from './routes/facilities'
 import { Route as ExpenseCodingRouteImport } from './routes/expense-coding'
+import { Route as DocumentsRouteImport } from './routes/documents'
 import { Route as DisbursementsRouteImport } from './routes/disbursements'
 import { Route as ComplianceRouteImport } from './routes/compliance'
 import { Route as CommandCenterRouteImport } from './routes/command-center'
@@ -44,8 +46,13 @@ import { Route as BillingContactsRouteImport } from './routes/billing-contacts'
 import { Route as BedLeaseRouteImport } from './routes/bed-lease'
 import { Route as BankAccountsRouteImport } from './routes/bank-accounts'
 import { Route as AutomationRouteImport } from './routes/automation'
+import { Route as AdmissionsPacketsRouteImport } from './routes/admissions-packets'
 import { Route as AdmissionsRouteImport } from './routes/admissions'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AlertsIndexRouteImport } from './routes/alerts/index'
+import { Route as AlertsComplianceRouteImport } from './routes/alerts/compliance'
+import { Route as AlertsCollectionsRouteImport } from './routes/alerts/collections'
+import { Route as AlertsBillingRouteImport } from './routes/alerts/billing'
 
 const WhoIsWhereRoute = WhoIsWhereRouteImport.update({
   id: '/who-is-where',
@@ -65,6 +72,11 @@ const TimeClockRoute = TimeClockRouteImport.update({
 const TestBillingRunRoute = TestBillingRunRouteImport.update({
   id: '/test-billing-run',
   path: '/test-billing-run',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TemplatesRoute = TemplatesRouteImport.update({
+  id: '/templates',
+  path: '/templates',
   getParentRoute: () => rootRouteImport,
 } as any)
 const StaffRoute = StaffRouteImport.update({
@@ -177,6 +189,11 @@ const ExpenseCodingRoute = ExpenseCodingRouteImport.update({
   path: '/expense-coding',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DocumentsRoute = DocumentsRouteImport.update({
+  id: '/documents',
+  path: '/documents',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DisbursementsRoute = DisbursementsRouteImport.update({
   id: '/disbursements',
   path: '/disbursements',
@@ -222,6 +239,11 @@ const AutomationRoute = AutomationRouteImport.update({
   path: '/automation',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AdmissionsPacketsRoute = AdmissionsPacketsRouteImport.update({
+  id: '/admissions-packets',
+  path: '/admissions-packets',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AdmissionsRoute = AdmissionsRouteImport.update({
   id: '/admissions',
   path: '/admissions',
@@ -232,10 +254,31 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AlertsIndexRoute = AlertsIndexRouteImport.update({
+  id: '/alerts/',
+  path: '/alerts/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AlertsComplianceRoute = AlertsComplianceRouteImport.update({
+  id: '/alerts/compliance',
+  path: '/alerts/compliance',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AlertsCollectionsRoute = AlertsCollectionsRouteImport.update({
+  id: '/alerts/collections',
+  path: '/alerts/collections',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AlertsBillingRoute = AlertsBillingRouteImport.update({
+  id: '/alerts/billing',
+  path: '/alerts/billing',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/admissions': typeof AdmissionsRoute
+  '/admissions-packets': typeof AdmissionsPacketsRoute
   '/automation': typeof AutomationRoute
   '/bank-accounts': typeof BankAccountsRoute
   '/bed-lease': typeof BedLeaseRoute
@@ -245,6 +288,7 @@ export interface FileRoutesByFullPath {
   '/command-center': typeof CommandCenterRoute
   '/compliance': typeof ComplianceRoute
   '/disbursements': typeof DisbursementsRoute
+  '/documents': typeof DocumentsRoute
   '/expense-coding': typeof ExpenseCodingRoute
   '/facilities': typeof FacilitiesRoute
   '/finance-reports': typeof FinanceReportsRoute
@@ -267,14 +311,20 @@ export interface FileRoutesByFullPath {
   '/scheduling': typeof SchedulingRoute
   '/settings': typeof SettingsRoute
   '/staff': typeof StaffRoute
+  '/templates': typeof TemplatesRoute
   '/test-billing-run': typeof TestBillingRunRoute
   '/time-clock': typeof TimeClockRoute
   '/transactions': typeof TransactionsRoute
   '/who-is-where': typeof WhoIsWhereRoute
+  '/alerts/billing': typeof AlertsBillingRoute
+  '/alerts/collections': typeof AlertsCollectionsRoute
+  '/alerts/compliance': typeof AlertsComplianceRoute
+  '/alerts/': typeof AlertsIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/admissions': typeof AdmissionsRoute
+  '/admissions-packets': typeof AdmissionsPacketsRoute
   '/automation': typeof AutomationRoute
   '/bank-accounts': typeof BankAccountsRoute
   '/bed-lease': typeof BedLeaseRoute
@@ -284,6 +334,7 @@ export interface FileRoutesByTo {
   '/command-center': typeof CommandCenterRoute
   '/compliance': typeof ComplianceRoute
   '/disbursements': typeof DisbursementsRoute
+  '/documents': typeof DocumentsRoute
   '/expense-coding': typeof ExpenseCodingRoute
   '/facilities': typeof FacilitiesRoute
   '/finance-reports': typeof FinanceReportsRoute
@@ -306,15 +357,21 @@ export interface FileRoutesByTo {
   '/scheduling': typeof SchedulingRoute
   '/settings': typeof SettingsRoute
   '/staff': typeof StaffRoute
+  '/templates': typeof TemplatesRoute
   '/test-billing-run': typeof TestBillingRunRoute
   '/time-clock': typeof TimeClockRoute
   '/transactions': typeof TransactionsRoute
   '/who-is-where': typeof WhoIsWhereRoute
+  '/alerts/billing': typeof AlertsBillingRoute
+  '/alerts/collections': typeof AlertsCollectionsRoute
+  '/alerts/compliance': typeof AlertsComplianceRoute
+  '/alerts': typeof AlertsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/admissions': typeof AdmissionsRoute
+  '/admissions-packets': typeof AdmissionsPacketsRoute
   '/automation': typeof AutomationRoute
   '/bank-accounts': typeof BankAccountsRoute
   '/bed-lease': typeof BedLeaseRoute
@@ -324,6 +381,7 @@ export interface FileRoutesById {
   '/command-center': typeof CommandCenterRoute
   '/compliance': typeof ComplianceRoute
   '/disbursements': typeof DisbursementsRoute
+  '/documents': typeof DocumentsRoute
   '/expense-coding': typeof ExpenseCodingRoute
   '/facilities': typeof FacilitiesRoute
   '/finance-reports': typeof FinanceReportsRoute
@@ -346,16 +404,22 @@ export interface FileRoutesById {
   '/scheduling': typeof SchedulingRoute
   '/settings': typeof SettingsRoute
   '/staff': typeof StaffRoute
+  '/templates': typeof TemplatesRoute
   '/test-billing-run': typeof TestBillingRunRoute
   '/time-clock': typeof TimeClockRoute
   '/transactions': typeof TransactionsRoute
   '/who-is-where': typeof WhoIsWhereRoute
+  '/alerts/billing': typeof AlertsBillingRoute
+  '/alerts/collections': typeof AlertsCollectionsRoute
+  '/alerts/compliance': typeof AlertsComplianceRoute
+  '/alerts/': typeof AlertsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
     | '/admissions'
+    | '/admissions-packets'
     | '/automation'
     | '/bank-accounts'
     | '/bed-lease'
@@ -365,6 +429,7 @@ export interface FileRouteTypes {
     | '/command-center'
     | '/compliance'
     | '/disbursements'
+    | '/documents'
     | '/expense-coding'
     | '/facilities'
     | '/finance-reports'
@@ -387,14 +452,20 @@ export interface FileRouteTypes {
     | '/scheduling'
     | '/settings'
     | '/staff'
+    | '/templates'
     | '/test-billing-run'
     | '/time-clock'
     | '/transactions'
     | '/who-is-where'
+    | '/alerts/billing'
+    | '/alerts/collections'
+    | '/alerts/compliance'
+    | '/alerts/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/admissions'
+    | '/admissions-packets'
     | '/automation'
     | '/bank-accounts'
     | '/bed-lease'
@@ -404,6 +475,7 @@ export interface FileRouteTypes {
     | '/command-center'
     | '/compliance'
     | '/disbursements'
+    | '/documents'
     | '/expense-coding'
     | '/facilities'
     | '/finance-reports'
@@ -426,14 +498,20 @@ export interface FileRouteTypes {
     | '/scheduling'
     | '/settings'
     | '/staff'
+    | '/templates'
     | '/test-billing-run'
     | '/time-clock'
     | '/transactions'
     | '/who-is-where'
+    | '/alerts/billing'
+    | '/alerts/collections'
+    | '/alerts/compliance'
+    | '/alerts'
   id:
     | '__root__'
     | '/'
     | '/admissions'
+    | '/admissions-packets'
     | '/automation'
     | '/bank-accounts'
     | '/bed-lease'
@@ -443,6 +521,7 @@ export interface FileRouteTypes {
     | '/command-center'
     | '/compliance'
     | '/disbursements'
+    | '/documents'
     | '/expense-coding'
     | '/facilities'
     | '/finance-reports'
@@ -465,15 +544,21 @@ export interface FileRouteTypes {
     | '/scheduling'
     | '/settings'
     | '/staff'
+    | '/templates'
     | '/test-billing-run'
     | '/time-clock'
     | '/transactions'
     | '/who-is-where'
+    | '/alerts/billing'
+    | '/alerts/collections'
+    | '/alerts/compliance'
+    | '/alerts/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AdmissionsRoute: typeof AdmissionsRoute
+  AdmissionsPacketsRoute: typeof AdmissionsPacketsRoute
   AutomationRoute: typeof AutomationRoute
   BankAccountsRoute: typeof BankAccountsRoute
   BedLeaseRoute: typeof BedLeaseRoute
@@ -483,6 +568,7 @@ export interface RootRouteChildren {
   CommandCenterRoute: typeof CommandCenterRoute
   ComplianceRoute: typeof ComplianceRoute
   DisbursementsRoute: typeof DisbursementsRoute
+  DocumentsRoute: typeof DocumentsRoute
   ExpenseCodingRoute: typeof ExpenseCodingRoute
   FacilitiesRoute: typeof FacilitiesRoute
   FinanceReportsRoute: typeof FinanceReportsRoute
@@ -505,10 +591,15 @@ export interface RootRouteChildren {
   SchedulingRoute: typeof SchedulingRoute
   SettingsRoute: typeof SettingsRoute
   StaffRoute: typeof StaffRoute
+  TemplatesRoute: typeof TemplatesRoute
   TestBillingRunRoute: typeof TestBillingRunRoute
   TimeClockRoute: typeof TimeClockRoute
   TransactionsRoute: typeof TransactionsRoute
   WhoIsWhereRoute: typeof WhoIsWhereRoute
+  AlertsBillingRoute: typeof AlertsBillingRoute
+  AlertsCollectionsRoute: typeof AlertsCollectionsRoute
+  AlertsComplianceRoute: typeof AlertsComplianceRoute
+  AlertsIndexRoute: typeof AlertsIndexRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -539,6 +630,13 @@ declare module '@tanstack/react-router' {
       path: '/test-billing-run'
       fullPath: '/test-billing-run'
       preLoaderRoute: typeof TestBillingRunRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/templates': {
+      id: '/templates'
+      path: '/templates'
+      fullPath: '/templates'
+      preLoaderRoute: typeof TemplatesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/staff': {
@@ -695,6 +793,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ExpenseCodingRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/documents': {
+      id: '/documents'
+      path: '/documents'
+      fullPath: '/documents'
+      preLoaderRoute: typeof DocumentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/disbursements': {
       id: '/disbursements'
       path: '/disbursements'
@@ -758,6 +863,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AutomationRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/admissions-packets': {
+      id: '/admissions-packets'
+      path: '/admissions-packets'
+      fullPath: '/admissions-packets'
+      preLoaderRoute: typeof AdmissionsPacketsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/admissions': {
       id: '/admissions'
       path: '/admissions'
@@ -772,12 +884,41 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/alerts/': {
+      id: '/alerts/'
+      path: '/alerts'
+      fullPath: '/alerts/'
+      preLoaderRoute: typeof AlertsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/alerts/compliance': {
+      id: '/alerts/compliance'
+      path: '/alerts/compliance'
+      fullPath: '/alerts/compliance'
+      preLoaderRoute: typeof AlertsComplianceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/alerts/collections': {
+      id: '/alerts/collections'
+      path: '/alerts/collections'
+      fullPath: '/alerts/collections'
+      preLoaderRoute: typeof AlertsCollectionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/alerts/billing': {
+      id: '/alerts/billing'
+      path: '/alerts/billing'
+      fullPath: '/alerts/billing'
+      preLoaderRoute: typeof AlertsBillingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AdmissionsRoute: AdmissionsRoute,
+  AdmissionsPacketsRoute: AdmissionsPacketsRoute,
   AutomationRoute: AutomationRoute,
   BankAccountsRoute: BankAccountsRoute,
   BedLeaseRoute: BedLeaseRoute,
@@ -787,6 +928,7 @@ const rootRouteChildren: RootRouteChildren = {
   CommandCenterRoute: CommandCenterRoute,
   ComplianceRoute: ComplianceRoute,
   DisbursementsRoute: DisbursementsRoute,
+  DocumentsRoute: DocumentsRoute,
   ExpenseCodingRoute: ExpenseCodingRoute,
   FacilitiesRoute: FacilitiesRoute,
   FinanceReportsRoute: FinanceReportsRoute,
@@ -809,21 +951,16 @@ const rootRouteChildren: RootRouteChildren = {
   SchedulingRoute: SchedulingRoute,
   SettingsRoute: SettingsRoute,
   StaffRoute: StaffRoute,
+  TemplatesRoute: TemplatesRoute,
   TestBillingRunRoute: TestBillingRunRoute,
   TimeClockRoute: TimeClockRoute,
   TransactionsRoute: TransactionsRoute,
   WhoIsWhereRoute: WhoIsWhereRoute,
+  AlertsBillingRoute: AlertsBillingRoute,
+  AlertsCollectionsRoute: AlertsCollectionsRoute,
+  AlertsComplianceRoute: AlertsComplianceRoute,
+  AlertsIndexRoute: AlertsIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
-
-import type { getRouter } from './router.tsx'
-import type { startInstance } from './start.ts'
-declare module '@tanstack/react-start' {
-  interface Register {
-    ssr: true
-    router: Awaited<ReturnType<typeof getRouter>>
-    config: Awaited<ReturnType<typeof startInstance.getOptions>>
-  }
-}
