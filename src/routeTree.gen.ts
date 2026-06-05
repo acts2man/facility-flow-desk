@@ -15,11 +15,9 @@ import { Route as TimeClockRouteImport } from './routes/time-clock'
 import { Route as TestBillingRunRouteImport } from './routes/test-billing-run'
 import { Route as TemplatesRouteImport } from './routes/templates'
 import { Route as StaffRouteImport } from './routes/staff'
-import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SchedulingRouteImport } from './routes/scheduling'
 import { Route as RoomsRouteImport } from './routes/rooms'
 import { Route as ResidentsRouteImport } from './routes/residents'
-import { Route as ReportsRouteImport } from './routes/reports'
 import { Route as RatesRouteImport } from './routes/rates'
 import { Route as PtoRouteImport } from './routes/pto'
 import { Route as PipelineRouteImport } from './routes/pipeline'
@@ -49,6 +47,7 @@ import { Route as AutomationRouteImport } from './routes/automation'
 import { Route as AdmissionsPacketsRouteImport } from './routes/admissions-packets'
 import { Route as AdmissionsRouteImport } from './routes/admissions'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as ReportsIndexRouteImport } from './routes/reports/index'
 import { Route as AlertsIndexRouteImport } from './routes/alerts/index'
 import { Route as AlertsComplianceRouteImport } from './routes/alerts/compliance'
 import { Route as AlertsCollectionsRouteImport } from './routes/alerts/collections'
@@ -84,11 +83,6 @@ const StaffRoute = StaffRouteImport.update({
   path: '/staff',
   getParentRoute: () => rootRouteImport,
 } as any)
-const SettingsRoute = SettingsRouteImport.update({
-  id: '/settings',
-  path: '/settings',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const SchedulingRoute = SchedulingRouteImport.update({
   id: '/scheduling',
   path: '/scheduling',
@@ -102,11 +96,6 @@ const RoomsRoute = RoomsRouteImport.update({
 const ResidentsRoute = ResidentsRouteImport.update({
   id: '/residents',
   path: '/residents',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ReportsRoute = ReportsRouteImport.update({
-  id: '/reports',
-  path: '/reports',
   getParentRoute: () => rootRouteImport,
 } as any)
 const RatesRoute = RatesRouteImport.update({
@@ -254,6 +243,11 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ReportsIndexRoute = ReportsIndexRouteImport.update({
+  id: '/reports/',
+  path: '/reports/',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AlertsIndexRoute = AlertsIndexRouteImport.update({
   id: '/alerts/',
   path: '/alerts/',
@@ -305,11 +299,9 @@ export interface FileRoutesByFullPath {
   '/pipeline': typeof PipelineRoute
   '/pto': typeof PtoRoute
   '/rates': typeof RatesRoute
-  '/reports': typeof ReportsRoute
   '/residents': typeof ResidentsRoute
   '/rooms': typeof RoomsRoute
   '/scheduling': typeof SchedulingRoute
-  '/settings': typeof SettingsRoute
   '/staff': typeof StaffRoute
   '/templates': typeof TemplatesRoute
   '/test-billing-run': typeof TestBillingRunRoute
@@ -320,6 +312,7 @@ export interface FileRoutesByFullPath {
   '/alerts/collections': typeof AlertsCollectionsRoute
   '/alerts/compliance': typeof AlertsComplianceRoute
   '/alerts/': typeof AlertsIndexRoute
+  '/reports/': typeof ReportsIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -351,11 +344,9 @@ export interface FileRoutesByTo {
   '/pipeline': typeof PipelineRoute
   '/pto': typeof PtoRoute
   '/rates': typeof RatesRoute
-  '/reports': typeof ReportsRoute
   '/residents': typeof ResidentsRoute
   '/rooms': typeof RoomsRoute
   '/scheduling': typeof SchedulingRoute
-  '/settings': typeof SettingsRoute
   '/staff': typeof StaffRoute
   '/templates': typeof TemplatesRoute
   '/test-billing-run': typeof TestBillingRunRoute
@@ -366,6 +357,7 @@ export interface FileRoutesByTo {
   '/alerts/collections': typeof AlertsCollectionsRoute
   '/alerts/compliance': typeof AlertsComplianceRoute
   '/alerts': typeof AlertsIndexRoute
+  '/reports': typeof ReportsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -398,11 +390,9 @@ export interface FileRoutesById {
   '/pipeline': typeof PipelineRoute
   '/pto': typeof PtoRoute
   '/rates': typeof RatesRoute
-  '/reports': typeof ReportsRoute
   '/residents': typeof ResidentsRoute
   '/rooms': typeof RoomsRoute
   '/scheduling': typeof SchedulingRoute
-  '/settings': typeof SettingsRoute
   '/staff': typeof StaffRoute
   '/templates': typeof TemplatesRoute
   '/test-billing-run': typeof TestBillingRunRoute
@@ -413,6 +403,7 @@ export interface FileRoutesById {
   '/alerts/collections': typeof AlertsCollectionsRoute
   '/alerts/compliance': typeof AlertsComplianceRoute
   '/alerts/': typeof AlertsIndexRoute
+  '/reports/': typeof ReportsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -446,11 +437,9 @@ export interface FileRouteTypes {
     | '/pipeline'
     | '/pto'
     | '/rates'
-    | '/reports'
     | '/residents'
     | '/rooms'
     | '/scheduling'
-    | '/settings'
     | '/staff'
     | '/templates'
     | '/test-billing-run'
@@ -461,6 +450,7 @@ export interface FileRouteTypes {
     | '/alerts/collections'
     | '/alerts/compliance'
     | '/alerts/'
+    | '/reports/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -492,11 +482,9 @@ export interface FileRouteTypes {
     | '/pipeline'
     | '/pto'
     | '/rates'
-    | '/reports'
     | '/residents'
     | '/rooms'
     | '/scheduling'
-    | '/settings'
     | '/staff'
     | '/templates'
     | '/test-billing-run'
@@ -507,6 +495,7 @@ export interface FileRouteTypes {
     | '/alerts/collections'
     | '/alerts/compliance'
     | '/alerts'
+    | '/reports'
   id:
     | '__root__'
     | '/'
@@ -538,11 +527,9 @@ export interface FileRouteTypes {
     | '/pipeline'
     | '/pto'
     | '/rates'
-    | '/reports'
     | '/residents'
     | '/rooms'
     | '/scheduling'
-    | '/settings'
     | '/staff'
     | '/templates'
     | '/test-billing-run'
@@ -553,6 +540,7 @@ export interface FileRouteTypes {
     | '/alerts/collections'
     | '/alerts/compliance'
     | '/alerts/'
+    | '/reports/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -585,11 +573,9 @@ export interface RootRouteChildren {
   PipelineRoute: typeof PipelineRoute
   PtoRoute: typeof PtoRoute
   RatesRoute: typeof RatesRoute
-  ReportsRoute: typeof ReportsRoute
   ResidentsRoute: typeof ResidentsRoute
   RoomsRoute: typeof RoomsRoute
   SchedulingRoute: typeof SchedulingRoute
-  SettingsRoute: typeof SettingsRoute
   StaffRoute: typeof StaffRoute
   TemplatesRoute: typeof TemplatesRoute
   TestBillingRunRoute: typeof TestBillingRunRoute
@@ -600,6 +586,7 @@ export interface RootRouteChildren {
   AlertsCollectionsRoute: typeof AlertsCollectionsRoute
   AlertsComplianceRoute: typeof AlertsComplianceRoute
   AlertsIndexRoute: typeof AlertsIndexRoute
+  ReportsIndexRoute: typeof ReportsIndexRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -646,13 +633,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof StaffRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/settings': {
-      id: '/settings'
-      path: '/settings'
-      fullPath: '/settings'
-      preLoaderRoute: typeof SettingsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/scheduling': {
       id: '/scheduling'
       path: '/scheduling'
@@ -672,13 +652,6 @@ declare module '@tanstack/react-router' {
       path: '/residents'
       fullPath: '/residents'
       preLoaderRoute: typeof ResidentsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/reports': {
-      id: '/reports'
-      path: '/reports'
-      fullPath: '/reports'
-      preLoaderRoute: typeof ReportsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/rates': {
@@ -884,6 +857,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/reports/': {
+      id: '/reports/'
+      path: '/reports'
+      fullPath: '/reports/'
+      preLoaderRoute: typeof ReportsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/alerts/': {
       id: '/alerts/'
       path: '/alerts'
@@ -945,11 +925,9 @@ const rootRouteChildren: RootRouteChildren = {
   PipelineRoute: PipelineRoute,
   PtoRoute: PtoRoute,
   RatesRoute: RatesRoute,
-  ReportsRoute: ReportsRoute,
   ResidentsRoute: ResidentsRoute,
   RoomsRoute: RoomsRoute,
   SchedulingRoute: SchedulingRoute,
-  SettingsRoute: SettingsRoute,
   StaffRoute: StaffRoute,
   TemplatesRoute: TemplatesRoute,
   TestBillingRunRoute: TestBillingRunRoute,
@@ -960,7 +938,18 @@ const rootRouteChildren: RootRouteChildren = {
   AlertsCollectionsRoute: AlertsCollectionsRoute,
   AlertsComplianceRoute: AlertsComplianceRoute,
   AlertsIndexRoute: AlertsIndexRoute,
+  ReportsIndexRoute: ReportsIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
+
+import type { getRouter } from './router.tsx'
+import type { startInstance } from './start.ts'
+declare module '@tanstack/react-start' {
+  interface Register {
+    ssr: true
+    router: Awaited<ReturnType<typeof getRouter>>
+    config: Awaited<ReturnType<typeof startInstance.getOptions>>
+  }
+}
