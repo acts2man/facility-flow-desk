@@ -44,12 +44,10 @@ export const navGroups: NavGroup[] = [
   {
     label: "Residents",
     items: [
-      { label: "Directory", to: "/residents", icon: Users },
-      { label: "Command Center", to: "/command-center", icon: LayoutGrid },
-      { label: "Admissions", to: "/admissions", icon: ClipboardList },
-      { label: "Move History", to: "/move-history", icon: History },
-      { label: "Who Is Where", to: "/who-is-where", icon: MapPin },
-      { label: "Hospitalized", to: "/hospitalized", icon: Activity },
+      { label: "Resident Directory", to: "/residents", icon: Users },
+      { label: "Assignments", to: "/assignments", icon: ArrowLeftRight },
+      { label: "Roster", to: "/roster", icon: ClipboardList },
+      { label: "Transfers", to: "/transfers", icon: Repeat },
     ],
   },
   {
