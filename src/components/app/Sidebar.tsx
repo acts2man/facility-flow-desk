@@ -1,9 +1,11 @@
-import { useMemo, useState } from "react";
-import { Link, useRouterState } from "@tanstack/react-router";
+import { useState } from "react";
+import { Link, useRouterState, useNavigate } from "@tanstack/react-router";
 import { ChevronRight, LogOut } from "lucide-react";
 import { navGroups, type NavGroup, type NavItem } from "./nav-config";
 import { cn } from "@/lib/utils";
 import sscLogo from "@/assets/ssc-logo.png.asset.json";
+import { useAuth } from "@/hooks/use-auth";
+import { supabase } from "@/integrations/supabase/client";
 
 const GOLD = "text-amber-400";
 
@@ -75,8 +77,15 @@ function GroupBlock({
 
 export function Sidebar() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const { user } = useAuth();
+  const navigate = useNavigate();
   const standalone = navGroups.filter((g) => !g.label);
   const groups = navGroups.filter((g) => g.label);
+
+  async function handleLogout() {
+    await supabase.auth.signOut();
+    navigate({ to: "/login", replace: true });
+  }
 
   return (
     <aside className="fixed inset-y-0 left-0 z-30 flex w-64 flex-col border-r border-zinc-900 bg-zinc-950">
@@ -110,7 +119,9 @@ export function Sidebar() {
       <div className="border-t border-zinc-900 px-3 py-3">
         <div className="px-1 pb-2">
           <div className="text-[10px] uppercase tracking-wider text-zinc-500">Logged in as</div>
-          <div className="mt-0.5 text-sm font-semibold text-white">Taylor Chen</div>
+          <div className="mt-0.5 truncate text-sm font-semibold text-white">
+            {user?.email ?? "—"}
+          </div>
           <div className="text-xs text-zinc-500">Operations Admin</div>
         </div>
         <button
@@ -121,6 +132,7 @@ export function Sidebar() {
         </button>
         <button
           type="button"
+          onClick={handleLogout}
           className="flex w-full items-center justify-center gap-1.5 rounded-md bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 hover:text-white"
         >
           <LogOut className="h-3.5 w-3.5" />
