@@ -3,6 +3,7 @@ import { Link, useRouterState } from "@tanstack/react-router";
 import { ChevronRight, LogOut } from "lucide-react";
 import { navGroups, type NavGroup, type NavItem } from "./nav-config";
 import { cn } from "@/lib/utils";
+import sscLogo from "@/assets/ssc-logo.png.asset.json";
 
 const GOLD = "text-amber-400";
 
@@ -80,16 +81,12 @@ export function Sidebar() {
   return (
     <aside className="fixed inset-y-0 left-0 z-30 flex w-64 flex-col border-r border-zinc-900 bg-zinc-950">
       {/* Header / logo */}
-      <div className="flex flex-col items-center gap-2 border-b border-zinc-900 px-4 py-5">
-        <div className={cn("flex h-10 w-10 items-center justify-center rounded-md border border-amber-500/40", GOLD)}>
-          <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2">
-            <path d="M4 20 L12 4 L20 20 Z" />
-            <path d="M8 14 H16" />
-          </svg>
-        </div>
-        <div className={cn("text-[10px] font-semibold uppercase tracking-[0.18em] text-center", GOLD)}>
-          Sacramento<br />Senior Care
-        </div>
+      <div className="flex items-center justify-center border-b border-zinc-900 px-4 py-5">
+        <img
+          src={sscLogo.url}
+          alt="Sacramento Senior Care"
+          className="h-20 w-auto object-contain"
+        />
       </div>
 
       {/* Nav */}
