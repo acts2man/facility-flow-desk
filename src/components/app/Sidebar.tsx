@@ -93,7 +93,7 @@ export function Sidebar() {
       <nav className="flex-1 overflow-y-auto px-2 py-3">
         {standalone.map((g, i) =>
           g.items.map((item) => (
-            <div key={item.to + i} className="mb-2">
+            <div key={item.to + i} className="mb-1 border-b border-white/10 pb-1">
               <NavLink item={item} pathname={pathname} />
             </div>
           )),
