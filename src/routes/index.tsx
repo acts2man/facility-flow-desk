@@ -1,29 +1,40 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { PageHeader } from "@/components/app/PageHeader";
 
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
-      { title: "Your App" },
-      { name: "description", content: "Replace this with a one-sentence description of your app." },
-      { property: "og:title", content: "Your App" },
-      { property: "og:description", content: "Replace this with a one-sentence description of your app." },
+      { title: "Dashboard — Sacramento Senior Care" },
+      { name: "description", content: "Operations dashboard for Sacramento Senior Care." },
     ],
   }),
   component: Index,
 });
 
-// IMPORTANT: Replace this placeholder. See ./README.md for routing conventions.
+const stats = [
+  { label: "Active Residents", value: "—" },
+  { label: "Open Beds", value: "—" },
+  { label: "Outstanding AR", value: "—" },
+  { label: "Pending Admissions", value: "—" },
+];
+
 function Index() {
   return (
-    <div
-      className="flex min-h-screen items-center justify-center"
-      style={{ backgroundColor: "#fcfbf8" }}
-    >
-      <img
-        data-lovable-blank-page-placeholder="REMOVE_THIS"
-        src="https://cdn.gpteng.co/blank-app-v1.svg"
-        alt="Your app will live here!"
-      />
-    </div>
+    <>
+      <PageHeader title="Dashboard" subtitle="Operations overview for Sacramento Senior Care." />
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {stats.map((s) => (
+          <div
+            key={s.label}
+            className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm"
+          >
+            <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+              {s.label}
+            </div>
+            <div className="mt-2 text-2xl font-semibold text-foreground">{s.value}</div>
+          </div>
+        ))}
+      </div>
+    </>
   );
 }

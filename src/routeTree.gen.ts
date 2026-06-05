@@ -9,8 +9,224 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
+import { Route as WhoIsWhereRouteImport } from './routes/who-is-where'
+import { Route as TransactionsRouteImport } from './routes/transactions'
+import { Route as TimeClockRouteImport } from './routes/time-clock'
+import { Route as TestBillingRunRouteImport } from './routes/test-billing-run'
+import { Route as StaffRouteImport } from './routes/staff'
+import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as SchedulingRouteImport } from './routes/scheduling'
+import { Route as RoomsRouteImport } from './routes/rooms'
+import { Route as ResidentsRouteImport } from './routes/residents'
+import { Route as ReportsRouteImport } from './routes/reports'
+import { Route as RatesRouteImport } from './routes/rates'
+import { Route as PtoRouteImport } from './routes/pto'
+import { Route as PipelineRouteImport } from './routes/pipeline'
+import { Route as PaymentsRouteImport } from './routes/payments'
+import { Route as PayerAliasesRouteImport } from './routes/payer-aliases'
+import { Route as PartnersRouteImport } from './routes/partners'
+import { Route as OccupancyRouteImport } from './routes/occupancy'
+import { Route as MoveHistoryRouteImport } from './routes/move-history'
+import { Route as MatchingRouteImport } from './routes/matching'
+import { Route as LicensingRouteImport } from './routes/licensing'
+import { Route as LeadsRouteImport } from './routes/leads'
+import { Route as InvoicesRouteImport } from './routes/invoices'
+import { Route as HospitalizedRouteImport } from './routes/hospitalized'
+import { Route as FinanceReportsRouteImport } from './routes/finance-reports'
+import { Route as FacilitiesRouteImport } from './routes/facilities'
+import { Route as ExpenseCodingRouteImport } from './routes/expense-coding'
+import { Route as DisbursementsRouteImport } from './routes/disbursements'
+import { Route as ComplianceRouteImport } from './routes/compliance'
+import { Route as CommandCenterRouteImport } from './routes/command-center'
+import { Route as CollectionsRouteImport } from './routes/collections'
+import { Route as BillingProfilesRouteImport } from './routes/billing-profiles'
+import { Route as BillingContactsRouteImport } from './routes/billing-contacts'
+import { Route as BedLeaseRouteImport } from './routes/bed-lease'
+import { Route as BankAccountsRouteImport } from './routes/bank-accounts'
+import { Route as AutomationRouteImport } from './routes/automation'
+import { Route as AdmissionsRouteImport } from './routes/admissions'
 import { Route as IndexRouteImport } from './routes/index'
 
+const WhoIsWhereRoute = WhoIsWhereRouteImport.update({
+  id: '/who-is-where',
+  path: '/who-is-where',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TransactionsRoute = TransactionsRouteImport.update({
+  id: '/transactions',
+  path: '/transactions',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TimeClockRoute = TimeClockRouteImport.update({
+  id: '/time-clock',
+  path: '/time-clock',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TestBillingRunRoute = TestBillingRunRouteImport.update({
+  id: '/test-billing-run',
+  path: '/test-billing-run',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const StaffRoute = StaffRouteImport.update({
+  id: '/staff',
+  path: '/staff',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsRoute = SettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SchedulingRoute = SchedulingRouteImport.update({
+  id: '/scheduling',
+  path: '/scheduling',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RoomsRoute = RoomsRouteImport.update({
+  id: '/rooms',
+  path: '/rooms',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ResidentsRoute = ResidentsRouteImport.update({
+  id: '/residents',
+  path: '/residents',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ReportsRoute = ReportsRouteImport.update({
+  id: '/reports',
+  path: '/reports',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RatesRoute = RatesRouteImport.update({
+  id: '/rates',
+  path: '/rates',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PtoRoute = PtoRouteImport.update({
+  id: '/pto',
+  path: '/pto',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PipelineRoute = PipelineRouteImport.update({
+  id: '/pipeline',
+  path: '/pipeline',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PaymentsRoute = PaymentsRouteImport.update({
+  id: '/payments',
+  path: '/payments',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PayerAliasesRoute = PayerAliasesRouteImport.update({
+  id: '/payer-aliases',
+  path: '/payer-aliases',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PartnersRoute = PartnersRouteImport.update({
+  id: '/partners',
+  path: '/partners',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OccupancyRoute = OccupancyRouteImport.update({
+  id: '/occupancy',
+  path: '/occupancy',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MoveHistoryRoute = MoveHistoryRouteImport.update({
+  id: '/move-history',
+  path: '/move-history',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MatchingRoute = MatchingRouteImport.update({
+  id: '/matching',
+  path: '/matching',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LicensingRoute = LicensingRouteImport.update({
+  id: '/licensing',
+  path: '/licensing',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LeadsRoute = LeadsRouteImport.update({
+  id: '/leads',
+  path: '/leads',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InvoicesRoute = InvoicesRouteImport.update({
+  id: '/invoices',
+  path: '/invoices',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const HospitalizedRoute = HospitalizedRouteImport.update({
+  id: '/hospitalized',
+  path: '/hospitalized',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const FinanceReportsRoute = FinanceReportsRouteImport.update({
+  id: '/finance-reports',
+  path: '/finance-reports',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const FacilitiesRoute = FacilitiesRouteImport.update({
+  id: '/facilities',
+  path: '/facilities',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ExpenseCodingRoute = ExpenseCodingRouteImport.update({
+  id: '/expense-coding',
+  path: '/expense-coding',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DisbursementsRoute = DisbursementsRouteImport.update({
+  id: '/disbursements',
+  path: '/disbursements',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ComplianceRoute = ComplianceRouteImport.update({
+  id: '/compliance',
+  path: '/compliance',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CommandCenterRoute = CommandCenterRouteImport.update({
+  id: '/command-center',
+  path: '/command-center',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CollectionsRoute = CollectionsRouteImport.update({
+  id: '/collections',
+  path: '/collections',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BillingProfilesRoute = BillingProfilesRouteImport.update({
+  id: '/billing-profiles',
+  path: '/billing-profiles',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BillingContactsRoute = BillingContactsRouteImport.update({
+  id: '/billing-contacts',
+  path: '/billing-contacts',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BedLeaseRoute = BedLeaseRouteImport.update({
+  id: '/bed-lease',
+  path: '/bed-lease',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BankAccountsRoute = BankAccountsRouteImport.update({
+  id: '/bank-accounts',
+  path: '/bank-accounts',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AutomationRoute = AutomationRouteImport.update({
+  id: '/automation',
+  path: '/automation',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AdmissionsRoute = AdmissionsRouteImport.update({
+  id: '/admissions',
+  path: '/admissions',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
@@ -19,28 +235,536 @@ const IndexRoute = IndexRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/admissions': typeof AdmissionsRoute
+  '/automation': typeof AutomationRoute
+  '/bank-accounts': typeof BankAccountsRoute
+  '/bed-lease': typeof BedLeaseRoute
+  '/billing-contacts': typeof BillingContactsRoute
+  '/billing-profiles': typeof BillingProfilesRoute
+  '/collections': typeof CollectionsRoute
+  '/command-center': typeof CommandCenterRoute
+  '/compliance': typeof ComplianceRoute
+  '/disbursements': typeof DisbursementsRoute
+  '/expense-coding': typeof ExpenseCodingRoute
+  '/facilities': typeof FacilitiesRoute
+  '/finance-reports': typeof FinanceReportsRoute
+  '/hospitalized': typeof HospitalizedRoute
+  '/invoices': typeof InvoicesRoute
+  '/leads': typeof LeadsRoute
+  '/licensing': typeof LicensingRoute
+  '/matching': typeof MatchingRoute
+  '/move-history': typeof MoveHistoryRoute
+  '/occupancy': typeof OccupancyRoute
+  '/partners': typeof PartnersRoute
+  '/payer-aliases': typeof PayerAliasesRoute
+  '/payments': typeof PaymentsRoute
+  '/pipeline': typeof PipelineRoute
+  '/pto': typeof PtoRoute
+  '/rates': typeof RatesRoute
+  '/reports': typeof ReportsRoute
+  '/residents': typeof ResidentsRoute
+  '/rooms': typeof RoomsRoute
+  '/scheduling': typeof SchedulingRoute
+  '/settings': typeof SettingsRoute
+  '/staff': typeof StaffRoute
+  '/test-billing-run': typeof TestBillingRunRoute
+  '/time-clock': typeof TimeClockRoute
+  '/transactions': typeof TransactionsRoute
+  '/who-is-where': typeof WhoIsWhereRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/admissions': typeof AdmissionsRoute
+  '/automation': typeof AutomationRoute
+  '/bank-accounts': typeof BankAccountsRoute
+  '/bed-lease': typeof BedLeaseRoute
+  '/billing-contacts': typeof BillingContactsRoute
+  '/billing-profiles': typeof BillingProfilesRoute
+  '/collections': typeof CollectionsRoute
+  '/command-center': typeof CommandCenterRoute
+  '/compliance': typeof ComplianceRoute
+  '/disbursements': typeof DisbursementsRoute
+  '/expense-coding': typeof ExpenseCodingRoute
+  '/facilities': typeof FacilitiesRoute
+  '/finance-reports': typeof FinanceReportsRoute
+  '/hospitalized': typeof HospitalizedRoute
+  '/invoices': typeof InvoicesRoute
+  '/leads': typeof LeadsRoute
+  '/licensing': typeof LicensingRoute
+  '/matching': typeof MatchingRoute
+  '/move-history': typeof MoveHistoryRoute
+  '/occupancy': typeof OccupancyRoute
+  '/partners': typeof PartnersRoute
+  '/payer-aliases': typeof PayerAliasesRoute
+  '/payments': typeof PaymentsRoute
+  '/pipeline': typeof PipelineRoute
+  '/pto': typeof PtoRoute
+  '/rates': typeof RatesRoute
+  '/reports': typeof ReportsRoute
+  '/residents': typeof ResidentsRoute
+  '/rooms': typeof RoomsRoute
+  '/scheduling': typeof SchedulingRoute
+  '/settings': typeof SettingsRoute
+  '/staff': typeof StaffRoute
+  '/test-billing-run': typeof TestBillingRunRoute
+  '/time-clock': typeof TimeClockRoute
+  '/transactions': typeof TransactionsRoute
+  '/who-is-where': typeof WhoIsWhereRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/admissions': typeof AdmissionsRoute
+  '/automation': typeof AutomationRoute
+  '/bank-accounts': typeof BankAccountsRoute
+  '/bed-lease': typeof BedLeaseRoute
+  '/billing-contacts': typeof BillingContactsRoute
+  '/billing-profiles': typeof BillingProfilesRoute
+  '/collections': typeof CollectionsRoute
+  '/command-center': typeof CommandCenterRoute
+  '/compliance': typeof ComplianceRoute
+  '/disbursements': typeof DisbursementsRoute
+  '/expense-coding': typeof ExpenseCodingRoute
+  '/facilities': typeof FacilitiesRoute
+  '/finance-reports': typeof FinanceReportsRoute
+  '/hospitalized': typeof HospitalizedRoute
+  '/invoices': typeof InvoicesRoute
+  '/leads': typeof LeadsRoute
+  '/licensing': typeof LicensingRoute
+  '/matching': typeof MatchingRoute
+  '/move-history': typeof MoveHistoryRoute
+  '/occupancy': typeof OccupancyRoute
+  '/partners': typeof PartnersRoute
+  '/payer-aliases': typeof PayerAliasesRoute
+  '/payments': typeof PaymentsRoute
+  '/pipeline': typeof PipelineRoute
+  '/pto': typeof PtoRoute
+  '/rates': typeof RatesRoute
+  '/reports': typeof ReportsRoute
+  '/residents': typeof ResidentsRoute
+  '/rooms': typeof RoomsRoute
+  '/scheduling': typeof SchedulingRoute
+  '/settings': typeof SettingsRoute
+  '/staff': typeof StaffRoute
+  '/test-billing-run': typeof TestBillingRunRoute
+  '/time-clock': typeof TimeClockRoute
+  '/transactions': typeof TransactionsRoute
+  '/who-is-where': typeof WhoIsWhereRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/'
+  fullPaths:
+    | '/'
+    | '/admissions'
+    | '/automation'
+    | '/bank-accounts'
+    | '/bed-lease'
+    | '/billing-contacts'
+    | '/billing-profiles'
+    | '/collections'
+    | '/command-center'
+    | '/compliance'
+    | '/disbursements'
+    | '/expense-coding'
+    | '/facilities'
+    | '/finance-reports'
+    | '/hospitalized'
+    | '/invoices'
+    | '/leads'
+    | '/licensing'
+    | '/matching'
+    | '/move-history'
+    | '/occupancy'
+    | '/partners'
+    | '/payer-aliases'
+    | '/payments'
+    | '/pipeline'
+    | '/pto'
+    | '/rates'
+    | '/reports'
+    | '/residents'
+    | '/rooms'
+    | '/scheduling'
+    | '/settings'
+    | '/staff'
+    | '/test-billing-run'
+    | '/time-clock'
+    | '/transactions'
+    | '/who-is-where'
   fileRoutesByTo: FileRoutesByTo
-  to: '/'
-  id: '__root__' | '/'
+  to:
+    | '/'
+    | '/admissions'
+    | '/automation'
+    | '/bank-accounts'
+    | '/bed-lease'
+    | '/billing-contacts'
+    | '/billing-profiles'
+    | '/collections'
+    | '/command-center'
+    | '/compliance'
+    | '/disbursements'
+    | '/expense-coding'
+    | '/facilities'
+    | '/finance-reports'
+    | '/hospitalized'
+    | '/invoices'
+    | '/leads'
+    | '/licensing'
+    | '/matching'
+    | '/move-history'
+    | '/occupancy'
+    | '/partners'
+    | '/payer-aliases'
+    | '/payments'
+    | '/pipeline'
+    | '/pto'
+    | '/rates'
+    | '/reports'
+    | '/residents'
+    | '/rooms'
+    | '/scheduling'
+    | '/settings'
+    | '/staff'
+    | '/test-billing-run'
+    | '/time-clock'
+    | '/transactions'
+    | '/who-is-where'
+  id:
+    | '__root__'
+    | '/'
+    | '/admissions'
+    | '/automation'
+    | '/bank-accounts'
+    | '/bed-lease'
+    | '/billing-contacts'
+    | '/billing-profiles'
+    | '/collections'
+    | '/command-center'
+    | '/compliance'
+    | '/disbursements'
+    | '/expense-coding'
+    | '/facilities'
+    | '/finance-reports'
+    | '/hospitalized'
+    | '/invoices'
+    | '/leads'
+    | '/licensing'
+    | '/matching'
+    | '/move-history'
+    | '/occupancy'
+    | '/partners'
+    | '/payer-aliases'
+    | '/payments'
+    | '/pipeline'
+    | '/pto'
+    | '/rates'
+    | '/reports'
+    | '/residents'
+    | '/rooms'
+    | '/scheduling'
+    | '/settings'
+    | '/staff'
+    | '/test-billing-run'
+    | '/time-clock'
+    | '/transactions'
+    | '/who-is-where'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AdmissionsRoute: typeof AdmissionsRoute
+  AutomationRoute: typeof AutomationRoute
+  BankAccountsRoute: typeof BankAccountsRoute
+  BedLeaseRoute: typeof BedLeaseRoute
+  BillingContactsRoute: typeof BillingContactsRoute
+  BillingProfilesRoute: typeof BillingProfilesRoute
+  CollectionsRoute: typeof CollectionsRoute
+  CommandCenterRoute: typeof CommandCenterRoute
+  ComplianceRoute: typeof ComplianceRoute
+  DisbursementsRoute: typeof DisbursementsRoute
+  ExpenseCodingRoute: typeof ExpenseCodingRoute
+  FacilitiesRoute: typeof FacilitiesRoute
+  FinanceReportsRoute: typeof FinanceReportsRoute
+  HospitalizedRoute: typeof HospitalizedRoute
+  InvoicesRoute: typeof InvoicesRoute
+  LeadsRoute: typeof LeadsRoute
+  LicensingRoute: typeof LicensingRoute
+  MatchingRoute: typeof MatchingRoute
+  MoveHistoryRoute: typeof MoveHistoryRoute
+  OccupancyRoute: typeof OccupancyRoute
+  PartnersRoute: typeof PartnersRoute
+  PayerAliasesRoute: typeof PayerAliasesRoute
+  PaymentsRoute: typeof PaymentsRoute
+  PipelineRoute: typeof PipelineRoute
+  PtoRoute: typeof PtoRoute
+  RatesRoute: typeof RatesRoute
+  ReportsRoute: typeof ReportsRoute
+  ResidentsRoute: typeof ResidentsRoute
+  RoomsRoute: typeof RoomsRoute
+  SchedulingRoute: typeof SchedulingRoute
+  SettingsRoute: typeof SettingsRoute
+  StaffRoute: typeof StaffRoute
+  TestBillingRunRoute: typeof TestBillingRunRoute
+  TimeClockRoute: typeof TimeClockRoute
+  TransactionsRoute: typeof TransactionsRoute
+  WhoIsWhereRoute: typeof WhoIsWhereRoute
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
+    '/who-is-where': {
+      id: '/who-is-where'
+      path: '/who-is-where'
+      fullPath: '/who-is-where'
+      preLoaderRoute: typeof WhoIsWhereRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/transactions': {
+      id: '/transactions'
+      path: '/transactions'
+      fullPath: '/transactions'
+      preLoaderRoute: typeof TransactionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/time-clock': {
+      id: '/time-clock'
+      path: '/time-clock'
+      fullPath: '/time-clock'
+      preLoaderRoute: typeof TimeClockRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/test-billing-run': {
+      id: '/test-billing-run'
+      path: '/test-billing-run'
+      fullPath: '/test-billing-run'
+      preLoaderRoute: typeof TestBillingRunRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/staff': {
+      id: '/staff'
+      path: '/staff'
+      fullPath: '/staff'
+      preLoaderRoute: typeof StaffRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings': {
+      id: '/settings'
+      path: '/settings'
+      fullPath: '/settings'
+      preLoaderRoute: typeof SettingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/scheduling': {
+      id: '/scheduling'
+      path: '/scheduling'
+      fullPath: '/scheduling'
+      preLoaderRoute: typeof SchedulingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/rooms': {
+      id: '/rooms'
+      path: '/rooms'
+      fullPath: '/rooms'
+      preLoaderRoute: typeof RoomsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/residents': {
+      id: '/residents'
+      path: '/residents'
+      fullPath: '/residents'
+      preLoaderRoute: typeof ResidentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/reports': {
+      id: '/reports'
+      path: '/reports'
+      fullPath: '/reports'
+      preLoaderRoute: typeof ReportsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/rates': {
+      id: '/rates'
+      path: '/rates'
+      fullPath: '/rates'
+      preLoaderRoute: typeof RatesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/pto': {
+      id: '/pto'
+      path: '/pto'
+      fullPath: '/pto'
+      preLoaderRoute: typeof PtoRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/pipeline': {
+      id: '/pipeline'
+      path: '/pipeline'
+      fullPath: '/pipeline'
+      preLoaderRoute: typeof PipelineRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/payments': {
+      id: '/payments'
+      path: '/payments'
+      fullPath: '/payments'
+      preLoaderRoute: typeof PaymentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/payer-aliases': {
+      id: '/payer-aliases'
+      path: '/payer-aliases'
+      fullPath: '/payer-aliases'
+      preLoaderRoute: typeof PayerAliasesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/partners': {
+      id: '/partners'
+      path: '/partners'
+      fullPath: '/partners'
+      preLoaderRoute: typeof PartnersRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/occupancy': {
+      id: '/occupancy'
+      path: '/occupancy'
+      fullPath: '/occupancy'
+      preLoaderRoute: typeof OccupancyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/move-history': {
+      id: '/move-history'
+      path: '/move-history'
+      fullPath: '/move-history'
+      preLoaderRoute: typeof MoveHistoryRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/matching': {
+      id: '/matching'
+      path: '/matching'
+      fullPath: '/matching'
+      preLoaderRoute: typeof MatchingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/licensing': {
+      id: '/licensing'
+      path: '/licensing'
+      fullPath: '/licensing'
+      preLoaderRoute: typeof LicensingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/leads': {
+      id: '/leads'
+      path: '/leads'
+      fullPath: '/leads'
+      preLoaderRoute: typeof LeadsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/invoices': {
+      id: '/invoices'
+      path: '/invoices'
+      fullPath: '/invoices'
+      preLoaderRoute: typeof InvoicesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/hospitalized': {
+      id: '/hospitalized'
+      path: '/hospitalized'
+      fullPath: '/hospitalized'
+      preLoaderRoute: typeof HospitalizedRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/finance-reports': {
+      id: '/finance-reports'
+      path: '/finance-reports'
+      fullPath: '/finance-reports'
+      preLoaderRoute: typeof FinanceReportsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/facilities': {
+      id: '/facilities'
+      path: '/facilities'
+      fullPath: '/facilities'
+      preLoaderRoute: typeof FacilitiesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/expense-coding': {
+      id: '/expense-coding'
+      path: '/expense-coding'
+      fullPath: '/expense-coding'
+      preLoaderRoute: typeof ExpenseCodingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/disbursements': {
+      id: '/disbursements'
+      path: '/disbursements'
+      fullPath: '/disbursements'
+      preLoaderRoute: typeof DisbursementsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/compliance': {
+      id: '/compliance'
+      path: '/compliance'
+      fullPath: '/compliance'
+      preLoaderRoute: typeof ComplianceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/command-center': {
+      id: '/command-center'
+      path: '/command-center'
+      fullPath: '/command-center'
+      preLoaderRoute: typeof CommandCenterRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/collections': {
+      id: '/collections'
+      path: '/collections'
+      fullPath: '/collections'
+      preLoaderRoute: typeof CollectionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/billing-profiles': {
+      id: '/billing-profiles'
+      path: '/billing-profiles'
+      fullPath: '/billing-profiles'
+      preLoaderRoute: typeof BillingProfilesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/billing-contacts': {
+      id: '/billing-contacts'
+      path: '/billing-contacts'
+      fullPath: '/billing-contacts'
+      preLoaderRoute: typeof BillingContactsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/bed-lease': {
+      id: '/bed-lease'
+      path: '/bed-lease'
+      fullPath: '/bed-lease'
+      preLoaderRoute: typeof BedLeaseRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/bank-accounts': {
+      id: '/bank-accounts'
+      path: '/bank-accounts'
+      fullPath: '/bank-accounts'
+      preLoaderRoute: typeof BankAccountsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/automation': {
+      id: '/automation'
+      path: '/automation'
+      fullPath: '/automation'
+      preLoaderRoute: typeof AutomationRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/admissions': {
+      id: '/admissions'
+      path: '/admissions'
+      fullPath: '/admissions'
+      preLoaderRoute: typeof AdmissionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/': {
       id: '/'
       path: '/'
@@ -53,6 +777,42 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AdmissionsRoute: AdmissionsRoute,
+  AutomationRoute: AutomationRoute,
+  BankAccountsRoute: BankAccountsRoute,
+  BedLeaseRoute: BedLeaseRoute,
+  BillingContactsRoute: BillingContactsRoute,
+  BillingProfilesRoute: BillingProfilesRoute,
+  CollectionsRoute: CollectionsRoute,
+  CommandCenterRoute: CommandCenterRoute,
+  ComplianceRoute: ComplianceRoute,
+  DisbursementsRoute: DisbursementsRoute,
+  ExpenseCodingRoute: ExpenseCodingRoute,
+  FacilitiesRoute: FacilitiesRoute,
+  FinanceReportsRoute: FinanceReportsRoute,
+  HospitalizedRoute: HospitalizedRoute,
+  InvoicesRoute: InvoicesRoute,
+  LeadsRoute: LeadsRoute,
+  LicensingRoute: LicensingRoute,
+  MatchingRoute: MatchingRoute,
+  MoveHistoryRoute: MoveHistoryRoute,
+  OccupancyRoute: OccupancyRoute,
+  PartnersRoute: PartnersRoute,
+  PayerAliasesRoute: PayerAliasesRoute,
+  PaymentsRoute: PaymentsRoute,
+  PipelineRoute: PipelineRoute,
+  PtoRoute: PtoRoute,
+  RatesRoute: RatesRoute,
+  ReportsRoute: ReportsRoute,
+  ResidentsRoute: ResidentsRoute,
+  RoomsRoute: RoomsRoute,
+  SchedulingRoute: SchedulingRoute,
+  SettingsRoute: SettingsRoute,
+  StaffRoute: StaffRoute,
+  TestBillingRunRoute: TestBillingRunRoute,
+  TimeClockRoute: TimeClockRoute,
+  TransactionsRoute: TransactionsRoute,
+  WhoIsWhereRoute: WhoIsWhereRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
