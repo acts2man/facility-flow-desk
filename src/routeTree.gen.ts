@@ -27,6 +27,7 @@ import { Route as PartnersRouteImport } from './routes/partners'
 import { Route as OccupancyRouteImport } from './routes/occupancy'
 import { Route as MoveHistoryRouteImport } from './routes/move-history'
 import { Route as MatchingRouteImport } from './routes/matching'
+import { Route as LoginRouteImport } from './routes/login'
 import { Route as LicensingRouteImport } from './routes/licensing'
 import { Route as LeadsRouteImport } from './routes/leads'
 import { Route as InvoicesRouteImport } from './routes/invoices'
@@ -159,6 +160,11 @@ const MoveHistoryRoute = MoveHistoryRouteImport.update({
 const MatchingRoute = MatchingRouteImport.update({
   id: '/matching',
   path: '/matching',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LoginRoute = LoginRouteImport.update({
+  id: '/login',
+  path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LicensingRoute = LicensingRouteImport.update({
@@ -398,6 +404,7 @@ export interface FileRoutesByFullPath {
   '/invoices': typeof InvoicesRoute
   '/leads': typeof LeadsRoute
   '/licensing': typeof LicensingRoute
+  '/login': typeof LoginRoute
   '/matching': typeof MatchingRoute
   '/move-history': typeof MoveHistoryRoute
   '/occupancy': typeof OccupancyRoute
@@ -461,6 +468,7 @@ export interface FileRoutesByTo {
   '/invoices': typeof InvoicesRoute
   '/leads': typeof LeadsRoute
   '/licensing': typeof LicensingRoute
+  '/login': typeof LoginRoute
   '/matching': typeof MatchingRoute
   '/move-history': typeof MoveHistoryRoute
   '/occupancy': typeof OccupancyRoute
@@ -525,6 +533,7 @@ export interface FileRoutesById {
   '/invoices': typeof InvoicesRoute
   '/leads': typeof LeadsRoute
   '/licensing': typeof LicensingRoute
+  '/login': typeof LoginRoute
   '/matching': typeof MatchingRoute
   '/move-history': typeof MoveHistoryRoute
   '/occupancy': typeof OccupancyRoute
@@ -590,6 +599,7 @@ export interface FileRouteTypes {
     | '/invoices'
     | '/leads'
     | '/licensing'
+    | '/login'
     | '/matching'
     | '/move-history'
     | '/occupancy'
@@ -653,6 +663,7 @@ export interface FileRouteTypes {
     | '/invoices'
     | '/leads'
     | '/licensing'
+    | '/login'
     | '/matching'
     | '/move-history'
     | '/occupancy'
@@ -716,6 +727,7 @@ export interface FileRouteTypes {
     | '/invoices'
     | '/leads'
     | '/licensing'
+    | '/login'
     | '/matching'
     | '/move-history'
     | '/occupancy'
@@ -780,6 +792,7 @@ export interface RootRouteChildren {
   InvoicesRoute: typeof InvoicesRoute
   LeadsRoute: typeof LeadsRoute
   LicensingRoute: typeof LicensingRoute
+  LoginRoute: typeof LoginRoute
   MatchingRoute: typeof MatchingRoute
   MoveHistoryRoute: typeof MoveHistoryRoute
   OccupancyRoute: typeof OccupancyRoute
@@ -949,6 +962,13 @@ declare module '@tanstack/react-router' {
       path: '/matching'
       fullPath: '/matching'
       preLoaderRoute: typeof MatchingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/login': {
+      id: '/login'
+      path: '/login'
+      fullPath: '/login'
+      preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/licensing': {
@@ -1276,6 +1296,7 @@ const rootRouteChildren: RootRouteChildren = {
   InvoicesRoute: InvoicesRoute,
   LeadsRoute: LeadsRoute,
   LicensingRoute: LicensingRoute,
+  LoginRoute: LoginRoute,
   MatchingRoute: MatchingRoute,
   MoveHistoryRoute: MoveHistoryRoute,
   OccupancyRoute: OccupancyRoute,
