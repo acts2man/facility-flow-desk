@@ -47,8 +47,26 @@ import { Route as AutomationRouteImport } from './routes/automation'
 import { Route as AdmissionsPacketsRouteImport } from './routes/admissions-packets'
 import { Route as AdmissionsRouteImport } from './routes/admissions'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as SettingsIndexRouteImport } from './routes/settings/index'
 import { Route as ReportsIndexRouteImport } from './routes/reports/index'
+import { Route as CommunicationsIndexRouteImport } from './routes/communications/index'
 import { Route as AlertsIndexRouteImport } from './routes/alerts/index'
+import { Route as SystemJobsRouteImport } from './routes/system/jobs'
+import { Route as SystemDataToolsRouteImport } from './routes/system/data-tools'
+import { Route as SystemAutomationHealthRouteImport } from './routes/system/automation-health'
+import { Route as SettingsUsersRouteImport } from './routes/settings/users'
+import { Route as SettingsIntegrationsRouteImport } from './routes/settings/integrations'
+import { Route as SettingsBillingRouteImport } from './routes/settings/billing'
+import { Route as SecuritySessionsRouteImport } from './routes/security/sessions'
+import { Route as SecurityPhiAccessRouteImport } from './routes/security/phi-access'
+import { Route as SecurityLoginEventsRouteImport } from './routes/security/login-events'
+import { Route as SecurityAuditRouteImport } from './routes/security/audit'
+import { Route as ReportsRevenueRouteImport } from './routes/reports/revenue'
+import { Route as ReportsOccupancyRouteImport } from './routes/reports/occupancy'
+import { Route as ReportsCustomRouteImport } from './routes/reports/custom'
+import { Route as ReportsCensusRouteImport } from './routes/reports/census'
+import { Route as CommunicationsTemplatesRouteImport } from './routes/communications/templates'
+import { Route as CommunicationsContactsRouteImport } from './routes/communications/contacts'
 import { Route as AlertsComplianceRouteImport } from './routes/alerts/compliance'
 import { Route as AlertsCollectionsRouteImport } from './routes/alerts/collections'
 import { Route as AlertsBillingRouteImport } from './routes/alerts/billing'
@@ -243,14 +261,104 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsIndexRoute = SettingsIndexRouteImport.update({
+  id: '/settings/',
+  path: '/settings/',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ReportsIndexRoute = ReportsIndexRouteImport.update({
   id: '/reports/',
   path: '/reports/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const CommunicationsIndexRoute = CommunicationsIndexRouteImport.update({
+  id: '/communications/',
+  path: '/communications/',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AlertsIndexRoute = AlertsIndexRouteImport.update({
   id: '/alerts/',
   path: '/alerts/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SystemJobsRoute = SystemJobsRouteImport.update({
+  id: '/system/jobs',
+  path: '/system/jobs',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SystemDataToolsRoute = SystemDataToolsRouteImport.update({
+  id: '/system/data-tools',
+  path: '/system/data-tools',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SystemAutomationHealthRoute = SystemAutomationHealthRouteImport.update({
+  id: '/system/automation-health',
+  path: '/system/automation-health',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsUsersRoute = SettingsUsersRouteImport.update({
+  id: '/settings/users',
+  path: '/settings/users',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsIntegrationsRoute = SettingsIntegrationsRouteImport.update({
+  id: '/settings/integrations',
+  path: '/settings/integrations',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsBillingRoute = SettingsBillingRouteImport.update({
+  id: '/settings/billing',
+  path: '/settings/billing',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SecuritySessionsRoute = SecuritySessionsRouteImport.update({
+  id: '/security/sessions',
+  path: '/security/sessions',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SecurityPhiAccessRoute = SecurityPhiAccessRouteImport.update({
+  id: '/security/phi-access',
+  path: '/security/phi-access',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SecurityLoginEventsRoute = SecurityLoginEventsRouteImport.update({
+  id: '/security/login-events',
+  path: '/security/login-events',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SecurityAuditRoute = SecurityAuditRouteImport.update({
+  id: '/security/audit',
+  path: '/security/audit',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ReportsRevenueRoute = ReportsRevenueRouteImport.update({
+  id: '/reports/revenue',
+  path: '/reports/revenue',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ReportsOccupancyRoute = ReportsOccupancyRouteImport.update({
+  id: '/reports/occupancy',
+  path: '/reports/occupancy',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ReportsCustomRoute = ReportsCustomRouteImport.update({
+  id: '/reports/custom',
+  path: '/reports/custom',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ReportsCensusRoute = ReportsCensusRouteImport.update({
+  id: '/reports/census',
+  path: '/reports/census',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CommunicationsTemplatesRoute = CommunicationsTemplatesRouteImport.update({
+  id: '/communications/templates',
+  path: '/communications/templates',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CommunicationsContactsRoute = CommunicationsContactsRouteImport.update({
+  id: '/communications/contacts',
+  path: '/communications/contacts',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AlertsComplianceRoute = AlertsComplianceRouteImport.update({
@@ -311,8 +419,26 @@ export interface FileRoutesByFullPath {
   '/alerts/billing': typeof AlertsBillingRoute
   '/alerts/collections': typeof AlertsCollectionsRoute
   '/alerts/compliance': typeof AlertsComplianceRoute
+  '/communications/contacts': typeof CommunicationsContactsRoute
+  '/communications/templates': typeof CommunicationsTemplatesRoute
+  '/reports/census': typeof ReportsCensusRoute
+  '/reports/custom': typeof ReportsCustomRoute
+  '/reports/occupancy': typeof ReportsOccupancyRoute
+  '/reports/revenue': typeof ReportsRevenueRoute
+  '/security/audit': typeof SecurityAuditRoute
+  '/security/login-events': typeof SecurityLoginEventsRoute
+  '/security/phi-access': typeof SecurityPhiAccessRoute
+  '/security/sessions': typeof SecuritySessionsRoute
+  '/settings/billing': typeof SettingsBillingRoute
+  '/settings/integrations': typeof SettingsIntegrationsRoute
+  '/settings/users': typeof SettingsUsersRoute
+  '/system/automation-health': typeof SystemAutomationHealthRoute
+  '/system/data-tools': typeof SystemDataToolsRoute
+  '/system/jobs': typeof SystemJobsRoute
   '/alerts/': typeof AlertsIndexRoute
+  '/communications/': typeof CommunicationsIndexRoute
   '/reports/': typeof ReportsIndexRoute
+  '/settings/': typeof SettingsIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -356,8 +482,26 @@ export interface FileRoutesByTo {
   '/alerts/billing': typeof AlertsBillingRoute
   '/alerts/collections': typeof AlertsCollectionsRoute
   '/alerts/compliance': typeof AlertsComplianceRoute
+  '/communications/contacts': typeof CommunicationsContactsRoute
+  '/communications/templates': typeof CommunicationsTemplatesRoute
+  '/reports/census': typeof ReportsCensusRoute
+  '/reports/custom': typeof ReportsCustomRoute
+  '/reports/occupancy': typeof ReportsOccupancyRoute
+  '/reports/revenue': typeof ReportsRevenueRoute
+  '/security/audit': typeof SecurityAuditRoute
+  '/security/login-events': typeof SecurityLoginEventsRoute
+  '/security/phi-access': typeof SecurityPhiAccessRoute
+  '/security/sessions': typeof SecuritySessionsRoute
+  '/settings/billing': typeof SettingsBillingRoute
+  '/settings/integrations': typeof SettingsIntegrationsRoute
+  '/settings/users': typeof SettingsUsersRoute
+  '/system/automation-health': typeof SystemAutomationHealthRoute
+  '/system/data-tools': typeof SystemDataToolsRoute
+  '/system/jobs': typeof SystemJobsRoute
   '/alerts': typeof AlertsIndexRoute
+  '/communications': typeof CommunicationsIndexRoute
   '/reports': typeof ReportsIndexRoute
+  '/settings': typeof SettingsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -402,8 +546,26 @@ export interface FileRoutesById {
   '/alerts/billing': typeof AlertsBillingRoute
   '/alerts/collections': typeof AlertsCollectionsRoute
   '/alerts/compliance': typeof AlertsComplianceRoute
+  '/communications/contacts': typeof CommunicationsContactsRoute
+  '/communications/templates': typeof CommunicationsTemplatesRoute
+  '/reports/census': typeof ReportsCensusRoute
+  '/reports/custom': typeof ReportsCustomRoute
+  '/reports/occupancy': typeof ReportsOccupancyRoute
+  '/reports/revenue': typeof ReportsRevenueRoute
+  '/security/audit': typeof SecurityAuditRoute
+  '/security/login-events': typeof SecurityLoginEventsRoute
+  '/security/phi-access': typeof SecurityPhiAccessRoute
+  '/security/sessions': typeof SecuritySessionsRoute
+  '/settings/billing': typeof SettingsBillingRoute
+  '/settings/integrations': typeof SettingsIntegrationsRoute
+  '/settings/users': typeof SettingsUsersRoute
+  '/system/automation-health': typeof SystemAutomationHealthRoute
+  '/system/data-tools': typeof SystemDataToolsRoute
+  '/system/jobs': typeof SystemJobsRoute
   '/alerts/': typeof AlertsIndexRoute
+  '/communications/': typeof CommunicationsIndexRoute
   '/reports/': typeof ReportsIndexRoute
+  '/settings/': typeof SettingsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -449,8 +611,26 @@ export interface FileRouteTypes {
     | '/alerts/billing'
     | '/alerts/collections'
     | '/alerts/compliance'
+    | '/communications/contacts'
+    | '/communications/templates'
+    | '/reports/census'
+    | '/reports/custom'
+    | '/reports/occupancy'
+    | '/reports/revenue'
+    | '/security/audit'
+    | '/security/login-events'
+    | '/security/phi-access'
+    | '/security/sessions'
+    | '/settings/billing'
+    | '/settings/integrations'
+    | '/settings/users'
+    | '/system/automation-health'
+    | '/system/data-tools'
+    | '/system/jobs'
     | '/alerts/'
+    | '/communications/'
     | '/reports/'
+    | '/settings/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -494,8 +674,26 @@ export interface FileRouteTypes {
     | '/alerts/billing'
     | '/alerts/collections'
     | '/alerts/compliance'
+    | '/communications/contacts'
+    | '/communications/templates'
+    | '/reports/census'
+    | '/reports/custom'
+    | '/reports/occupancy'
+    | '/reports/revenue'
+    | '/security/audit'
+    | '/security/login-events'
+    | '/security/phi-access'
+    | '/security/sessions'
+    | '/settings/billing'
+    | '/settings/integrations'
+    | '/settings/users'
+    | '/system/automation-health'
+    | '/system/data-tools'
+    | '/system/jobs'
     | '/alerts'
+    | '/communications'
     | '/reports'
+    | '/settings'
   id:
     | '__root__'
     | '/'
@@ -539,8 +737,26 @@ export interface FileRouteTypes {
     | '/alerts/billing'
     | '/alerts/collections'
     | '/alerts/compliance'
+    | '/communications/contacts'
+    | '/communications/templates'
+    | '/reports/census'
+    | '/reports/custom'
+    | '/reports/occupancy'
+    | '/reports/revenue'
+    | '/security/audit'
+    | '/security/login-events'
+    | '/security/phi-access'
+    | '/security/sessions'
+    | '/settings/billing'
+    | '/settings/integrations'
+    | '/settings/users'
+    | '/system/automation-health'
+    | '/system/data-tools'
+    | '/system/jobs'
     | '/alerts/'
+    | '/communications/'
     | '/reports/'
+    | '/settings/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -585,8 +801,26 @@ export interface RootRouteChildren {
   AlertsBillingRoute: typeof AlertsBillingRoute
   AlertsCollectionsRoute: typeof AlertsCollectionsRoute
   AlertsComplianceRoute: typeof AlertsComplianceRoute
+  CommunicationsContactsRoute: typeof CommunicationsContactsRoute
+  CommunicationsTemplatesRoute: typeof CommunicationsTemplatesRoute
+  ReportsCensusRoute: typeof ReportsCensusRoute
+  ReportsCustomRoute: typeof ReportsCustomRoute
+  ReportsOccupancyRoute: typeof ReportsOccupancyRoute
+  ReportsRevenueRoute: typeof ReportsRevenueRoute
+  SecurityAuditRoute: typeof SecurityAuditRoute
+  SecurityLoginEventsRoute: typeof SecurityLoginEventsRoute
+  SecurityPhiAccessRoute: typeof SecurityPhiAccessRoute
+  SecuritySessionsRoute: typeof SecuritySessionsRoute
+  SettingsBillingRoute: typeof SettingsBillingRoute
+  SettingsIntegrationsRoute: typeof SettingsIntegrationsRoute
+  SettingsUsersRoute: typeof SettingsUsersRoute
+  SystemAutomationHealthRoute: typeof SystemAutomationHealthRoute
+  SystemDataToolsRoute: typeof SystemDataToolsRoute
+  SystemJobsRoute: typeof SystemJobsRoute
   AlertsIndexRoute: typeof AlertsIndexRoute
+  CommunicationsIndexRoute: typeof CommunicationsIndexRoute
   ReportsIndexRoute: typeof ReportsIndexRoute
+  SettingsIndexRoute: typeof SettingsIndexRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -857,6 +1091,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings/': {
+      id: '/settings/'
+      path: '/settings'
+      fullPath: '/settings/'
+      preLoaderRoute: typeof SettingsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/reports/': {
       id: '/reports/'
       path: '/reports'
@@ -864,11 +1105,130 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ReportsIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/communications/': {
+      id: '/communications/'
+      path: '/communications'
+      fullPath: '/communications/'
+      preLoaderRoute: typeof CommunicationsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/alerts/': {
       id: '/alerts/'
       path: '/alerts'
       fullPath: '/alerts/'
       preLoaderRoute: typeof AlertsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/system/jobs': {
+      id: '/system/jobs'
+      path: '/system/jobs'
+      fullPath: '/system/jobs'
+      preLoaderRoute: typeof SystemJobsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/system/data-tools': {
+      id: '/system/data-tools'
+      path: '/system/data-tools'
+      fullPath: '/system/data-tools'
+      preLoaderRoute: typeof SystemDataToolsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/system/automation-health': {
+      id: '/system/automation-health'
+      path: '/system/automation-health'
+      fullPath: '/system/automation-health'
+      preLoaderRoute: typeof SystemAutomationHealthRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings/users': {
+      id: '/settings/users'
+      path: '/settings/users'
+      fullPath: '/settings/users'
+      preLoaderRoute: typeof SettingsUsersRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings/integrations': {
+      id: '/settings/integrations'
+      path: '/settings/integrations'
+      fullPath: '/settings/integrations'
+      preLoaderRoute: typeof SettingsIntegrationsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings/billing': {
+      id: '/settings/billing'
+      path: '/settings/billing'
+      fullPath: '/settings/billing'
+      preLoaderRoute: typeof SettingsBillingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/security/sessions': {
+      id: '/security/sessions'
+      path: '/security/sessions'
+      fullPath: '/security/sessions'
+      preLoaderRoute: typeof SecuritySessionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/security/phi-access': {
+      id: '/security/phi-access'
+      path: '/security/phi-access'
+      fullPath: '/security/phi-access'
+      preLoaderRoute: typeof SecurityPhiAccessRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/security/login-events': {
+      id: '/security/login-events'
+      path: '/security/login-events'
+      fullPath: '/security/login-events'
+      preLoaderRoute: typeof SecurityLoginEventsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/security/audit': {
+      id: '/security/audit'
+      path: '/security/audit'
+      fullPath: '/security/audit'
+      preLoaderRoute: typeof SecurityAuditRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/reports/revenue': {
+      id: '/reports/revenue'
+      path: '/reports/revenue'
+      fullPath: '/reports/revenue'
+      preLoaderRoute: typeof ReportsRevenueRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/reports/occupancy': {
+      id: '/reports/occupancy'
+      path: '/reports/occupancy'
+      fullPath: '/reports/occupancy'
+      preLoaderRoute: typeof ReportsOccupancyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/reports/custom': {
+      id: '/reports/custom'
+      path: '/reports/custom'
+      fullPath: '/reports/custom'
+      preLoaderRoute: typeof ReportsCustomRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/reports/census': {
+      id: '/reports/census'
+      path: '/reports/census'
+      fullPath: '/reports/census'
+      preLoaderRoute: typeof ReportsCensusRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/communications/templates': {
+      id: '/communications/templates'
+      path: '/communications/templates'
+      fullPath: '/communications/templates'
+      preLoaderRoute: typeof CommunicationsTemplatesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/communications/contacts': {
+      id: '/communications/contacts'
+      path: '/communications/contacts'
+      fullPath: '/communications/contacts'
+      preLoaderRoute: typeof CommunicationsContactsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/alerts/compliance': {
@@ -937,8 +1297,26 @@ const rootRouteChildren: RootRouteChildren = {
   AlertsBillingRoute: AlertsBillingRoute,
   AlertsCollectionsRoute: AlertsCollectionsRoute,
   AlertsComplianceRoute: AlertsComplianceRoute,
+  CommunicationsContactsRoute: CommunicationsContactsRoute,
+  CommunicationsTemplatesRoute: CommunicationsTemplatesRoute,
+  ReportsCensusRoute: ReportsCensusRoute,
+  ReportsCustomRoute: ReportsCustomRoute,
+  ReportsOccupancyRoute: ReportsOccupancyRoute,
+  ReportsRevenueRoute: ReportsRevenueRoute,
+  SecurityAuditRoute: SecurityAuditRoute,
+  SecurityLoginEventsRoute: SecurityLoginEventsRoute,
+  SecurityPhiAccessRoute: SecurityPhiAccessRoute,
+  SecuritySessionsRoute: SecuritySessionsRoute,
+  SettingsBillingRoute: SettingsBillingRoute,
+  SettingsIntegrationsRoute: SettingsIntegrationsRoute,
+  SettingsUsersRoute: SettingsUsersRoute,
+  SystemAutomationHealthRoute: SystemAutomationHealthRoute,
+  SystemDataToolsRoute: SystemDataToolsRoute,
+  SystemJobsRoute: SystemJobsRoute,
   AlertsIndexRoute: AlertsIndexRoute,
+  CommunicationsIndexRoute: CommunicationsIndexRoute,
   ReportsIndexRoute: ReportsIndexRoute,
+  SettingsIndexRoute: SettingsIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
