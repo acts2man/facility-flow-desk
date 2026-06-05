@@ -1,10 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { PageHeader, PlaceholderCard } from "@/components/app/PageHeader";
 
-export const Route = createFileRoute("/settings")({
-  head: () => ({
-    meta: [{ title: "Settings — Sacramento Senior Care" }],
-  }),
+export const Route = createFileRoute("/settings/")({
+  head: () => ({ meta: [{ title: "Settings — Sacramento Senior Care" }] }),
   component: Page,
 });
 
