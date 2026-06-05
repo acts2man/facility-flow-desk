@@ -46,6 +46,8 @@ import { Route as BankAccountsRouteImport } from './routes/bank-accounts'
 import { Route as AutomationRouteImport } from './routes/automation'
 import { Route as AdmissionsRouteImport } from './routes/admissions'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AlertsIndexRouteImport } from './routes/alerts/index'
+import { Route as AlertsBillingRouteImport } from './routes/alerts/billing'
 
 const WhoIsWhereRoute = WhoIsWhereRouteImport.update({
   id: '/who-is-where',
@@ -232,6 +234,16 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AlertsIndexRoute = AlertsIndexRouteImport.update({
+  id: '/alerts/',
+  path: '/alerts/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AlertsBillingRoute = AlertsBillingRouteImport.update({
+  id: '/alerts/billing',
+  path: '/alerts/billing',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -271,6 +283,8 @@ export interface FileRoutesByFullPath {
   '/time-clock': typeof TimeClockRoute
   '/transactions': typeof TransactionsRoute
   '/who-is-where': typeof WhoIsWhereRoute
+  '/alerts/billing': typeof AlertsBillingRoute
+  '/alerts/': typeof AlertsIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -310,6 +324,8 @@ export interface FileRoutesByTo {
   '/time-clock': typeof TimeClockRoute
   '/transactions': typeof TransactionsRoute
   '/who-is-where': typeof WhoIsWhereRoute
+  '/alerts/billing': typeof AlertsBillingRoute
+  '/alerts': typeof AlertsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -350,6 +366,8 @@ export interface FileRoutesById {
   '/time-clock': typeof TimeClockRoute
   '/transactions': typeof TransactionsRoute
   '/who-is-where': typeof WhoIsWhereRoute
+  '/alerts/billing': typeof AlertsBillingRoute
+  '/alerts/': typeof AlertsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -391,6 +409,8 @@ export interface FileRouteTypes {
     | '/time-clock'
     | '/transactions'
     | '/who-is-where'
+    | '/alerts/billing'
+    | '/alerts/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -430,6 +450,8 @@ export interface FileRouteTypes {
     | '/time-clock'
     | '/transactions'
     | '/who-is-where'
+    | '/alerts/billing'
+    | '/alerts'
   id:
     | '__root__'
     | '/'
@@ -469,6 +491,8 @@ export interface FileRouteTypes {
     | '/time-clock'
     | '/transactions'
     | '/who-is-where'
+    | '/alerts/billing'
+    | '/alerts/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -509,6 +533,8 @@ export interface RootRouteChildren {
   TimeClockRoute: typeof TimeClockRoute
   TransactionsRoute: typeof TransactionsRoute
   WhoIsWhereRoute: typeof WhoIsWhereRoute
+  AlertsBillingRoute: typeof AlertsBillingRoute
+  AlertsIndexRoute: typeof AlertsIndexRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -772,6 +798,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/alerts/': {
+      id: '/alerts/'
+      path: '/alerts'
+      fullPath: '/alerts/'
+      preLoaderRoute: typeof AlertsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/alerts/billing': {
+      id: '/alerts/billing'
+      path: '/alerts/billing'
+      fullPath: '/alerts/billing'
+      preLoaderRoute: typeof AlertsBillingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -813,6 +853,8 @@ const rootRouteChildren: RootRouteChildren = {
   TimeClockRoute: TimeClockRoute,
   TransactionsRoute: TransactionsRoute,
   WhoIsWhereRoute: WhoIsWhereRoute,
+  AlertsBillingRoute: AlertsBillingRoute,
+  AlertsIndexRoute: AlertsIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
