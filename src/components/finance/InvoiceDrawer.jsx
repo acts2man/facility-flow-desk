@@ -1,0 +1,216 @@
+/**
+ * InvoiceDrawer
+ * Inline expandable row drawer — shows line items, payment history,
+ * and collection activity for a single invoice / resident.
+ * Rendered as a full-width table row below the parent row.
+ */
+import React from "react";
+import { useQuery } from "@tanstack/react-query";
+import { base44 } from "@/api/base44Client";
+import { format, parseISO } from "date-fns";
+import { X, CreditCard, FileText, Phone, AlertCircle } from "lucide-react";
+import { isMasterCareRecuperative, isMasterCareLongTerm } from "@/lib/holdLogic";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { formatCurrency, safeFormat } from "@/lib/financeUtils";
+
+const METHOD_LABELS = {
+  phone: "Phone", text: "Text", email: "Email",
+  in_person: "In Person", mail: "Mail", other: "Other",
+};
+
+const OUTCOME_LABELS = {
+  no_answer: "No Answer", left_voicemail: "Voicemail", spoke_to_rp: "Spoke to RP",
+  payment_promised: "Promised", payment_received: "Received",
+  disputed: "Disputed", other: "Other",
+};
+
+export default function InvoiceDrawer({ invoice, residentId, collectionCase, onClose, colSpan = 14 }) {
+  // Line items for this invoice
+  const { data: lineItems = [] } = useQuery({
+    queryKey: ["invoice-line-items", invoice.id],
+    queryFn: () => base44.entities.InvoiceLineItem.filter({ invoice_id: invoice.id }),
+    enabled: !!invoice.id,
+  });
+
+  // Hold events for billing evaluation
+  const { data: holdEvents = [] } = useQuery({
+    queryKey: ["hold-events-invoice", invoice.billing_profile_id],
+    queryFn: () => base44.entities.ResidentHoldEvent.filter({
+      resident_id: residentId,
+      status: { $in: ["active", "returned"] }
+    }),
+    enabled: !!residentId,
+  });
+
+  // Payer alias for payer type
+  const { data: payerAlias } = useQuery({
+    queryKey: ["payer-alias", invoice.payer_alias_id],
+    queryFn: () => base44.entities.PayerAlias.filter({ id: invoice.payer_alias_id }),
+    enabled: !!invoice.payer_alias_id,
+  });
+
+  // All payments for this resident
+  const { data: payments = [] } = useQuery({
+    queryKey: ["accounting-payments", "by-resident-drawer", residentId],
+    queryFn: () => base44.entities.AccountingPayment.filter({ resident_id: residentId }, "-payment_date", 20),
+    enabled: !!residentId,
+  });
+
+  // Collection efforts for this case
+  const { data: efforts = [] } = useQuery({
+    queryKey: ["collection-efforts-drawer", collectionCase?.id],
+    queryFn: () => base44.entities.CollectionEffort.filter({ collection_case_id: collectionCase.id }, "-contact_date", 10),
+    enabled: !!collectionCase?.id,
+  });
+
+  // Determine hold and billing adjustment info
+  const holdDetected = holdEvents.length > 0;
+  const payer = payerAlias?.[0];
+  const payerCanonical = payer?.canonical?.toLowerCase() || "";
+  const isMasterCare = isMasterCareRecuperative(payerCanonical, payer?.pause_logic_type) || isMasterCareLongTerm(payerCanonical);
+  const wasAdjusted = invoice.notes?.includes("adjusted") || invoice.notes?.includes("Adjusted") || false;
+  const adjustmentStatus = wasAdjusted ? "Adjusted" : "Not Adjusted";
+  const adjustmentReason = !wasAdjusted && holdDetected && !isMasterCare
+    ? "Hold present but payer does not support billing adjustments"
+    : null;
+  
+  // Format hold period
+  const holdPeriod = holdDetected && holdEvents.length > 0
+    ? `${new Date(holdEvents[0].hold_start).toLocaleDateString("en-US", { month: "short", day: "numeric" })} – ${holdEvents[0].hold_end ? new Date(holdEvents[0].hold_end).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "Present"}`
+    : null;
+
+  return (
+    <tr>
+      <td colSpan={colSpan} className="p-0 bg-muted/5 border-b">
+        <div className="p-4 space-y-4">
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Invoice {invoice.number || "Draft"} — Detail
+            </p>
+            <Button variant="ghost" size="icon" className="h-6 w-6" onClick={onClose}>
+              <X className="w-3.5 h-3.5" />
+            </Button>
+          </div>
+
+          {/* Billing Evaluation (Internal Only) — Show only when hold exists */}
+          {holdDetected && (
+            <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 mb-2">
+              <p className="text-xs font-semibold flex items-center gap-1.5 mb-2 text-blue-900">
+                <AlertCircle className="w-3.5 h-3.5" /> Billing Evaluation <span className="text-blue-700 font-normal text-[10px]">(Internal)</span>
+              </p>
+              <div className="space-y-1.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-blue-900 font-medium">Hold Detected:</span>
+                  <span className="text-blue-800 font-semibold">Yes</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-blue-900 font-medium">Payer Type:</span>
+                  <span className="text-blue-800 font-semibold">{payer?.alias || invoice.payer_alias_canonical || "—"}</span>
+                </div>
+                {holdPeriod && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-blue-900 font-medium">Hold Period:</span>
+                    <span className="text-blue-800 font-semibold">{holdPeriod}</span>
+                  </div>
+                )}
+                <div className="flex items-center justify-between">
+                  <span className="text-blue-900 font-medium">Billing Adjustment:</span>
+                  <span className={`font-semibold ${adjustmentStatus === "Adjusted" ? "text-emerald-700" : "text-orange-700"}`}>
+                    {adjustmentStatus}
+                  </span>
+                </div>
+                {adjustmentReason && (
+                  <p className="text-blue-700 italic pt-1 border-t border-blue-200">{adjustmentReason}</p>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {/* Line Items */}
+            <div>
+              <p className="text-xs font-semibold flex items-center gap-1.5 mb-2 text-muted-foreground">
+                <FileText className="w-3.5 h-3.5" /> Line Items
+              </p>
+              {lineItems.length === 0 ? (
+                <p className="text-xs text-muted-foreground italic">No line items on record.</p>
+              ) : (
+                <div className="space-y-1">
+                  {lineItems.map(li => (
+                    <div key={li.id} className="flex items-center justify-between text-xs py-1 border-b last:border-0">
+                      <span className="text-foreground">{li.description || li.service_type || "Charge"}</span>
+                      <span className="font-mono font-semibold">{formatCurrency(li.amount || 0)}</span>
+                    </div>
+                  ))}
+                  <div className="flex items-center justify-between text-xs pt-1 font-semibold">
+                    <span>Total</span>
+                    <span className="font-mono">{formatCurrency(invoice.total || 0)}</span>
+                  </div>
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Remaining</span>
+                    <span className={`font-mono font-semibold ${(invoice.balance || 0) > 0 ? "text-red-600" : "text-emerald-600"}`}>
+                      {formatCurrency(invoice.balance || 0)}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Payment History */}
+            <div>
+              <p className="text-xs font-semibold flex items-center gap-1.5 mb-2 text-muted-foreground">
+                <CreditCard className="w-3.5 h-3.5" /> Payment History
+              </p>
+              {payments.length === 0 ? (
+                <p className="text-xs text-muted-foreground italic">No payments on record.</p>
+              ) : (
+                <div className="space-y-1">
+                  {payments.map(p => (
+                    <div key={p.id} className="flex items-center justify-between text-xs py-1 border-b last:border-0">
+                      <div>
+                        <span className="font-medium">{safeFormat(p.payment_date)}</span>
+                        <span className="text-muted-foreground ml-1.5">{p.method || "—"}</span>
+                        {p.reference_number && <span className="text-muted-foreground ml-1">#{p.reference_number}</span>}
+                      </div>
+                      <span className={`font-mono font-semibold ${p.status === "completed" ? "text-emerald-600" : "text-muted-foreground"}`}>
+                        {formatCurrency(p.amount || 0)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Collection Activity */}
+            <div>
+              <p className="text-xs font-semibold flex items-center gap-1.5 mb-2 text-muted-foreground">
+                <Phone className="w-3.5 h-3.5" /> Collection Activity
+              </p>
+              {!collectionCase ? (
+                <p className="text-xs text-muted-foreground italic">No collection case linked.</p>
+              ) : efforts.length === 0 ? (
+                <p className="text-xs text-muted-foreground italic">No activity logged yet.</p>
+              ) : (
+                <div className="space-y-1">
+                  {efforts.map(e => (
+                    <div key={e.id} className="text-xs py-1 border-b last:border-0">
+                      <div className="flex items-center justify-between">
+                        <span className="font-medium">{safeFormat(e.contact_date)}</span>
+                        <div className="flex gap-1">
+                          <Badge variant="outline" className="text-xs h-4 px-1">{METHOD_LABELS[e.contact_method] || e.contact_method}</Badge>
+                          <Badge variant="outline" className="text-xs h-4 px-1">{OUTCOME_LABELS[e.outcome] || e.outcome}</Badge>
+                        </div>
+                      </div>
+                      {e.notes && <p className="text-muted-foreground mt-0.5 truncate">{e.notes}</p>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </td>
+    </tr>
+  );
+}

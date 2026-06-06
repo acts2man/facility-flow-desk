@@ -1,0 +1,96 @@
+{
+  "name": "ReceiptPending",
+  "type": "object",
+  "properties": {
+    "bank_feed_transaction_id": {
+      "type": "string",
+      "description": "References BankFeedTransaction"
+    },
+    "cardholder_id": {
+      "type": "string",
+      "description": "References CardHolder"
+    },
+    "llc_id": {
+      "type": "string",
+      "description": "LLC this receipt belongs to"
+    },
+    "facility_id": {
+      "type": "string",
+      "description": "Which facility the charge was for"
+    },
+    "amount": {
+      "type": "number",
+      "description": "Transaction amount"
+    },
+    "vendor_name": {
+      "type": "string",
+      "description": "Vendor/merchant name"
+    },
+    "transaction_date": {
+      "type": "string",
+      "format": "date",
+      "description": "Date of the transaction"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "submitted",
+        "approved",
+        "overdue",
+        "rejected"
+      ],
+      "default": "pending",
+      "description": "Receipt submission status"
+    },
+    "receipt_url": {
+      "type": "string",
+      "description": "URL to uploaded receipt image/PDF"
+    },
+    "gl_code_selected": {
+      "type": "string",
+      "description": "GL code cardholder selected"
+    },
+    "notes_from_cardholder": {
+      "type": "string",
+      "description": "Notes submitted with receipt"
+    },
+    "submission_token": {
+      "type": "string",
+      "description": "Secure token for /submit-receipt/[token] URL"
+    },
+    "due_date": {
+      "type": "string",
+      "format": "date-time",
+      "description": "24 hours after transaction_date"
+    },
+    "submitted_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When receipt was submitted"
+    },
+    "approved_by": {
+      "type": "string",
+      "description": "Email of approver"
+    },
+    "approved_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When receipt was approved"
+    },
+    "rejection_reason": {
+      "type": "string",
+      "description": "If rejected, reason why"
+    }
+  },
+  "required": [
+    "bank_feed_transaction_id",
+    "cardholder_id",
+    "llc_id",
+    "amount",
+    "vendor_name",
+    "transaction_date",
+    "submission_token",
+    "due_date"
+  ]
+}

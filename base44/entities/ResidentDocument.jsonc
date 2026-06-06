@@ -1,0 +1,55 @@
+{
+  "name": "ResidentDocument",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string"
+    },
+    "document_type": {
+      "type": "string",
+      "enum": [
+        "lic_602",
+        "lic_603",
+        "lic_625",
+        "lic_603_preplacement",
+        "lic_604a",
+        "insurance_card",
+        "tb_test",
+        "house_rules",
+        "admission_agreement_addendum",
+        "cheema_packet",
+        "form_603",
+        "form_604",
+        "rate_justification",
+        "mc_scorecard",
+        "discharge_paperwork",
+        "poi_charity_letter",
+        "payee_form",
+        "wrap_packet_other",
+        "loa",
+        "sba",
+        "recuperative_agreement",
+        "other"
+      ]
+    },
+    "document_name": {
+      "type": "string"
+    },
+    "file_url": {
+      "type": "string",
+      "description": "URL to uploaded file"
+    },
+    "uploaded_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "uploaded_by": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "resident_id",
+    "document_type",
+    "document_name"
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "name": "InsurancePolicy",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string",
+      "description": "ID of the resident this policy belongs to"
+    },
+    "policy_name": {
+      "type": "string",
+      "description": "Name of the insurance plan",
+      "enum": [
+        "Anthem Blue Cross (Medi-Cal)",
+        "Health Net (Medi-Cal)",
+        "Medicare",
+        "Kaiser",
+        "Other"
+      ]
+    },
+    "policy_name_custom": {
+      "type": "string",
+      "description": "Custom policy name when 'Other' is selected"
+    },
+    "policy_number": {
+      "type": "string",
+      "description": "Policy number or CIN number"
+    },
+    "case_number": {
+      "type": "string",
+      "description": "Case number (optional, similar to a social case ID)"
+    },
+    "ssn_encrypted": {
+      "type": "string",
+      "description": "AES-encrypted Social Security Number \u2014 never store plaintext SSN here"
+    },
+    "insurance_start_date": {
+      "type": "string",
+      "format": "date",
+      "description": "Policy effective start date"
+    },
+    "insurance_expiration_date": {
+      "type": "string",
+      "format": "date",
+      "description": "Policy expiration date"
+    },
+    "is_primary": {
+      "type": "boolean",
+      "default": false,
+      "description": "Whether this is the primary insurance policy"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "active",
+        "expiring",
+        "expired",
+        "renewed"
+      ],
+      "default": "active",
+      "description": "Current status of the insurance policy"
+    },
+    "notes": {
+      "type": "string",
+      "description": "Notes on calls to county, case workers, etc."
+    }
+  },
+  "required": [
+    "resident_id",
+    "policy_name"
+  ]
+}

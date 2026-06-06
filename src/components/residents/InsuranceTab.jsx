@@ -1,0 +1,544 @@
+import React, { useState } from "react";
+import { base44 } from "@/api/base44Client";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useAuth } from "@/lib/AuthContext";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Switch } from "@/components/ui/switch";
+import { useToast } from "@/components/ui/use-toast";
+import { Plus, Pencil, Trash2, CheckCircle2, RefreshCw, Workflow, PlayCircle } from "lucide-react";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { format } from "date-fns";
+import SSNField from "@/components/security/SSNField";
+import InsuranceWorkflowPanel from "@/components/insurance/InsuranceWorkflowPanel";
+import { statusLabel, relativeDays, TERMINAL_STATUSES } from "@/components/insurance/insuranceWorkflowConstants";
+import { canAccessSSN, hasPermission } from "@/lib/permissions";
+
+const POLICY_OPTIONS = [
+  "Anthem Blue Cross (Medi-Cal)",
+  "Health Net (Medi-Cal)",
+  "Medicare",
+  "Kaiser",
+  "Other",
+];
+
+const EMPTY_FORM = {
+  policy_name: "",
+  policy_name_custom: "",
+  policy_number: "",
+  case_number: "",
+  insurance_start_date: "",
+  insurance_expiration_date: "",
+  is_primary: false,
+  status: "active",
+  notes: "",
+};
+
+export default function InsuranceTab({ residentId, resident }) {
+  const { user, functionalRole } = useAuth();
+  // CRUD on policies/workflows is gated by the manage_insurance permission
+  // (covers accounting_manager, resident_services_coordinator, executive_director,
+  // app_manager, and platform admin). SSN reveal/edit is a separate gate below.
+  const canManageInsurance = hasPermission(functionalRole, user?.role, "manage_insurance");
+  const canViewSSN = canAccessSSN(functionalRole, user?.role);
+  const qc = useQueryClient();
+  const { toast } = useToast();
+
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [renewDialog, setRenewDialog] = useState(null);
+  const [newExpiryDate, setNewExpiryDate] = useState("");
+  const [activeWorkflow, setActiveWorkflow] = useState(null);  // { workflow, policy }
+
+  const { data: policies = [], isLoading } = useQuery({
+    queryKey: ["insurance-policies", residentId],
+    queryFn: () => base44.entities.InsurancePolicy.filter({ resident_id: residentId }),
+    enabled: !!residentId,
+  });
+
+  const { data: workflows = [] } = useQuery({
+    queryKey: ["insurance-workflows", residentId],
+    queryFn: () => base44.entities.InsuranceWorkflow.filter({ resident_id: residentId }),
+    enabled: !!residentId,
+  });
+
+  // Map: policy_id → active (non-terminal) workflow for that policy
+  const workflowByPolicy = {};
+  let residentLevelSetup = null;
+  for (const w of workflows) {
+    if (w.completed_at) continue;
+    if (TERMINAL_STATUSES.has(w.current_status)) continue;
+    if (w.policy_id) workflowByPolicy[w.policy_id] = w;
+    else if (w.workflow_type === "setup") residentLevelSetup = w;
+  }
+
+  const saveMutation = useMutation({
+    mutationFn: async (formData) => {
+      const payload = {
+        resident_id: residentId,
+        policy_name: formData.policy_name,
+        policy_name_custom: formData.policy_name === "Other" ? (formData.policy_name_custom || undefined) : undefined,
+        policy_number: formData.policy_number || undefined,
+        case_number: formData.case_number || undefined,
+        insurance_start_date: formData.insurance_start_date || undefined,
+        insurance_expiration_date: formData.insurance_expiration_date || undefined,
+        is_primary: formData.is_primary,
+        status: editing?.status === "renewed" ? "renewed" : "active",
+        notes: formData.notes || undefined,
+      };
+
+      if (editing) {
+        return base44.entities.InsurancePolicy.update(editing.id, payload);
+      } else {
+        return base44.entities.InsurancePolicy.create(payload);
+      }
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["insurance-policies", residentId] });
+      setDialogOpen(false);
+      setEditing(null);
+      setForm(EMPTY_FORM);
+      toast({ title: editing ? "Policy updated" : "Policy added" });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const renewMutation = useMutation({
+    mutationFn: async ({ id, expiryDate, recordWorkflow }) => {
+      await base44.entities.InsurancePolicy.update(id, {
+        status: "renewed",
+        insurance_expiration_date: expiryDate,
+      });
+      // For audit, create a minimal completed workflow record (Skip Workflow path)
+      if (recordWorkflow) {
+        const now = new Date().toISOString();
+        await base44.entities.InsuranceWorkflow.create({
+          policy_id: id,
+          resident_id: residentId,
+          workflow_type: "renewal",
+          current_status: "renewed",
+          assigned_to: user.id,
+          started_at: now,
+          last_activity_at: now,
+          completed_at: now,
+          outcome: "completed",
+        });
+      }
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["insurance-policies", residentId] });
+      qc.invalidateQueries({ queryKey: ["insurance-workflows", residentId] });
+      setRenewDialog(null);
+      setNewExpiryDate("");
+      toast({ title: "Policy marked as renewed" });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id) => base44.entities.InsurancePolicy.delete(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["insurance-policies", residentId] });
+      toast({ title: "Policy removed" });
+    },
+  });
+
+  const startWorkflowMutation = useMutation({
+    mutationFn: async ({ workflow_type, policy_id, initialStatus }) => {
+      const now = new Date().toISOString();
+      const created = await base44.entities.InsuranceWorkflow.create({
+        policy_id: policy_id || undefined,
+        resident_id: residentId,
+        workflow_type,
+        current_status: initialStatus,
+        assigned_to: user.id,
+        started_at: now,
+        last_activity_at: now,
+      });
+      return created;
+    },
+    onSuccess: (created) => {
+      qc.invalidateQueries({ queryKey: ["insurance-workflows", residentId] });
+      const policy = policies.find(p => p.id === created.policy_id) || null;
+      setActiveWorkflow({ workflow: created, policy });
+      toast({ title: "Workflow started" });
+    },
+    onError: (err) => toast({ title: "Error starting workflow", description: err.message, variant: "destructive" }),
+  });
+
+  const handleEdit = (policy) => {
+    setEditing(policy);
+    setForm({
+      policy_name: policy.policy_name || "",
+      policy_name_custom: policy.policy_name_custom || "",
+      policy_number: policy.policy_number || resident?.medi_cal_cin || "",
+      case_number: policy.case_number || "",
+      insurance_start_date: policy.insurance_start_date || "",
+      insurance_expiration_date: policy.insurance_expiration_date || "",
+      is_primary: policy.is_primary || false,
+      notes: policy.notes || "",
+    });
+    setDialogOpen(true);
+  };
+
+  const handleNew = () => {
+    setEditing(null);
+    setForm({ ...EMPTY_FORM, policy_number: resident?.medi_cal_cin || "" });
+    setDialogOpen(true);
+  };
+
+  const handleBeginSetup = () => {
+    startWorkflowMutation.mutate({
+      workflow_type: "setup",
+      policy_id: null,
+      initialStatus: "setup_not_started",
+    });
+  };
+
+  const handleOpenWorkflow = (policy) => {
+    const existing = workflowByPolicy[policy.id];
+    if (existing) {
+      setActiveWorkflow({ workflow: existing, policy });
+    } else {
+      // Open empty panel inviting renewal start (set local state, then start on click)
+      setActiveWorkflow({ workflow: null, policy, pendingStart: true });
+    }
+  };
+
+  const handleStartRenewal = (policy) => {
+    startWorkflowMutation.mutate({
+      workflow_type: "renewal",
+      policy_id: policy.id,
+      initialStatus: "renewal_not_started",
+    });
+  };
+
+  if (isLoading) {
+    return <div className="flex justify-center py-8"><div className="w-5 h-5 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>;
+  }
+
+  // ── Render workflow panel as full-tab replacement when active ─────────────
+  if (activeWorkflow?.workflow) {
+    return (
+      <InsuranceWorkflowPanel
+        workflow={activeWorkflow.workflow}
+        policy={activeWorkflow.policy}
+        resident={resident}
+        onClose={() => setActiveWorkflow(null)}
+        onCompleted={() => {
+          qc.invalidateQueries({ queryKey: ["insurance-policies", residentId] });
+          qc.invalidateQueries({ queryKey: ["insurance-workflows", residentId] });
+        }}
+      />
+    );
+  }
+
+  if (activeWorkflow?.pendingStart) {
+    return (
+      <div className="border rounded-lg p-6 space-y-4 text-center">
+        <h3 className="font-semibold">No active renewal workflow for this policy</h3>
+        <p className="text-sm text-muted-foreground">Start a renewal workflow to track calls, document submissions, and approval steps over time.</p>
+        <div className="flex justify-center gap-2">
+          <Button variant="outline" onClick={() => setActiveWorkflow(null)}>Back</Button>
+          <Button onClick={() => {
+            handleStartRenewal(activeWorkflow.policy);
+            setActiveWorkflow(null);
+          }}>
+            <PlayCircle className="w-4 h-4 mr-1" />Start Renewal Workflow
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex justify-between items-center flex-wrap gap-2">
+        <h3 className="text-base font-semibold text-foreground">Insurance Policies</h3>
+        {canManageInsurance && (
+          <div className="flex gap-2">
+            <Button size="sm" variant="outline" onClick={handleNew}>
+              <Plus className="w-4 h-4 mr-1.5" />Add Policy
+            </Button>
+            <Button size="sm" onClick={handleBeginSetup} disabled={!!residentLevelSetup}>
+              <Workflow className="w-4 h-4 mr-1.5" />
+              {residentLevelSetup ? "Setup In Progress" : "Begin Insurance Setup"}
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {/* Resident-level setup banner */}
+      {residentLevelSetup && (
+        <Card className="border-amber-300 bg-amber-50/50">
+          <CardContent className="pt-4 flex items-center justify-between">
+            <div>
+              <p className="font-medium text-sm">Insurance Setup in Progress</p>
+              <p className="text-xs text-muted-foreground">
+                Status: {statusLabel(residentLevelSetup.current_status, residentLevelSetup.custom_status_note)}
+                {" · "}Last activity {relativeDays(residentLevelSetup.last_activity_at)}
+              </p>
+            </div>
+            <Button size="sm" variant="outline" onClick={() => setActiveWorkflow({ workflow: residentLevelSetup, policy: null })}>
+              Open
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
+      {policies.length === 0 && !residentLevelSetup && (
+        <div className="text-center py-10 text-muted-foreground text-sm border rounded-lg">
+          No insurance policies on file.
+        </div>
+      )}
+
+      <div className="grid gap-4">
+        {policies.map((policy) => {
+          const wf = workflowByPolicy[policy.id];
+          return (
+            <Card key={policy.id} className="border">
+              <CardHeader className="pb-2 flex flex-row items-start justify-between">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <CardTitle className="text-base">
+                    {policy.policy_name === "Other" && policy.policy_name_custom ? policy.policy_name_custom : policy.policy_name}
+                  </CardTitle>
+                  {policy.is_primary && <Badge className="bg-primary/10 text-primary text-xs">Primary</Badge>}
+                  {policy.status === "renewed" && (
+                    <Badge className="bg-emerald-100 text-emerald-700 text-xs flex items-center gap-1">
+                      <CheckCircle2 className="w-3 h-3" />Renewed
+                    </Badge>
+                  )}
+                  {wf && (
+                    <Badge className="bg-blue-100 text-blue-700 text-xs">
+                      {statusLabel(wf.current_status, wf.custom_status_note)} — {relativeDays(wf.last_activity_at)}
+                    </Badge>
+                  )}
+                  {policy.status !== "renewed" && policy.insurance_expiration_date && (() => {
+                    const today = new Date().toISOString().split("T")[0];
+                    const exp = policy.insurance_expiration_date;
+                    const daysUntil = Math.ceil((new Date(exp + "T12:00:00") - new Date()) / 86400000);
+                    if (exp < today) {
+                      return <Badge variant="destructive" className="text-xs">Expired</Badge>;
+                    } else if (daysUntil <= 30) {
+                      return (
+                        <Badge className={`text-xs ${daysUntil <= 7 ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"}`}>
+                          Expires in {daysUntil}d
+                        </Badge>
+                      );
+                    }
+                    return null;
+                  })()}
+                </div>
+                {canManageInsurance && (
+                  <div className="flex gap-1 items-center">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-xs"
+                      onClick={() => handleOpenWorkflow(policy)}
+                      title={wf ? "Open workflow" : "Start workflow"}
+                    >
+                      <Workflow className="w-3 h-3 mr-1" />Workflow
+                    </Button>
+                    {policy.status !== "renewed" && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-xs text-emerald-700 border-emerald-300 hover:bg-emerald-50"
+                        onClick={() => { setRenewDialog(policy); setNewExpiryDate(""); }}
+                      >
+                        <RefreshCw className="w-3 h-3 mr-1" />Renew
+                      </Button>
+                    )}
+                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => handleEdit(policy)}>
+                      <Pencil className="w-3.5 h-3.5" />
+                    </Button>
+                    <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => deleteMutation.mutate(policy.id)}>
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </Button>
+                  </div>
+                )}
+              </CardHeader>
+              <CardContent className="space-y-3 text-sm">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  {policy.policy_number && (
+                    <div>
+                      <p className="text-xs text-muted-foreground">Policy / CIN #</p>
+                      <p className="font-medium">{policy.policy_number}</p>
+                    </div>
+                  )}
+                  {policy.case_number && (
+                    <div>
+                      <p className="text-xs text-muted-foreground">Case #</p>
+                      <p className="font-medium">{policy.case_number}</p>
+                    </div>
+                  )}
+                  {policy.insurance_start_date && (
+                    <div>
+                      <p className="text-xs text-muted-foreground">Start Date</p>
+                      <p className="font-medium">{format(new Date(policy.insurance_start_date + "T12:00:00"), "MMM d, yyyy")}</p>
+                    </div>
+                  )}
+                  {policy.insurance_expiration_date && (
+                    <div>
+                      <p className="text-xs text-muted-foreground">Expiration Date</p>
+                      <p className="font-medium">{format(new Date(policy.insurance_expiration_date + "T12:00:00"), "MMM d, yyyy")}</p>
+                    </div>
+                  )}
+                </div>
+
+                {/* SSN row — RSC/Executive only, via shared SSNField */}
+                {canViewSSN && (
+                  <SSNField
+                    encrypted={policy.ssn_encrypted}
+                    last4={policy.ssn_last4}
+                    residentId={residentId}
+                    policyId={policy.id}
+                    onSave={async ({ encrypted, last4 }) => {
+                      await base44.entities.InsurancePolicy.update(policy.id, {
+                        ssn_encrypted: encrypted, ssn_last4: last4,
+                      });
+                      qc.invalidateQueries({ queryKey: ["insurance-policies", residentId] });
+                    }}
+                  />
+                )}
+
+                {policy.notes && (
+                  <div>
+                    <p className="text-xs text-muted-foreground mb-1">Notes</p>
+                    <p className="text-sm whitespace-pre-wrap bg-muted/30 rounded p-2">{policy.notes}</p>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          );
+        })}
+      </div>
+
+      {/* Renew Dialog */}
+      <Dialog open={!!renewDialog} onOpenChange={(v) => { if (!v) { setRenewDialog(null); setNewExpiryDate(""); } }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Mark as Renewed</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground">
+              Enter the new expiration date for <span className="font-medium text-foreground">{renewDialog?.policy_name}</span>.
+            </p>
+            <div>
+              <Label>New Expiration Date *</Label>
+              <Input type="date" className="mt-1" value={newExpiryDate} onChange={e => setNewExpiryDate(e.target.value)} />
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Skip Workflow → just record the renewal. For multi-step renewals, use the <span className="font-medium">Workflow</span> button.
+            </p>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => { setRenewDialog(null); setNewExpiryDate(""); }}>Cancel</Button>
+            <Button
+              className="bg-emerald-600 hover:bg-emerald-700 text-white"
+              onClick={() => renewMutation.mutate({ id: renewDialog.id, expiryDate: newExpiryDate, recordWorkflow: true })}
+              disabled={!newExpiryDate || renewMutation.isPending}
+            >
+              {renewMutation.isPending ? "Saving..." : "Confirm Renewal"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Add / Edit Dialog */}
+      <Dialog open={dialogOpen} onOpenChange={(v) => { setDialogOpen(v); if (!v) { setEditing(null); setForm(EMPTY_FORM); } }}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{editing ? "Edit Insurance Policy" : "Add Insurance Policy"}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div>
+              <Label>Policy Name *</Label>
+              <Select value={form.policy_name} onValueChange={v => setForm({ ...form, policy_name: v })}>
+                <SelectTrigger className="mt-1">
+                  <SelectValue placeholder="Select insurance..." />
+                </SelectTrigger>
+                <SelectContent>
+                  {POLICY_OPTIONS.map(opt => (
+                    <SelectItem key={opt} value={opt}>{opt}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {form.policy_name === "Other" && (
+                <Input
+                  className="mt-2"
+                  placeholder="Enter policy name..."
+                  value={form.policy_name_custom}
+                  onChange={e => setForm({ ...form, policy_name_custom: e.target.value })}
+                />
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>Policy / CIN #</Label>
+                <Input className="mt-1" placeholder="Policy number" value={form.policy_number} onChange={e => setForm({ ...form, policy_number: e.target.value })} />
+              </div>
+              <div>
+                <Label>Case # (optional)</Label>
+                <Input className="mt-1" placeholder="Case number" value={form.case_number} onChange={e => setForm({ ...form, case_number: e.target.value })} />
+              </div>
+            </div>
+            {/* SSN management has moved out of the create form — use the SSN row on the policy card after save (Edit button) */}
+            {editing && canViewSSN && (
+              <div>
+                <Label className="text-xs text-muted-foreground">SSN</Label>
+                <SSNField
+                  encrypted={editing.ssn_encrypted}
+                  last4={editing.ssn_last4}
+                  residentId={residentId}
+                  policyId={editing.id}
+                  onSave={async ({ encrypted, last4 }) => {
+                    await base44.entities.InsurancePolicy.update(editing.id, {
+                      ssn_encrypted: encrypted, ssn_last4: last4,
+                    });
+                    setEditing({ ...editing, ssn_encrypted: encrypted, ssn_last4: last4 });
+                    qc.invalidateQueries({ queryKey: ["insurance-policies", residentId] });
+                  }}
+                />
+              </div>
+            )}
+            {!editing && canViewSSN && (
+              <p className="text-xs text-muted-foreground">SSN can be added after the policy is saved, using the secure Edit button on the policy card.</p>
+            )}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>Start Date</Label>
+                <Input type="date" className="mt-1" value={form.insurance_start_date} onChange={e => setForm({ ...form, insurance_start_date: e.target.value })} />
+              </div>
+              <div>
+                <Label>Expiration Date</Label>
+                <Input type="date" className="mt-1" value={form.insurance_expiration_date} onChange={e => setForm({ ...form, insurance_expiration_date: e.target.value })} />
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <Switch checked={form.is_primary} onCheckedChange={v => setForm({ ...form, is_primary: v })} id="is-primary" />
+              <Label htmlFor="is-primary">Primary insurance</Label>
+            </div>
+            <div>
+              <Label>Notes (calls to county, case workers, etc.)</Label>
+              <Textarea className="mt-1 min-h-[90px]" placeholder="Add notes here..." value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
+            <Button onClick={() => saveMutation.mutate(form)} disabled={!form.policy_name.trim() || saveMutation.isPending}>
+              {saveMutation.isPending ? "Saving..." : "Save"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

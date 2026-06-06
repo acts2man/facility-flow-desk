@@ -1,0 +1,45 @@
+{
+  "name": "AccountingCustomer",
+  "type": "object",
+  "properties": {
+    "llc_id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string",
+      "description": "Payer/customer display name"
+    },
+    "canonical_key": {
+      "type": "string",
+      "description": "Lowercase snake_case canonical key"
+    },
+    "payer_type": {
+      "type": "string",
+      "enum": [
+        "medi_cal",
+        "private_pay",
+        "family",
+        "agency",
+        "insurance",
+        "other"
+      ]
+    },
+    "contact_email": {
+      "type": "string"
+    },
+    "contact_phone": {
+      "type": "string"
+    },
+    "qb_customer_id": {
+      "type": "string",
+      "description": "QuickBooks customer ID"
+    },
+    "is_active": {
+      "type": "boolean",
+      "default": true
+    }
+  },
+  "required": [
+    "name"
+  ]
+}

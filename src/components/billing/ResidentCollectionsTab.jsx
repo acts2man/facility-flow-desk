@@ -1,0 +1,612 @@
+import React, { useState, useMemo, useEffect } from "react";
+import { base44 } from "@/api/base44Client";
+import { computePTPStatus } from "@/lib/reportLogic";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { differenceInDays, parseISO, format, isPast } from "date-fns";
+import {
+  Phone, Mail, MessageSquare, Users, Plus, AlertCircle,
+  CheckCircle2, Clock, XCircle, FileText, DollarSign, Calendar
+} from "lucide-react";
+import BillingFiltersBar from "./BillingFiltersBar";
+import { Building2 } from "lucide-react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { useToast } from "@/components/ui/use-toast";
+import { displayActor, resolveCurrentActor } from "@/lib/billingAudit";
+
+const METHOD_LABELS = { phone: "Phone", text: "Text", email: "Email", in_person: "In Person", mail: "Mail", other: "Other" };
+const OUTCOME_LABELS = {
+  no_answer: "No Answer", left_voicemail: "Voicemail", spoke_to_rp: "Spoke to RP",
+  payment_promised: "Payment Promised", payment_received: "Payment Received",
+  disputed: "Disputed", other: "Other",
+};
+const PTP_STATUS_COLORS = {
+  pending: "bg-amber-50 text-amber-700 border-amber-200",
+  kept: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  broken: "bg-red-50 text-red-700 border-red-200",
+  partial: "bg-blue-50 text-blue-700 border-blue-200",
+};
+const fmt = (n) => "$" + (n || 0).toLocaleString("en-US", { minimumFractionDigits: 2 });
+
+function LogActivityDialog({ residentId, collectionCase, onClose, payerAliases }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [form, setForm] = useState({
+    contact_date: format(new Date(), "yyyy-MM-dd"),
+    contact_method: "phone",
+    outcome: "no_answer",
+    amount_collected: "",
+    notes: "",
+    follow_up_date: "",
+  });
+
+  const saveMutation = useMutation({
+    mutationFn: async () => {
+      const user = await resolveCurrentActor(base44);
+      let caseId = collectionCase?.id;
+
+      // Create case if none exists for this resident
+      if (!caseId) {
+        const residents = await base44.entities.Resident.filter({ id: residentId });
+        const resident = residents[0];
+        const newCase = await base44.entities.CollectionCase.create({
+          llc_id: resident?.llc_id || "",
+          facility_id: resident?.assigned_facility_id || undefined,
+          resident_id: residentId,
+          payer_alias_id: collectionCase?.payer_alias_id,
+          payer_name: collectionCase?.payer_name,
+          status: "active",
+        });
+        caseId = newCase.id;
+      }
+
+      await base44.entities.CollectionEffort.create({
+        collection_case_id: caseId,
+        llc_id: collectionCase?.llc_id || "unknown",
+        resident_id: residentId,
+        contact_date: form.contact_date,
+        contact_method: form.contact_method,
+        outcome: form.outcome,
+        amount_collected: form.amount_collected ? parseFloat(form.amount_collected) : 0,
+        notes: form.notes || undefined,
+        performed_by: displayActor(user),
+      });
+
+      if (form.follow_up_date && caseId) {
+        await base44.entities.CollectionCase.update(caseId, {
+          next_follow_up_date: form.follow_up_date,
+          last_attempt_date: form.contact_date,
+          last_attempt_method: form.contact_method,
+          attempt_count: (collectionCase?.attempt_count || 0) + 1,
+        });
+      }
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["collection-cases"] });
+      qc.invalidateQueries({ queryKey: ["resident-collection-efforts", residentId] });
+      toast({ title: "Activity logged" });
+      onClose();
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  return (
+    <Dialog open onOpenChange={onClose}>
+      <DialogContent className="max-w-md">
+        <DialogHeader><DialogTitle>Log Collections Activity</DialogTitle></DialogHeader>
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label className="text-xs">Date</Label>
+              <Input type="date" className="mt-0.5 h-8 text-xs" value={form.contact_date} onChange={e => setForm({ ...form, contact_date: e.target.value })} />
+            </div>
+            <div>
+              <Label className="text-xs">Method</Label>
+              <Select value={form.contact_method} onValueChange={v => setForm({ ...form, contact_method: v })}>
+                <SelectTrigger className="mt-0.5 h-8 text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>{Object.entries(METHOD_LABELS).map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label className="text-xs">Outcome</Label>
+              <Select value={form.outcome} onValueChange={v => setForm({ ...form, outcome: v })}>
+                <SelectTrigger className="mt-0.5 h-8 text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>{Object.entries(OUTCOME_LABELS).map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label className="text-xs">Amount Collected ($)</Label>
+              <Input type="number" step="0.01" placeholder="0.00" className="mt-0.5 h-8 text-xs" value={form.amount_collected} onChange={e => setForm({ ...form, amount_collected: e.target.value })} />
+            </div>
+          </div>
+          <div>
+            <Label className="text-xs">Follow-Up Date (optional)</Label>
+            <Input type="date" className="mt-0.5 h-8 text-xs" value={form.follow_up_date} onChange={e => setForm({ ...form, follow_up_date: e.target.value })} />
+          </div>
+          <div>
+            <Label className="text-xs">Notes</Label>
+            <textarea className="w-full mt-0.5 min-h-[60px] rounded-md border border-input bg-transparent px-3 py-2 text-xs resize-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring" value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} placeholder="Notes..." />
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" size="sm" onClick={onClose}>Cancel</Button>
+          <Button size="sm" onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>
+            {saveMutation.isPending ? "Saving..." : "Log Activity"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// Handles both Create and Edit PTP
+function PTPDialog({ residentId, payerAliases, existingPTP, onClose }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const isEdit = !!existingPTP;
+  const [form, setForm] = useState({
+    payer_alias_id: existingPTP?.payer_alias_id || "",
+    amount: existingPTP?.amount?.toString() || "",
+    promise_date: existingPTP?.promise_date || "",
+    notes: existingPTP?.notes || "",
+  });
+
+  const saveMutation = useMutation({
+    mutationFn: async () => {
+      const user = await resolveCurrentActor(base44);
+      const alias = payerAliases.find(a => a.id === form.payer_alias_id);
+
+      if (isEdit) {
+        await base44.entities.PromiseToPay.update(existingPTP.id, {
+          amount: parseFloat(form.amount),
+          promise_date: form.promise_date,
+          notes: form.notes || undefined,
+          status: "pending", // reset to pending on edit
+        });
+      } else {
+        const existingCases = await base44.entities.CollectionCase.filter({ resident_id: residentId });
+        let collectionCase = existingCases.find(c => c.payer_alias_id === form.payer_alias_id && c.status !== "closed")
+                          || existingCases.find(c => c.status !== "closed")
+                          || existingCases[0];
+        if (!collectionCase) {
+          const residents = await base44.entities.Resident.filter({ id: residentId });
+          const resident = residents[0];
+          collectionCase = await base44.entities.CollectionCase.create({
+            resident_id: residentId,
+            payer_alias_id: form.payer_alias_id,
+            payer_name: alias?.alias || "",
+            llc_id: resident?.llc_id || "",
+            facility_id: resident?.assigned_facility_id || undefined,
+            status: "active",
+            balance_due: parseFloat(form.amount),
+            amount_owed: parseFloat(form.amount),
+          });
+        }
+        await base44.entities.PromiseToPay.create({
+          resident_id: residentId,
+          payer_alias_id: form.payer_alias_id,
+          payer_name: alias?.alias || "",
+          collection_case_id: collectionCase.id,
+          amount: parseFloat(form.amount),
+          promise_date: form.promise_date,
+          status: "pending",
+          notes: form.notes || undefined,
+          created_by: user?.email,
+        });
+      }
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["resident-ptp", residentId] });
+      qc.invalidateQueries({ queryKey: ["report-ptps"] });
+      toast({ title: isEdit ? "Promise updated" : "Promise to Pay recorded" });
+      onClose();
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  return (
+    <Dialog open onOpenChange={onClose}>
+      <DialogContent className="max-w-md">
+        <DialogHeader><DialogTitle>{isEdit ? "Edit Promise to Pay" : "Add Promise to Pay"}</DialogTitle></DialogHeader>
+        <div className="space-y-3">
+          {!isEdit && (
+            <div>
+              <Label className="text-xs">Payer *</Label>
+              <Select value={form.payer_alias_id} onValueChange={v => setForm({ ...form, payer_alias_id: v })}>
+                <SelectTrigger className="mt-0.5 h-8 text-xs"><SelectValue placeholder="Select payer..." /></SelectTrigger>
+                <SelectContent>{payerAliases.map(a => <SelectItem key={a.id} value={a.id}>{a.alias}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+          )}
+          {isEdit && (
+            <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1.5">
+              Editing existing PTP for <strong>{existingPTP.payer_name}</strong> — status will reset to pending.
+            </p>
+          )}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label className="text-xs">Amount Promised ($) *</Label>
+              <Input type="number" step="0.01" className="mt-0.5 h-8 text-xs" value={form.amount} onChange={e => setForm({ ...form, amount: e.target.value })} />
+            </div>
+            <div>
+              <Label className="text-xs">Promise Date *</Label>
+              <Input type="date" className="mt-0.5 h-8 text-xs" value={form.promise_date} onChange={e => setForm({ ...form, promise_date: e.target.value })} />
+            </div>
+          </div>
+          <div>
+            <Label className="text-xs">Notes</Label>
+            <textarea className="w-full mt-0.5 min-h-[50px] rounded-md border border-input bg-transparent px-3 py-2 text-xs resize-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring" value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} placeholder="Optional notes..." />
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" size="sm" onClick={onClose}>Cancel</Button>
+          <Button size="sm" onClick={() => saveMutation.mutate()} disabled={(!isEdit && !form.payer_alias_id) || !form.amount || !form.promise_date || saveMutation.isPending}>
+            {saveMutation.isPending ? "Saving..." : isEdit ? "Update Promise" : "Save Promise"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function EditFollowUpDialog({ activeCase, onClose }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [date, setDate] = useState(activeCase?.next_follow_up_date || "");
+
+  const saveMutation = useMutation({
+    mutationFn: () => base44.entities.CollectionCase.update(activeCase.id, { next_follow_up_date: date || null }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["collection-cases"] });
+      qc.invalidateQueries({ queryKey: ["collection-cases"] });
+      toast({ title: "Follow-up date updated" });
+      onClose();
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  return (
+    <Dialog open onOpenChange={onClose}>
+      <DialogContent className="max-w-xs">
+        <DialogHeader><DialogTitle>Edit Follow-Up Date</DialogTitle></DialogHeader>
+        <div className="space-y-3">
+          <div>
+            <Label className="text-xs">Next Follow-Up Date</Label>
+            <Input type="date" className="mt-1 h-8 text-sm" value={date} onChange={e => setDate(e.target.value)} />
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" size="sm" onClick={onClose}>Cancel</Button>
+          {date && <Button variant="ghost" size="sm" className="text-red-600" onClick={() => { setDate(""); }}>Clear</Button>}
+          <Button size="sm" onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>
+            {saveMutation.isPending ? "Saving..." : "Save"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export default function ResidentCollectionsTab({ residentId, resident, payerFilter = "all", payerOptions = [], onPayerFilterChange, facilityFilter = "all", facilityOptions = [], onFacilityFilterChange, facilityMap = {}, autoOpenLogActivity, autoOpenPTP, onAutoHandled }) {
+  const { toast } = useToast();
+  const qc = useQueryClient();
+  // Use shared payerFilter from parent; fall back to local state for standalone usage
+  const selectedPayerId = payerFilter;
+  const [logActivityOpen, setLogActivityOpen] = useState(false);
+  const [ptpDialogOpen, setPtpDialogOpen] = useState(false);
+  const [editingPTP, setEditingPTP] = useState(null); // null = create, ptp obj = edit
+  const [editFollowUpOpen, setEditFollowUpOpen] = useState(false);
+  const [selectedCase, setSelectedCase] = useState(null);
+
+  // Auto-open dialogs when triggered from InvoiceList
+  useEffect(() => {
+    if (autoOpenLogActivity) { setLogActivityOpen(true); onAutoHandled?.(); }
+  }, [autoOpenLogActivity]);
+
+  useEffect(() => {
+    if (autoOpenPTP) { setEditingPTP(null); setPtpDialogOpen(true); onAutoHandled?.(); }
+  }, [autoOpenPTP]);
+
+  const { data: payerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases"],
+    queryFn: () => base44.entities.PayerAlias.list("alias"),
+  });
+
+  const { data: invoices = [] } = useQuery({
+    queryKey: ["accounting-invoices", "by-resident", residentId],
+    queryFn: () => base44.entities.AccountingInvoice.filter({ resident_id: residentId }, "-date", 100),
+    enabled: !!residentId,
+  });
+
+  const { data: cases = [] } = useQuery({
+    queryKey: ["collection-cases", "by-resident", residentId],
+    queryFn: () => base44.entities.CollectionCase.filter({ resident_id: residentId }, "-created_date", 50),
+    enabled: !!residentId,
+  });
+
+  const { data: efforts = [] } = useQuery({
+    queryKey: ["resident-collection-efforts", residentId],
+    queryFn: () => base44.entities.CollectionEffort.filter({ resident_id: residentId }, "-contact_date", 100),
+    enabled: !!residentId,
+  });
+
+  const { data: ptps = [] } = useQuery({
+    queryKey: ["resident-ptp", residentId],
+    queryFn: () => base44.entities.PromiseToPay.filter({ resident_id: residentId }, "-promise_date", 50),
+    enabled: !!residentId,
+  });
+
+  const { data: payments = [] } = useQuery({
+    queryKey: ["accounting-payments", "by-resident", residentId],
+    queryFn: () => base44.entities.AccountingPayment.filter({ resident_id: residentId }, "-payment_date", 200),
+    enabled: !!residentId,
+  });
+
+  // Payers with open invoices or cases for this resident
+  const relevantPayerIds = useMemo(() => {
+    const ids = new Set();
+    cases.forEach(c => { if (c.payer_alias_id) ids.add(c.payer_alias_id); });
+    return ids;
+  }, [cases]);
+
+  const availablePayers = useMemo(() => {
+    return payerAliases.filter(a => a.active !== false);
+  }, [payerAliases]);
+
+  // Source of truth: collectible open invoices — must match Open Invoices report exactly
+  const openInvoices = useMemo(() =>
+    invoices.filter(i =>
+      ["open", "overdue"].includes(i.status) &&
+      (i.balance || 0) > 0 &&
+      i.invoice_type !== "credit_memo" &&
+      i.status !== "write_off" &&
+      i.status !== "paid" &&
+      (facilityFilter === "all" || i.facility_id === facilityFilter)
+    ),
+    [invoices, facilityFilter]
+  );
+
+  // Filter by selected payer
+  const filteredCases = useMemo(() =>
+    selectedPayerId === "all" ? cases : cases.filter(c => c.payer_alias_id === selectedPayerId),
+    [cases, selectedPayerId]
+  );
+
+  const filteredEfforts = useMemo(() => {
+    if (selectedPayerId === "all") return efforts;
+    const caseIds = new Set(filteredCases.map(c => c.id));
+    return efforts.filter(e => caseIds.has(e.collection_case_id));
+  }, [efforts, filteredCases, selectedPayerId]);
+
+  const filteredPTPs = useMemo(() =>
+    selectedPayerId === "all" ? ptps : ptps.filter(p => p.payer_alias_id === selectedPayerId),
+    [ptps, selectedPayerId]
+  );
+
+  // Summary stats — PTP status is always computed, never read from stored ptp.status
+  const today = format(new Date(), "yyyy-MM-dd");
+  const totalOutstanding = openInvoices.reduce((s, i) => s + (i.balance || 0), 0);
+  const overdueInvoices = openInvoices.filter(i => i.due_date && differenceInDays(new Date(), parseISO(i.due_date)) > 0);
+  const overdueAmount = overdueInvoices.reduce((s, i) => s + (i.balance || 0), 0);
+  const activePTPs = filteredPTPs.filter(p => computePTPStatus(p, payments, today) === "pending");
+  const brokenPTPs = filteredPTPs.filter(p => computePTPStatus(p, payments, today) === "broken");
+  const activeCase = filteredCases.find(c => c.status !== "closed");
+  const nextFollowUp = activeCase?.next_follow_up_date;
+
+  const updatePTPStatus = useMutation({
+    mutationFn: ({ id, status }) => base44.entities.PromiseToPay.update(id, { status }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["resident-ptp", residentId] });
+      toast({ title: "Promise updated" });
+    },
+  });
+
+  return (
+    <div className="space-y-4">
+      {/* Payer + Facility Filter */}
+      <BillingFiltersBar
+        payerOptions={payerOptions}
+        facilityOptions={facilityOptions}
+        payerValue={selectedPayerId}
+        onPayerChange={onPayerFilterChange || (() => {})}
+        facilityValue={facilityFilter}
+        onFacilityChange={onFacilityFilterChange || (() => {})}
+      />
+
+      {/* Summary Cards */}
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+        {[
+          { label: "Total Outstanding", value: fmt(totalOutstanding), color: totalOutstanding > 0 ? "text-red-600" : "text-emerald-600" },
+          { label: "Overdue Amount", value: fmt(overdueAmount), color: overdueAmount > 0 ? "text-red-700 font-bold" : "text-muted-foreground" },
+          { label: "Open Invoices", value: openInvoices.length, color: "text-foreground" },
+          { label: "Next Follow-Up", value: nextFollowUp ? format(parseISO(nextFollowUp), "MMM d") : "—", color: nextFollowUp && isPast(parseISO(nextFollowUp)) ? "text-red-600" : "text-foreground" },
+          { label: "Active Promises", value: activePTPs.length, color: activePTPs.length > 0 ? "text-amber-600" : "text-muted-foreground" },
+          { label: "Broken Promises", value: brokenPTPs.length, color: brokenPTPs.length > 0 ? "text-red-600" : "text-muted-foreground" },
+        ].map(s => (
+          <Card key={s.label}>
+            <CardContent className="p-3 text-center">
+              <p className={`text-lg font-bold ${s.color}`}>{s.value}</p>
+              <p className="text-xs text-muted-foreground mt-0.5">{s.label}</p>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+
+      {/* Quick Actions */}
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" onClick={() => { setSelectedCase(activeCase); setLogActivityOpen(true); }}>
+          <Phone className="w-3.5 h-3.5 mr-1.5" />Log Activity
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => { setEditingPTP(null); setPtpDialogOpen(true); }}>
+          <DollarSign className="w-3.5 h-3.5 mr-1.5" />Add Promise to Pay
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => { setEditFollowUpOpen(true); }}>
+          <Calendar className="w-3.5 h-3.5 mr-1.5" />{nextFollowUp ? "Edit Follow-Up" : "Set Follow-Up"}
+        </Button>
+        {nextFollowUp && (
+          <div className={`flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md border ${isPast(parseISO(nextFollowUp)) ? "bg-red-50 border-red-200 text-red-700" : "bg-amber-50 border-amber-200 text-amber-700"}`}>
+            <Calendar className="w-3.5 h-3.5" />
+            Follow-up: {format(parseISO(nextFollowUp), "MMM d, yyyy")}
+          </div>
+        )}
+      </div>
+
+      <div className="grid lg:grid-cols-2 gap-4">
+        {/* Open Invoices */}
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm flex items-center gap-2">
+              <FileText className="w-4 h-4" />Open Invoices
+              {openInvoices.length > 0 && <Badge className="bg-red-100 text-red-700 border-0 text-xs">{openInvoices.length}</Badge>}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            {openInvoices.length === 0 ? (
+              <p className="text-xs text-muted-foreground text-center py-4">No open invoices.</p>
+            ) : (
+              <div className="space-y-2">
+                {openInvoices.slice(0, 8).map(inv => {
+                  const daysOverdue = inv.due_date ? differenceInDays(new Date(), parseISO(inv.due_date)) : null;
+                  return (
+                    <div key={inv.id} className="flex items-center justify-between py-1.5 px-2 rounded bg-muted/30 text-xs gap-2">
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p className="font-medium">{inv.number || "Draft"}</p>
+                          {inv.facility_id && facilityMap[inv.facility_id] && (
+                            <span className="inline-flex items-center gap-0.5 text-xs text-slate-500 bg-slate-100 border border-slate-200 px-1 py-0 rounded">
+                              <Building2 className="w-2.5 h-2.5" />
+                              {facilityMap[inv.facility_id].home_number ? `#${facilityMap[inv.facility_id].home_number}` : facilityMap[inv.facility_id].name.slice(0, 10)}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-muted-foreground">
+                          {inv.date ? format(parseISO(inv.date), "MMM d, yyyy") : "—"}
+                          {inv.due_date && <span> · Due {format(parseISO(inv.due_date), "MMM d")}</span>}
+                        </p>
+                      </div>
+                      {daysOverdue !== null && daysOverdue > 0 && (
+                        <Badge variant="outline" className="text-xs bg-red-50 text-red-700 border-red-200 shrink-0">
+                          {daysOverdue}d overdue
+                        </Badge>
+                      )}
+                      <span className="font-semibold text-red-700 shrink-0">{fmt(inv.balance)}</span>
+                    </div>
+                  );
+                })}
+                {openInvoices.length > 8 && <p className="text-xs text-muted-foreground text-center">+{openInvoices.length - 8} more</p>}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Promises to Pay */}
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4" />Promises to Pay
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            {filteredPTPs.length === 0 ? (
+              <p className="text-xs text-muted-foreground text-center py-4">No promises recorded.</p>
+            ) : (
+              <div className="space-y-2">
+                {filteredPTPs.map(ptp => {
+                  const computedStatus = computePTPStatus(ptp, payments, today);
+                  return (
+                  <div key={ptp.id} className="flex items-center justify-between py-1.5 px-2 rounded bg-muted/30 text-xs gap-2">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <Badge variant="outline" className={`text-xs ${PTP_STATUS_COLORS[computedStatus] || ""}`}>
+                          {computedStatus}
+                        </Badge>
+                        <span className="text-muted-foreground">{ptp.payer_name}</span>
+                      </div>
+                      <p className="text-muted-foreground mt-0.5">
+                        By {ptp.promise_date ? format(parseISO(ptp.promise_date), "MMM d, yyyy") : "—"}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="font-semibold">{fmt(ptp.amount)}</span>
+                      <Button variant="ghost" size="sm" className="h-6 text-xs px-1.5 text-blue-600 hover:text-blue-700" onClick={() => { setEditingPTP(ptp); setPtpDialogOpen(true); }}>Edit</Button>
+                      {computedStatus === "pending" && (
+                        <div className="flex gap-1">
+                          <Button variant="ghost" size="sm" className="h-6 text-xs px-1.5 text-emerald-600 hover:text-emerald-700" onClick={() => updatePTPStatus.mutate({ id: ptp.id, status: "kept" })}>✓</Button>
+                          <Button variant="ghost" size="sm" className="h-6 text-xs px-1.5 text-red-500 hover:text-red-600" onClick={() => updatePTPStatus.mutate({ id: ptp.id, status: "broken" })}>✗</Button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  );
+                })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Collections Activity Timeline */}
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-sm flex items-center gap-2">
+            <Clock className="w-4 h-4" />Collections Activity
+            {filteredEfforts.length > 0 && <span className="text-xs text-muted-foreground font-normal">({filteredEfforts.length} entries)</span>}
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          {filteredEfforts.length === 0 ? (
+            <p className="text-xs text-muted-foreground text-center py-4">No collections activity logged. Use "Log Activity" above to start tracking.</p>
+          ) : (
+            <div className="space-y-2 max-h-72 overflow-y-auto">
+              {filteredEfforts.map(effort => (
+                <div key={effort.id} className="flex items-start gap-2 px-3 py-2 rounded-lg border text-xs">
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-medium">{effort.contact_date ? format(parseISO(effort.contact_date), "MMM d, yyyy") : "—"}</span>
+                      <Badge variant="outline" className="text-xs py-0">{METHOD_LABELS[effort.contact_method] || effort.contact_method}</Badge>
+                      <span className="text-muted-foreground">{OUTCOME_LABELS[effort.outcome] || effort.outcome}</span>
+                      {effort.amount_collected > 0 && <span className="text-emerald-600 font-medium">{fmt(effort.amount_collected)} collected</span>}
+                    </div>
+                    {effort.notes && <p className="text-muted-foreground mt-0.5 italic">{effort.notes}</p>}
+                    {effort.performed_by && <p className="text-muted-foreground/60 mt-0.5">{effort.performed_by}</p>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Dialogs */}
+      {logActivityOpen && (
+        <LogActivityDialog
+          residentId={residentId}
+          collectionCase={selectedCase}
+          payerAliases={availablePayers}
+          onClose={() => { setLogActivityOpen(false); setSelectedCase(null); }}
+        />
+      )}
+      {ptpDialogOpen && (
+        <PTPDialog
+          residentId={residentId}
+          payerAliases={availablePayers}
+          existingPTP={editingPTP}
+          onClose={() => { setPtpDialogOpen(false); setEditingPTP(null); }}
+        />
+      )}
+      {editFollowUpOpen && activeCase && (
+        <EditFollowUpDialog
+          activeCase={activeCase}
+          onClose={() => setEditFollowUpOpen(false)}
+        />
+      )}
+    </div>
+  );
+}

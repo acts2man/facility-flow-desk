@@ -1,0 +1,400 @@
+import React, { useState, useMemo } from "react";
+import { base44 } from "@/api/base44Client";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { format, parseISO, differenceInCalendarDays, isWeekend } from "date-fns";
+import {
+  AlertTriangle, CheckCircle2, Clock, Filter, Upload,
+  Building2, RefreshCw
+} from "lucide-react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { useToast } from "@/components/ui/use-toast";
+import PageHeader from "@/components/PageHeader";
+
+// Business days elapsed (exclude weekends)
+function businessDaysSince(dateStr) {
+  if (!dateStr) return 0;
+  const start = parseISO(dateStr);
+  const today = new Date();
+  let count = 0;
+  const cur = new Date(start);
+  while (cur < today) {
+    cur.setDate(cur.getDate() + 1);
+    if (!isWeekend(cur)) count++;
+  }
+  return count;
+}
+
+const ESCALATION_THRESHOLD = 1; // business days
+
+export default function PortalSubmissionQueue() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+
+  const [payerFilter, setPayerFilter] = useState("all");
+  const [facilityFilter, setFacilityFilter] = useState("all");
+  const [submitDialog, setSubmitDialog] = useState(null); // invoice object
+  const [confirmRef, setConfirmRef] = useState("");
+  const [confirmNotes, setConfirmNotes] = useState("");
+
+  // Data fetching — direct delivery_status='portal_required' filter (was previously
+  // filtering on delivery_status='not_sent' then narrowing in-memory by alias).
+  const { data: invoices = [], isLoading, refetch } = useQuery({
+    queryKey: ["accounting-invoices", "queue", "portal_required"],
+    queryFn: () => base44.entities.AccountingInvoice.filter({
+      delivery_status: "portal_required",
+    }),
+    refetchInterval: 60000,
+  });
+
+  const { data: payerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases"],
+    queryFn: () => base44.entities.PayerAlias.list("alias"),
+  });
+
+  const { data: residents = [] } = useQuery({
+    queryKey: ["residents", "all"],
+    queryFn: () => base44.entities.Resident.list(),
+  });
+
+  const { data: facilities = [] } = useQuery({
+    queryKey: ["facilities"],
+    queryFn: () => base44.entities.Facility.list(),
+  });
+
+  const { data: billingProfiles = [] } = useQuery({
+    queryKey: ["all-billing-profiles"],
+    queryFn: () => base44.entities.BillingProfile.list(),
+  });
+
+  // Build lookup maps
+  const residentMap = useMemo(() => Object.fromEntries(residents.map(r => [r.id, r])), [residents]);
+  const facilityMap = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f])), [facilities]);
+  const aliasMap = useMemo(() => Object.fromEntries(payerAliases.map(a => [a.id, a])), [payerAliases]);
+  const profileMap = useMemo(() => Object.fromEntries(billingProfiles.map(p => [p.id, p])), [billingProfiles]);
+
+  // Already filtered by delivery_status='portal_required' in the query above;
+  // keep the variable name for downstream consumers.
+  const portalInvoices = invoices;
+
+  // Enrich with computed fields
+  const enriched = useMemo(() => {
+    return portalInvoices.map(inv => {
+      const resident = residentMap[inv.resident_id];
+      const profile = profileMap[inv.billing_profile_id];
+      const alias = aliasMap[inv.payer_alias_id] || (profile ? aliasMap[profile.payer_alias_id] : null);
+      const facility = facilityMap[inv.facility_id] || (resident ? facilityMap[resident.assigned_facility_id] : null);
+      const bizDays = businessDaysSince(inv.created_date || inv.date);
+      const escalated = bizDays > ESCALATION_THRESHOLD;
+
+      return {
+        ...inv,
+        residentName: resident ? `${resident.first_name} ${resident.last_name}` : "—",
+        facilityName: facility?.name || "—",
+        facilityId: facility?.id || null,
+        payerName: alias?.alias || inv.payer_name || "—",
+        payerAliasId: alias?.id || inv.payer_alias_id,
+        bizDays,
+        escalated,
+      };
+    }).sort((a, b) => b.bizDays - a.bizDays);
+  }, [portalInvoices, residentMap, facilityMap, aliasMap, profileMap]);
+
+  // Unique payers / facilities for filter dropdowns
+  const uniquePayers = useMemo(() => {
+    const seen = new Map();
+    enriched.forEach(r => { if (r.payerName !== "—") seen.set(r.payerAliasId || r.payerName, r.payerName); });
+    return [...seen.entries()].map(([id, name]) => ({ id, name }));
+  }, [enriched]);
+
+  const uniqueFacilities = useMemo(() => {
+    const seen = new Map();
+    enriched.forEach(r => { if (r.facilityId) seen.set(r.facilityId, r.facilityName); });
+    return [...seen.entries()].map(([id, name]) => ({ id, name }));
+  }, [enriched]);
+
+  // Apply filters
+  const filtered = useMemo(() => {
+    return enriched.filter(r => {
+      if (payerFilter !== "all" && (r.payerAliasId || r.payerName) !== payerFilter) return false;
+      if (facilityFilter !== "all" && r.facilityId !== facilityFilter) return false;
+      return true;
+    });
+  }, [enriched, payerFilter, facilityFilter]);
+
+  const escalatedCount = filtered.filter(r => r.escalated).length;
+
+  // Submit mutation
+  const submitMutation = useMutation({
+    mutationFn: async ({ invoice, ref, notes }) => {
+      const user = await base44.auth.me();
+      const now = new Date().toISOString();
+      const noteStr = [
+        ref ? `Confirmation #: ${ref}` : null,
+        notes ? notes : null,
+        `Submitted by: ${user.full_name || user.email} on ${format(new Date(), "MMM d, yyyy h:mm a")}`,
+      ].filter(Boolean).join(" | ");
+
+      await base44.entities.AccountingInvoice.update(invoice.id, {
+        delivery_status: "portal_uploaded",
+        delivered_at: now,
+        delivered_by: user.email,
+        delivery_method: "portal_upload",
+        notes: [invoice.notes, noteStr].filter(Boolean).join("\n"),
+        last_edited_by_email: user.email,
+        last_edited_at: now,
+      });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
+      
+      setSubmitDialog(null);
+      setConfirmRef("");
+      setConfirmNotes("");
+      toast({ title: "Marked as submitted" });
+    },
+    onError: err => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const openSubmit = (inv) => {
+    setSubmitDialog(inv);
+    setConfirmRef("");
+    setConfirmNotes("");
+  };
+
+  return (
+    <div>
+      <PageHeader
+        title="Portal Submission Queue"
+        description="Invoices requiring manual upload to payer portals (Kaiser, Alta, Sutter, ILS, CalAIM)"
+      >
+        <Button variant="outline" size="sm" onClick={() => refetch()}>
+          <RefreshCw className="w-3.5 h-3.5 mr-1.5" />Refresh
+        </Button>
+      </PageHeader>
+
+      {/* Escalation banner */}
+      {escalatedCount > 0 && (
+        <div className="mb-4 flex items-center gap-3 px-4 py-3 bg-red-50 border border-red-300 rounded-lg text-red-800">
+          <AlertTriangle className="w-5 h-5 shrink-0 text-red-600" />
+          <div>
+            <p className="font-semibold text-sm">
+              {escalatedCount} invoice{escalatedCount !== 1 ? "s" : ""} overdue for portal submission
+            </p>
+            <p className="text-xs mt-0.5">
+              These invoices have been waiting more than {ESCALATION_THRESHOLD} business days without being marked submitted.
+              A SystemAlert has been generated for the billing supervisor.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Summary cards */}
+      <div className="grid grid-cols-3 gap-4 mb-5">
+        <Card>
+          <CardContent className="p-4">
+            <p className="text-xs text-muted-foreground mb-1">Pending Submission</p>
+            <p className="text-2xl font-bold text-foreground">{filtered.length}</p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-4">
+            <p className="text-xs text-muted-foreground mb-1">Escalated (&gt;{ESCALATION_THRESHOLD} biz days)</p>
+            <p className={`text-2xl font-bold ${escalatedCount > 0 ? "text-red-600" : "text-foreground"}`}>{escalatedCount}</p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-4">
+            <p className="text-xs text-muted-foreground mb-1">Total Amount Pending</p>
+            <p className="text-2xl font-bold text-foreground">
+              ${filtered.reduce((s, r) => s + (r.total || 0), 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </p>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Filters */}
+      <Card className="mb-4">
+        <CardContent className="p-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <Filter className="w-4 h-4 text-muted-foreground shrink-0" />
+            <div className="flex items-center gap-2">
+              <Label className="text-xs whitespace-nowrap">Payer</Label>
+              <Select value={payerFilter} onValueChange={setPayerFilter}>
+                <SelectTrigger className="h-8 w-44 text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Payers</SelectItem>
+                  {uniquePayers.map(p => (
+                    <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex items-center gap-2">
+              <Label className="text-xs whitespace-nowrap">Facility</Label>
+              <Select value={facilityFilter} onValueChange={setFacilityFilter}>
+                <SelectTrigger className="h-8 w-48 text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Facilities</SelectItem>
+                  {uniqueFacilities.map(f => (
+                    <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            {(payerFilter !== "all" || facilityFilter !== "all") && (
+              <Button variant="ghost" size="sm" className="h-8 text-xs" onClick={() => { setPayerFilter("all"); setFacilityFilter("all"); }}>
+                Clear filters
+              </Button>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Queue table */}
+      <Card>
+        <CardContent className="p-0">
+          {isLoading ? (
+            <div className="flex justify-center py-16">
+              <div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+            </div>
+          ) : filtered.length === 0 ? (
+            <div className="py-16 text-center">
+              <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto mb-3" />
+              <p className="text-sm font-medium text-foreground">Queue is clear</p>
+              <p className="text-xs text-muted-foreground mt-1">No portal invoices pending submission.</p>
+            </div>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Resident</TableHead>
+                  <TableHead>Facility</TableHead>
+                  <TableHead>Payer</TableHead>
+                  <TableHead>Invoice #</TableHead>
+                  <TableHead className="text-right">Amount</TableHead>
+                  <TableHead>Period</TableHead>
+                  <TableHead>Generated</TableHead>
+                  <TableHead className="text-center">Days Waiting</TableHead>
+                  <TableHead />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filtered.map(inv => (
+                  <TableRow
+                    key={inv.id}
+                    className={inv.escalated ? "bg-red-50 hover:bg-red-100" : ""}
+                  >
+                    <TableCell>
+                      {inv.escalated ? (
+                        <Badge variant="outline" className="text-xs bg-red-100 text-red-700 border-red-300 flex items-center gap-1 w-fit">
+                          <AlertTriangle className="w-3 h-3" />Overdue
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" className="text-xs bg-amber-50 text-amber-700 border-amber-200 flex items-center gap-1 w-fit">
+                          <Clock className="w-3 h-3" />Pending
+                        </Badge>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-sm font-medium">{inv.residentName}</TableCell>
+                    <TableCell className="text-sm text-muted-foreground">
+                      <div className="flex items-center gap-1">
+                        <Building2 className="w-3 h-3" />
+                        {inv.facilityName}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant="outline" className="text-xs">{inv.payerName}</Badge>
+                    </TableCell>
+                    <TableCell className="text-xs font-mono text-muted-foreground">{inv.number || "—"}</TableCell>
+                    <TableCell className="text-right font-semibold text-sm">
+                      ${(inv.total || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </TableCell>
+                    <TableCell className="text-xs text-muted-foreground">
+                      {inv.period_start && inv.period_end
+                        ? `${inv.period_start} – ${inv.period_end}`
+                        : "—"}
+                    </TableCell>
+                    <TableCell className="text-xs text-muted-foreground">
+                      {inv.date ? format(parseISO(inv.date), "MMM d, yyyy") : "—"}
+                    </TableCell>
+                    <TableCell className="text-center">
+                      <span className={`text-sm font-bold ${inv.escalated ? "text-red-600" : inv.bizDays >= 2 ? "text-amber-600" : "text-foreground"}`}>
+                        {inv.bizDays}d
+                      </span>
+                    </TableCell>
+                    <TableCell>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                        onClick={() => openSubmit(inv)}
+                      >
+                        <Upload className="w-3 h-3 mr-1" />Mark Submitted
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Submit Dialog */}
+      <Dialog open={!!submitDialog} onOpenChange={(open) => { if (!open) setSubmitDialog(null); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Mark as Submitted</DialogTitle>
+          </DialogHeader>
+          {submitDialog && (
+            <div className="space-y-4">
+              <div className="text-sm rounded-md bg-muted/40 border border-border p-3 space-y-1">
+                <p><span className="text-muted-foreground">Resident:</span> <span className="font-medium">{submitDialog.residentName}</span></p>
+                <p><span className="text-muted-foreground">Payer:</span> <span className="font-medium">{submitDialog.payerName}</span></p>
+                <p><span className="text-muted-foreground">Invoice:</span> <span className="font-mono font-medium">{submitDialog.number || submitDialog.id}</span></p>
+                <p><span className="text-muted-foreground">Amount:</span> <span className="font-semibold">${(submitDialog.total || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</span></p>
+              </div>
+              <div>
+                <Label>Confirmation / Reference # <span className="text-muted-foreground text-xs">(optional)</span></Label>
+                <Input
+                  className="mt-1"
+                  placeholder="e.g. MC-2026-00412"
+                  value={confirmRef}
+                  onChange={e => setConfirmRef(e.target.value)}
+                />
+              </div>
+              <div>
+                <Label>Notes <span className="text-muted-foreground text-xs">(optional)</span></Label>
+                <Textarea
+                  className="mt-1 min-h-[72px]"
+                  placeholder="Any additional notes about this submission..."
+                  value={confirmNotes}
+                  onChange={e => setConfirmNotes(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSubmitDialog(null)}>Cancel</Button>
+            <Button
+              className="bg-emerald-600 text-white hover:bg-emerald-700"
+              onClick={() => submitMutation.mutate({ invoice: submitDialog, ref: confirmRef, notes: confirmNotes })}
+              disabled={submitMutation.isPending}
+            >
+              {submitMutation.isPending ? "Saving..." : "Confirm Submission"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

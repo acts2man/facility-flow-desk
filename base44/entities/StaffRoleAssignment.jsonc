@@ -1,0 +1,49 @@
+{
+  "name": "StaffRoleAssignment",
+  "type": "object",
+  "properties": {
+    "staff_id": {
+      "type": "string",
+      "description": "Foreign-key ID referencing a Staff record"
+    },
+    "facility_id": {
+      "type": "string",
+      "description": "Foreign-key ID referencing a Facility record"
+    },
+    "staff_role": {
+      "type": "string",
+      "enum": [
+        "placement_agent",
+        "caregiver",
+        "stationed_administrator",
+        "administrator_overseer",
+        "team_lead",
+        "care_home_director",
+        "office_manager",
+        "accountant",
+        "resident_services_coordinator",
+        "licensee"
+      ],
+      "description": "The role this staff member holds at the given facility"
+    },
+    "is_primary": {
+      "type": "boolean",
+      "default": false,
+      "description": "Whether this is the staff member's primary role assignment"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "active",
+        "inactive"
+      ],
+      "default": "active",
+      "description": "Whether this role assignment is currently active"
+    }
+  },
+  "required": [
+    "staff_id",
+    "facility_id",
+    "staff_role"
+  ]
+}

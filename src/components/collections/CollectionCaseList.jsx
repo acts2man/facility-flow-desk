@@ -1,0 +1,265 @@
+import React, { useState, useMemo } from "react";
+import { format, parseISO, differenceInDays } from "date-fns";
+import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Search } from "lucide-react";
+
+const AGING_BUCKET_WEIGHT = {
+  "120+":   6,
+  "91-120": 5,
+  "61-90":  4,
+  "31-60":  3,
+  "0-30":   2,
+  current:  1,
+};
+
+const STATUS_OPTIONS = [
+  { value: "all",                  label: "All statuses" },
+  { value: "active",               label: "Active" },
+  { value: "payment_plan",         label: "Payment Plan" },
+  { value: "final_demand",         label: "Final Demand" },
+  { value: "sent_to_collections",  label: "Sent to Collections" },
+];
+
+const PRIORITY_OPTIONS = [
+  { value: "all",      label: "All priorities" },
+  { value: "critical", label: "Critical" },
+  { value: "high",     label: "High" },
+  { value: "medium",   label: "Medium" },
+  { value: "low",      label: "Low" },
+];
+
+const AGING_OPTIONS = [
+  { value: "all",     label: "All ages" },
+  { value: "120+",    label: "120+" },
+  { value: "91-120",  label: "91-120" },
+  { value: "61-90",   label: "61-90" },
+  { value: "31-60",   label: "31-60" },
+  { value: "0-30",    label: "0-30" },
+  { value: "current", label: "Current" },
+];
+
+const PTP_OPTIONS = [
+  { value: "all",    label: "All" },
+  { value: "with",   label: "Has PTP" },
+  { value: "broken", label: "Broken PTP" },
+];
+
+const PRIORITY_BADGE = {
+  low:      "bg-gray-100 text-gray-700",
+  medium:   "bg-blue-100 text-blue-700",
+  high:     "bg-orange-100 text-orange-700",
+  critical: "bg-red-100 text-red-700 font-bold",
+};
+
+const STATUS_BADGE = {
+  active:              "bg-blue-100 text-blue-700",
+  payment_plan:        "bg-amber-100 text-amber-800",
+  final_demand:        "bg-orange-100 text-orange-700",
+  sent_to_collections: "bg-red-100 text-red-700",
+};
+
+/**
+ * CollectionCaseList — left rail of the Collections Workspace.
+ *
+ * Default sort prioritises rows that need attention soonest:
+ *   1. Follow-up due today or earlier (overdue follow-ups first)
+ *   2. Broken PTPs
+ *   3. Never contacted (attempt_count = 0, regardless of follow-up date)
+ *   4. Then by aging bucket descending (120+ → current)
+ *   5. Then by balance descending
+ *
+ * "Follow-ups due today only" is an opt-in filter; default OFF so
+ * never-contacted cases with no follow-up date set still appear.
+ */
+export default function CollectionCaseList({
+  cases,
+  residentMap,
+  ptpsByCase,
+  selectedCaseId,
+  onSelectCase,
+}) {
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [agingFilter, setAgingFilter] = useState("all");
+  const [priorityFilter, setPriorityFilter] = useState("all");
+  const [ptpFilter, setPtpFilter] = useState("all");
+  const [payerFilter, setPayerFilter] = useState("all");
+  const [followUpsDueOnly, setFollowUpsDueOnly] = useState(false);
+
+  const today = useMemo(() => format(new Date(), "yyyy-MM-dd"), []);
+
+  // Build the payer dropdown options from the cases currently loaded. We use
+  // distinct payer_name values (denormalized on every CollectionCase) rather
+  // than fetching PayerAlias.list separately — that way the dropdown shows
+  // only payers actually represented in the worklist, and new payers
+  // automatically appear when their first case opens.
+  const payerOptions = useMemo(() => {
+    const names = new Set();
+    for (const c of cases || []) {
+      const n = (c.payer_name || "").trim();
+      if (n) names.add(n);
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [cases]);
+
+  const filteredSorted = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const rows = cases.filter(c => {
+      if (statusFilter !== "all" && c.status !== statusFilter) return false;
+      if (priorityFilter !== "all" && c.priority !== priorityFilter) return false;
+      if (agingFilter !== "all" && c.aging_bucket !== agingFilter) return false;
+      if (payerFilter !== "all" && (c.payer_name || "") !== payerFilter) return false;
+
+      const casePTPs = ptpsByCase[c.id] || [];
+      if (ptpFilter === "with" && casePTPs.length === 0) return false;
+      if (ptpFilter === "broken" && !casePTPs.some(p => p.status === "broken")) return false;
+
+      if (followUpsDueOnly) {
+        if (!c.next_follow_up_date || c.next_follow_up_date > today) return false;
+      }
+
+      if (q) {
+        const r = residentMap[c.resident_id];
+        const residentName = r ? `${r.first_name || ""} ${r.last_name || ""}`.toLowerCase() : "";
+        if (!residentName.includes(q) && !(c.payer_name || "").toLowerCase().includes(q)) return false;
+      }
+      return true;
+    });
+
+    // Sort: follow-up due first, then broken PTP, then never-contacted, then aging
+    const scoreOf = (c) => {
+      let score = 0;
+      const casePTPs = ptpsByCase[c.id] || [];
+      const hasBrokenPTP = casePTPs.some(p => p.status === "broken");
+      const followUpDueOrOverdue = c.next_follow_up_date && c.next_follow_up_date <= today;
+      const neverContacted = (c.attempt_count || 0) === 0;
+
+      if (followUpDueOrOverdue) {
+        // More negative follow-up date difference (more overdue) sorts higher
+        try {
+          const days = differenceInDays(parseISO(today), parseISO(c.next_follow_up_date));
+          score += 100_000 + Math.max(0, days);
+        } catch { score += 100_000; }
+      }
+      if (hasBrokenPTP)    score += 50_000;
+      if (neverContacted)  score += 10_000;
+      score += (AGING_BUCKET_WEIGHT[c.aging_bucket] || 0) * 1_000;
+      score += Math.min(900, Math.round((c.balance_due || 0) / 100));
+      return score;
+    };
+
+    return rows.sort((a, b) => scoreOf(b) - scoreOf(a));
+  }, [cases, search, statusFilter, agingFilter, priorityFilter, ptpFilter, payerFilter, followUpsDueOnly, today, residentMap, ptpsByCase]);
+
+  return (
+    <div className="flex flex-col h-full">
+      {/* Filters */}
+      <div className="p-3 border-b space-y-2 shrink-0">
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <Input className="h-8 pl-7 text-sm" placeholder="Search resident or payer" value={search} onChange={e => setSearch(e.target.value)} />
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <Select value={statusFilter} onValueChange={setStatusFilter}>
+            <SelectTrigger className="h-7 text-xs"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {STATUS_OPTIONS.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Select value={priorityFilter} onValueChange={setPriorityFilter}>
+            <SelectTrigger className="h-7 text-xs"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {PRIORITY_OPTIONS.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Select value={agingFilter} onValueChange={setAgingFilter}>
+            <SelectTrigger className="h-7 text-xs"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {AGING_OPTIONS.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Select value={ptpFilter} onValueChange={setPtpFilter}>
+            <SelectTrigger className="h-7 text-xs"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {PTP_OPTIONS.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
+        <Select value={payerFilter} onValueChange={setPayerFilter}>
+          <SelectTrigger className="h-7 text-xs">
+            <SelectValue placeholder="All payers" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All payers</SelectItem>
+            {payerOptions.map(name => (
+              <SelectItem key={name} value={name}>{name}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <button
+          type="button"
+          onClick={() => setFollowUpsDueOnly(v => !v)}
+          className={`w-full text-xs rounded border py-1 transition-colors ${followUpsDueOnly ? "bg-blue-50 border-blue-300 text-blue-800 font-medium" : "bg-background border-input text-muted-foreground hover:bg-muted"}`}
+        >
+          {followUpsDueOnly ? "Showing: follow-ups due today only" : "Filter: follow-ups due today only"}
+        </button>
+        <p className="text-[11px] text-muted-foreground">{filteredSorted.length} of {cases.length} cases</p>
+      </div>
+
+      {/* List */}
+      <div className="flex-1 overflow-y-auto">
+        {filteredSorted.length === 0 ? (
+          <div className="text-xs text-muted-foreground text-center py-8">No cases match the current filter.</div>
+        ) : (
+          filteredSorted.map(c => {
+            const r = residentMap[c.resident_id];
+            const residentName = r ? `${r.first_name || ""} ${r.last_name || ""}`.trim() || "Unknown resident" : "Unknown resident";
+            const selected = c.id === selectedCaseId;
+            const casePTPs = ptpsByCase[c.id] || [];
+            const hasBrokenPTP = casePTPs.some(p => p.status === "broken");
+
+            let lastContact = "Never contacted";
+            if (c.last_attempt_date) {
+              try {
+                const days = differenceInDays(parseISO(today), parseISO(c.last_attempt_date));
+                lastContact = days <= 0 ? "Today" : `${days}d ago`;
+              } catch { lastContact = c.last_attempt_date; }
+            }
+
+            const fuDueOrOverdue = c.next_follow_up_date && c.next_follow_up_date <= today;
+
+            return (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => onSelectCase(c.id)}
+                className={`w-full text-left px-3 py-2.5 border-b transition-colors ${selected ? "bg-primary/5 border-l-2 border-l-primary" : "hover:bg-muted/30"}`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <span className="text-sm font-medium truncate">{residentName}</span>
+                  <span className="text-sm font-semibold shrink-0">${(c.balance_due || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
+                </div>
+                <div className="flex items-center gap-1 flex-wrap mb-1">
+                  {c.priority && <Badge className={`text-[10px] border-0 ${PRIORITY_BADGE[c.priority] || "bg-gray-100"}`}>{c.priority}</Badge>}
+                  {c.aging_bucket && <Badge variant="outline" className="text-[10px] bg-orange-50 text-orange-700 border-orange-200">{c.aging_bucket}</Badge>}
+                  {c.status && c.status !== "active" && (
+                    <Badge className={`text-[10px] border-0 ${STATUS_BADGE[c.status] || "bg-gray-100"}`}>
+                      {c.status.replace(/_/g, " ")}
+                    </Badge>
+                  )}
+                  {hasBrokenPTP && <Badge className="text-[10px] border-0 bg-red-100 text-red-700">Broken PTP</Badge>}
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                  <span className={(c.attempt_count || 0) === 0 ? "text-red-600 font-medium" : ""}>{lastContact}</span>
+                  <span className={fuDueOrOverdue ? "text-red-600 font-medium" : ""}>{c.next_follow_up_date ? `F/U ${c.next_follow_up_date}` : "No F/U"}</span>
+                </div>
+              </button>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}

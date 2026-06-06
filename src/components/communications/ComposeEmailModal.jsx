@@ -1,0 +1,627 @@
+import React, { useState, useEffect, useMemo, useRef } from "react";
+import { base44 } from "@/api/base44Client";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Loader2, Send, X, Paperclip, Image as ImageIcon, Sparkles } from "lucide-react";
+import { useToast } from "@/components/ui/use-toast";
+import { useAuth, useReadOnlyMode } from "@/lib/AuthContext";
+import { READ_ONLY_MESSAGE } from "@/components/ReadOnlyTooltip";
+import { getDepartmentEmailConfig, DEPARTMENT_EMAIL_CONFIG } from "@/lib/departmentEmailConfig";
+import { useDraftAutoSave } from "@/lib/useDraftAutoSave";
+import RecipientAutocomplete from "./RecipientAutocomplete";
+import RichTextToolbar from "./composer/RichTextToolbar";
+import AttachmentPreviewList from "./composer/AttachmentPreviewList";
+
+export default function ComposeEmailModal({
+  open,
+  onClose,
+  // Active inbox context — drives the default From address.
+  activeInboxType,         // "personal" | "team" | "individual" | "contacts" | "internal"
+  activeDepartmentKey,     // dept key when activeInboxType === "team"
+  activeUser,              // the user whose inbox is selected when activeInboxType === "individual"
+  // Multi-dept users belong to several departments at once. Every one of
+  // those should appear in the From dropdown so they can switch identity
+  // without leaving the compose modal. Active dept stays first/default.
+  extraDepartmentKeys = [],
+  // Legacy props retained for backwards compat with callers that haven't
+  // migrated to the active-inbox API yet.
+  departmentKey,
+  inboxType,
+  assignedTo,
+  // Optional. When the modal is opened from the Drafts folder for a
+  // standalone draft (thread_id is empty), the parent passes the draft
+  // record so the modal can prefill from it and continue editing that
+  // same row. `null` = a fresh Compose; do NOT auto-load any draft.
+  initialDraft = null,
+}) {
+  const { user, actualUser } = useAuth();
+  const isReadOnly = useReadOnlyMode();
+  const { toast } = useToast();
+  const qc = useQueryClient();
+  const editorRef = useRef(null);
+  const fileInputRef = useRef(null);
+  // Separate "insert image" input so the picker filters to images only
+  // — same handleFileSelect on change so the upload + preview flow is
+  // unified.
+  const imageInputRef = useRef(null);
+
+  // Resolve effective active inbox — prefer explicit active props, fall back
+  // to the legacy ones so call sites that haven't been updated still behave
+  // sensibly.
+  const effectiveInboxType = activeInboxType
+    || (inboxType === "team" ? "team" : "personal");
+  const effectiveDepartmentKey = activeDepartmentKey || departmentKey || null;
+
+  const deptConfig = effectiveDepartmentKey ? getDepartmentEmailConfig(effectiveDepartmentKey) : null;
+  const userPersonalFrom = user?.inbox_email || "";
+  const userDisplayName = `${user?.first_name || ""} ${user?.last_name || ""}`.trim() || user?.email || "Sacramento Senior Care";
+
+  const activeUserFrom = activeUser?.inbox_email || "";
+  const activeUserName = activeUser
+    ? (`${activeUser.first_name || ""} ${activeUser.last_name || ""}`.trim() || activeUser.email)
+    : "";
+
+  // The CRITICAL ordering rule: the option matching the currently-selected
+  // inbox must be FIRST in the list, because the default selected From is
+  // `fromOptions[0]`. Previously the user's personal inbox was always first,
+  // so opening Compose from a Department view defaulted to the user's personal
+  // From — that's the bug we're fixing.
+  const fromOptions = useMemo(() => {
+    const opts = [];
+    const seen = new Set();
+
+    function add(opt) {
+      if (!opt || !opt.email) return;
+      const key = opt.email.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      opts.push(opt);
+    }
+
+    if (effectiveInboxType === "team" && deptConfig?.public_email) {
+      add({
+        email: deptConfig.public_email,
+        name: deptConfig.display_name || deptConfig.department_name || "Sacramento Senior Care",
+      });
+    } else if (effectiveInboxType === "individual" && activeUserFrom) {
+      add({ email: activeUserFrom, name: activeUserName });
+    }
+
+    // Always include the current user's personal inbox so they can switch
+    // back to sending from themselves regardless of the active view.
+    if (userPersonalFrom) {
+      add({ email: userPersonalFrom, name: userDisplayName });
+    }
+
+    // If the active view is team but we somehow didn't add a dept option
+    // (unknown department), still fall back to dept config if available.
+    if (deptConfig?.public_email) {
+      add({
+        email: deptConfig.public_email,
+        name: deptConfig.display_name || deptConfig.department_name || "Sacramento Senior Care",
+      });
+    }
+
+    // Multi-dept user's other departments — appended after the active inbox
+    // and personal so the active option remains first/default.
+    for (const key of extraDepartmentKeys) {
+      const cfg = getDepartmentEmailConfig(key);
+      if (cfg?.public_email) {
+        add({
+          email: cfg.public_email,
+          name: cfg.display_name || cfg.department_name || "Sacramento Senior Care",
+        });
+      }
+    }
+
+    if (opts.length === 0) {
+      add({ email: "noreply@sacseniorcarecrm.com", name: "Sacramento Senior Care" });
+    }
+    return opts;
+  }, [
+    effectiveInboxType, deptConfig?.public_email, deptConfig?.display_name, deptConfig?.department_name,
+    activeUserFrom, activeUserName,
+    userPersonalFrom, userDisplayName,
+    // Stringify so identical arrays don't churn the memo.
+    extraDepartmentKeys.join(","),
+  ]);
+
+  const [fromEmail, setFromEmail] = useState(fromOptions[0].email);
+  const [toEmail, setToEmail] = useState("");
+  // Tracks the picked autocomplete record (if any) so the send mutation
+  // can pass a contact_name hint to the backend's upsertContactForEmail.
+  const [matchedRecipient, setMatchedRecipient] = useState(null);
+  const [subject, setSubject] = useState("");
+  const [cc, setCc] = useState("");
+  const [bcc, setBcc] = useState("");
+  const [showCc, setShowCc] = useState(false);
+  const [showBcc, setShowBcc] = useState(false);
+  const [bodyHtml, setBodyHtml] = useState("");
+  const [attachments, setAttachments] = useState([]); // [{ name, url, uploading }]
+
+  const fromName = fromOptions.find(o => o.email === fromEmail)?.name || userDisplayName;
+
+  useEffect(() => {
+    if (open) {
+      setFromEmail(fromOptions[0].email);
+      if (initialDraft) {
+        setToEmail(initialDraft.to_email || "");
+        setSubject(initialDraft.subject || "");
+        setCc(initialDraft.cc || "");
+        setShowCc(!!initialDraft.cc);
+        setBcc(initialDraft.bcc || "");
+        setShowBcc(!!initialDraft.bcc);
+        const html = initialDraft.body_html || "";
+        setBodyHtml(html);
+        if (editorRef.current) editorRef.current.innerHTML = html;
+      } else {
+        setToEmail(""); setSubject(""); setCc(""); setBcc("");
+        setShowCc(false); setShowBcc(false); setBodyHtml("");
+        if (editorRef.current) editorRef.current.innerHTML = "";
+      }
+      setAttachments([]);
+    }
+    // initialDraft.id is the resume signal; ignoring fromOptions identity
+    // would refire this on every From-list memo recomputation.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialDraft?.id]);
+
+  // Standalone Compose drafts: thread_id stays empty, recipient/subject/body
+  // drive the dirty flag. Auto-save kicks in once the user has actually
+  // typed something — an opened-but-untouched Compose never persists.
+  const composeIsDirty = open && (
+    toEmail.trim().length > 0
+    || subject.trim().length > 0
+    || bodyHtml.trim().length > 0
+    || cc.trim().length > 0
+    || bcc.trim().length > 0
+    || attachments.length > 0
+    || !!initialDraft?.id
+  );
+  const { clearDraft: clearComposeDraft } = useDraftAutoSave({
+    enabled: open && !isReadOnly,
+    userId: actualUser?.id,
+    threadId: "",
+    channel: "email",
+    initialDraftId: initialDraft?.id || null,
+    isDirty: composeIsDirty,
+    fields: {
+      toEmail, cc, bcc, subject,
+      bodyHtml,
+      bodyText: "",
+    },
+  });
+
+  function handleClose() {
+    onClose(null);
+  }
+
+  // Run a contentEditable formatting command. Restores focus to the editor and
+  // ensures there's a valid selection inside it before invoking execCommand —
+  // without this, clicking a toolbar button while the caret is elsewhere
+  // (or never placed) silently no-ops because document.execCommand needs a
+  // selection that lives inside an editable region.
+  function execCmd(cmd, value = null) {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.focus();
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || !editor.contains(sel.anchorNode)) {
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      range.collapse(false);
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    }
+    document.execCommand(cmd, false, value);
+    setBodyHtml(editor.innerHTML || "");
+  }
+
+  function getPlainText() {
+    const div = document.createElement("div");
+    div.innerHTML = editorRef.current?.innerHTML || "";
+    return div.textContent || div.innerText || "";
+  }
+
+  async function handleFileSelect(e) {
+    const files = Array.from(e.target.files || []);
+    if (!files.length) return;
+    // Reset input so same file can be selected again
+    e.target.value = "";
+
+    // For images, generate a client-side blob: URL so AttachmentPreviewList
+    // can show a 120px thumbnail immediately while the upload is in flight.
+    const placeholders = files.map(f => ({
+      name: f.name,
+      url: null,
+      uploading: true,
+      previewUrl: f.type?.startsWith("image/") ? URL.createObjectURL(f) : null,
+    }));
+    setAttachments(prev => [...prev, ...placeholders]);
+
+    const startIdx = attachments.length;
+    await Promise.all(files.map(async (file, i) => {
+      try {
+        const { file_url } = await base44.integrations.Core.UploadFile({ file });
+        setAttachments(prev => {
+          const next = [...prev];
+          // Preserve previewUrl so the thumbnail doesn't flicker mid-upload.
+          const prevItem = next[startIdx + i] || {};
+          next[startIdx + i] = { ...prevItem, name: file.name, url: file_url, uploading: false };
+          return next;
+        });
+      } catch (err) {
+        toast({ title: `Failed to upload ${file.name}`, description: err.message, variant: "destructive" });
+        setAttachments(prev => {
+          const dropped = prev[startIdx + i];
+          if (dropped?.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(dropped.previewUrl);
+          return prev.filter((_, idx) => idx !== startIdx + i);
+        });
+      }
+    }));
+  }
+
+  function removeAttachment(idx) {
+    setAttachments(prev => {
+      const removed = prev[idx];
+      if (removed?.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(removed.previewUrl);
+      return prev.filter((_, i) => i !== idx);
+    });
+  }
+
+  const sendMutation = useMutation({
+    mutationFn: async () => {
+      if (!toEmail.trim()) throw new Error("Recipient email is required");
+      if (!subject.trim()) throw new Error("Subject is required");
+      const plainText = getPlainText();
+      if (!plainText.trim()) throw new Error("Message body is required");
+
+      const html = editorRef.current?.innerHTML || plainText;
+      const attachmentUrls = attachments.filter(a => a.url).map(a => a.url);
+
+      // Derive thread fields from the actual From address — NOT from the
+      // active inbox view. A user looking at a department inbox can switch
+      // the From dropdown to their personal address; in that case the
+      // thread is personal and must NOT carry a department badge (Bug 2).
+      const fromLower = (fromEmail || "").toLowerCase().trim();
+      const matchedDeptEntry = Object.entries(DEPARTMENT_EMAIL_CONFIG).find(
+        ([, cfg]) => (cfg.public_email || "").toLowerCase().trim() === fromLower,
+      );
+
+      const threadInboxType = matchedDeptEntry ? "team" : "personal";
+      // Personal threads use the sentinel "personal" (not null) because
+      // CommunicationThread.department_key is a required string in the
+      // schema. All UI gates the badge on inbox_type === "personal", so
+      // the sentinel is invisible.
+      const threadDepartmentKey = matchedDeptEntry ? matchedDeptEntry[0] : "personal";
+      const threadAssignedTo = matchedDeptEntry
+        ? null
+        : (activeUser?.inbox_email && activeUser.inbox_email.toLowerCase().trim() === fromLower
+            ? (activeUser?.id || activeUser?.email || user?.id || null)
+            : (assignedTo || user?.id || user?.email || null));
+
+      console.log(
+        "[Compose] from:", fromEmail,
+        "→ inbox_type:", threadInboxType,
+        "department:", threadDepartmentKey,
+        "assigned_to:", threadAssignedTo,
+      );
+
+      const thread = await base44.entities.CommunicationThread.create({
+        inbox_type: threadInboxType,
+        department_key: threadDepartmentKey,
+        source_channel: "email",
+        subject: subject.trim(),
+        status: "open",
+        assigned_to: threadAssignedTo,
+        last_message_at: new Date().toISOString(),
+      });
+
+      // Diagnostic: confirm the rich-text HTML actually leaves the client
+      // (Bug 2 trace point #1 — see PR description for the full chain).
+      console.log("[Compose] sending bodyHtml:", html);
+      console.log("[Compose] sending bodyText:", plainText);
+      console.log("[Compose] matched recipient:", matchedRecipient);
+
+      await base44.functions.invoke("crmSendMessage", {
+        type: "email",
+        to_email: toEmail.trim(),
+        from_email: fromEmail,
+        from_display_name: fromName,
+        reply_to_email: deptConfig?.reply_to_email || fromEmail,
+        // contact_name feeds the backend's upsertContactForEmail so a fresh
+        // CommunicationContact gets a real name instead of just an email.
+        contact_name: matchedRecipient?.name || undefined,
+        conversation_id: thread.id,
+        thread_id: thread.id,
+        text: plainText.trim(),
+        body_html: html,
+        subject: subject.trim(),
+        cc: cc.trim() || undefined,
+        bcc: bcc.trim() || undefined,
+        attachment_urls: attachmentUrls.length ? attachmentUrls : undefined,
+      });
+
+      return thread;
+    },
+    onSuccess: async (thread) => {
+      toast({ title: "Email sent" });
+      // Standalone draft is now redundant — delete it before the parent
+      // reacts to onClose so the Drafts folder doesn't briefly show a
+      // stale entry.
+      try { await clearComposeDraft(); } catch { /* drafts list reconciles */ }
+      qc.invalidateQueries({ queryKey: ["comm-threads-main"] });
+      qc.invalidateQueries({ queryKey: ["comm-threads-personal"] });
+      qc.invalidateQueries({ queryKey: ["comm-threads-team"] });
+      qc.invalidateQueries({ queryKey: ["communication-drafts", actualUser?.id] });
+      onClose(thread);
+    },
+    onError: (err) => toast({ title: "Failed to send", description: err.message, variant: "destructive" }),
+  });
+
+  if (!open) return null;
+
+  const fieldStyle = {
+    display: "flex", alignItems: "center", gap: "0.5rem",
+    padding: "0.5rem 0.75rem",
+    borderBottom: "1px solid hsl(var(--border) / 0.5)",
+  };
+  const labelStyle = {
+    fontSize: "0.7rem", fontWeight: "600",
+    color: "hsl(var(--muted-foreground))",
+    width: "3.5rem", flexShrink: 0,
+  };
+  const inputStyle = {
+    flex: 1, border: "none", background: "transparent",
+    fontSize: "0.8125rem", outline: "none",
+    color: "hsl(var(--foreground))",
+  };
+  // Composer footer icon-button (Paperclip / Image / Sparkles). Hover
+  // colors are applied via inline onMouseEnter/Leave at the call site so
+  // each button can override (the Sparkles button uses a gold hover).
+  const composerIconBtnStyle = () => ({
+    width: "36px", height: "36px",
+    display: "flex", alignItems: "center", justifyContent: "center",
+    padding: 0,
+    background: "transparent",
+    border: "none",
+    borderRadius: "0.5rem",
+    color: "hsl(var(--muted-foreground))",
+    cursor: "pointer",
+    transition: "background 120ms ease, color 120ms ease",
+  });
+  const toggleBtnStyle = (active) => ({
+    fontSize: "0.65rem", fontWeight: "600",
+    color: active ? "hsl(var(--primary))" : "hsl(var(--muted-foreground))",
+    background: "none", border: "none", cursor: "pointer", padding: "0 0.25rem",
+  });
+  const toolbarBtnStyle = {
+    padding: "0.25rem 0.4rem", borderRadius: "0.25rem", border: "none",
+    background: "transparent", cursor: "pointer", color: "hsl(var(--muted-foreground))",
+    display: "flex", alignItems: "center", justifyContent: "center",
+  };
+
+  return (
+    <div
+      style={{
+        position: "fixed", inset: 0, zIndex: 9999,
+        background: "rgba(0,0,0,0.5)",
+        display: "flex", alignItems: "center", justifyContent: "center",
+      }}
+      onClick={(e) => { if (e.target === e.currentTarget) handleClose(); }}
+    >
+      <div
+        style={{
+          background: "hsl(var(--background))",
+          borderRadius: "0.75rem",
+          boxShadow: "0 20px 60px rgba(0,0,0,0.25)",
+          width: "660px", maxWidth: "95vw",
+          maxHeight: "90vh",
+          display: "flex", flexDirection: "column",
+          overflow: "hidden",
+        }}
+        onClick={e => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div style={{
+          display: "flex", alignItems: "center", justifyContent: "space-between",
+          padding: "1rem 1.25rem 0.75rem",
+          borderBottom: "1px solid hsl(var(--border))",
+          flexShrink: 0,
+        }}>
+          <h2 style={{ fontSize: "1rem", fontWeight: "700", color: "hsl(var(--foreground))", margin: 0 }}>
+            New Email
+          </h2>
+          <button
+            onClick={handleClose}
+            style={{
+              padding: "0.375rem", borderRadius: "0.375rem", border: "none",
+              background: "transparent", cursor: "pointer",
+              color: "hsl(var(--muted-foreground))",
+              display: "flex", alignItems: "center",
+            }}
+          >
+            <X style={{ width: "1rem", height: "1rem" }} />
+          </button>
+        </div>
+
+        {/* Fields */}
+        <div style={{ display: "flex", flexDirection: "column", borderBottom: "1px solid hsl(var(--border))", flexShrink: 0 }}>
+          <div style={{ ...fieldStyle, background: "hsl(var(--muted) / 0.3)" }}>
+            <span style={labelStyle}>From:</span>
+            <select
+              value={fromEmail}
+              onChange={e => setFromEmail(e.target.value)}
+              style={{
+                ...inputStyle,
+                background: "transparent",
+                cursor: "pointer",
+                appearance: "none",
+              }}
+            >
+              {fromOptions.map(opt => (
+                <option key={opt.email} value={opt.email}>
+                  {opt.name} &lt;{opt.email}&gt;
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div style={fieldStyle}>
+            <span style={labelStyle}>To:</span>
+            <RecipientAutocomplete
+              autoFocus
+              value={toEmail}
+              onChange={(v, matched) => { setToEmail(v); setMatchedRecipient(matched); }}
+              inputStyle={inputStyle}
+            />
+            <button onClick={() => setShowCc(s => !s)} style={toggleBtnStyle(showCc)}>CC</button>
+            <button onClick={() => setShowBcc(s => !s)} style={toggleBtnStyle(showBcc)}>BCC</button>
+          </div>
+
+          {showCc && (
+            <div style={fieldStyle}>
+              <span style={labelStyle}>CC:</span>
+              <input type="text" value={cc} onChange={e => setCc(e.target.value)}
+                placeholder="cc@example.com" style={inputStyle} />
+            </div>
+          )}
+
+          {showBcc && (
+            <div style={fieldStyle}>
+              <span style={labelStyle}>BCC:</span>
+              <input type="text" value={bcc} onChange={e => setBcc(e.target.value)}
+                placeholder="bcc@example.com" style={inputStyle} />
+            </div>
+          )}
+
+          <div style={fieldStyle}>
+            <span style={labelStyle}>Subject:</span>
+            <input value={subject} onChange={e => setSubject(e.target.value)}
+              placeholder="Email subject" style={inputStyle} />
+          </div>
+        </div>
+
+        {/* Zone 1 — Rich text formatting toolbar. Theme-aware via the
+            shared component. Paperclip / Image / Sparkles moved to the
+            footer (Zone 4) so this row stays focused on text formatting,
+            matching the inline reply composer redesign. */}
+        <RichTextToolbar onExec={execCmd} />
+
+        {/* Editable body */}
+        <div
+          ref={editorRef}
+          contentEditable
+          suppressContentEditableWarning
+          onInput={() => setBodyHtml(editorRef.current?.innerHTML || "")}
+          data-placeholder="Write your message..."
+          style={{
+            flex: 1, minHeight: "200px", maxHeight: "300px",
+            overflowY: "auto",
+            padding: "0.875rem 1rem",
+            fontSize: "0.875rem", lineHeight: "1.6",
+            color: "hsl(var(--foreground))",
+            outline: "none",
+          }}
+        />
+        <style>{`
+          [data-placeholder]:empty:before {
+            content: attr(data-placeholder);
+            color: hsl(var(--muted-foreground));
+            pointer-events: none;
+          }
+        `}</style>
+
+        {/* Zone 3 — Attachment previews (conditional). Image attachments
+            render as 120px thumbnails via blob URL, non-image as pill chips. */}
+        <AttachmentPreviewList attachments={attachments} onRemove={removeAttachment} />
+
+        {/* Zone 4 — Footer / action toolbar.
+            Left cluster: Paperclip / Image / Sparkles (matches the inline
+            composer's bottom bar so the two surfaces feel like the same
+            UX). Right cluster: Cancel + Send. */}
+        <div style={{
+          display: "flex", alignItems: "center", justifyContent: "space-between",
+          gap: "0.5rem", padding: "0.625rem 1rem",
+          borderTop: "1px solid hsl(var(--border))",
+          background: "hsl(var(--muted)/0.15)",
+          flexShrink: 0,
+        }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.125rem" }}>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              aria-label="Attach file"
+              title="Attach file"
+              style={composerIconBtnStyle()}
+              onMouseEnter={(e) => { e.currentTarget.style.background = "hsl(var(--muted)/0.6)"; e.currentTarget.style.color = "hsl(var(--foreground))"; }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "hsl(var(--muted-foreground))"; }}
+            >
+              <Paperclip style={{ width: "1.125rem", height: "1.125rem" }} />
+            </button>
+            <button
+              type="button"
+              onClick={() => imageInputRef.current?.click()}
+              aria-label="Insert image"
+              title="Insert image"
+              style={composerIconBtnStyle()}
+              onMouseEnter={(e) => { e.currentTarget.style.background = "hsl(var(--muted)/0.6)"; e.currentTarget.style.color = "hsl(var(--foreground))"; }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "hsl(var(--muted-foreground))"; }}
+            >
+              <ImageIcon style={{ width: "1.125rem", height: "1.125rem" }} />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                console.log("[ComposeEmailModal] AI assist clicked");
+                toast({ title: "AI assist coming soon", description: "Suggest replies, summarize threads, polish tone — in development." });
+              }}
+              aria-label="AI assist (Beta)"
+              title="AI assist — coming soon"
+              style={composerIconBtnStyle()}
+              onMouseEnter={(e) => { e.currentTarget.style.background = "rgba(212,175,55,0.10)"; e.currentTarget.style.color = "#d4af37"; }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; e.currentTarget.style.color = "hsl(var(--muted-foreground))"; }}
+            >
+              <Sparkles style={{ width: "1.125rem", height: "1.125rem" }} />
+            </button>
+            <input ref={fileInputRef} type="file" multiple style={{ display: "none" }} onChange={handleFileSelect} />
+            <input ref={imageInputRef} type="file" accept="image/*" multiple style={{ display: "none" }} onChange={handleFileSelect} />
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+            <button
+              onClick={handleClose}
+              style={{
+                padding: "0.5rem 1rem", borderRadius: "0.5rem",
+                border: "1px solid hsl(var(--border))", background: "transparent",
+                fontSize: "0.875rem", cursor: "pointer", color: "hsl(var(--foreground))",
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              onClick={() => { if (!isReadOnly) sendMutation.mutate(); }}
+              disabled={isReadOnly || sendMutation.isPending || !toEmail.trim() || !subject.trim() || !bodyHtml}
+              title={isReadOnly ? READ_ONLY_MESSAGE : undefined}
+              style={{
+                display: "flex", alignItems: "center", gap: "0.5rem",
+                padding: "11px 22px", borderRadius: "0.5rem",
+                minHeight: "44px", minWidth: "96px",
+                background: "hsl(var(--foreground))",
+                color: "hsl(var(--background))",
+                border: "none", fontSize: "0.875rem", fontWeight: "600",
+                cursor: isReadOnly ? "not-allowed" : "pointer",
+                opacity: (isReadOnly || sendMutation.isPending || !toEmail.trim() || !subject.trim() || !bodyHtml) ? 0.5 : 1,
+                transition: "box-shadow 150ms ease, transform 100ms ease",
+              }}
+            >
+              {sendMutation.isPending
+                ? <Loader2 style={{ width: "1rem", height: "1rem", animation: "spin 0.8s linear infinite" }} />
+                : <Send style={{ width: "1rem", height: "1rem" }} />}
+              Send
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

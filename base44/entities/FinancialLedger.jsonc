@@ -1,0 +1,54 @@
+{
+  "name": "FinancialLedger",
+  "type": "object",
+  "properties": {
+    "llc_id": {
+      "type": "string"
+    },
+    "bank_account_id": {
+      "type": "string"
+    },
+    "start_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "transaction_type": {
+      "type": "string"
+    },
+    "amount": {
+      "type": "number"
+    },
+    "reference": {
+      "type": "string"
+    },
+    "resident_id": {
+      "type": "string"
+    },
+    "memo": {
+      "type": "string"
+    },
+    "doc_type": {
+      "type": "string"
+    },
+    "doc_number": {
+      "type": "string"
+    },
+    "account_id": {
+      "type": "string"
+    },
+    "account_name": {
+      "type": "string"
+    },
+    "debit": {
+      "type": "number",
+      "default": 0
+    },
+    "credit": {
+      "type": "number",
+      "default": 0
+    }
+  },
+  "required": [
+    "llc_id"
+  ]
+}

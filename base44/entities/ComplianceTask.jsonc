@@ -1,0 +1,50 @@
+{
+  "name": "ComplianceTask",
+  "type": "object",
+  "properties": {
+    "care_home_id": {
+      "type": "string"
+    },
+    "task_type": {
+      "type": "string"
+    },
+    "client_name": {
+      "type": "string"
+    },
+    "due_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "completed_flag": {
+      "type": "boolean",
+      "default": false
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "completed",
+        "late"
+      ],
+      "default": "pending"
+    },
+    "completed_datetime": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "completed_by": {
+      "type": "string"
+    },
+    "attachments": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "care_home_id",
+    "task_type",
+    "due_date"
+  ]
+}

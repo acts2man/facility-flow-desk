@@ -1,0 +1,16 @@
+{
+  "name": "ResidentTransportationProfile",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string",
+      "description": "FK to Resident \u2014 one profile per resident (1:1)"
+    },
+    "motivcare_zip_on_record": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "resident_id"
+  ]
+}

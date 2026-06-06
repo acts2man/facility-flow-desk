@@ -1,0 +1,53 @@
+{
+  "name": "LLCAuditLog",
+  "type": "object",
+  "properties": {
+    "llc_id": {
+      "type": "string",
+      "description": "LLC this change applies to"
+    },
+    "change_type": {
+      "type": "string",
+      "enum": [
+        "legal_name",
+        "dba_name",
+        "ein",
+        "license_number"
+      ],
+      "description": "What was changed"
+    },
+    "old_value": {
+      "type": "string",
+      "description": "Previous value"
+    },
+    "new_value": {
+      "type": "string",
+      "description": "New value"
+    },
+    "effective_date": {
+      "type": "string",
+      "format": "date",
+      "description": "Date change takes effect"
+    },
+    "changed_by": {
+      "type": "string",
+      "description": "Email of user who made change"
+    },
+    "changed_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Timestamp of change"
+    },
+    "notes": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "llc_id",
+    "change_type",
+    "old_value",
+    "new_value",
+    "changed_by",
+    "changed_at"
+  ]
+}

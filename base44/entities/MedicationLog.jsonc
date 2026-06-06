@@ -1,0 +1,39 @@
+{
+  "name": "MedicationLog",
+  "type": "object",
+  "properties": {
+    "medication_id": {
+      "type": "string"
+    },
+    "resident_id": {
+      "type": "string"
+    },
+    "administered_by": {
+      "type": "string",
+      "description": "Staff name or ID"
+    },
+    "administered_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "given",
+        "missed",
+        "refused"
+      ],
+      "default": "given"
+    },
+    "notes": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "medication_id",
+    "resident_id",
+    "administered_by",
+    "administered_at",
+    "status"
+  ]
+}

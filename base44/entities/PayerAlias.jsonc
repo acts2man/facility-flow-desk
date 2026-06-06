@@ -1,0 +1,195 @@
+{
+  "name": "PayerAlias",
+  "type": "object",
+  "properties": {
+    "alias": {
+      "type": "string",
+      "description": "Display / canonical name for this payer (e.g. 'MasterCare Recuperative')"
+    },
+    "canonical": {
+      "type": "string",
+      "description": "Lowercase snake_case key used internally (e.g. 'mastercare_recuperative')"
+    },
+    "category": {
+      "type": "string",
+      "enum": [
+        "insurance",
+        "government",
+        "private",
+        "other"
+      ]
+    },
+    "active": {
+      "type": "boolean",
+      "default": true
+    },
+    "notes": {
+      "type": "string"
+    },
+    "authorization_required": {
+      "type": "boolean",
+      "default": false,
+      "description": "Whether this payer requires a program authorization with start/end dates"
+    },
+    "auto_renewal_required": {
+      "type": "boolean",
+      "default": false,
+      "description": "If true, authorization renews automatically on a fixed cycle (e.g. Kaiser monthly)"
+    },
+    "renewal_period_months": {
+      "type": "number",
+      "description": "Number of months per authorization period. Used to auto-calculate end date from start date."
+    },
+    "default_rate": {
+      "type": "number",
+      "description": "Default rate pre-filled when this payer is selected in the Activation Wizard."
+    },
+    "rate_type": {
+      "type": "string",
+      "enum": [
+        "daily",
+        "monthly",
+        "flat_period"
+      ]
+    },
+    "rate_locked": {
+      "type": "boolean",
+      "default": false
+    },
+    "billing_type": {
+      "type": "string",
+      "enum": [
+        "calendar_based",
+        "usage_based"
+      ]
+    },
+    "prepaid": {
+      "type": "boolean",
+      "default": false
+    },
+    "proration_allowed": {
+      "type": "boolean",
+      "default": true
+    },
+    "hold_adjustment_type": {
+      "type": "string",
+      "enum": [
+        "none",
+        "recuperative_rules",
+        "long_term_rules",
+        "hospitalization_only",
+        "manual_override"
+      ],
+      "default": "none"
+    },
+    "invoice_schedule": {
+      "type": "string",
+      "enum": [
+        "15th_and_last",
+        "last_day_of_month",
+        "1st_of_month",
+        "20th_of_month",
+        "15th_of_month",
+        "manual",
+        "admission_date_anchored"
+      ]
+    },
+    "invoice_day": {
+      "type": "number"
+    },
+    "billing_period_direction": {
+      "type": "string",
+      "enum": [
+        "forward",
+        "reverse"
+      ]
+    },
+    "billing_calculation_method": {
+      "type": "string",
+      "enum": [
+        "full_month_flat",
+        "daily_rate_by_days",
+        "split_15_50_rule",
+        "prorate_by_days",
+        "manual"
+      ]
+    },
+    "split_15_50_logic": {
+      "type": "boolean",
+      "default": false
+    },
+    "max_invoices": {
+      "type": "number"
+    },
+    "billing_period_days": {
+      "type": "number"
+    },
+    "pause_logic_type": {
+      "type": "string",
+      "enum": [
+        "recuperative_rules",
+        "none",
+        "hospitalization_only",
+        "manual_override"
+      ]
+    },
+    "requires_manual_portal_upload": {
+      "type": "boolean",
+      "default": false
+    },
+    "requires_secondary_profile": {
+      "type": "boolean",
+      "default": false
+    },
+    "alert_bookkeeping_on_generation": {
+      "type": "boolean",
+      "default": false
+    },
+    "manual_only": {
+      "type": "boolean",
+      "default": false
+    },
+    "automation_enabled": {
+      "type": "boolean",
+      "default": false
+    },
+    "payment_terms_days": {
+      "type": "number"
+    },
+    "late_fee_enabled": {
+      "type": "boolean",
+      "default": false
+    },
+    "late_fee_amount": {
+      "type": "number"
+    },
+    "late_fee_days": {
+      "type": "number"
+    },
+    "default_invoice_email": {
+      "type": "string"
+    },
+    "invoice_email": {
+      "type": "string"
+    },
+    "hold_notification_email": {
+      "type": "string"
+    },
+    "notify_for_hold_reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "move_in_notification_email": {
+      "type": "string"
+    },
+    "wrap_packet_submission_email": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "alias",
+    "canonical"
+  ]
+}

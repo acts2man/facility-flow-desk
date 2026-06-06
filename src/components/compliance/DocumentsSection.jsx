@@ -1,0 +1,273 @@
+import React, { useState } from "react";
+import { base44 } from "@/api/base44Client";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Badge } from "@/components/ui/badge";
+import { Upload, FileText, Trash2, ExternalLink } from "lucide-react";
+import { useToast } from "@/components/ui/use-toast";
+import { format } from "date-fns";
+import SensitiveDocLink from "@/components/security/SensitiveDocLink";
+
+// Label map is the source of truth for *rendering* an existing document's
+// badge — it must keep historical keys (form_603/form_604) so legacy records
+// continue to display correctly. The dropdown options are a separate ordered
+// list (DOC_TYPE_OPTIONS) below.
+const DOC_TYPE_LABELS = {
+  lic_602:                       "LIC 602A Physician's Report",
+  lic_603:                       "LIC 603A Resident Appraisal",
+  lic_625:                       "LIC 625 Appraisal/Needs and Services Plan",
+  lic_603_preplacement:          "LIC 603 Pre-Placement Appraisal",
+  lic_604a:                      "LIC 604A Admission Agreement",
+  insurance_card:                "Insurance Card",
+  tb_test:                       "TB Test",
+  house_rules:                   "House Rules",
+  admission_agreement_addendum:  "Admission Agreement Addendum",
+  cheema_packet:                 "Cheema Packet",
+  form_603:                      "Form 603",
+  form_604:                      "Form 604",
+  rate_justification:            "Rate Justification Letter",
+  mc_scorecard:                  "MC Scorecard",
+  discharge_paperwork:           "Discharge Paperwork",
+  poi_charity_letter:            "POI / Charity Letter",
+  loa:                           "LOA / Authorization",
+  sba:                           "SBA (Statement of Benefits Authorization)",
+  recuperative_agreement:        "Recuperative Agreement",
+  other:                         "Other",
+};
+
+// Ordered keys shown in the Upload dialog dropdown. form_603/form_604 are
+// intentionally omitted — they're semantic duplicates of lic_603/lic_604a
+// (see src/lib/trelloClassifier.js mapping "lic 603" → form_603).
+const DOC_TYPE_OPTIONS = [
+  "lic_602",
+  "lic_603",
+  "lic_625",
+  "lic_603_preplacement",
+  "lic_604a",
+  "insurance_card",
+  "tb_test",
+  "house_rules",
+  "admission_agreement_addendum",
+  "cheema_packet",
+  "rate_justification",
+  "mc_scorecard",
+  "discharge_paperwork",
+  "poi_charity_letter",
+  "loa",
+  "sba",
+  "recuperative_agreement",
+  "other",
+];
+
+const DOC_TYPE_COLORS = {
+  lic_602:                       "bg-blue-100 text-blue-700",
+  lic_603:                       "bg-indigo-100 text-indigo-700",
+  lic_625:                       "bg-cyan-100 text-cyan-700",
+  lic_603_preplacement:          "bg-sky-100 text-sky-700",
+  lic_604a:                      "bg-violet-100 text-violet-700",
+  insurance_card:                "bg-blue-100 text-blue-700",
+  tb_test:                       "bg-cyan-100 text-cyan-700",
+  house_rules:                   "bg-yellow-100 text-yellow-700",
+  admission_agreement_addendum:  "bg-fuchsia-100 text-fuchsia-700",
+  cheema_packet:                 "bg-fuchsia-100 text-fuchsia-700",
+  form_603:                      "bg-purple-100 text-purple-700",
+  form_604:                      "bg-purple-100 text-purple-700",
+  rate_justification:            "bg-orange-100 text-orange-700",
+  mc_scorecard:                  "bg-teal-100 text-teal-700",
+  discharge_paperwork:           "bg-red-100 text-red-700",
+  poi_charity_letter:            "bg-lime-100 text-lime-700",
+  loa:                           "bg-emerald-100 text-emerald-700",
+  sba:                           "bg-rose-100 text-rose-700",
+  recuperative_agreement:        "bg-slate-100 text-slate-700",
+  other:                         "bg-gray-100 text-gray-600",
+};
+
+// TODO(uploadResidentDocument-contract): this helper uses the wrong contract
+// for uploadResidentDocument — it sends `residentId`/`fileName`/`mimeType` and
+// reads `file_url`, but the function expects `resident_id`/`filename`/
+// `base64Data` and returns `publicUrl`. See WrapPacketSection.handleFileChange
+// (and ActivationSteps.UploadRow) for the canonical pattern. Fix queued for a
+// follow-up prompt; not in scope for the wrap-packet PR.
+async function uploadFileToSupabase(residentId, file) {
+  const base64Data = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(',')[1]);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+  const response = await base44.functions.invoke('uploadResidentDocument', {
+    resident_id: residentId,
+    filename: file.name,
+    base64Data,
+  });
+  if (!response.data?.publicUrl) throw new Error("Upload failed — no URL returned");
+  return response.data.publicUrl;
+}
+
+export default function DocumentsSection({ residentId }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [open, setOpen] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [form, setForm] = useState({ document_name: "", document_type: "", file: null });
+
+  const { data: documents = [], isLoading } = useQuery({
+    queryKey: ["resident-docs", residentId],
+    queryFn: () => base44.entities.ResidentDocument.filter({ resident_id: residentId }),
+    enabled: !!residentId,
+  });
+
+  const saveMutation = useMutation({
+    mutationFn: async () => {
+      if (!form.document_type) throw new Error("Document type is required.");
+      // Document Name is only a hard requirement for "Other"; for any other
+      // type we fall back to the type's label so saved records always have
+      // a non-empty name.
+      if (form.document_type === "other" && !form.document_name) {
+        throw new Error("Document name is required when type is Other.");
+      }
+      const effectiveName =
+        form.document_name || DOC_TYPE_LABELS[form.document_type] || form.document_type;
+      let file_url = "";
+      if (form.file) {
+        setUploading(true);
+        try {
+          file_url = await uploadFileToSupabase(residentId, form.file);
+        } finally {
+          setUploading(false);
+        }
+      }
+      return base44.entities.ResidentDocument.create({
+        resident_id: residentId,
+        document_type: form.document_type,
+        document_name: effectiveName,
+        file_url,
+        uploaded_at: new Date().toISOString(),
+      });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["resident-docs", residentId] });
+      setOpen(false);
+      setForm({ document_name: "", document_type: "", file: null });
+      toast({ title: "Document uploaded" });
+    },
+    onError: (err) => {
+      setUploading(false);
+      toast({ title: "Upload failed", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (docId) => base44.entities.ResidentDocument.delete(docId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["resident-docs", residentId] });
+      toast({ title: "Document removed" });
+    },
+  });
+
+  const sorted = [...documents].sort((a, b) => new Date(b.uploaded_at || b.created_date) - new Date(a.uploaded_at || a.created_date));
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <div className="flex items-center justify-between">
+          <CardTitle className="text-base">Documents</CardTitle>
+          <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+            <Upload className="w-3.5 h-3.5 mr-1.5" />Upload
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent>
+        {isLoading ? (
+          <p className="text-sm text-muted-foreground">Loading...</p>
+        ) : sorted.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No documents uploaded yet.</p>
+        ) : (
+          <div className="space-y-2">
+            {sorted.map(doc => (
+              <div key={doc.id} className="flex items-center gap-3 py-2 border-b last:border-0">
+                <FileText className="w-4 h-4 text-muted-foreground shrink-0" />
+                <div className="flex-1 min-w-0">
+                  <span className={`inline-block text-xs px-2 py-0.5 rounded-full font-medium ${DOC_TYPE_COLORS[doc.document_type] || "bg-gray-100 text-gray-600"}`}>
+                    {DOC_TYPE_LABELS[doc.document_type] || doc.document_type}
+                  </span>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {doc.uploaded_at ? format(new Date(doc.uploaded_at), "MMM d, yyyy") : "—"}
+                    {doc.uploaded_by && ` · ${doc.uploaded_by}`}
+                  </p>
+                </div>
+                <p className="text-xs text-muted-foreground truncate max-w-[40%] shrink min-w-0 text-right">
+                  {doc.document_name}
+                </p>
+                <div className="flex items-center gap-1 shrink-0">
+                  {doc.file_url && (
+                    <SensitiveDocLink
+                      documentType={doc.document_type}
+                      documentId={doc.id}
+                      residentId={residentId}
+                      fileUrl={doc.file_url}
+                      title="Open document"
+                      className="inline-flex items-center justify-center h-7 w-7 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </SensitiveDocLink>
+                  )}
+                  <Button size="icon" variant="ghost" className="h-7 w-7 text-destructive hover:text-destructive" onClick={() => deleteMutation.mutate(doc.id)}>
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+
+      <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) setForm({ document_name: "", document_type: "", file: null }); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader><DialogTitle>Upload Document</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <Label>Document Type *</Label>
+              <Select value={form.document_type} onValueChange={v => setForm({ ...form, document_type: v })}>
+                <SelectTrigger className="mt-1"><SelectValue placeholder="Select type..." /></SelectTrigger>
+                <SelectContent>
+                  {DOC_TYPE_OPTIONS.map(val => (
+                    <SelectItem key={val} value={val}>{DOC_TYPE_LABELS[val]}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label>Document Name{form.document_type === "other" ? " *" : ""}</Label>
+              <Input
+                className="mt-1"
+                placeholder={
+                  form.document_type && form.document_type !== "other"
+                    ? `Optional — defaults to "${DOC_TYPE_LABELS[form.document_type]}"`
+                    : "e.g. LIC 602 - John Doe"
+                }
+                value={form.document_name}
+                onChange={e => setForm({ ...form, document_name: e.target.value })}
+              />
+            </div>
+            <div>
+              <Label>File (optional)</Label>
+              <Input type="file" className="mt-1 cursor-pointer" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg" onChange={e => setForm({ ...form, file: e.target.files?.[0] || null })} />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button onClick={() => saveMutation.mutate()} disabled={!form.document_type || (form.document_type === "other" && !form.document_name) || saveMutation.isPending || uploading}>
+              {uploading ? "Uploading..." : saveMutation.isPending ? "Saving..." : "Save"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </Card>
+  );
+}

@@ -1,0 +1,31 @@
+{
+  "name": "JournalLine",
+  "type": "object",
+  "properties": {
+    "journal_entry_id": {
+      "type": "string"
+    },
+    "llc_id": {
+      "type": "string"
+    },
+    "account_id": {
+      "type": "string"
+    },
+    "debit": {
+      "type": "number",
+      "default": 0
+    },
+    "credit": {
+      "type": "number",
+      "default": 0
+    },
+    "memo": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "journal_entry_id",
+    "llc_id",
+    "account_id"
+  ]
+}

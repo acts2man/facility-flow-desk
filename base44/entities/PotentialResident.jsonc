@@ -1,0 +1,75 @@
+{
+  "name": "PotentialResident",
+  "type": "object",
+  "properties": {
+    "first_name": {
+      "type": "string"
+    },
+    "last_name": {
+      "type": "string"
+    },
+    "phone": {
+      "type": "string"
+    },
+    "email": {
+      "type": "string"
+    },
+    "gender": {
+      "type": "string",
+      "enum": [
+        "male",
+        "female",
+        "other"
+      ]
+    },
+    "priority": {
+      "type": "string",
+      "enum": [
+        "urgent",
+        "high",
+        "medium",
+        "low"
+      ],
+      "default": "medium"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "new",
+        "contacted",
+        "screening",
+        "ready",
+        "on_hold",
+        "converted",
+        "closed"
+      ],
+      "default": "new"
+    },
+    "facility_target_id": {
+      "type": "string",
+      "description": "ID of the target facility"
+    },
+    "expected_discharge_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "notes": {
+      "type": "string"
+    },
+    "linked_vacancy_resident_id": {
+      "type": "string",
+      "description": "ID of the Resident vacancy they are assigned to fill"
+    },
+    "backfill_assigned_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "backfill_assigned_by": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "first_name",
+    "last_name"
+  ]
+}

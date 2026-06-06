@@ -1,0 +1,42 @@
+{
+  "name": "BackfillPlan",
+  "type": "object",
+  "properties": {
+    "bed_id": {
+      "type": "string",
+      "description": "ID of the bed being vacated"
+    },
+    "outgoing_resident_id": {
+      "type": "string",
+      "description": "ID of the resident moving out"
+    },
+    "incoming_lead_id": {
+      "type": "string",
+      "description": "ID of the lead lined up to take the bed"
+    },
+    "expected_vacancy_date": {
+      "type": "string",
+      "format": "date",
+      "description": "Expected date the bed becomes vacant"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "planned",
+        "pending",
+        "completed",
+        "cancelled"
+      ],
+      "default": "planned"
+    },
+    "notes": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "bed_id",
+    "outgoing_resident_id",
+    "expected_vacancy_date",
+    "status"
+  ]
+}

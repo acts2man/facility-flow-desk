@@ -1,0 +1,62 @@
+{
+  "name": "RevenueLedger",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string",
+      "description": "ID of the resident"
+    },
+    "assignment_id": {
+      "type": "string",
+      "description": "ID of the assignment"
+    },
+    "billing_profile_id": {
+      "type": "string",
+      "description": "ID of the billing profile used"
+    },
+    "amount": {
+      "type": "number",
+      "description": "Charge amount"
+    },
+    "billing_period_start": {
+      "type": "string",
+      "format": "date",
+      "description": "Start of billing period"
+    },
+    "billing_period_end": {
+      "type": "string",
+      "format": "date",
+      "description": "End of billing period"
+    },
+    "entry_type": {
+      "type": "string",
+      "enum": [
+        "profile_rate",
+        "proration",
+        "adjustment",
+        "credit"
+      ],
+      "default": "profile_rate",
+      "description": "Type of ledger entry"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "billed",
+        "paid"
+      ],
+      "default": "pending",
+      "description": "Current status of this ledger entry"
+    }
+  },
+  "required": [
+    "resident_id",
+    "assignment_id",
+    "billing_profile_id",
+    "amount",
+    "billing_period_start",
+    "billing_period_end",
+    "status"
+  ]
+}

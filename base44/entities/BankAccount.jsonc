@@ -1,0 +1,52 @@
+{
+  "name": "BankAccount",
+  "type": "object",
+  "properties": {
+    "llc_id": {
+      "type": "string",
+      "description": "LLC this bank account belongs to"
+    },
+    "account_name": {
+      "type": "string",
+      "description": "Display name (e.g. Golden Heritage \u2014 Wells Fargo)"
+    },
+    "bank_name": {
+      "type": "string",
+      "enum": [
+        "Wells Fargo",
+        "Chase"
+      ],
+      "description": "Bank name"
+    },
+    "account_type": {
+      "type": "string",
+      "enum": [
+        "Checking",
+        "Savings"
+      ],
+      "description": "Type of account"
+    },
+    "last_four": {
+      "type": "string",
+      "description": "Last 4 digits of account number"
+    },
+    "plaid_connected": {
+      "type": "boolean",
+      "default": false,
+      "description": "Whether Plaid sync is enabled"
+    },
+    "active": {
+      "type": "boolean",
+      "default": true
+    },
+    "notes": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "llc_id",
+    "account_name",
+    "bank_name",
+    "account_type"
+  ]
+}

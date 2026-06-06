@@ -1,0 +1,258 @@
+import React, { useMemo, useState } from "react";
+import { base44 } from "@/api/base44Client";
+import { useQuery } from "@tanstack/react-query";
+import { format, parseISO, startOfMonth, endOfMonth } from "date-fns";
+import { Search, Eye, Pencil } from "lucide-react";
+import { Card, CardContent } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+// Dialog used only for TransactionDetailsDialog above
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useToast } from "@/components/ui/use-toast";
+// toast kept for future use
+import PageHeader from "@/components/PageHeader";
+import EmptyState from "@/components/EmptyState";
+import EditCodingModal from "@/components/transactions/EditCodingModal";
+
+function fmt(n) {
+  return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+// Generate list of months from past 24 months
+function getMonthOptions() {
+  const months = [];
+  const now = new Date();
+  for (let i = 0; i < 24; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    months.push({ value: format(d, "yyyy-MM"), label: format(d, "MMM yyyy") });
+  }
+  return months;
+}
+
+function TransactionDetailsDialog({ transaction, allocations, categories, facilities, isOpen, onClose }) {
+  const transactionAllocations = allocations.filter(a => a.bank_transaction_id === transaction.id);
+
+  return (
+    <Dialog open={isOpen} onOpenChange={onClose}>
+      <DialogContent className="max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Transaction Details</DialogTitle>
+        </DialogHeader>
+        <div className="space-y-4">
+          <div className="p-3 bg-muted/30 rounded-md text-sm">
+            <p className="font-medium">{transaction.description}</p>
+            <p className="text-muted-foreground text-xs mt-1">
+              {transaction.transaction_date ? format(parseISO(transaction.transaction_date), "MMM d, yyyy") : ""} · {fmt(transaction.amount)}
+            </p>
+            {transaction.vendor_name && <p className="text-xs mt-1"><span className="font-semibold">Vendor:</span> {transaction.vendor_name}</p>}
+            {transaction.receipt_url && (
+              <p className="text-xs mt-1">
+                <a href={transaction.receipt_url} target="_blank" rel="noopener noreferrer" className="text-primary underline">
+                  View Receipt
+                </a>
+              </p>
+            )}
+          </div>
+
+          <div>
+            <h4 className="text-xs font-semibold mb-2">Allocations</h4>
+            <div className="space-y-2">
+              {transactionAllocations.map((alloc, idx) => {
+                const facility = facilities.find(f => f.id === alloc.facility_id);
+                const category = categories.find(c => c.id === alloc.expense_category_id);
+                return (
+                  <div key={idx} className="p-2 border border-border rounded text-xs bg-muted/20">
+                    <div className="flex justify-between">
+                      <span><span className="font-semibold">Facility:</span> {facility?.name || "—"}</span>
+                      <span className="font-semibold">{fmt(alloc.amount)}</span>
+                    </div>
+                    <div><span className="font-semibold">Category:</span> {category?.name || "—"}</div>
+                    {alloc.notes && <div className="mt-1"><span className="font-semibold">Notes:</span> {alloc.notes}</div>}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+
+export default function CodedTransactions() {
+  const { toast } = useToast();
+
+  const [facilityFilter, setFacilityFilter] = useState("all");
+  const [monthFilter, setMonthFilter] = useState("all");
+  const [vendorSearch, setVendorSearch] = useState("");
+  const [detailsTransaction, setDetailsTransaction] = useState(null);
+  const [editTransaction, setEditTransaction] = useState(null);
+
+  const monthOptions = useMemo(() => getMonthOptions(), []);
+
+  const { data: transactions = [], isLoading } = useQuery({
+    queryKey: ["bank-transactions", "coded"],
+    queryFn: () => base44.entities.BankTransaction.filter({ status: "coded" }, "-transaction_date"),
+  });
+
+  const { data: allocations = [] } = useQuery({
+    queryKey: ["transaction-allocations", "all"],
+    queryFn: () => base44.entities.TransactionAllocation.list("", 10000),
+  });
+
+  const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
+  const { data: categories = [] } = useQuery({ queryKey: ["expense-categories"], queryFn: () => base44.entities.ExpenseCategory.list() });
+  const { data: residents = [] } = useQuery({ queryKey: ["residents", "all"], queryFn: () => base44.entities.Resident.list() });
+  const { data: staff = [] } = useQuery({ queryKey: ["staff"], queryFn: () => base44.entities.Staff.list() });
+
+
+
+  const filtered = useMemo(() => transactions.filter(t => {
+    if (facilityFilter !== "all" && t.facility_id !== facilityFilter) return false;
+    if (monthFilter !== "all") {
+      const txMonth = t.transaction_date?.substring(0, 7);
+      if (txMonth !== monthFilter) return false;
+    }
+    if (vendorSearch) {
+      const q = vendorSearch.toLowerCase();
+      return (t.vendor_name || "").toLowerCase().includes(q) || (t.description || "").toLowerCase().includes(q);
+    }
+    return true;
+  }), [transactions, facilityFilter, monthFilter, vendorSearch]);
+
+  const totalFiltered = useMemo(() =>
+    filtered.reduce((sum, t) => sum + Math.abs(t.amount || 0), 0),
+    [filtered]
+  );
+
+  return (
+    <div>
+      <PageHeader
+        title="Coded Transactions"
+        description={`${filtered.length} transactions · Total: ${fmt(totalFiltered)}`}
+      />
+
+      <div className="flex flex-wrap gap-3 mb-4">
+        <Select value={facilityFilter} onValueChange={setFacilityFilter}>
+          <SelectTrigger className="w-44 h-8 text-xs"><SelectValue placeholder="All Facilities" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Facilities</SelectItem>
+            {[...facilities].sort((a,b) => a.name.localeCompare(b.name)).map(f => (
+              <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <Select value={monthFilter} onValueChange={setMonthFilter}>
+          <SelectTrigger className="w-36 h-8 text-xs"><SelectValue placeholder="All Months" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Months</SelectItem>
+            {monthOptions.map(m => (
+              <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <div className="relative flex-1 min-w-48">
+          <Search className="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-muted-foreground" />
+          <Input
+            placeholder="Search vendor or description..."
+            value={vendorSearch}
+            onChange={e => setVendorSearch(e.target.value)}
+            className="pl-8 h-8 text-xs"
+          />
+        </div>
+      </div>
+
+      <Card>
+        <CardContent className="p-0">
+          {isLoading ? (
+            <div className="flex justify-center py-12">
+              <div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+            </div>
+          ) : filtered.length === 0 ? (
+            <EmptyState icon={Eye} title="No coded transactions" description="Transactions you code will appear here." />
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Date</TableHead>
+                  <TableHead>Description</TableHead>
+                  <TableHead>Vendor</TableHead>
+                  <TableHead className="text-right">Amount</TableHead>
+                  <TableHead>Facility</TableHead>
+                  <TableHead className="w-28">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filtered.map(t => {
+                  const facility = facilities.find(f => f.id === t.facility_id);
+                  return (
+                    <TableRow key={t.id}>
+                      <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+                        {t.transaction_date ? format(parseISO(t.transaction_date), "MMM d, yyyy") : "—"}
+                      </TableCell>
+                      <TableCell className="text-sm max-w-xs truncate">{t.description}</TableCell>
+                      <TableCell>
+                        {t.vendor_name
+                          ? <Badge variant="outline" className="text-xs">{t.vendor_name}</Badge>
+                          : <span className="text-xs text-muted-foreground italic">Not set</span>
+                        }
+                      </TableCell>
+                      <TableCell className="text-right font-semibold text-sm">{fmt(t.amount)}</TableCell>
+                      <TableCell className="text-sm">{facility?.name || "—"}</TableCell>
+                      <TableCell>
+                        <div className="flex items-center gap-1">
+                          <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setDetailsTransaction(t)}>
+                            View
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 text-xs"
+                            onClick={() => setEditTransaction(t)}
+                            title="Edit coding"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      {detailsTransaction && (
+        <TransactionDetailsDialog
+          transaction={detailsTransaction}
+          allocations={allocations}
+          categories={categories}
+          facilities={facilities}
+          isOpen={!!detailsTransaction}
+          onClose={() => setDetailsTransaction(null)}
+        />
+      )}
+
+      {editTransaction && (
+        <EditCodingModal
+          transaction={editTransaction}
+          categories={categories}
+          facilities={facilities}
+          residents={residents}
+          staff={staff}
+          existingAllocations={allocations.filter(a => a.bank_transaction_id === editTransaction.id)}
+          onClose={() => setEditTransaction(null)}
+          onSaved={() => setEditTransaction(null)}
+        />
+      )}
+    </div>
+  );
+}

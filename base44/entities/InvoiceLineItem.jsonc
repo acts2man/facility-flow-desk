@@ -1,0 +1,53 @@
+{
+  "name": "InvoiceLineItem",
+  "type": "object",
+  "properties": {
+    "invoice_id": {
+      "type": "string"
+    },
+    "resident_id": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "charge_type": {
+      "type": "string",
+      "enum": [
+        "room_and_board",
+        "care_service",
+        "prescription_copay",
+        "transportation",
+        "manual_charge",
+        "credit",
+        "other"
+      ],
+      "default": "room_and_board"
+    },
+    "quantity": {
+      "type": "number",
+      "default": 1
+    },
+    "unit_price": {
+      "type": "number"
+    },
+    "amount": {
+      "type": "number"
+    },
+    "period_start": {
+      "type": "string",
+      "format": "date"
+    },
+    "period_end": {
+      "type": "string",
+      "format": "date"
+    }
+  },
+  "required": [
+    "invoice_id",
+    "description",
+    "quantity",
+    "unit_price",
+    "amount"
+  ]
+}

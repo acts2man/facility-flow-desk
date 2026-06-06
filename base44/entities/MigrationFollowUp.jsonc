@@ -1,0 +1,64 @@
+{
+  "name": "MigrationFollowUp",
+  "type": "object",
+  "properties": {
+    "import_batch_id": {
+      "type": "string",
+      "description": "Migration batch this follow-up belongs to"
+    },
+    "category": {
+      "type": "string",
+      "enum": [
+        "vacancy_tracker_no_qb_record",
+        "fuzzy_duplicate_review",
+        "unmatched_facility",
+        "unmatched_llc",
+        "orphan_reference",
+        "other"
+      ],
+      "description": "Type of follow-up item"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "open",
+        "resolved",
+        "dismissed"
+      ],
+      "default": "open"
+    },
+    "subject_name": {
+      "type": "string"
+    },
+    "facility_name": {
+      "type": "string"
+    },
+    "home_number": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "suggested_action": {
+      "type": "string"
+    },
+    "raw_data": {
+      "type": "object",
+      "description": "Full row data from the template tab"
+    },
+    "resolved_by": {
+      "type": "string"
+    },
+    "resolved_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "resolution_notes": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "import_batch_id",
+    "category"
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "name": "LIC602Record",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string"
+    },
+    "expiration_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "active",
+        "expiring_soon",
+        "expired",
+        "renewed"
+      ],
+      "default": "active"
+    },
+    "document_id": {
+      "type": "string",
+      "description": "Links to ResidentDocument"
+    },
+    "document_url": {
+      "type": "string",
+      "description": "Public URL of the uploaded/scanned LIC 602 document"
+    },
+    "renewed_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Timestamp when this record was last renewed with a new document"
+    },
+    "last_alert_sent": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "resident_id",
+    "expiration_date"
+  ]
+}

@@ -1,0 +1,133 @@
+{
+  "name": "MedicalAssessment",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "complete"
+      ],
+      "default": "draft"
+    },
+    "completed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "completed_by": {
+      "type": "string"
+    },
+    "primary_diagnosis": {
+      "type": "string"
+    },
+    "secondary_diagnosis": {
+      "type": "string"
+    },
+    "tertiary_diagnosis": {
+      "type": "string"
+    },
+    "surgical_history": {
+      "type": "string"
+    },
+    "hospitalization_history_12mo": {
+      "type": "string"
+    },
+    "vaccination_flu": {
+      "type": "boolean",
+      "default": false
+    },
+    "vaccination_pneumonia": {
+      "type": "boolean",
+      "default": false
+    },
+    "vaccination_covid": {
+      "type": "boolean",
+      "default": false
+    },
+    "vaccination_tb": {
+      "type": "boolean",
+      "default": false
+    },
+    "tb_test_result": {
+      "type": "string",
+      "enum": [
+        "Negative",
+        "Positive",
+        "Pending"
+      ]
+    },
+    "tb_test_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "lab_glucose": {
+      "type": "string"
+    },
+    "lab_hba1c": {
+      "type": "string"
+    },
+    "lab_bmp": {
+      "type": "string"
+    },
+    "lab_cbc": {
+      "type": "string"
+    },
+    "vital_bp": {
+      "type": "string",
+      "description": "Blood pressure e.g. 120/80"
+    },
+    "vital_pulse": {
+      "type": "number"
+    },
+    "vital_temp": {
+      "type": "number"
+    },
+    "vital_resp_rate": {
+      "type": "number"
+    },
+    "vital_o2_sat": {
+      "type": "number"
+    },
+    "vital_weight": {
+      "type": "number"
+    },
+    "pain_score": {
+      "type": "number",
+      "description": "0\u201310 pain scale"
+    },
+    "pain_location": {
+      "type": "string"
+    },
+    "pain_frequency": {
+      "type": "string"
+    },
+    "skin_assessment_notes": {
+      "type": "string",
+      "description": "Head-to-toe skin assessment \u2014 document all abnormalities"
+    },
+    "current_treatment_orders": {
+      "type": "string"
+    },
+    "dnr_status": {
+      "type": "string",
+      "enum": [
+        "DNR on file",
+        "Full code",
+        "POLST on file"
+      ]
+    },
+    "physician_certification_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "physician_signature": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "resident_id"
+  ]
+}

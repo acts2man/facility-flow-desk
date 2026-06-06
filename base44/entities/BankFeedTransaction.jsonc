@@ -1,0 +1,65 @@
+{
+  "name": "BankFeedTransaction",
+  "type": "object",
+  "properties": {
+    "bank_account_id": {
+      "type": "string",
+      "description": "References BankAccount"
+    },
+    "llc_id": {
+      "type": "string",
+      "description": "LLC this transaction belongs to"
+    },
+    "transaction_date": {
+      "type": "string",
+      "format": "date",
+      "description": "Date of the transaction"
+    },
+    "amount": {
+      "type": "number",
+      "description": "Transaction amount (positive = deposit, negative = expense)"
+    },
+    "description": {
+      "type": "string",
+      "description": "Raw bank description"
+    },
+    "vendor_name": {
+      "type": "string",
+      "description": "Cleaned up vendor name from description"
+    },
+    "transaction_type": {
+      "type": "string",
+      "enum": [
+        "debit",
+        "credit",
+        "transfer"
+      ],
+      "description": "Type of transaction"
+    },
+    "matched": {
+      "type": "boolean",
+      "default": false,
+      "description": "Whether this has been matched to a CRM transaction"
+    },
+    "matched_gl_transaction_id": {
+      "type": "string",
+      "description": "References GeneralLedgerTransaction if matched"
+    },
+    "plaid_transaction_id": {
+      "type": "string",
+      "description": "Plaid transaction ID for deduplication"
+    },
+    "notes": {
+      "type": "string",
+      "description": "Internal notes about this transaction"
+    }
+  },
+  "required": [
+    "bank_account_id",
+    "llc_id",
+    "transaction_date",
+    "amount",
+    "description",
+    "transaction_type"
+  ]
+}

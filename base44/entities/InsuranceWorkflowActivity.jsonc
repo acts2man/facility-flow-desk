@@ -1,0 +1,42 @@
+{
+  "name": "InsuranceWorkflowActivity",
+  "type": "object",
+  "properties": {
+    "workflow_id": {
+      "type": "string",
+      "description": "Linked InsuranceWorkflow ID"
+    },
+    "activity_type": {
+      "type": "string",
+      "enum": [
+        "call_placed",
+        "voicemail_left",
+        "callback_received",
+        "mc382_submitted",
+        "documents_submitted",
+        "case_number_received",
+        "status_change",
+        "reassignment",
+        "custom_note"
+      ]
+    },
+    "notes": {
+      "type": "string"
+    },
+    "attachment_url": {
+      "type": "string"
+    },
+    "metadata": {
+      "type": "object",
+      "description": "Extra structured data (e.g. from_status/to_status for status_change)"
+    },
+    "phone_number_called": {
+      "type": "string",
+      "description": "Phone number entered in the call/voicemail logging modal"
+    }
+  },
+  "required": [
+    "workflow_id",
+    "activity_type"
+  ]
+}

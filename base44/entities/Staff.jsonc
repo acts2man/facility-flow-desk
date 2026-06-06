@@ -1,0 +1,149 @@
+{
+  "name": "Staff",
+  "type": "object",
+  "properties": {
+    "first_name": {
+      "type": "string",
+      "description": "First name"
+    },
+    "last_name": {
+      "type": "string",
+      "description": "Last name"
+    },
+    "full_name": {
+      "type": "string",
+      "description": "Full name (first + last)"
+    },
+    "role": {
+      "type": "string",
+      "enum": [
+        "caregiver",
+        "admin",
+        "manager",
+        "office_manager",
+        "other",
+        "care_home_staff",
+        "care_home_admin",
+        "care_home_director",
+        "placement_agent"
+      ],
+      "default": "caregiver",
+      "description": "Staff role"
+    },
+    "assigned_facility_id": {
+      "type": "string",
+      "description": "Primary assigned facility ID"
+    },
+    "assigned_facility_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "All facility IDs this staff member works at (multi-facility support for 1099 reporting)"
+    },
+    "care_home_assignments": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "List of CareHome IDs this staff member is assigned to"
+    },
+    "user_email": {
+      "type": "string",
+      "description": "Email of linked platform user (if any)"
+    },
+    "phone": {
+      "type": "string",
+      "description": "Phone number"
+    },
+    "email": {
+      "type": "string",
+      "description": "Email address"
+    },
+    "address_street": {
+      "type": "string",
+      "description": "Street address \u2014 used for 1099 reporting"
+    },
+    "address_city": {
+      "type": "string",
+      "description": "City \u2014 used for 1099 reporting"
+    },
+    "address_state": {
+      "type": "string",
+      "description": "State (2-letter code) \u2014 used for 1099 reporting"
+    },
+    "address_zip": {
+      "type": "string",
+      "description": "ZIP code \u2014 used for 1099 reporting"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "active",
+        "inactive",
+        "on_leave"
+      ],
+      "default": "active",
+      "description": "Employment status"
+    },
+    "profile_image_url": {
+      "type": "string",
+      "description": "Public Supabase URL for staff profile photo"
+    },
+    "pay_rate": {
+      "type": "number",
+      "description": "Pay rate amount"
+    },
+    "pay_rate_type": {
+      "type": "string",
+      "enum": [
+        "daily",
+        "monthly"
+      ],
+      "description": "Whether the pay rate is daily or monthly"
+    },
+    "pay_frequency": {
+      "type": "string",
+      "enum": [
+        "biweekly",
+        "semimonthly",
+        "one_time"
+      ],
+      "description": "Pay frequency: biweekly (every 2 weeks), semimonthly (5th and 20th), one_time (single payment)"
+    },
+    "pay_cycle_start_date": {
+      "type": "string",
+      "format": "date",
+      "description": "For biweekly: the start date of the first pay cycle"
+    },
+    "pay_one_time_date": {
+      "type": "string",
+      "format": "date",
+      "description": "For one-time payments: the scheduled payout date"
+    },
+    "tax_id_type": {
+      "type": "string",
+      "enum": [
+        "ssn",
+        "itin",
+        "ein"
+      ],
+      "description": "Type of tax identification number (SSN, ITIN, or EIN) \u2014 used for 1099 reporting"
+    },
+    "tax_id_encrypted": {
+      "type": "string",
+      "description": "Encrypted tax ID number (SSN/ITIN/EIN) \u2014 stored encrypted, never in plaintext"
+    },
+    "tax_id_last4": {
+      "type": "string",
+      "description": "Last 4 digits of tax ID \u2014 stored in plaintext for display/verification purposes"
+    }
+  },
+  "required": [
+    "first_name",
+    "last_name",
+    "role",
+    "assigned_facility_id",
+    "status"
+  ]
+}

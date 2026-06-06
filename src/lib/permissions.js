@@ -1,0 +1,710 @@
+/**
+ * AUTHORITATIVE Role-Based Access Control
+ * Single source of truth for all role permissions and nav access.
+ *
+ * Full-access roles (null = unrestricted):
+ *   executive_director, compliance_manager, app_manager
+ *
+ * Facility-scoped roles (must have UserFacilityAccess entries):
+ *   caregiver, home_admin, home_director
+ *
+ * Domain-scoped roles (all facilities, limited domain):
+ *   accounting_manager, placement_agent
+ */
+
+// ── Role permissions (what each role CAN DO) ─────────────────────────────────
+export const ROLE_PERMISSIONS = {
+  caregiver: [
+    "clock_in_out",
+    "view_own_timesheet",
+    "view_assigned_care_home",
+    "view_residents_basic",
+    "upload_activity_photos",
+    "request_pto",
+  ],
+  home_admin: [
+    // inherits caregiver
+    "clock_in_out",
+    "view_own_timesheet",
+    "view_assigned_care_home",
+    "view_residents_basic",
+    "upload_activity_photos",
+    "request_pto",
+    // home_admin specific
+    "approve_timesheet_edits",
+    "manage_staff_schedules",
+    "verify_compliance_tasks",
+    "view_staff",
+    "view_documents",
+    "view_pto_balances",
+  ],
+  home_director: [
+    // inherits home_admin (all of the above)
+    "clock_in_out",
+    "view_own_timesheet",
+    "view_assigned_care_home",
+    "view_residents_basic",
+    "upload_activity_photos",
+    "request_pto",
+    "approve_timesheet_edits",
+    "manage_staff_schedules",
+    "verify_compliance_tasks",
+    "view_staff",
+    "view_documents",
+    "view_pto_balances",
+    // home_director specific
+    "override_compliance",
+    "publish_schedules",
+    "escalate_incidents",
+    "view_reports",
+    "view_transfers",
+    "view_occupancy",
+    "view_compliance_reports",
+  ],
+  executive_director: [
+    "full_system_access",
+    "view_all_residents",
+    "view_all_compliance",
+    "view_executive_reports",
+  ],
+  office_manager: [
+    "full_system_access",
+    "view_all_residents",
+    "view_all_compliance",
+    "view_executive_reports",
+  ],
+  compliance_manager: [
+    "full_system_access",
+    "view_all_residents",
+    "view_all_compliance",
+    "view_executive_reports",
+    // NOTE: compliance_manager does NOT have payroll access
+  ],
+  accounting_manager: [
+    "view_accounting",
+    "view_resident_billing",
+    "manage_invoices",
+    "manage_payments",
+    "view_collections",
+    "manage_gl",
+    "view_residents_full",
+    "view_wrappacket_status",
+    "view_pending_activations",
+    "manage_insurance",
+    "manage_transportation",
+  ],
+
+  resident_services_coordinator: [
+    // Full billing (same as accounting_manager)
+    "view_accounting",
+    "view_resident_billing",
+    "manage_invoices",
+    "manage_payments",
+    "view_collections",
+    "manage_gl",
+    "manage_insurance",
+    "manage_transportation",
+    // RSC-specific
+    "view_residents_full",
+    "edit_residents",
+    "view_pending_activations",
+    "manage_pending_activations",
+    "view_wrappacket",
+    "upload_wrappacket",
+    "complete_activation_wizard",
+    "view_all_care_homes",
+    "verify_compliance_tasks",
+    "manage_resident_documents",
+    "receive_activation_alerts",
+  ],
+  placement_agent: [
+    "view_leads",
+    "manage_leads",
+    "view_assessments",
+    "create_assessments",
+    "view_care_homes_basic",
+    "view_pipeline",
+    "view_residents_basic",
+  ],
+  app_manager: [
+    "full_system_access",
+    "manage_users",
+    "configure_system_settings",
+  ],
+  it_department: [
+    "full_system_access",
+    "manage_users",
+    "configure_system_settings",
+  ],
+};
+
+export function hasPermission(functionalRole, platformRole, permission, additionalRoles = []) {
+  if (functionalRole === "app_manager" || functionalRole === "it_department") return true;
+  if (functionalRole === "executive_director" || functionalRole === "office_manager" || functionalRole === "compliance_manager") return true;
+  if (!functionalRole && platformRole === "admin") return true;
+  const allRoles = [functionalRole, ...additionalRoles].filter(Boolean);
+  return allRoles.some(role => (ROLE_PERMISSIONS[role] || []).includes(permission));
+}
+
+export function canAccessPath(functionalRole, platformRole, path, additionalRoles = []) {
+  return canAccess(functionalRole, platformRole, path, additionalRoles);
+}
+
+// ── Navigation access per role ────────────────────────────────────────────────
+export const ROLE_NAV_ACCESS = {
+  caregiver: ["/"],
+  care_home_staff: ["/"],
+  care_home_admin: ["/"],
+  care_home_director: ["/"],
+
+  home_admin: ["/"],
+  home_director: ["/"],
+
+  // Full access — null means unrestricted
+  executive_director: null,
+  office_manager: null,
+  // compliance_manager has full nav EXCEPT payroll pages
+  compliance_manager: null,
+  app_manager: null,
+  it_department: null,
+
+  accounting_manager: [
+    "/",
+    "/alerts",
+    "/residents",
+    "/residents/:id",
+    "/billing-profiles",
+    "/billing-profile-audit",
+    "/billing-hierarchy-audit",
+    "/billing-contacts",
+    "/rates-and-fees",
+    "/payer-aliases",
+    "/invoice-automation",
+    "/transactions",
+    "/transaction-reconciliation",
+    "/expense-coding",
+    "/coded-transactions",
+    "/expense-categories",
+    "/vendor-rules",
+    "/check-register",
+    "/payee-matching",
+    "/vendors",
+    "/bulk-vendor-setup",
+    "/finance/recurring",
+    "/finance-revenue",
+    "/finance-collections",
+    "/finance-reconciliation",
+    "/finance-gl",
+    "/finance-reports",
+    "/finance/pl-report",
+    "/finance-export",
+    "/finance-dashboard",
+    "/finance-alerts",
+    "/bank-import",
+    "/profitability",
+    "/bank-accounts",
+    "/bank-connections",
+    "/cardholders",
+    "/daily-operations",
+    "/reports",
+    "/collector-performance",
+    "/executive-overview",
+    "/billing-entity-audit",
+    "/billing-portal-queue",
+    "/manual-delivery-queue",
+    "/test-billing-run",
+    "/LLCList",
+    "/llc-directory",
+    "/facility-directory",
+    "/documents",
+    "/pending-activations",
+    "/communications",
+    "/pcp-override-report",
+    "/crm-documentation",
+  ],
+
+  resident_services_coordinator: [
+    "/",
+    "/alerts",
+    // Placement (all)
+    "/pipeline",
+    "/pending-activations",
+    "/activation/:residentId",
+    "/occupancy",
+    "/facility-matching",
+    "/backfill",
+    "/backfill/:id",
+    "/leads/:id",
+    // Residents (all)
+    "/residents",
+    "/residents/:id",
+    "/assignments",
+    "/roster",
+    "/transfers",
+    // Billing & Finance
+    "/billing-profiles",
+    "/billing-profile-audit",
+    "/billing-hierarchy-audit",
+    "/billing-contacts",
+    "/billing-entity-audit",
+    "/billing-portal-queue",
+    "/manual-delivery-queue",
+    "/rates-and-fees",
+    "/payer-aliases",
+    "/invoice-automation",
+    "/transactions",
+    "/transaction-reconciliation",
+    "/expense-coding",
+    "/coded-transactions",
+    "/expense-categories",
+    "/vendor-rules",
+    "/check-register",
+    "/payee-matching",
+    "/vendors",
+    "/bulk-vendor-setup",
+    "/finance/recurring",
+    "/finance-revenue",
+    "/finance-collections",
+    "/finance-reconciliation",
+    "/finance-gl",
+    "/finance-reports",
+    "/finance/pl-report",
+    "/finance-export",
+    "/finance-dashboard",
+    "/finance-alerts",
+    "/bank-import",
+    "/profitability",
+    "/bank-accounts",
+    "/bank-connections",
+    "/daily-operations",
+    "/reports",
+    "/collector-performance",
+    "/executive-overview",
+    "/pcp-override-report",
+    "/LLCList",
+    "/llc-directory",
+    "/facility-directory",
+    "/documents",
+    // Facilities
+    "/care-home",
+    "/facilities",
+    "/facilities/:id",
+    "/rooms/:id",
+    // Communications
+    "/communications",
+    "/crm-documentation",
+  ],
+
+  placement_agent: [
+    "/",
+    "/pipeline",
+    "/leads/:id",
+    "/residents",
+    "/residents/:id",
+    "/roster",
+    "/assignments",
+    "/occupancy",
+    "/facility-matching",
+    "/backfill",
+    "/backfill/:id",
+    "/facilities",
+    "/facilities/:id",
+    "/care-home",
+    "/rooms/:id",
+    "/documents",
+    "/agent-metrics",
+    "/communications",
+  ],
+};
+
+// System Settings paths — restricted to app_manager / it_department only
+const SYSTEM_SETTINGS_PATHS = new Set([
+  "/AdminUsers",
+  "/user-management",
+  "/RolesPermissions",
+  "/AdminSettings",
+  "/WorkflowBuilder",
+  "/AccountingIntegrations",
+  "/AccountingAuditLog",
+  "/SLAManagement",
+  "/DunningTemplates",
+  "/PendingApprovals",
+  "/AdminToggle",
+  "/DisclaimerSettings",
+  "/automations",
+  "/admin/impersonation-audit",
+]);
+
+// Paths that are restricted to payroll roles (app_manager, it_department, executive_director, office_manager — see canAccessPayroll)
+const PAYROLL_PATHS = new Set([
+  "/payroll-dashboard",
+  "/contractor-disbursement-export",
+]);
+
+// Bank import is a finance-data operation. Tighter than /expense-coding:
+// excludes compliance_manager (audit-only) and it_department (fixes the tool,
+// doesn't operate it). Documented in PR #31 follow-up.
+const BANK_IMPORT_PATHS = new Set([
+  "/bank-import",
+]);
+const BANK_IMPORT_ROLES = new Set([
+  "app_manager",
+  "executive_director",
+  "office_manager",
+  "accounting_manager",
+  "resident_services_coordinator",
+]);
+function canAccessBankImport(functionalRole) {
+  return BANK_IMPORT_ROLES.has(functionalRole);
+}
+
+// Tab access path mappings — which routes are unlocked by each tab grant
+const TAB_ACCESS_PATHS = {
+  "Workforce": [
+    "/staff",
+    "/staff/:id",
+    "/staff-import",
+    "/scheduling",
+    "/timelogs",
+    "/timecard-approval",
+    "/time-off",
+    "/pto-balances",
+    "/contractor-portal",
+    "/training-dashboard",
+    "/attendance-exceptions",
+  ],
+  "Billing": [
+    "/billing-profiles",
+    "/billing-profile-audit",
+    "/billing-hierarchy-audit",
+    "/billing-contacts",
+    "/rates-and-fees",
+    "/payer-aliases",
+    "/invoice-automation",
+    "/billing-entity-audit",
+    "/billing-portal-queue",
+    "/manual-delivery-queue",
+  ],
+  "Finance": [
+    "/transactions",
+    "/transaction-reconciliation",
+    "/expense-coding",
+    "/coded-transactions",
+    "/expense-categories",
+    "/vendor-rules",
+    "/check-register",
+    "/payee-matching",
+    "/vendors",
+    "/bulk-vendor-setup",
+    "/finance/recurring",
+    "/finance-revenue",
+    "/finance-collections",
+    "/finance-reconciliation",
+    "/finance-gl",
+    "/finance-reports",
+    "/finance/pl-report",
+    "/finance-export",
+    "/finance-dashboard",
+    "/finance-alerts",
+    "/bank-import",
+    "/profitability",
+    "/bank-accounts",
+    "/bank-connections",
+    "/cardholders",
+  ],
+  "Compliance": [
+    "/compliance-reports",
+  ],
+  "Communications": [
+    "/communications",
+    "/call-recordings",
+    "/ivr-system",
+    "/crm-documentation",
+  ],
+  "Reports": [
+    "/reports",
+    "/agent-metrics",
+    "/executive-overview",
+    "/collector-performance",
+    "/pcp-override-report",
+    "/transfers-report",
+    "/custom-reports",
+  ],
+  "Documents": [
+    "/documents",
+  ],
+  "Placement": [
+    "/pipeline",
+    "/pending-activations",
+    "/activation/:residentId",
+    "/backfill",
+    "/backfill/:id",
+    "/leads/:id",
+    "/occupancy",
+    "/facility-matching",
+  ],
+  "Residents": [
+    "/residents",
+    "/residents/:id",
+    "/assignments",
+    "/roster",
+    "/transfers",
+  ],
+  "Facilities": [
+    "/facilities",
+    "/facilities/:id",
+    "/care-home",
+    "/bed-lease",
+    "/partner-facilities",
+    "/rooms/:id",
+  ],
+  "System": [
+    "/infrastructure-import",
+    "/bed-cleanup",
+    "/bed-reset",
+    "/resident-import",
+    "/billing-profile-import",
+    "/duplicate-manager",
+    "/resident-photos-import",
+    "/photo-matcher",
+    "/data-audit",
+    "/trello-import",
+    "/trello-import-wizard",
+    "/trello-file-migration",
+    "/test-data-seed",
+    "/qb-migration",
+    "/migration-follow-ups",
+    "/ivr-setup",
+    "/ivr-system",
+    "/ivr-test",
+    "/ivr-webhook",
+  ],
+  "System Settings": [
+    "/AdminUsers",
+    "/user-management",
+    "/RolesPermissions",
+    "/AdminSettings",
+    "/WorkflowBuilder",
+    "/AccountingIntegrations",
+    "/AccountingAuditLog",
+    "/SLAManagement",
+    "/DunningTemplates",
+    "/PendingApprovals",
+    "/AdminToggle",
+    "/DisclaimerSettings",
+    "/automations",
+    "/admin/impersonation-audit",
+    "/LLCList",
+    "/llc-directory",
+    "/facility-directory",
+  ],
+};
+
+// Paths that are restricted to App Manager only (not Executive Director).
+const APP_MANAGER_ONLY_PATHS = new Set([
+  "/admin/impersonation-audit",
+]);
+
+// Paths gated to the IT/Security role and the two roles with full operational visibility.
+// `compliance_manager` is intentionally NOT included.
+const SECURITY_PATHS = new Set([
+  "/security-dashboard",
+  "/security-incidents",
+  "/security-alerts",
+  "/access-reviews",
+  "/hipaa",
+]);
+
+/**
+ * Returns true if the given functional role can access security operations pages.
+ * Only it_department, app_manager, and executive_director are allowed.
+ */
+export function canAccessSecurity(functionalRole) {
+  return (
+    functionalRole === "it_department" ||
+    functionalRole === "app_manager" ||
+    functionalRole === "executive_director"
+  );
+}
+
+/**
+ * Returns true if the given functional role can access payroll data/pages.
+ * app_manager, it_department, executive_director, and office_manager are allowed
+ * (exec + OM both carry full payroll access per policy).
+ */
+export function canAccessPayroll(functionalRole) {
+  return functionalRole === "app_manager" || functionalRole === "it_department" || functionalRole === "executive_director" || functionalRole === "office_manager";
+}
+
+/**
+ * Source-of-truth predicate for SSN reveal/edit access.
+ * Only these functional roles may set a PIN, view, or edit SSNs.
+ * Platform `admin` is a fallback for users not yet assigned a functional role.
+ *
+ * Inline-copied byte-for-byte into each Deno backend function that gates SSN access.
+ * If this changes, update every backend copy (grep for `canAccessSSN`).
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string|null|undefined} platformRole  "admin" | "user"
+ */
+export function canAccessSSN(functionalRole, platformRole) {
+  if (
+    functionalRole === "executive_director" ||
+    functionalRole === "office_manager" ||
+    functionalRole === "accounting_manager" ||
+    functionalRole === "resident_services_coordinator" ||
+    functionalRole === "app_manager" ||
+    functionalRole === "it_department"
+  ) return true;
+  if (!functionalRole && platformRole === "admin") return true;
+  return false;
+}
+
+/**
+ * Source-of-truth predicate for "Swap Beds" access.
+ * Only these functional roles may see the Swap Beds button and call the
+ * swapResidentBedAssignments backend function. Platform `admin` is a fallback
+ * for users not yet assigned a functional role.
+ *
+ * Inline-copied byte-for-byte into base44/functions/swapResidentBedAssignments/entry.ts.
+ * If this changes, update that backend copy too (grep for `canSwapBeds`).
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string|null|undefined} platformRole  "admin" | "user"
+ */
+export function canSwapBeds(functionalRole, platformRole) {
+  if (
+    functionalRole === "app_manager" ||
+    functionalRole === "it_department" ||
+    functionalRole === "executive_director" ||
+    functionalRole === "office_manager" ||
+    functionalRole === "accounting_manager" ||
+    functionalRole === "resident_services_coordinator"
+  ) return true;
+  if (!functionalRole && platformRole === "admin") return true;
+  return false;
+}
+
+/**
+ * Check if a user can access a given path.
+ * @param {string} functionalRole
+ * @param {string} platformRole  "admin" | "user"
+ * @param {string} path
+ * @param {string[]} additionalRoles
+ * @param {string[]} tabAccess - tab names the user has explicit access to
+ */
+export function canAccess(functionalRole, platformRole, path, additionalRoles = [], tabAccess = []) {
+  // Block payroll paths for everyone except app_manager and executive_director
+  if (PAYROLL_PATHS.has(path) && !canAccessPayroll(functionalRole)) return false;
+  // Block app-manager-only paths for everyone else (incl. executive_director).
+  if (APP_MANAGER_ONLY_PATHS.has(path) && functionalRole !== "app_manager" && functionalRole !== "it_department") return false;
+  // Block security paths for everyone except it_department, app_manager, executive_director
+  if (SECURITY_PATHS.has(path) && !canAccessSecurity(functionalRole)) return false;
+  // office_manager has access to system settings (same as executive_director)
+  // Block bank-import paths for everyone except the explicitly-allowed finance roles.
+  if (BANK_IMPORT_PATHS.has(path) && !canAccessBankImport(functionalRole)) return false;
+
+  // Functional role always wins for nav filtering.
+  // Platform "admin" alone does NOT bypass nav — only app_manager functional role does.
+  if (functionalRole === "app_manager" || functionalRole === "it_department") return true;
+  if (functionalRole === "executive_director") return true;
+  if (functionalRole === "office_manager") return true;
+  if (functionalRole === "compliance_manager") return true;
+
+  // No functional role assigned: fall back to platform admin check
+  if (!functionalRole) {
+    if (platformRole === "admin") return true;
+    return path === "/";
+  }
+
+  // Check tab_access grants — if user has explicit tab access, check if path is in that tab
+  if (Array.isArray(tabAccess) && tabAccess.length > 0) {
+    const tabPaths = tabAccess.flatMap(tab => TAB_ACCESS_PATHS[tab] || []);
+    const pathIsInTab = tabPaths.some(allowedPath => {
+      if (allowedPath === path) return true;
+      const pattern = allowedPath.replace(/:[^/]+/g, "[^/]+");
+      return new RegExp(`^${pattern}$`).test(path);
+    });
+    if (pathIsInTab) return true;
+  }
+
+  // Build union of allowed paths from primary + additional roles
+  const allRoles = [functionalRole, ...additionalRoles].filter(Boolean);
+  const allAllowedPaths = allRoles.flatMap(role => ROLE_NAV_ACCESS[role] || []);
+
+  if (allAllowedPaths.length === 0) return path === "/";
+
+  return allAllowedPaths.some(allowedPath => {
+    if (allowedPath === path) return true;
+    const pattern = allowedPath.replace(/:[^/]+/g, "[^/]+");
+    return new RegExp(`^${pattern}$`).test(path);
+  });
+}
+
+/** Default landing page per role */
+export const ROLE_DEFAULT_LANDING = {
+  accounting_manager: "/finance-dashboard",
+  resident_services_coordinator: "/pending-activations",
+  it_department: "/security-dashboard",
+};
+
+/** Roles that have full unrestricted access (no facility filter, no nav filter) */
+export const FULL_ACCESS_ROLES = new Set(["executive_director", "office_manager", "compliance_manager", "app_manager", "it_department"]);
+
+// ── Resident Notes RBAC ──────────────────────────────────────────────────────
+// NOTE ON ROLE NAMING: CLAUDE.md §10 lists "Operations Supervisor" — the code
+// identifier for that role is `office_manager`, which is authoritative here.
+//
+// The five note types. Do NOT add types beyond these five.
+export const NOTE_TYPES = [
+  "care",
+  "billing_general",
+  "billing_collections",
+  "administrative",
+  "internal",
+];
+
+// Explicit read+write matrix (read and write are identical per product decision:
+// any role that can read a note_type can also author it).
+//
+// This is an explicit whitelist. There is NO admin / executive_director / FULL_ACCESS
+// fallthrough — roles not present here (including `compliance_manager`, which IS in
+// FULL_ACCESS_ROLES for nav but is intentionally excluded from Notes, and
+// `it_department`) get NO note access at all. Unlisted role => [].
+const ALL_NOTE_TYPES = Object.freeze([...NOTE_TYPES]);
+export const NOTE_TYPE_MATRIX = Object.freeze({
+  caregiver: ["care"],
+  placement_agent: [], // tab hidden entirely
+  accounting_manager: ALL_NOTE_TYPES,
+  home_admin: ALL_NOTE_TYPES,
+  home_director: ALL_NOTE_TYPES,
+  office_manager: ALL_NOTE_TYPES,
+  executive_director: ALL_NOTE_TYPES,
+  app_manager: ALL_NOTE_TYPES,
+  resident_services_coordinator: ALL_NOTE_TYPES,
+  // compliance_manager: intentionally omitted -> no access (explicit exclusion)
+});
+
+/**
+ * Source-of-truth predicate for resident-note access by type.
+ * Read and write share the same matrix; `action` is accepted for call-site clarity
+ * and future divergence but does not change the result today.
+ *
+ * Inline-copied byte-for-byte into each Deno backend function that gates note
+ * access (snoozeFollowUp, completeFollowUp, reassignFollowUp, requestSnoozeApproval,
+ * softDeleteNote). If this changes, update every backend copy (grep for
+ * `canAccessNoteType`).
+ *
+ * @param {string|null|undefined} role  functional role identifier
+ * @param {string} noteType  one of NOTE_TYPES
+ * @param {"read"|"write"} [action]  accepted for clarity; same matrix either way
+ * @returns {boolean}
+ */
+export function canAccessNoteType(role, noteType, action = "read") {
+  const allowed = NOTE_TYPE_MATRIX[role];
+  if (!allowed) return false;
+  return allowed.includes(noteType);
+}
+
+/** Roles that MUST be scoped to their assigned facilities */
+export const FACILITY_SCOPED_ROLES = new Set(["caregiver", "care_home_staff", "care_home_admin", "care_home_director", "home_admin", "home_director"]);

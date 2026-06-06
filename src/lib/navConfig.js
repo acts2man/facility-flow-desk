@@ -1,0 +1,286 @@
+// Sidebar / drawer navigation config.
+// Extracted from src/components/Layout.jsx during Phase 2 of the mobile build
+// so the mobile drawer and desktop sidebar share a single source of truth.
+//
+// This module exports:
+//   - ALL_NAV_ITEMS, SECURITY_NAV_ITEMS, IT_COMMUNICATIONS_NAV_ITEMS, CAREGIVER_NAV — raw configs
+//   - CARE_HOME_ROLES — Set of functional roles that get the caregiver-specific sidebar
+//   - GROUP_ORDER — canonical ordering for nav groups
+//   - buildNavGroups(functionalRole, platformRole, additionalRoles, tabAccess) — produces the
+//     filtered, grouped nav for a user
+//   - isItemActive(item, location) — whether a given nav item matches the current route
+//
+// No JSX in this file; icons are imported as component references and rendered
+// by whichever surface consumes the config (desktop sidebar, mobile drawer).
+
+import {
+  Building2, Users, Kanban, CalendarCheck2, DollarSign, UserCog, Trash2,
+  CalendarDays, Clock, LayoutDashboard, ShieldCheck, DatabaseZap,
+  ClipboardList, ClipboardCheck, FileText, BarChart2,
+  MapPin, Bed, Briefcase, AlertTriangle, AlertOctagon, Receipt, TrendingUp, Settings,
+  UserCheck, Home, ArrowLeftRight, Shield, LinkIcon, Zap,
+  Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
+  Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen,
+} from "lucide-react";
+import { canAccess, canAccessSecurity } from "@/lib/permissions";
+
+export const ALL_NAV_ITEMS = [
+  { group: null, label: "Dashboard", path: "/", icon: LayoutDashboard },
+
+  { group: "Alerts", label: "All Alerts", path: "/alerts", icon: Bell, badge: "all" },
+  { group: "Alerts", label: "Billing Alerts", path: "/alerts?category=billing", icon: AlertTriangle, badge: "billing" },
+  { group: "Alerts", label: "Finance Alerts", path: "/alerts?category=finance", icon: DollarSign, badge: "finance" },
+  { group: "Alerts", label: "Compliance Alerts", path: "/alerts?category=compliance", icon: ShieldCheck, badge: "compliance" },
+  { group: "Alerts", label: "Insurance Alerts", path: "/alerts?category=insurance", icon: ShieldCheck, badge: "insurance" },
+  { group: "Alerts", label: "Placement Alerts", path: "/alerts?category=placement", icon: AlertTriangle, badge: "placement" },
+  { group: "Alerts", label: "System Alerts", path: "/alerts?category=system", icon: AlertTriangle, badge: "system" },
+
+  { group: "Placement", label: "Placement Pipeline", path: "/pipeline",          icon: Kanban },
+  { group: "Placement", label: "Pending Activations", path: "/pending-activations", icon: AlertTriangle },
+  { group: "Placement", label: "Vacancy Tracker",     path: "/occupancy",         icon: Bed },
+  { group: "Placement", label: "Facility Matching",  path: "/facility-matching", icon: Home },
+  { group: "Placement", label: "Backfill Planning",  path: "/backfill",          icon: CalendarCheck2 },
+
+  { group: "Residents", label: "Resident Directory", path: "/residents",   icon: Users },
+  { group: "Residents", label: "Assignments",        path: "/assignments", icon: ArrowLeftRight },
+  { group: "Residents", label: "Roster",             path: "/roster",      icon: ClipboardList },
+  { group: "Residents", label: "Transfers",          path: "/transfers",   icon: ArrowLeftRight },
+
+  { group: "Facilities", label: "Care Homes",         path: "/facilities",         icon: Building2 },
+  { group: "Facilities", label: "Bed Lease",          path: "/bed-lease",          icon: Briefcase },
+  { group: "Facilities", label: "Partner Facilities", path: "/partner-facilities", icon: MapPin },
+
+  { group: "Workforce", label: "Staff Directory",       path: "/staff",                          icon: UserCog },
+  { group: "Workforce", label: "Scheduling",            path: "/scheduling",                     icon: CalendarDays },
+  { group: "Workforce", label: "Time Clock",            path: "/timelogs",                       icon: Clock },
+  { group: "Workforce", label: "Timecard Approval",     path: "/timecard-approval",              icon: FileText },
+  { group: "Workforce", label: "PTO",                   path: "/time-off",                       icon: UserCheck },
+  { group: "Workforce", label: "PTO Balances",          path: "/pto-balances",                   icon: Clock },
+  { group: "Workforce", label: "Contractors",           path: "/contractor-portal",              icon: Briefcase },
+  { group: "Workforce", label: "Training",              path: "/training-dashboard",             icon: Award },
+  { group: "Workforce", label: "Attendance Exceptions", path: "/attendance-exceptions",          icon: AlertTriangle },
+  { group: "Workforce", label: "Payroll Dashboard",     path: "/payroll-dashboard",              icon: DollarSign },
+  { group: "Workforce", label: "Disbursement Export",   path: "/contractor-disbursement-export", icon: DatabaseZap },
+
+  { group: "System", label: "System Health", path: "/system-health", icon: ShieldCheck },
+  { group: "System", label: "Impersonation Audit", path: "/admin/impersonation-audit", icon: Shield },
+
+  { group: "Billing", label: "Transactions",           path: "/transactions",            icon: Receipt },
+  { group: "Billing", label: "Expense Coding",       path: "/expense-coding",          icon: DollarSign },
+  { group: "Billing", label: "Billing Profiles",     path: "/billing-profiles",        icon: Users },
+  { group: "Billing", label: "Billing Contacts",     path: "/billing-contacts",        icon: Users },
+  { group: "Billing", label: "Rates & Fees",         path: "/rates-and-fees",          icon: TrendingUp },
+  { group: "Billing", label: "Payer Aliases",        path: "/payer-aliases",           icon: LinkIcon },
+  { group: "Billing", label: "Billing Entity Audit", path: "/billing-entity-audit",    icon: ShieldCheck },
+  { group: "Billing", label: "Invoice Automation",   path: "/invoice-automation",      icon: Zap },
+  { group: "Billing", label: "Portal Queue",         path: "/billing-portal-queue",    icon: Upload, deliveryBadge: "portal_required" },
+  { group: "Billing", label: "Manual Delivery Queue", path: "/manual-delivery-queue",  icon: FileText, deliveryBadge: "manual_delivery_required" },
+  { group: "Billing", label: "Test Billing Run",     path: "/test-billing-run",        icon: BarChart2 },
+
+  { group: "Finance", label: "Daily Operations",   path: "/daily-operations",       icon: Zap },
+  { group: "Finance", label: "Finance Dashboard",  path: "/finance-dashboard",      icon: LayoutDashboard },
+  { group: "Finance", label: "Profitability",      path: "/profitability",          icon: TrendingUp },
+  { group: "Finance", label: "Finance Alerts",     path: "/finance-alerts",         icon: AlertTriangle },
+  { group: "Finance", label: "Bank Accounts",      path: "/bank-accounts",          icon: CreditCard },
+  { group: "Finance", label: "Bank Connections",   path: "/bank-connections",       icon: LinkIcon },
+  { group: "Finance", label: "Import Bank CSV",    path: "/bank-import",            icon: Upload },
+  { group: "Finance", label: "Card Holders",       path: "/cardholders",            icon: CreditCard },
+  { group: "Finance", label: "Revenue Ledger",     path: "/finance-revenue",        icon: DollarSign },
+  { group: "Finance", label: "Collections",        path: "/finance-collections",    icon: AlertTriangle },
+  { group: "Finance", label: "Reconciliation",     path: "/transaction-reconciliation", icon: Receipt },
+  { group: "Finance", label: "GL Coding",          path: "/finance-gl",             icon: FileText },
+  { group: "Finance", label: "Financial Reports",  path: "/finance-reports",        icon: BarChart2 },
+  { group: "Finance", label: "Coded Transactions", path: "/coded-transactions",     icon: CheckCircle },
+  { group: "Finance", label: "Expense Categories", path: "/expense-categories",     icon: DollarSign },
+  { group: "Finance", label: "Vendor Rules",       path: "/vendor-rules",           icon: Zap },
+  { group: "Finance", label: "Check Register",     path: "/check-register",         icon: Receipt },
+  { group: "Finance", label: "Payee Matching",     path: "/payee-matching",         icon: Zap },
+  { group: "Finance", label: "Vendors",            path: "/vendors",                icon: Users },
+  { group: "Finance", label: "Bulk Vendor Setup",  path: "/bulk-vendor-setup",      icon: Users },
+  { group: "Finance", label: "Export Wizard",      path: "/finance-export",         icon: DatabaseZap },
+
+  { group: "Documents", label: "Document Generators",  path: "/documents",                              icon: FileText },
+  { group: "Documents", label: "Medical Documents",    path: "/documents?category=medical_document",    icon: Stethoscope },
+  { group: "Documents", label: "Payer Authorizations", path: "/documents?category=payer_authorization", icon: CreditCard },
+  { group: "Documents", label: "Legal Documents",      path: "/documents?category=legal_document",      icon: Scale },
+  { group: "Documents", label: "Facility Documents",   path: "/documents?category=facility_document",   icon: Building2 },
+  { group: "Documents", label: "Staff Documents",      path: "/documents?category=staff_document",      icon: UserCog },
+
+  { group: "Reports", label: "Report Center",         path: "/reports",               icon: BarChart2 },
+  { group: "Reports", label: "Placement Reports",     path: "/agent-metrics",         icon: BarChart2 },
+  { group: "Reports", label: "Executive Overview",    path: "/executive-overview",    icon: LayoutDashboard },
+  { group: "Reports", label: "Compliance Reports",    path: "/compliance-reports",    icon: Shield },
+  { group: "Reports", label: "Custom Reports",        path: "/custom-reports",        icon: FileText },
+  { group: "Reports", label: "Transfer Report",       path: "/transfers-report",      icon: TrendingUp },
+  { group: "Reports", label: "Collector Performance", path: "/collector-performance", icon: BarChart2 },
+
+  { group: "Communications", label: "Conversations",  path: "/communications?tab=conversations", icon: MessageSquare },
+  { group: "Communications", label: "Contacts",       path: "/communications?tab=contacts",      icon: Users },
+  { group: "Communications", label: "IVR System",     path: "/ivr-system",                       icon: Zap },
+  { group: "Communications", label: "Call Recordings", path: "/call-recordings",                  icon: Mic },
+
+  { group: "System", label: "QB Migration Import",   path: "/qb-migration",           icon: DatabaseZap },
+  { group: "System", label: "Migration Follow-Ups",  path: "/migration-follow-ups",   icon: AlertTriangle },
+  { group: "System", label: "LLC Facility Export",   path: "/llc-facility-export",    icon: DatabaseZap },
+  { group: "System", label: "Trello Import (Parser)", path: "/trello-import",          icon: Upload },
+  { group: "System", label: "Trello Import Wizard",   path: "/trello-import-wizard",   icon: Upload },
+  { group: "System", label: "Trello File Migration",  path: "/trello-file-migration",  icon: DatabaseZap },
+  { group: "System", label: "Data Audit",             path: "/data-audit",             icon: ShieldCheck },
+  { group: "System", label: "Infrastructure Import",  path: "/infrastructure-import",  icon: DatabaseZap },
+  { group: "System", label: "Resident Import",        path: "/resident-import",        icon: DatabaseZap },
+  { group: "System", label: "Staff Import",           path: "/staff-import",           icon: Upload },
+  { group: "System", label: "Billing Profile Import", path: "/billing-profile-import", icon: DatabaseZap },
+  { group: "System", label: "Duplicate Manager",      path: "/duplicate-manager",      icon: DatabaseZap },
+  { group: "System", label: "Bed Cleanup",            path: "/bed-cleanup",            icon: DatabaseZap },
+  { group: "System", label: "Bed Reset (CSV)",        path: "/bed-reset",              icon: DatabaseZap },
+  { group: "System", label: "Purge Test Resident",    path: "/purge-test-resident",    icon: Trash2 },
+  { group: "System", label: "Photo Matcher",          path: "/photo-matcher",          icon: DatabaseZap },
+
+  { group: "System Settings", label: "Users",               path: "/user-management",        icon: Users },
+  { group: "System Settings", label: "User Access Control", path: "/AdminUsers",             icon: Users },
+  { group: "System Settings", label: "Roles & Permissions", path: "/RolesPermissions",       icon: Shield },
+  { group: "System Settings", label: "Settings",            path: "/AdminSettings",          icon: Settings },
+  { group: "System Settings", label: "LLC Directory",       path: "/LLCList",                icon: Building2 },
+  { group: "System Settings", label: "Facility Directory",  path: "/facility-directory",     icon: Building2 },
+  { group: "System Settings", label: "Workflows",           path: "/WorkflowBuilder",        icon: Zap },
+  { group: "System Settings", label: "Integrations",        path: "/AccountingIntegrations", icon: LinkIcon },
+  { group: "System Settings", label: "Audit Logs",          path: "/AccountingAuditLog",     icon: FileText },
+  // SLA Rules nav entry hidden until /SLAManagement page is built out (currently a stub).
+  // { group: "System Settings", label: "SLA Rules",           path: "/SLAManagement",          icon: AlertTriangle },
+  { group: "System Settings", label: "Dunning Templates",   path: "/DunningTemplates",       icon: FileText },
+  { group: "System Settings", label: "Pending Approvals",   path: "/PendingApprovals",       icon: CheckCircle },
+  { group: "System Settings", label: "Feature Flags",       path: "/AdminToggle",            icon: Settings },
+  { group: "System Settings", label: "Disclaimer Settings", path: "/DisclaimerSettings",     icon: FileText },
+  { group: "System Settings", label: "Automations",            path: "/automations",              icon: Zap },
+];
+
+// Security / IT-role sidebar nav.
+// Visible to it_department, app_manager, and executive_director. For
+// it_department this is the ONLY nav shown; for the other two it appears
+// at the bottom in addition to the operational nav.
+export const SECURITY_NAV_ITEMS = [
+  { group: "Security", label: "Security Ops",   path: "/security-dashboard", icon: Shield },
+  { group: "Security", label: "Audit Logs",     path: "/AccountingAuditLog", icon: FileText },
+  { group: "Security", label: "Incidents",      path: "/security-incidents", icon: AlertOctagon },
+  { group: "Security", label: "Alerts",         path: "/security-alerts",    icon: Bell },
+  { group: "Security", label: "Users & Access", path: "/AdminUsers",         icon: Users },
+  { group: "Security", label: "HIPAA",          path: "/hipaa",              icon: ClipboardCheck },
+  { group: "Security", label: "Access Reviews", path: "/access-reviews",     icon: ClipboardList },
+  { group: "Security", label: "System Health",  path: "/system-health",      icon: ShieldCheck },
+  { group: "Security", label: "Data Audit",     path: "/data-audit",         icon: ShieldCheck },
+  { group: "Security", label: "Admin Settings", path: "/AdminSettings",      icon: Settings },
+];
+
+export const IT_COMMUNICATIONS_NAV_ITEMS = [
+  { group: "Communications", label: "Conversations",   path: "/communications?tab=conversations", icon: MessageSquare },
+  { group: "Communications", label: "Contacts",        path: "/communications?tab=contacts",      icon: Users },
+  { group: "Communications", label: "IVR System",      path: "/ivr-system",                       icon: Zap },
+  { group: "Communications", label: "Call Recordings", path: "/call-recordings",                  icon: Mic },
+];
+
+// Caregiver care-home sidebar nav (sections within /?section=...).
+export const CAREGIVER_NAV = [
+  { id: "overview",     label: "Overview",             icon: LayoutDashboard },
+  { id: "residents",    label: "Residents",            icon: Users },
+  { id: "staff",        label: "Staff",                icon: UserCog },
+  { id: "schedule",     label: "Schedule",             icon: CalendarDays },
+  { id: "daily",        label: "Daily Operations",     icon: Zap },
+  { id: "incidents",    label: "Incidents",            icon: AlertTriangle },
+  { id: "photos",       label: "Photos & Activities",  icon: Camera },
+  { id: "phone",        label: "Phone Cards",          icon: Phone },
+  { id: "todo",         label: "To-Do",                icon: CheckCircle },
+  { id: "maintenance",  label: "Maintenance",          icon: Wrench },
+  { id: "appointments", label: "Appointments",         icon: CalendarCheck2 },
+  { id: "walkthrough",  label: "Weekly Walkthrough",   icon: BookOpen },
+  { id: "training",     label: "Training",             icon: Award },
+  { id: "meals",        label: "Meals & Diet Menus",   icon: UtensilsCrossed },
+  { id: "forms",        label: "Blank Forms",          icon: FileText },
+  { id: "checklists",   label: "Checklists",           icon: ClipboardList },
+  { id: "reports",      label: "Reports",              icon: BarChart2 },
+  { id: "documents",    label: "Documents",            icon: FolderOpen },
+];
+
+// Functional roles that get the caregiver-specific sidebar / drawer instead
+// of the operational nav.
+export const CARE_HOME_ROLES = new Set([
+  "caregiver",
+  "care_home_staff",
+  "home_admin",
+  "care_home_admin",
+  "home_director",
+  "care_home_director",
+]);
+
+export const GROUP_ORDER = [
+  null,
+  "Alerts",
+  "Placement",
+  "Residents",
+  "Facilities",
+  "Workforce",
+  "Compliance",
+  "Billing",
+  "Finance",
+  "Documents",
+  "Reports",
+  "Communications",
+  "System",
+  "System Settings",
+];
+
+function buildSecurityGroup() {
+  return { label: "Security", items: SECURITY_NAV_ITEMS.map(item => ({ ...item, built: true })) };
+}
+
+export function buildNavGroups(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
+  // it_department gets a security-focused sidebar + their own Communications group.
+  if (functionalRole === "it_department") {
+    return [
+      buildSecurityGroup(),
+      { label: "Communications", items: IT_COMMUNICATIONS_NAV_ITEMS.map(item => ({ ...item, built: true })) },
+    ];
+  }
+
+  const visible = ALL_NAV_ITEMS.filter(item => {
+    const path = item.path.split("?")[0];
+    const hasRoleAccess = canAccess(functionalRole, platformRole, path, additionalRoles);
+    const hasTabAccess = item.group && tabAccess.includes(item.group);
+    return hasRoleAccess || hasTabAccess;
+  });
+  const grouped = {};
+  visible.forEach(item => {
+    const g = item.group;
+    if (!grouped[g]) grouped[g] = [];
+    grouped[g].push({ ...item, built: true });
+  });
+  const groups = GROUP_ORDER
+    .filter(g => grouped[g]?.length > 0)
+    .map(g => ({ label: g, items: grouped[g] }));
+
+  // app_manager and executive_director additionally see the security nav at the bottom.
+  if (canAccessSecurity(functionalRole)) {
+    groups.push(buildSecurityGroup());
+  }
+
+  return groups;
+}
+
+export function isItemActive(item, location) {
+  if (!item.path) return false;
+  if (item.path.includes("?tab=")) {
+    const [basePath, query] = item.path.split("?");
+    const tabVal = new URLSearchParams(query).get("tab");
+    const currentTab = new URLSearchParams(location.search).get("tab");
+    return location.pathname === basePath && currentTab === tabVal;
+  }
+  if (item.path.includes("?category=")) {
+    const [basePath, query] = item.path.split("?");
+    const categoryVal = new URLSearchParams(query).get("category");
+    const currentCategory = new URLSearchParams(location.search).get("category");
+    return location.pathname === basePath && currentCategory === categoryVal;
+  }
+  if (item.path === "/documents") {
+    return location.pathname === "/documents" && !new URLSearchParams(location.search).get("category");
+  }
+  return location.pathname === item.path || (item.path !== "/" && location.pathname.startsWith(item.path));
+}

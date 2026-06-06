@@ -1,0 +1,474 @@
+import React from 'react';
+import { Toaster } from "@/components/ui/toaster"
+import { QueryClientProvider } from '@tanstack/react-query'
+import { queryClientInstance } from '@/lib/query-client'
+import { BrowserRouter as Router, Route, Routes } from 'react-router-dom';
+import PageNotFound from './lib/PageNotFound';
+import { AuthProvider, useAuth } from '@/lib/AuthContext';
+import { MobileTitleProvider } from '@/contexts/MobileTitleContext';
+import { MobileDrawerProvider } from '@/contexts/MobileDrawerContext';
+import { PWAInstallProvider } from '@/contexts/PWAInstallContext';
+import UserNotRegisteredError from '@/components/UserNotRegisteredError';
+import ServiceWorkerUpdateNotifier from '@/components/ServiceWorkerUpdateNotifier';
+import ErrorBoundary from '@/components/ui/ErrorBoundary';
+
+import Layout from '@/components/Layout';
+import Login from '@/pages/Login';
+import OnboardingModal from '@/components/OnboardingModal';
+import DebugClearImpersonation from '@/pages/DebugClearImpersonation';
+import Facilities from '@/pages/Facilities';
+import FacilityDetail from '@/pages/FacilityDetail';
+import RoomDetail from '@/pages/RoomDetail';
+import Residents from '@/pages/Residents';
+import ResidentDetail from '@/pages/ResidentDetail';
+import MobileResidents from '@/pages/MobileResidents';
+import MobileResidentDetail from '@/pages/MobileResidentDetail';
+import Assignments from '@/pages/Assignments';
+import Roster from '@/pages/Roster';
+import MyFollowUps from '@/pages/MyFollowUps';
+import Pipeline from '@/pages/Pipeline';
+import PendingActivations from '@/pages/PendingActivations';
+import LeadDetail from '@/pages/LeadDetail';
+import ActivationWizard from '@/pages/ActivationWizard';
+import BackfillPlans from '@/pages/BackfillPlans';
+import BackfillPlanDetail from '@/pages/BackfillPlanDetail';
+import Revenue from '@/pages/Revenue';
+import Staff from '@/pages/Staff';
+import StaffDetail from '@/pages/StaffDetail';
+import Scheduling from '@/pages/Scheduling';
+import TimeLogs from '@/pages/TimeLogs';
+import TimecardApproval from '@/pages/TimecardApproval';
+import TimeOff from '@/pages/TimeOff';
+import PTOBalances from '@/pages/PTOBalances';
+import ContractorPortal from '@/pages/ContractorPortal';
+import TrainingDashboard from '@/pages/TrainingDashboard';
+import AttendanceExceptions from '@/pages/AttendanceExceptions';
+import PayrollDashboard from '@/pages/PayrollDashboard';
+import ContractorDisbursementExport from '@/pages/ContractorDisbursementExport';
+import AdminUsers from '@/pages/AdminUsers';
+import UserManagement from '@/pages/UserManagement';
+import ExpenseCategoryManagement from '@/pages/ExpenseCategoryManagement';
+import VendorRulesPage from '@/pages/VendorRules';
+import CheckRegister from '@/pages/CheckRegister';
+import PayeeMatching from '@/pages/PayeeMatching';
+import Vendors from '@/pages/Vendors';
+import BulkVendorSetup from '@/pages/BulkVendorSetup';
+import RecurringExpenses from '@/pages/RecurringExpenses';
+import RolesPermissions from '@/pages/RolesPermissions';
+import AdminSettings from '@/pages/AdminSettings';
+import LLCList from '@/pages/LLCList';
+import LLCDirectory from '@/pages/LLCDirectory';
+import FacilityDirectory from '@/pages/FacilityDirectory';
+import WorkflowBuilder from '@/pages/WorkflowBuilder';
+import AccountingIntegrations from '@/pages/AccountingIntegrations';
+import AccountingAuditLog from '@/pages/AccountingAuditLog';
+import SLAManagement from '@/pages/SLAManagement';
+import DunningTemplates from '@/pages/DunningTemplates';
+import PendingApprovals from '@/pages/PendingApprovals';
+import AdminToggle from '@/pages/AdminToggle';
+import DisclaimerSettings from '@/pages/DisclaimerSettings';
+import Dashboard from '@/pages/Dashboard';
+import MobileHome from '@/pages/MobileHome';
+import ResponsiveContainer from '@/components/layout/ResponsiveContainer';
+import SecurityDashboard from '@/pages/SecurityDashboard';
+import SecurityIncidents from '@/pages/SecurityIncidents';
+import SecurityAlerts from '@/pages/SecurityAlerts';
+import AccessReviews from '@/pages/AccessReviews';
+import Hipaa from '@/pages/Hipaa';
+import SystemHealth from '@/pages/SystemHealth';
+import InfrastructureImport from '@/pages/InfrastructureImport';
+import BedCleanup from '@/pages/BedCleanup';
+import BedReset from '@/pages/BedReset';
+import ResidentImport from '@/pages/ResidentImport';
+import StaffImport from '@/pages/StaffImport';
+import BillingProfileImport from '@/pages/BillingProfileImport';
+import ResidentDuplicateManager from '@/pages/ResidentDuplicateManager';
+import ResidentPhotosImport from '@/pages/ResidentPhotosImport';
+import ResidentPhotoMatcher from '@/pages/ResidentPhotoMatcher';
+import DataAudit from '@/pages/DataAudit';
+import Occupancy from '@/pages/Occupancy';
+import MobileOccupancy from '@/pages/MobileOccupancy';
+import MobileFacilityDetail from '@/pages/MobileFacilityDetail';
+import MobilePipeline from '@/pages/MobilePipeline';
+import MobileLeadDetail from '@/pages/MobileLeadDetail';
+import FacilityMatching from '@/pages/FacilityMatching';
+import BackfillPlanning from '@/pages/BackfillPlanning';
+import ResidentTransfers from '@/pages/ResidentTransfers';
+import Transactions from '@/pages/Transactions';
+import ExpenseCoding from '@/pages/ExpenseCoding';
+import MobileExpenseCoding from '@/pages/MobileExpenseCoding';
+import MobilePendingApprovals from '@/pages/MobilePendingApprovals';
+import MobilePostPayment from '@/pages/MobilePostPayment';
+import MobileResidentStatement from '@/pages/MobileResidentStatement';
+import CodedTransactions from '@/pages/CodedTransactions';
+import BillingProfiles from '@/pages/BillingProfiles';
+import CareHomeDetail from '@/pages/CareHomeDetail';
+import BedLease from '@/pages/BedLease';
+import PartnerFacilities from '@/pages/PartnerFacilities';
+import RatesAndFees from '@/pages/RatesAndFees';
+import PayerAliases from '@/pages/PayerAliases.jsx';
+import BillingContactDirectory from '@/pages/BillingContactDirectory';
+import BillingProfileAudit from '@/pages/BillingProfileAudit';
+import BillingEntityAudit from '@/pages/BillingEntityAudit';
+import InvoiceAutomation from '@/pages/InvoiceAutomation';
+import RevenueLedger from '@/pages/RevenueLedger';
+import FinanceCollections from '@/pages/FinanceCollections';
+import FinanceReconciliation from '@/pages/FinanceReconciliation';
+import FinanceGL from '@/pages/FinanceGL';
+import FinanceReports from '@/pages/FinanceReports';
+import FinancePLReport from '@/pages/FinancePLReport';
+import FinanceExport from '@/pages/FinanceExport';
+import FinanceDashboard from '@/pages/FinanceDashboard';
+import TransactionReconciliation from '@/pages/TransactionReconciliation';
+import BankImport from '@/pages/BankImport';
+import Documents from '@/pages/Documents';
+import ReportCenter from '@/pages/ReportCenter';
+import AgentMetrics from '@/pages/AgentMetrics';
+import ExecutiveOverview from '@/pages/ExecutiveOverview';
+import ComplianceReports from '@/pages/ComplianceReports';
+import CustomReports from '@/pages/CustomReports';
+import TransfersReport from '@/pages/TransfersReport';
+import CollectorPerformance from '@/pages/CollectorPerformance';
+import TrelloImportParser from '@/pages/TrelloImportParser';
+import TrelloImportWizard from '@/pages/TrelloImportWizard';
+import TrelloFileMigration from '@/pages/TrelloFileMigration';
+import TestDataSeed from '@/pages/TestDataSeed';
+import BillingHierarchyAudit from '@/pages/BillingHierarchyAudit';
+import BankAccounts from '@/pages/BankAccounts';
+import BankConnections from '@/pages/BankConnections';
+import CardholdersManagement from '@/pages/CardholdersManagement';
+import ReceiptSubmission from '@/pages/ReceiptSubmission';
+import ProfitabilityReport from '@/pages/ProfitabilityReport';
+import FinanceAlerts from '@/pages/FinanceAlerts';
+import DailyOperations from '@/pages/DailyOperations';
+import Communications from '@/pages/Communications';
+import TelnyxAudioIvrAdmin from '@/pages/TelnyxAudioIvrAdmin';
+import IvrSystemAdmin from '@/pages/IvrSystemAdmin';
+import IvrSetupWizard from '@/pages/IvrSetupWizard';
+import IvrTestCall from '@/pages/IvrTestCall';
+import IvrWebhookSetup from '@/pages/IvrWebhookSetup';
+import CallRecordingsDashboard from '@/pages/CallRecordingsDashboard';
+import TestBillingRun from '@/pages/TestBillingRun';
+import PortalSubmissionQueue from '@/pages/PortalSubmissionQueue';
+import ManualDeliveryQueue from '@/pages/ManualDeliveryQueue';
+import CRMDocumentation from '@/pages/CRMDocumentation';
+import ImpersonationAudit from '@/pages/ImpersonationAudit';
+import PCPOverrideReport from '@/pages/PCPOverrideReport';
+import AlertCenter from '@/pages/AlertCenter';
+import ResendWebhookDebug from '@/pages/ResendWebhookDebug';
+import InboundEmailDiagnostics from '@/pages/InboundEmailDiagnostics';
+import EmailOperationsSetup from '@/pages/EmailOperationsSetup';
+import CaregiverPortal from '@/pages/CaregiverPortal';
+import AutomationsManagement from '@/pages/AutomationsManagement';
+import UnderConstruction from '@/pages/UnderConstruction';
+import QbMigrationWizard from '@/pages/QbMigrationWizard';
+import MigrationFollowUps from '@/pages/MigrationFollowUps';
+import LLCFacilityExport from '@/pages/LLCFacilityExport';
+import PurgeTestResident from '@/pages/PurgeTestResident';
+import ExportDownload from '@/pages/ExportDownload';
+
+const AuthLoadErrorScreen = ({ message, onRetry }) => (
+  <div className="fixed inset-0 flex items-center justify-center bg-background">
+    <div className="max-w-sm text-center px-6">
+      <p className="text-base font-semibold text-foreground mb-2">Couldn't finish signing you in</p>
+      <p className="text-sm text-muted-foreground mb-4">
+        {message || "We hit a temporary error loading your role and facility access."}
+      </p>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="px-4 py-2 rounded-md bg-primary text-primary-foreground text-sm font-medium hover:opacity-90"
+      >
+        Retry
+      </button>
+    </div>
+  </div>
+);
+
+const AuthenticatedApp = () => {
+  const { actualUser, isImpersonating, isAuthenticated, isLoadingAuth, isLoadingPublicSettings, authError, authLoadError, retryAuthBootstrap, navigateToLogin } = useAuth();
+  // OnboardingModal mutates the *platform* identity (auth.updateMe + User.update
+  // by id). During impersonation, `user` is the impersonated user — its
+  // profile_completed flag must NEVER trigger the modal because:
+  //   1. auth.updateMe writes to the impersonator's auth account, and
+  //   2. User.update(user.id) writes to the impersonated user's record.
+  // Both records would be corrupted if the modal saved with the impersonator at
+  // the keyboard. Always gate on the real logged-in identity (actualUser) and
+  // hard-skip while impersonating regardless of effective state.
+  const [userState, setUserState] = React.useState(actualUser);
+
+  React.useEffect(() => {
+    setUserState(actualUser);
+  }, [actualUser]);
+
+  const handleProfileComplete = (updatedUser) => {
+    setUserState(updatedUser);
+  };
+
+  if (isLoadingPublicSettings || isLoadingAuth) {
+    return (
+      <div className="fixed inset-0 flex items-center justify-center">
+        <div className="w-8 h-8 border-4 border-slate-200 border-t-slate-800 rounded-full animate-spin"></div>
+      </div>
+    );
+  }
+
+  // No Supabase session — render the in-app login gate.
+  if (!isAuthenticated) return <Login />;
+
+  // Role / facility access fetch failed during bootstrap. Show a retry button
+  // instead of letting the app render with role=null / allowedFacilityIds=[]
+  // (the state that produces the "whole app blanks until reload" symptom).
+  if (authLoadError) {
+    return <AuthLoadErrorScreen message={authLoadError.message} onRetry={retryAuthBootstrap} />;
+  }
+
+  if (authError) {
+    if (authError.type === 'user_not_registered') {
+      return <UserNotRegisteredError />;
+    } else if (authError.type === 'auth_required') {
+      navigateToLogin();
+      return null;
+    }
+  }
+
+  // Fail-safe escape hatch — must run BEFORE the OnboardingModal and Under
+  // Construction gates so a user trapped behind one of them can navigate
+  // here directly and clear their impersonation state.
+  if (typeof window !== "undefined" && window.location.pathname === "/debug/clear-impersonation") {
+    return <DebugClearImpersonation />;
+  }
+
+  // Show onboarding if profile not completed — only for the real logged-in
+  // user, never during impersonation.
+  if (!isImpersonating && userState && !userState.profile_completed) {
+    return <OnboardingModal user={userState} onComplete={handleProfileComplete} />;
+  }
+
+  // Under Construction gate — skip inside the Base44 editor iframe.
+  //
+  // Architectural rule: ROUTING / GATES read actualUser, DATA / VIEWS read
+  // effectiveUser. The previous version of this gate read `user` (effective)
+  // and showed UnderConstruction whenever the *impersonated* user was not
+  // is_active — locking the impersonator out of the app shell whenever they
+  // tried to view as someone whose account hasn't been activated. The
+  // impersonator's own access is what determines whether they can see the
+  // app shell; the impersonated user's data drives what the shell renders.
+  //
+  // Bypass while impersonating: an authorized impersonator (canViewAs is
+  // already enforced at session start) is by definition active and entitled
+  // to the shell.
+  const TROY_EMAIL = "troy@reputationguardians.net";
+  const isInEditor = window.self !== window.top;
+  if (
+    !isInEditor &&
+    !isImpersonating &&
+    actualUser &&
+    actualUser.email !== TROY_EMAIL &&
+    actualUser.is_active !== true
+  ) {
+    return <UnderConstruction />;
+  }
+
+  return (
+    <>
+      <Routes>
+        <Route element={<Layout />}>
+        <Route
+          path="/"
+          element={<ResponsiveContainer mobileView={<MobileHome />} desktopView={<Dashboard />} />}
+        />
+        <Route path="/alerts" element={<AlertCenter />} />
+        <Route path="/facilities" element={<Facilities />} />
+        <Route
+          path="/facilities/:id"
+          element={<ResponsiveContainer mobileView={<MobileFacilityDetail />} desktopView={<FacilityDetail />} />}
+        />
+        <Route path="/care-home" element={<CareHomeDetail />} />
+        <Route path="/bed-lease" element={<BedLease />} />
+        <Route path="/partner-facilities" element={<PartnerFacilities />} />
+        <Route path="/rooms/:id" element={<RoomDetail />} />
+        <Route
+          path="/residents"
+          element={<ResponsiveContainer mobileView={<MobileResidents />} desktopView={<Residents />} />}
+        />
+        <Route
+          path="/residents/:id"
+          element={<ResponsiveContainer mobileView={<MobileResidentDetail />} desktopView={<ResidentDetail />} />}
+        />
+        <Route path="/assignments" element={<Assignments />} />
+        <Route path="/roster" element={<Roster />} />
+        <Route path="/my-followups" element={<MyFollowUps />} />
+        <Route
+          path="/pipeline"
+          element={<ResponsiveContainer mobileView={<MobilePipeline />} desktopView={<Pipeline />} />}
+        />
+        <Route path="/pending-activations" element={<PendingActivations />} />
+        <Route
+          path="/leads/:id"
+          element={<ResponsiveContainer mobileView={<MobileLeadDetail />} desktopView={<LeadDetail />} />}
+        />
+        <Route path="/activation/:residentId" element={<ActivationWizard />} />
+        <Route path="/backfill/:id" element={<BackfillPlanDetail />} />
+        <Route path="/revenue" element={<Revenue />} />
+        <Route path="/staff" element={<Staff />} />
+        <Route path="/staff/:id" element={<StaffDetail />} />
+        <Route path="/staff-import" element={<StaffImport />} />
+        <Route path="/scheduling" element={<Scheduling />} />
+        <Route path="/timelogs" element={<TimeLogs />} />
+        <Route path="/timecard-approval" element={<TimecardApproval />} />
+        <Route path="/time-off" element={<TimeOff />} />
+        <Route path="/pto-balances" element={<PTOBalances />} />
+        <Route path="/contractor-portal" element={<ContractorPortal />} />
+        <Route path="/training-dashboard" element={<TrainingDashboard />} />
+        <Route path="/attendance-exceptions" element={<AttendanceExceptions />} />
+        <Route path="/payroll-dashboard" element={<PayrollDashboard />} />
+        <Route path="/contractor-disbursement-export" element={<ContractorDisbursementExport />} />
+        <Route path="/AdminUsers" element={<AdminUsers />} />
+        <Route path="/user-management" element={<UserManagement />} />
+        <Route path="/RolesPermissions" element={<RolesPermissions />} />
+        <Route path="/AdminSettings" element={<AdminSettings />} />
+        <Route path="/LLCList" element={<LLCList />} />
+        <Route path="/llc-directory" element={<LLCDirectory />} />
+        <Route path="/facility-directory" element={<FacilityDirectory />} />
+        <Route path="/WorkflowBuilder" element={<WorkflowBuilder />} />
+        <Route path="/AccountingIntegrations" element={<AccountingIntegrations />} />
+        <Route path="/AccountingAuditLog" element={<AccountingAuditLog />} />
+        <Route path="/SLAManagement" element={<SLAManagement />} />
+        <Route path="/DunningTemplates" element={<DunningTemplates />} />
+        <Route
+          path="/PendingApprovals"
+          element={<ResponsiveContainer mobileView={<MobilePendingApprovals />} desktopView={<PendingApprovals />} />}
+        />
+        <Route path="/AdminToggle" element={<AdminToggle />} />
+        <Route path="/DisclaimerSettings" element={<DisclaimerSettings />} />
+        <Route path="/system-health" element={<SystemHealth />} />
+        <Route path="/security-dashboard" element={<SecurityDashboard />} />
+        <Route path="/security-incidents" element={<SecurityIncidents />} />
+        <Route path="/security-alerts" element={<SecurityAlerts />} />
+        <Route path="/access-reviews" element={<AccessReviews />} />
+        <Route path="/hipaa" element={<Hipaa />} />
+        <Route path="/infrastructure-import" element={<InfrastructureImport />} />
+        <Route path="/bed-cleanup" element={<BedCleanup />} />
+        <Route path="/bed-reset" element={<BedReset />} />
+        <Route path="/resident-import" element={<ResidentImport />} />
+        <Route path="/billing-profile-import" element={<BillingProfileImport />} />
+        <Route path="/duplicate-manager" element={<ResidentDuplicateManager />} />
+        <Route path="/resident-photos-import" element={<ResidentPhotosImport />} />
+        <Route path="/photo-matcher" element={<ResidentPhotoMatcher />} />
+        <Route path="/data-audit" element={<DataAudit />} />
+        <Route
+          path="/occupancy"
+          element={<ResponsiveContainer mobileView={<MobileOccupancy />} desktopView={<Occupancy />} />}
+        />
+        <Route path="/facility-matching" element={<FacilityMatching />} />
+        <Route path="/backfill" element={<BackfillPlanning />} />
+        <Route path="/transfers" element={<ResidentTransfers />} />
+        <Route path="/transactions" element={<Transactions />} />
+        <Route
+          path="/expense-coding"
+          element={<ResponsiveContainer mobileView={<MobileExpenseCoding />} desktopView={<ExpenseCoding />} />}
+        />
+        <Route path="/post-payment" element={<MobilePostPayment />} />
+        <Route path="/residents/:id/statement" element={<MobileResidentStatement />} />
+        <Route path="/coded-transactions" element={<CodedTransactions />} />
+        <Route path="/expense-categories" element={<ExpenseCategoryManagement />} />
+        <Route path="/vendor-rules" element={<VendorRulesPage />} />
+        <Route path="/check-register" element={<CheckRegister />} />
+        <Route path="/payee-matching" element={<PayeeMatching />} />
+        <Route path="/vendors" element={<Vendors />} />
+        <Route path="/bulk-vendor-setup" element={<BulkVendorSetup />} />
+        <Route path="/finance/recurring" element={<RecurringExpenses />} />
+        <Route path="/billing-profiles" element={<BillingProfiles />} />
+        <Route path="/billing-contacts" element={<BillingContactDirectory />} />
+        <Route path="/rates-and-fees" element={<RatesAndFees />} />
+        <Route path="/payer-aliases" element={<PayerAliases />} />
+        <Route path="/billing-profile-audit" element={<BillingProfileAudit />} />
+        <Route path="/billing-entity-audit" element={<BillingEntityAudit />} />
+        <Route path="/invoice-automation" element={<InvoiceAutomation />} />
+        <Route path="/finance-revenue" element={<RevenueLedger />} />
+        <Route path="/finance-collections" element={<FinanceCollections />} />
+        <Route path="/finance-reconciliation" element={<FinanceReconciliation />} />
+        <Route path="/finance-gl" element={<FinanceGL />} />
+        <Route path="/finance-reports" element={<FinanceReports />} />
+        <Route path="/finance/pl-report" element={<FinancePLReport />} />
+        <Route path="/finance-export" element={<FinanceExport />} />
+        <Route path="/finance-dashboard" element={<FinanceDashboard />} />
+        <Route path="/transaction-reconciliation" element={<TransactionReconciliation />} />
+        <Route path="/bank-import" element={<BankImport />} />
+        <Route path="/documents" element={<Documents />} />
+        <Route path="/reports" element={<ReportCenter />} />
+        <Route path="/agent-metrics" element={<AgentMetrics />} />
+        <Route path="/executive-overview" element={<ExecutiveOverview />} />
+        <Route path="/compliance-reports" element={<ComplianceReports />} />
+        <Route path="/custom-reports" element={<CustomReports />} />
+        <Route path="/transfers-report" element={<TransfersReport />} />
+        <Route path="/collector-performance" element={<CollectorPerformance />} />
+        <Route path="/trello-import" element={<TrelloImportParser />} />
+        <Route path="/trello-import-wizard" element={<TrelloImportWizard />} />
+        <Route path="/trello-file-migration" element={<TrelloFileMigration />} />
+        <Route path="/test-data-seed" element={<TestDataSeed />} />
+        <Route path="/billing-hierarchy-audit" element={<BillingHierarchyAudit />} />
+        <Route path="/bank-accounts" element={<BankAccounts />} />
+        <Route path="/bank-connections" element={<BankConnections />} />
+        <Route path="/cardholders" element={<CardholdersManagement />} />
+        <Route path="/submit-receipt/:token" element={<ReceiptSubmission />} />
+        <Route path="/profitability" element={<ProfitabilityReport />} />
+        <Route path="/finance-alerts" element={<FinanceAlerts />} />
+        <Route path="/daily-operations" element={<DailyOperations />} />
+        <Route path="/communications" element={<Communications />} />
+        <Route path="/telnyx-audio-ivr" element={<TelnyxAudioIvrAdmin />} />
+        <Route path="/ivr-system" element={<IvrSystemAdmin />} />
+        <Route path="/ivr-setup" element={<IvrSetupWizard />} />
+        <Route path="/ivr-test" element={<IvrTestCall />} />
+        <Route path="/ivr-webhook" element={<IvrWebhookSetup />} />
+        <Route path="/call-recordings" element={<CallRecordingsDashboard />} />
+        <Route path="/test-billing-run" element={<TestBillingRun />} />
+        <Route path="/billing-portal-queue" element={<PortalSubmissionQueue />} />
+        <Route path="/manual-delivery-queue" element={<ManualDeliveryQueue />} />
+        <Route path="/crm-documentation" element={<CRMDocumentation />} />
+        <Route path="/pcp-override-report" element={<PCPOverrideReport />} />
+        <Route path="/resend-webhook-debug" element={<ResendWebhookDebug />} />
+        <Route path="/inbound-email-diagnostics" element={<InboundEmailDiagnostics />} />
+        <Route path="/email-operations-setup" element={<EmailOperationsSetup />} />
+        <Route path="/caregiver-portal" element={<CaregiverPortal />} />
+        <Route path="/automations" element={<AutomationsManagement />} />
+        <Route path="/admin/impersonation-audit" element={<ImpersonationAudit />} />
+        <Route path="/qb-migration" element={<QbMigrationWizard />} />
+        <Route path="/migration-follow-ups" element={<MigrationFollowUps />} />
+        <Route path="/llc-facility-export" element={<LLCFacilityExport />} />
+        <Route path="/purge-test-resident" element={<PurgeTestResident />} />
+        <Route path="/export-download" element={<ExportDownload />} />
+      </Route>
+      <Route path="*" element={<PageNotFound />} />
+    </Routes>
+    </>
+  );
+};
+
+function App() {
+  return (
+    <AuthProvider>
+      <QueryClientProvider client={queryClientInstance}>
+        <MobileTitleProvider>
+          <MobileDrawerProvider>
+            <PWAInstallProvider>
+              <Router>
+                <ErrorBoundary
+                  title="Something went wrong."
+                  message="An unexpected error interrupted the page. Reload to recover."
+                >
+                  <AuthenticatedApp />
+                </ErrorBoundary>
+              </Router>
+              <Toaster />
+              <ServiceWorkerUpdateNotifier />
+            </PWAInstallProvider>
+          </MobileDrawerProvider>
+        </MobileTitleProvider>
+      </QueryClientProvider>
+    </AuthProvider>
+  )
+}
+
+export default App

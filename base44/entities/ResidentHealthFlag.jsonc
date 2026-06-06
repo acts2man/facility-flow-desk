@@ -1,0 +1,20 @@
+{
+  "name": "ResidentHealthFlag",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string"
+    },
+    "health_flag_id": {
+      "type": "string"
+    },
+    "health_flag_name": {
+      "type": "string",
+      "description": "Denormalized name for quick display"
+    }
+  },
+  "required": [
+    "resident_id",
+    "health_flag_id"
+  ]
+}

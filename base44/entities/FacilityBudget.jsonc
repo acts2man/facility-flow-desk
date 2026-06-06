@@ -1,0 +1,28 @@
+{
+  "name": "FacilityBudget",
+  "type": "object",
+  "properties": {
+    "facility_id": {
+      "type": "string",
+      "description": "Facility this budget applies to"
+    },
+    "expense_category_id": {
+      "type": "string",
+      "description": "Expense category for this budget line"
+    },
+    "budget_month": {
+      "type": "string",
+      "description": "Budget month in YYYY-MM format (e.g., 2026-03)"
+    },
+    "budget_amount": {
+      "type": "number",
+      "description": "Budgeted amount for this category and month"
+    }
+  },
+  "required": [
+    "facility_id",
+    "expense_category_id",
+    "budget_month",
+    "budget_amount"
+  ]
+}

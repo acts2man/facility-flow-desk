@@ -1,0 +1,298 @@
+import React, { useState, useMemo } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { base44 } from "@/api/base44Client";
+import { useNavigate } from "react-router-dom";
+import { Search, Plus, Trash2, ExternalLink } from "lucide-react";
+import { Card, CardContent } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/checkbox";
+import PageHeader from "@/components/PageHeader";
+import EmptyState from "@/components/EmptyState";
+import { format, isPast, isToday, parseISO } from "date-fns";
+
+const STATUS_COLORS = {
+  not_contacted:             "bg-gray-100 text-gray-600",
+  attempted:                 "bg-yellow-100 text-yellow-700",
+  in_discussion:             "bg-blue-100 text-blue-700",
+  meeting_scheduled:         "bg-purple-100 text-purple-700",
+  site_assessment_scheduled: "bg-indigo-100 text-indigo-700",
+  site_assessment_completed: "bg-cyan-100 text-cyan-700",
+  vendor_meeting_scheduled:  "bg-teal-100 text-teal-700",
+  agreement_reached:         "bg-green-100 text-green-700",
+  active_lease:              "bg-green-600 text-white",
+  declined:                  "bg-red-100 text-red-700",
+  rejected:                  "bg-red-200 text-red-800",
+  on_hold:                   "bg-orange-100 text-orange-700",
+};
+
+const PRIORITY_COLORS = { low: "bg-gray-100 text-gray-600", medium: "bg-blue-100 text-blue-700", high: "bg-orange-100 text-orange-700", urgent: "bg-red-100 text-red-700" };
+
+const LANGUAGES = ["English","Spanish","Tagalog","Vietnamese","Chinese","Korean","Armenian","Russian","Farsi","Arabic","Hindi","Punjabi","Other"];
+
+const IN_DISCUSSION_STATUSES = ["in_discussion","meeting_scheduled","site_assessment_scheduled","site_assessment_completed","vendor_meeting_scheduled","agreement_reached"];
+
+const EMPTY_FORM = { name:"", address:"", city:"", state:"CA", zip:"", phone:"", facility_number:"", licensee_name:"", contact_person:"", contact_email:"", capacity:"", priority:"medium", languages_spoken:[] };
+
+function AddDialog({ onClose }) {
+  const qc = useQueryClient();
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [errors, setErrors] = useState({});
+
+  function validate() {
+    const e = {};
+    if (!form.name) e.name = "Required";
+    if (!form.address) e.address = "Required";
+    if (!form.city) e.city = "Required";
+    if (!form.zip) e.zip = "Required";
+    if (!form.phone) e.phone = "Required";
+    if (!form.facility_number) e.facility_number = "Required";
+    return e;
+  }
+
+  const saveMutation = useMutation({
+    mutationFn: () => base44.entities.BedLeaseFacility.create({
+      ...form,
+      capacity: Number(form.capacity) || 0,
+      beds_available: Number(form.capacity) || 0,
+      outreach_status: "not_contacted",
+    }),
+    onSuccess: () => { qc.invalidateQueries(["bed-lease"]); onClose(); },
+  });
+
+  function handleSave() {
+    const e = validate();
+    if (Object.keys(e).length) { setErrors(e); return; }
+    saveMutation.mutate();
+  }
+
+  function toggle(lang) {
+    setForm(p => ({ ...p, languages_spoken: p.languages_spoken.includes(lang) ? p.languages_spoken.filter(l => l !== lang) : [...p.languages_spoken, lang] }));
+  }
+
+  function F({ name, label, type = "text", placeholder }) {
+    return (
+      <div>
+        <Label className="text-xs mb-1 block">{label}{errors[name] && <span className="text-red-500 ml-1">*</span>}</Label>
+        <Input type={type} value={form[name]} onChange={e => { setForm(p => ({ ...p, [name]: e.target.value })); setErrors(p => ({ ...p, [name]: "" })); }} placeholder={placeholder} className={`h-8 text-sm ${errors[name] ? "border-red-400" : ""}`} />
+      </div>
+    );
+  }
+
+  return (
+    <Dialog open onOpenChange={onClose}>
+      <DialogContent className="max-w-2xl">
+        <DialogHeader><DialogTitle>Add Bed Lease Facility</DialogTitle></DialogHeader>
+        <div className="grid grid-cols-2 gap-4 py-2 max-h-[70vh] overflow-y-auto">
+          <div className="col-span-2"><F name="name" label="Facility Name *" /></div>
+          <div className="col-span-2"><F name="address" label="Address *" /></div>
+          <F name="city" label="City *" /><F name="state" label="State *" />
+          <F name="zip" label="Zip *" /><F name="phone" label="Phone *" />
+          <F name="facility_number" label="Facility Number (License) *" /><F name="licensee_name" label="Licensee Name" />
+          <F name="contact_person" label="Contact Person" /><F name="contact_email" label="Contact Email" type="email" />
+          <F name="capacity" label="Capacity" type="number" />
+          <div>
+            <Label className="text-xs mb-1 block">Priority</Label>
+            <Select value={form.priority} onValueChange={v => setForm(p => ({ ...p, priority: v }))}>
+              <SelectTrigger className="h-8 text-sm"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {["low","medium","high","urgent"].map(p => <SelectItem key={p} value={p} className="capitalize">{p}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="col-span-2">
+            <Label className="text-xs mb-2 block">Languages Spoken</Label>
+            <div className="grid grid-cols-3 gap-2">
+              {LANGUAGES.map(lang => (
+                <div key={lang} className="flex items-center gap-2">
+                  <Checkbox id={lang} checked={form.languages_spoken.includes(lang)} onCheckedChange={() => toggle(lang)} />
+                  <label htmlFor={lang} className="text-xs cursor-pointer">{lang}</label>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button disabled={saveMutation.isPending} onClick={handleSave}>
+            {saveMutation.isPending ? "Saving..." : "Add Facility"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function DeleteDialog({ facility, onClose }) {
+  const qc = useQueryClient();
+  const deleteMutation = useMutation({
+    mutationFn: () => base44.entities.BedLeaseFacility.delete(facility.id),
+    onSuccess: () => { qc.invalidateQueries(["bed-lease"]); onClose(); },
+  });
+  return (
+    <Dialog open onOpenChange={onClose}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>Delete Facility</DialogTitle></DialogHeader>
+        <p className="text-sm">Are you sure you want to delete <strong>{facility.name}</strong>? This action cannot be undone.</p>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button variant="destructive" disabled={deleteMutation.isPending} onClick={() => deleteMutation.mutate()}>
+            {deleteMutation.isPending ? "Deleting..." : "Delete"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function FacilityCard({ facility, onDelete }) {
+  const navigate = useNavigate();
+  const followup = facility.next_followup_date;
+  const followupColor = followup && isPast(parseISO(followup)) ? "text-red-600" : followup && isToday(parseISO(followup)) ? "text-orange-500" : "text-muted-foreground";
+
+  return (
+    <Card className="h-full flex flex-col">
+      <CardContent className="p-4 flex-1 flex flex-col gap-2">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <p className="font-semibold text-sm leading-snug">{facility.name}</p>
+            <p className="text-xs text-muted-foreground">{facility.city}, {facility.state} {facility.zip}</p>
+          </div>
+          <div className="flex gap-1 shrink-0">
+            <Badge className={`text-xs ${PRIORITY_COLORS[facility.priority] || ""}`}>{facility.priority}</Badge>
+          </div>
+        </div>
+        <Badge className={`text-xs w-fit ${STATUS_COLORS[facility.outreach_status] || ""}`}>
+          {facility.outreach_status?.replace(/_/g," ")}
+        </Badge>
+        <div className="text-xs text-muted-foreground space-y-0.5 flex-1">
+          {facility.phone && <p>{facility.phone}</p>}
+          <p>Capacity: <span className="text-foreground font-medium">{facility.capacity || "—"}</span></p>
+          {facility.beds_available > 0 && <p className="text-green-600 font-medium">{facility.beds_available} beds available</p>}
+          {facility.assigned_agent_email && <p>Agent: {facility.assigned_agent_email}</p>}
+          {followup && <p className={followupColor}>Follow-up: {format(parseISO(followup), "MMM d, yyyy")}</p>}
+        </div>
+        {facility.languages_spoken?.length > 0 && (
+          <div className="flex gap-1 flex-wrap">
+            {facility.languages_spoken.slice(0, 3).map(l => <Badge key={l} variant="outline" className="text-xs">{l}</Badge>)}
+            {facility.languages_spoken.length > 3 && <Badge variant="outline" className="text-xs">+{facility.languages_spoken.length - 3}</Badge>}
+          </div>
+        )}
+        <div className="flex gap-2 pt-1">
+          <Button size="sm" variant="outline" className="flex-1 h-7 text-xs" onClick={() => navigate(`/bed-lease-detail?id=${facility.id}`)}>
+            <ExternalLink className="w-3 h-3 mr-1" />View Details
+          </Button>
+          <Button size="sm" variant="ghost" className="h-7 w-7 text-destructive hover:text-destructive" onClick={() => onDelete(facility)}>
+            <Trash2 className="w-3.5 h-3.5" />
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+export default function BedLease() {
+  const [activeTab, setActiveTab] = useState("pipeline");
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [priorityFilter, setPriorityFilter] = useState("all");
+  const [addOpen, setAddOpen] = useState(false);
+  const [delFacility, setDelFacility] = useState(null);
+
+  const { data: facilities = [], isLoading } = useQuery({
+    queryKey: ["bed-lease"],
+    queryFn: () => base44.entities.BedLeaseFacility.list("-created_date"),
+  });
+
+  const pipeline = facilities.filter(f => f.outreach_status !== "active_lease");
+  const vendorized = facilities.filter(f => f.outreach_status === "active_lease");
+
+  const statCards = [
+    { label: "Total Facilities", value: facilities.length, color: "text-blue-600" },
+    { label: "Vendorized Homes", value: vendorized.length, color: "text-green-600" },
+    { label: "Not Contacted", value: facilities.filter(f => f.outreach_status === "not_contacted").length, color: "text-yellow-600" },
+    { label: "In Discussion", value: facilities.filter(f => IN_DISCUSSION_STATUSES.includes(f.outreach_status)).length, color: "text-purple-600" },
+    { label: "Available Beds", value: facilities.reduce((s, f) => s + (f.beds_available || 0), 0), color: "text-cyan-600" },
+  ];
+
+  const source = activeTab === "pipeline" ? pipeline : vendorized;
+  const filtered = useMemo(() => {
+    return source.filter(f => {
+      if (statusFilter !== "all" && f.outreach_status !== statusFilter) return false;
+      if (priorityFilter !== "all" && f.priority !== priorityFilter) return false;
+      if (!search) return true;
+      const q = search.toLowerCase();
+      const searchable = [f.name, f.address, f.city, f.state, f.zip, f.phone, f.facility_number, f.licensee_name, f.contact_person, f.contact_email, f.nurse_onsite === "yes" ? "nurse onsite" : "", ...(f.languages_spoken || [])].join(" ").toLowerCase();
+      return searchable.includes(q);
+    });
+  }, [source, search, statusFilter, priorityFilter]);
+
+  return (
+    <div>
+      <PageHeader title="Bed Lease" description="Manage outreach pipeline with outside facilities offering bed leases">
+        <Button size="sm" onClick={() => setAddOpen(true)}><Plus className="w-3.5 h-3.5 mr-1.5" />Add Facility</Button>
+      </PageHeader>
+
+      {/* Stats */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-6">
+        {statCards.map(s => (
+          <Card key={s.label}><CardContent className="p-3">
+            <p className="text-xs text-muted-foreground">{s.label}</p>
+            <p className={`text-xl font-bold ${s.color}`}>{s.value}</p>
+          </CardContent></Card>
+        ))}
+      </div>
+
+      {/* Tabs */}
+      <div className="flex gap-1 mb-4">
+        <button onClick={() => setActiveTab("pipeline")} className={`px-3 py-1.5 rounded-md text-xs font-medium ${activeTab === "pipeline" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-accent"}`}>
+          All Facilities ({pipeline.length})
+        </button>
+        <button onClick={() => setActiveTab("vendorized")} className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 ${activeTab === "vendorized" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-accent"}`}>
+          Vendorized Homes
+          {vendorized.length > 0 && <span className="bg-green-600 text-white text-xs rounded-full px-1.5 py-0.5 leading-none">{vendorized.length}</span>}
+        </button>
+      </div>
+
+      {/* Filters */}
+      <div className="flex flex-wrap gap-3 mb-4">
+        <div className="relative flex-1 min-w-48">
+          <Search className="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-muted-foreground" />
+          <Input placeholder="Search facilities..." value={search} onChange={e => setSearch(e.target.value)} className="pl-8 h-8 text-xs" />
+        </div>
+        <Select value={statusFilter} onValueChange={setStatusFilter}>
+          <SelectTrigger className="w-44 h-8 text-xs"><SelectValue placeholder="All Statuses" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Statuses</SelectItem>
+            {Object.keys(STATUS_COLORS).map(s => <SelectItem key={s} value={s}>{s.replace(/_/g," ")}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={priorityFilter} onValueChange={setPriorityFilter}>
+          <SelectTrigger className="w-32 h-8 text-xs"><SelectValue placeholder="All Priorities" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Priorities</SelectItem>
+            {["low","medium","high","urgent"].map(p => <SelectItem key={p} value={p} className="capitalize">{p}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      </div>
+
+      {/* Grid */}
+      {isLoading ? (
+        <div className="flex justify-center py-16"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>
+      ) : filtered.length === 0 ? (
+        <EmptyState icon={Search} title="No facilities found" description="Try adjusting your filters or add a new facility." />
+      ) : (
+        <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {filtered.map(f => <FacilityCard key={f.id} facility={f} onDelete={setDelFacility} />)}
+        </div>
+      )}
+
+      {addOpen && <AddDialog onClose={() => setAddOpen(false)} />}
+      {delFacility && <DeleteDialog facility={delFacility} onClose={() => setDelFacility(null)} />}
+    </div>
+  );
+}

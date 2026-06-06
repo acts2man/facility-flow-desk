@@ -1,0 +1,282 @@
+import React, { useMemo, useState, useCallback } from "react";
+import { base44 } from "@/api/base44Client";
+import { useQuery } from "@tanstack/react-query";
+import { parseISO, isAfter, isBefore, isEqual } from "date-fns";
+import PageHeader from "@/components/PageHeader";
+import ReportFilters from "@/components/transactions/ReportFilters";
+import ReportSummaryMetrics from "@/components/transactions/ReportSummaryMetrics";
+import ReportResultsTable from "@/components/transactions/ReportResultsTable";
+
+const DEFAULT_FILTERS = {
+  resident_id: "all",
+  customer_id: "all",
+  facility_id: "all",
+  llc_id: "all",
+  tx_type: "all",
+  scope: "company",
+  date_from: "",
+  date_to: "",
+  search: "",
+};
+
+function parseDate(s) {
+  if (!s) return null;
+  try { return parseISO(s); } catch { return null; }
+}
+
+function inDateRange(dateStr, from, to) {
+  if (!dateStr) return true;
+  const d = parseDate(dateStr);
+  if (!d) return true;
+  const f = parseDate(from);
+  const t = parseDate(to);
+  if (f && isBefore(d, f) && !isEqual(d, f)) return false;
+  if (t && isAfter(d, t) && !isEqual(d, t)) return false;
+  return true;
+}
+
+export default function Transactions() {
+  const [filters, setFilters] = useState(DEFAULT_FILTERS);
+  const [applied, setApplied] = useState(null); // null = not yet run
+  const [hasRun, setHasRun] = useState(false);
+
+  // Reference data
+  const { data: invoices = [], isLoading: loadingI } = useQuery({
+    queryKey: ["accounting-invoices", "all"],
+    queryFn: () => base44.entities.AccountingInvoice.list("-date", 2000),
+  });
+  const { data: payments = [], isLoading: loadingP } = useQuery({
+    queryKey: ["accounting-payments", "all"],
+    queryFn: () => base44.entities.AccountingPayment.list("-payment_date", 2000),
+  });
+  const { data: auditLogs = [] } = useQuery({
+    queryKey: ["billing-audit-logs-all"],
+    queryFn: () => base44.entities.BillingAuditLog.list("-performed_at", 2000),
+  });
+  const { data: residents = [] } = useQuery({
+    queryKey: ["residents", "all"],
+    queryFn: () => base44.entities.Resident.list("last_name"),
+  });
+  const { data: customers = [] } = useQuery({
+    queryKey: ["accounting-customers"],
+    queryFn: () => base44.entities.AccountingCustomer.list(),
+  });
+  const { data: facilities = [] } = useQuery({
+    queryKey: ["facilities"],
+    queryFn: () => base44.entities.Facility.list("name"),
+  });
+  const { data: llcs = [] } = useQuery({
+    queryKey: ["llcs"],
+    queryFn: () => base44.entities.LLC.list("name"),
+  });
+
+  const isLoading = loadingI || loadingP;
+
+  // Build lookup maps
+  const residentMap  = useMemo(() => Object.fromEntries(residents.map(r => [r.id, r])), [residents]);
+  const customerMap  = useMemo(() => Object.fromEntries(customers.map(c => [c.id, c])), [customers]);
+  const facilityMap  = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f])), [facilities]);
+  const llcMap       = useMemo(() => {
+    const m = {};
+    llcs.forEach(l => { m[l.llc_id || l.id] = l; m[l.id] = l; });
+    return m;
+  }, [llcs]);
+
+  // Normalize all source records into a unified row shape
+  const allRows = useMemo(() => {
+    const invoiceRows = invoices.map(inv => {
+      const resident = residentMap[inv.resident_id];
+      const customer = customerMap[inv.customer_id];
+      const facility = facilityMap[inv.facility_id];
+      const llc = llcMap[inv.llc_id];
+      let displayType = "invoice";
+      if (inv.status === "void") displayType = "void";
+      else if (inv.invoice_type === "credit_memo") displayType = "credit_memo";
+      return {
+        id: inv.id,
+        source: "invoice",
+        displayType,
+        date: inv.date,
+        resident_id: inv.resident_id,
+        customer_id: inv.customer_id,
+        facility_id: inv.facility_id,
+        llc_id: inv.llc_id,
+        residentName: resident ? `${resident.first_name} ${resident.last_name}` : null,
+        payerName: customer?.name || inv.payer_name || null,
+        facilityName: facility?.name || null,
+        llcName: llc?.name || null,
+        reference: inv.number,
+        amount: inv.total || 0,
+        total: inv.total || 0,
+        balance: inv.balance || 0,
+        status: inv.status,
+        invoice_type: inv.invoice_type,
+        notes: inv.notes,
+      };
+    });
+
+    const paymentRows = payments.map(pmt => {
+      const resident = residentMap[pmt.resident_id];
+      const customer = customerMap[pmt.customer_id];
+      const facility = facilityMap[pmt.facility_id];
+      const llc = llcMap[pmt.llc_id];
+      return {
+        id: pmt.id,
+        source: "payment",
+        displayType: "payment",
+        date: pmt.payment_date,
+        resident_id: pmt.resident_id,
+        customer_id: pmt.customer_id,
+        facility_id: pmt.facility_id,
+        llc_id: pmt.llc_id,
+        residentName: resident ? `${resident.first_name} ${resident.last_name}` : null,
+        payerName: customer?.name || null,
+        facilityName: facility?.name || null,
+        llcName: llc?.name || null,
+        reference: pmt.transaction_id,
+        amount: pmt.amount || 0,
+        total: pmt.amount || 0,
+        balance: 0,
+        status: pmt.status,
+        invoice_type: null,
+        notes: pmt.notes,
+      };
+    });
+
+    // Deletion rows come from audit logs
+    const deletionRows = auditLogs
+      .filter(l => l.action === "deleted" && l.entity_type === "Invoice")
+      .map(l => {
+        const resident = residentMap[l.resident_id];
+        return {
+          id: l.id,
+          source: "audit",
+          displayType: "deleted",
+          date: l.performed_at?.slice(0, 10),
+          resident_id: l.resident_id,
+          customer_id: null,
+          facility_id: null,
+          llc_id: null,
+          residentName: resident ? `${resident.first_name} ${resident.last_name}` : null,
+          payerName: null,
+          facilityName: null,
+          llcName: null,
+          reference: l.entity_id,
+          amount: 0,
+          total: 0,
+          balance: 0,
+          status: "deleted",
+          invoice_type: null,
+          notes: l.notes,
+        };
+      });
+
+    return [...invoiceRows, ...paymentRows, ...deletionRows]
+      .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  }, [invoices, payments, auditLogs, residentMap, customerMap, facilityMap, llcMap]);
+
+  // Apply filters only when Run Report is clicked
+  const reportRows = useMemo(() => {
+    if (!applied) return [];
+    const f = applied;
+
+    return allRows.filter(row => {
+      // Transaction type
+      if (f.tx_type !== "all") {
+        if (f.tx_type === "invoices"     && row.displayType !== "invoice")     return false;
+        if (f.tx_type === "payments"     && row.displayType !== "payment")     return false;
+        if (f.tx_type === "credit_memos" && row.displayType !== "credit_memo") return false;
+        if (f.tx_type === "voids"        && row.displayType !== "void")        return false;
+        if (f.tx_type === "deletions"    && row.displayType !== "deleted")     return false;
+      }
+
+      // Scope / dimension filters
+      if (f.resident_id !== "all" && row.resident_id !== f.resident_id) return false;
+      if (f.customer_id !== "all" && row.customer_id !== f.customer_id) return false;
+      if (f.facility_id !== "all" && row.facility_id !== f.facility_id) return false;
+
+      // LLC filter — handle both id and llc_id format
+      if (f.llc_id !== "all") {
+        const rowLlc = row.llc_id;
+        if (rowLlc !== f.llc_id) return false;
+      }
+
+      // Scope filter auto-narrows if a specific facility/LLC is selected
+      if (f.scope === "facility" && f.facility_id === "all") {
+        // show all facilities but still require a facility on the row
+        if (!row.facility_id) return false;
+      }
+      if (f.scope === "llc" && f.llc_id === "all") {
+        if (!row.llc_id) return false;
+      }
+
+      // Date range
+      if (!inDateRange(row.date, f.date_from, f.date_to)) return false;
+
+      // Search
+      if (f.search) {
+        const q = f.search.toLowerCase();
+        return [row.residentName, row.payerName, row.reference, row.notes, row.facilityName, row.llcName]
+          .some(v => v?.toLowerCase().includes(q));
+      }
+
+      return true;
+    });
+  }, [applied, allRows]);
+
+  const handleRun = useCallback(() => {
+    setApplied({ ...filters });
+    setHasRun(true);
+  }, [filters]);
+
+  const handleReset = useCallback(() => {
+    setFilters(DEFAULT_FILTERS);
+    setApplied(null);
+    setHasRun(false);
+  }, []);
+
+  // Compute scope label for metrics header
+  const scopeLabel = useMemo(() => {
+    if (!applied) return "";
+    if (applied.facility_id !== "all") return facilityMap[applied.facility_id]?.name || "";
+    if (applied.llc_id !== "all") return llcMap[applied.llc_id]?.name || "";
+    if (applied.scope === "facility") return "By Facility";
+    if (applied.scope === "llc") return "By LLC";
+    return "Company-Wide";
+  }, [applied, facilityMap, llcMap]);
+
+  return (
+    <div>
+      <PageHeader
+        title="Transactions & Reporting"
+        description="Reporting layer — select filters and run a report. Billing operations occur in resident accounts."
+      />
+
+      <ReportFilters
+        filters={filters}
+        setFilters={setFilters}
+        onRun={handleRun}
+        onReset={handleReset}
+        residents={residents}
+        facilities={facilities}
+        llcs={llcs}
+        customers={customers}
+        isLoading={isLoading}
+      />
+
+      {hasRun && reportRows.length > 0 && (
+        <ReportSummaryMetrics
+          rows={reportRows}
+          scope={applied?.scope}
+          scopeLabel={scopeLabel}
+        />
+      )}
+
+      <ReportResultsTable
+        rows={reportRows}
+        isLoading={isLoading && hasRun}
+        hasRun={hasRun}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,219 @@
+import React, { useState, useMemo } from "react";
+import { base44 } from "@/api/base44Client";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
+import { Building2, Plus, Pencil, Trash2, BedDouble } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import PageHeader from "@/components/PageHeader";
+import EmptyState from "@/components/EmptyState";
+import OccupancyBar from "@/components/facility/OccupancyBar";
+
+const emptyFacility = { name: "", address: "", administrator_name: "", administrator_contact: "" };
+
+export default function Facilities() {
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [form, setForm] = useState(emptyFacility);
+  const [deleteId, setDeleteId] = useState(null);
+  const qc = useQueryClient();
+
+  const { data: facilities = [], isLoading } = useQuery({
+    queryKey: ["facilities"],
+    queryFn: () => base44.entities.Facility.list("-created_date"),
+  });
+
+  const { data: rooms = [] } = useQuery({
+    queryKey: ["all-rooms"],
+    queryFn: () => base44.entities.Room.list(),
+  });
+
+  const { data: allBeds = [] } = useQuery({
+    queryKey: ["all-beds"],
+    queryFn: () => base44.entities.Bed.list(),
+  });
+
+  const { data: activeAssignments = [] } = useQuery({
+    queryKey: ["active-assignments"],
+    queryFn: () => base44.entities.Assignment.filter({ status: "active" }),
+  });
+
+  // Build occupancy maps derived from assignments
+  const roomsByFacility = useMemo(() =>
+    rooms.reduce((acc, r) => { (acc[r.facility_id] ||= []).push(r); return acc; }, {}),
+    [rooms]
+  );
+
+  const bedsByRoom = useMemo(() =>
+    allBeds.reduce((acc, b) => { (acc[b.room_id] ||= []).push(b); return acc; }, {}),
+    [allBeds]
+  );
+
+  const activeBedIds = useMemo(() => new Set(activeAssignments.map(a => a.bed_id)), [activeAssignments]);
+
+  const sortedFacilities = useMemo(() => {
+    const stripNum = (name) => name.replace(/^#\d+\s*/, "");
+    return [...facilities].sort((a, b) => stripNum(a.name).localeCompare(stripNum(b.name)));
+  }, [facilities]);
+
+  const occupancyByFacility = useMemo(() => {
+    const map = {};
+    for (const f of facilities) {
+      const facilityRooms = roomsByFacility[f.id] || [];
+      const facilityBeds = facilityRooms.flatMap(r => bedsByRoom[r.id] || []);
+      const occupied = facilityBeds.filter(b => activeBedIds.has(b.id)).length;
+      map[f.id] = { total: facilityBeds.length, occupied };
+    }
+    return map;
+  }, [facilities, roomsByFacility, bedsByRoom, activeBedIds]);
+
+  const globalOccupancy = useMemo(() => {
+    const total = allBeds.length;
+    const occupied = allBeds.filter(b => activeBedIds.has(b.id)).length;
+    return { total, occupied };
+  }, [allBeds, activeBedIds]);
+
+  const saveMutation = useMutation({
+    mutationFn: (data) => editing
+      ? base44.entities.Facility.update(editing.id, data)
+      : base44.entities.Facility.create(data),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["facilities"] }); closeDialog(); },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id) => base44.entities.Facility.delete(id),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["facilities"] }); setDeleteId(null); },
+  });
+
+  const openNew = () => { setEditing(null); setForm(emptyFacility); setDialogOpen(true); };
+  const openEdit = (f) => { setEditing(f); setForm({ name: f.name, address: f.address || "", administrator_name: f.administrator_name || "", administrator_contact: f.administrator_contact || "" }); setDialogOpen(true); };
+  const closeDialog = () => { setDialogOpen(false); setEditing(null); setForm(emptyFacility); };
+
+  return (
+    <div>
+      <PageHeader title="Facilities" description="Manage care homes and facilities">
+        <Button onClick={openNew} size="sm"><Plus className="w-4 h-4 mr-2" />Add Facility</Button>
+      </PageHeader>
+
+      {/* Global occupancy summary */}
+      {globalOccupancy.total > 0 && (
+        <Card className="mb-6">
+          <CardContent className="p-5">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-lg bg-primary/10 flex items-center justify-center">
+                  <BedDouble className="w-4 h-4 text-primary" />
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Global Occupancy</p>
+                  <p className="text-sm text-foreground">
+                    <span className="font-semibold">{globalOccupancy.occupied}</span> occupied ·{" "}
+                    <span className="font-semibold">{globalOccupancy.total - globalOccupancy.occupied}</span> vacant ·{" "}
+                    <span className="font-semibold">{globalOccupancy.total}</span> total beds
+                  </p>
+                </div>
+              </div>
+              <div className="sm:flex-1 sm:max-w-xs">
+                <OccupancyBar total={globalOccupancy.total} occupied={globalOccupancy.occupied} showCounts={false} />
+                <p className="text-xs text-muted-foreground mt-1 text-right">
+                  {globalOccupancy.total > 0 ? Math.round((globalOccupancy.occupied / globalOccupancy.total) * 100) : 0}% occupied
+                </p>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      <Card>
+        <CardContent className="p-0">
+          {isLoading ? (
+            <div className="flex justify-center py-12"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>
+          ) : facilities.length === 0 ? (
+            <EmptyState icon={Building2} title="No facilities yet" description="Add your first care home to get started." />
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Name</TableHead>
+                  <TableHead className="hidden md:table-cell">Address</TableHead>
+                  <TableHead className="hidden sm:table-cell">Administrator</TableHead>
+                  <TableHead>Occupancy</TableHead>
+                  <TableHead className="w-24">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {sortedFacilities.map((f) => {
+                  const occ = occupancyByFacility[f.id] || { total: 0, occupied: 0 };
+                  return (
+                    <TableRow key={f.id}>
+                      <TableCell>
+                        <div>
+                          <Link to={`/care-home?facility_id=${f.id}`} className="font-medium text-primary hover:underline block">{f.name}</Link>
+                          <Link to={`/facilities/${f.id}`} className="text-xs text-muted-foreground hover:text-foreground">Beds & Rooms →</Link>
+                        </div>
+                      </TableCell>
+                      <TableCell className="hidden md:table-cell text-muted-foreground text-sm">{f.address || "—"}</TableCell>
+                      <TableCell className="hidden sm:table-cell text-sm">{f.administrator_name || "—"}</TableCell>
+                      <TableCell className="min-w-[140px]">
+                        {occ.total > 0 ? (
+                          <div className="space-y-1 w-32">
+                            <OccupancyBar total={occ.total} occupied={occ.occupied} showCounts={false} />
+                            <p className="text-xs text-muted-foreground">{occ.occupied}/{occ.total} beds</p>
+                          </div>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">No beds</span>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex gap-1">
+                          <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEdit(f)}><Pencil className="w-3.5 h-3.5" /></Button>
+                          <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => setDeleteId(f.id)}><Trash2 className="w-3.5 h-3.5" /></Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>{editing ? "Edit Facility" : "New Facility"}</DialogTitle></DialogHeader>
+          <div className="space-y-4">
+            <div><Label>Name *</Label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Facility name" /></div>
+            <div><Label>Address</Label><Input value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} placeholder="Full address" /></div>
+            <div><Label>Administrator Name</Label><Input value={form.administrator_name} onChange={(e) => setForm({ ...form, administrator_name: e.target.value })} /></div>
+            <div><Label>Administrator Contact</Label><Input value={form.administrator_contact} onChange={(e) => setForm({ ...form, administrator_contact: e.target.value })} placeholder="Phone or email" /></div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={closeDialog}>Cancel</Button>
+            <Button onClick={() => saveMutation.mutate(form)} disabled={!form.name || saveMutation.isPending}>
+              {saveMutation.isPending ? "Saving..." : "Save"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog open={!!deleteId} onOpenChange={() => setDeleteId(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Facility?</AlertDialogTitle>
+            <AlertDialogDescription>This will permanently delete this facility. Rooms and beds under it will NOT be automatically removed.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => deleteMutation.mutate(deleteId)} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">Delete</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}

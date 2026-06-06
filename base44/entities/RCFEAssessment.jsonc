@@ -1,0 +1,97 @@
+{
+  "name": "RCFEAssessment",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string"
+    },
+    "facility_id": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "complete"
+      ],
+      "default": "draft"
+    },
+    "completed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "completed_by": {
+      "type": "string"
+    },
+    "evaluation_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "administrator_name": {
+      "type": "string"
+    },
+    "administrator_license_number": {
+      "type": "string"
+    },
+    "ambulatory_status": {
+      "type": "string",
+      "enum": [
+        "Ambulatory",
+        "Limited ambulatory",
+        "Non-ambulatory"
+      ]
+    },
+    "ambulatory_confirmation": {
+      "type": "boolean",
+      "default": false,
+      "description": "Confirm facility can accommodate ambulatory status per RCFE regs"
+    },
+    "incontinence_management_plan": {
+      "type": "string"
+    },
+    "behavioral_management_plan": {
+      "type": "string"
+    },
+    "medication_management_plan": {
+      "type": "string"
+    },
+    "can_meet_medical_needs": {
+      "type": "boolean",
+      "default": false
+    },
+    "can_meet_behavioral_needs": {
+      "type": "boolean",
+      "default": false
+    },
+    "can_meet_dietary_needs": {
+      "type": "boolean",
+      "default": false
+    },
+    "can_meet_mobility_needs": {
+      "type": "boolean",
+      "default": false
+    },
+    "can_meet_social_needs": {
+      "type": "boolean",
+      "default": false
+    },
+    "special_conditions": {
+      "type": "string",
+      "description": "Any special conditions or limitations"
+    },
+    "administrator_certification": {
+      "type": "string",
+      "description": "Certification statement text"
+    },
+    "administrator_signature": {
+      "type": "string"
+    },
+    "signature_date": {
+      "type": "string",
+      "format": "date"
+    }
+  },
+  "required": [
+    "resident_id"
+  ]
+}

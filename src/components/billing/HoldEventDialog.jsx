@@ -1,0 +1,459 @@
+import React, { useState, useEffect, useMemo } from "react";
+import DischargeOverrideDialog from "./DischargeOverrideDialog";
+import { useAuth } from "@/lib/AuthContext";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { base44 } from "@/api/base44Client";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useToast } from "@/components/ui/use-toast";
+import { Badge } from "@/components/ui/badge";
+import {
+  HOLD_REASONS,
+  computeHoldBillingImpact,
+  computeDaysOut,
+  requiresDischargeUpload,
+} from "@/lib/holdLogic";
+import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel, AlertDialogAction } from "@/components/ui/alert-dialog";
+
+export default function HoldEventDialog({
+  open,
+  onOpenChange,
+  mode, // "place" | "update" | "return"
+  resident,
+  activeHoldEvent,
+  billingProfiles = [],
+}) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const { user, functionalRole } = useAuth();
+
+  const [saving, setSaving] = useState(false);
+  const [overrideDialogOpen, setOverrideDialogOpen] = useState(false);
+  const [awolConfirmOpen, setAwolConfirmOpen] = useState(false);
+  const [pendingAwolSave, setPendingAwolSave] = useState(false);
+
+  // Roles allowed to perform discharge override
+  const canOverride = ["home_admin", "home_director", "executive_director", "compliance_manager", "accounting_manager", "app_manager"].includes(functionalRole)
+    || user?.role === "admin";
+
+  const [holdReason, setHoldReason] = useState("emergency_room");
+  const [holdNotes, setHoldNotes] = useState("");
+  const [holdStart, setHoldStart] = useState("");
+  const [statusChangeTime, setStatusChangeTime] = useState("");
+  const [returnDate, setReturnDate] = useState("");
+  const [returnNotes, setReturnNotes] = useState("");
+  const [dischargeUrl, setDischargeUrl] = useState("");
+  const [uploading, setUploading] = useState(false);
+
+  const { data: payerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases"],
+    queryFn: () => base44.entities.PayerAlias.list("alias"),
+  });
+
+  const activeBillingProfile =
+    billingProfiles.find((p) => p.status === "active" && p.is_primary) ||
+    billingProfiles.find((p) => p.status === "active");
+
+  const resolvedAlias = useMemo(() => {
+    if (!payerAliases.length) return null;
+    const payerType = activeBillingProfile?.payer_type;
+    if (payerType) {
+      const byType = payerAliases.find(a => a.canonical === payerType.toLowerCase());
+      if (byType) return byType;
+    }
+    const aliasId = activeBillingProfile?.payer_alias_id;
+    if (aliasId) {
+      const byId = payerAliases.find(a => a.id === aliasId);
+      if (byId) return byId;
+    }
+    return null;
+  }, [activeBillingProfile, payerAliases]);
+
+  const payerCanonical = resolvedAlias?.canonical || "";
+  const pauseLogicType = resolvedAlias?.pause_logic_type || "";
+  const needsDischarge = requiresDischargeUpload(payerCanonical, pauseLogicType);
+
+  const daysOut = mode === "place"
+    ? 0
+    : activeHoldEvent?.hold_start
+    ? computeDaysOut(activeHoldEvent.hold_start)
+    : 0;
+
+  const impact = computeHoldBillingImpact({
+    payerCanonical,
+    pauseLogicType,
+    holdStart: activeHoldEvent?.hold_start || new Date().toISOString(),
+    holdEnd: null,
+    daysOut,
+  });
+
+  function toLocalDateTimeInput(date) {
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  }
+
+  useEffect(() => {
+    if (open) {
+      if (mode === "place") {
+        setHoldStart(toLocalDateTimeInput(new Date()));
+        setHoldReason("emergency_room");
+        setHoldNotes("");
+      } else if (mode === "update" && activeHoldEvent) {
+        setHoldReason(activeHoldEvent.hold_reason || "emergency_room");
+        setHoldNotes(activeHoldEvent.notes || "");
+        setStatusChangeTime(toLocalDateTimeInput(new Date()));
+      } else if (mode === "return") {
+        setReturnDate(toLocalDateTimeInput(new Date()));
+        setReturnNotes("");
+        setDischargeUrl("");
+      }
+    }
+  }, [open, mode, activeHoldEvent]);
+
+  const handleDischargeUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploading(true);
+    const { file_url } = await base44.integrations.Core.UploadFile({ file });
+    setDischargeUrl(file_url);
+    setUploading(false);
+  };
+
+  // Check if this is an AWOL/self-discharge reason for a MasterCare payer
+  const isMasterCarePayer = payerCanonical?.includes('mastercare');
+  const isAwolReason = holdReason === 'signed_out_self' || holdReason === 'awol_elopement';
+  const requiresAwolConfirm = isAwolReason && isMasterCarePayer;
+
+  const handlePlaceClick = () => {
+    if (requiresAwolConfirm) {
+      setAwolConfirmOpen(true);
+    } else {
+      handlePlace();
+    }
+  };
+
+  const handlePlace = async (awolConfirmed = false) => {
+    if (!resident?.id) return;
+    setSaving(true);
+    try {
+      const profile = activeBillingProfile;
+      const now = new Date(holdStart || new Date());
+      await base44.entities.ResidentHoldEvent.create({
+        resident_id: resident.id,
+        billing_profile_id: profile?.id || null,
+        payer_alias_id: resolvedAlias?.id || profile?.payer_alias_id || null,
+        payer_alias_canonical: payerCanonical || null,
+        payer_name: resolvedAlias?.alias || profile?.payer_name || null,
+        hold_reason: holdReason,
+        hold_reason_history: [{ reason: holdReason, notes: holdNotes || null, changed_at: now.toISOString() }],
+        hold_start: now.toISOString(),
+        status: "active",
+        billing_paused: false,
+        billing_impact_notes: impact.impactNotes,
+        notes: holdNotes || null,
+        ...(awolConfirmed ? {
+          awol_mc_billing_confirmed: true,
+          awol_confirmed_by: user?.email || 'unknown',
+          awol_confirmed_at: now.toISOString(),
+        } : {}),
+      });
+      qc.invalidateQueries({ queryKey: ["hold-events", resident.id] });
+      qc.invalidateQueries({ queryKey: ["residents"] });
+      toast({ title: "Hold placed successfully" });
+      onOpenChange(false);
+    } catch (err) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleUpdate = async () => {
+    if (!activeHoldEvent?.id) return;
+    setSaving(true);
+    try {
+      const history = [...(activeHoldEvent.hold_reason_history || [])];
+      history.push({
+        reason: holdReason,
+        notes: holdNotes || null,
+        changed_at: statusChangeTime ? new Date(statusChangeTime).toISOString() : new Date().toISOString(),
+      });
+      await base44.entities.ResidentHoldEvent.update(activeHoldEvent.id, {
+        hold_reason: holdReason,
+        hold_reason_history: history,
+        notes: holdNotes || null,
+      });
+      qc.invalidateQueries({ queryKey: ["hold-events", resident.id] });
+      toast({ title: "Hold updated" });
+      onOpenChange(false);
+    } catch (err) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleReturn = async () => {
+    if (!activeHoldEvent?.id) return;
+    if (needsDischarge && !dischargeUrl) {
+      toast({
+        title: "Discharge document required",
+        description: "Please upload the discharge document before marking as returned.",
+        variant: "destructive",
+      });
+      return;
+    }
+    setSaving(true);
+    try {
+      await base44.entities.ResidentHoldEvent.update(activeHoldEvent.id, {
+        status: "returned",
+        hold_end: new Date(returnDate || new Date()).toISOString(),
+        return_notes: returnNotes || null,
+        discharge_document_url: dischargeUrl || null,
+        return_notification_sent: false,
+      });
+      qc.invalidateQueries({ queryKey: ["hold-events", resident.id] });
+      qc.invalidateQueries({ queryKey: ["residents"] });
+      toast({ title: "Resident marked as returned" });
+      onOpenChange(false);
+    } catch (err) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleOverrideReturn = async ({ reason, notes: overrideNotes, expectedDate }) => {
+    if (!activeHoldEvent?.id) return;
+    setSaving(true);
+    try {
+      await base44.entities.ResidentHoldEvent.update(activeHoldEvent.id, {
+        status: "returned",
+        hold_end: new Date(returnDate || new Date()).toISOString(),
+        return_notes: returnNotes || null,
+        discharge_document_url: null,
+        return_notification_sent: false,
+        discharge_override: true,
+        discharge_pending_doc: true,
+        discharge_override_reason: reason,
+        discharge_override_notes: overrideNotes,
+        discharge_override_expected_date: expectedDate,
+        discharge_override_by: user?.email || "unknown",
+        discharge_override_at: new Date().toISOString(),
+        discharge_doc_reminders_sent: [],
+        discharge_72h_escalated: false,
+      });
+      qc.invalidateQueries({ queryKey: ["hold-events", resident.id] });
+      qc.invalidateQueries({ queryKey: ["residents"] });
+      toast({ title: "Override return recorded", description: "Reminders will be sent at 24h, 48h, and 72h." });
+      setOverrideDialogOpen(false);
+      onOpenChange(false);
+    } catch (err) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const titles = {
+    place: "Place Resident on Hold",
+    update: "Update Hold Status",
+    return: "Mark Resident as Returned",
+  };
+
+  return (
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{titles[mode] || "Hold"}</DialogTitle>
+          </DialogHeader>
+
+          {/* Billing Impact Preview */}
+          <div className={`rounded-lg p-3 text-sm border ${
+            impact.payerType === "recoup" ? "bg-blue-50 border-blue-200" :
+            impact.payerType === "long_term" ? "bg-purple-50 border-purple-200" :
+            "bg-muted border-border"
+          }`}>
+            <p className="font-medium mb-1 text-xs uppercase tracking-wide text-muted-foreground">
+              Billing Impact
+              {resolvedAlias?.alias ? ` — ${resolvedAlias.alias}` : activeBillingProfile?.payer_name ? ` — ${activeBillingProfile.payer_name}` : ""}
+            </p>
+            <ul className="space-y-0.5">
+              {impact.lines.map((line, i) => (
+                <li key={i} className="text-xs">{line}</li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="space-y-4">
+            {/* PLACE mode */}
+            {mode === "place" && (
+              <>
+                <div>
+                  <Label>Hold Start Date & Time *</Label>
+                  <Input type="datetime-local" value={holdStart} onChange={e => setHoldStart(e.target.value)} className="mt-1" />
+                </div>
+                <div>
+                  <Label>Reason *</Label>
+                  <Select value={holdReason} onValueChange={setHoldReason}>
+                    <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {HOLD_REASONS.map(r => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label>Notes</Label>
+                  <Textarea value={holdNotes} onChange={e => setHoldNotes(e.target.value)} placeholder="Optional notes..." className="mt-1 min-h-[80px]" />
+                </div>
+              </>
+            )}
+
+            {/* UPDATE mode */}
+            {mode === "update" && activeHoldEvent && (
+              <>
+                <div>
+                  <Label>Date & Time of Status Change *</Label>
+                  <Input type="datetime-local" value={statusChangeTime} onChange={e => setStatusChangeTime(e.target.value)} className="mt-1" />
+                </div>
+                <div>
+                  <Label>Update Reason *</Label>
+                  <Select value={holdReason} onValueChange={setHoldReason}>
+                    <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {HOLD_REASONS.map(r => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                {activeHoldEvent.hold_reason_history?.length > 0 && (
+                  <div>
+                    <Label className="text-xs text-muted-foreground">Status History</Label>
+                    <div className="mt-1 flex flex-wrap gap-1 items-center">
+                      {activeHoldEvent.hold_reason_history.map((h, i) => (
+                        <React.Fragment key={i}>
+                          <Badge variant="outline" className="text-xs">
+                            {HOLD_REASONS.find(r => r.value === h.reason)?.label || h.reason}
+                          </Badge>
+                          {i < activeHoldEvent.hold_reason_history.length - 1 && (
+                            <span className="text-xs text-muted-foreground">→</span>
+                          )}
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <div>
+                  <Label>Notes</Label>
+                  <Textarea value={holdNotes} onChange={e => setHoldNotes(e.target.value)} placeholder="Optional notes..." className="mt-1 min-h-[80px]" />
+                </div>
+              </>
+            )}
+
+            {/* RETURN mode */}
+            {mode === "return" && (
+              <>
+                <div>
+                  <Label>Return Date & Time *</Label>
+                  <Input type="datetime-local" value={returnDate} onChange={e => setReturnDate(e.target.value)} className="mt-1" />
+                </div>
+                <div>
+                  <Label>
+                    Discharge Document
+                    {needsDischarge
+                      ? <span className="text-destructive ml-1">* (required for MasterCare)</span>
+                      : <span className="text-muted-foreground ml-1 text-xs">(optional)</span>
+                    }
+                  </Label>
+                  <div className="mt-1 flex items-center gap-2">
+                    <input type="file" id="discharge-upload" className="hidden" onChange={handleDischargeUpload} />
+                    <Button size="sm" variant="outline" onClick={() => document.getElementById("discharge-upload").click()} disabled={uploading}>
+                      {uploading ? "Uploading..." : dischargeUrl ? "Replace File" : "Upload Document"}
+                    </Button>
+                    {dischargeUrl && <span className="text-xs text-emerald-600">✓ Uploaded</span>}
+                  </div>
+                </div>
+                <div>
+                  <Label>Return Notes</Label>
+                  <Textarea value={returnNotes} onChange={e => setReturnNotes(e.target.value)} placeholder="Optional notes..." className="mt-1 min-h-[80px]" />
+                </div>
+              </>
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+            {mode === "place" && (
+              <Button onClick={handlePlaceClick} disabled={saving || !holdStart}>
+                {saving ? "Saving..." : "Place on Hold"}
+              </Button>
+            )}
+            {mode === "update" && (
+              <Button onClick={handleUpdate} disabled={saving}>
+                {saving ? "Saving..." : "Update Hold"}
+              </Button>
+            )}
+            {mode === "return" && (
+              <>
+                <Button onClick={handleReturn} disabled={saving || (needsDischarge && !dischargeUrl)}>
+                  {saving ? "Saving..." : "Mark Returned"}
+                </Button>
+                {needsDischarge && !dischargeUrl && canOverride && (
+                  <Button
+                    variant="outline"
+                    onClick={() => setOverrideDialogOpen(true)}
+                    disabled={saving}
+                    className="border-amber-400 text-amber-700 hover:bg-amber-50"
+                  >
+                    Override Return (No Discharge Document)
+                  </Button>
+                )}
+              </>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <DischargeOverrideDialog
+        open={overrideDialogOpen}
+        onOpenChange={setOverrideDialogOpen}
+        onConfirm={handleOverrideReturn}
+        saving={saving}
+      />
+
+      {/* AWOL / Self-Discharge MasterCare Billing Confirmation */}
+      <AlertDialog open={awolConfirmOpen} onOpenChange={setAwolConfirmOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="flex items-center gap-2 text-amber-700">
+              ⚠ MasterCare Billing Will Continue
+            </AlertDialogTitle>
+            <AlertDialogDescription className="text-foreground space-y-2">
+              <p>
+                Hold reason <strong>"{HOLD_REASONS.find(r => r.value === holdReason)?.label || holdReason}"</strong> does not trigger MasterCare hold notifications or billing adjustments.
+              </p>
+              <p>
+                <strong>MasterCare billing will continue at full rate.</strong> Confirm this is correct before proceeding.
+              </p>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => setAwolConfirmOpen(false)}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-amber-600 hover:bg-amber-700 text-white"
+              onClick={() => {
+                setAwolConfirmOpen(false);
+                handlePlace(true);
+              }}
+            >
+              Confirm — Save Hold
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}

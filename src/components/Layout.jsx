@@ -1,0 +1,765 @@
+import React, { useState, useEffect, useRef } from "react";
+import { Outlet, Link, useLocation, useNavigate } from "react-router-dom";
+import { base44 } from "@/api/base44Client";
+import {
+  Menu, ChevronRight, Shield, LogOut,
+} from "lucide-react";
+
+// Routes that get the collapsed icon-rail sidebar (workspace takeover mode).
+// Currently only Communications opts in — Phase 1 of the email workspace
+// redesign reclaims that 240px → 64px for the three-column mail client.
+const WORKSPACE_TAKEOVER_PATHS = new Set(["/communications"]);
+const RAIL_COLLAPSED_WIDTH = "4rem"; // 64px
+const RAIL_EXPANDED_WIDTH = "15rem"; // 240px
+const RAIL_ACCENT = "#d4a23b";
+import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import UserProfileModal from "@/components/UserProfileModal";
+import AlertBadge from "@/components/AlertBadge";
+import DeliveryQueueBadge from "@/components/DeliveryQueueBadge";
+import ViewAsPicker from "@/components/ViewAsPicker";
+import ImpersonationRouteLogger from "@/components/ImpersonationRouteLogger";
+import GlobalSearchBar from "@/components/search/GlobalSearchBar";
+import MobileTopBar from "@/components/mobile/MobileTopBar";
+import MobileBottomTabBar from "@/components/mobile/MobileBottomTabBar";
+import MobileDrawer from "@/components/mobile/MobileDrawer";
+import MobilePWAInstallPrompt from "@/components/mobile/MobilePWAInstallPrompt";
+import { useAuth } from "@/lib/AuthContext";
+import { canAccess } from "@/lib/permissions";
+import { SEARCHABLE_PAGES } from "@/lib/searchablePages";
+import {
+  CAREGIVER_NAV,
+  CARE_HOME_ROLES,
+  buildNavGroups,
+  isItemActive,
+} from "@/lib/navConfig";
+import { useRecentlyVisited } from "@/hooks/useRecentlyVisited";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { useQuery } from "@tanstack/react-query";
+
+const LOGO_URL = "https://media.base44.com/images/public/69c4c32065e536b51efb03db/b29067361_b798d13af_a6397c46d_SSCLogo1-removebg-preview1.png";
+
+
+function CaregiverSidebarNav({ facilityName, onNavigate }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const currentSection = new URLSearchParams(location.search).get("section") || "overview";
+
+  const handleClick = (id) => {
+    navigate(`/?section=${id}`);
+    onNavigate();
+  };
+
+  return (
+    <>
+      {/* Facility header */}
+      <div style={{
+        padding: "0.75rem 1rem",
+        borderBottom: "1px solid rgba(255,255,255,0.1)",
+        marginBottom: "0.25rem",
+      }}>
+        <p style={{ fontSize: "0.6rem", fontWeight: "700", letterSpacing: "0.08em", textTransform: "uppercase", color: "rgba(255,255,255,0.4)", marginBottom: "0.2rem" }}>
+          My Care Home
+        </p>
+        <p style={{ fontSize: "0.8125rem", fontWeight: "600", color: "#ffffff", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {facilityName || "Care Home"}
+        </p>
+      </div>
+
+      {/* Nav items */}
+      {CAREGIVER_NAV.map(item => {
+        const Icon = item.icon;
+        const active = currentSection === item.id;
+        return (
+          <button
+            key={item.id}
+            onClick={() => handleClick(item.id)}
+            style={{
+              width: "100%",
+              display: "flex",
+              alignItems: "center",
+              gap: "0.625rem",
+              padding: "0.5rem 0.75rem",
+              borderRadius: "0.5rem",
+              fontSize: "0.8125rem",
+              fontWeight: active ? "600" : "400",
+              color: active ? "#ffffff" : "rgba(255,255,255,0.85)",
+              background: active ? "rgba(255,255,255,0.15)" : "transparent",
+              borderLeft: active ? "3px solid #ffffff" : "3px solid transparent",
+              border: "none",
+              cursor: "pointer",
+              transition: "all 0.2s ease",
+              textAlign: "left",
+            }}
+            onMouseEnter={e => { if (!active) { e.currentTarget.style.background = "rgba(255,255,255,0.08)"; } }}
+            onMouseLeave={e => { if (!active) { e.currentTarget.style.background = "transparent"; } }}
+          >
+            <Icon style={{ width: "0.875rem", height: "0.875rem", flexShrink: 0, color: "rgba(255,255,255,0.9)" }} />
+            <span>{item.label}</span>
+          </button>
+        );
+      })}
+    </>
+  );
+}
+
+
+function NavItem({ item, onNavigate, iconOnly = false }) {
+  const location = useLocation();
+  const Icon = item.icon;
+  const active = isItemActive(item, location);
+
+  const handleClick = (e) => {
+    // Only close sidebar on mobile; don't close dropdown for Communications sub-items
+    const isCommunicationsSubItem = ["/communications", "/call-recordings", "/ivr-system"].includes(item.path);
+    if (!isCommunicationsSubItem) {
+      onNavigate();
+    }
+  };
+
+  if (iconOnly) {
+    return (
+      <Link
+        to={item.path}
+        onClick={handleClick}
+        title={item.label}
+        style={{
+          position: "relative",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: "2.5rem", height: "2.5rem",
+          margin: "0.125rem auto",
+          borderRadius: "0.5rem",
+          color: active ? "#ffffff" : "rgba(255,255,255,0.75)",
+          background: active ? "rgba(212,162,59,0.16)" : "transparent",
+          borderLeft: active ? `3px solid ${RAIL_ACCENT}` : "3px solid transparent",
+          paddingLeft: active ? 0 : "3px",
+          transition: "all 0.15s ease",
+          textDecoration: "none",
+        }}
+        onMouseEnter={e => { if (!active) e.currentTarget.style.background = "rgba(255,255,255,0.08)"; }}
+        onMouseLeave={e => { if (!active) e.currentTarget.style.background = "transparent"; }}
+      >
+        <Icon style={{ width: "1rem", height: "1rem", color: active ? RAIL_ACCENT : "rgba(255,255,255,0.85)" }} />
+        {item.badge && (
+          <span style={{ position: "absolute", top: 3, right: 3 }}>
+            <AlertBadge category={item.badge === "all" ? null : item.badge} />
+          </span>
+        )}
+      </Link>
+    );
+  }
+
+  return (
+    <Link
+      to={item.path}
+      onClick={handleClick}
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: "0.625rem",
+        padding: "0.5rem 0.75rem",
+        borderRadius: "0.5rem",
+        fontSize: "0.8125rem",
+        fontWeight: active ? "600" : "400",
+        color: active ? "#ffffff" : "rgba(255,255,255,0.85)",
+        background: active ? "rgba(255,255,255,0.15)" : "transparent",
+        borderLeft: active ? "3px solid #ffffff" : "3px solid transparent",
+        transition: "all 0.2s ease",
+        textDecoration: "none",
+      }}
+      onMouseEnter={e => { if (!active) { e.currentTarget.style.background = "rgba(255,255,255,0.08)"; e.currentTarget.style.transform = "translateX(2px)"; } }}
+      onMouseLeave={e => { if (!active) { e.currentTarget.style.background = "transparent"; e.currentTarget.style.transform = ""; } }}
+    >
+      <Icon style={{ width: "0.875rem", height: "0.875rem", flexShrink: 0, color: "rgba(255,255,255,0.9)" }} />
+      <span style={{ flex: 1 }}>{item.label}</span>
+      {item.badge && <AlertBadge category={item.badge === "all" ? null : item.badge} />}
+      {item.deliveryBadge && <DeliveryQueueBadge deliveryStatus={item.deliveryBadge} />}
+    </Link>
+  );
+}
+
+/**
+ * In workspace-takeover (icon-rail) mode, group headers are dropped — we
+ * flatten every nav item into a single column of icon buttons so the rail
+ * stays at 64px. Group labels reappear when the rail is hover-expanded
+ * (overlay rendered separately in the main Layout body).
+ */
+function IconRailNav({ groups }) {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", padding: "0.25rem 0" }}>
+      {groups.map((group, gi) => (
+        <React.Fragment key={gi}>
+          {group.items.map(item => (
+            <NavItem key={item.label} item={item} onNavigate={() => {}} iconOnly />
+          ))}
+          {gi < groups.length - 1 && (
+            <div style={{ height: "1px", background: "rgba(255,255,255,0.06)", margin: "0.3rem 0.75rem" }} />
+          )}
+        </React.Fragment>
+      ))}
+    </div>
+  );
+}
+
+function NavGroup({ group, location, onNavigate, openDropdowns, toggleDropdown }) {
+  const hasActive = group.items.some(item => isItemActive(item, location));
+
+  if (!group.label) {
+    return (
+      <div>
+        {group.items.map((item, idx) => (
+          <React.Fragment key={item.label}>
+            <NavItem item={item} onNavigate={onNavigate} />
+            {idx < group.items.length - 1 && (
+              <div style={{ height: "1px", background: "rgba(255,255,255,0.07)", margin: "0.15rem 0.75rem" }} />
+            )}
+          </React.Fragment>
+        ))}
+      </div>
+    );
+  }
+
+  const isOpen = openDropdowns[group.label] !== undefined ? openDropdowns[group.label] : hasActive;
+
+  return (
+    <Collapsible open={isOpen} onOpenChange={() => toggleDropdown(group.label)}>
+      <CollapsibleTrigger asChild>
+        <button
+          style={{
+            width: "100%",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            padding: "0.5rem 0.75rem",
+            borderRadius: "0.5rem",
+            fontSize: "0.6875rem",
+            fontWeight: "700",
+            letterSpacing: "0.07em",
+            textTransform: "uppercase",
+            color: "rgba(255,255,255,0.5)",
+            background: "transparent",
+            border: "none",
+            cursor: "pointer",
+            transition: "all 0.2s ease",
+          }}
+          onMouseEnter={e => { e.currentTarget.style.color = "rgba(255,255,255,0.85)"; }}
+          onMouseLeave={e => { e.currentTarget.style.color = "rgba(255,255,255,0.5)"; }}
+        >
+          <span>{group.label}</span>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+            {group.label === "Alerts" && <AlertBadge category={null} showZero={false} />}
+            <ChevronRight style={{
+              width: "0.75rem",
+              height: "0.75rem",
+              color: "rgba(255,255,255,0.4)",
+              transition: "transform 0.2s ease",
+              transform: isOpen ? "rotate(90deg)" : "rotate(0deg)",
+            }} />
+          </div>
+        </button>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <div style={{
+          marginLeft: "0.75rem",
+          borderLeft: "2px solid rgba(255,255,255,0.1)",
+          paddingLeft: "0.5rem",
+          paddingTop: "0.125rem",
+          paddingBottom: "0.25rem",
+          marginBottom: "0.25rem",
+        }}>
+          {group.items.map((item, idx) => (
+            <React.Fragment key={item.label}>
+              <NavItem item={item} onNavigate={onNavigate} />
+              {idx < group.items.length - 1 && (
+                <div style={{ height: "1px", background: "rgba(255,255,255,0.07)", margin: "0.15rem 0.5rem" }} />
+              )}
+            </React.Fragment>
+          ))}
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+export default function Layout() {
+  const location = useLocation();
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [user, setUser] = useState(null);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [openDropdowns, setOpenDropdowns] = useState({});
+  const closeMobile = () => setMobileOpen(false);
+  const isMobile = useIsMobile();
+  const { functionalRole, additionalRoles = [], user: authUser, allowedFacilityIds, actualUser, isImpersonating, tabAccess = [], isAuthReady } = useAuth();
+  const isCaregiver = CARE_HOME_ROLES.has(functionalRole);
+  const { recordVisit } = useRecentlyVisited();
+
+  // For caregiver: resolve their facility name for the sidebar header. Gate
+  // on isAuthReady so the query doesn't fire with allowedFacilityIds=null
+  // mid-bootstrap and select a wrong/empty facility.
+  const { data: allFacilities = [] } = useQuery({
+    queryKey: ["facilities"],
+    queryFn: () => base44.entities.Facility.list(),
+    enabled: isAuthReady && isCaregiver,
+  });
+  const caregiverFacility = isCaregiver
+    ? (allowedFacilityIds?.length > 0
+        ? allFacilities.find(f => allowedFacilityIds.includes(f.id))
+        : allFacilities[0]) || null
+    : null;
+
+  const toggleDropdown = (title) => {
+    setOpenDropdowns(prev => ({ ...prev, [title]: !prev[title] }));
+  };
+
+  // Auto-open ONLY the dropdown that contains the active page; all others stay closed
+  useEffect(() => {
+    const groups = buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess);
+    const updates = {};
+    groups.forEach(group => {
+      if (group.label) {
+        const hasActive = group.items.some(item => isItemActive(item, location));
+        if (hasActive) updates[group.label] = true;
+      }
+    });
+    setOpenDropdowns(updates);
+  }, [location.pathname, functionalRole, authUser?.role, tabAccess]);
+
+  // Record route visits for the "Recently Visited" empty state in global search.
+  // Match on pathname + search so e.g. /alerts?category=billing is recorded as
+  // "Billing Alerts" rather than "All Alerts". Skip dynamic detail routes for
+  // now — resolving e.g. a resident's display name requires async lookup.
+  useEffect(() => {
+    const pathWithSearch = `${location.pathname}${location.search || ""}`;
+    const match =
+      SEARCHABLE_PAGES.find(p => p.path === pathWithSearch) ||
+      SEARCHABLE_PAGES.find(p => p.path === location.pathname);
+    if (match) {
+      recordVisit({ path: match.path, label: match.label, section: match.section });
+    }
+  }, [location.pathname, location.search, recordVisit]);
+
+  // Mirror the effective user from AuthContext so the sidebar/header reflect
+  // the impersonated identity when active. Falls back to a one-shot fetch if
+  // the context hasn't populated yet.
+  useEffect(() => {
+    if (authUser) {
+      setUser(authUser);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const currentUser = await base44.auth.me();
+        try {
+          const entityData = await base44.entities.User.list({ id: currentUser.id });
+          if (entityData && entityData.length > 0) {
+            const e = entityData[0];
+            currentUser.profile_picture_url = e.profile_picture_url || null;
+            currentUser.first_name = e.first_name || currentUser.first_name;
+            currentUser.last_name = e.last_name || currentUser.last_name;
+          }
+        } catch { /* noop */ }
+        if (!cancelled) setUser(currentUser);
+      } catch (error) {
+        console.error("Error loading user:", error);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [authUser]);
+
+  const handleLogout = async () => {
+    try {
+      await base44.auth.logout();
+    } catch (error) {
+      console.error("Error logging out:", error);
+    }
+  };
+
+  // Debug: log tab access for verification
+  if (tabAccess?.length > 0) {
+    console.log('Tab access granted:', tabAccess);
+  }
+  const navGroups = buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess);
+
+  // Workspace-takeover detection. When on /communications (or any future
+  // workspace route), collapse the global sidebar to an icon-only rail so
+  // the page can run a Gmail/Outlook-style multi-column layout without
+  // fighting the global nav for horizontal real estate. Caregivers keep
+  // their custom sidebar (the takeover is for the standard nav only).
+  const isWorkspaceTakeover = !isCaregiver && WORKSPACE_TAKEOVER_PATHS.has(location.pathname);
+  const [railHoverExpanded, setRailHoverExpanded] = useState(false);
+  const hoverTimerRef = useRef(null);
+  // Reset hover state any time we leave a workspace route, so the overlay
+  // can't get stuck open after navigation.
+  useEffect(() => {
+    if (!isWorkspaceTakeover) setRailHoverExpanded(false);
+  }, [isWorkspaceTakeover]);
+
+  // Mobile shell (< 768px / below Tailwind `md`).
+  // Top bar: MobileTopBar (56px + safe-area-inset-top, sticky).
+  // Bottom bar: MobileBottomTabBar (64px + safe-area-inset-bottom, fixed).
+  // Drawer: MobileDrawer (left, controlled by MobileDrawerContext).
+  // Layout.jsx mounts these and leaves all internal logic to the components.
+  //
+  // IMPORTANT — cutoff is `md` (768px), not `lg` (1024px). Reverting this
+  // breaks the mobile/desktop split agreed in the mobile build brief. See
+  // MOBILE_CHANGELOG.md (Phase 1). The previous `lg:` cutoff left the
+  // 768–1023 range stuck behind the hamburger; that range is now treated
+  // as desktop until a dedicated tablet layout exists.
+  if (isMobile) {
+    const accessGranted = canAccess(functionalRole, authUser?.role, location.pathname, additionalRoles, tabAccess);
+    return (
+      <>
+        <div className="flex flex-col h-screen overflow-hidden bg-background">
+          <MobileTopBar />
+
+          <main
+            className="flex-1 overflow-y-auto mobile-scroll p-4"
+            style={{ paddingBottom: "calc(64px + env(safe-area-inset-bottom))" }}
+          >
+            {user && !accessGranted ? (
+              <div className="flex flex-col items-center justify-center h-full gap-4 text-center">
+                <Shield className="w-16 h-16 text-muted-foreground" />
+                <h2 className="text-xl font-semibold text-foreground">Access Denied</h2>
+                <p className="text-sm text-muted-foreground max-w-sm">
+                  Your role <strong>({functionalRole || "unassigned"})</strong> does not have permission to view this page.
+                  Contact your App Manager to request access.
+                </p>
+              </div>
+            ) : (
+              <Outlet />
+            )}
+          </main>
+
+          <MobileBottomTabBar />
+        </div>
+
+        <MobileDrawer />
+        <MobilePWAInstallPrompt />
+
+        <UserProfileModal
+          open={profileOpen}
+          onOpenChange={setProfileOpen}
+          user={user}
+          onProfileUpdate={setUser}
+        />
+        <ImpersonationRouteLogger />
+      </>
+    );
+  }
+
+  // Desktop shell (>= 768px / Tailwind `md` and up).
+  // The `md:` responsive utilities below (md:hidden, md:translate-x-0,
+  // md:ml-[15rem]) replaced the previous `lg:` variants on 2026-05-11 as
+  // part of the mobile cutoff move — see comment above and MOBILE_CHANGELOG.md.
+  return (
+    <>
+      <style>{`
+        .sidebar-scroll::-webkit-scrollbar { width: 5px; }
+        .sidebar-scroll::-webkit-scrollbar-track { background: rgba(0,0,0,0.1); }
+        .sidebar-scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.2); border-radius: 3px; }
+        .sidebar-scroll::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.35); }
+      `}</style>
+
+      <div className="flex h-screen overflow-hidden bg-background">
+        {mobileOpen && (
+          <div className="fixed inset-0 bg-black/40 z-40 md:hidden" onClick={closeMobile} />
+        )}
+
+        {/* Sidebar — in workspace-takeover mode the rail width drops to 4rem
+            and only re-expands as a fixed overlay on hover (does NOT push the
+            main content, since the main area's left margin is keyed off
+            isWorkspaceTakeover, not the hover state). */}
+        <aside
+          onMouseEnter={() => {
+            if (!isWorkspaceTakeover) return;
+            if (hoverTimerRef.current) { clearTimeout(hoverTimerRef.current); hoverTimerRef.current = null; }
+            setRailHoverExpanded(true);
+          }}
+          onMouseLeave={() => {
+            if (!isWorkspaceTakeover) return;
+            // small grace period so brushing past doesn't snap shut
+            hoverTimerRef.current = setTimeout(() => setRailHoverExpanded(false), 150);
+          }}
+          style={{
+            width: (isWorkspaceTakeover && !railHoverExpanded) ? RAIL_COLLAPSED_WIDTH : RAIL_EXPANDED_WIDTH,
+            minWidth: (isWorkspaceTakeover && !railHoverExpanded) ? RAIL_COLLAPSED_WIDTH : RAIL_EXPANDED_WIDTH,
+            flexShrink: 0,
+            background: "linear-gradient(180deg, #0a0a0a 0%, #1a1a1a 100%)",
+            borderRight: "1px solid rgba(255,255,255,0.08)",
+            display: "flex",
+            flexDirection: "column",
+            position: "fixed",
+            top: 0,
+            bottom: 0,
+            left: 0,
+            // Hover-expanded overlay sits above the workspace content.
+            zIndex: railHoverExpanded ? 60 : 50,
+            transition: "transform 0.2s ease, width 0.15s ease, min-width 0.15s ease",
+            boxShadow: railHoverExpanded ? "4px 0 24px rgba(0,0,0,0.4)" : "none",
+          }}
+          className={`${!mobileOpen ? "-translate-x-full md:translate-x-0" : "translate-x-0"}`}
+        >
+          {/* Logo Header */}
+          {isCaregiver ? (
+            <div style={{
+              borderBottom: "1px solid rgba(255,255,255,0.1)",
+              flexShrink: 0,
+              overflow: "hidden",
+              height: "9rem",
+            }}>
+              <img
+                src="https://media.base44.com/images/public/69c4c32065e536b51efb03db/1063eebaf_2021-06-10.jpg"
+                alt="Care Home"
+                style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "center", display: "block" }}
+              />
+            </div>
+          ) : (
+            <div style={{
+              background: "rgba(0,0,0,0.5)",
+              borderBottom: "1px solid rgba(255,255,255,0.1)",
+              padding: (isWorkspaceTakeover && !railHoverExpanded) ? "0.75rem 0.5rem" : "1.25rem 1.25rem 1rem",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              flexShrink: 0,
+              overflow: "hidden",
+            }}>
+              <img
+                src={LOGO_URL}
+                alt="Sacramento Senior Care"
+                style={{
+                  width: "100%",
+                  maxWidth: (isWorkspaceTakeover && !railHoverExpanded) ? "2rem" : "10rem",
+                  objectFit: "contain",
+                  transition: "max-width 0.15s ease",
+                }}
+              />
+            </div>
+          )}
+
+          {/* Nav */}
+          <nav
+            className="sidebar-scroll"
+            style={{
+              flex: 1,
+              overflowY: "auto",
+              padding: "0.5rem 0.25rem",
+            }}
+          >
+            {isCaregiver ? (
+              <CaregiverSidebarNav
+                facilityName={caregiverFacility?.name}
+                onNavigate={closeMobile}
+              />
+            ) : (isWorkspaceTakeover && !railHoverExpanded) ? (
+              <IconRailNav groups={navGroups} />
+            ) : (
+              navGroups.map((group, i) => (
+                <React.Fragment key={i}>
+                  <NavGroup
+                    group={group}
+                    location={location}
+                    onNavigate={closeMobile}
+                    openDropdowns={openDropdowns}
+                    toggleDropdown={toggleDropdown}
+                  />
+                  {i < navGroups.length - 1 && (
+                    <div style={{ height: "1px", background: "rgba(255,255,255,0.06)", margin: "0.25rem 0.75rem" }} />
+                  )}
+                </React.Fragment>
+              ))
+            )}
+          </nav>
+
+          {/* Footer */}
+          <div style={{
+            background: "rgba(0,0,0,0.4)",
+            borderTop: "1px solid rgba(255,255,255,0.1)",
+            padding: (isWorkspaceTakeover && !railHoverExpanded) ? "0.5rem 0.25rem" : "0.875rem 1rem",
+            flexShrink: 0,
+          }}>
+            {(isWorkspaceTakeover && !railHoverExpanded) ? (
+              <div style={{
+                display: "flex", flexDirection: "column", alignItems: "center", gap: "0.4rem",
+              }}>
+                {user && (
+                  <button
+                    onClick={() => setProfileOpen(true)}
+                    title={(user.first_name && user.last_name) ? `${user.first_name} ${user.last_name}` : user.email}
+                    style={{
+                      width: "2rem", height: "2rem", borderRadius: "9999px",
+                      border: "1px solid rgba(255,255,255,0.15)",
+                      background: "rgba(255,255,255,0.08)",
+                      color: "#fff", fontSize: "0.6875rem", fontWeight: "700",
+                      display: "flex", alignItems: "center", justifyContent: "center",
+                      cursor: "pointer", padding: 0,
+                    }}
+                  >
+                    {user.profile_picture_url
+                      ? <img src={user.profile_picture_url} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", borderRadius: "9999px" }} />
+                      : ((user.first_name?.[0] || user.email?.[0] || "?").toUpperCase())}
+                  </button>
+                )}
+                <button
+                  onClick={handleLogout}
+                  title="Logout"
+                  style={{
+                    width: "2rem", height: "2rem", borderRadius: "0.375rem",
+                    border: "1px solid rgba(255,255,255,0.1)",
+                    background: "rgba(255,255,255,0.06)",
+                    color: "rgba(255,255,255,0.75)",
+                    display: "flex", alignItems: "center", justifyContent: "center",
+                    cursor: "pointer", padding: 0,
+                  }}
+                >
+                  <LogOut style={{ width: "0.875rem", height: "0.875rem" }} />
+                </button>
+              </div>
+            ) : (<>
+            {user && (
+              <div style={{ marginBottom: "0.75rem" }}>
+                <p style={{ fontSize: "0.6875rem", color: "rgba(255,255,255,0.4)", marginBottom: "0.25rem" }}>
+                  {isImpersonating ? "Viewing as" : "Logged in as"}
+                </p>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
+                  <p style={{ fontSize: "0.8125rem", fontWeight: "500", color: "#ffffff", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {user.first_name && user.last_name ? `${user.first_name} ${user.last_name}` : user.first_name || user.last_name || "No Name Set"}
+                  </p>
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.25rem", flexShrink: 0 }}>
+                    <ViewAsPicker />
+                    <button
+                      onClick={() => setProfileOpen(true)}
+                      style={{
+                        fontSize: "0.6875rem",
+                        color: "rgba(255,255,255,0.5)",
+                        background: "rgba(255,255,255,0.08)",
+                        border: "none",
+                        borderRadius: "0.25rem",
+                        padding: "0.2rem 0.5rem",
+                        cursor: "pointer",
+                        flexShrink: 0,
+                        transition: "all 0.15s ease",
+                      }}
+                      onMouseEnter={e => e.currentTarget.style.background = "rgba(255,255,255,0.15)"}
+                      onMouseLeave={e => e.currentTarget.style.background = "rgba(255,255,255,0.08)"}
+                    >
+                      Profile
+                    </button>
+                  </div>
+                </div>
+                {isImpersonating && actualUser ? (
+                  <p style={{ fontSize: "0.6875rem", color: "rgba(255,255,255,0.5)", marginTop: "0.2rem" }}>
+                    viewing as · {actualUser.first_name && actualUser.last_name
+                      ? `${actualUser.first_name} ${actualUser.last_name}`
+                      : actualUser.first_name || actualUser.last_name || actualUser.email || "you"}
+                  </p>
+                ) : functionalRole && (
+                  <p style={{ fontSize: "0.6875rem", color: "rgba(255,255,255,0.35)", marginTop: "0.2rem", textTransform: "capitalize" }}>
+                    {functionalRole.replace(/_/g, " ")}
+                  </p>
+                )}
+              </div>
+            )}
+            <button
+              onClick={handleLogout}
+              style={{
+                width: "100%",
+                display: "flex",
+                alignItems: "center",
+                gap: "0.5rem",
+                padding: "0.5rem 0.75rem",
+                borderRadius: "0.375rem",
+                fontSize: "0.8125rem",
+                color: "rgba(255,255,255,0.7)",
+                background: "rgba(255,255,255,0.06)",
+                border: "1px solid rgba(255,255,255,0.1)",
+                cursor: "pointer",
+                transition: "all 0.15s ease",
+              }}
+              onMouseEnter={e => { e.currentTarget.style.background = "rgba(255,255,255,0.12)"; e.currentTarget.style.color = "#ffffff"; }}
+              onMouseLeave={e => { e.currentTarget.style.background = "rgba(255,255,255,0.06)"; e.currentTarget.style.color = "rgba(255,255,255,0.7)"; }}
+            >
+              <LogOut style={{ width: "0.875rem", height: "0.875rem" }} />
+              Logout
+            </button>
+            </>)}
+          </div>
+        </aside>
+
+        {/* Main area — offset by sidebar width on desktop. In workspace-
+            takeover mode the offset stays at the collapsed-rail width so
+            the hover overlay doesn't shove content. */}
+        <div
+          className={`flex-1 flex flex-col overflow-hidden ${isWorkspaceTakeover ? "md:ml-[4rem]" : "md:ml-[15rem]"}`}
+          style={{ minWidth: 0 }}
+        >
+          <header className="h-16 border-b border-border bg-card flex items-center px-6 gap-4 shrink-0">
+            <Button variant="ghost" size="icon" className="md:hidden" onClick={() => setMobileOpen(true)}>
+              <Menu className="w-5 h-5" />
+            </Button>
+            {user && (
+              <div className="flex items-center gap-3 min-w-0">
+                {user.profile_picture_url ? (
+                  <img src={user.profile_picture_url} alt={user.first_name || "User"} className="w-10 h-10 rounded-full object-cover shrink-0" />
+                ) : (
+                  <div className="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center text-sm font-bold text-primary shrink-0">
+                    {user.first_name ? user.first_name.substring(0, 1).toUpperCase() : "?"}
+                  </div>
+                )}
+                <div className="hidden sm:block min-w-0">
+                  {isCaregiver ? (
+                    <>
+                      <h2 className="text-lg font-semibold text-foreground truncate">
+                        {CAREGIVER_NAV.find(n => n.id === (new URLSearchParams(location.search).get("section") || "overview"))?.label || "Overview"}
+                      </h2>
+                      <p className="text-xs text-muted-foreground truncate">{caregiverFacility?.name || "Care Home"}</p>
+                    </>
+                  ) : (
+                    <>
+                      <h2 className="text-lg font-semibold text-foreground truncate">
+                        Welcome back, {user.first_name && user.last_name ? `${user.first_name} ${user.last_name}` : user.first_name || user.last_name || "No Name Set"}!
+                      </h2>
+                      <p className="text-xs text-muted-foreground truncate hidden lg:block">
+                        {functionalRole === "accounting_manager"
+                          ? "Here's what's happening in accounting today."
+                          : "Here's what's happening with your care homes today."}
+                      </p>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+            <div className="flex-1" />
+            <GlobalSearchBar />
+          </header>
+
+          <main className="flex-1 overflow-y-auto p-6">
+            {user && !canAccess(functionalRole, authUser?.role, location.pathname, additionalRoles, tabAccess) ? (
+              <div className="flex flex-col items-center justify-center h-full gap-4 text-center">
+                <Shield className="w-16 h-16 text-muted-foreground" />
+                <h2 className="text-xl font-semibold text-foreground">Access Denied</h2>
+                <p className="text-sm text-muted-foreground max-w-sm">
+                  Your role <strong>({functionalRole || "unassigned"})</strong> does not have permission to view this page.
+                  Contact your App Manager to request access.
+                </p>
+              </div>
+            ) : (
+              <Outlet />
+            )}
+          </main>
+        </div>
+      </div>
+
+      <UserProfileModal
+        open={profileOpen}
+        onOpenChange={setProfileOpen}
+        user={user}
+        onProfileUpdate={setUser}
+      />
+      <ImpersonationRouteLogger />
+    </>
+  );
+}

@@ -1,0 +1,29 @@
+{
+  "name": "CareNote",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string"
+    },
+    "note_type": {
+      "type": "string",
+      "enum": [
+        "care",
+        "communication",
+        "internal"
+      ],
+      "default": "care"
+    },
+    "note_text": {
+      "type": "string"
+    },
+    "created_by": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "resident_id",
+    "note_text",
+    "note_type"
+  ]
+}

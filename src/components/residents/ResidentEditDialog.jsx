@@ -1,0 +1,408 @@
+import React, { useState, useEffect } from "react";
+import { base44 } from "@/api/base44Client";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useToast } from "@/components/ui/use-toast";
+import { RESIDENT_STATUSES } from "@/lib/residentStatus";
+import { logActivity } from "@/lib/activityLog";
+import { Upload } from "lucide-react";
+
+export default function ResidentEditDialog({ open, onOpenChange, resident }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [form, setForm] = useState({});
+  const [leadMatchDialog, setLeadMatchDialog] = useState(null); // { lead, choice: null|true|false }
+  const [checkingMatch, setCheckingMatch] = useState(false);
+  const isNewResident = !resident;
+
+  const formatDateForInput = (dateStr) => {
+    if (!dateStr) return "";
+    // Handle MM/DD/YYYY or YYYY-MM-DD format
+    if (dateStr.includes("/")) {
+      const [m, d, y] = dateStr.split("/");
+      return `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
+    }
+    return dateStr;
+  };
+
+  useEffect(() => {
+    if (resident) {
+      setForm({
+        first_name: resident.first_name || "",
+        middle_name: resident.middle_name || "",
+        last_name: resident.last_name || "",
+        date_of_birth: formatDateForInput(resident.date_of_birth),
+        gender: resident.gender || "",
+        status: resident.status || "new",
+        move_in_date: formatDateForInput(resident.move_in_date),
+        placement_type: resident.placement_type || "",
+        primary_diagnosis: resident.primary_diagnosis || "",
+        health_summary: resident.health_summary || "",
+        responsible_party_name: resident.responsible_party_name || "",
+        responsible_party_phone: resident.responsible_party_phone || "",
+        responsible_party_email: resident.responsible_party_email || "",
+        lead_source: resident.lead_source || "",
+        assigned_agent: resident.assigned_agent || "",
+        profile_image_url: resident.profile_image_url || "",
+        sms_opt_in: !!resident.sms_opt_in,
+        sms_phone: resident.sms_phone || "",
+        llc_id: resident.llc_id || "",
+      });
+    }
+  }, [resident]);
+
+  const DISCHARGE_STATUSES = new Set(["discharged", "deceased", "voluntary_left", "evicted"]);
+
+  const saveMutation = useMutation({
+    mutationFn: async (data) => {
+      // For new residents, check for lead matches first
+      if (isNewResident && form.first_name && form.last_name && !leadMatchDialog) {
+        setCheckingMatch(true);
+        try {
+          const res = await base44.functions.invoke("linkResidentToLeadMatch", {
+            action: "find_lead_match",
+            resident_first_name: form.first_name,
+            resident_last_name: form.last_name,
+            resident_dob: form.date_of_birth || null,
+          });
+          if (res.data?.matches?.length > 0) {
+            setLeadMatchDialog({ lead: res.data.matches[0], choice: null });
+            setCheckingMatch(false);
+            return; // Pause save, wait for dialog choice
+          }
+        } catch (err) {
+          console.error("Lead match check failed:", err);
+        }
+        setCheckingMatch(false);
+      }
+
+      // Create new resident
+      const newResident = await base44.entities.Resident.create({
+        first_name: data.first_name,
+        last_name: data.last_name,
+        middle_name: data.middle_name || null,
+        date_of_birth: data.date_of_birth || null,
+        gender: data.gender || null,
+        status: data.status || "new",
+        move_in_date: data.move_in_date || null,
+        placement_type: data.placement_type || null,
+        primary_diagnosis: data.primary_diagnosis || null,
+        health_summary: data.health_summary || null,
+        responsible_party_name: data.responsible_party_name || null,
+        responsible_party_phone: data.responsible_party_phone || null,
+        responsible_party_email: data.responsible_party_email || null,
+        lead_source: data.lead_source || null,
+        assigned_agent: data.assigned_agent || null,
+        sms_opt_in: !!data.sms_opt_in,
+        sms_phone: data.sms_phone || null,
+        resident_match_key: `${data.first_name.toLowerCase().trim()}|${data.last_name.toLowerCase().trim()}|${data.date_of_birth || ""}`,
+      });
+
+      // If lead was chosen to be linked, link it now
+      if (leadMatchDialog?.choice === true && leadMatchDialog?.lead) {
+        await base44.entities.Lead.update(leadMatchDialog.lead.id, {
+          converted_resident_id: newResident.id,
+        });
+      }
+
+      return newResident;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["residents"] });
+      qc.invalidateQueries({ queryKey: ["leads"] });
+      toast({ title: isNewResident ? "Resident created" : "Resident updated" });
+      setLeadMatchDialog(null);
+      onOpenChange(false);
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const handleLeadMatchChoice = (choice) => {
+    setLeadMatchDialog({ ...leadMatchDialog, choice });
+    if (choice !== null) {
+      // Continue with save
+      saveMutation.mutate(form);
+    }
+  };
+
+  const updateMutation = useMutation({
+    mutationFn: async (data) => {
+      const prev = resident.status;
+      const isDischarge = !DISCHARGE_STATUSES.has(prev) && DISCHARGE_STATUSES.has(data.status);
+
+      // If transitioning into a discharge state, deactivate billing FIRST (atomic)
+      if (isDischarge) {
+        const dischargeRes = await base44.functions.invoke("dischargeResidentBilling", {
+          resident_id: resident.id,
+          new_status: data.status,
+          discharge_date: new Date().toISOString().split("T")[0],
+        });
+        if (!dischargeRes.data?.success) {
+          throw new Error(dischargeRes.data?.error || "Failed to deactivate billing profiles at discharge. Resident status was NOT changed.");
+        }
+      }
+
+      const result = await base44.entities.Resident.update(resident.id, data);
+      // Log status change if it changed
+      if (prev !== data.status) {
+        await base44.entities.ResidentStatusHistory.create({
+          resident_id: resident.id,
+          previous_status: prev,
+          new_status: data.status,
+        });
+        logActivity({
+          action_type: "resident_transferred",
+          entity_type: "Resident",
+          entity_id: resident.id,
+          description: `Status changed from ${prev} to ${data.status}`,
+        });
+      }
+
+      // Resolve open verify-new-resident alerts on any discharge transition.
+      // Wrapped so a resolve failure cannot block the discharge.
+      if (isDischarge) {
+        try {
+          const ckBilling = `verify_new_resident_billing_${resident.id}`;
+          const ckSetup = `verify_new_resident_setup_${resident.id}`;
+          const openAlerts = [
+            ...(await base44.entities.SystemAlert.filter({ context_key: ckBilling, resolved_at: null }).catch(() => [])),
+            ...(await base44.entities.SystemAlert.filter({ context_key: ckSetup, resolved_at: null }).catch(() => [])),
+          ];
+          for (const a of openAlerts) {
+            await base44.entities.SystemAlert.update(a.id, {
+              resolved_at: new Date().toISOString(),
+              resolved_by: 'discharge_inline',
+            });
+          }
+        } catch (resolveErr) {
+          console.warn("[ResidentEditDialog] Verify alert auto-resolve failed (non-blocking):", resolveErr);
+        }
+      }
+
+      return result;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["residents"] });
+      qc.invalidateQueries({ queryKey: ["residents"] });
+      toast({ title: "Resident updated" });
+      onOpenChange(false);
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const f = (field) => (e) => setForm({ ...form, [field]: e.target.value });
+
+  const [photoUploading, setPhotoUploading] = useState(false);
+
+  const handlePhotoUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setPhotoUploading(true);
+    try {
+      // Convert file to base64
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          const base64Data = reader.result.split(',')[1];
+          
+          // Call backend function to upload with service role
+          const response = await base44.functions.invoke('uploadResidentPhotoToSupabase', {
+            residentId: resident.id,
+            base64Data,
+          });
+
+          if (response.data?.publicUrl) {
+            // Save URL to form and database
+            setForm({ ...form, profile_image_url: response.data.publicUrl });
+            await base44.entities.Resident.update(resident.id, { profile_image_url: response.data.publicUrl });
+            qc.invalidateQueries({ queryKey: ["residents"] });
+            toast({ title: "Photo uploaded" });
+          } else {
+            throw new Error("Failed to get public URL");
+          }
+        } catch (err) {
+          console.error("Upload error:", err);
+          toast({ title: "Error uploading photo", description: err.message, variant: "destructive" });
+        } finally {
+          setPhotoUploading(false);
+        }
+      };
+      reader.readAsDataURL(file);
+    } catch (err) {
+      console.error("Error reading file:", err);
+      toast({ title: "Error reading file", description: err.message, variant: "destructive" });
+      setPhotoUploading(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader><DialogTitle>Edit Resident</DialogTitle></DialogHeader>
+        <div className="space-y-5">
+
+          {/* Identity */}
+          <div>
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">Identity</p>
+            <div className="grid grid-cols-3 gap-3">
+              <div><Label>First Name *</Label><Input value={form.first_name || ""} onChange={f("first_name")} /></div>
+              <div><Label>Middle Name</Label><Input value={form.middle_name || ""} onChange={f("middle_name")} /></div>
+              <div><Label>Last Name *</Label><Input value={form.last_name || ""} onChange={f("last_name")} /></div>
+            </div>
+            <div className="grid grid-cols-3 gap-3 mt-3">
+              <div><Label>Date of Birth</Label><Input type="date" value={form.date_of_birth || ""} onChange={f("date_of_birth")} /></div>
+              <div>
+                <Label>Gender</Label>
+                <Select value={form.gender || ""} onValueChange={v => setForm({ ...form, gender: v })}>
+                  <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="male">Male</SelectItem>
+                    <SelectItem value="female">Female</SelectItem>
+                    <SelectItem value="other">Other</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label>Photo</Label>
+                <div className="flex gap-2 items-center">
+                  <label className="flex-1 cursor-pointer">
+                    <div className="border border-input rounded-md px-3 py-2 text-sm flex items-center justify-center gap-2 hover:bg-accent transition-colors">
+                      <Upload className="w-4 h-4" />
+                      <span>{photoUploading ? "Uploading..." : "Upload Photo"}</span>
+                    </div>
+                    <input type="file" accept="image/*" onChange={handlePhotoUpload} disabled={photoUploading} className="hidden" />
+                  </label>
+                  {form.profile_image_url && <img src={form.profile_image_url} alt="Preview" className="w-10 h-10 rounded object-cover" />}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Status & Placement */}
+          <div>
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">Status & Placement</p>
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <Label>Status</Label>
+                <Select value={form.status || "new"} onValueChange={v => setForm({ ...form, status: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {RESIDENT_STATUSES.map(s => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div><Label>Move-In Date</Label><Input type="date" value={form.move_in_date || ""} onChange={f("move_in_date")} /></div>
+              <div>
+                <Label>Placement Type</Label>
+                <Select value={form.placement_type || ""} onValueChange={v => setForm({ ...form, placement_type: v })}>
+                  <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="in_house">In House</SelectItem>
+                    <SelectItem value="bed_lease">Bed Lease</SelectItem>
+                    <SelectItem value="transferred">Transferred</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+          </div>
+
+          {/* Health */}
+          <div>
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">Health</p>
+            <div className="space-y-3">
+              <div><Label>Primary Diagnosis</Label><Input value={form.primary_diagnosis || ""} onChange={f("primary_diagnosis")} /></div>
+              <div>
+                <Label>Health Summary</Label>
+                <textarea
+                  className="w-full min-h-[72px] rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm resize-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  value={form.health_summary || ""}
+                  onChange={f("health_summary")}
+                  placeholder="Brief health notes..."
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Responsible Party */}
+          <div>
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">Responsible Party</p>
+            <div className="grid grid-cols-3 gap-3">
+              <div><Label>Name</Label><Input value={form.responsible_party_name || ""} onChange={f("responsible_party_name")} /></div>
+              <div><Label>Phone</Label><Input value={form.responsible_party_phone || ""} onChange={f("responsible_party_phone")} /></div>
+              <div><Label>Email</Label><Input type="email" value={form.responsible_party_email || ""} onChange={f("responsible_party_email")} /></div>
+            </div>
+          </div>
+
+          {/* Admin / Lead */}
+          <div>
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">Admin</p>
+            <div className="grid grid-cols-3 gap-3">
+              <div><Label>Lead Source</Label><Input value={form.lead_source || ""} onChange={f("lead_source")} /></div>
+              <div><Label>Assigned Agent</Label><Input value={form.assigned_agent || ""} onChange={f("assigned_agent")} /></div>
+              <div>
+                <Label>LLC ID</Label>
+                <Input value={form.llc_id || ""} readOnly className="bg-muted text-muted-foreground cursor-not-allowed" title="Auto-derived from facility assignment" />
+                <p className="text-xs text-muted-foreground mt-1">Set automatically from facility</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-3 mt-3">
+              <input type="checkbox" id="sms_opt_in" checked={!!form.sms_opt_in} onChange={e => setForm({ ...form, sms_opt_in: e.target.checked })} className="w-4 h-4" />
+              <Label htmlFor="sms_opt_in" className="cursor-pointer">SMS Opt-In</Label>
+              {form.sms_opt_in && <Input placeholder="SMS phone" value={form.sms_phone || ""} onChange={f("sms_phone")} className="max-w-[180px]" />}
+            </div>
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button onClick={() => {
+            if (isNewResident) {
+              saveMutation.mutate(form);
+            } else {
+              updateMutation.mutate(form);
+            }
+          }} disabled={!form.first_name || !form.last_name || saveMutation.isPending || updateMutation.isPending || checkingMatch}>
+            {checkingMatch ? "Checking..." : saveMutation.isPending || updateMutation.isPending ? "Saving..." : isNewResident ? "Create Resident" : "Save Changes"}
+          </Button>
+        </DialogFooter>
+
+        {/* Lead Match Dialog */}
+        <Dialog open={!!leadMatchDialog && leadMatchDialog.choice === null} onOpenChange={(open) => { if (!open) setLeadMatchDialog(null); }}>
+          <DialogContent className="max-w-sm">
+            <DialogHeader>
+              <DialogTitle>Match Found in Pipeline</DialogTitle>
+            </DialogHeader>
+            {leadMatchDialog?.lead && (
+              <div className="space-y-3">
+                <p className="text-sm text-muted-foreground">
+                  This resident matches a lead in the placement pipeline:
+                </p>
+                <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg space-y-1 text-sm">
+                  <p className="font-semibold text-foreground">{leadMatchDialog.lead.first_name} {leadMatchDialog.lead.last_name}</p>
+                  {leadMatchDialog.lead.date_of_birth && (
+                    <p className="text-muted-foreground">DOB: {leadMatchDialog.lead.date_of_birth}</p>
+                  )}
+                  {leadMatchDialog.lead.status && (
+                    <p className="text-muted-foreground">Stage: <span className="capitalize font-medium">{leadMatchDialog.lead.status.replace(/_/g, " ")}</span></p>
+                  )}
+                </div>
+                <p className="text-sm text-muted-foreground">
+                  Linking will connect this resident record to the pipeline lead so activation and billing setup can be completed from the placement side.
+                </p>
+              </div>
+            )}
+            <DialogFooter>
+              <Button variant="outline" onClick={() => handleLeadMatchChoice(false)}>No, Create Separately</Button>
+              <Button className="bg-primary hover:bg-primary/90" onClick={() => handleLeadMatchChoice(true)}>Yes, Link Them</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      </DialogContent>
+    </Dialog>
+  );
+}

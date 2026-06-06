@@ -1,0 +1,157 @@
+{
+  "name": "MentalHealthAssessment",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "complete"
+      ],
+      "default": "draft"
+    },
+    "completed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "completed_by": {
+      "type": "string"
+    },
+    "psychiatric_diagnoses": {
+      "type": "string"
+    },
+    "psychiatric_medications": {
+      "type": "string"
+    },
+    "psychiatrist_name": {
+      "type": "string"
+    },
+    "psychiatrist_contact": {
+      "type": "string"
+    },
+    "phq9_q1": {
+      "type": "number",
+      "description": "Little interest or pleasure (0\u20133)"
+    },
+    "phq9_q2": {
+      "type": "number",
+      "description": "Feeling down or hopeless (0\u20133)"
+    },
+    "phq9_q3": {
+      "type": "number",
+      "description": "Sleep problems (0\u20133)"
+    },
+    "phq9_q4": {
+      "type": "number",
+      "description": "Tired or little energy (0\u20133)"
+    },
+    "phq9_q5": {
+      "type": "number",
+      "description": "Poor appetite or overeating (0\u20133)"
+    },
+    "phq9_q6": {
+      "type": "number",
+      "description": "Feeling bad about self (0\u20133)"
+    },
+    "phq9_q7": {
+      "type": "number",
+      "description": "Trouble concentrating (0\u20133)"
+    },
+    "phq9_q8": {
+      "type": "number",
+      "description": "Moving or speaking slowly / being fidgety (0\u20133)"
+    },
+    "phq9_q9": {
+      "type": "number",
+      "description": "Thoughts of self-harm (0\u20133)"
+    },
+    "phq9_total": {
+      "type": "number",
+      "description": "Auto-calculated total (0\u201327)"
+    },
+    "gad7_q1": {
+      "type": "number",
+      "description": "Feeling nervous or anxious (0\u20133)"
+    },
+    "gad7_q2": {
+      "type": "number",
+      "description": "Not able to stop worrying (0\u20133)"
+    },
+    "gad7_q3": {
+      "type": "number",
+      "description": "Worrying too much (0\u20133)"
+    },
+    "gad7_q4": {
+      "type": "number",
+      "description": "Trouble relaxing (0\u20133)"
+    },
+    "gad7_q5": {
+      "type": "number",
+      "description": "Being restless (0\u20133)"
+    },
+    "gad7_q6": {
+      "type": "number",
+      "description": "Becoming easily annoyed (0\u20133)"
+    },
+    "gad7_q7": {
+      "type": "number",
+      "description": "Feeling afraid something awful might happen (0\u20133)"
+    },
+    "gad7_total": {
+      "type": "number",
+      "description": "Auto-calculated total (0\u201321)"
+    },
+    "psych_hospitalization_history": {
+      "type": "boolean",
+      "default": false
+    },
+    "psych_hospitalization_dates": {
+      "type": "string"
+    },
+    "self_harm_history": {
+      "type": "boolean",
+      "default": false
+    },
+    "self_harm_last_occurrence": {
+      "type": "string"
+    },
+    "current_risk_level": {
+      "type": "string",
+      "enum": [
+        "Low",
+        "Medium",
+        "High"
+      ]
+    },
+    "coping_strategies": {
+      "type": "string"
+    },
+    "support_system": {
+      "type": "string",
+      "enum": [
+        "Strong",
+        "Limited",
+        "Isolated"
+      ]
+    },
+    "behavioral_observations": {
+      "type": "string"
+    },
+    "recommended_interventions": {
+      "type": "string"
+    },
+    "referral_needed": {
+      "type": "boolean",
+      "default": false
+    },
+    "referral_to": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "resident_id"
+  ]
+}

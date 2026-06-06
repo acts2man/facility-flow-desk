@@ -1,0 +1,54 @@
+{
+  "name": "AssessmentSchedule",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string"
+    },
+    "assessment_type": {
+      "type": "string",
+      "enum": [
+        "pre_assessment_call",
+        "in_person",
+        "facility_tour"
+      ]
+    },
+    "scheduled_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "scheduled_time": {
+      "type": "string",
+      "description": "HH:MM format"
+    },
+    "facility_id": {
+      "type": "string"
+    },
+    "assessor_id": {
+      "type": "string",
+      "description": "Staff member ID"
+    },
+    "assessor_name": {
+      "type": "string"
+    },
+    "notes": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "scheduled",
+        "completed",
+        "rescheduled",
+        "cancelled"
+      ],
+      "default": "scheduled"
+    }
+  },
+  "required": [
+    "resident_id",
+    "assessment_type",
+    "scheduled_date",
+    "status"
+  ]
+}

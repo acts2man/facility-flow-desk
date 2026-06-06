@@ -1,0 +1,263 @@
+import React, { useState } from "react";
+import { base44 } from "@/api/base44Client";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { AlertCircle, Download, Upload } from "lucide-react";
+import { useToast } from "@/components/ui/use-toast";
+
+const TEMPLATE_CSV = `resident_name,payer_name,payer_type,rate_type,rate_amount,start_date,billing_type,is_primary,llc_id,llc_license
+John Smith,MasterCare,MasterCare_NFT,daily,150,2026-03-26,recoup,true,llc_001,CA123456
+John Smith,MediCal,MediCal,monthly,3000,2026-03-26,long_term,false,,
+Jane Doe,Kaiser,Kaiser,daily,175,2026-03-26,long_term,true,,`;
+
+function parseCSV(text) {
+  const lines = text.trim().split("\n");
+  const headers = lines[0].split(",").map(h => h.trim());
+  return lines.slice(1).map(line => {
+    const values = [];
+    let cur = "", inQuote = false;
+    for (const ch of line) {
+      if (ch === '"') inQuote = !inQuote;
+      else if (ch === ',' && !inQuote) { values.push(cur); cur = ""; }
+      else cur += ch;
+    }
+    values.push(cur);
+    const obj = {};
+    headers.forEach((h, i) => {
+      const val = values[i]?.trim() ?? "";
+      obj[h] = val;
+    });
+    return obj;
+  });
+}
+
+export default function BillingProfileImport() {
+  const { toast } = useToast();
+  const [csvText, setCsvText] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [results, setResults] = useState(null);
+
+  const handleFileUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (evt) => setCsvText(evt.target.result);
+    reader.readAsText(file);
+  };
+
+  const downloadTemplate = () => {
+    const blob = new Blob([TEMPLATE_CSV], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "billing_profile_template.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImport = async () => {
+    if (!csvText.trim()) {
+      toast({ title: "Error", description: "Please enter or upload CSV data", variant: "destructive" });
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const rows = parseCSV(csvText);
+      if (rows.length === 0) {
+        toast({ title: "Error", description: "No data rows found in CSV", variant: "destructive" });
+        setLoading(false);
+        return;
+      }
+
+      // Fetch all residents
+      const residents = await base44.entities.Resident.list("", 1000);
+      const residentMap = {};
+      const matchKeyMap = {};
+      
+      residents.forEach(r => {
+        // Support both old name-based lookup and new match-key-based lookup
+        const fullName = `${r.first_name}${r.middle_name ? ' ' + r.middle_name : ''} ${r.last_name}`.trim();
+        residentMap[fullName.toLowerCase()] = r;
+        
+        // Also map by match key for duplicate prevention
+        if (r.resident_match_key) {
+          matchKeyMap[r.resident_match_key] = r;
+        }
+      });
+
+      const results = {
+        success: [],
+        errors: [],
+      };
+
+      // Process each row
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        const residentName = row.resident_name?.trim();
+
+        if (!residentName) {
+          results.errors.push({ row: i + 2, error: "Missing resident_name" });
+          continue;
+        }
+
+        const resident = residentMap[residentName.toLowerCase()];
+        if (!resident) {
+          results.errors.push({ row: i + 2, error: `Resident "${residentName}" not found` });
+          continue;
+        }
+
+        try {
+          const profileData = {
+            resident_id: resident.id,
+            payer_name: row.payer_name || "Unknown",
+            payer_type: row.payer_type || "Other",
+            // Blank cell ⇒ "monthly" (safe default). "daily" 31x-overbills any
+            // monthly payer imported without an explicit rate_type cell.
+            rate_type: row.rate_type || "monthly",
+            rate_amount: parseFloat(row.rate_amount) || 0,
+            start_date: row.start_date || new Date().toISOString().split('T')[0],
+            status: "active",
+            billing_type: row.billing_type || "other",
+          };
+
+          if (row.is_primary?.toLowerCase() === "true") profileData.is_primary = true;
+          if (row.llc_id) profileData.llc_id = row.llc_id;
+          if (row.llc_license) profileData.llc_license = row.llc_license;
+
+          await base44.entities.BillingProfile.create(profileData);
+          results.success.push({ row: i + 2, resident: residentName, payer: row.payer_name });
+        } catch (err) {
+          results.errors.push({ row: i + 2, error: err.message });
+        }
+      }
+
+      setResults(results);
+      toast({
+        title: "Import Complete",
+        description: `${results.success.length} profiles created, ${results.errors.length} errors`,
+        variant: results.errors.length > 0 ? "default" : "default",
+      });
+    } catch (err) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    }
+    setLoading(false);
+  };
+
+  return (
+    <div className="max-w-3xl mx-auto py-6 space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold">Billing Profile Import</h1>
+        <p className="text-sm text-muted-foreground mt-1">
+          Batch import billing profiles and link them to existing residents. Supports multiple profiles per resident.
+        </p>
+      </div>
+
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base">1. Download Template</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <Button onClick={downloadTemplate} variant="outline" size="sm">
+            <Download className="w-4 h-4 mr-2" />
+            Download CSV Template
+          </Button>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base">2. Upload or Paste CSV</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div>
+            <Label htmlFor="csv-file">Upload CSV File</Label>
+            <Input
+              id="csv-file"
+              type="file"
+              accept=".csv"
+              onChange={handleFileUpload}
+              className="mt-1"
+            />
+          </div>
+          <div className="relative">
+            <div className="absolute inset-0 flex items-center">
+              <div className="w-full border-t border-border" />
+            </div>
+            <div className="relative flex justify-center text-xs uppercase">
+              <span className="bg-background px-2 text-muted-foreground">Or paste below</span>
+            </div>
+          </div>
+          <div>
+            <Label htmlFor="csv-text">CSV Content</Label>
+            <Textarea
+              id="csv-text"
+              value={csvText}
+              onChange={(e) => setCsvText(e.target.value)}
+              placeholder="Paste CSV here..."
+              className="font-mono text-xs mt-1 h-32"
+            />
+          </div>
+        </CardContent>
+      </Card>
+
+      <Button onClick={handleImport} disabled={loading || !csvText.trim()} className="w-full">
+        {loading ? "Importing..." : "Import Billing Profiles"}
+      </Button>
+
+      {results && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Import Results</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid grid-cols-2 gap-4">
+              <div className="bg-green-50 rounded-lg p-4">
+                <div className="text-2xl font-bold text-green-700">{results.success.length}</div>
+                <div className="text-sm text-green-600">Profiles Created</div>
+              </div>
+              <div className="bg-red-50 rounded-lg p-4">
+                <div className="text-2xl font-bold text-red-700">{results.errors.length}</div>
+                <div className="text-sm text-red-600">Errors</div>
+              </div>
+            </div>
+
+            {results.success.length > 0 && (
+              <div>
+                <p className="text-sm font-semibold mb-2">✓ Successfully Created</p>
+                <div className="space-y-1 text-sm">
+                  {results.success.map((item, i) => (
+                    <div key={i} className="text-muted-foreground">
+                      Row {item.row}: {item.resident} → {item.payer}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {results.errors.length > 0 && (
+              <div>
+                <p className="text-sm font-semibold mb-2">✗ Errors</p>
+                <div className="space-y-2">
+                  {results.errors.map((item, i) => (
+                    <Alert key={i} variant="destructive" className="py-2">
+                      <AlertCircle className="w-4 h-4" />
+                      <AlertDescription className="text-sm">
+                        Row {item.row}: {item.error}
+                      </AlertDescription>
+                    </Alert>
+                  ))}
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}

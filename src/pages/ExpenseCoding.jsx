@@ -1,0 +1,749 @@
+import React, { useMemo, useState, useEffect, useRef } from "react";
+import { base44 } from "@/api/base44Client";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { format, parseISO } from "date-fns";
+import { Search, Paperclip, Code2, Plus, Minus, CheckCircle2, AlertTriangle, Upload, FileText, X } from "lucide-react";
+import { Card, CardContent } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Textarea } from "@/components/ui/textarea";
+import { useToast } from "@/components/ui/use-toast";
+import PageHeader from "@/components/PageHeader";
+import EmptyState from "@/components/EmptyState";
+
+function fmt(n) {
+  return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function NotesDialog({ isOpen, notes, onClose, onSave }) {
+  const [value, setValue] = useState(notes || "");
+  
+  useEffect(() => {
+    setValue(notes || "");
+  }, [notes, isOpen]);
+
+  return (
+    <Dialog open={isOpen} onOpenChange={onClose}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>Edit Notes</DialogTitle>
+        </DialogHeader>
+        <Textarea value={value} onChange={e => setValue(e.target.value)} placeholder="Enter notes..." className="min-h-24" />
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button onClick={() => { onSave(value); onClose(); }}>Save</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function AllocationRow({ alloc, categories, facilities, residents, staff, onChange, onRemove }) {
+  const [notesDialogOpen, setNotesDialogOpen] = useState(false);
+  const selectedFacility = facilities.find(f => f.id === alloc.facility_id);
+  const sortedFacilities = [...facilities].sort((a, b) => a.name.localeCompare(b.name));
+  const sortedStaff = [...staff].filter(s => s.status === "active").sort((a, b) => (a.full_name || `${a.first_name} ${a.last_name}`).localeCompare(b.full_name || `${b.first_name} ${b.last_name}`));
+
+  const dedupedCategories = useMemo(() => {
+    const deduped = new Map();
+    categories.filter(c => c.status === "active").forEach(c => {
+      const key = `${c.code}-${c.name}`.toLowerCase();
+      if (!deduped.has(key)) deduped.set(key, c);
+    });
+    return Array.from(deduped.values()).sort((a, b) => (a.code || 0) - (b.code || 0));
+  }, [categories]);
+
+  return (
+    <>
+      <div className="space-y-3 p-4 border border-border rounded-md bg-muted/20">
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <Label className="text-xs mb-2 block font-semibold">Facility</Label>
+            <Select value={alloc.facility_id || ""} onValueChange={v => onChange({ ...alloc, facility_id: v })}>
+              <SelectTrigger className="h-9 text-sm">
+                <SelectValue placeholder="Select facility">
+                  {selectedFacility ? selectedFacility.name : "Select facility"}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                {sortedFacilities.map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label className="text-xs mb-2 block font-semibold">Category</Label>
+            <Select value={alloc.expense_category_id || ""} onValueChange={v => onChange({ ...alloc, expense_category_id: v })}>
+              <SelectTrigger className="h-9 text-sm"><SelectValue placeholder="Select category" /></SelectTrigger>
+              <SelectContent>
+                {dedupedCategories.map(c => (
+                  <SelectItem key={c.id} value={c.id}>
+                    {c.code ? `${c.code} - ${c.name}` : c.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <Label className="text-xs mb-2 block font-semibold">Resident (Optional)</Label>
+            <Select
+              value={alloc.resident_id || "none"}
+              onValueChange={v => onChange({ ...alloc, resident_id: v === "none" ? null : v, staff_id: v !== "none" ? null : alloc.staff_id })}
+            >
+              <SelectTrigger className="h-9 text-sm"><SelectValue placeholder="None" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">None</SelectItem>
+                {residents.map(r => <SelectItem key={r.id} value={r.id}>{r.first_name} {r.last_name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label className="text-xs mb-2 block font-semibold">Staff / Contractor (Optional)</Label>
+            <Select
+              value={alloc.staff_id || "none"}
+              onValueChange={v => onChange({ ...alloc, staff_id: v === "none" ? null : v, resident_id: v !== "none" ? null : alloc.resident_id })}
+            >
+              <SelectTrigger className="h-9 text-sm"><SelectValue placeholder="None" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">None</SelectItem>
+                {sortedStaff.map(s => (
+                  <SelectItem key={s.id} value={s.id}>
+                    {s.full_name || `${s.first_name} ${s.last_name}`}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-4">
+          <div className="col-span-2 sm:col-span-1">
+            <Label className="text-xs mb-2 block font-semibold">Amount</Label>
+            <Input
+              type="number"
+              step="any"
+              min="0"
+              placeholder="0.00"
+              className="h-9 text-sm"
+              value={alloc.amount === 0 ? "" : alloc.amount}
+              onChange={e => onChange({ ...alloc, amount: e.target.value === "" ? 0 : parseFloat(e.target.value) || 0 })}
+            />
+          </div>
+        </div>
+
+        <div className="flex gap-2 pt-1">
+          <Button size="sm" variant="outline" className="gap-2" onClick={() => setNotesDialogOpen(true)}>
+            <FileText className="w-4 h-4" />
+            Notes
+          </Button>
+          <Button size="sm" variant="outline" className="gap-2 text-destructive hover:text-destructive" onClick={onRemove}>
+            <Minus className="w-4 h-4" />
+            Delete
+          </Button>
+        </div>
+      </div>
+      <NotesDialog
+        isOpen={notesDialogOpen}
+        notes={alloc.notes}
+        onClose={() => setNotesDialogOpen(false)}
+        onSave={text => onChange({ ...alloc, notes: text })}
+      />
+    </>
+  );
+}
+
+function CreateRuleDialog({ vendorName, categoryId, isOpen, onClose, onCreated }) {
+  const { toast } = useToast();
+  const createRuleMutation = useMutation({
+    mutationFn: async () => {
+      await base44.entities.VendorRule.create({
+        vendor_name: vendorName,
+        expense_category_id: categoryId,
+        is_active: true,
+        default_allocation_percentage: 100,
+      });
+    },
+    onSuccess: () => {
+      toast({ title: "Vendor rule created" });
+      onCreated();
+    },
+    onError: err => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  return (
+    <Dialog open={isOpen} onOpenChange={onClose}>
+      <DialogContent className="max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Create Vendor Rule?</DialogTitle>
+          <DialogDescription>
+            Auto-apply this category for "{vendorName}" in the future?
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Skip</Button>
+          <Button onClick={() => createRuleMutation.mutate()} disabled={createRuleMutation.isPending}>
+            {createRuleMutation.isPending ? "Creating..." : "Create Rule"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function CodingModal({ transaction, categories, facilities, residents, staff, onClose, onSaved }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const fileRef = useRef(null);
+  const [vendorName, setVendorName] = useState(transaction.vendor_name || "");
+  const [receiptUrl, setReceiptUrl] = useState(transaction.receipt_url || "");
+  const [uploadingReceipt, setUploadingReceipt] = useState(false);
+  
+  // Pre-select facility from transaction (auto-assigned from BankAccount)
+  const defaultFacilityId = transaction.facility_id || "";
+  
+  const [allocations, setAllocations] = useState([
+    { 
+      facility_id: defaultFacilityId, 
+      expense_category_id: "", 
+      resident_id: null,
+      staff_id: null, 
+      amount: Math.abs(transaction.amount || 0), 
+      notes: "" 
+    }
+  ]);
+  const [showRuleDialog, setShowRuleDialog] = useState(false);
+  const [ruleVendor, setRuleVendor] = useState("");
+  const [ruleCategoryId, setRuleCategoryId] = useState("");
+
+  const totalAllocated = allocations.reduce((s, a) => s + (a.amount || 0), 0);
+  const txAmount = Math.abs(transaction.amount || 0);
+  const remaining = Math.round((txAmount - totalAllocated) * 100) / 100;
+  const balanced = Math.abs(remaining) <= 0.01;
+
+  const { data: vendorRules = [] } = useQuery({ queryKey: ["vendor-rules"], queryFn: () => base44.entities.VendorRule.list() });
+
+  // Auto-suggest from vendor rules (preserves default facility)
+  useEffect(() => {
+    if (!vendorRules.length) return;
+    const name = (transaction.vendor_name || transaction.description || "").toLowerCase();
+    // Whole-word substring match using \b word boundaries.
+    // rule "PG" does NOT match "PGANDE" but "CITY OF SAC WATER" matches "CITY OF SAC WATER UTIL PYMT".
+    const match = vendorRules.find(r => {
+      if (!r.is_active || !r.vendor_name) return false;
+      const escaped = r.vendor_name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`\\b${escaped}\\b`).test(name);
+    });
+    if (match) {
+      setAllocations([{
+        facility_id: match.facility_id || defaultFacilityId,
+        expense_category_id: match.expense_category_id,
+        resident_id: null,
+        staff_id: null,
+        amount: txAmount * ((match.default_allocation_percentage || 100) / 100),
+        notes: "",
+      }]);
+    }
+  }, [vendorRules.length, defaultFacilityId]);
+
+  const uploadReceiptMutation = useMutation({
+    mutationFn: async (file) => {
+      const res = await base44.integrations.Core.UploadFile({ file });
+      return res.file_url;
+    },
+    onSuccess: (url) => {
+      setReceiptUrl(url);
+      setUploadingReceipt(false);
+      toast({ title: "Receipt uploaded successfully" });
+    },
+    onError: err => {
+      setUploadingReceipt(false);
+      toast({ title: "Upload failed", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const saveMutation = useMutation({
+    mutationFn: async () => {
+      // Validate transaction can be edited
+      if (transaction.reconciled) {
+        throw new Error("Reconciled transactions cannot be modified");
+      }
+
+      // Validate no allocation has both resident and staff
+      const hasConflict = allocations.some(a => a.resident_id && a.staff_id);
+      if (hasConflict) {
+        throw new Error("Cannot allocate to both resident and staff in the same row");
+      }
+
+      // Sync vendor + receipt up front. Status flip is reserved for
+      // validateAndCodeTransaction so the cross-LLC + sum guards are the sole
+      // authority on whether a transaction becomes 'coded'.
+      await base44.entities.BankTransaction.update(transaction.id, {
+        vendor_name: vendorName,
+        receipt_url: receiptUrl || null,
+      });
+
+      // Idempotent retry: wipe any allocations from a prior failed save before
+      // re-creating, so an LLC-mismatch rejection followed by a fix doesn't
+      // leave duplicates.
+      const priorAllocations = await base44.entities.TransactionAllocation.filter({
+        bank_transaction_id: transaction.id,
+      });
+      if (priorAllocations.length > 0) {
+        await Promise.all(
+          priorAllocations.map(a => base44.entities.TransactionAllocation.delete(a.id))
+        );
+      }
+      for (const alloc of allocations) {
+        await base44.entities.TransactionAllocation.create({ ...alloc, bank_transaction_id: transaction.id });
+      }
+
+      // Server-side validation. validateAndCodeTransaction enforces:
+      //   - sum(allocations) == BankTransaction.amount
+      //   - every allocation.facility_id ∈ same LLC as the parent BankAccount
+      // On success it flips status='coded' with audit fields. On failure it
+      // returns 422 with structured details that surface as the toast below.
+      const res = await base44.functions.invoke("validateAndCodeTransaction", {
+        bank_transaction_id: transaction.id,
+      });
+      const data = res?.data ?? res;
+      if (!data?.success) {
+        const details = data?.details
+          || (Array.isArray(data?.mismatches) && data.mismatches.length > 0
+              ? `${data.mismatches[0].facility_name || data.mismatches[0].facility_id} → ${data.mismatches[0].reason}`
+              : "");
+        throw new Error([data?.error || "Could not code transaction", details].filter(Boolean).join(" — "));
+      }
+    },
+    onSuccess: () => {
+      // Single hierarchical-prefix invalidation cascades to every
+      // BankTransaction view (all, uncoded, coding-queue, coded, ops,
+      // missing-receipts, reconciliation, import-existing).
+      qc.invalidateQueries({ queryKey: ["bank-transactions"] });
+      qc.invalidateQueries({ queryKey: ["transaction-allocations"] });
+      qc.invalidateQueries({ queryKey: ["finance-alerts"] });
+      toast({ title: "Transaction coded successfully" });
+      
+      // Check if vendor rule exists
+      const existingRule = vendorRules.some(r => r.vendor_name.toLowerCase() === vendorName.toLowerCase());
+      
+      if (!existingRule && vendorName && allocations[0]?.expense_category_id) {
+        setRuleVendor(vendorName);
+        setRuleCategoryId(allocations[0].expense_category_id);
+        setShowRuleDialog(true);
+      } else {
+        onSaved();
+      }
+    },
+    onError: err => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  return (
+    <Dialog open onOpenChange={onClose}>
+      <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Code Transaction</DialogTitle>
+        </DialogHeader>
+        <div className="space-y-4">
+          <div className="p-3 bg-muted/30 rounded-md text-sm">
+            <p className="font-medium">{transaction.description}</p>
+            <p className="text-muted-foreground text-xs mt-1">
+              {transaction.transaction_date ? format(parseISO(transaction.transaction_date), "MMM d, yyyy") : ""} · {fmt(transaction.amount)}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label className="text-xs mb-1 block">Vendor Name (normalized)</Label>
+              <Input className="h-8 text-sm" value={vendorName} onChange={e => setVendorName(e.target.value)} placeholder="e.g. Costco, PG&E" />
+            </div>
+            <div>
+              <Label className="text-xs mb-1 block">Receipt</Label>
+              <div className="flex items-center gap-2">
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept=".pdf,.jpg,.jpeg,.png,.gif"
+                  className="hidden"
+                  onChange={e => {
+                    if (e.target.files?.[0]) {
+                      setUploadingReceipt(true);
+                      uploadReceiptMutation.mutate(e.target.files[0]);
+                    }
+                  }}
+                />
+                {receiptUrl ? (
+                  <div className="flex items-center gap-2 flex-1">
+                    <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 text-xs gap-1 flex-1 justify-start">
+                      <FileText className="w-3 h-3" />
+                      <a href={receiptUrl} target="_blank" rel="noopener noreferrer" className="underline truncate">
+                        View Receipt
+                      </a>
+                    </Badge>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="h-8 w-8 text-destructive"
+                      onClick={() => setReceiptUrl("")}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </Button>
+                  </div>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-8 text-xs gap-1 flex-1"
+                    onClick={() => fileRef.current?.click()}
+                    disabled={uploadingReceipt}
+                  >
+                    {uploadingReceipt ? (
+                      <>
+                        <div className="w-3 h-3 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+                        Uploading...
+                      </>
+                    ) : (
+                      <>
+                        <Upload className="w-3.5 h-3.5" />
+                        Upload Receipt
+                      </>
+                    )}
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div>
+           <div className="flex items-center justify-between mb-2">
+             <Label className="text-xs font-semibold">Allocations</Label>
+             <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() =>
+               setAllocations(a => [...a, { facility_id: defaultFacilityId, expense_category_id: "", resident_id: null, staff_id: null, amount: remaining > 0 ? remaining : 0, notes: "" }])
+             }>
+               <Plus className="w-3 h-3" />Add Row
+             </Button>
+           </div>
+           <div className="space-y-2 mb-3">
+             {allocations.map((a, i) => (
+               <AllocationRow
+                 key={i}
+                 alloc={a}
+                 categories={categories.filter(c => c.status === "active")}
+                 facilities={facilities}
+                 residents={residents}
+                 staff={staff}
+                 onChange={updated => setAllocations(prev => prev.map((x, j) => j === i ? updated : x))}
+                 onRemove={() => setAllocations(prev => prev.filter((_, j) => j !== i))}
+               />
+             ))}
+           </div>
+            <div className="text-xs font-semibold text-muted-foreground">
+              Remaining: <span className={remaining > 0.01 ? "text-amber-600" : "text-emerald-600"}>{fmt(remaining)}</span>
+            </div>
+          </div>
+
+          <div className={`flex items-center justify-between p-3 rounded-md text-sm font-medium ${balanced ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
+            {balanced ? (
+              <span className="flex items-center gap-1"><CheckCircle2 className="w-4 h-4" />Balanced — ready to save</span>
+            ) : (
+              <span className="flex items-center gap-1"><AlertTriangle className="w-4 h-4" />Remaining: {fmt(remaining)}</span>
+            )}
+            <span>Total: {fmt(txAmount)}</span>
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button disabled={!balanced || saveMutation.isPending} onClick={() => saveMutation.mutate()}>
+            {saveMutation.isPending ? "Saving..." : "Save & Mark Coded"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+
+      <CreateRuleDialog
+        vendorName={ruleVendor}
+        categoryId={ruleCategoryId}
+        isOpen={showRuleDialog}
+        onClose={() => {
+          setShowRuleDialog(false);
+          onSaved();
+        }}
+        onCreated={() => {
+          qc.invalidateQueries({ queryKey: ["vendor-rules"] });
+          setShowRuleDialog(false);
+          onSaved();
+        }}
+      />
+    </Dialog>
+  );
+}
+
+export default function ExpenseCoding() {
+  const [llcFilter, setLlcFilter] = useState("all");
+  const [facilityFilter, setFacilityFilter] = useState("all");
+  const [vendorSearch, setVendorSearch] = useState("");
+  const [missingReceiptOnly, setMissingReceiptOnly] = useState(false);
+  const [coding, setCoding] = useState(null);
+
+  const { data: transactions = [], isLoading } = useQuery({
+    queryKey: ["bank-transactions", "coding-queue"],
+    queryFn: () => base44.entities.BankTransaction.filter({ status: "pending_coding" }, "-transaction_date"),
+  });
+  const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
+  const { data: categories = [] } = useQuery({ queryKey: ["expense-categories"], queryFn: () => base44.entities.ExpenseCategory.list() });
+  const { data: residents = [] } = useQuery({ queryKey: ["residents", "all"], queryFn: () => base44.entities.Resident.list() });
+  const { data: staff = [] } = useQuery({ queryKey: ["staff"], queryFn: () => base44.entities.Staff.list() });
+  const { data: cardholders = [] } = useQuery({ queryKey: ["cardholders"], queryFn: () => base44.entities.CardHolder.list() });
+  const { data: cardholderContacts = [] } = useQuery({ queryKey: ["cardholder-contacts"], queryFn: () => base44.entities.CardHolderContact.list() });
+  const { data: llcs = [] } = useQuery({ queryKey: ["llcs"], queryFn: () => base44.entities.LLC.list() });
+  const { data: bankAccounts = [] } = useQuery({ queryKey: ["bank-accounts", "all"], queryFn: () => base44.entities.BankAccount.list() });
+
+  const cardholderByLastFour = useMemo(() => {
+    const map = {};
+    cardholders.forEach(ch => {
+      if (ch.card_last_four) map[ch.card_last_four] = ch;
+    });
+    return map;
+  }, [cardholders]);
+
+  // Active contacts grouped by parent CardHolder id, so the table can render
+  // who to follow up with about a charge. Inactive contacts (active === false)
+  // are excluded — they no longer answer for the card. Sorted by name for
+  // stable display order (the first name shown anchors the "+N" suffix).
+  const contactsByCardholderId = useMemo(() => {
+    const map = {};
+    cardholderContacts
+      .filter(c => c.active !== false && c.cardholder_id)
+      .forEach(c => {
+        if (!map[c.cardholder_id]) map[c.cardholder_id] = [];
+        map[c.cardholder_id].push(c);
+      });
+    for (const k of Object.keys(map)) {
+      map[k].sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+    }
+    return map;
+  }, [cardholderContacts]);
+
+  // Map BankAccount.id → record for table display (Bank column).
+  const bankAccountById = useMemo(
+    () => Object.fromEntries(bankAccounts.map(b => [b.id, b])),
+    [bankAccounts]
+  );
+
+  // Helpers for LLC display + filter. Per CLAUDE.md §3 rule 3, records store
+  // the canonical custom llc_id (e.g. "LLC-0001"). Some legacy records may
+  // still hold the entity id; match either form defensively (same pattern as
+  // PR #37 / #43 / #59).
+  const llcKeyForRow = (t) => {
+    if (!t.llc_id) {
+      const acct = bankAccountById[t.bank_account_id];
+      return acct?.llc_id || null;
+    }
+    return t.llc_id;
+  };
+  // Returns { label, code } for the LLC cell. `label` is what shows in the
+  // cell — the LLC.name when available (e.g. "Abounding Peace LLC") because
+  // that's the form bookkeepers think in. `code` is the canonical custom
+  // llc_id (e.g. "LLC-0001") surfaced via title-tooltip for verification
+  // without widening the column.
+  const llcDisplay = (key) => {
+    if (!key) return { label: "—", code: null };
+    const match = llcs.find(l => l.llc_id === key || l.id === key);
+    return {
+      label: match?.name || match?.llc_id || key,
+      code: match?.llc_id || (match?.id ? `(no canonical code; entity id ${match.id})` : key),
+    };
+  };
+
+  const filtered = useMemo(() => transactions.filter(t => {
+    if (llcFilter !== "all") {
+      // Match against both formats (canonical or entity id) on the row's effective LLC key.
+      const rowKey = llcKeyForRow(t);
+      if (rowKey !== llcFilter) {
+        // Also allow match if the filter value is the entity id and the row stores the canonical (or vice versa).
+        const filterLlc = llcs.find(l => l.llc_id === llcFilter || l.id === llcFilter);
+        const rowLlc = llcs.find(l => l.llc_id === rowKey || l.id === rowKey);
+        if (!filterLlc || !rowLlc || filterLlc.id !== rowLlc.id) return false;
+      }
+    }
+    if (facilityFilter !== "all" && t.facility_id !== facilityFilter) return false;
+    if (missingReceiptOnly && t.receipt_url) return false;
+    if (vendorSearch) {
+      const q = vendorSearch.toLowerCase();
+      return (t.vendor_name || "").toLowerCase().includes(q) || (t.description || "").toLowerCase().includes(q);
+    }
+    return true;
+  }), [transactions, llcFilter, facilityFilter, vendorSearch, missingReceiptOnly, llcs, bankAccountById]);
+
+  return (
+    <div>
+      <PageHeader title="Expense Coding" description={`${transactions.length} transactions pending categorization`} />
+
+      <div className="flex flex-wrap gap-3 mb-4">
+        <Select value={llcFilter} onValueChange={setLlcFilter}>
+          <SelectTrigger className="w-44 h-8 text-xs"><SelectValue placeholder="All LLCs" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All LLCs</SelectItem>
+            {/* Emit canonical custom llc_id (CLAUDE.md §3 rule 3); the filter logic above also accepts entity-id format defensively. */}
+            {[...llcs].sort((a, b) => (a.name || "").localeCompare(b.name || "")).map(l => (
+              <SelectItem key={l.id} value={l.llc_id || l.id}>{l.llc_id || l.id} — {l.name}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select value={facilityFilter} onValueChange={setFacilityFilter}>
+          <SelectTrigger className="w-44 h-8 text-xs"><SelectValue placeholder="All Facilities" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Facilities</SelectItem>
+            {[...facilities].sort((a,b) => a.name.localeCompare(b.name)).map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <div className="relative flex-1 min-w-48">
+          <Search className="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-muted-foreground" />
+          <Input placeholder="Search vendor or description..." value={vendorSearch} onChange={e => setVendorSearch(e.target.value)} className="pl-8 h-8 text-xs" />
+        </div>
+        <button
+          onClick={() => setMissingReceiptOnly(!missingReceiptOnly)}
+          className={`px-3 h-8 rounded-md text-xs font-medium transition-colors border ${
+            missingReceiptOnly
+              ? "bg-red-100 border-red-300 text-red-700"
+              : "bg-background border-border text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          Missing Receipts
+        </button>
+      </div>
+
+      <Card>
+        <CardContent className="p-0">
+          {isLoading ? (
+            <div className="flex justify-center py-12"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>
+          ) : filtered.length === 0 ? (
+            <EmptyState icon={Code2} title="Queue empty" description="No transactions pending coding." />
+          ) : (
+            <Table>
+              <TableHeader>
+              <TableRow>
+                <TableHead>Date</TableHead>
+                <TableHead className="whitespace-nowrap">LLC</TableHead>
+                <TableHead className="whitespace-nowrap">Bank Account</TableHead>
+                <TableHead>Description</TableHead>
+                <TableHead>Vendor</TableHead>
+                <TableHead className="whitespace-nowrap">Card Contact</TableHead>
+                <TableHead className="text-right">Amount</TableHead>
+                <TableHead>Receipt</TableHead>
+                <TableHead className="w-20">Action</TableHead>
+              </TableRow>
+              </TableHeader>
+              <TableBody>
+              {filtered.map(t => {
+                const matchedCard = t.card_last_four ? cardholderByLastFour[t.card_last_four] : null;
+                const rowLlcKey = llcKeyForRow(t);
+                const acct = bankAccountById[t.bank_account_id];
+                return (
+                <TableRow key={t.id}>
+                  <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+                    {t.transaction_date ? format(parseISO(t.transaction_date), "MMM d, yyyy") : "—"}
+                  </TableCell>
+                  {(() => {
+                    const llc = llcDisplay(rowLlcKey);
+                    return (
+                      <TableCell className="text-xs whitespace-nowrap" title={llc.code || ""}>
+                        {llc.label}
+                      </TableCell>
+                    );
+                  })()}
+                  <TableCell className="text-xs whitespace-nowrap">
+                    {acct ? `${acct.bank_name} •${acct.last_four || "????"}` : "—"}
+                  </TableCell>
+                  <TableCell className="text-sm max-w-xs truncate" title={t.description || ""}>{t.description}</TableCell>
+                  <TableCell>
+                    {t.vendor_name
+                      ? <Badge variant="outline" className="text-xs">{t.vendor_name}</Badge>
+                      : <span className="text-xs text-muted-foreground italic">Not set</span>
+                    }
+                  </TableCell>
+                  <TableCell>
+                    {(() => {
+                      // No card on this row (deposits, ACH, etc.) → em-dash.
+                      if (!t.card_last_four) {
+                        return <span className="text-xs text-muted-foreground">—</span>;
+                      }
+                      // Card matched. Look up its active contacts.
+                      const contacts = matchedCard ? (contactsByCardholderId[matchedCard.id] || []) : [];
+                      if (contacts.length === 1) {
+                        return (
+                          <Badge variant="outline" className="text-xs bg-blue-50 text-blue-700 border-blue-200">
+                            {contacts[0].name}
+                          </Badge>
+                        );
+                      }
+                      if (contacts.length > 1) {
+                        const firstName = contacts[0].name;
+                        const extra = contacts.length - 1;
+                        const allNames = contacts.map(c => c.name).join("\n");
+                        return (
+                          <Badge
+                            variant="outline"
+                            className="text-xs bg-blue-50 text-blue-700 border-blue-200"
+                            title={allNames}
+                          >
+                            {firstName} +{extra}
+                          </Badge>
+                        );
+                      }
+                      // Card matched but no contacts → fall back to nickname/last4.
+                      if (matchedCard) {
+                        return (
+                          <span className="text-xs text-muted-foreground" title="No contacts assigned to this card">
+                            {matchedCard.card_nickname || `····${t.card_last_four}`}
+                          </span>
+                        );
+                      }
+                      // card_last_four present but no matching CardHolder record.
+                      return <span className="text-xs text-muted-foreground font-mono">····{t.card_last_four}</span>;
+                    })()}
+                  </TableCell>
+                    <TableCell className="text-right font-semibold text-sm">{fmt(t.amount)}</TableCell>
+                    <TableCell>
+                      {t.receipt_url
+                        ? <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 text-xs gap-1"><Paperclip className="w-3 h-3" />Attached</Badge>
+                        : <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200 text-xs">Missing</Badge>
+                      }
+                    </TableCell>
+                    <TableCell>
+                      {t.reconciled ? (
+                        <Badge className="bg-gray-100 text-gray-700 text-xs flex w-fit">🔒 Reconciled</Badge>
+                      ) : (
+                        <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setCoding(t)}>
+                          Code
+                        </Button>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      {coding && (
+        <CodingModal
+          transaction={coding}
+          categories={categories}
+          facilities={facilities}
+          residents={residents}
+          staff={staff}
+          onClose={() => setCoding(null)}
+          onSaved={() => setCoding(null)}
+        />
+      )}
+    </div>
+  );
+}

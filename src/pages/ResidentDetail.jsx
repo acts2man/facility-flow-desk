@@ -1,0 +1,571 @@
+import React, { useState, useMemo } from "react";
+import { base44 } from "@/api/base44Client";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useReturnTo } from "@/hooks/useReturnTo";
+import { ArrowLeft, Pencil, ArrowRightLeft, CalendarOff, Trash2, PauseCircle, LogOut, StickyNote, Upload, RotateCcw } from "lucide-react";
+import HoldEventDialog from "@/components/billing/HoldEventDialog.jsx";
+import { Button } from "@/components/ui/button";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useToast } from "@/components/ui/use-toast";
+import { format } from "date-fns";
+import TransferDialog from "@/components/residents/TransferDialog";
+import AssignmentHistory from "@/components/residents/AssignmentHistory";
+import ResidentBillingTab from "@/components/billing/ResidentBillingTab";
+import ResidentOverviewCard from "@/components/residents/ResidentOverviewCard";
+import ResidentContactsSection from "@/components/residents/ResidentContactsSection";
+import ResidentEditDialog from "@/components/residents/ResidentEditDialog";
+import { logActivity } from "@/lib/activityLog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import ResidentNotesTab from "@/components/notes/ResidentNotesTab";
+import { useAuth } from "@/lib/AuthContext";
+import MARTab from "@/components/care/MARTab";
+import AssessmentsTab from "@/components/care/AssessmentsTab";
+import ComplianceTab from "@/components/compliance/ComplianceTab";
+import ResidentDocumentsTab from "@/components/residents/ResidentDocumentsTab";
+import InsuranceTab from "@/components/residents/InsuranceTab";
+import TransportationTab from "@/components/residents/TransportationTab";
+import ResidentAlertsTab from "@/components/residents/ResidentAlertsTab";
+import ResidentBillingAlertBanner from "@/components/residents/ResidentBillingAlertBanner";
+import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicationsTab";
+
+export default function ResidentDetail() {
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const { toast } = useToast();
+
+  const { backPath: returnPath, getBackLabel } = useReturnTo();
+  const backPath = returnPath || "/residents";
+  const backLabel = getBackLabel("Back to Residents");
+
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [dischargeOpen, setDischargeOpen] = useState(false);
+  const [dischargeForm, setDischargeForm] = useState({ date: "", type: "discharged", reason: "" });
+  const [vacatingOpen, setVacatingOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [holdDialogOpen, setHoldDialogOpen] = useState(false);
+  const [holdDialogMode, setHoldDialogMode] = useState("place"); // "place" | "return"
+  const [vacateDate, setVacateDate] = useState("");
+  const [vacateNotes, setVacateNotes] = useState("");
+  const [noteForm, setNoteForm] = useState({ note_type: "care", note_text: "" });
+  const [searchParams] = useSearchParams();
+  const { actualFunctionalRole, actualUser } = useAuth();
+  // Notes tab is hidden entirely for placement_agent.
+  const notesHidden = actualFunctionalRole === "placement_agent";
+  const focusNoteId = searchParams.get("note") || null;
+  const [activeTab, setActiveTab] = useState(() => {
+    const requested = searchParams.get("tab");
+    if (requested) {
+      if (requested === "notes" && notesHidden) return "documents";
+      return requested;
+    }
+    return notesHidden ? "documents" : "notes";
+  });
+  const [uploading, setUploading] = useState(false);
+
+  const { data: resident, isLoading } = useQuery({
+    queryKey: ["residents", "by-id", id],
+    queryFn: () => base44.entities.Resident.filter({ id }).then(r => r[0]),
+    enabled: !!id,
+    staleTime: 30000,
+  });
+
+  const { data: allAssignments = [] } = useQuery({
+    queryKey: ["resident-assignments", id],
+    queryFn: () => base44.entities.Assignment.filter({ resident_id: id }),
+    enabled: !!id,
+    staleTime: 30000,
+  });
+
+  const { data: billingProfiles = [] } = useQuery({
+    queryKey: ["billing-profiles", id],
+    queryFn: () => base44.entities.BillingProfile.filter({ resident_id: id }),
+    enabled: !!id,
+    staleTime: 30000,
+  });
+
+  const { data: beds = [] }       = useQuery({ queryKey: ["all-beds"],   queryFn: () => base44.entities.Bed.list(),      staleTime: 60000 });
+  const { data: rooms = [] }      = useQuery({ queryKey: ["all-rooms"],  queryFn: () => base44.entities.Room.list(),     staleTime: 60000 });
+  const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list(), staleTime: 60000 });
+
+  const bedMap      = useMemo(() => Object.fromEntries(beds.map(b => [b.id, b])),      [beds]);
+  const roomMap     = useMemo(() => Object.fromEntries(rooms.map(r => [r.id, r])),     [rooms]);
+  const facilityMap = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f])), [facilities]);
+
+  const activeAssignment  = useMemo(() => allAssignments.find(a => a.status === "active"), [allAssignments]);
+  const activeBed         = activeAssignment ? bedMap[activeAssignment.bed_id] : null;
+  const activeRoom        = activeBed ? roomMap[activeBed.room_id] : null;
+  const activeFacility    = activeRoom ? facilityMap[activeRoom.facility_id] : null;
+  const activeBillingProfile = billingProfiles.find(p => p.status === "active" && p.is_primary)
+    || billingProfiles.find(p => p.status === "active");
+
+  const { data: holdEvents = [] } = useQuery({
+    queryKey: ["hold-events", id],
+    queryFn: () => base44.entities.ResidentHoldEvent.filter({ resident_id: id }, "-hold_start", 20),
+    enabled: !!id,
+    staleTime: 30000,
+  });
+
+  const activeHoldEvent = holdEvents.find(e => e.status === "active");
+
+  // Discharge resident
+  const dischargeMutation = useMutation({
+    mutationFn: async () => {
+      const { date, type, reason } = dischargeForm;
+      const dischargeDate = date || format(new Date(), "yyyy-MM-dd");
+      const dischargeStatus = type || "discharged";
+      const prev = resident.status;
+
+      // Deactivate billing first (atomic — throws on failure)
+      const billingRes = await base44.functions.invoke("dischargeResidentBilling", {
+        resident_id: id,
+        new_status: dischargeStatus,
+        discharge_date: dischargeDate,
+      });
+      if (!billingRes.data?.success) {
+        throw new Error(billingRes.data?.error || "Failed to deactivate billing profiles.");
+      }
+
+      await base44.entities.Resident.update(id, { status: dischargeStatus });
+      await base44.entities.ResidentStatusHistory.create({
+        resident_id: id,
+        previous_status: prev,
+        new_status: dischargeStatus,
+        notes: reason || "Discharged via quick action",
+      });
+      if (activeAssignment) {
+        await base44.entities.Assignment.update(activeAssignment.id, { status: "completed", end_date: dischargeDate });
+        if (activeBed) await base44.entities.Bed.update(activeBed.id, { status: "vacant" });
+      }
+
+      // Resolve open verify-new-resident alerts on discharge quick-action.
+      // Wrapped so a resolve failure cannot affect the discharge result.
+      try {
+        const ckBilling = `verify_new_resident_billing_${id}`;
+        const ckSetup = `verify_new_resident_setup_${id}`;
+        const openAlerts = [
+          ...(await base44.entities.SystemAlert.filter({ context_key: ckBilling, resolved_at: null }).catch(() => [])),
+          ...(await base44.entities.SystemAlert.filter({ context_key: ckSetup, resolved_at: null }).catch(() => [])),
+        ];
+        for (const a of openAlerts) {
+          await base44.entities.SystemAlert.update(a.id, {
+            resolved_at: new Date().toISOString(),
+            resolved_by: 'discharge_inline',
+          });
+        }
+      } catch (resolveErr) {
+        console.warn("[ResidentDetail] Verify alert auto-resolve failed (non-blocking):", resolveErr);
+      }
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["residents"] });
+      qc.invalidateQueries({ queryKey: ["resident-assignments", id] });
+      qc.invalidateQueries({ queryKey: ["all-beds"] });
+      qc.invalidateQueries({ queryKey: ["billing-profiles", id] });
+      setDischargeOpen(false);
+      setDischargeForm({ date: "", type: "discharged", reason: "" });
+      toast({ title: "Resident discharged" });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  // Add note → ResidentNote entity (quick action). Legacy "communication" type
+  // maps to "internal" in the new model.
+  const noteMutation = useMutation({
+    mutationFn: () => base44.entities.ResidentNote.create({
+      resident_id: id,
+      note_type: noteForm.note_type === "communication" ? "internal" : noteForm.note_type,
+      body: noteForm.note_text,
+      author_user_id: actualUser?.id,
+      author_role: actualFunctionalRole || null,
+      pinned: false,
+      attachments: [],
+      thread: [],
+    }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["resident-notes", id] });
+      setNoteForm({ note_type: "care", note_text: "" });
+      setNoteOpen(false);
+      setActiveTab("notes");
+      toast({ title: "Note added" });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const backfillMutation = useMutation({
+    mutationFn: () => {
+      if (!activeBed || !vacateDate) throw new Error("Missing bed or date.");
+      return base44.entities.BackfillPlan.create({
+        bed_id: activeBed.id,
+        outgoing_resident_id: id,
+        expected_vacancy_date: vacateDate,
+        status: "planned",
+        notes: vacateNotes || undefined,
+      });
+    },
+    onSuccess: () => {
+      toast({ title: "Backfill plan created" });
+      setVacatingOpen(false); setVacateDate(""); setVacateNotes("");
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: () => base44.entities.Resident.delete(id),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["residents"] }); navigate("/residents"); },
+  });
+
+  const handlePhotoUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setUploading(true);
+    try {
+      // Convert file to base64
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          const base64Data = reader.result.split(',')[1];
+          
+          // Call backend function to upload with service role
+          const response = await base44.functions.invoke('uploadResidentPhotoToSupabase', {
+            residentId: id,
+            base64Data,
+          });
+
+          if (response.data?.publicUrl) {
+            // Save URL directly to resident record
+            await base44.entities.Resident.update(id, { profile_image_url: response.data.publicUrl });
+            qc.invalidateQueries({ queryKey: ["residents"] });
+            toast({ title: "Photo uploaded" });
+          } else {
+            throw new Error("Failed to get public URL");
+          }
+        } catch (err) {
+          console.error("Upload error:", err);
+          toast({ title: "Error uploading photo", description: err.message, variant: "destructive" });
+        } finally {
+          setUploading(false);
+        }
+      };
+      reader.readAsDataURL(file);
+    } catch (err) {
+      console.error("Error reading file:", err);
+      toast({ title: "Error reading file", description: err.message, variant: "destructive" });
+      setUploading(false);
+    }
+  };
+
+  if (isLoading) {
+    return <div className="flex justify-center py-16"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>;
+  }
+  if (!resident) {
+    return <div className="text-center py-16 text-muted-foreground">Resident not found.</div>;
+  }
+
+  const isOnHold = !!activeHoldEvent || activeBillingProfile?.hold_services;
+
+  return (
+    <div>
+      <button onClick={() => navigate(backPath)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4">
+        <ArrowLeft className="w-4 h-4" /> {backLabel}
+      </button>
+
+      {/* Quick Actions Bar */}
+      <div className="flex flex-wrap items-center gap-2 mb-5">
+        <Button size="sm" variant="outline" onClick={() => document.getElementById("photo-input")?.click()} disabled={uploading}>
+          <Upload className="w-3.5 h-3.5 mr-1.5" />{uploading ? "Uploading..." : "Change Photo"}
+        </Button>
+        <input
+          id="photo-input"
+          type="file"
+          accept="image/*"
+          onChange={handlePhotoUpload}
+          className="hidden"
+        />
+        <Button size="sm" variant="outline" onClick={() => setEditOpen(true)}>
+          <Pencil className="w-3.5 h-3.5 mr-1.5" />Edit
+        </Button>
+        {activeAssignment && (
+          <Button size="sm" variant="outline" onClick={() => setTransferOpen(true)}>
+            <ArrowRightLeft className="w-3.5 h-3.5 mr-1.5" />Transfer
+          </Button>
+        )}
+        {activeHoldEvent ? (
+          <>
+            <Button size="sm" variant="outline"
+              className="border-amber-400 text-amber-700 hover:bg-amber-50"
+              onClick={() => { setHoldDialogMode("update"); setHoldDialogOpen(true); }}>
+              <Pencil className="w-3.5 h-3.5 mr-1.5" />Update Hold
+            </Button>
+            <Button size="sm" variant="outline"
+              className="border-emerald-400 text-emerald-700 hover:bg-emerald-50"
+              onClick={() => { setHoldDialogMode("return"); setHoldDialogOpen(true); }}>
+              <RotateCcw className="w-3.5 h-3.5 mr-1.5" />Mark Returned
+            </Button>
+          </>
+        ) : (
+          <Button size="sm" variant="outline"
+            className={isOnHold ? "border-amber-400 text-amber-700 hover:bg-amber-50" : ""}
+            onClick={() => { setHoldDialogMode("place"); setHoldDialogOpen(true); }}>
+            <PauseCircle className="w-3.5 h-3.5 mr-1.5" />Place on Hold
+          </Button>
+        )}
+        {activeAssignment && (
+          <Button size="sm" variant="outline" onClick={() => setVacatingOpen(true)}>
+            <CalendarOff className="w-3.5 h-3.5 mr-1.5" />Mark Vacating
+          </Button>
+        )}
+        {resident.status !== "discharged" && (
+          <Button size="sm" variant="outline" className="border-orange-300 text-orange-700 hover:bg-orange-50" onClick={() => setDischargeOpen(true)}>
+            <LogOut className="w-3.5 h-3.5 mr-1.5" />Discharge
+          </Button>
+        )}
+        <Button size="sm" variant="outline" onClick={() => setNoteOpen(true)}>
+          <StickyNote className="w-3.5 h-3.5 mr-1.5" />Add Note
+        </Button>
+        <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive ml-auto" onClick={() => setDeleteOpen(true)}>
+          <Trash2 className="w-3.5 h-3.5" />
+        </Button>
+      </div>
+
+      <ResidentBillingAlertBanner residentId={resident?.id} />
+
+      {/* Overview Command Card */}
+      <div className="mb-5">
+        <ResidentOverviewCard
+          resident={resident}
+          activeFacility={activeFacility}
+          activeRoom={activeRoom}
+          activeBed={activeBed}
+          activeAssignment={activeAssignment}
+          activeBillingProfile={activeBillingProfile}
+        />
+      </div>
+
+      {/* Tabbed sections */}
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="mb-4">
+        <TabsList className="mb-4">
+          {!notesHidden && <TabsTrigger value="notes">Notes</TabsTrigger>}
+          <TabsTrigger value="mar">MAR</TabsTrigger>
+          <TabsTrigger value="assessments">Assessments</TabsTrigger>
+          <TabsTrigger value="compliance">Compliance</TabsTrigger>
+          <TabsTrigger value="billing">Billing</TabsTrigger>
+          <TabsTrigger value="documents">Documents</TabsTrigger>
+          <TabsTrigger value="contacts">Contacts</TabsTrigger>
+          <TabsTrigger value="communications">Communications</TabsTrigger>
+          <TabsTrigger value="alerts">Alerts</TabsTrigger>
+          <TabsTrigger value="insurance">Insurance</TabsTrigger>
+          <TabsTrigger value="transportation">Transportation</TabsTrigger>
+          <TabsTrigger value="history">Assignment History</TabsTrigger>
+        </TabsList>
+
+        {!notesHidden && (
+          <TabsContent value="notes">
+            <ResidentNotesTab residentId={id} focusNoteId={focusNoteId} />
+          </TabsContent>
+        )}
+
+        <TabsContent value="mar">
+          <MARTab residentId={id} />
+        </TabsContent>
+
+        <TabsContent value="assessments">
+          <AssessmentsTab residentId={id} />
+        </TabsContent>
+
+        <TabsContent value="compliance">
+          <ComplianceTab residentId={id} />
+        </TabsContent>
+
+        <TabsContent value="billing">
+          <ResidentBillingTab resident={resident} />
+        </TabsContent>
+
+        <TabsContent value="documents">
+          <ResidentDocumentsTab residentId={id} />
+        </TabsContent>
+
+        <TabsContent value="contacts">
+          <ResidentContactsSection residentId={id} />
+        </TabsContent>
+
+        <TabsContent value="communications">
+          <ResidentCommunicationsTab residentId={id} />
+        </TabsContent>
+
+        <TabsContent value="alerts">
+          <ResidentAlertsTab residentId={id} residentName={`${resident.first_name} ${resident.last_name}`} />
+        </TabsContent>
+
+        <TabsContent value="insurance">
+          <InsuranceTab residentId={id} resident={resident} />
+        </TabsContent>
+
+        <TabsContent value="transportation">
+          <TransportationTab residentId={id} resident={resident} />
+        </TabsContent>
+
+        <TabsContent value="history">
+          <AssignmentHistory
+            assignments={allAssignments}
+            bedMap={bedMap}
+            roomMap={roomMap}
+            facilityMap={facilityMap}
+          />
+        </TabsContent>
+      </Tabs>
+
+      {/* Dialogs */}
+      <ResidentEditDialog open={editOpen} onOpenChange={setEditOpen} resident={resident} />
+
+      <HoldEventDialog
+        open={holdDialogOpen}
+        onOpenChange={setHoldDialogOpen}
+        mode={holdDialogMode}
+        resident={resident}
+        activeHoldEvent={activeHoldEvent}
+        billingProfiles={billingProfiles}
+      />
+
+      <TransferDialog
+        open={transferOpen}
+        onOpenChange={setTransferOpen}
+        resident={resident}
+        activeAssignment={activeAssignment}
+        activeBed={activeBed}
+        activeRoom={activeRoom}
+        activeFacility={activeFacility}
+      />
+
+      <Dialog open={vacatingOpen} onOpenChange={setVacatingOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader><DialogTitle>Mark as Vacating</DialogTitle></DialogHeader>
+          <div className="space-y-4">
+            <p className="text-sm text-muted-foreground">
+              Creates a backfill plan for{" "}
+              <span className="font-medium text-foreground">{activeFacility?.name} — Bed {activeBed?.bed_label}</span>.
+            </p>
+            <div><Label>Expected Move-Out Date *</Label><Input type="date" value={vacateDate} onChange={e => setVacateDate(e.target.value)} /></div>
+            <div><Label>Notes</Label><Input value={vacateNotes} onChange={e => setVacateNotes(e.target.value)} placeholder="Optional notes" /></div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setVacatingOpen(false)}>Cancel</Button>
+            <Button onClick={() => backfillMutation.mutate()} disabled={!vacateDate || backfillMutation.isPending}>
+              {backfillMutation.isPending ? "Saving..." : "Create Plan"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={noteOpen} onOpenChange={(v) => { setNoteOpen(v); if (!v) setNoteForm({ note_type: "care", note_text: "" }); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader><DialogTitle>Add Care Note</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <Label>Type</Label>
+              <Select value={noteForm.note_type} onValueChange={v => setNoteForm({ ...noteForm, note_type: v })}>
+                <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="care">Care</SelectItem>
+                  <SelectItem value="communication">Communication</SelectItem>
+                  <SelectItem value="internal">Internal</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label>Note *</Label>
+              <Textarea
+                value={noteForm.note_text}
+                onChange={e => setNoteForm({ ...noteForm, note_text: e.target.value })}
+                placeholder="Enter note..."
+                className="min-h-[100px] mt-1"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setNoteOpen(false)}>Cancel</Button>
+            <Button onClick={() => noteMutation.mutate()} disabled={!noteForm.note_text.trim() || noteMutation.isPending}>
+              {noteMutation.isPending ? "Saving..." : "Save Note"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={dischargeOpen} onOpenChange={(v) => { setDischargeOpen(v); if (!v) setDischargeForm({ date: "", type: "discharged", reason: "" }); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Discharge {resident.first_name} {resident.last_name}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            <p className="text-sm text-muted-foreground">
+              This will close their active assignment and deactivate all billing profiles. This action is difficult to undo.
+            </p>
+            <div>
+              <Label>Discharge Date *</Label>
+              <Input
+                type="date"
+                className="mt-1"
+                value={dischargeForm.date}
+                onChange={e => setDischargeForm(f => ({ ...f, date: e.target.value }))}
+              />
+              <p className="text-xs text-muted-foreground mt-1">Defaults to today if left blank</p>
+            </div>
+            <div>
+              <Label>Discharge Type *</Label>
+              <Select value={dischargeForm.type} onValueChange={v => setDischargeForm(f => ({ ...f, type: v }))}>
+                <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="discharged">Discharged</SelectItem>
+                  <SelectItem value="deceased">Deceased</SelectItem>
+                  <SelectItem value="voluntary_left">Voluntary Left (AMA)</SelectItem>
+                  <SelectItem value="evicted">Evicted</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label>Reason / Notes</Label>
+              <Textarea
+                className="mt-1 min-h-[72px]"
+                placeholder="Optional — reason for discharge, destination, notes..."
+                value={dischargeForm.reason}
+                onChange={e => setDischargeForm(f => ({ ...f, reason: e.target.value }))}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDischargeOpen(false)}>Cancel</Button>
+            <Button
+              className="bg-orange-600 text-white hover:bg-orange-700"
+              onClick={() => dischargeMutation.mutate()}
+              disabled={dischargeMutation.isPending}
+            >
+              {dischargeMutation.isPending ? "Discharging..." : "Confirm Discharge"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Resident?</AlertDialogTitle>
+            <AlertDialogDescription>This will permanently delete this resident record.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => deleteMutation.mutate()} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">Delete</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}

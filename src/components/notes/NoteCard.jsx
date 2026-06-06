@@ -1,0 +1,139 @@
+import React from "react";
+import { format } from "date-fns";
+import { Paperclip, Pin, Bell, Clock, RotateCcw, Trash2, CheckCircle2 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { NOTE_TYPE_CONFIG } from "./noteTypeConfig";
+
+function userLabel(userMap, id, fallbackRole) {
+  if (!id) return "Unknown";
+  const u = userMap?.[id];
+  if (u) return u.full_name || u.email || id;
+  return fallbackRole ? `(${fallbackRole})` : "Unknown";
+}
+
+function fmtDate(d) {
+  if (!d) return "—";
+  try {
+    const normalized = typeof d === "string" && !d.endsWith("Z") && d.includes("T") ? d + "Z" : d;
+    return format(new Date(normalized), "MMM d, yyyy h:mm a");
+  } catch { return String(d); }
+}
+
+/**
+ * A single note in the feed. Renders type badge, author, body, attachments, the
+ * follow-up indicator (with snooze-count badge), the note thread (completion
+ * replies), and inline snooze history.
+ */
+export default function NoteCard({
+  note, followUp, userMap, canDelete, onOpenFollowUp, onDelete, highlighted, scrollRef,
+}) {
+  const cfg = NOTE_TYPE_CONFIG[note.note_type] || NOTE_TYPE_CONFIG.care;
+  const Icon = cfg.icon;
+  const snoozeEvents = (followUp?.snooze_history || []);
+  const snoozeCount = followUp?.snooze_count || 0;
+
+  return (
+    <div
+      ref={scrollRef}
+      className={`border rounded-lg p-4 bg-card transition-shadow ${highlighted ? "ring-2 ring-primary shadow-md" : "border-border"}`}
+    >
+      <div className="flex items-start gap-3">
+        <div className={`mt-0.5 p-1.5 rounded-md border ${cfg.color}`}>
+          <Icon className="w-3.5 h-3.5" />
+        </div>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap mb-1">
+            <Badge variant="outline" className={`text-xs ${cfg.color}`}>{cfg.label}</Badge>
+            {note.pinned && (
+              <span className="inline-flex items-center gap-0.5 text-xs text-amber-600"><Pin className="w-3 h-3" /> Pinned</span>
+            )}
+            <span className="text-xs text-muted-foreground">{fmtDate(note.created_date)}</span>
+            <span className="text-xs text-muted-foreground">
+              · {userLabel(userMap, note.author_user_id, note.author_role)}
+              {note.author_role ? ` · ${note.author_role}` : ""}
+            </span>
+            {canDelete && (
+              <Button variant="ghost" size="icon" className="h-6 w-6 ml-auto text-destructive" onClick={() => onDelete(note)}>
+                <Trash2 className="w-3.5 h-3.5" />
+              </Button>
+            )}
+          </div>
+
+          <p className="text-sm text-foreground whitespace-pre-wrap">{note.body}</p>
+
+          {/* Attachments */}
+          {Array.isArray(note.attachments) && note.attachments.length > 0 && (
+            <div className="flex flex-wrap gap-2 mt-2">
+              {note.attachments.map((url, i) => (
+                <a key={i} href={url} target="_blank" rel="noreferrer"
+                   className="inline-flex items-center gap-1 text-xs text-primary hover:underline bg-muted rounded px-2 py-1">
+                  <Paperclip className="w-3 h-3" /> Attachment {i + 1}
+                </a>
+              ))}
+            </div>
+          )}
+
+          {/* Follow-up indicator */}
+          {followUp && (
+            <button
+              type="button"
+              onClick={() => onOpenFollowUp(note, followUp)}
+              className="mt-3 w-full text-left flex items-center gap-2 rounded-md border px-3 py-2 text-sm hover:bg-accent transition-colors"
+            >
+              {followUp.status === "completed" ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+              ) : (
+                <Bell className="w-3.5 h-3.5 text-amber-500" />
+              )}
+              <span className="text-muted-foreground">
+                {followUp.status === "completed" ? "Follow-up completed" : "Follow-up"}
+                {followUp.due_date ? ` · due ${format(new Date(followUp.due_date), "MMM d")}` : ""}
+                {" · "}{userLabel(userMap, followUp.assigned_to_user_id)}
+              </span>
+              {snoozeCount > 0 && (
+                <Badge variant="outline" className="ml-auto text-[10px] bg-amber-50 text-amber-700 border-amber-200">
+                  <RotateCcw className="w-2.5 h-2.5 mr-0.5" />{snoozeCount} snooze{snoozeCount > 1 ? "s" : ""}
+                </Badge>
+              )}
+            </button>
+          )}
+
+          {/* Note thread (completion replies) */}
+          {Array.isArray(note.thread) && note.thread.length > 0 && (
+            <div className="mt-3 space-y-2 border-l-2 border-muted pl-3">
+              {note.thread.map((t, i) => (
+                <div key={i} className="text-xs">
+                  <span className="text-muted-foreground">
+                    {userLabel(userMap, t.author_user_id, t.author_role)} · {fmtDate(t.created_at)}
+                    {t.kind === "completion" ? " · completed" : ""}
+                  </span>
+                  {t.body && <p className="text-foreground whitespace-pre-wrap mt-0.5">{t.body}</p>}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Inline snooze history */}
+          {snoozeEvents.length > 0 && (
+            <div className="mt-3 text-xs text-muted-foreground space-y-1">
+              {snoozeEvents.map((e, i) => (
+                <div key={i} className="flex items-center gap-1.5">
+                  <Clock className="w-3 h-3 shrink-0" />
+                  {e.event_type === "reassigned" ? (
+                    <span>Reassigned to {userLabel(userMap, e.new_assignee_user_id)} on {fmtDate(e.snoozed_at)}</span>
+                  ) : (
+                    <span>
+                      Snoozed {e.previous_due_date} → {e.new_due_date}
+                      {e.reason_code ? ` (${e.reason_code})` : ""}{e.reason_text ? ` — ${e.reason_text}` : ""}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

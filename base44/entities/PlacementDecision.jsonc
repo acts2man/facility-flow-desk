@@ -1,0 +1,45 @@
+{
+  "name": "PlacementDecision",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string"
+    },
+    "decision": {
+      "type": "string",
+      "enum": [
+        "accepted",
+        "not_accepted"
+      ]
+    },
+    "decision_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "decision_by": {
+      "type": "string"
+    },
+    "facility_id": {
+      "type": "string"
+    },
+    "not_accepted_reason": {
+      "type": "string",
+      "enum": [
+        "Medical complexity",
+        "Behavioral concerns",
+        "Family declined",
+        "Payer not accepted",
+        "No available beds",
+        "Other"
+      ]
+    },
+    "notes": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "resident_id",
+    "decision",
+    "decision_date"
+  ]
+}

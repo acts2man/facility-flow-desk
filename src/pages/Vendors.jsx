@@ -1,0 +1,938 @@
+import React, { useState, useMemo, useEffect } from "react";
+import { base44 } from "@/api/base44Client";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
+import { useAuth } from "@/lib/AuthContext";
+import { canAccess, canAccessPayroll } from "@/lib/permissions";
+import { displayActor } from "@/lib/billingAudit";
+import { findSimilarNames } from "@/lib/nameSimilarity";
+import SimilarNameWarning from "@/components/common/SimilarNameWarning";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from "@/components/ui/select";
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
+} from "@/components/ui/dialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useToast } from "@/components/ui/use-toast";
+import { Plus, Search, Pencil, RefreshCw, AlertCircle, ShieldAlert } from "lucide-react";
+import SSNField from "@/components/security/SSNField";
+import W9StatusCard from "@/components/vendor/W9StatusCard";
+import { normalizeForMatch } from "@/lib/payeeMatch";
+
+const PAYEE_TYPES = [
+  { value: "1099_contractor", label: "1099 Contractor" },
+  { value: "vendor_corporate", label: "Vendor (Corporate)" },
+  { value: "employee_w2", label: "Employee (W-2)" },
+  { value: "landlord", label: "Landlord" },
+  { value: "attorney", label: "Attorney" },
+  { value: "government", label: "Government" },
+  { value: "other", label: "Other" },
+];
+
+const PAYEE_TYPE_LABEL = Object.fromEntries(PAYEE_TYPES.map(p => [p.value, p.label]));
+
+function emptyForm() {
+  return {
+    payee_type: "1099_contractor",
+    display_name: "",
+    legal_name: "",
+    dba_name: "",
+    tax_id_type: "",
+    tax_id_encrypted: "",
+    tax_id_last4: "",
+    w9_url: "",
+    w9_received_at: "",
+    w9_expires_at: "",
+    ach_account_last4: [],
+    payment_aliases: [],
+    address_street: "",
+    address_city: "",
+    address_state: "",
+    address_zip: "",
+    llc_id: "",
+    is_active: true,
+    notes: "",
+    staff_id: "",
+  };
+}
+
+// Diff helper — emits one VendorAuditLog row per logical bucket per CLAUDE-spec.
+function diffForAudit(before, after) {
+  const changes = [];
+  const buckets = [
+    { type: "payee_type", fields: ["payee_type"] },
+    { type: "display_name", fields: ["display_name"] },
+    { type: "tax_id", fields: ["tax_id_encrypted", "tax_id_last4", "tax_id_type"] },
+    { type: "address", fields: ["address_street", "address_city", "address_state", "address_zip"] },
+    { type: "is_active", fields: ["is_active"] },
+    { type: "w9", fields: ["w9_url", "w9_received_at", "w9_expires_at"] },
+    { type: "other", fields: ["legal_name", "dba_name", "llc_id", "notes", "staff_id", "ach_account_last4", "payment_aliases"] },
+  ];
+  for (const b of buckets) {
+    const changedFields = b.fields.filter(f => (before?.[f] ?? "") !== (after?.[f] ?? ""));
+    if (changedFields.length === 0) continue;
+    if (b.fields.length === 1) {
+      changes.push({
+        change_type: b.type,
+        old_value: String(before?.[b.fields[0]] ?? ""),
+        new_value: String(after?.[b.fields[0]] ?? ""),
+      });
+    } else {
+      const oldSnap = Object.fromEntries(b.fields.map(f => [f, before?.[f] ?? ""]));
+      const newSnap = Object.fromEntries(b.fields.map(f => [f, after?.[f] ?? ""]));
+      changes.push({
+        change_type: b.type,
+        old_value: JSON.stringify(oldSnap),
+        new_value: JSON.stringify(newSnap),
+      });
+    }
+  }
+  return changes;
+}
+
+export default function Vendors() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const { user, functionalRole } = useAuth();
+
+  const allowed = canAccess(functionalRole, user?.role, "/vendors");
+
+  // Seed the search box from ?q= so the "View existing" deep link (opened in a
+  // new tab from the duplicate-name warning) lands filtered to that vendor.
+  const [searchParams] = useSearchParams();
+  const [search, setSearch] = useState(() => searchParams.get("q") || "");
+  const [payeeTypeFilter, setPayeeTypeFilter] = useState("all");
+  const [showInactive, setShowInactive] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [editingVendor, setEditingVendor] = useState(null);
+
+  const { data: vendors = [], isLoading, refetch } = useQuery({
+    queryKey: ["vendors-all"],
+    queryFn: () => base44.entities.Vendor.list("-created_date", 5000),
+    enabled: allowed,
+  });
+
+  const { data: llcs = [] } = useQuery({
+    queryKey: ["llcs"],
+    queryFn: () => base44.entities.LLC.list("", 500),
+    enabled: allowed,
+  });
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = vendors.filter(v => {
+      if (!showInactive && v.is_active === false) return false;
+      if (payeeTypeFilter !== "all" && v.payee_type !== payeeTypeFilter) return false;
+      if (q) {
+        const hay = `${v.display_name || ""} ${v.legal_name || ""} ${v.dba_name || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    // Sort by payee_type first, then by display_name alphabetically (A-Z)
+    return list.sort((a, b) => {
+      const typeCompare = (a.payee_type || "").localeCompare(b.payee_type || "");
+      if (typeCompare !== 0) return typeCompare;
+      return (a.display_name || "").localeCompare(b.display_name || "");
+    });
+  }, [vendors, search, payeeTypeFilter, showInactive]);
+
+  if (!allowed) {
+    return (
+      <div className="p-8 max-w-2xl mx-auto">
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ShieldAlert className="w-4 h-4 text-destructive" />
+              Access denied
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-sm text-muted-foreground">
+            You don't have access to the Vendor directory.
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  return (
+    <div className="p-6 max-w-7xl mx-auto">
+      <div className="flex items-center justify-between mb-6">
+        <div>
+          <h1 className="text-2xl font-semibold">Vendors</h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            Master payee list for AP-side records. System-wide — 1099 forms group by (vendor, LLC).
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <Button variant="outline" size="sm" onClick={() => refetch()} className="gap-1.5">
+            <RefreshCw className="w-3.5 h-3.5" /> Reload
+          </Button>
+          <Button size="sm" onClick={() => setCreateOpen(true)} className="gap-1.5">
+            <Plus className="w-4 h-4" /> New Vendor
+          </Button>
+        </div>
+      </div>
+
+      <Card className="mb-4">
+        <CardContent className="pt-6">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                placeholder="Search vendors…"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="pl-9"
+              />
+            </div>
+            <Select value={payeeTypeFilter} onValueChange={setPayeeTypeFilter}>
+              <SelectTrigger className="w-[200px]"><SelectValue placeholder="Payee type" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All payee types</SelectItem>
+                {PAYEE_TYPES.map(p => <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox checked={showInactive} onCheckedChange={(v) => setShowInactive(!!v)} />
+              Show inactive
+            </label>
+            <span className="ml-auto text-xs text-muted-foreground">
+              {isLoading ? "Loading…" : `${filtered.length} of ${vendors.length}`}
+            </span>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent className="p-0">
+          {filtered.length === 0 ? (
+            <div className="text-center py-12 text-sm text-muted-foreground">
+              <AlertCircle className="w-6 h-6 mx-auto mb-2 opacity-50" />
+              No vendors match the current filters.
+            </div>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Display Name</TableHead>
+                  <TableHead>Payee Type</TableHead>
+                  <TableHead>Tax ID</TableHead>
+                  <TableHead>LLC (hint)</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead className="w-20" />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filtered.map(v => (
+                  <TableRow key={v.id}>
+                    <TableCell>
+                      <div className="font-medium">{v.display_name}</div>
+                      {v.legal_name && v.legal_name !== v.display_name && (
+                        <div className="text-xs text-muted-foreground">{v.legal_name}</div>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant="outline" className="text-[10px] uppercase">
+                        {PAYEE_TYPE_LABEL[v.payee_type] || v.payee_type}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">
+                      {v.tax_id_last4 ? `${(v.tax_id_type || "").toUpperCase()} •••-••-${v.tax_id_last4}` : "—"}
+                    </TableCell>
+                    <TableCell className="font-mono text-xs">{v.llc_id || "—"}</TableCell>
+                    <TableCell>
+                      <Badge variant="outline" className={v.is_active === false ? "" : "bg-emerald-50 text-emerald-700 border-emerald-200"}>
+                        {v.is_active === false ? "Inactive" : "Active"}
+                      </Badge>
+                    </TableCell>
+                    <TableCell>
+                      <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setEditingVendor(v)}>
+                        <Pencil className="w-3.5 h-3.5" />
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      {createOpen && (
+        <VendorFormDialog
+          open={createOpen}
+          onOpenChange={setCreateOpen}
+          vendor={null}
+          llcs={llcs}
+          onSuccess={() => qc.invalidateQueries({ queryKey: ["vendors-all"] })}
+        />
+      )}
+      {editingVendor && (
+        <VendorFormDialog
+          open={!!editingVendor}
+          onOpenChange={(v) => { if (!v) setEditingVendor(null); }}
+          vendor={editingVendor}
+          llcs={llcs}
+          onSuccess={() => qc.invalidateQueries({ queryKey: ["vendors-all"] })}
+        />
+      )}
+    </div>
+  );
+}
+
+function VendorFormDialog({ open, onOpenChange, vendor, llcs, onSuccess }) {
+  const { toast } = useToast();
+  const { functionalRole } = useAuth();
+  // The Staff back-link is workforce-adjacent — only exec/OM/payroll roles see it.
+  const showStaffLink = canAccessPayroll(functionalRole);
+  const isEdit = !!vendor;
+  const [form, setForm] = useState(() => vendor ? { ...emptyForm(), ...vendor } : emptyForm());
+  const [saving, setSaving] = useState(false);
+  const [taxIdInput, setTaxIdInput] = useState("");
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [loadingAudit, setLoadingAudit] = useState(false);
+  const [staffOptions, setStaffOptions] = useState([]);
+
+  // Stronger autofill suppression for the published domain. Chrome ignores
+  // autoComplete="off" on form fields it has saved data for. Defeats stacked:
+  //   1) Honeypot decoy inputs that browsers fill instead of the real fields.
+  //   2) readOnly-on-load: browser skips readOnly fields at autofill time;
+  //      flag flips to false on first focus so the field becomes editable.
+  //   3) Randomized field-name suffixes so saved-data heuristics can't match.
+  const fieldNonce = useMemo(() => Math.random().toString(36).slice(2, 10), [open, vendor?.id]);
+  const [fieldsUnlocked, setFieldsUnlocked] = useState(false);
+  const unlockFields = () => { if (!fieldsUnlocked) setFieldsUnlocked(true); };
+
+  // Advisory duplicate-name check (create only). Reuses the cached
+  // ["vendors-all"] list the page already loads — no extra fetch.
+  const { data: allVendors = [] } = useQuery({
+    queryKey: ["vendors-all"],
+    queryFn: () => base44.entities.Vendor.list("-created_date", 5000),
+    enabled: open && !isEdit,
+  });
+  const [debouncedName, setDebouncedName] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedName((form.display_name || "").trim()), 300);
+    return () => clearTimeout(t);
+  }, [form.display_name]);
+  const similarVendors = useMemo(
+    () => (!isEdit && debouncedName
+      ? findSimilarNames(debouncedName, allVendors, { nameOf: v => v.display_name })
+      : []),
+    [isEdit, debouncedName, allVendors],
+  );
+  // Non-destructive: open the existing vendor (search pre-filtered) in a new tab
+  // so the half-filled create form is preserved.
+  const viewExistingVendor = (rec) =>
+    window.open(`/vendors?q=${encodeURIComponent(rec.display_name || "")}`, "_blank", "noopener");
+
+  useEffect(() => {
+    if (!open) return;
+    setForm(vendor ? { ...emptyForm(), ...vendor } : emptyForm());
+    setTaxIdInput("");
+    if (isEdit) loadAuditLogs();
+    loadStaff();
+  }, [open, vendor?.id]);
+
+  const loadAuditLogs = async () => {
+    if (!vendor?.id) return;
+    setLoadingAudit(true);
+    try {
+      const logs = await base44.entities.VendorAuditLog?.filter({ vendor_id: vendor.id }, "-changed_at", 100) ?? [];
+      setAuditLogs(logs);
+    } catch (err) {
+      console.error("Error loading vendor audit logs:", err);
+    } finally {
+      setLoadingAudit(false);
+    }
+  };
+
+  const loadStaff = async () => {
+    try {
+      const list = await base44.entities.Staff.list("-created_date", 2000);
+      setStaffOptions(list || []);
+    } catch (err) {
+      console.error("Error loading staff:", err);
+    }
+  };
+
+  const set = (k, v) => setForm(prev => ({ ...prev, [k]: v }));
+
+  const handleSyncFromStaff = () => {
+    if (!form.staff_id) {
+      toast({ title: "No linked Staff record", variant: "destructive" });
+      return;
+    }
+    const s = staffOptions.find(x => x.id === form.staff_id);
+    if (!s) {
+      toast({ title: "Linked Staff not found", variant: "destructive" });
+      return;
+    }
+    setForm(prev => ({
+      ...prev,
+      display_name: prev.display_name || `${s.first_name || ""} ${s.last_name || ""}`.trim() || s.full_name || "",
+      legal_name: prev.legal_name || s.full_name || `${s.first_name || ""} ${s.last_name || ""}`.trim(),
+      tax_id_encrypted: s.tax_id_encrypted || prev.tax_id_encrypted,
+      tax_id_last4: s.tax_id_last4 || prev.tax_id_last4,
+      tax_id_type: s.tax_id_type || prev.tax_id_type,
+      address_street: s.address_street || prev.address_street,
+      address_city: s.address_city || prev.address_city,
+      address_state: s.address_state || prev.address_state,
+      address_zip: s.address_zip || prev.address_zip,
+    }));
+    toast({ title: "Synced from Staff record" });
+  };
+
+  const encryptIfNeeded = async (payload) => {
+    const digits = (taxIdInput || "").replace(/\D/g, "");
+    // Empty tax ID is valid — corporate vendors (PG&E, SMUD, etc.) are 1099-exempt.
+    if (digits.length === 0) return payload;
+    if (digits.length !== 9) {
+      throw new Error("Tax ID must be 9 digits");
+    }
+    const res = await base44.functions.invoke("encryptSSN", { ssn: digits });
+    if (!res?.data?.encrypted) throw new Error("Tax ID encryption failed");
+    return {
+      ...payload,
+      tax_id_encrypted: res.data.encrypted,
+      tax_id_last4: digits.slice(-4),
+    };
+  };
+
+  const handleSave = async () => {
+    if (!form.display_name?.trim()) {
+      toast({ title: "Display name is required", variant: "destructive" });
+      return;
+    }
+    if (!form.payee_type) {
+      toast({ title: "Payee type is required", variant: "destructive" });
+      return;
+    }
+    // Tax ID Type is required only when a Tax ID is being provided.
+    const taxIdDigits = (taxIdInput || "").replace(/\D/g, "");
+    if (taxIdDigits.length > 0 && !form.tax_id_type) {
+      toast({ title: "Tax ID Type is required when a Tax ID is provided", variant: "destructive" });
+      return;
+    }
+    setSaving(true);
+    try {
+      let payload = { ...form };
+      // strip server-managed fields
+      delete payload.id;
+      delete payload.created_at;
+      delete payload.created_by_user_id;
+      delete payload.created_date;
+      delete payload.updated_date;
+      // Don't send an empty string for the enum-typed tax_id_type field.
+      if (!payload.tax_id_type) delete payload.tax_id_type;
+
+      payload = await encryptIfNeeded(payload);
+
+      const me = await base44.auth.me().catch(() => null);
+      const changedBy = displayActor(me);
+      const changedAt = new Date().toISOString();
+
+      let saved;
+      if (isEdit) {
+        saved = await base44.entities.Vendor.update(vendor.id, payload);
+        const after = { ...vendor, ...payload };
+        const diffs = diffForAudit(vendor, after);
+        for (const d of diffs) {
+          try {
+            await base44.entities.VendorAuditLog.create({
+              vendor_id: vendor.id,
+              change_type: d.change_type,
+              old_value: d.old_value,
+              new_value: d.new_value,
+              changed_by: changedBy,
+              changed_at: changedAt,
+            });
+          } catch (err) {
+            console.warn("VendorAuditLog write failed (non-fatal):", err.message);
+          }
+        }
+        toast({ title: "Vendor updated", description: `${diffs.length} audit entr${diffs.length === 1 ? "y" : "ies"} written.` });
+      } else {
+        payload.created_at = changedAt;
+        payload.created_by_user_id = me?.id || undefined;
+        saved = await base44.entities.Vendor.create(payload);
+        try {
+          await base44.entities.VendorAuditLog.create({
+            vendor_id: saved.id,
+            change_type: "other",
+            old_value: "",
+            new_value: JSON.stringify({ display_name: payload.display_name, payee_type: payload.payee_type }),
+            changed_by: changedBy,
+            changed_at: changedAt,
+            notes: "Vendor created",
+          });
+        } catch (err) {
+          console.warn("VendorAuditLog write failed (non-fatal):", err.message);
+        }
+        // If a W-9 was attached during the create flow (draft upload), write
+        // a dedicated w9 audit row so the document event is filterable.
+        if (payload.w9_url) {
+          try {
+            await base44.entities.VendorAuditLog.create({
+              vendor_id: saved.id,
+              change_type: "w9",
+              old_value: JSON.stringify({ w9_received_at: "", w9_expires_at: "" }),
+              new_value: JSON.stringify({
+                w9_received_at: payload.w9_received_at || "",
+                w9_expires_at: payload.w9_expires_at || "",
+              }),
+              changed_by: changedBy,
+              changed_at: changedAt,
+              notes: "W-9 uploaded at creation",
+            });
+          } catch (err) {
+            console.warn("VendorAuditLog w9 write failed (non-fatal):", err.message);
+          }
+        }
+        toast({ title: "Vendor created" });
+      }
+
+      onSuccess?.(saved);
+      onOpenChange(false);
+    } catch (err) {
+      toast({ title: "Save failed", description: err.message, variant: "destructive" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>{isEdit ? `Edit Vendor — ${vendor.display_name}` : "New Vendor"}</DialogTitle>
+          <DialogDescription>
+            {isEdit ? "Changes are recorded in the vendor audit log." : "Create a payee record for AP and 1099 reporting."}
+          </DialogDescription>
+        </DialogHeader>
+
+        <Tabs defaultValue="details" className="w-full">
+          <TabsList className={isEdit ? "grid w-full grid-cols-2" : "grid w-full grid-cols-1"}>
+            <TabsTrigger value="details">Details</TabsTrigger>
+            {isEdit && <TabsTrigger value="history">Change History</TabsTrigger>}
+          </TabsList>
+
+          <TabsContent value="details" className="space-y-4">
+            {/* Honeypot decoys — Chrome fills these instead of real fields. */}
+            <div aria-hidden="true" style={{ position: "absolute", left: "-10000px", top: "-10000px", width: 1, height: 1, opacity: 0, overflow: "hidden" }}>
+              <input type="text" name="username" tabIndex={-1} autoComplete="username" defaultValue="" />
+              <input type="text" name="email" tabIndex={-1} autoComplete="email" defaultValue="" />
+              <input type="password" name="password" tabIndex={-1} autoComplete="new-password" defaultValue="" />
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label className="text-sm font-medium">Payee Type *</label>
+                <Select value={form.payee_type} onValueChange={(v) => set("payee_type", v)}>
+                  <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {PAYEE_TYPES.map(p => <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <label className="text-sm font-medium">LLC (display hint)</label>
+                <Select value={form.llc_id || "__none__"} onValueChange={(v) => set("llc_id", v === "__none__" ? "" : v)}>
+                  <SelectTrigger className="mt-1"><SelectValue placeholder="(none)" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__">(none)</SelectItem>
+                    {llcs.filter(l => l.llc_id).map(l => (
+                      <SelectItem key={l.id} value={l.llc_id}>{l.llc_id} — {l.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label className="text-sm font-medium">Display Name *</label>
+                <Input
+                  name={`displayname_${fieldNonce}`}
+                  autoComplete="off"
+                  value={form.display_name}
+                  onChange={(e) => set("display_name", e.target.value)}
+                  className="mt-1"
+                />
+              </div>
+              <div>
+                <label className="text-sm font-medium">Legal Name</label>
+                <Input
+                  name={`legalname_${fieldNonce}`}
+                  autoComplete="off"
+                  value={form.legal_name}
+                  onChange={(e) => set("legal_name", e.target.value)}
+                  className="mt-1"
+                />
+              </div>
+            </div>
+
+            <SimilarNameWarning matches={similarVendors} entityLabel="Vendor" onView={viewExistingVendor} />
+
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label className="text-sm font-medium">DBA Name</label>
+                <Input
+                  name={`dbaname_${fieldNonce}`}
+                  autoComplete="off"
+                  readOnly={!fieldsUnlocked}
+                  onFocus={unlockFields}
+                  value={form.dba_name}
+                  onChange={(e) => set("dba_name", e.target.value)}
+                  className="mt-1"
+                />
+              </div>
+              <div className="flex items-end">
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <Checkbox checked={form.is_active !== false} onCheckedChange={(v) => set("is_active", !!v)} />
+                  Active
+                </label>
+              </div>
+            </div>
+
+            <Card className="bg-muted/30">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm flex items-center gap-2">
+                  <ShieldAlert className="w-4 h-4 text-muted-foreground" />
+                  Tax ID (encrypted)
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="text-sm font-medium">Tax ID Type</label>
+                    <Select value={form.tax_id_type || "__none__"} onValueChange={(v) => set("tax_id_type", v === "__none__" ? "" : v)}>
+                      <SelectTrigger className="mt-1"><SelectValue placeholder="—" /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__none__">—</SelectItem>
+                        <SelectItem value="ssn">SSN</SelectItem>
+                        <SelectItem value="itin">ITIN</SelectItem>
+                        <SelectItem value="ein">EIN</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  {showStaffLink && (
+                    <div>
+                      <label className="text-sm font-medium">Linked Staff (optional)</label>
+                      <Select value={form.staff_id || "__none__"} onValueChange={(v) => set("staff_id", v === "__none__" ? "" : v)}>
+                        <SelectTrigger className="mt-1"><SelectValue placeholder="(none)" /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="__none__">(none)</SelectItem>
+                          {staffOptions.map(s => (
+                            <SelectItem key={s.id} value={s.id}>
+                              {s.full_name || `${s.first_name || ""} ${s.last_name || ""}`.trim() || s.id}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
+                </div>
+
+                {isEdit ? (
+                  <SSNField
+                    encrypted={form.tax_id_encrypted}
+                    last4={form.tax_id_last4}
+                    staffId={form.staff_id || undefined}
+                    label="Tax ID"
+                    onSave={async ({ encrypted, last4 }) => {
+                      setForm(prev => ({ ...prev, tax_id_encrypted: encrypted, tax_id_last4: last4 }));
+                    }}
+                  />
+                ) : (
+                  <div>
+                    <label className="text-sm font-medium">Tax ID (will be encrypted on save)</label>
+                    <Input
+                      type="text"
+                      name={`taxid_${fieldNonce}`}
+                      autoComplete="new-password"
+                      inputMode="numeric"
+                      readOnly={!fieldsUnlocked}
+                      onFocus={unlockFields}
+                      placeholder="9 digits"
+                      value={taxIdInput}
+                      onChange={(e) => setTaxIdInput(e.target.value.replace(/\D/g, "").slice(0, 9))}
+                      className="mt-1 font-mono"
+                    />
+                    <p className="text-xs text-muted-foreground mt-1">
+                      Plaintext is never stored. Only the last 4 digits are visible after save.
+                    </p>
+                  </div>
+                )}
+
+                {showStaffLink && form.staff_id && (
+                  <Button type="button" variant="outline" size="sm" onClick={handleSyncFromStaff} className="gap-1.5">
+                    <RefreshCw className="w-3.5 h-3.5" /> Sync from Staff
+                  </Button>
+                )}
+              </CardContent>
+            </Card>
+
+            <AchTailsEditor
+              tails={Array.isArray(form.ach_account_last4) ? form.ach_account_last4 : []}
+              onChange={(next) => set("ach_account_last4", next)}
+            />
+
+            <PaymentAliasesEditor
+              aliases={Array.isArray(form.payment_aliases) ? form.payment_aliases : []}
+              onChange={(next) => set("payment_aliases", next)}
+            />
+
+            <div className="grid grid-cols-4 gap-4">
+              <div className="col-span-2">
+                <label className="text-sm font-medium">Street</label>
+                <Input name={`street_${fieldNonce}`} autoComplete="off" value={form.address_street} onChange={(e) => set("address_street", e.target.value)} className="mt-1" />
+              </div>
+              <div>
+                <label className="text-sm font-medium">City</label>
+                <Input name={`city_${fieldNonce}`} autoComplete="off" value={form.address_city} onChange={(e) => set("address_city", e.target.value)} className="mt-1" />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-sm font-medium">State</label>
+                  <Input name={`state_${fieldNonce}`} autoComplete="off" value={form.address_state} onChange={(e) => set("address_state", e.target.value.toUpperCase().slice(0, 2))} className="mt-1" maxLength={2} />
+                </div>
+                <div>
+                  <label className="text-sm font-medium">ZIP</label>
+                  <Input name={`zip_${fieldNonce}`} autoComplete="off" value={form.address_zip} onChange={(e) => set("address_zip", e.target.value)} className="mt-1" />
+                </div>
+              </div>
+            </div>
+
+            <W9StatusCard
+              vendor={{ ...(vendor || {}), ...form }}
+              onUpdated={(updated) => {
+                setForm(prev => ({
+                  ...prev,
+                  w9_url: updated.w9_url || "",
+                  w9_received_at: updated.w9_received_at || "",
+                  w9_expires_at: updated.w9_expires_at || "",
+                }));
+                if (isEdit) onSuccess?.(updated);
+              }}
+              onDraftUpload={(patch) => {
+                // Draft mode (create) — bubble the upload result into form state.
+                // Persisted on Create Vendor click; a w9 audit row is written
+                // after the Vendor row exists in handleSave below.
+                setForm(prev => ({
+                  ...prev,
+                  w9_url: patch.w9_url || "",
+                  w9_received_at: patch.w9_received_at || "",
+                  w9_expires_at: patch.w9_expires_at || "",
+                }));
+              }}
+            />
+
+            <div>
+              <label className="text-sm font-medium">Notes</label>
+              <textarea
+                name={`notes_${fieldNonce}`}
+                autoComplete="off"
+                value={form.notes}
+                onChange={(e) => set("notes", e.target.value)}
+                className="w-full h-20 border rounded-md p-2 text-sm mt-1"
+              />
+            </div>
+          </TabsContent>
+
+          {isEdit && (
+            <TabsContent value="history" className="space-y-3">
+              {loadingAudit ? (
+                <div className="flex justify-center py-8">
+                  <div className="w-6 h-6 border-2 border-slate-200 border-t-slate-800 rounded-full animate-spin" />
+                </div>
+              ) : auditLogs.length === 0 ? (
+                <div className="text-center py-8 text-muted-foreground text-sm">
+                  <AlertCircle className="w-8 h-8 mx-auto mb-2 opacity-50" />
+                  No change history yet
+                </div>
+              ) : (
+                auditLogs.map(log => (
+                  <Card key={log.id} className="bg-muted/30">
+                    <CardContent className="pt-4 space-y-2 text-sm">
+                      <div className="flex items-center gap-2 justify-between">
+                        <Badge variant="outline">{log.change_type}</Badge>
+                        <span className="text-xs text-muted-foreground">
+                          {new Date(log.changed_at).toLocaleString("en-US", {
+                            month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit",
+                          })}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-3 py-2">
+                        <div>
+                          <p className="text-xs text-muted-foreground mb-1">Old Value</p>
+                          <p className="font-mono bg-background p-2 rounded border text-xs break-words">{log.old_value || "—"}</p>
+                        </div>
+                        <div>
+                          <p className="text-xs text-muted-foreground mb-1">New Value</p>
+                          <p className="font-mono bg-background p-2 rounded border text-xs break-words">{log.new_value || "—"}</p>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between pt-2 border-t">
+                        <p className="text-xs"><span className="font-medium">Changed by:</span> {log.changed_by || "Unknown"}</p>
+                      </div>
+                      {log.notes && (
+                        <p className="text-xs pt-2 border-t"><span className="font-medium">Notes:</span> {log.notes}</p>
+                      )}
+                    </CardContent>
+                  </Card>
+                ))
+              )}
+            </TabsContent>
+          )}
+        </Tabs>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
+          <Button onClick={handleSave} disabled={saving}>{saving ? "Saving…" : isEdit ? "Save Changes" : "Create Vendor"}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+/**
+ * AchTailsEditor — small tag-input for Vendor.ach_account_last4.
+ * Accepts only 4-digit entries; deduplicates. Each tail renders as a
+ * removable pill.
+ */
+function AchTailsEditor({ tails, onChange }) {
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState("");
+
+  const addTail = () => {
+    const v = draft.replace(/\D/g, "");
+    if (v.length !== 4) {
+      setError("Enter exactly 4 digits.");
+      return;
+    }
+    if (tails.includes(v)) {
+      setError("Already added.");
+      setDraft("");
+      return;
+    }
+    onChange([...tails, v]);
+    setDraft("");
+    setError("");
+  };
+
+  const removeTail = (t) => onChange(tails.filter(x => x !== t));
+
+  return (
+    <div>
+      <label className="text-sm font-medium">ACH Account Last-4</label>
+      <p className="text-xs text-muted-foreground mt-0.5 mb-2">
+        Trailing 4 digits of every bank account this vendor receives ACH payments into.
+        Used to auto-match Chase ACH bank rows to this vendor. Multiple tails are supported.
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        {tails.map(t => (
+          <span key={t} className="inline-flex items-center gap-1 px-2 py-1 rounded-md border bg-muted/50 text-xs font-mono">
+            {t}
+            <button
+              type="button"
+              onClick={() => removeTail(t)}
+              className="text-muted-foreground hover:text-destructive"
+              aria-label={`Remove ${t}`}
+            >
+              ×
+            </button>
+          </span>
+        ))}
+        <Input
+          value={draft}
+          onChange={(e) => { setDraft(e.target.value.replace(/\D/g, "").slice(0, 4)); setError(""); }}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addTail(); } }}
+          placeholder="e.g. 0771"
+          maxLength={4}
+          inputMode="numeric"
+          className="w-24 font-mono"
+        />
+        <Button type="button" size="sm" variant="outline" onClick={addTail} disabled={draft.length !== 4}>
+          Add
+        </Button>
+      </div>
+      {error && <p className="text-xs text-destructive mt-1">{error}</p>}
+    </div>
+  );
+}
+
+/**
+ * PaymentAliasesEditor — tag-input for Vendor.payment_aliases. Stores the
+ * normalized form (via shared normalizeForMatch helper) so the engine's
+ * sub-path (a) match is symmetric. Most aliases land here automatically
+ * via runPayeeAutoMatch's learning step; this editor is for manual
+ * curation (add a known synonym, remove a wrong one).
+ */
+function PaymentAliasesEditor({ aliases, onChange }) {
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState("");
+
+  const addAlias = () => {
+    const norm = normalizeForMatch(draft);
+    if (!norm) {
+      setError("Enter a non-empty alias.");
+      return;
+    }
+    if (aliases.map(a => normalizeForMatch(a)).includes(norm)) {
+      setError("Already on the list.");
+      setDraft("");
+      return;
+    }
+    onChange([...aliases, norm]);
+    setDraft("");
+    setError("");
+  };
+
+  const removeAlias = (a) => onChange(aliases.filter(x => x !== a));
+
+  return (
+    <div>
+      <label className="text-sm font-medium">Payment Aliases</label>
+      <p className="text-xs text-muted-foreground mt-0.5 mb-2">
+        Normalized bank-description strings that map to this vendor. Auto-added
+        when a name-match is confirmed on /payee-matching; manual additions are
+        for known synonyms.
+      </p>
+      <div className="flex flex-wrap items-start gap-2">
+        {aliases.map(a => (
+          <span key={a} className="inline-flex items-center gap-1 px-2 py-1 rounded-md border bg-muted/50 text-xs font-mono break-all max-w-full">
+            {a}
+            <button
+              type="button"
+              onClick={() => removeAlias(a)}
+              className="text-muted-foreground hover:text-destructive shrink-0"
+              aria-label={`Remove ${a}`}
+            >
+              ×
+            </button>
+          </span>
+        ))}
+      </div>
+      <div className="flex gap-2 mt-2">
+        <Input
+          value={draft}
+          onChange={(e) => { setDraft(e.target.value); setError(""); }}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addAlias(); } }}
+          placeholder="e.g. wf direct pay payment adi lina tuiloma"
+          className="flex-1 text-xs"
+        />
+        <Button type="button" size="sm" variant="outline" onClick={addAlias} disabled={!draft.trim()}>
+          Add
+        </Button>
+      </div>
+      {error && <p className="text-xs text-destructive mt-1">{error}</p>}
+    </div>
+  );
+}

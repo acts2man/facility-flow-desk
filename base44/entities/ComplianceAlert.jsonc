@@ -1,0 +1,39 @@
+{
+  "name": "ComplianceAlert",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string"
+    },
+    "alert_type": {
+      "type": "string",
+      "enum": [
+        "30_day",
+        "14_day",
+        "3_day",
+        "expired"
+      ]
+    },
+    "sent_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sent_to": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "sent",
+        "acknowledged"
+      ],
+      "default": "sent"
+    }
+  },
+  "required": [
+    "resident_id",
+    "alert_type",
+    "sent_at",
+    "status"
+  ]
+}

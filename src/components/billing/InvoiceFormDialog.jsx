@@ -1,0 +1,1030 @@
+import React, { useState, useEffect, useMemo } from "react";
+import { base44 } from "@/api/base44Client";
+import { useMutation, useQueryClient, useQuery } from "@tanstack/react-query";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useToast } from "@/components/ui/use-toast";
+import { format, addDays, parseISO } from "date-fns";
+import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
+import { Plus, Trash2, Loader2, Paperclip, X, AlertTriangle, Send } from "lucide-react";
+import { payTermsStringFromDays } from "@/lib/billingProfileDefaults";
+import DeliveryStatusBadge from "@/components/invoice/DeliveryStatusBadge";
+import InvoiceDeliveryOverride from "@/components/invoice/InvoiceDeliveryOverride";
+import { Mail, MailX } from "lucide-react";
+import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel, AlertDialogAction } from "@/components/ui/alert-dialog";
+import BillingContactSelector from "@/components/billing/BillingContactSelector";
+
+const CHARGE_TYPES = [
+  { value: "room_and_board", label: "Room & Board" },
+  { value: "care_service", label: "Care Service" },
+  { value: "prescription_copay", label: "Prescription Co-Pay" },
+  { value: "transportation", label: "Transportation" },
+  { value: "other", label: "Other" },
+];
+
+const emptyLine = () => ({ description: "", charge_type: "room_and_board", quantity: 1, unit_price: "", amount: "" });
+
+// Resolve payer_alias_id and customer_id from a billing profile.
+// SOURCE OF TRUTH: profile.payer_alias_id ONLY. No fallback, no name matching.
+function usePayerResolution(billingProfileId, profiles) {
+  const { data: payerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases"],
+    queryFn: () => base44.entities.PayerAlias.list(),
+  });
+  const { data: customers = [] } = useQuery({
+    queryKey: ["accounting-customers"],
+    queryFn: () => base44.entities.AccountingCustomer.list(),
+  });
+
+  const profile = profiles?.find(p => p.id === billingProfileId);
+  if (!profile || !profile.payer_alias_id) return { payer_alias_id: null, customer_id: null };
+
+  const alias = payerAliases.find(a => a.id === profile.payer_alias_id) || null;
+  const customer = alias
+    ? customers.find(c => c.canonical_key === alias.canonical) || null
+    : null;
+
+  return {
+    payer_alias_id: alias?.id || null,
+    customer_id: customer?.id || null,
+  };
+}
+
+function calcDueDate(invoiceDate, terms) {
+  if (!invoiceDate || !terms) return "";
+  const termDays = { due_on_receipt: 0, net_10: 10, net_15: 15, net_30: 30, net_45: 45, net_60: 60, net_90: 90 };
+  const days = termDays[terms] ?? 30;
+  return format(addDays(new Date(invoiceDate), days), "yyyy-MM-dd");
+}
+
+export default function InvoiceFormDialog({ open, onOpenChange, residentId, resident, profiles, editingInvoice }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+
+  const defaultDate = format(new Date(), "yyyy-MM-dd");
+  const [form, setForm] = useState({
+    billing_profile_id: "",
+    date: defaultDate,
+    due_date: "",
+    billing_start_date: "",
+    period_start: "",
+    period_end: "",
+    terms: "net_30",
+    notes: "",
+    status: "open",
+  });
+
+  const [lines, setLines] = useState([emptyLine()]);
+  const [claimedDraft, setClaimedDraft] = useState(null); // { id, invoice_number }
+  const [claiming, setClaiming] = useState(false);
+  const [attachments, setAttachments] = useState([]); // [{ name, url }]
+  const [uploading, setUploading] = useState(false);
+  const [deliveryEmailOverride, setDeliveryEmailOverride] = useState("");
+  const [existingLineItems, setExistingLineItems] = useState([]);
+  const [kaiserOverrideDialog, setKaiserOverrideDialog] = useState(false);
+
+  const { data: payerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases"],
+    queryFn: () => base44.entities.PayerAlias.list(),
+  });
+
+  const { data: customers = [] } = useQuery({
+    queryKey: ["accounting-customers"],
+    queryFn: () => base44.entities.AccountingCustomer.list(),
+  });
+
+  // Resolve the operator who imported a legacy invoice to a human display name.
+  // The stored value is either a User.id (preferred) or an email (fallback).
+  const legacyImporterRef = editingInvoice?.is_legacy_import ? editingInvoice.legacy_imported_by : null;
+  const { data: legacyImporterUser } = useQuery({
+    queryKey: ["user-by-id-or-email", legacyImporterRef],
+    queryFn: async () => {
+      if (!legacyImporterRef) return null;
+      try {
+        const byId = await base44.entities.User.filter({ id: legacyImporterRef });
+        if (byId?.[0]) return byId[0];
+      } catch { /* fall through */ }
+      try {
+        const byEmail = await base44.entities.User.filter({ email: legacyImporterRef });
+        if (byEmail?.[0]) return byEmail[0];
+      } catch { /* fall through */ }
+      return null;
+    },
+    enabled: !!legacyImporterRef,
+    staleTime: 5 * 60 * 1000,
+  });
+
+  // Build the legacy import banner sentence with graceful fallbacks.
+  const legacyBannerSentence = useMemo(() => {
+    if (!editingInvoice?.is_legacy_import) return null;
+    let dateStr = "";
+    if (editingInvoice.legacy_imported_at) {
+      try {
+        const parsed = parseISO(editingInvoice.legacy_imported_at);
+        if (!Number.isNaN(parsed.getTime())) {
+          dateStr = format(parsed, "MMM d, yyyy");
+        }
+      } catch { /* swallow */ }
+    }
+    const userStr = legacyImporterUser
+      ? displayActor(legacyImporterUser)
+      : (legacyImporterRef || "");
+    if (dateStr && userStr) return `This invoice was imported from QuickBooks on ${dateStr} by ${userStr}.`;
+    if (dateStr)            return `This invoice was imported from QuickBooks on ${dateStr}.`;
+    if (userStr)            return `This invoice was imported from QuickBooks by ${userStr}.`;
+    return "This invoice was imported from QuickBooks.";
+  }, [editingInvoice?.is_legacy_import, editingInvoice?.legacy_imported_at, legacyImporterRef, legacyImporterUser]);
+
+  const { payer_alias_id, customer_id } = usePayerResolution(form.billing_profile_id, profiles);
+
+  // For each unique payer_alias_id, pick the best profile for the invoice period:
+  //   1. Valid for invoice period: start_date <= period_end AND (end_date null OR end_date >= period_start)
+  //   2. Among those, the one with the latest start_date
+  //   3. Fallback: latest start_date regardless of date range
+  // When period dates are set, show ALL profiles (active + inactive) valid for that period (for backbilling).
+  // When no period is set, show only active profiles. Derived after `form` is initialized.
+  const eligibleProfiles = useMemo(() => {
+    const all = profiles || [];
+    const { period_start, period_end } = form;
+    if (period_start && period_end) {
+      // Backbilling: include all profiles (active + inactive) valid for the period using date range overlap check
+      return all.filter(p => {
+        const startOk = !p.start_date || p.start_date <= period_end;
+        const endOk = !p.end_date || p.end_date >= period_start;
+        return startOk && endOk;
+      });
+    }
+    // Normal invoicing: active profiles only
+    return all.filter(p => p.status === "active");
+  }, [profiles, form.period_start, form.period_end]);
+
+  const dedupedProfiles = useMemo(() => {
+    const periodStart = form.period_start || form.date;
+    const periodEnd = form.period_end || form.date;
+    const groups = new Map();
+    for (const p of eligibleProfiles) {
+      const key = p.payer_alias_id || `${p.payer_name}__${p.payer_type}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(p);
+    }
+    return Array.from(groups.values()).map(group => {
+      const isValidForPeriod = (p) => {
+        const started = !p.start_date || p.start_date <= periodStart;
+        const notEnded = !p.end_date || p.end_date >= periodEnd;
+        return started && notEnded;
+      };
+      const valid = group.filter(isValidForPeriod);
+      const pool = valid.length > 0 ? valid : group;
+      return pool.reduce((best, p) =>
+        (!best || (p.start_date || "") > (best.start_date || "")) ? p : best
+      , null);
+    }).filter(Boolean);
+  }, [eligibleProfiles, form.period_start, form.period_end, form.date]);
+
+  // Only auto-select if there's exactly one eligible profile; otherwise force the user to choose
+  const primaryProfile = dedupedProfiles.length === 1 ? dedupedProfiles[0] : null;
+
+  async function handleAttachmentUpload(e) {
+    const files = Array.from(e.target.files);
+    if (!files.length) return;
+    setUploading(true);
+    for (const file of files) {
+      const { file_url } = await base44.integrations.Core.UploadFile({ file });
+      setAttachments(prev => [...prev, { name: file.name, url: file_url }]);
+    }
+    setUploading(false);
+    e.target.value = "";
+  }
+
+  useEffect(() => {
+    if (open) {
+      setClaimedDraft(null);
+      setAttachments([]);
+      if (editingInvoice) {
+        setForm({
+          billing_profile_id: editingInvoice.billing_profile_id || "",
+          date: editingInvoice.date || defaultDate,
+          due_date: editingInvoice.due_date || "",
+          billing_start_date: editingInvoice.billing_start_date || "",
+          period_start: editingInvoice.period_start || "",
+          period_end: editingInvoice.period_end || "",
+          terms: editingInvoice.terms || "net_30",
+          notes: editingInvoice.notes || "",
+          status: editingInvoice.status || "open",
+        });
+        setDeliveryEmailOverride(editingInvoice.delivery_email || "");
+        // Fetch existing line items for editing
+        base44.entities.InvoiceLineItem.filter({ invoice_id: editingInvoice.id }).then(items => {
+          setExistingLineItems(items || []);
+        });
+      } else {
+        const defaultProfile = primaryProfile;
+        const defaultProfileAlias = defaultProfile?.payer_alias_id
+          ? payerAliases.find(a => a.id === defaultProfile.payer_alias_id)
+          : null;
+        const defaultTerms = defaultProfile?.pay_terms
+          || payTermsStringFromDays(defaultProfileAlias?.payment_terms_days)
+          || null;
+        const defaultDue = calcDueDate(defaultDate, defaultTerms);
+        setForm({
+          billing_profile_id: defaultProfile?.id || "",
+          billing_start_date: defaultProfile?.start_date || resident?.move_in_date || "",
+          date: defaultDate,
+          due_date: defaultDue,
+          period_start: "",
+          period_end: "",
+          terms: defaultTerms,
+          notes: "",
+          status: "open",
+        });
+        setLines([emptyLine()]);
+        setExistingLineItems([]);
+      }
+    }
+  }, [open, editingInvoice]);
+
+  // Late-loading autofill: when the dialog is open in create mode and
+  // primaryProfile becomes available after profiles finish loading, fill
+  // billing_profile_id only if the user hasn't already picked one. Never
+  // overwrite a user selection or anything else on the form.
+  useEffect(() => {
+    if (!open) return;
+    if (!primaryProfile) return;
+    setForm(prev => prev.billing_profile_id
+      ? prev
+      : { ...prev, billing_profile_id: primaryProfile.id });
+  }, [open, primaryProfile]);
+
+  // Auto-compute due date when invoice date or terms change
+  function handleTermsChange(val) {
+    setForm(f => ({ ...f, terms: val, due_date: calcDueDate(f.date, val) }));
+  }
+  function handleDateChange(val) {
+    setForm(f => ({ ...f, date: val, due_date: calcDueDate(val, f.terms) }));
+  }
+
+  const setLine = (idx, field, val) => {
+    const updated = lines.map((l, i) => {
+      if (i !== idx) return l;
+      const newL = { ...l, [field]: val };
+      if (field === "quantity" || field === "unit_price") {
+        const q = parseFloat(field === "quantity" ? val : newL.quantity) || 0;
+        const u = parseFloat(field === "unit_price" ? val : newL.unit_price) || 0;
+        newL.amount = (q * u).toFixed(2);
+      }
+      return newL;
+    });
+    setLines(updated);
+  };
+
+  const setExistingLine = (idx, field, val) => {
+    const updated = existingLineItems.map((l, i) => {
+      if (i !== idx) return l;
+      const newL = { ...l, [field]: val };
+      if (field === "quantity" || field === "unit_price") {
+        const q = parseFloat(field === "quantity" ? val : newL.quantity) || 0;
+        const u = parseFloat(field === "unit_price" ? val : newL.unit_price) || 0;
+        newL.amount = (q * u).toFixed(2);
+      }
+      return newL;
+    });
+    setExistingLineItems(updated);
+  };
+
+  const total = lines.reduce((s, l) => s + (parseFloat(l.amount) || 0), 0);
+  const existingTotal = existingLineItems.reduce((s, l) => s + (parseFloat(l.amount) || 0), 0);
+
+  // Claim an invoice number atomically when user is ready to save
+  async function claimNumber() {
+    if (claimedDraft) return claimedDraft; // already claimed
+
+    // Resolve facility_id from assignment chain — NEVER from resident.llc_id
+    // Re-fetch the active assignment fresh to avoid stale resident prop (e.g. post-transfer)
+    let facilityId = resident?.assigned_facility_id;
+    if (!facilityId) {
+      // Try to resolve from active assignment directly
+      const assignments = await base44.entities.Assignment.filter({ resident_id: residentId, status: 'active' });
+      console.log(`[InvoiceFormDialog] assigned_facility_id missing on resident — queried ${assignments.length} active assignment(s)`);
+      if (assignments.length > 0) {
+        const asgn = assignments[0];
+        const beds = await base44.entities.Bed.filter({ id: asgn.bed_id });
+        if (beds.length > 0) {
+          const rooms = await base44.entities.Room.filter({ id: beds[0].room_id });
+          if (rooms.length > 0) facilityId = rooms[0].facility_id;
+        }
+        console.log(`[InvoiceFormDialog] Resolved facility_id=${facilityId} from assignment chain`);
+      }
+    }
+    console.log(`[InvoiceFormDialog] claimNumber — facility_id=${facilityId} resident.assigned_facility_id=${resident?.assigned_facility_id}`);
+
+    if (!facilityId) {
+      throw new Error("Cannot create invoice: no facility assignment found for this resident. Please ensure the resident has an active bed assignment.");
+    }
+
+    // HARD BLOCK: payer_alias_id is required
+    if (!payer_alias_id) {
+      throw new Error("A valid payer must be selected before creating this invoice. Please ensure the billing profile has a matching PayerAlias record.");
+    }
+
+    const resolvedCustomerId = customer_id;
+    if (!resolvedCustomerId) {
+      throw new Error("No AccountingCustomer found for this payer. Please link the billing profile to a payer alias with a matching customer.");
+    }
+
+    setClaiming(true);
+    // facility_id is the source of truth for LLC derivation (assignment → facility → llc_id)
+    // claimInvoiceNumber resolves LLC from facility_id server-side; never use resident.llc_id
+    const res = await base44.functions.invoke("claimInvoiceNumber", {
+      facility_id: facilityId,
+      customer_id: resolvedCustomerId,
+      date: form.date,
+      resident_id: residentId,
+      billing_profile_id: form.billing_profile_id || undefined,
+      payer_alias_id: payer_alias_id || undefined,
+      period_start: form.period_start || undefined,
+      period_end: form.period_end || undefined,
+    });
+    setClaiming(false);
+    const draft = { id: res.data.id, invoice_number: res.data.invoice_number };
+    setClaimedDraft(draft);
+    return draft;
+  }
+
+  const saveMutation = useMutation({
+    mutationFn: async () => {
+      const user = await resolveCurrentActor(base44);
+      const now = new Date().toISOString();
+
+      if (editingInvoice) {
+        // Editing — update fields and sync line items
+        // Update/delete existing line items
+        for (const item of existingLineItems) {
+          if (item.id) {
+            // Update existing
+            await base44.entities.InvoiceLineItem.update(item.id, {
+              description: item.description,
+              quantity: item.quantity,
+              unit_price: item.unit_price,
+              amount: item.amount,
+            });
+          }
+        }
+
+        const updated = await base44.entities.AccountingInvoice.update(editingInvoice.id, {
+          billing_profile_id: form.billing_profile_id,
+          date: form.date,
+          due_date: form.due_date || undefined,
+          billing_start_date: form.billing_start_date || undefined,
+          period_start: form.period_start || undefined,
+          period_end: form.period_end || undefined,
+          terms: form.terms,
+          notes: form.notes || undefined,
+          status: form.status,
+          payer_alias_id: payer_alias_id || editingInvoice.payer_alias_id || undefined,
+          subtotal: existingTotal,
+          total: existingTotal,
+          balance: editingInvoice.balance ?? existingTotal,
+          last_edited_by_email: user?.email,
+          last_edited_at: now,
+        });
+        await logBillingAudit({
+          resident_id: residentId,
+          entity_type: "Invoice",
+          entity_id: updated?.id,
+          action: "edited",
+          notes: `Edited invoice ${editingInvoice.number} — total $${existingTotal.toFixed(2)}`,
+          performed_by: displayActor(user),
+          field_changes: JSON.stringify({ total: existingTotal, status: form.status }),
+        });
+      } else {
+        // Kaiser LOA soft-warning check (already confirmed via dialog before reaching here)
+        // saveMutation is called either normally OR with kaiserOverrideConfirmed=true
+        // The dialog intercept happens in handleSaveClick below.
+
+        // New invoice — claim number atomically first
+        const draft = await claimNumber();
+
+        // Resolve delivery email: override → alias default → customer fallback
+        const alias = payer_alias_id ? (await base44.entities.PayerAlias.filter({ id: payer_alias_id }))?.[0] : null;
+        const customer = customer_id ? (await base44.entities.AccountingCustomer.filter({ id: customer_id }))?.[0] : null;
+        
+        const selectedProfile = profiles?.find(p => p.id === form.billing_profile_id);
+        const resolvedDeliveryEmail = 
+          deliveryEmailOverride ||
+          selectedProfile?.billing_contact_email ||
+          selectedProfile?.payer_email ||
+          alias?.invoice_email ||
+          alias?.default_invoice_email ||
+          customer?.contact_email ||
+          null;
+
+        // Determine delivery_status and scheduled_send_at
+        let deliveryStatus = "not_sent";
+        let scheduledSendAt = null;
+
+        if (alias?.requires_manual_portal_upload) {
+          deliveryStatus = "portal_required";
+        } else if (resolvedDeliveryEmail) {
+          deliveryStatus = "queued";
+          const delayMs = 15 * 60 * 1000;
+          scheduledSendAt = new Date(Date.now() + delayMs).toISOString();
+        }
+
+        // Promote draft to open with full details
+        await base44.entities.AccountingInvoice.update(draft.id, {
+          attachment_urls: attachments.map(a => a.url).length ? attachments.map(a => a.url) : undefined,
+          billing_profile_id: form.billing_profile_id || undefined,
+          date: form.date,
+          due_date: form.due_date || undefined,
+          billing_start_date: form.billing_start_date || undefined,
+          period_start: form.period_start || undefined,
+          period_end: form.period_end || undefined,
+          terms: form.terms,
+          notes: form.notes || undefined,
+          status: "open",
+          payer_alias_id: payer_alias_id || undefined,
+          subtotal: total,
+          total,
+          balance: total,
+          invoice_type: "standard",
+          last_edited_by_email: user?.email,
+          last_edited_at: now,
+          delivery_email: resolvedDeliveryEmail || undefined,
+          delivery_status: deliveryStatus,
+          scheduled_send_at: scheduledSendAt,
+        });
+
+        // Create line items
+        for (const line of lines) {
+          if (line.description && parseFloat(line.amount)) {
+            await base44.entities.InvoiceLineItem.create({
+              invoice_id: draft.id,
+              resident_id: residentId,
+              description: line.description,
+              charge_type: line.charge_type,
+              quantity: parseFloat(line.quantity) || 1,
+              unit_price: parseFloat(line.unit_price) || 0,
+              amount: parseFloat(line.amount) || 0,
+              period_start: form.period_start || undefined,
+              period_end: form.period_end || undefined,
+            });
+          }
+        }
+
+        // If Kaiser LOA override: log audit trail and increment invoices_generated
+        const selectedProfileForAudit = profiles?.find(p => p.id === form.billing_profile_id);
+        const selectedAliasForAudit = payer_alias_id ? payerAliases?.find(a => a.id === payer_alias_id) : null;
+        const isKaiserOverride = selectedAliasForAudit?.canonical === 'kaiser'
+          && (selectedProfileForAudit?.invoices_generated ?? 0) >= (selectedProfileForAudit?.max_invoices ?? selectedAliasForAudit?.max_invoices ?? 2);
+
+        if (isKaiserOverride) {
+          const newCount = (selectedProfileForAudit?.invoices_generated ?? 0) + 1;
+          await base44.entities.BillingProfile.update(selectedProfileForAudit.id, { invoices_generated: newCount });
+          await logBillingAudit({
+            resident_id: residentId,
+            entity_type: "Invoice",
+            entity_id: draft.id,
+            action: "kaiser_loa_override",
+            notes: `Manual invoice override — LOA limit exceeded. Generated by ${user?.email} on ${new Date().toLocaleDateString()}. Invoice ${draft.invoice_number} — total $${total.toFixed(2)}`,
+            performed_by: displayActor(user),
+          });
+        }
+
+        await logBillingAudit({
+          resident_id: residentId,
+          entity_type: "Invoice",
+          entity_id: draft.id,
+          action: "created",
+          notes: `Created invoice ${draft.invoice_number} — total $${total.toFixed(2)}`,
+          performed_by: displayActor(user),
+        });
+      }
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
+      setClaimedDraft(null);
+      toast({ title: editingInvoice ? "Invoice updated" : "Invoice created" });
+      onOpenChange(false);
+    },
+    onError: (err) => {
+      setClaiming(false);
+      // Prefer the server's error body over the generic Axios "status code 400" message
+      const detail = err?.response?.data?.error || err?.response?.data?.message || err.message;
+      toast({ title: "Invoice Error", description: detail, variant: "destructive" });
+    },
+  });
+
+  const saveAndResendMutation = useMutation({
+    mutationFn: async () => {
+      // First save the invoice changes
+      await saveMutation.mutateAsync();
+      // Then resend immediately
+      const user = await resolveCurrentActor(base44);
+      const resendRes = await base44.functions.invoke('resendInvoice', {
+        invoice_id: editingInvoice.id,
+        sendNow: true,
+      });
+      if (!resendRes.data?.success && resendRes.data?.error) {
+        throw new Error(resendRes.data.error);
+      }
+      await logBillingAudit({
+        resident_id: residentId,
+        entity_type: 'Invoice',
+        entity_id: editingInvoice.id,
+        action: 'resent',
+        notes: `Invoice resent via Save & Resend at ${new Date().toLocaleString()}`,
+        performed_by: displayActor(user),
+      });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
+      toast({ title: 'Invoice saved and resent' });
+      onOpenChange(false);
+    },
+    onError: (err) => {
+      const detail = err?.response?.data?.error || err.message;
+      toast({ title: 'Resend Error', description: detail, variant: 'destructive' });
+    },
+  });
+
+  // Kaiser soft-warning interceptor — check before saving
+  async function handleSaveClick() {
+    if (!editingInvoice) {
+      const selectedProfile = profiles?.find(p => p.id === form.billing_profile_id);
+      const selectedAlias = payer_alias_id ? payerAliases?.find(a => a.id === payer_alias_id) : null;
+      const isKaiser = selectedAlias?.canonical === 'kaiser';
+      const maxInv = selectedProfile?.max_invoices ?? selectedAlias?.max_invoices ?? 2;
+      const alreadyGen = selectedProfile?.invoices_generated ?? 0;
+      if (isKaiser && alreadyGen >= maxInv) {
+        setKaiserOverrideDialog(true);
+        return;
+      }
+    }
+    saveMutation.mutate();
+  }
+
+  async function handleDiscard() {
+    if (claimedDraft) {
+      // Delete the orphan draft
+      await base44.entities.AccountingInvoice.delete(claimedDraft.id);
+      setClaimedDraft(null);
+    }
+    onOpenChange(false);
+  }
+
+  return (
+    <>
+    <Dialog open={open} onOpenChange={(v) => { if (!v) handleDiscard(); else onOpenChange(v); }}>
+      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>{editingInvoice ? "Edit Invoice" : "Generate Invoice"}</DialogTitle>
+        </DialogHeader>
+
+        {editingInvoice?.is_legacy_import && (
+          <div className="flex items-start gap-2 p-3 bg-blue-50 border border-blue-200 rounded-md text-sm text-blue-900">
+            <span className="shrink-0" aria-hidden="true">📋</span>
+            <div>
+              <p>{legacyBannerSentence}</p>
+              {editingInvoice.legacy_import_notes && (
+                <p className="text-xs mt-0.5 text-blue-800">Notes: {editingInvoice.legacy_import_notes}</p>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-4">
+          {/* Invoice number display (new invoices) */}
+          {!editingInvoice && claimedDraft && (
+            <div className="flex items-center gap-2 p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-sm">
+              <span className="text-emerald-700 font-medium">Invoice # reserved:</span>
+              <span className="font-mono font-bold text-emerald-800">{claimedDraft.invoice_number}</span>
+            </div>
+          )}
+
+          {/* No facility assignment warning */}
+          {!editingInvoice && !resident?.assigned_facility_id && (
+            <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700 font-medium">
+              ⚠ Cannot create invoice: resident has no active facility assignment. Please assign the resident to a bed first.
+            </div>
+          )}
+
+          {/* Billing Profile + Status */}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label>Billing Profile</Label>
+              <Select value={form.billing_profile_id} onValueChange={v => setForm({ ...form, billing_profile_id: v })}>
+                <SelectTrigger className="mt-1"><SelectValue placeholder="Select profile..." /></SelectTrigger>
+                <SelectContent>
+                   {dedupedProfiles.map(p => (
+                     <SelectItem key={p.id} value={p.id}>{p.payer_name}</SelectItem>
+                   ))}
+                </SelectContent>
+              </Select>
+              {form.billing_profile_id && !payer_alias_id && (
+                <p className="text-xs text-red-600 mt-1 font-medium">
+                  ⚠ No payer alias found for "{profiles?.find(p => p.id === form.billing_profile_id)?.payer_name}". A matching PayerAlias record is required before this invoice can be created.
+                </p>
+              )}
+            </div>
+            {editingInvoice && (
+              <div>
+                <Label>Status</Label>
+                <Select value={form.status} onValueChange={v => setForm({ ...form, status: v })}>
+                  <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="draft">Draft</SelectItem>
+                    <SelectItem value="open">Open</SelectItem>
+                    <SelectItem value="paid">Paid</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+          </div>
+
+          {/* Dates */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div>
+              <Label>Invoice Date *</Label>
+              <Input type="date" value={form.date} onChange={e => handleDateChange(e.target.value)} className="mt-1" />
+            </div>
+            <div>
+              <Label>Due Date</Label>
+              <Input type="date" value={form.due_date} onChange={e => setForm({ ...form, due_date: e.target.value })} className="mt-1" />
+              <p className="text-xs text-muted-foreground mt-0.5">Auto-set by terms</p>
+            </div>
+            <div>
+              <Label>Billing Start Date</Label>
+              <Input type="date" value={form.billing_start_date} onChange={e => setForm({ ...form, billing_start_date: e.target.value })} className="mt-1" />
+              <p className="text-xs text-muted-foreground mt-0.5">Separate from move-in date</p>
+            </div>
+            <div>
+              <Label>Terms</Label>
+              <Select value={form.terms} onValueChange={handleTermsChange}>
+                <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="due_on_receipt">Due on Receipt</SelectItem>
+                  <SelectItem value="net_15">Net 15</SelectItem>
+                  <SelectItem value="net_30">Net 30</SelectItem>
+                  <SelectItem value="net_45">Net 45</SelectItem>
+                  <SelectItem value="net_60">Net 60</SelectItem>
+                  <SelectItem value="net_90">Net 90</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          {/* Period */}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label>Period Start</Label>
+              <Input type="date" value={form.period_start} onChange={e => setForm({ ...form, period_start: e.target.value })} className="mt-1" />
+            </div>
+            <div>
+              <Label>Period End</Label>
+              <Input type="date" value={form.period_end} onChange={e => setForm({ ...form, period_end: e.target.value })} className="mt-1" />
+            </div>
+          </div>
+
+          {/* Line items for editing */}
+          {editingInvoice && (
+            <div className="border rounded-lg p-3 space-y-2">
+              <p className="text-sm font-semibold">Line Items</p>
+              {existingLineItems.length === 0 ? (
+                <p className="text-xs text-muted-foreground italic">No line items</p>
+              ) : (
+                <>
+                  {existingLineItems.map((line, idx) => (
+                    <div key={line.id} className="space-y-2 pb-3 border-b last:border-b-0 last:pb-0">
+                      <div className="flex gap-2">
+                        <div className="flex-1">
+                          {idx === 0 && <Label className="text-xs">Description</Label>}
+                          <Input
+                            placeholder="Description"
+                            value={line.description || ""}
+                            onChange={e => setExistingLine(idx, "description", e.target.value)}
+                            className="mt-1"
+                          />
+                        </div>
+                        <div className="flex items-end">
+                          <Button 
+                            variant="ghost" 
+                            size="icon" 
+                            className="h-9 w-9 text-destructive" 
+                            onClick={() => setExistingLineItems(existingLineItems.filter((_, i) => i !== idx))}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-4 gap-2">
+                        <div>
+                          <Label className="text-xs">Qty</Label>
+                          <Input
+                            type="number"
+                            min="1"
+                            value={line.quantity || 1}
+                            onChange={e => setExistingLine(idx, "quantity", parseFloat(e.target.value) || 1)}
+                            className="mt-1"
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs">Unit Price</Label>
+                          <Input 
+                            type="number" 
+                            placeholder="0.00" 
+                            value={line.unit_price || ""}
+                            onChange={e => setExistingLine(idx, "unit_price", parseFloat(e.target.value) || 0)}
+                            className="mt-1" 
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs">Amount</Label>
+                          <div className="mt-1 h-9 flex items-center px-3 rounded-md border border-input bg-muted/50 text-sm font-medium">
+                            ${parseFloat(line.amount || 0).toFixed(2)}
+                          </div>
+                        </div>
+                        <div />
+                      </div>
+                    </div>
+                  ))}
+                  <div className="flex justify-end pt-2 border-t">
+                    <p className="text-sm font-bold">Total: ${existingTotal.toFixed(2)}</p>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Line items (only on create) */}
+          {!editingInvoice && (
+            <div className="border rounded-lg p-3 space-y-2">
+              <div className="flex items-center justify-between mb-1">
+                <p className="text-sm font-semibold">Line Items</p>
+                <Button size="sm" variant="outline" onClick={() => setLines([...lines, emptyLine()])}>
+                  <Plus className="w-3.5 h-3.5 mr-1" />Add Line
+                </Button>
+              </div>
+              {lines.map((line, idx) => (
+                <div key={idx} className="space-y-2 pb-3 border-b last:border-b-0 last:pb-0">
+                  <div className="flex gap-2">
+                    <div className="flex-1">
+                      {idx === 0 && <Label className="text-xs">Description</Label>}
+                      <Input
+                        placeholder="Description"
+                        value={line.description}
+                        onChange={e => setLine(idx, "description", e.target.value)}
+                        className="mt-1"
+                      />
+                    </div>
+                    {lines.length > 1 && (
+                      <div className="flex items-end">
+                        <Button variant="ghost" size="icon" className="h-9 w-9 text-destructive" onClick={() => setLines(lines.filter((_, i) => i !== idx))}>
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-4 gap-2">
+                    <div>
+                      <Label className="text-xs">Type</Label>
+                      <Select value={line.charge_type} onValueChange={v => setLine(idx, "charge_type", v)}>
+                        <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {CHARGE_TYPES.map(t => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div>
+                      <Label className="text-xs">Qty</Label>
+                      <Input
+                        type="number"
+                        min="1"
+                        value={line.quantity}
+                        onChange={e => setLine(idx, "quantity", e.target.value)}
+                        className="mt-1"
+                      />
+                    </div>
+                    <div>
+                      <Label className="text-xs">Unit Price</Label>
+                      <Input type="number" placeholder="0.00" value={line.unit_price} onChange={e => setLine(idx, "unit_price", e.target.value)} className="mt-1" />
+                    </div>
+                    <div>
+                      <Label className="text-xs">Amount</Label>
+                      <div className="mt-1 h-9 flex items-center px-3 rounded-md border border-input bg-muted/50 text-sm font-medium">
+                        ${parseFloat(line.amount || 0).toFixed(2)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+              <div className="flex justify-end pt-2 border-t">
+                <p className="text-sm font-bold">Total: ${total.toFixed(2)}</p>
+              </div>
+            </div>
+          )}
+
+          {/* Attachments */}
+          <div>
+            <Label className="flex items-center gap-1.5"><Paperclip className="w-3.5 h-3.5" />Attachments <span className="text-muted-foreground font-normal">(receipts, PDFs)</span></Label>
+            <div className="mt-1 space-y-1.5">
+              {attachments.map((a, i) => (
+                <div key={i} className="flex items-center gap-2 text-xs bg-muted/50 rounded-md px-2 py-1.5">
+                  <Paperclip className="w-3 h-3 text-muted-foreground shrink-0" />
+                  <a href={a.url} target="_blank" rel="noreferrer" className="flex-1 truncate text-primary hover:underline">{a.name}</a>
+                  <button onClick={() => setAttachments(prev => prev.filter((_, j) => j !== i))} className="text-muted-foreground hover:text-destructive">
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+              <label className="flex items-center gap-2 cursor-pointer text-xs text-primary hover:underline w-fit">
+                {uploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                {uploading ? "Uploading..." : "Add file"}
+                <input type="file" multiple accept=".pdf,.jpg,.jpeg,.png,.doc,.docx" className="hidden" onChange={handleAttachmentUpload} disabled={uploading} />
+              </label>
+            </div>
+          </div>
+
+          {/* Delivery Email Override (new invoices only) */}
+          {!editingInvoice && (
+            <InvoiceDeliveryOverride
+              value={deliveryEmailOverride}
+              onChange={setDeliveryEmailOverride}
+              resolvedDefault={
+                !deliveryEmailOverride
+                  ? profiles?.find(p => p.id === form.billing_profile_id)?.payer_email ||
+                    (payer_alias_id && (payerAliases?.find(a => a.id === payer_alias_id)?.invoice_email || payerAliases?.find(a => a.id === payer_alias_id)?.default_invoice_email)) || 
+                    (customer_id && customers?.find(c => c.id === customer_id)?.contact_email)
+                  : null
+              }
+              label="Delivery Email Override"
+            />
+          )}
+
+          {/* Billing Contact Preview */}
+          {(() => {
+            const selectedProfile = profiles?.find(p => p.id === form.billing_profile_id);
+            const contactName = selectedProfile?.billing_contact_name;
+            const contactEmail = selectedProfile?.billing_contact_email;
+            if (!contactName) return null;
+            return (
+              <div className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
+                <span className="font-semibold">Billing Contact: </span>
+                <span>{contactName}</span>
+                {contactEmail && <span className="text-muted-foreground ml-1">— {contactEmail}</span>}
+              </div>
+            );
+          })()}
+
+          {/* Notes */}
+          <div>
+            <Label>Notes</Label>
+            <textarea
+              className="w-full mt-1 min-h-[60px] rounded-md border border-input bg-transparent px-3 py-2 text-sm resize-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              value={form.notes}
+              onChange={e => setForm({ ...form, notes: e.target.value })}
+              placeholder="Internal notes..."
+            />
+          </div>
+
+          {/* Delivery Email Preview (new invoices only) — ALWAYS VISIBLE */}
+          {!editingInvoice && (() => {
+            const selectedProfile = profiles?.find(p => p.id === form.billing_profile_id);
+            const alias = payer_alias_id ? payerAliases?.find(a => a.id === payer_alias_id) : null;
+            const customer = customer_id ? customers?.find(c => c.id === customer_id) : null;
+            
+            // Resolve delivery email with explicit priority chain
+            let previewEmail = null;
+            let emailSource = null;
+            
+            if (deliveryEmailOverride) {
+              previewEmail = deliveryEmailOverride;
+              emailSource = "override";
+            } else if (selectedProfile?.billing_contact_email) {
+              previewEmail = selectedProfile.billing_contact_email;
+              emailSource = "billing_contact";
+            } else if (selectedProfile?.payer_email) {
+              previewEmail = selectedProfile.payer_email;
+              emailSource = "profile";
+            } else if (alias?.invoice_email) {
+              previewEmail = alias.invoice_email;
+              emailSource = "alias.invoice_email";
+            } else if (alias?.default_invoice_email) {
+              previewEmail = alias.default_invoice_email;
+              emailSource = "alias.default_invoice_email";
+            } else if (customer?.contact_email) {
+              previewEmail = customer.contact_email;
+              emailSource = "customer";
+            }
+            
+            if (previewEmail) {
+              console.log(`[DeliveryPreview] Resolved email source: ${emailSource} → ${previewEmail}`);
+            }
+
+            // State A: No profile selected
+            if (!form.billing_profile_id) {
+              return (
+                <div className="flex items-center gap-2 px-3 py-2.5 rounded-lg bg-slate-50 border border-slate-200 text-sm text-slate-600">
+                  <MailX className="w-4 h-4 shrink-0" />
+                  <span>No billing profile selected — select a payer to determine delivery.</span>
+                </div>
+              );
+            }
+
+            // State B: Profile selected but no email
+            if (!previewEmail) {
+              console.log(`[DeliveryPreview] No email found for profile ${form.billing_profile_id}`);
+              return (
+                <div className="flex items-center gap-2 px-3 py-2.5 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700">
+                  <MailX className="w-4 h-4 shrink-0" />
+                  <span><strong>No delivery email configured</strong> — this invoice will not be sent automatically.</span>
+                </div>
+              );
+            }
+
+            // State C: Email resolved
+            return (
+              <div className="flex items-center gap-2 px-3 py-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-800">
+                <Mail className="w-4 h-4 shrink-0 text-emerald-600" />
+                <span>Will send to: <strong>{previewEmail}</strong></span>
+              </div>
+            );
+          })()}
+          </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={handleDiscard} disabled={saveMutation.isPending}>
+            {claimedDraft ? "Discard Draft" : "Cancel"}
+          </Button>
+          {editingInvoice && (
+            <Button
+              variant="outline"
+              onClick={() => saveAndResendMutation.mutate()}
+              disabled={
+                !form.date ||
+                !form.billing_profile_id ||
+                saveAndResendMutation.isPending ||
+                saveMutation.isPending ||
+                claiming
+              }
+              className="border-blue-300 text-blue-700 hover:bg-blue-50"
+            >
+              {saveAndResendMutation.isPending ? (
+                <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Resending...</>
+              ) : (
+                <><Send className="w-3.5 h-3.5 mr-1.5" />Save & Resend</>
+              )}
+            </Button>
+          )}
+          <Button
+            onClick={handleSaveClick}
+            disabled={
+              !form.date ||
+              !form.billing_profile_id ||
+              saveMutation.isPending ||
+              claiming ||
+              // Block if no payer alias resolved
+              (!editingInvoice && form.billing_profile_id && !payer_alias_id) ||
+              // Block if no facility assignment (stale check — full validation happens in claimNumber)
+              (!editingInvoice && !resident?.assigned_facility_id)
+            }
+          >
+            {(saveMutation.isPending || claiming) ? (
+              <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />{claiming ? "Reserving #..." : "Saving..."}</>
+            ) : editingInvoice ? "Save Changes" : "Create Invoice"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    {/* Kaiser LOA Override Confirmation */}
+    <AlertDialog open={kaiserOverrideDialog} onOpenChange={setKaiserOverrideDialog}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle className="flex items-center gap-2 text-amber-700">
+            <AlertTriangle className="w-5 h-5" />
+            Kaiser LOA Limit Reached
+          </AlertDialogTitle>
+          <AlertDialogDescription className="text-foreground">
+            This Kaiser profile has already reached its 2-invoice LOA limit. LOA extensions require case-by-case approval. Are you sure you want to generate an additional invoice?
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction
+            className="bg-amber-600 hover:bg-amber-700 text-white"
+            onClick={() => {
+              setKaiserOverrideDialog(false);
+              saveMutation.mutate();
+            }}
+          >
+            Generate Anyway
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+    </>
+  );
+}

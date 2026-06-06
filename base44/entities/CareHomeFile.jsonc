@@ -1,0 +1,88 @@
+{
+  "name": "CareHomeFile",
+  "type": "object",
+  "properties": {
+    "care_home_name": {
+      "type": "string"
+    },
+    "care_home_slug": {
+      "type": "string"
+    },
+    "primary_entity_type": {
+      "type": "string",
+      "enum": [
+        "resident",
+        "staff",
+        "section"
+      ],
+      "description": "Whether this file belongs to a resident, staff member, or just a section"
+    },
+    "primary_entity_id": {
+      "type": "string",
+      "description": "ID of the matched Resident or Staff record"
+    },
+    "primary_entity_name": {
+      "type": "string",
+      "description": "Full name of the matched person (e.g. 'Shanice Downer')"
+    },
+    "match_confidence": {
+      "type": "string",
+      "enum": [
+        "high",
+        "medium",
+        "low",
+        "none"
+      ],
+      "description": "Confidence level of the person match"
+    },
+    "section_name": {
+      "type": "string"
+    },
+    "section_slug": {
+      "type": "string"
+    },
+    "card_title_or_source_group": {
+      "type": "string"
+    },
+    "file_name": {
+      "type": "string"
+    },
+    "file_type": {
+      "type": "string"
+    },
+    "storage_path": {
+      "type": "string"
+    },
+    "file_url": {
+      "type": "string",
+      "description": "Public Supabase URL"
+    },
+    "original_url": {
+      "type": "string",
+      "description": "Original source URL"
+    },
+    "source": {
+      "type": "string",
+      "default": "trello-migrated"
+    },
+    "review_status": {
+      "type": "string",
+      "enum": [
+        "classified",
+        "needs-review"
+      ],
+      "default": "classified"
+    },
+    "document_date": {
+      "type": "string",
+      "format": "date",
+      "description": "Date associated with the document (e.g. timecard pay period date)"
+    }
+  },
+  "required": [
+    "care_home_slug",
+    "section_slug",
+    "file_name",
+    "file_url"
+  ]
+}

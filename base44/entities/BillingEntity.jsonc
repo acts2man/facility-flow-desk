@@ -1,0 +1,17 @@
+{
+  "name": "BillingEntity",
+  "type": "object",
+  "properties": {
+    "display_name": {
+      "type": "string",
+      "description": "Clean name for invoice display and check payable line (e.g., 'Vita Bella', 'Legacy Senior Care')"
+    },
+    "legal_name": {
+      "type": "string",
+      "description": "Optional legal entity name for internal reference"
+    }
+  },
+  "required": [
+    "display_name"
+  ]
+}

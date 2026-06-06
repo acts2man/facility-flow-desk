@@ -1,0 +1,102 @@
+{
+  "name": "ResidentNote",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string",
+      "description": "FK to Resident"
+    },
+    "llc_id": {
+      "type": "string",
+      "description": "LLC code for RLS scoping, derived from Assignment -> Facility -> llc_id at write time (nullable)"
+    },
+    "note_type": {
+      "type": "string",
+      "enum": [
+        "care",
+        "billing_general",
+        "billing_collections",
+        "administrative",
+        "internal"
+      ],
+      "default": "care",
+      "description": "RBAC-gated note category"
+    },
+    "body": {
+      "type": "string",
+      "description": "Note body text"
+    },
+    "author_user_id": {
+      "type": "string",
+      "description": "User id of the note author"
+    },
+    "author_role": {
+      "type": "string",
+      "description": "Denormalized functional role of the author for display (nullable)"
+    },
+    "pinned": {
+      "type": "boolean",
+      "default": false,
+      "description": "Pinned notes render at the top of the feed"
+    },
+    "attachments": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Array of Supabase public file URLs"
+    },
+    "thread": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "author_user_id": {
+            "type": "string"
+          },
+          "author_role": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "completion",
+              "reply"
+            ],
+            "description": "completion = follow-up completion reply; reply = ad-hoc thread reply"
+          }
+        }
+      },
+      "description": "Reply entries appended to the note (e.g. follow-up completion replies). Visible to anyone with read access on note_type."
+    },
+    "source_care_note_id": {
+      "type": "string",
+      "description": "If migrated from a legacy CareNote, the source CareNote id. Used for idempotent migration."
+    },
+    "deleted_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Soft-delete timestamp. Null = active. All read queries filter deleted_at == null."
+    },
+    "deleted_by_user_id": {
+      "type": "string",
+      "description": "User id who soft-deleted the note (nullable)"
+    },
+    "deletion_reason": {
+      "type": "string",
+      "description": "Optional reason supplied at soft-delete time (nullable)"
+    }
+  },
+  "required": [
+    "resident_id",
+    "note_type",
+    "body"
+  ]
+}

@@ -1,0 +1,120 @@
+{
+  "name": "ResidentBillingProfile",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string"
+    },
+    "llc_id": {
+      "type": "string"
+    },
+    "accounting_customer_id": {
+      "type": "string"
+    },
+    "profile_type": {
+      "type": "string",
+      "enum": [
+        "recuperative",
+        "long_term",
+        "private_pay"
+      ]
+    },
+    "payer_type": {
+      "type": "string",
+      "enum": [
+        "medi_cal",
+        "private_pay",
+        "family",
+        "agency",
+        "insurance",
+        "other"
+      ]
+    },
+    "billing_portion_label": {
+      "type": "string",
+      "enum": [
+        "primary",
+        "secondary",
+        "supplemental",
+        "private_pay_portion",
+        "agency_portion",
+        "other"
+      ]
+    },
+    "billing_rate_type": {
+      "type": "string",
+      "enum": [
+        "per_day",
+        "per_month",
+        "flat_fee"
+      ]
+    },
+    "rate_amount": {
+      "type": "number"
+    },
+    "start_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "end_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "authorization_start_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "Active",
+        "Inactive",
+        "Pending",
+        "Pending Authorization"
+      ],
+      "default": "Active"
+    },
+    "max_days_allowed": {
+      "type": "number"
+    },
+    "days_consumed": {
+      "type": "number",
+      "default": 0
+    },
+    "recoup_override": {
+      "type": "boolean",
+      "default": false
+    },
+    "auto_convert_to_profile_id": {
+      "type": "string"
+    },
+    "conversion_status": {
+      "type": "string",
+      "enum": [
+        "not_applicable",
+        "pending",
+        "pending_authorization",
+        "converted",
+        "denied"
+      ],
+      "default": "not_applicable"
+    },
+    "payer_name": {
+      "type": "string"
+    },
+    "payer_contact_email": {
+      "type": "string"
+    },
+    "qb_customer_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "resident_id",
+    "profile_type",
+    "payer_type",
+    "billing_rate_type",
+    "rate_amount",
+    "start_date"
+  ]
+}

@@ -1,0 +1,500 @@
+import React, { useState, useMemo, useCallback } from "react";
+import { base44 } from "@/api/base44Client";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Plus, FileText, Pencil, Ban, Trash2, CreditCard, MoreHorizontal, AlertTriangle, Paperclip, DollarSign, XCircle, Loader2 } from "lucide-react";
+import BillingFiltersBar from "./BillingFiltersBar";
+import { Building2, LayoutList, Layers } from "lucide-react";
+import { format, differenceInDays, parseISO } from "date-fns";
+import { useToast } from "@/components/ui/use-toast";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import InvoiceFormDialog from "./InvoiceFormDialog";
+import CreateLegacyInvoiceDialog from "./CreateLegacyInvoiceDialog";
+import CreditMemoDialog from "./CreditMemoDialog";
+import PostPaymentDialog from "./PostPaymentDialog";
+import PostPaymentSplitDialog from "./PostPaymentSplitDialog";
+import InvoiceAttachmentsButton from "./InvoiceAttachmentsButton";
+import AdjustInvoiceDialog from "./AdjustInvoiceDialog";
+import ApplyCreditDialog from "./ApplyCreditDialog";
+import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
+import { getPaymentStatus, PAYMENT_STATUS_LABELS, PAYMENT_STATUS_COLORS } from "@/lib/reportLogic";
+import DeliveryStatusBadge from "@/components/invoice/DeliveryStatusBadge";
+import InvoiceDeliveryActions from "@/components/invoice/InvoiceDeliveryActions";
+
+function safeFmt(dateStr, fmt) {
+  if (!dateStr) return null;
+  try {
+    const d = parseISO(dateStr);
+    if (isNaN(d.getTime())) return dateStr.substring(0, 10);
+    return format(d, fmt);
+  } catch {
+    return dateStr.substring(0, 10);
+  }
+}
+
+const TERMS_LABELS = {
+  due_on_receipt: "Due on Receipt", net_10: "Net 10", net_15: "Net 15",
+  net_30: "Net 30", net_45: "Net 45", net_60: "Net 60", net_90: "Net 90",
+};
+
+function getAgingBadge(dueDateStr, status, invoiceCreatedDate, gracePeriodDays = 0) {
+  if (!dueDateStr || status === "paid" || status === "void") return null;
+  
+  // Calculate true due date: invoice_created_date + grace_period_days
+  // For MC Recuperative: grace period is typically 5 days after terms (net_45 + 5 = 50 days total)
+  const createdDate = invoiceCreatedDate ? parseISO(invoiceCreatedDate) : parseISO(dueDateStr);
+  const actualDueDate = new Date(createdDate);
+  actualDueDate.setDate(actualDueDate.getDate() + gracePeriodDays);
+  
+  const days = differenceInDays(new Date(), actualDueDate);
+  if (days <= 0) return null;
+  if (days <= 30) return { label: `${days}d overdue`, cls: "bg-yellow-50 text-yellow-700 border-yellow-200" };
+  if (days <= 60) return { label: `${days}d overdue`, cls: "bg-orange-50 text-orange-700 border-orange-200" };
+  if (days <= 90) return { label: `${days}d overdue`, cls: "bg-orange-100 text-orange-800 border-orange-300" };
+  return { label: `${days}d overdue`, cls: "bg-red-100 text-red-800 border-red-300 font-bold" };
+}
+
+
+
+
+function FacilityTag({ facilityId, facilityMap }) {
+  if (!facilityId || !facilityMap) return null;
+  const fac = facilityMap[facilityId];
+  if (!fac) return null;
+  const label = fac.name;
+  return (
+    <span className="inline-flex items-center gap-1 text-xs text-muted-foreground bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded font-medium">
+      <Building2 className="w-3 h-3 shrink-0" />{label}
+    </span>
+  );
+}
+
+export default function InvoiceList({ residentId, resident, profiles, payerFilter = "all", payerOptions = [], onPayerFilterChange, facilityFilter = "all", facilityOptions = [], onFacilityFilterChange, facilityMap = {}, onLogActivity, onAddPTP }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [invoiceDialogOpen, setInvoiceDialogOpen] = useState(false);
+  const [legacyInvoiceOpen, setLegacyInvoiceOpen] = useState(false);
+  const [showLegacy, setShowLegacy] = useState(true);
+  const [editingInvoice, setEditingInvoice] = useState(null);
+  const [creditMemoOpen, setCreditMemoOpen] = useState(false);
+  const [creditMemoInvoice, setCreditMemoInvoice] = useState(null);
+  const [creditMemoInitialMode, setCreditMemoInitialMode] = useState("credit_memo");
+  const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
+  const [paymentInvoice, setPaymentInvoice] = useState(null);
+  const [adjustDialogOpen, setAdjustDialogOpen] = useState(false);
+  const [adjustInvoice, setAdjustInvoice] = useState(null);
+  const [applyCreditOpen, setApplyCreditOpen] = useState(false);
+  const [applyCreditInvoice, setApplyCreditInvoice] = useState(null);
+  const [pdfLoading, setPdfLoading] = useState(null);
+  const [groupByFacility, setGroupByFacility] = useState(true);
+  const [splitPaymentOpen, setSplitPaymentOpen] = useState(false);
+
+  const { data: payerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases"],
+    queryFn: () => base44.entities.PayerAlias.list(),
+    staleTime: 60000,
+  });
+
+  const { data: invoices = [], isLoading } = useQuery({
+    queryKey: ["accounting-invoices", "by-resident", residentId],
+    queryFn: () => base44.entities.AccountingInvoice.filter({ resident_id: residentId }, "-date", 100),
+    enabled: !!residentId,
+    staleTime: 30000,
+  });
+
+  // Unapplied credit memos = account-level available credit
+  const availableCredit = useMemo(() => {
+    return invoices
+      .filter(i =>
+        (i.invoice_type === "credit_memo" || i.status === "credit_memo") &&
+        !i.applied_to_invoice_id &&
+        i.invoice_type !== "write_off" &&
+        i.status !== "write_off"
+      )
+      .reduce((s, i) => s + Math.abs(i.total || 0), 0);
+  }, [invoices]);
+
+  const voidMutation = useMutation({
+    mutationFn: async ({ invoice, reason }) => {
+      const user = await resolveCurrentActor(base44);
+      await base44.entities.AccountingInvoice.update(invoice.id, {
+        status: "void",
+        void_reason: reason,
+        voided_by_email: user?.email,
+        voided_at: new Date().toISOString(),
+      });
+      await logBillingAudit({
+        resident_id: residentId,
+        entity_type: "Invoice",
+        entity_id: invoice.id,
+        action: "voided",
+        notes: reason,
+        performed_by: displayActor(user),
+      });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
+      toast({ title: "Invoice voided" });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: async (invoice) => {
+      const user = await resolveCurrentActor(base44);
+      await logBillingAudit({
+        resident_id: residentId,
+        entity_type: "Invoice",
+        entity_id: invoice.id,
+        action: "deleted",
+        notes: `Invoice #${invoice.number || "Draft"} deleted`,
+        performed_by: displayActor(user),
+      });
+      await base44.entities.AccountingInvoice.delete(invoice.id);
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
+      toast({ title: "Invoice deleted" });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const discardDraftMutation = useMutation({
+    mutationFn: async (invoice) => {
+      const user = await resolveCurrentActor(base44);
+      await logBillingAudit({
+        resident_id: residentId,
+        entity_type: "Invoice",
+        entity_id: invoice.id,
+        action: "deleted",
+        notes: `Draft invoice ${invoice.number} discarded (abandoned)`,
+        performed_by: displayActor(user),
+      });
+      await base44.entities.AccountingInvoice.delete(invoice.id);
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
+      toast({ title: "Draft discarded" });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const handleViewInvoicePDF = async (invoice) => {
+    setPdfLoading(invoice.id);
+    try {
+      const response = await base44.functions.invoke("generateInvoiceDocument", {
+        invoice_id: invoice.id,
+      });
+      // Response contains pdf_base64 (canonical generator)
+      const pdfBase64 = response.data?.pdf_base64;
+      if (!pdfBase64) {
+        throw new Error('No PDF generated');
+      }
+      // Convert base64 to blob and open
+      const byteCharacters = atob(pdfBase64);
+      const byteNumbers = new Array(byteCharacters.length);
+      for (let i = 0; i < byteCharacters.length; i++) {
+        byteNumbers[i] = byteCharacters.charCodeAt(i);
+      }
+      const byteArray = new Uint8Array(byteNumbers);
+      const blob = new Blob([byteArray], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      window.open(url, "_blank");
+      setTimeout(() => URL.revokeObjectURL(url), 100);
+    } catch (err) {
+      toast({ title: "Error", description: err.message || "Failed to generate PDF", variant: "destructive" });
+    } finally {
+      setPdfLoading(null);
+    }
+  };
+
+
+
+  const allSorted = [...invoices].sort((a, b) => {
+    const dateDiff = new Date(b.date) - new Date(a.date);
+    if (dateDiff !== 0) return dateDiff;
+    return new Date(b.created_date) - new Date(a.created_date);
+  });
+  const sorted = allSorted.filter(inv => {
+    if (payerFilter !== "all" && inv.payer_alias_id !== payerFilter) return false;
+    if (facilityFilter !== "all" && inv.facility_id !== facilityFilter) return false;
+    if (!showLegacy && inv.is_legacy_import) return false;
+    return true;
+  });
+
+  // Outstanding A/R = SUM(invoice.balance WHERE status IN open/overdue AND balance > 0)
+  const totalBalance = sorted
+    .filter(i => (i.status === "open" || i.status === "overdue") && (i.balance || 0) > 0)
+    .reduce((s, i) => s + (i.balance || 0), 0);
+  const overdueCount = sorted.filter(i => (i.status === "open" || i.status === "overdue") && i.due_date && differenceInDays(new Date(), parseISO(i.due_date)) > 0).length;
+
+  // Stage 3: Outstanding by facility (uses filtered invoices)
+  const outstandingByFacility = useMemo(() => {
+    const map = {};
+    for (const inv of sorted) {
+      if ((inv.status === "open" || inv.status === "overdue") && (inv.balance || 0) > 0 && inv.facility_id) {
+        map[inv.facility_id] = (map[inv.facility_id] || 0) + inv.balance;
+      }
+    }
+    return Object.entries(map).map(([fid, bal]) => {
+      const fac = facilityMap[fid];
+      const label = fac ? fac.name : fid;
+      return { facility_id: fid, label, balance: bal };
+    }).sort((a, b) => b.balance - a.balance);
+  }, [sorted, facilityMap]);
+
+  // Stage 4: grouped by facility
+  const groupedByFacility = useMemo(() => {
+    if (!groupByFacility) return null;
+    const groups = {};
+    for (const inv of sorted) {
+      const key = inv.facility_id || "__none__";
+      if (!groups[key]) groups[key] = [];
+      groups[key].push(inv);
+    }
+    return Object.entries(groups).map(([fid, invs]) => {
+      const fac = facilityMap[fid];
+      const label = fac ? fac.name : "No Facility";
+      const subtotal = invs.reduce((s, i) => s + (i.total || 0), 0);
+      // Sort invoices within facility: date DESC, then created_at DESC
+      const sortedInvs = [...invs].sort((a, b) => {
+        const dateDiff = new Date(b.date) - new Date(a.date);
+        if (dateDiff !== 0) return dateDiff;
+        return new Date(b.created_date) - new Date(a.created_date);
+      });
+      return { facility_id: fid, label, invoices: sortedInvs, subtotal };
+    }).sort((a, b) => a.label.localeCompare(b.label));
+  }, [groupByFacility, sorted, facilityMap]);
+
+  return (
+    <>
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <CardTitle className="text-base">Invoices</CardTitle>
+              {totalBalance > 0 && (
+                <p className="text-sm text-orange-600 font-medium mt-0.5">
+                  Outstanding: ${totalBalance.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                  {overdueCount > 0 && <span className="ml-2 text-red-600 font-bold">· {overdueCount} overdue</span>}
+                </p>
+              )}
+              {availableCredit > 0 && (
+                <p className="text-sm text-purple-600 font-medium mt-0.5">
+                  Available Credit: ${availableCredit.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                  <span className="ml-1 text-xs text-muted-foreground font-normal">(unapplied)</span>
+                </p>
+              )}
+            </div>
+            <div className="flex gap-2">
+              <Button size="sm" variant="outline" onClick={() => setSplitPaymentOpen(true)} className="text-emerald-700 border-emerald-200 hover:bg-emerald-50">
+                <DollarSign className="w-3.5 h-3.5 mr-1.5" />Post Payment
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setLegacyInvoiceOpen(true)} className="text-blue-700 border-blue-200 hover:bg-blue-50">
+                <FileText className="w-3.5 h-3.5 mr-1.5" />Create Legacy Invoice
+              </Button>
+              <Button size="sm" onClick={() => { setEditingInvoice(null); setInvoiceDialogOpen(true); }}>
+                <FileText className="w-3.5 h-3.5 mr-1.5" />Generate Invoice
+              </Button>
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <BillingFiltersBar
+            payerOptions={payerOptions}
+            payerValue={payerFilter}
+            onPayerChange={onPayerFilterChange || (() => {})}
+            facilityOptions={facilityOptions}
+            facilityValue={facilityFilter}
+            onFacilityChange={onFacilityFilterChange || (() => {})}
+          />
+
+          <div className="flex items-center justify-end gap-2 mb-2 text-xs">
+            <span className="text-muted-foreground">Show legacy invoices</span>
+            <button
+              type="button"
+              onClick={() => setShowLegacy(v => !v)}
+              className={`inline-flex items-center px-2 py-1 rounded border font-medium transition-colors ${showLegacy ? "bg-amber-50 text-amber-800 border-amber-300" : "bg-background text-muted-foreground border-border hover:bg-muted"}`}
+              title={showLegacy ? "Showing legacy invoices" : "Hiding legacy invoices"}
+            >
+              {showLegacy ? "ON" : "OFF"}
+            </button>
+          </div>
+
+          {/* Stage 3: Outstanding by Facility summary */}
+          {outstandingByFacility.length > 1 && (
+            <div className="mb-3 p-3 bg-slate-50 border rounded-lg">
+              <p className="text-xs font-semibold text-muted-foreground mb-2">Outstanding by Facility</p>
+              <div className="space-y-1">
+                {outstandingByFacility.map(({ facility_id, label, balance }) => (
+                  <div key={facility_id} className="flex items-center justify-between text-xs">
+                    <span className="flex items-center gap-1 text-muted-foreground"><Building2 className="w-3 h-3" />{label}</span>
+                    <span className="font-semibold text-orange-700">${balance.toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Stage 4: View toggle */}
+          <div className="flex items-center gap-2 mb-3">
+            <button
+              onClick={() => setGroupByFacility(false)}
+              className={`inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded border transition-colors ${!groupByFacility ? "bg-primary text-primary-foreground border-primary" : "bg-background text-muted-foreground border-border hover:bg-muted"}`}
+            >
+              <LayoutList className="w-3 h-3" />Chronological
+            </button>
+            <button
+              onClick={() => setGroupByFacility(true)}
+              className={`inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded border transition-colors ${groupByFacility ? "bg-primary text-primary-foreground border-primary" : "bg-background text-muted-foreground border-border hover:bg-muted"}`}
+            >
+              <Layers className="w-3 h-3" />Grouped by Facility
+            </button>
+          </div>
+
+          {isLoading ? (
+            <div className="flex justify-center py-6"><div className="w-5 h-5 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>
+          ) : sorted.length === 0 ? (
+            <p className="text-sm text-muted-foreground text-center py-6">No invoices yet.</p>
+          ) : groupByFacility && groupedByFacility ? (
+            <div className="space-y-4">
+              {groupedByFacility.map(group => (
+                <div key={group.facility_id}>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground bg-slate-100 border px-2 py-1 rounded">
+                      <Building2 className="w-3 h-3" />{group.label}
+                    </span>
+                    <span className="text-xs text-muted-foreground font-medium">Subtotal: ${group.subtotal.toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
+                  </div>
+                  <div className="space-y-1.5 pl-1">
+                    {group.invoices.map(inv => <InvoiceRow key={inv.id} inv={inv} facilityMap={facilityMap} pdfLoading={pdfLoading} onViewPDF={handleViewInvoicePDF} availableCredit={availableCredit} residentId={residentId} onEdit={(inv) => { setEditingInvoice(inv); setInvoiceDialogOpen(true); }} onApplyCredit={(inv) => { setApplyCreditInvoice(inv); setApplyCreditOpen(true); }} onAdjust={(inv) => { setAdjustInvoice(inv); setAdjustDialogOpen(true); }} onLogActivity={onLogActivity} onAddPTP={onAddPTP} onPostPayment={(inv) => { setPaymentInvoice(inv); setPaymentDialogOpen(true); }} onWriteOff={(inv) => { setCreditMemoInvoice(inv); setCreditMemoInitialMode("write_off"); setCreditMemoOpen(true); }} onCreditMemo={(inv) => { setCreditMemoInvoice(inv); setCreditMemoInitialMode("credit_memo"); setCreditMemoOpen(true); }} onVoid={(inv) => { const reason = window.prompt("Void reason:"); if (reason !== null) voidMutation.mutate({ invoice: inv, reason }); }} onDelete={(inv) => { if (window.confirm("Delete this invoice?")) deleteMutation.mutate(inv); }} onDiscardDraft={(inv) => { if (window.confirm(`Discard draft invoice ${inv.number}? This cannot be undone.`)) discardDraftMutation.mutate(inv); }} qc={qc} payerAliases={payerAliases} />)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {sorted.map(inv => <InvoiceRow key={inv.id} inv={inv} facilityMap={facilityMap} pdfLoading={pdfLoading} onViewPDF={handleViewInvoicePDF} availableCredit={availableCredit} residentId={residentId} onEdit={(inv) => { setEditingInvoice(inv); setInvoiceDialogOpen(true); }} onApplyCredit={(inv) => { setApplyCreditInvoice(inv); setApplyCreditOpen(true); }} onAdjust={(inv) => { setAdjustInvoice(inv); setAdjustDialogOpen(true); }} onLogActivity={onLogActivity} onAddPTP={onAddPTP} onPostPayment={(inv) => { setPaymentInvoice(inv); setPaymentDialogOpen(true); }} onWriteOff={(inv) => { setCreditMemoInvoice(inv); setCreditMemoInitialMode("write_off"); setCreditMemoOpen(true); }} onCreditMemo={(inv) => { setCreditMemoInvoice(inv); setCreditMemoInitialMode("credit_memo"); setCreditMemoOpen(true); }} onVoid={(inv) => { const reason = window.prompt("Void reason:"); if (reason !== null) voidMutation.mutate({ invoice: inv, reason }); }} onDelete={(inv) => { if (window.confirm("Delete this invoice?")) deleteMutation.mutate(inv); }} onDiscardDraft={(inv) => { if (window.confirm(`Discard draft invoice ${inv.number}? This cannot be undone.`)) discardDraftMutation.mutate(inv); }} qc={qc} payerAliases={payerAliases} />)}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* ── Dialogs ─────────────────────────────────────────────────────────── */}
+      <InvoiceFormDialog open={invoiceDialogOpen} onOpenChange={setInvoiceDialogOpen} residentId={residentId} resident={resident} profiles={profiles} editingInvoice={editingInvoice} />
+      <CreateLegacyInvoiceDialog open={legacyInvoiceOpen} onOpenChange={setLegacyInvoiceOpen} residentId={residentId} resident={resident} profiles={profiles} />
+      {creditMemoInvoice && <CreditMemoDialog open={creditMemoOpen} onOpenChange={setCreditMemoOpen} invoice={creditMemoInvoice} residentId={residentId} initialMode={creditMemoInitialMode} />}
+      {paymentInvoice && <PostPaymentDialog open={paymentDialogOpen} onOpenChange={setPaymentDialogOpen} invoice={paymentInvoice} residentId={residentId} />}
+      {adjustInvoice && <AdjustInvoiceDialog open={adjustDialogOpen} onOpenChange={setAdjustDialogOpen} invoice={adjustInvoice} residentId={residentId} />}
+      {applyCreditInvoice && <ApplyCreditDialog open={applyCreditOpen} onOpenChange={setApplyCreditOpen} invoice={applyCreditInvoice} unappliedCredits={invoices.filter(i => (i.invoice_type === "credit_memo" || i.status === "credit_memo") && !i.applied_to_invoice_id && i.invoice_type !== "write_off" && i.status !== "write_off")} residentId={residentId} />}
+      <PostPaymentSplitDialog open={splitPaymentOpen} onOpenChange={setSplitPaymentOpen} residentId={residentId} resident={resident} invoices={invoices} facilityMap={facilityMap} payerAliases={payerAliases} />
+    </>
+  );
+}
+
+// ── Extracted invoice row for reuse in grouped + chronological views ──────────
+function InvoiceRow({ inv, facilityMap, pdfLoading, onViewPDF, availableCredit, residentId, onEdit, onApplyCredit, onAdjust, onLogActivity, onAddPTP, onPostPayment, onWriteOff, onCreditMemo, onVoid, onDelete, onDiscardDraft, qc, payerAliases = [] }) {
+  // Get grace period from payer alias (e.g., MC Recup: net_45 + 5 day grace = 50 total)
+  const payerAlias = payerAliases.find(a => a.id === inv.payer_alias_id);
+  const gracePeriodDays = (payerAlias?.grace_period_days || payerAlias?.payment_terms_days || 30) + (payerAlias?.grace_period_days || 5);
+  const aging = getAgingBadge(inv.due_date, inv.status, inv.date, gracePeriodDays);
+  const isCreditMemoItself = inv.invoice_type === "credit_memo" || inv.status === "credit_memo";
+  const isWriteOffItself = inv.invoice_type === "write_off" || inv.status === "write_off";
+
+  // Payment-status badge — write-offs are handled by the dedicated Write-Off /
+  // Bad Debt Write-Off badge below, so we suppress this badge for them. For
+  // everyone else, derive from getPaymentStatus() so partial-paid invoices
+  // (amount_paid > 0 && balance > 0) render "Partially Paid" instead of "Open".
+  const paymentStatus = isWriteOffItself ? null : getPaymentStatus(inv);
+  const paymentBadgeLabel = paymentStatus === "partial"
+    ? "Partially Paid"
+    : (paymentStatus ? PAYMENT_STATUS_LABELS[paymentStatus] : null);
+  const paymentBadgeColor = paymentStatus
+    ? (PAYMENT_STATUS_COLORS[paymentStatus] || "bg-gray-100")
+    : "bg-gray-100";
+
+  // Resolve payer label: profile.payer_name → alias.alias → "Unknown Payer"
+  const payerLabel = inv.payer_name ||
+    (inv.payer_alias_id && payerAliases.find(a => a.id === inv.payer_alias_id)?.alias) ||
+    "Unknown Payer";
+  return (
+    <div className={`flex items-start gap-3 py-2.5 px-3 rounded-lg border hover:bg-muted/30 transition-colors ${aging ? "border-orange-200" : ""} ${isWriteOffItself ? "border-red-200 bg-red-50/30" : ""}`}>
+      <FileText className="w-4 h-4 text-muted-foreground shrink-0 mt-0.5" />
+      <div className="flex-1 min-w-0">
+        <div className="flex items-center gap-2 flex-wrap">
+           <button onClick={() => onViewPDF(inv)} disabled={pdfLoading === inv.id} className="text-sm font-medium text-primary hover:underline disabled:opacity-50 cursor-pointer" title="Click to view PDF">
+             {pdfLoading === inv.id ? "Loading..." : inv.number || "Draft"}
+           </button>
+           {inv.is_legacy_import && (
+             <Badge className="text-[10px] border-0 bg-amber-100 text-amber-900 font-semibold tracking-wide">QB LEGACY IMPORT</Badge>
+           )}
+           {paymentBadgeLabel && (
+             <button onClick={() => onViewPDF(inv)} disabled={pdfLoading === inv.id} className="cursor-pointer">
+               <Badge className={`text-xs border-0 ${paymentBadgeColor}`}>
+                 {paymentBadgeLabel}
+               </Badge>
+             </button>
+           )}
+           <Badge variant="outline" className="text-xs text-slate-700 bg-slate-50">{payerLabel}</Badge>
+          {isWriteOffItself && inv.credit_reason === "bad_debt_write_off" && <Badge variant="outline" className="text-xs bg-red-100 text-red-800 border-red-300">Bad Debt Write-Off</Badge>}
+          {isWriteOffItself && inv.credit_reason !== "bad_debt_write_off" && <Badge variant="outline" className="text-xs bg-red-100 text-red-700 border-red-200">Write-Off</Badge>}
+          {inv.invoice_type === "manual_charge" && <Badge variant="outline" className="text-xs">Manual</Badge>}
+          {inv.invoice_type === "late_fee" && <Badge variant="outline" className="text-xs bg-red-50 text-red-700">Late Fee</Badge>}
+          <DeliveryStatusBadge status={inv.delivery_status} errorMessage={inv.delivery_status === 'failed' ? inv.notes : undefined} />
+          {aging && <Badge variant="outline" className={`text-xs ${aging.cls}`}><AlertTriangle className="w-3 h-3 mr-1" />{aging.label}</Badge>}
+          {/* Stage 1 + 6: Facility tag */}
+          <FacilityTag facilityId={inv.facility_id} facilityMap={facilityMap} />
+        </div>
+        <div className="flex items-center gap-3 text-xs text-muted-foreground mt-0.5 flex-wrap">
+          <span>{inv.date ? safeFmt(inv.date, "MMM d, yyyy") : "—"}</span>
+          {inv.due_date && <span className={aging ? "text-red-600 font-medium" : ""}>Due: {safeFmt(inv.due_date, "MMM d, yyyy")}</span>}
+          {inv.due_date && inv.date ? (
+            (() => { try { return <span>Net {differenceInDays(parseISO(inv.due_date), parseISO(inv.date))}</span>; } catch { return null; } })()
+          ) : inv.terms ? (
+            <span>{TERMS_LABELS[inv.terms] || inv.terms}</span>
+          ) : null}
+          {inv.period_start && inv.period_end && <span>Period: {safeFmt(inv.period_start, "MMM d")} – {safeFmt(inv.period_end, "MMM d")}</span>}
+          {inv.delivery_status === "sent" && inv.scheduled_send_at && (
+            <span className="text-emerald-600">Sent {format(new Date(inv.scheduled_send_at), "MMM d, h:mm a")}{inv.delivery_email ? ` → ${inv.delivery_email}` : ""}</span>
+          )}
+          {inv.delivery_status === "failed" && <span className="text-red-600 font-medium">Delivery failed</span>}
+          {inv.delivery_status === "queued" && <span className="text-blue-600">Delivery queued…</span>}
+          {inv.delivery_status === "portal_uploaded" && <span className="text-purple-600">Uploaded to portal</span>}
+          {inv.delivery_status === "portal_required" && <span className="text-amber-600">Awaiting portal upload</span>}
+        </div>
+        {inv.notes && <p className="text-xs text-muted-foreground mt-0.5 truncate">{inv.notes}</p>}
+      </div>
+      <div className="flex items-center gap-1 shrink-0">
+        <InvoiceAttachmentsButton invoice={inv} residentId={residentId} />
+        <InvoiceDeliveryActions invoice={inv} onActionComplete={() => qc.invalidateQueries({ queryKey: ["accounting-invoices"] })} />
+        <div className="text-right">
+          <p className="text-sm font-semibold">${(inv.total || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>
+          {inv.balance !== undefined && inv.balance !== inv.total && <p className={`text-xs ${paymentStatus === "partial" ? "text-blue-700 font-medium" : paymentStatus === "overdue" ? "text-red-600 font-medium" : "text-muted-foreground"}`}>Bal: ${(inv.balance || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>}
+          {(inv.credits_applied || 0) > 0 && <p className="text-xs text-purple-600">Credits: -${(inv.credits_applied).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>}
+          {(inv.write_offs_applied || 0) > 0 && <p className="text-xs text-red-600">Write-Off: -${(inv.write_offs_applied).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>}
+        </div>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="icon" className="h-7 w-7"><MoreHorizontal className="w-4 h-4" /></Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {inv.status === "draft" && <DropdownMenuItem className="text-orange-600" onClick={() => onDiscardDraft(inv)}><Trash2 className="w-3.5 h-3.5 mr-2" />Discard Draft</DropdownMenuItem>}
+            {inv.status !== "void" && inv.status !== "paid" && inv.status !== "draft" && <DropdownMenuItem onClick={() => onEdit(inv)}><Pencil className="w-3.5 h-3.5 mr-2" />Edit Invoice</DropdownMenuItem>}
+            {(inv.status === "open" || inv.status === "overdue") && (inv.balance || 0) > 0 && availableCredit > 0 && <DropdownMenuItem className="text-purple-700 font-medium" onClick={() => onApplyCredit(inv)}><CreditCard className="w-3.5 h-3.5 mr-2" />Apply Available Credit</DropdownMenuItem>}
+            {(inv.status === "open" || inv.status === "overdue") && (inv.balance || 0) > 0 && <DropdownMenuItem className="text-blue-700 font-medium" onClick={() => onAdjust(inv)}><Pencil className="w-3.5 h-3.5 mr-2" />Adjust Invoice</DropdownMenuItem>}
+            {onLogActivity && <DropdownMenuItem onClick={() => onLogActivity(inv)}><FileText className="w-3.5 h-3.5 mr-2" />Log Activity</DropdownMenuItem>}
+            {onAddPTP && <DropdownMenuItem onClick={() => onAddPTP(inv)}><CreditCard className="w-3.5 h-3.5 mr-2" />Add Promise to Pay</DropdownMenuItem>}
+            {(inv.status === "open" || inv.status === "overdue") && (inv.balance || 0) > 0 && <DropdownMenuItem className="text-emerald-700 font-medium" onClick={() => onPostPayment(inv)}><DollarSign className="w-3.5 h-3.5 mr-2" />Post Payment</DropdownMenuItem>}
+            {(inv.status === "open" || inv.status === "overdue") && (inv.balance || 0) > 0 && <DropdownMenuItem className="text-red-700 font-medium" onClick={() => onWriteOff(inv)}><XCircle className="w-3.5 h-3.5 mr-2" />Write-Off (Bad Debt)</DropdownMenuItem>}
+            {inv.status !== "void" && inv.status !== "write_off" && <DropdownMenuItem onClick={() => onCreditMemo(inv)}><CreditCard className="w-3.5 h-3.5 mr-2" />Credit Memo (Adjustment)</DropdownMenuItem>}
+            {inv.status !== "void" && <DropdownMenuItem className="text-orange-600" onClick={() => onVoid(inv)}><Ban className="w-3.5 h-3.5 mr-2" />Void Invoice</DropdownMenuItem>}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem className="text-destructive" onClick={() => onDelete(inv)}><Trash2 className="w-3.5 h-3.5 mr-2" />Delete</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,47 @@
+{
+  "name": "ChartOfAccounts",
+  "type": "object",
+  "properties": {
+    "llc_id": {
+      "type": "string",
+      "description": "LLC this account belongs to"
+    },
+    "code": {
+      "type": "string",
+      "description": "Account code (e.g. 10, 100, 600)"
+    },
+    "name": {
+      "type": "string",
+      "description": "Account name"
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "Asset",
+        "Expense",
+        "Revenue",
+        "Non-Expense"
+      ],
+      "description": "Account type for reporting"
+    },
+    "group": {
+      "type": "string",
+      "description": "Grouping category (Assets, Operations, Labor, etc)"
+    },
+    "notes": {
+      "type": "string",
+      "description": "Contextual notes about account usage"
+    },
+    "active": {
+      "type": "boolean",
+      "default": true
+    }
+  },
+  "required": [
+    "llc_id",
+    "code",
+    "name",
+    "type",
+    "group"
+  ]
+}

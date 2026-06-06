@@ -1,0 +1,61 @@
+/*
+ * Mobile-only style overrides.
+ * Loaded after index.css so these utilities and resets win.
+ * Mobile breakpoint matches Tailwind's `md` (768px) — see MOBILE_CHANGELOG.md.
+ */
+
+@media (max-width: 767px) {
+  /* Kill the iOS / Android grey tap highlight on every interactive element. */
+  a,
+  button,
+  [role="button"],
+  input,
+  textarea,
+  select,
+  label {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Enforce 44x44 minimum tap target on standard buttons.
+     Components that opt out (icon-only ghost buttons inside dense rows) can
+     override with an explicit smaller size at the call site. */
+  button,
+  [role="button"],
+  a.btn,
+  .mobile-tap-target {
+    min-height: 44px;
+  }
+
+  /* Momentum scrolling on iOS for any container that overflows. */
+  .mobile-scroll,
+  main {
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* Default body padding accounts for the bottom tab bar reserved in Layout.
+     Pages that render full-bleed (e.g., camera capture) should reset this. */
+  body {
+    overscroll-behavior-y: contain;
+  }
+}
+
+/*
+ * Safe-area utility classes — usable at any viewport, but only meaningful
+ * on notched devices in standalone PWA mode.
+ *
+ * Each utility maps to a single env(safe-area-inset-*) value. Compose them
+ * with Tailwind's padding/margin utilities via `style={{ ... }}` or with
+ * arbitrary values like `pt-[env(safe-area-inset-top)]` directly.
+ */
+.safe-pt {
+  padding-top: env(safe-area-inset-top);
+}
+.safe-pb {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.safe-pl {
+  padding-left: env(safe-area-inset-left);
+}
+.safe-pr {
+  padding-right: env(safe-area-inset-right);
+}

@@ -1,0 +1,74 @@
+{
+  "name": "HeavyCareAssessment",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "complete"
+      ],
+      "default": "draft"
+    },
+    "completed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "completed_by": {
+      "type": "string"
+    },
+    "total_adl_dependency_score": {
+      "type": "number",
+      "description": "Sum of ADL ratings (0\u201324 scale)"
+    },
+    "skilled_care_hours_per_day": {
+      "type": "number",
+      "description": "Estimated hours of skilled care required daily"
+    },
+    "two_person_transfers_required": {
+      "type": "boolean",
+      "default": false
+    },
+    "wound_care_complexity": {
+      "type": "string",
+      "enum": [
+        "None",
+        "Simple",
+        "Complex",
+        "Requires RN"
+      ]
+    },
+    "behavioral_mgmt_hours_per_day": {
+      "type": "number",
+      "description": "Estimated hours of behavioral management daily"
+    },
+    "equipment_required": {
+      "type": "string",
+      "description": "List of required equipment on site"
+    },
+    "specialized_training_required": {
+      "type": "boolean",
+      "default": false
+    },
+    "specialized_training_details": {
+      "type": "string"
+    },
+    "heavy_care_rate_justification": {
+      "type": "string",
+      "description": "Narrative justifying elevated billing rate"
+    },
+    "recommended_staffing_ratio": {
+      "type": "string"
+    },
+    "physician_order_on_file": {
+      "type": "boolean",
+      "default": false
+    }
+  },
+  "required": [
+    "resident_id"
+  ]
+}

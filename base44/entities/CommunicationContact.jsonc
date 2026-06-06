@@ -1,0 +1,60 @@
+{
+  "name": "CommunicationContact",
+  "type": "object",
+  "properties": {
+    "first_name": {
+      "type": "string"
+    },
+    "last_name": {
+      "type": "string"
+    },
+    "email": {
+      "type": "string",
+      "description": "Primary email address"
+    },
+    "phone": {
+      "type": "string"
+    },
+    "company": {
+      "type": "string",
+      "description": "Company or organization name"
+    },
+    "title": {
+      "type": "string",
+      "description": "Job title"
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Tags for categorizing contacts"
+    },
+    "notes": {
+      "type": "string"
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "manual",
+        "email_inbound",
+        "sms_inbound",
+        "import"
+      ],
+      "default": "manual"
+    },
+    "thread_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Linked CommunicationThread IDs"
+    },
+    "last_activity_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Timestamp of most recent communication activity"
+    }
+  },
+  "required": []
+}

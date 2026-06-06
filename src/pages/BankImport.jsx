@@ -1,0 +1,711 @@
+// CSV import wizard for /bank-import. Routes every parsed row through
+// importBankTransaction so the dedup, sign convention, llc_id resolution,
+// and best-effort autoCodeTransaction are identical to every other
+// ingestion path. Per-account column mappings are persisted to
+// BankAccount.import_mapping_template.
+//
+// Role gate: App Manager OR Accounting Manager (matches the existing
+// /expense-coding access pattern via FunctionalAssignment.assigned_role).
+// Pattern mirrors src/components/PayrollAccessGuard.jsx.
+
+import React, { useMemo, useRef, useState } from "react";
+import { base44 } from "@/api/base44Client";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Upload, ArrowLeft, ArrowRight, CheckCircle2, AlertTriangle,
+  FileText, RotateCcw, Loader2, AlertCircle,
+} from "lucide-react";
+
+import PageHeader from "@/components/PageHeader";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { useToast } from "@/components/ui/use-toast";
+
+import {
+  parseCsvFile,
+  autoDetectTemplate,
+  normalizeRow,
+  buildDedupMap,
+  DATE_FORMAT_CHOICES,
+} from "@/lib/csvImport";
+import ManualBankTransactionDialog from "@/components/finance/ManualBankTransactionDialog";
+import { Plus } from "lucide-react";
+
+// Bank import is a finance-data operation. Tighter than /expense-coding:
+// excludes compliance_manager (audit-only role; reads but doesn't enter data)
+// and it_department (fixes the tool, doesn't operate it). Source of truth for
+// this list is BANK_IMPORT_ROLES in src/lib/permissions.js — keep them in sync.
+// Decision documented in PR #31 follow-up.
+const ALLOWED_ROLES = new Set([
+  "app_manager",
+  "executive_director",
+  "accounting_manager",
+  "resident_services_coordinator",
+]);
+
+const BLANK_MAPPING = {
+  header_row: 1,
+  columns: {
+    transaction_date: "",
+    description: "",
+    amount: "",
+    vendor_name: "",
+    external_id: "",
+    check_number: "",
+  },
+  date_format: "M/d/yyyy",
+  amount_sign_convention: "signed",
+  type_column: null,
+  debit_credit_values: null,
+  status_column: null,
+  skip_status_values: [],
+};
+
+function fmtMoney(n) {
+  if (n === null || n === undefined || !Number.isFinite(n)) return "—";
+  const sign = n < 0 ? "-" : "";
+  return `${sign}$${Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+export default function BankImportPage() {
+  const { toast } = useToast();
+  const qc = useQueryClient();
+
+  // ── Role gate ──────────────────────────────────────────────────────────
+  const { data: gate, isLoading: gateLoading } = useQuery({
+    queryKey: ["my-functional-role"],
+    queryFn: async () => {
+      const me = await base44.auth.me();
+      if (!me?.email) return { role: null, email: null };
+      const a = await base44.entities.FunctionalAssignment.filter({ user_email: me.email });
+      return { role: a?.[0]?.assigned_role || null, email: me.email };
+    },
+  });
+  const authorized = gate?.role && ALLOWED_ROLES.has(gate.role);
+
+  // ── Wizard state ───────────────────────────────────────────────────────
+  // Steps: 1=Account → 2=Upload → 3=Map → 4=Preview → 5=Result
+  const [step, setStep] = useState(1);
+  const [bankAccountId, setBankAccountId] = useState("");
+  const [file, setFile] = useState(null);
+  const [headers, setHeaders] = useState([]);
+  const [rawRows, setRawRows] = useState([]);
+  const [mapping, setMapping] = useState(BLANK_MAPPING);
+  const [parseError, setParseError] = useState(null);
+  const [committing, setCommitting] = useState(false);
+  const [result, setResult] = useState(null);
+  const [manualEntryOpen, setManualEntryOpen] = useState(false);
+  const fileRef = useRef(null);
+
+  // ── BankAccount list (for step 1) ──────────────────────────────────────
+  const { data: bankAccounts = [] } = useQuery({
+    queryKey: ["bank-accounts-active"],
+    queryFn: () => base44.entities.BankAccount.filter({ active: true }),
+    enabled: !!authorized,
+  });
+  const selectedBankAccount = bankAccounts.find(b => b.id === bankAccountId) || null;
+
+  // ── Dedup pre-check (loads on step 4) ─────────────────────────────────
+  const normalized = useMemo(
+    () => rawRows.map(r => normalizeRow(r, mapping)),
+    [rawRows, mapping]
+  );
+
+  const dateRange = useMemo(() => {
+    const dates = normalized.filter(r => r.ok).map(r => r.row.transaction_date);
+    if (!dates.length) return null;
+    dates.sort();
+    return { start: dates[0], end: dates[dates.length - 1] };
+  }, [normalized]);
+
+  const { data: existingForDedup = [] } = useQuery({
+    queryKey: ["bank-transactions", "import-existing", bankAccountId, dateRange?.start, dateRange?.end],
+    queryFn: async () => {
+      if (!bankAccountId || !dateRange) return [];
+      // Pull a window slightly wider than the import range to be safe.
+      // We filter client-side.
+      return base44.entities.BankTransaction.filter({ bank_account_id: bankAccountId }, "", 5000);
+    },
+    enabled: step === 4 && !!bankAccountId && !!dateRange,
+  });
+
+  const dedupMap = useMemo(
+    () => buildDedupMap(existingForDedup, normalized),
+    [existingForDedup, normalized]
+  );
+
+  // ── Step transitions ───────────────────────────────────────────────────
+  function reset() {
+    setStep(1);
+    setBankAccountId("");
+    setFile(null);
+    setHeaders([]);
+    setRawRows([]);
+    setMapping(BLANK_MAPPING);
+    setParseError(null);
+    setResult(null);
+  }
+
+  async function handleFileChosen(f) {
+    setParseError(null);
+    setFile(f);
+    try {
+      const { headers: hh, rows } = await parseCsvFile(f);
+      setHeaders(hh);
+      setRawRows(rows);
+      // Auto-select template based on the BankAccount's bank_name + headers.
+      const auto = autoDetectTemplate(hh, selectedBankAccount?.bank_name);
+      // Prefer a previously-saved mapping if present and shape-compatible.
+      const saved = selectedBankAccount?.import_mapping_template;
+      if (saved && saved.columns && hh.includes(saved.columns.transaction_date)) {
+        setMapping({
+          ...BLANK_MAPPING,
+          ...saved,
+          columns: { ...BLANK_MAPPING.columns, ...(saved.columns || {}) },
+        });
+      } else if (auto) {
+        setMapping({ ...BLANK_MAPPING, ...auto.template });
+      } else {
+        setMapping(BLANK_MAPPING);
+      }
+      setStep(3);
+    } catch (err) {
+      setParseError(err.message || "Failed to parse CSV");
+    }
+  }
+
+  async function commitImport() {
+    if (committing) return;
+    setCommitting(true);
+
+    const eligible = normalized
+      .map((r, idx) => ({ r, idx }))
+      .filter(({ r, idx }) => r.ok && !dedupMap.has(idx));
+
+    let createdCount = 0;
+    const skipped = []; // { reason }
+    const dedupedCount = Array.from(dedupMap.values()).length;
+    const errors = []; // { rowIndex, error }
+
+    // Track skipped (status filter, invalid rows)
+    normalized.forEach((r, i) => {
+      if (!r.ok) skipped.push({ rowIndex: i, reason: r.reason });
+    });
+
+    for (const { r, idx } of eligible) {
+      try {
+        const res = await base44.functions.invoke("importBankTransaction", {
+          bank_account_id: bankAccountId,
+          transaction_date: r.row.transaction_date,
+          amount: r.row.amount,
+          description: r.row.description,
+          vendor_name: r.row.vendor_name,
+          external_id: r.row.external_id,
+          check_number: r.row.check_number,
+        });
+        const data = res?.data ?? res;
+        if (!data?.success) {
+          errors.push({ rowIndex: idx, error: data?.error || "Unknown error" });
+        } else if (data.duplicate) {
+          // Server-side dedup caught one we missed client-side.
+          skipped.push({ rowIndex: idx, reason: "server_dedup" });
+        } else {
+          createdCount += 1;
+        }
+      } catch (err) {
+        errors.push({ rowIndex: idx, error: err?.message || "Network error" });
+      }
+    }
+
+    // Persist mapping memory back to BankAccount on first successful commit.
+    if (createdCount > 0 && selectedBankAccount) {
+      try {
+        await base44.entities.BankAccount.update(bankAccountId, {
+          import_mapping_template: { ...mapping, saved_at: new Date().toISOString() },
+        });
+      } catch {
+        // Non-fatal — just don't save the mapping. Show a warning toast.
+        toast({
+          title: "Mapping not saved",
+          description: "Import succeeded, but could not persist column mapping to this account.",
+          variant: "destructive",
+        });
+      }
+    }
+
+    setResult({
+      createdCount,
+      dedupedCount,
+      skippedCount: skipped.length,
+      errorCount: errors.length,
+      skipped,
+      errors,
+      eligibleCount: eligible.length,
+    });
+    qc.invalidateQueries({ queryKey: ["bank-transactions"] });
+    setCommitting(false);
+    setStep(5);
+  }
+
+  // ── Render gates ───────────────────────────────────────────────────────
+  if (gateLoading) {
+    return (
+      <div className="flex justify-center py-16">
+        <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+  if (!authorized) {
+    return (
+      <div>
+        <PageHeader title="Import Bank Transactions" description="" />
+        <Card className="max-w-lg mx-auto mt-12">
+          <CardContent className="pt-6">
+            <div className="flex flex-col items-center text-center">
+              <AlertCircle className="w-10 h-10 text-destructive mb-4" />
+              <h2 className="text-base font-semibold mb-1">Access Denied</h2>
+              <p className="text-sm text-muted-foreground">
+                Only App Manager or Accounting Manager roles can import bank transactions.
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <PageHeader
+        title="Import Bank Transactions"
+        description="Upload a CSV from Wells Fargo or Chase. Each row routes through the unified import pipeline."
+      >
+        <Button variant="outline" onClick={() => setManualEntryOpen(true)} className="gap-1.5">
+          <Plus className="w-4 h-4" /> Add single transaction
+        </Button>
+      </PageHeader>
+
+      <Stepper step={step} />
+
+      {step === 1 && (
+        <StepBankAccount
+          bankAccounts={bankAccounts}
+          bankAccountId={bankAccountId}
+          setBankAccountId={setBankAccountId}
+          onNext={() => setStep(2)}
+        />
+      )}
+
+      {step === 2 && (
+        <StepUpload
+          bankAccount={selectedBankAccount}
+          file={file}
+          parseError={parseError}
+          fileRef={fileRef}
+          onChoose={handleFileChosen}
+          onBack={() => setStep(1)}
+        />
+      )}
+
+      {step === 3 && (
+        <StepMapping
+          bankAccount={selectedBankAccount}
+          headers={headers}
+          mapping={mapping}
+          setMapping={setMapping}
+          rowsCount={rawRows.length}
+          onBack={() => setStep(2)}
+          onNext={() => setStep(4)}
+        />
+      )}
+
+      {step === 4 && (
+        <StepPreview
+          mapping={mapping}
+          rawRows={rawRows}
+          normalized={normalized}
+          dedupMap={dedupMap}
+          committing={committing}
+          onBack={() => setStep(3)}
+          onCommit={commitImport}
+        />
+      )}
+
+      {step === 5 && (
+        <StepResult
+          result={result}
+          bankAccount={selectedBankAccount}
+          rawRows={rawRows}
+          onAnotherFile={() => {
+            setFile(null);
+            setHeaders([]);
+            setRawRows([]);
+            setResult(null);
+            setStep(2);
+          }}
+          onReset={reset}
+        />
+      )}
+
+      <ManualBankTransactionDialog
+        open={manualEntryOpen}
+        onOpenChange={setManualEntryOpen}
+      />
+    </div>
+  );
+}
+
+// ─── Step components ──────────────────────────────────────────────────────
+
+function Stepper({ step }) {
+  const labels = ["Account", "Upload", "Map", "Preview", "Result"];
+  return (
+    <div className="flex items-center gap-2 mb-6 text-xs">
+      {labels.map((label, idx) => {
+        const n = idx + 1;
+        const active = n === step;
+        const done = n < step;
+        return (
+          <React.Fragment key={label}>
+            <div className={`flex items-center gap-1.5 ${active ? "font-semibold text-foreground" : done ? "text-muted-foreground" : "text-muted-foreground/50"}`}>
+              <div className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] ${active ? "bg-primary text-primary-foreground" : done ? "bg-emerald-100 text-emerald-700" : "bg-muted text-muted-foreground"}`}>
+                {done ? <CheckCircle2 className="w-3 h-3" /> : n}
+              </div>
+              {label}
+            </div>
+            {n < labels.length && <span className="text-muted-foreground/30">›</span>}
+          </React.Fragment>
+        );
+      })}
+    </div>
+  );
+}
+
+function StepBankAccount({ bankAccounts, bankAccountId, setBankAccountId, onNext }) {
+  const sorted = [...bankAccounts].sort((a, b) => (a.account_name || "").localeCompare(b.account_name || ""));
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">1. Choose bank account</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <p className="text-sm text-muted-foreground">
+          The CSV must belong to the bank account selected here. The transaction's LLC will be inherited from this account.
+        </p>
+        <div>
+          <Label>Bank account</Label>
+          <Select value={bankAccountId} onValueChange={setBankAccountId}>
+            <SelectTrigger className="mt-1.5">
+              <SelectValue placeholder="Pick an account…" />
+            </SelectTrigger>
+            <SelectContent>
+              {sorted.map(b => (
+                <SelectItem key={b.id} value={b.id}>
+                  {b.account_name} — {b.bank_name} • ····{b.last_four || "????"}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex justify-end">
+          <Button disabled={!bankAccountId} onClick={onNext} className="gap-1.5">
+            Next <ArrowRight className="w-4 h-4" />
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function StepUpload({ bankAccount, file, parseError, fileRef, onChoose, onBack }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">2. Upload CSV</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <p className="text-sm text-muted-foreground">
+          Importing into <strong>{bankAccount?.account_name}</strong> ({bankAccount?.bank_name}). CSV only at launch — OFX/QFX will come later.
+        </p>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".csv,text/csv"
+          className="hidden"
+          onChange={e => {
+            const f = e.target.files?.[0];
+            if (f) onChoose(f);
+          }}
+        />
+        <div className="border-2 border-dashed border-muted-foreground/30 rounded-lg p-8 flex flex-col items-center text-center">
+          <Upload className="w-8 h-8 text-muted-foreground mb-2" />
+          <p className="text-sm text-muted-foreground mb-3">
+            {file ? `Selected: ${file.name} (${Math.round(file.size / 1024)} KB)` : "Drop a CSV here or click to choose"}
+          </p>
+          <Button variant="outline" onClick={() => fileRef.current?.click()}>
+            Choose file
+          </Button>
+        </div>
+        {parseError && (
+          <Alert variant="destructive">
+            <AlertDescription>{parseError}</AlertDescription>
+          </Alert>
+        )}
+        <div className="flex justify-between">
+          <Button variant="outline" onClick={onBack} className="gap-1.5">
+            <ArrowLeft className="w-4 h-4" /> Back
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function StepMapping({ bankAccount, headers, mapping, setMapping, rowsCount, onBack, onNext }) {
+  const setColumn = (field, value) => {
+    setMapping(prev => ({ ...prev, columns: { ...prev.columns, [field]: value } }));
+  };
+  const setField = (field, value) => {
+    setMapping(prev => ({ ...prev, [field]: value }));
+  };
+  const setSkipStatus = (csv) => {
+    const arr = csv.split(",").map(s => s.trim()).filter(Boolean);
+    setMapping(prev => ({ ...prev, skip_status_values: arr }));
+  };
+
+  const optionList = ["", ...headers];
+  const required_ok = mapping.columns.transaction_date && mapping.columns.description && mapping.columns.amount;
+  const sign = mapping.amount_sign_convention || "signed";
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">3. Map columns</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        <p className="text-sm text-muted-foreground">
+          Detected {headers.length} column{headers.length === 1 ? "" : "s"} in {rowsCount} row{rowsCount === 1 ? "" : "s"}. Pick which CSV column maps to each field. Saved mapping will auto-populate next time you import for <strong>{bankAccount?.account_name}</strong>.
+        </p>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <ColumnPicker label="Transaction date *" value={mapping.columns.transaction_date} options={optionList} onChange={v => setColumn("transaction_date", v)} />
+          <ColumnPicker label="Description *" value={mapping.columns.description} options={optionList} onChange={v => setColumn("description", v)} />
+          <ColumnPicker label="Amount *" value={mapping.columns.amount} options={optionList} onChange={v => setColumn("amount", v)} />
+          <div>
+            <Label>Date format</Label>
+            <Select value={mapping.date_format} onValueChange={v => setField("date_format", v)}>
+              <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {DATE_FORMAT_CHOICES.map(c => <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <ColumnPicker label="Vendor name (optional)" value={mapping.columns.vendor_name} options={optionList} onChange={v => setColumn("vendor_name", v || null)} />
+          <ColumnPicker label="External id (optional)" value={mapping.columns.external_id} options={optionList} onChange={v => setColumn("external_id", v || null)} />
+          <ColumnPicker label="Check # (optional)" value={mapping.columns.check_number} options={optionList} onChange={v => setColumn("check_number", v || null)} />
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t">
+          <div>
+            <Label>Amount sign convention</Label>
+            <Select value={sign} onValueChange={v => setField("amount_sign_convention", v)}>
+              <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="signed">Signed (positive = inflow, negative = outflow)</SelectItem>
+                <SelectItem value="abs_with_type">Absolute + Type column</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          {sign === "abs_with_type" && (
+            <>
+              <ColumnPicker label="Type column" value={mapping.type_column || ""} options={optionList} onChange={v => setField("type_column", v || null)} />
+              <div>
+                <Label>Debit value (outflow)</Label>
+                <Input className="mt-1" value={mapping.debit_credit_values?.debit || ""}
+                  onChange={e => setField("debit_credit_values", { ...(mapping.debit_credit_values || {}), debit: e.target.value })} placeholder="e.g. DEBIT" />
+              </div>
+              <div>
+                <Label>Credit value (inflow)</Label>
+                <Input className="mt-1" value={mapping.debit_credit_values?.credit || ""}
+                  onChange={e => setField("debit_credit_values", { ...(mapping.debit_credit_values || {}), credit: e.target.value })} placeholder="e.g. CREDIT" />
+              </div>
+            </>
+          )}
+          <ColumnPicker label="Status column (for skip filter)" value={mapping.status_column || ""} options={optionList} onChange={v => setField("status_column", v || null)} />
+          <div>
+            <Label>Skip rows where status is one of (comma-separated)</Label>
+            <Input className="mt-1" value={(mapping.skip_status_values || []).join(", ")} onChange={e => setSkipStatus(e.target.value)} placeholder="Pending" />
+            <p className="text-xs text-muted-foreground mt-1">Default: Pending rows are skipped (they may change before posting).</p>
+          </div>
+        </div>
+
+        <div className="flex justify-between pt-2">
+          <Button variant="outline" onClick={onBack} className="gap-1.5"><ArrowLeft className="w-4 h-4" /> Back</Button>
+          <Button onClick={onNext} disabled={!required_ok} className="gap-1.5">
+            Preview <ArrowRight className="w-4 h-4" />
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function ColumnPicker({ label, value, options, onChange }) {
+  return (
+    <div>
+      <Label>{label}</Label>
+      <Select value={value || "__none__"} onValueChange={v => onChange(v === "__none__" ? "" : v)}>
+        <SelectTrigger className="mt-1"><SelectValue placeholder="—" /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="__none__">— (none)</SelectItem>
+          {options.filter(Boolean).map(o => <SelectItem key={o} value={o}>{o}</SelectItem>)}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
+function StepPreview({ mapping, rawRows, normalized, dedupMap, committing, onBack, onCommit }) {
+  const okCount = normalized.filter(r => r.ok).length;
+  const skipCount = normalized.length - okCount;
+  const dupCount = dedupMap.size;
+  const eligible = okCount - dupCount;
+  const showSample = rawRows.slice(0, 25);
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">4. Preview &amp; commit</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <SummaryStat label="Parsed rows" value={normalized.length} />
+          <SummaryStat label="Will import" value={eligible} positive />
+          <SummaryStat label="Already in CRM (skipped)" value={dupCount} muted />
+          <SummaryStat label="Skipped / invalid" value={skipCount} muted />
+        </div>
+
+        <div className="border rounded-md overflow-hidden">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="w-10">#</TableHead>
+                <TableHead>Date</TableHead>
+                <TableHead className="text-right">Amount</TableHead>
+                <TableHead>Description</TableHead>
+                <TableHead>Status</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {showSample.map((rawRow, idx) => {
+                const r = normalized[idx];
+                const isDup = dedupMap.has(idx);
+                return (
+                  <TableRow key={idx} className={!r.ok ? "bg-amber-50/40" : isDup ? "bg-muted/40" : ""}>
+                    <TableCell className="text-xs text-muted-foreground">{idx + 1}</TableCell>
+                    <TableCell className="text-xs">{r.ok ? r.row.transaction_date : "—"}</TableCell>
+                    <TableCell className="text-right text-xs font-mono">{r.ok ? fmtMoney(r.row.amount) : "—"}</TableCell>
+                    <TableCell className="text-xs max-w-md truncate">{r.ok ? r.row.description : (rawRow[mapping.columns?.description] || "(unparseable row)")}</TableCell>
+                    <TableCell className="text-xs">
+                      {!r.ok ? (
+                        <Badge variant="outline" className="text-[10px] bg-amber-50 text-amber-800 border-amber-200">{r.reason}</Badge>
+                      ) : isDup ? (
+                        <Badge variant="outline" className="text-[10px]">Already imported</Badge>
+                      ) : (
+                        <Badge variant="outline" className="text-[10px] bg-emerald-50 text-emerald-700 border-emerald-200">Will import</Badge>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+              {rawRows.length > showSample.length && (
+                <TableRow><TableCell colSpan={5} className="text-xs text-muted-foreground text-center py-2">…and {rawRows.length - showSample.length} more rows</TableCell></TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </div>
+
+        <Alert className="bg-blue-50 border-blue-200">
+          <AlertDescription className="text-blue-900 text-xs">
+            Each row routes through <code>importBankTransaction</code>. Server-side dedup is the authority — the count above is a UX hint. Imported rows land with status <code>pending_coding</code>.
+          </AlertDescription>
+        </Alert>
+
+        <div className="flex justify-between">
+          <Button variant="outline" onClick={onBack} className="gap-1.5" disabled={committing}>
+            <ArrowLeft className="w-4 h-4" /> Back
+          </Button>
+          <Button onClick={onCommit} disabled={committing || eligible === 0} className="gap-1.5">
+            {committing ? <><Loader2 className="w-4 h-4 animate-spin" /> Importing…</> : <>Commit import ({eligible})</>}
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function SummaryStat({ label, value, positive, muted }) {
+  return (
+    <div className={`p-3 rounded-md border ${positive ? "bg-emerald-50 border-emerald-200" : muted ? "bg-muted/30" : ""}`}>
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <p className={`text-lg font-bold ${positive ? "text-emerald-700" : ""}`}>{value}</p>
+    </div>
+  );
+}
+
+function StepResult({ result, bankAccount, onAnotherFile, onReset }) {
+  if (!result) return null;
+  const everythingClean = result.errorCount === 0;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">
+          {everythingClean
+            ? <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+            : <AlertTriangle className="w-5 h-5 text-amber-600" />}
+          5. Import result
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          <SummaryStat label="Created" value={result.createdCount} positive />
+          <SummaryStat label="Already in CRM" value={result.dedupedCount} muted />
+          <SummaryStat label="Skipped / invalid" value={result.skippedCount} muted />
+          <SummaryStat label="Errors" value={result.errorCount} muted={result.errorCount === 0} />
+        </div>
+
+        {result.errors.length > 0 && (
+          <Alert variant="destructive">
+            <AlertDescription className="space-y-1 text-xs">
+              <p className="font-semibold">{result.errors.length} row{result.errors.length === 1 ? "" : "s"} failed:</p>
+              <ul className="list-disc pl-5">
+                {result.errors.slice(0, 8).map((e, i) => (
+                  <li key={i}>row {e.rowIndex + 1}: {e.error}</li>
+                ))}
+                {result.errors.length > 8 && <li>…and {result.errors.length - 8} more</li>}
+              </ul>
+            </AlertDescription>
+          </Alert>
+        )}
+
+        <p className="text-sm text-muted-foreground">
+          Newly-imported rows are visible at <a href="/transaction-reconciliation" className="underline">/transaction-reconciliation</a> for <strong>{bankAccount?.account_name}</strong>'s LLC, and at <a href="/expense-coding" className="underline">/expense-coding</a> for category assignment.
+        </p>
+
+        <div className="flex gap-2 justify-end">
+          <Button variant="outline" onClick={onReset} className="gap-1.5"><RotateCcw className="w-4 h-4" /> Start over</Button>
+          <Button variant="outline" onClick={onAnotherFile} className="gap-1.5"><FileText className="w-4 h-4" /> Import another file</Button>
+          <Button asChild>
+            <a href="/expense-coding">Code now <ArrowRight className="w-4 h-4 ml-1.5 inline" /></a>
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}

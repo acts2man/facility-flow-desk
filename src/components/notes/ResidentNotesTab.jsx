@@ -1,0 +1,325 @@
+import React, { useState, useMemo } from "react";
+import { base44 } from "@/api/base44Client";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useAuth } from "@/lib/AuthContext";
+import { useToast } from "@/components/ui/use-toast";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { visibleNoteTypes, writableNoteTypes, canSoftDeleteNote } from "@/lib/notesAccess";
+import NoteComposer from "./NoteComposer";
+import NoteFeed from "./NoteFeed";
+import FollowUpCompletionModal from "./FollowUpCompletionModal";
+import FollowUpSnoozeModal from "./FollowUpSnoozeModal";
+import ReassignModal from "./ReassignModal";
+
+const PIN_CAP = 5;
+
+/**
+ * Resident Notes tab — composer + feed + follow-up action modals.
+ * RBAC: only types the user may read are shown in the feed/filter; only types the
+ * user may write appear as composer chips. `focusNoteId` deep-links to a note.
+ */
+export default function ResidentNotesTab({ residentId, focusNoteId }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const { actualUser, actualFunctionalRole } = useAuth();
+  const role = actualFunctionalRole;
+  const currentUserId = actualUser?.id;
+
+  const visibleTypes = useMemo(() => visibleNoteTypes(role), [role]);
+  const writableTypes = useMemo(() => writableNoteTypes(role), [role]);
+
+  const [filterType, setFilterType] = useState("all");
+  const [completionState, setCompletionState] = useState(null); // { note, followUp }
+  const [snoozeState, setSnoozeState] = useState(null);
+  const [reassignState, setReassignState] = useState(null);
+  const [pinWarn, setPinWarn] = useState(null); // pending note payload awaiting override
+  const [deleteTarget, setDeleteTarget] = useState(null);
+
+  // ── Data ────────────────────────────────────────────────────────────────────
+  const { data: allNotes = [], isLoading } = useQuery({
+    queryKey: ["resident-notes", residentId],
+    queryFn: () => base44.entities.ResidentNote.filter({ resident_id: residentId }, "-created_date", 500),
+    enabled: !!residentId,
+  });
+
+  const { data: allFollowUps = [] } = useQuery({
+    queryKey: ["resident-note-followups", residentId],
+    queryFn: () => base44.entities.NoteFollowUp.filter({ resident_id: residentId }, "-created_date", 500),
+    enabled: !!residentId,
+  });
+
+  const { data: assignableUsers = [] } = useQuery({
+    queryKey: ["assignable-note-users"],
+    queryFn: () => base44.functions.invoke("listAssignableNoteUsers", {}).then(r => r.data?.users || []).catch(() => []),
+  });
+
+  // Active (non-deleted) notes the user may read.
+  const notes = useMemo(
+    () => allNotes.filter(n => !n.deleted_at && visibleTypes.includes(n.note_type)),
+    [allNotes, visibleTypes]
+  );
+
+  // Latest open (or most recent) follow-up per note.
+  const followUpsByNote = useMemo(() => {
+    const map = {};
+    for (const fu of allFollowUps) {
+      if (fu.deleted_at) continue;
+      const existing = map[fu.note_id];
+      if (!existing) { map[fu.note_id] = fu; continue; }
+      // Prefer open over completed/cancelled; otherwise newest.
+      const better = (fu.status === "open" && existing.status !== "open") ||
+        (fu.status === existing.status && new Date(fu.created_date || 0) > new Date(existing.created_date || 0));
+      if (better) map[fu.note_id] = fu;
+    }
+    return map;
+  }, [allFollowUps]);
+
+  const userMap = useMemo(
+    () => Object.fromEntries(assignableUsers.map(u => [u.id, u])),
+    [assignableUsers]
+  );
+
+  const pinnedCount = useMemo(() => notes.filter(n => n.pinned).length, [notes]);
+
+  // ── Create note (+ optional follow-up) ───────────────────────────────────────
+  const createMutation = useMutation({
+    mutationFn: async (payload) => {
+      const note = await base44.entities.ResidentNote.create({
+        resident_id: residentId,
+        llc_id: payload.llc_id ?? null,
+        note_type: payload.note_type,
+        body: payload.body,
+        author_user_id: currentUserId,
+        author_role: role || null,
+        pinned: !!payload.pinned,
+        attachments: payload.attachments || [],
+        thread: [],
+      });
+      if (payload.followUp) {
+        await base44.entities.NoteFollowUp.create({
+          note_id: note.id,
+          resident_id: residentId,
+          llc_id: payload.llc_id ?? null,
+          assigned_to_user_id: payload.followUp.assigned_to_user_id,
+          assigned_by_user_id: currentUserId,
+          due_date: payload.followUp.due_date,
+          status: "open",
+          snooze_count: 0,
+          snooze_history: [],
+        });
+      }
+      return note;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["resident-notes", residentId] });
+      qc.invalidateQueries({ queryKey: ["resident-note-followups", residentId] });
+      toast({ title: "Note added" });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const handleSubmit = (payload) => {
+    // Pin cap friction (soft): warn on the 6th pin.
+    if (payload.pinned && pinnedCount >= PIN_CAP) {
+      setPinWarn(payload);
+      return;
+    }
+    createMutation.mutate(payload);
+  };
+
+  // ── Follow-up actions ────────────────────────────────────────────────────────
+  const completeMutation = useMutation({
+    mutationFn: ({ follow_up_id, completion_reply }) =>
+      base44.functions.invoke("completeFollowUp", { follow_up_id, completion_reply }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["resident-notes", residentId] });
+      qc.invalidateQueries({ queryKey: ["resident-note-followups", residentId] });
+      setCompletionState(null);
+      toast({ title: "Follow-up completed" });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const snoozeMutation = useMutation({
+    mutationFn: ({ follow_up_id, new_due_date, reason_code, reason_text }) =>
+      base44.functions.invoke("snoozeFollowUp", { follow_up_id, new_due_date, reason_code, reason_text })
+        .then(r => { if (r.data?.error) throw new Error(r.data.error); return r; }),
+    onSuccess: (r) => {
+      qc.invalidateQueries({ queryKey: ["resident-note-followups", residentId] });
+      setSnoozeState(null);
+      toast({ title: r.data?.notified_author ? "Snoozed — author notified" : "Follow-up snoozed" });
+    },
+    onError: (err) => {
+      const msg = err.message || "";
+      if (msg.includes("manager_approval_required")) {
+        toast({ title: "Manager approval required", description: "Request approval to snooze again.", variant: "destructive" });
+      } else if (msg.includes("max_snoozes")) {
+        toast({ title: "Snooze limit reached", variant: "destructive" });
+      } else {
+        toast({ title: "Error", description: msg, variant: "destructive" });
+      }
+    },
+  });
+
+  const requestApprovalMutation = useMutation({
+    mutationFn: ({ follow_up_id }) => base44.functions.invoke("requestSnoozeApproval", { follow_up_id }),
+    onSuccess: () => {
+      setSnoozeState(null);
+      toast({ title: "Approval requested", description: "A manager has been notified." });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const reassignMutation = useMutation({
+    mutationFn: ({ follow_up_id, new_assignee_user_id }) =>
+      base44.functions.invoke("reassignFollowUp", { follow_up_id, new_assignee_user_id })
+        .then(r => { if (r.data?.error) throw new Error(r.data.error); return r; }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["resident-note-followups", residentId] });
+      setReassignState(null);
+      setCompletionState(null);
+      toast({ title: "Follow-up reassigned" });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: ({ note_id }) => base44.functions.invoke("softDeleteNote", { note_id })
+      .then(r => { if (r.data?.error) throw new Error(r.data.error); return r; }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["resident-notes", residentId] });
+      qc.invalidateQueries({ queryKey: ["resident-note-followups", residentId] });
+      setDeleteTarget(null);
+      toast({ title: "Note deleted" });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const canDeleteNote = (note) => canSoftDeleteNote(role, note, currentUserId);
+
+  const openFollowUp = (note, followUp) => {
+    if (followUp.status !== "open") return; // completed/cancelled are read-only
+    setCompletionState({ note, followUp });
+  };
+
+  // ── No-access guard (defensive; tab is hidden upstream for placement_agent) ──
+  if (visibleTypes.length === 0) {
+    return (
+      <div className="text-center py-10 text-muted-foreground text-sm border border-dashed rounded-lg">
+        You don't have access to notes for this resident.
+      </div>
+    );
+  }
+
+  const noteForCompletion = completionState?.note;
+  const followUpForActions = completionState?.followUp || snoozeState?.followUp || reassignState?.followUp;
+  const authorName = noteForCompletion ? (userMap[noteForCompletion.author_user_id]?.full_name || "the note author") : "the note author";
+
+  return (
+    <div className="space-y-4">
+      {writableTypes.length > 0 && (
+        <NoteComposer
+          residentId={residentId}
+          writableTypes={writableTypes}
+          users={assignableUsers}
+          currentUserId={currentUserId}
+          onSubmit={handleSubmit}
+          submitting={createMutation.isPending}
+        />
+      )}
+
+      {isLoading ? (
+        <div className="flex justify-center py-8"><div className="w-5 h-5 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>
+      ) : (
+        <NoteFeed
+          notes={notes}
+          followUpsByNote={followUpsByNote}
+          userMap={userMap}
+          visibleTypes={visibleTypes}
+          filterType={filterType}
+          onFilterChange={setFilterType}
+          canDeleteNote={canDeleteNote}
+          onOpenFollowUp={openFollowUp}
+          onDeleteNote={setDeleteTarget}
+          focusNoteId={focusNoteId}
+        />
+      )}
+
+      {/* Completion modal */}
+      <FollowUpCompletionModal
+        open={!!completionState}
+        onOpenChange={(v) => { if (!v) setCompletionState(null); }}
+        note={noteForCompletion}
+        followUp={completionState?.followUp}
+        busy={completeMutation.isPending}
+        onComplete={(reply) => completeMutation.mutate({ follow_up_id: completionState.followUp.id, completion_reply: reply })}
+        onSnooze={() => { setSnoozeState({ note: completionState.note, followUp: completionState.followUp }); setCompletionState(null); }}
+        onReassign={() => { setReassignState({ note: completionState.note, followUp: completionState.followUp }); setCompletionState(null); }}
+      />
+
+      {/* Snooze modal */}
+      <FollowUpSnoozeModal
+        open={!!snoozeState}
+        onOpenChange={(v) => { if (!v) setSnoozeState(null); }}
+        followUp={snoozeState?.followUp}
+        authorName={snoozeState ? (userMap[snoozeState.note?.author_user_id]?.full_name || "the note author") : authorName}
+        busy={snoozeMutation.isPending || requestApprovalMutation.isPending}
+        onSnooze={(payload) => snoozeMutation.mutate({ follow_up_id: snoozeState.followUp.id, ...payload })}
+        onRequestApproval={() => requestApprovalMutation.mutate({ follow_up_id: snoozeState.followUp.id })}
+      />
+
+      {/* Reassign modal */}
+      <ReassignModal
+        open={!!reassignState}
+        onOpenChange={(v) => { if (!v) setReassignState(null); }}
+        noteType={reassignState?.note?.note_type}
+        users={assignableUsers}
+        currentAssigneeId={reassignState?.followUp?.assigned_to_user_id}
+        busy={reassignMutation.isPending}
+        onReassign={(newAssignee) => reassignMutation.mutate({ follow_up_id: reassignState.followUp.id, new_assignee_user_id: newAssignee })}
+      />
+
+      {/* Pin cap friction */}
+      <AlertDialog open={!!pinWarn} onOpenChange={(v) => { if (!v) setPinWarn(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>This resident already has {PIN_CAP} pinned notes</AlertDialogTitle>
+            <AlertDialogDescription>
+              Pinning more than {PIN_CAP} notes can clutter the top of the feed. Unpin one first, or proceed anyway.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { createMutation.mutate(pinWarn); setPinWarn(null); }}>
+              Pin anyway
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Delete confirm */}
+      <AlertDialog open={!!deleteTarget} onOpenChange={(v) => { if (!v) setDeleteTarget(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this note?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The note will be hidden from the feed. Open follow-ups on it will be cancelled. This is a soft delete.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={() => deleteMutation.mutate({ note_id: deleteTarget.id })}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}

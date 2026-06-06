@@ -1,0 +1,694 @@
+import React, { useState, useMemo } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { format, parseISO, differenceInDays } from "date-fns";
+import { AlertTriangle, AlertCircle, Info, CheckCircle2, ChevronRight, FileX, Code2, Clock, Trash2 } from "lucide-react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import PageHeader from "@/components/PageHeader";
+import { useToast } from "@/components/ui/use-toast";
+import { safeFormat } from "@/lib/financeUtils";
+import CollectionCaseActionModal from "@/components/alerts/CollectionCaseActionModal";
+
+const SEVERITY_CONFIG = {
+  critical: { icon: AlertCircle, color: "text-red-600", bg: "bg-red-50", badge: "bg-red-100 text-red-700" },
+  warning: { icon: AlertTriangle, color: "text-yellow-600", bg: "bg-yellow-50", badge: "bg-yellow-100 text-yellow-700" },
+  info: { icon: Info, color: "text-blue-600", bg: "bg-blue-50", badge: "bg-blue-100 text-blue-700" },
+};
+
+const CATEGORY_LABELS = {
+  billing: "Billing",
+  compliance: "Compliance",
+  insurance: "Insurance",
+  placement: "Placement",
+  system: "System",
+  finance: "Finance",
+};
+
+const fmt = (n) => "$" + (n || 0).toLocaleString("en-US", { minimumFractionDigits: 2 });
+
+export default function AlertCenter() {
+  const { user, functionalRole } = useAuth();
+  const navigate = useNavigate();
+  const { toast } = useToast();
+  const qc = useQueryClient();
+  const isAdmin = user?.role === "admin";
+  const today = new Date();
+  const [searchParams] = useSearchParams();
+
+  const [filterCategory, setFilterCategory] = useState(() => searchParams.get("category") || "all");
+  const [showResolved, setShowResolved] = useState(false);
+  const [filterSeverity, setFilterSeverity] = useState("all");
+  const [collectionModalOpen, setCollectionModalOpen] = useState(false);
+  const [selectedCollectionCase, setSelectedCollectionCase] = useState(null);
+  const [confirmResolveOpen, setConfirmResolveOpen] = useState(false);
+  const [pendingResolveAlert, setPendingResolveAlert] = useState(null);
+  const [confirmClearAllOpen, setConfirmClearAllOpen] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
+
+  // Sync URL param with filter state
+  React.useEffect(() => {
+    const categoryParam = searchParams.get("category") || "all";
+    setFilterCategory(categoryParam);
+  }, [searchParams]);
+
+  // Fetch all system alerts
+  const { data: systemAlerts = [], isLoading: systemAlertsLoading } = useQuery({
+    queryKey: ["system-alerts-full"],
+    queryFn: async () => {
+      const all = await base44.entities.SystemAlert.list("-triggered_at", 1000);
+      if (isAdmin) return all;
+      return all.filter(a => !a.assigned_role || a.assigned_role === functionalRole);
+    },
+    staleTime: 15000,
+  });
+
+  // Fetch finance data for Finance Alerts category
+  const { data: invoices = [] } = useQuery({
+    queryKey: ["accounting-invoices", "all"],
+    queryFn: () => base44.entities.AccountingInvoice.list("-date", 2000),
+  });
+  const { data: transactions = [] } = useQuery({
+    queryKey: ["bank-transactions", "all"],
+    queryFn: () => base44.entities.BankTransaction.list("", 5000),
+  });
+  const { data: collectionCases = [] } = useQuery({
+    queryKey: ["collection-cases", "all"],
+    queryFn: () => base44.entities.CollectionCase.list("-created_date", 500),
+  });
+
+  // Fetch residents for name resolution
+  const { data: residents = [], isLoading: residentsLoading } = useQuery({
+    queryKey: ["residents", "all"],
+    queryFn: () => base44.entities.Resident.list(),
+  });
+
+  // Fetch billing profiles and payer aliases for recuperative tracking
+  const { data: billingProfiles = [], isLoading: billingProfilesLoading } = useQuery({
+    queryKey: ["billing-profiles-all"],
+    queryFn: () => base44.entities.BillingProfile.list("", 2000),
+  });
+
+  const isLoading = systemAlertsLoading || residentsLoading || billingProfilesLoading;
+
+  const { data: payerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases"],
+    queryFn: () => base44.entities.PayerAlias.list("", 500),
+  });
+
+  const residentMap = useMemo(() => Object.fromEntries(residents.map(r => [r.id, r])), [residents]);
+
+  // Compute recuperative tracking alerts
+  const recuperativeAlerts = useMemo(() => {
+    const alerts = [];
+    billingProfiles.forEach(profile => {
+      if (!profile.payer_alias_id) return;
+      const payer = payerAliases.find(p => p.id === profile.payer_alias_id);
+      const isRecup = payer?.canonical?.toLowerCase().includes("recuperative");
+      if (!isRecup) return;
+      if (profile.status !== "active" || profile.recoup_start_date) return;
+      
+      const startDate = parseISO(profile.start_date);
+      const daysSinceStart = differenceInDays(today, startDate);
+      if (daysSinceStart >= 90) {
+        const resident = residentMap[profile.resident_id];
+        alerts.push({
+          id: `recup-${profile.id}`,
+          title: resident ? `${resident.first_name} ${resident.last_name} — MC Recup 90+ days` : "MC Recup 90+ days",
+          description: resident ? `${daysSinceStart} days since recuperative start. Plan transition to Long-Term or discharge.` : "",
+          severity: "critical",
+          alert_domain: "billing",
+          resident_id: profile.resident_id,
+          triggered_at: new Date().toISOString(),
+          isRecuperativeTracking: true,
+        });
+      }
+    });
+    return alerts;
+  }, [billingProfiles, residentMap, today]);
+
+  // Merge recuperative tracking alerts with system alerts
+  const allAlerts = useMemo(() => [...systemAlerts, ...recuperativeAlerts], [systemAlerts, recuperativeAlerts]);
+
+  // Compute finance alerts
+  const overdueInvoices = useMemo(() =>
+    invoices.filter(inv => {
+      if (inv.status === "paid" || inv.status === "void") return false;
+      if (!inv.due_date) return false;
+      return differenceInDays(today, parseISO(inv.due_date)) > 0;
+    }).sort((a, b) => (a.due_date || "").localeCompare(b.due_date || "")),
+    [invoices]
+  );
+
+  const uncategorized = useMemo(() =>
+    transactions.filter(t => t.status === "pending_coding"),
+    [transactions]
+  );
+
+  const missingReceipts = useMemo(() =>
+    transactions.filter(t => t.status === "coded" && !t.receipt_url),
+    [transactions]
+  );
+
+  const staleCases = useMemo(() =>
+    collectionCases.filter(c => {
+      if (c.status === "closed" || c.status === "resolved") return false;
+      if (!c.last_attempt_date) return true;
+      return differenceInDays(today, parseISO(c.last_attempt_date)) >= 7;
+    }),
+    [collectionCases]
+  );
+
+  const financeAlertCount = overdueInvoices.length + uncategorized.length + missingReceipts.length + staleCases.length;
+
+  // Filter alerts — separate system alerts from finance alerts
+  const filteredAlerts = useMemo(() => {
+    let systemFiltered = showResolved
+      ? allAlerts.filter(a => a.resolved_at)
+      : allAlerts.filter(a => !a.resolved_at);
+
+    if (filterCategory !== "all" && filterCategory !== "finance") {
+      systemFiltered = systemFiltered.filter(a => a.alert_domain === filterCategory);
+    }
+
+    if (filterSeverity !== "all") {
+      systemFiltered = systemFiltered.filter(a => a.severity === filterSeverity);
+    }
+
+    return systemFiltered.sort((a, b) => (b.triggered_at || "").localeCompare(a.triggered_at || ""));
+  }, [allAlerts, showResolved, filterCategory, filterSeverity]);
+
+  // Summary counts — count unresolved system & recuperative alerts only (finance is separate lookup)
+  const summaryData = useMemo(() => {
+    const unresolvedAlerts = allAlerts.filter(a => !a.resolved_at);
+    const resolvedAlerts = allAlerts.filter(a => a.resolved_at);
+    
+    return {
+      critical: unresolvedAlerts.filter(a => a.severity === "critical").length,
+      warning: unresolvedAlerts.filter(a => a.severity === "warning").length,
+      info: unresolvedAlerts.filter(a => a.severity === "info").length,
+      resolvedToday: resolvedAlerts.filter(a => new Date(a.resolved_at).toDateString() === new Date().toDateString()).length,
+    };
+  }, [allAlerts]);
+
+  // Resolve alert mutation
+  const resolveMutation = useMutation({
+    mutationFn: (alertId) =>
+      base44.entities.SystemAlert.update(alertId, {
+        resolved_at: new Date().toISOString(),
+        resolved_by: user?.email,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["system-alerts-full"] });
+      qc.invalidateQueries({ queryKey: ["system-alerts"] });
+      toast({ title: "Alert resolved" });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const handleResolveAlert = (alert) => {
+    const alertType = alert.alert_type;
+
+    // Overdue invoices — route to billing
+    if (alertType === 'overdue_invoice' || (alert.alert_domain === 'billing' && alert.invoice_id)) {
+      navigate(`/residents/${alert.resident_id}?tab=billing`);
+      return;
+    }
+
+    // Collection case stale — open modal
+    if (alertType === 'collection_case_stale' || alertType === 'collection_overdue') {
+      const collectionCase = collectionCases.find(c => c.id === alert.context_key);
+      if (collectionCase) {
+        setSelectedCollectionCase(collectionCase);
+        setCollectionModalOpen(true);
+      }
+      return;
+    }
+
+    // Pending activation — route to activation wizard
+    if (alertType === 'pending_activation') {
+      navigate(`/activation/${alert.resident_id}`);
+      return;
+    }
+
+    // PCP bypass/override — route to resident with PCP section
+    if (alertType === 'pcp_bypass' || alertType === 'pcp_override') {
+      navigate(`/residents/${alert.resident_id}#pcp-section`);
+      return;
+    }
+
+    // Recuperative, billing profile, secondary issues — route to billing
+    if (alertType === 'recuperative_exceeded' || alertType === 'missing_billing_profile' || alertType === 'secondary_without_primary') {
+      navigate(`/residents/${alert.resident_id}?tab=billing`);
+      return;
+    }
+
+    // All other alert types — show confirmation dialog
+    setPendingResolveAlert(alert);
+    setConfirmResolveOpen(true);
+  };
+
+  const handleClearAll = async () => {
+    setClearingAll(true);
+    try {
+      // Delete all unresolved system alerts currently visible
+      const toDelete = filteredAlerts.filter(a => !a.isRecuperativeTracking && !a.resolved_at);
+      await Promise.all(toDelete.map(a => base44.entities.SystemAlert.delete(a.id)));
+      qc.invalidateQueries({ queryKey: ["system-alerts-full"] });
+      qc.invalidateQueries({ queryKey: ["system-alerts"] });
+      toast({ title: `Cleared ${toDelete.length} alert${toDelete.length !== 1 ? "s" : ""}` });
+    } catch (err) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setClearingAll(false);
+      setConfirmClearAllOpen(false);
+    }
+  };
+
+  const handleAlertAction = (alert) => {
+    if (alert.action_url) {
+      navigate(alert.action_url);
+    }
+  };
+
+  const handleConfirmResolve = () => {
+    if (pendingResolveAlert) {
+      resolveMutation.mutate(pendingResolveAlert.id);
+      setConfirmResolveOpen(false);
+      setPendingResolveAlert(null);
+    }
+  };
+
+  if (isLoading) {
+    return (
+      <div className="flex justify-center py-16">
+        <div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <PageHeader
+        title="Alert Center"
+        description={showResolved ? "Resolved alerts" : "Open unresolved alerts"}
+      >
+        {!showResolved && filterCategory !== "finance" && filteredAlerts.length > 0 && (
+          <Button
+            size="sm"
+            variant="outline"
+            className="text-destructive border-destructive/40 hover:bg-destructive/10 gap-1.5"
+            onClick={() => setConfirmClearAllOpen(true)}
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            Clear All
+          </Button>
+        )}
+      </PageHeader>
+
+      {/* Summary Cards */}
+      <div className="grid grid-cols-4 gap-4 mb-6">
+        <Card>
+          <CardContent className="pt-6">
+            <div className="text-center">
+              <p className="text-3xl font-bold text-red-600">{summaryData.critical}</p>
+              <p className="text-xs text-muted-foreground mt-1">Critical</p>
+            </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="pt-6">
+            <div className="text-center">
+              <p className="text-3xl font-bold text-yellow-600">{summaryData.warning}</p>
+              <p className="text-xs text-muted-foreground mt-1">Warnings</p>
+            </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="pt-6">
+            <div className="text-center">
+              <p className="text-3xl font-bold text-blue-600">{summaryData.info}</p>
+              <p className="text-xs text-muted-foreground mt-1">Info</p>
+            </div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="pt-6">
+            <div className="text-center">
+              <p className="text-3xl font-bold text-emerald-600">{summaryData.resolvedToday}</p>
+              <p className="text-xs text-muted-foreground mt-1">Resolved Today</p>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Filter Bar */}
+      <Card className="mb-6 p-4">
+        <div className="flex flex-wrap gap-3 items-center">
+          <div className="flex items-center gap-2">
+            <label className="text-sm font-medium">View:</label>
+            <Button
+              size="sm"
+              variant={showResolved ? "outline" : "default"}
+              onClick={() => setShowResolved(false)}
+              className="h-8"
+            >
+              Open
+            </Button>
+            <Button
+              size="sm"
+              variant={showResolved ? "default" : "outline"}
+              onClick={() => setShowResolved(true)}
+              className="h-8"
+            >
+              Resolved
+            </Button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <label className="text-sm font-medium">Category:</label>
+            <Select value={filterCategory} onValueChange={setFilterCategory}>
+              <SelectTrigger className="w-32 h-8 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All</SelectItem>
+                <SelectItem value="billing">Billing</SelectItem>
+                <SelectItem value="finance">Finance</SelectItem>
+                <SelectItem value="compliance">Compliance</SelectItem>
+                <SelectItem value="insurance">Insurance</SelectItem>
+                <SelectItem value="placement">Placement</SelectItem>
+                <SelectItem value="system">System</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <label className="text-sm font-medium">Severity:</label>
+            <Select value={filterSeverity} onValueChange={setFilterSeverity}>
+              <SelectTrigger className="w-32 h-8 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All</SelectItem>
+                <SelectItem value="critical">Critical</SelectItem>
+                <SelectItem value="warning">Warning</SelectItem>
+                <SelectItem value="info">Info</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+      </Card>
+
+      {/* Alerts List */}
+      {filterCategory === "finance" ? (
+        // Finance alerts grouped by category (from FinanceAlerts page)
+        <div className="space-y-4">
+          {overdueInvoices.length === 0 && uncategorized.length === 0 && missingReceipts.length === 0 && staleCases.length === 0 ? (
+            <Card className="border-emerald-200 bg-emerald-50">
+              <CardContent className="p-6 text-center">
+                <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto mb-2" />
+                <p className="text-sm font-semibold text-emerald-700">All clear — no open alerts</p>
+              </CardContent>
+            </Card>
+          ) : (
+            <>
+              {/* Stale Collection Cases */}
+              {staleCases.length > 0 && (
+                <Card>
+                  <CardHeader className="pb-3">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <Clock className="w-4 h-4 text-purple-600" />
+                        <CardTitle className="text-sm font-semibold">Collection Cases — No Attempt in 7+ Days</CardTitle>
+                        <Badge className="bg-purple-100 text-purple-700 border-0">{staleCases.length}</Badge>
+                      </div>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="pt-0">
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                      {staleCases.slice(0, 15).map(c => {
+                        const resident = residentMap[c.resident_id];
+                        const daysSince = c.last_attempt_date ? differenceInDays(today, parseISO(c.last_attempt_date)) : null;
+                        return (
+                          <div key={c.id} className="flex items-center justify-between py-1.5 px-2 rounded bg-purple-50 text-xs cursor-pointer hover:bg-purple-100 transition-colors" onClick={() => navigate(`/residents/${c.resident_id}?tab=billing`)}>
+                            <div>
+                              <span className="font-medium">{resident ? `${resident.first_name} ${resident.last_name}` : "Unknown"}</span>
+                              <span className="text-muted-foreground ml-2">
+                                {daysSince !== null ? `${daysSince}d since last contact` : "Never contacted"}
+                              </span>
+                            </div>
+                            <span className="font-semibold text-red-700">{fmt(c.balance_due)}</span>
+                          </div>
+                        );
+                      })}
+                      {staleCases.length > 15 && <p className="text-xs text-muted-foreground text-center pt-1">+ {staleCases.length - 15} more</p>}
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
+
+              {/* Overdue Invoices */}
+              {overdueInvoices.length > 0 && (
+                <Card>
+                  <CardHeader className="pb-3">
+                    <div className="flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 text-red-600" />
+                      <CardTitle className="text-sm font-semibold">Overdue Invoices</CardTitle>
+                      <Badge className="bg-red-100 text-red-700 border-0">{overdueInvoices.length}</Badge>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="pt-0">
+                    <div className="space-y-1.5 max-h-64 overflow-y-auto">
+                      {overdueInvoices.slice(0, 20).map(inv => {
+                        const daysOverdue = differenceInDays(today, parseISO(inv.due_date));
+                        const resident = residentMap[inv.resident_id];
+                        return (
+                          <div key={inv.id} className="flex items-center justify-between py-1.5 px-2 rounded bg-red-50 text-xs cursor-pointer hover:bg-red-100 transition-colors" onClick={() => navigate(`/residents/${inv.resident_id}?tab=billing`)}>
+                            <div>
+                              <span className="font-medium">{inv.number || "Draft"}</span>
+                              {resident && <span className="text-muted-foreground ml-2">{resident.first_name} {resident.last_name}</span>}
+                              <span className="text-red-600 ml-2 font-semibold">{daysOverdue}d overdue</span>
+                            </div>
+                            <span className="font-semibold text-red-700">{fmt(inv.balance || inv.total)}</span>
+                          </div>
+                        );
+                      })}
+                      {overdueInvoices.length > 20 && <p className="text-xs text-muted-foreground text-center pt-1">+ {overdueInvoices.length - 20} more</p>}
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
+
+              {/* Uncategorized Transactions */}
+              {uncategorized.length > 0 && (
+                <Card>
+                  <CardHeader className="pb-3">
+                    <div className="flex items-center gap-2">
+                      <Code2 className="w-4 h-4 text-amber-600" />
+                      <CardTitle className="text-sm font-semibold">Uncategorized Transactions</CardTitle>
+                      <Badge className="bg-amber-100 text-amber-700 border-0">{uncategorized.length}</Badge>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="pt-0">
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                      {uncategorized.slice(0, 15).map(t => (
+                        <div key={t.id} className="flex items-center justify-between py-1.5 px-2 rounded bg-amber-50 text-xs cursor-pointer hover:bg-amber-100 transition-colors" onClick={() => navigate("/expense-coding")}>
+                          <div>
+                            <span className="font-medium">{t.vendor_name || t.description?.slice(0, 40)}</span>
+                            <span className="text-muted-foreground ml-2">{safeFormat(t.transaction_date)}</span>
+                          </div>
+                          <span className="font-semibold">{fmt(t.amount)}</span>
+                        </div>
+                      ))}
+                      {uncategorized.length > 15 && <p className="text-xs text-muted-foreground text-center pt-1">+ {uncategorized.length - 15} more</p>}
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
+
+              {/* Missing Receipts */}
+              {missingReceipts.length > 0 && (
+                <Card>
+                  <CardHeader className="pb-3">
+                    <div className="flex items-center gap-2">
+                      <FileX className="w-4 h-4 text-orange-600" />
+                      <CardTitle className="text-sm font-semibold">Missing Receipts (coded transactions)</CardTitle>
+                      <Badge className="bg-orange-100 text-orange-700 border-0">{missingReceipts.length}</Badge>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="pt-0">
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                      {missingReceipts.slice(0, 15).map(t => (
+                        <div key={t.id} className="flex items-center justify-between py-1.5 px-2 rounded bg-orange-50 text-xs cursor-pointer hover:bg-orange-100 transition-colors" onClick={() => navigate("/coded-transactions")}>
+                          <div>
+                            <span className="font-medium">{t.vendor_name || t.description?.slice(0, 40)}</span>
+                            <span className="text-muted-foreground ml-2">{safeFormat(t.transaction_date)}</span>
+                          </div>
+                          <span className="font-semibold">{fmt(t.amount)}</span>
+                        </div>
+                      ))}
+                      {missingReceipts.length > 15 && <p className="text-xs text-muted-foreground text-center pt-1">+ {missingReceipts.length - 15} more</p>}
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
+            </>
+          )}
+        </div>
+      ) : (
+        // System alerts grouped by category
+        <div className="space-y-4">
+          {filteredAlerts.length === 0 ? (
+            <Card className="border-emerald-200 bg-emerald-50">
+              <CardContent className="p-6 text-center">
+                <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto mb-2" />
+                <p className="text-sm font-semibold text-emerald-700">All clear — no open alerts</p>
+              </CardContent>
+            </Card>
+          ) : (
+            Object.entries(
+              filteredAlerts.reduce((acc, alert) => {
+                const domain = alert.alert_domain || "other";
+                if (!acc[domain]) acc[domain] = [];
+                acc[domain].push(alert);
+                return acc;
+              }, {})
+            ).flatMap(([domain, domainAlerts]) => {
+              // Group by alert_type within each domain
+              const typeGroups = domainAlerts.reduce((acc, alert) => {
+                const type = alert.alert_type || "uncategorized";
+                if (!acc[type]) acc[type] = [];
+                acc[type].push(alert);
+                return acc;
+              }, {});
+
+              return Object.entries(typeGroups).map(([typeKey, typeAlerts], idx) => {
+                const severityColor = typeAlerts.some(a => a.severity === "critical")
+                  ? { icon: AlertCircle, color: "red" }
+                  : typeAlerts.some(a => a.severity === "warning")
+                    ? { icon: AlertTriangle, color: "yellow" }
+                    : { icon: Info, color: "blue" };
+                const IconComponent = severityColor.icon;
+                const typeLabel = typeKey.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+                
+                const bgColors = ["bg-purple-50", "bg-blue-50", "bg-amber-50", "bg-orange-50", "bg-green-50", "bg-pink-50"];
+                const bgColor = bgColors[idx % bgColors.length];
+
+                return (
+                  <Card key={`${domain}-${typeKey}`} className={bgColor}>
+                    <CardHeader className="pb-3">
+                      <div className="flex items-center gap-2">
+                        <IconComponent className={`w-4 h-4 text-${severityColor.color}-600`} />
+                        <CardTitle className="text-sm font-bold">{typeLabel}</CardTitle>
+                        <Badge className={`bg-${severityColor.color}-100 text-${severityColor.color}-700 border-0`}>
+                          {typeAlerts.length}
+                        </Badge>
+                      </div>
+                    </CardHeader>
+                    <CardContent className="pt-0">
+                      <div className="space-y-1.5 max-h-[600px] overflow-y-auto">
+                        {typeAlerts.map((alert) => {
+                          const resident = alert.resident_id ? residentMap[alert.resident_id] : null;
+                          return (
+                            <div key={alert.id || `recup-${alert.resident_id}`} className="flex items-start justify-between py-2 px-3 rounded bg-muted text-xs gap-2">
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-semibold text-foreground">{alert.title}</span>
+                                  <Badge className={`text-xs border-0 ${SEVERITY_CONFIG[alert.severity]?.badge || "bg-gray-100 text-gray-700"}`}>
+                                    {alert.severity}
+                                  </Badge>
+                                </div>
+                                {alert.description && (
+                                  <p className="text-muted-foreground mt-0.5 line-clamp-1">{alert.description}</p>
+                                )}
+                                {resident && (
+                                  <p className="text-muted-foreground mt-0.5">
+                                    {resident.first_name} {resident.last_name}
+                                  </p>
+                                )}
+                              </div>
+                              {!showResolved && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-6 text-xs flex-shrink-0"
+                                  onClick={() => handleResolveAlert(alert)}
+                                  disabled={resolveMutation.isPending}
+                                >
+                                  {resolveMutation.isPending ? "..." : "Resolve"}
+                                </Button>
+                              )}
+                            </div>
+                          );
+                        })}
+
+                      </div>
+                    </CardContent>
+                  </Card>
+                );
+              });
+            })
+          )}
+        </div>
+      )}
+
+      {/* Collection Case Modal */}
+      <CollectionCaseActionModal
+        open={collectionModalOpen}
+        onOpenChange={setCollectionModalOpen}
+        collectionCase={selectedCollectionCase}
+        resident={selectedCollectionCase ? residentMap[selectedCollectionCase.resident_id] : null}
+        outstandingBalance={selectedCollectionCase?.balance_due}
+      />
+
+      {/* Clear All Confirmation Dialog */}
+      <Dialog open={confirmClearAllOpen} onOpenChange={setConfirmClearAllOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Clear All Alerts?</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            This will permanently delete all {filteredAlerts.filter(a => !a.isRecuperativeTracking).length} visible alerts. This cannot be undone.
+          </p>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmClearAllOpen(false)}>Cancel</Button>
+            <Button
+              onClick={handleClearAll}
+              disabled={clearingAll}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {clearingAll ? "Clearing…" : "Clear All"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Confirmation Dialog for Other Alert Types */}
+      <Dialog open={confirmResolveOpen} onOpenChange={setConfirmResolveOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Mark Alert as Resolved?</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            {pendingResolveAlert?.title}
+          </p>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmResolveOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={handleConfirmResolve} className="bg-primary hover:bg-primary/90">
+              Mark Resolved
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

@@ -1,0 +1,23 @@
+{
+  "name": "UserFacilityAccess",
+  "type": "object",
+  "properties": {
+    "user_id": {
+      "type": "string",
+      "description": "User's id (from User entity)"
+    },
+    "user_email": {
+      "type": "string",
+      "description": "User's email (for easy lookup)"
+    },
+    "facility_id": {
+      "type": "string",
+      "description": "Facility id this user can access"
+    }
+  },
+  "required": [
+    "user_id",
+    "user_email",
+    "facility_id"
+  ]
+}

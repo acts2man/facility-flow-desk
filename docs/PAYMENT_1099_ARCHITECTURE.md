@@ -1,0 +1,382 @@
+# Payment → 1099 Architecture
+
+**Status:** Authoritative design contract. Every PR touching payments, vendors, check
+register, staff payouts, or 1099 reporting MUST conform to this document.
+**Last updated:** May 2026
+**Owner:** Troy Johnson (Sacramento Senior Care)
+
+---
+
+## 0. How to read this document
+
+This doc separates **what EXISTS today** from **what is DESIGNED but not yet built**.
+Do not assume any "DESIGNED" section is functional. Sections are tagged:
+
+- ✅ **BUILT** — exists and verified in Production
+- 🔶 **PARTIAL** — some pieces exist, others don't
+- 📐 **DESIGNED** — specified here, not yet built
+
+When a future PR implements a 📐 section, update its tag to ✅ in the same PR.
+
+---
+
+## 1. The goal (the whole point of all this work)
+
+When a payment leaves an LLC's bank account to pay a contractor, that payment must:
+
+1. Be linked to the **specific person** who was paid (via a Vendor record)
+2. Be tagged with the **specific LLC** whose account it came from
+3. Accumulate into that person's **year-to-date total, broken down by LLC**
+4. At year-end, produce **one 1099 per (person, LLC) combination** — because each LLC
+   is a separate legal entity with its own EIN and files its own 1099s
+
+A contractor who worked for three LLCs gets three separate 1099s, one from each LLC,
+each reporting only what that LLC paid them. This is IRS-correct per-EIN reporting and
+is non-negotiable.
+
+The same chain also powers a **live payout view on each person's Staff profile**:
+all checks/payments to them, total paid, YTD, divided by LLC.
+
+---
+
+## 2. THE SINGLE SOURCE OF TRUTH (read this twice)
+
+The single source of truth for "who was paid, by which LLC, how much, for what" is the
+**payment records themselves**. Specifically, every payment record carries this
+**sacred quad**:
+
+```
+vendor_id      — WHO was paid (FK to Vendor)
+llc_id         — WHICH LLC's account it came from (canonical code, e.g. LLC-0001)
+category_id    — WHAT KIND of payment (FK to ExpenseCategory)
+amount         — HOW MUCH
+```
+
+Payment records live in two entities:
+
+- **BankTransaction** — every cleared bank line (the system of record once money moves)
+- **CheckRegister** — checks recorded *before* they clear (forward-recording), which
+  then link to their matching BankTransaction when it appears
+
+### The cardinal rule
+
+**Nothing stores a derived total. Ever.**
+
+- A person's YTD total is NOT stored on the Staff record. It is **computed live** by
+  summing payment records.
+- The 1099 amounts are NOT stored. They are **computed live** at report time.
+- If you ever find yourself adding a `ytd_total` or `total_paid` field to Staff or
+  Vendor, STOP — that's the "19 locations that drift" problem. The total is always a
+  query against payment records, never a stored number.
+
+### Why this matters
+
+The moment two places store the same total, they drift, and you can no longer trust
+either. By computing every total from the one set of payment records, the staff profile
+view and the 1099 report are **guaranteed to agree** — they run the same query with
+different filters.
+
+### Schema source of truth
+
+Entity schemas live in **Base44's internal store**, not the GitHub repo. The repo's
+`entities/*.json` files are documentation that can drift from live (this has happened —
+see VendorAuditLog enum, May 2026). When repo and live disagree, **live Base44 is
+correct**. Schema changes deploy via: new entities and new fields sync from GitHub;
+enum/type modifications to existing entities require Base44 AI `write_file`. Always
+verify a schema change by attempting a record write, not by reading the schema (reads
+can be stale).
+
+---
+
+## 3. The entity chain
+
+```
+BankTransaction ──vendor_id──> Vendor ──staff_id──> Staff
+       │                          │
+       │                          ├── payee_type (drives 1099 form type)
+       ├── llc_id                 ├── tax_id_encrypted / tax_id_last4
+       ├── category_id            ├── w9_url / w9_received_at / w9_expires_at
+       └── amount                 └── address (for 1099 form)
+
+CheckRegister ──vendor_id──> Vendor   (same Vendor target)
+       ├── llc_id            (forward-recorded; links to BankTransaction on clear)
+       ├── check_number
+       └── amount
+```
+
+### Non-negotiable linkage rules
+
+1. **One Vendor per real-world payee.** PG&E = one Vendor. Filipe = one Vendor (even if
+   he works for five LLCs — the LLC split happens on the payment records, not by
+   duplicating the Vendor).
+2. **One Vendor per Staff member.** A contractor who is also a Staff record links to
+   exactly one Vendor via `Vendor.staff_id`. Never two.
+3. **Payment-to-person linking always goes through a Vendor.** A payment is linked to a
+   person by setting its `vendor_id` to a Vendor that has a `staff_id`. There is no
+   direct BankTransaction→Staff link.
+4. **Vendor is system-wide; the LLC split lives on the payment.** `Vendor.llc_id` is a
+   display hint only, never a hard scope. The authoritative LLC for 1099 grouping is the
+   payment record's `llc_id` (derived from the bank account the money came from).
+
+---
+
+## 4. How payments get linked to a payee (the matching layer)
+
+Contractors are paid by **multiple methods**, and each method exposes payee identity
+differently. The system must handle all of them.
+
+| Method | Payee identifiable from bank data? | Linking strategy |
+|--------|-----------------------------------|------------------|
+| WF Direct Pay (ACH bill-pay) | ✅ Name in description (e.g. "WF Direct Pay-Payment- Adi Lina Tuiloma") | Match description name → Vendor |
+| Zelle | ✅ Name usually in description | Match description name → Vendor |
+| Paper check (CHECK / CASHED CHECK / DEPOSITED OR CASHED CHECK) | ❌ Only a check NUMBER in the CHECK # column | **Requires CheckRegister pre-entry** |
+| Card purchase (CARD nnnn) | ⚠️ Card, not contractor — not contractor pay | Separate card-coding flow; not part of the 1099 chain |
+| Inbound (MOBILE DEPOSIT, Mastercare Bill.com, ACRC, deposits) | n/a — incoming revenue | Not a payment to anyone; out of this chain |
+
+### The three-state matching model (📐 DESIGNED)
+
+Every payment that *could* be a contractor payment resolves to one of three states:
+
+1. **Confidently matched** — description name exactly matches one Vendor, OR a check
+   number matches exactly one outstanding CheckRegister entry with the same amount.
+   System auto-categorizes; human spot-checks.
+2. **Needs review** — name is partial/ambiguous, matches multiple vendors, or amount
+   mismatches the register. System flags it; **accounting must verify before it commits**
+   to the payment's vendor_id.
+3. **Unmatched** — no candidate found. Surfaced for manual coding.
+
+**Auto-match proposes; a human confirms anything not confidently matched.** Nothing is
+ever silently mis-assigned to a contractor. This protects 1099 accuracy.
+
+### The check-number reality (from real Wells Fargo CSV, April 2026)
+
+Wells Fargo CSVs include a dedicated `CHECK #` column populated on check rows
+(e.g. `CHECK,-960,4112`). So the strong match key **(bank_account_id + check_number +
+amount)** is viable. But the payee NAME is never on a check row — only the number.
+Therefore paper checks **cannot** be linked to a person from bank data alone; they
+require Deborah's CheckRegister pre-entry. This is the entire justification for the
+CheckRegister.
+
+---
+
+## 5. Deborah's forward-recording workflow (CheckRegister) (📐 DESIGNED — Phase 1b)
+
+The office manager (Deborah) cuts checks on payday before the bank statement exists. She
+records each check in the CRM at the moment she writes it:
+
+1. She enters: check number, amount, payee (Vendor), originating bank account (which
+   determines the LLC), date written, and category.
+2. The entry sits as `status: outstanding`.
+3. Later, the bank CSV is imported. Each cleared CHECK row is matched by
+   (bank_account_id + check_number + amount) against outstanding register entries.
+4. **Match found:** the BankTransaction inherits vendor_id + category + facility from the
+   register entry; the register entry flips to `status: cleared`; the payment is
+   complete. All you do is verify it matched correctly.
+5. **No match:** the CHECK row surfaces as unmatched; Deborah can create a backfill
+   register entry from it.
+
+This makes paper-check reconciliation almost fully automatic. Without it, every CHECK
+row is a mystery payment.
+
+---
+
+## 6. Two classification systems (do not conflate them)
+
+Every payment carries BOTH classifications. They answer different questions.
+
+### ExpenseCategory (`category_id`) — "What KIND of money movement is this?"
+
+For the books, P&L, financial reporting. ✅ BUILT (categories exist). Examples from the
+live list:
+
+- 510 Rent / Lease (Fixed)
+- 430 Professional Services (Admin)
+- 900 Intercompany Transfers (Non-Expense)
+- 910 Intercompany Loans (Non-Expense)
+- 920 Owner Draw / Owner Contribution (Non-Expense)
+
+### payee_type (on Vendor) — "What's the TAX relationship with this payee?"
+
+Drives 1099 form type. ✅ BUILT (enum exists). 📐 DESIGNED (the routing logic that reads
+it — see §7).
+
+These overlap but are independent. A payment to SSC for an owner transfer is:
+`category_id = 900 Intercompany Transfers` AND the SSC Vendor's `payee_type` is NOT
+`1099_contractor` (so it's excluded from 1099s). Two systems, two jobs.
+
+---
+
+## 7. The year-end 1099 report (📐 DESIGNED — Phase 2 — NOT BUILT)
+
+**This does not exist yet.** This section is the target design.
+
+### Form type is driven by payee_type
+
+The report reads each Vendor's `payee_type` and routes payments to the correct form:
+
+| payee_type | Form | Box | Notes |
+|-----------|------|-----|-------|
+| 1099_contractor | 1099-NEC | Box 1 | The bulk of SSC's filings |
+| attorney (fees) | 1099-NEC | Box 1 | Default for attorney payments — see Attorney pass-through handling below |
+| landlord | 1099-MISC | Box 1 (rents) | |
+| attorney (gross proceeds) | 1099-MISC | Box 10 | Per-payment flag, not per-vendor — see Attorney pass-through handling below |
+| vendor_corporate | none | — | Corporations are 1099-exempt |
+| government | none | — | |
+| employee_w2 | W-2 (not a 1099) | — | None currently; future |
+| (SSC intercompany) | none | — | payee_type not 1099_contractor → excluded |
+
+**Today, no logic reads payee_type to route forms.** The enum is the hook; the routing
+is Phase 2.
+
+### Attorney pass-through handling (📐 DESIGNED — Phase 2)
+
+Attorney payments default to **1099-NEC Box 1** (fees for services — almost always the
+case). A small subset are **gross proceeds passing through the attorney** (e.g.
+settlement funds routed through a trust account), which must go on **1099-MISC Box 10**
+instead.
+
+This is a **per-payment** property, NOT a per-vendor property — the same attorney can
+receive both fees (NEC) and pass-through proceeds (MISC) in the same year. Therefore:
+
+- At payment coding/recording time, payments to a Vendor with `payee_type = 'attorney'`
+  show a checkbox: **"Gross proceeds (pass-through)?"** — default **UNCHECKED**
+  (= fees = NEC).
+- Checking it routes **only that specific payment** to 1099-MISC Box 10.
+- The flag lives on the payment record, not the Vendor.
+- Build in Phase 2 alongside the 1099 report. Until then, attorney payments all default
+  to NEC.
+
+**Schema implication (📐 DESIGNED, not built):** payment records
+(`BankTransaction` and `CheckRegister`) gain an optional
+`is_gross_proceeds` boolean (default `false`). Only meaningful when the
+linked Vendor's `payee_type === 'attorney'`; ignored otherwise. The
+sacred quad in §2 is unchanged — `is_gross_proceeds` is an attorney-only
+routing modifier on top of it.
+
+### The report experience (target)
+
+A page at `/finance-reports/1099/:year` produces, **per form type, per LLC**, a table
+where each row is one 1099 to issue:
+
+| Contractor | LLC (issuer) | LLC EIN | YTD Paid | W-9? | Tax ID | Ready? |
+|-----------|-------------|---------|----------|------|--------|--------|
+
+- One row per (vendor, llc) combination (the per-LLC split).
+- YTD computed live: sum of payment records where vendor_id = X AND llc_id = Y for the
+  tax year. **Never a stored total.**
+- $600 threshold applied automatically per (vendor, llc).
+- "Ready?" gates on: tax ID present + W-9 on file where required. Not-ready rows show
+  exactly what's missing (the early-January punch list).
+
+### Two output batches
+
+- **1099-NEC batch** — payee_type in (1099_contractor, attorney-fees), YTD ≥ $600, by LLC
+- **1099-MISC batch** — payee_type in (landlord, attorney-gross-proceeds), YTD ≥ $600, by LLC
+
+### Filing target
+
+SSC files via the **IRS IRIS portal**. The CRM's job is to produce **IRIS-ready exports**
+(per form type, per LLC) for portal upload — NOT to generate PDF forms (IRIS does that).
+
+- **MVP:** CRM produces an IRIS-compatible export; human uploads via the IRIS Taxpayer
+  Portal and verifies before submitting. Human-in-the-loop is a feature for IRS filings.
+- **Future (optional):** Direct IRIS A2A integration. The SSC IRIS accounts have A2A
+  access. A2A is XML-schema-based, certificate-authenticated, requires an A2A TCC and the
+  IRS ATS certification cycle, and is versioned annually. It is a substantial integration
+  and should NOT be the first target. Prove the data is correct via one manual portal
+  filing cycle before automating transmission. Revisit A2A only after the full chain is
+  verified and the volume justifies the maintenance cost.
+
+---
+
+## 8. The Staff profile payout view (📐 DESIGNED — NOT BUILT)
+
+On a Staff member's profile, show their payouts computed live from payment records:
+
+- All payments to their linked Vendor
+- Total paid, YTD
+- **Broken down by LLC** (mirrors the 1099 grouping exactly)
+
+Because it uses the SAME query as the 1099 report (filtered to one person), the staff
+view and the 1099 report can never disagree.
+
+---
+
+## 9. W-9 compliance layer (🔶 PARTIAL)
+
+W-9 status gates whether a clean 1099 can be issued.
+
+- ✅ BUILT: upload / view / replace on Vendor (all tax_id types). EIN vendors get an
+  expiration auto-set to Jan 31 of the following year; SSN/ITIN vendors have no
+  expiration. PIN-gated W-9 view (PR #144). Audit via VendorAuditLog change_type "w9".
+- 📐 DESIGNED (Part 2): laddered renewal alerts for EIN vendors (Jan 1/16/24/28 →
+  30/15/7/3 days before Jan 31 deadline), in-app SystemAlerts to Office Manager +
+  Accounting Manager roles. Missing-W-9 reminder at 7 and 30 days after vendor creation,
+  for 1099-eligible vendors only (1099_contractor + attorney; MISC/NEC eligible).
+- W-9 renewal applies to EIN vendors only. SSN/ITIN W-9s do not expire.
+
+---
+
+## 10. Out of scope for the payment → 1099 chain
+
+- **Stripe** — inbound resident/payer revenue. A Stripe payout is a lump sum of many
+  underlying transactions and requires separate detail reconciliation via Stripe's API.
+  Future revenue-side integration; does NOT touch contractor pay or 1099s.
+- **Intercompany consulting-fee tax treatment** — SSC may become a consulting entity
+  billing the other LLCs. Whether those inter-entity payments become reportable depends
+  on the final entity structure. **CPA decision, not a CRM assumption.** The CRM records
+  them transparently and accurately under category 900/910/920; it does not infer their
+  tax treatment.
+- **Owner-distribution structuring** — large owner draws to the two beneficial owners are
+  written as multiple sub-threshold checks. The CRM's role is to record these accurately
+  and transparently (never to obscure them). The structure and its documentation are a
+  matter for SSC's CPA/attorney. Flagged once here; not a CRM design concern beyond
+  accurate recording.
+
+---
+
+## 11. Naming note
+
+The CRM entity is called **Staff**, but 100% of SSC's workers are 1099 contractors, not
+W-2 employees. "Staff" = "1099 contractors" throughout this system. The entity name is
+not being renamed (it's wired into many routes/permissions/links and a rename is a large
+cosmetic refactor with no functional benefit). If W-2 employees are ever added, the
+`payee_type` enum already distinguishes `employee_w2` from `1099_contractor`.
+
+---
+
+## 12. Non-negotiable rules (the contract every PR must honor)
+
+1. **No stored derived totals.** YTD and 1099 amounts are always computed live from
+   payment records. Never add a `total_paid`/`ytd` field to Staff or Vendor.
+2. **The sacred quad** (vendor_id + llc_id + category_id + amount) is set on every
+   contractor payment record. Missing any element = the payment can't flow to 1099s
+   correctly.
+3. **One Vendor per payee; one Vendor per Staff.** Enforce it; never duplicate.
+4. **Payment→person linking always goes through a Vendor with a staff_id.**
+5. **LLC split lives on the payment, not the Vendor.** Vendor.llc_id is a hint only.
+6. **Auto-match proposes; humans confirm anything not confidently matched.** No silent
+   mis-assignment to contractors.
+7. **payee_type drives 1099 form type** (NEC vs MISC vs none). Don't hardcode form type
+   anywhere else.
+8. **Base44 live store is the schema source of truth**, not the repo's entities/*.json.
+   Verify schema changes by writing a record, not by reading the schema.
+9. **Staff payout view and 1099 report use the SAME underlying query**, different filter,
+   so they always agree.
+
+---
+
+## 13. Build order (where each piece sits)
+
+| Phase | Piece | Status |
+|-------|-------|--------|
+| 1a | Vendor master, /vendors, bulk setup, Staff↔Vendor link, audit log, PIN tax ID | ✅ BUILT |
+| 1.5 | W-9 upload/view/replace, EIN expiration, upload-at-create, PIN-gated view | ✅ BUILT (PR #144) |
+| W-9 Part 2 | Renewal alerts + missing-W-9 reminders | 📐 NEXT |
+| 1b | CheckRegister + auto-match (Deborah's workflow) + payee_vendor_id on payment records | 📐 DESIGNED |
+| — | Description-name matching for ACH/Zelle (three-state model) | 📐 DESIGNED |
+| 2 | Year-end 1099 report (NEC + MISC, per-LLC), IRIS-ready export, Staff payout view | 📐 DESIGNED |
+| Future | IRIS A2A direct integration; Stripe revenue reconciliation | 📐 LATER / OPTIONAL |
+
+Phase 1b is the critical next build after W-9 Part 2 — without payment-to-vendor linking,
+the YTD and 1099 numbers are empty.

@@ -1,0 +1,57 @@
+{
+  "name": "PlaidConnection",
+  "type": "object",
+  "properties": {
+    "llc_id": {
+      "type": "string",
+      "description": "LLC this connection belongs to"
+    },
+    "bank_account_id": {
+      "type": "string",
+      "description": "References BankAccount"
+    },
+    "plaid_item_id": {
+      "type": "string",
+      "description": "Plaid Item ID"
+    },
+    "plaid_access_token": {
+      "type": "string",
+      "description": "Encrypted Plaid access token"
+    },
+    "institution_name": {
+      "type": "string",
+      "enum": [
+        "Wells Fargo",
+        "Chase",
+        "Other"
+      ],
+      "description": "Bank institution name"
+    },
+    "last_sync_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Timestamp of last successful sync"
+    },
+    "sync_status": {
+      "type": "string",
+      "enum": [
+        "active",
+        "error",
+        "disconnected"
+      ],
+      "default": "active",
+      "description": "Current sync status"
+    },
+    "active": {
+      "type": "boolean",
+      "default": true,
+      "description": "Whether this connection is active"
+    }
+  },
+  "required": [
+    "llc_id",
+    "bank_account_id",
+    "plaid_item_id",
+    "institution_name"
+  ]
+}

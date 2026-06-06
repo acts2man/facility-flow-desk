@@ -1,0 +1,41 @@
+{
+  "name": "LIC603Record",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string"
+    },
+    "expiration_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "active",
+        "expiring_soon",
+        "expired",
+        "renewed"
+      ],
+      "default": "active"
+    },
+    "document_id": {
+      "type": "string"
+    },
+    "document_url": {
+      "type": "string"
+    },
+    "renewed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "last_alert_sent": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "resident_id",
+    "expiration_date"
+  ]
+}

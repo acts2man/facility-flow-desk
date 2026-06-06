@@ -1,0 +1,113 @@
+# Billing Logic Guardrail
+
+This document defines the LOCKED billing logic for the Sacramento Senior Care CRM and the protection rules around it.
+
+## Protected paths
+
+The following code paths are LOCKED. Modifying them requires explicit operator approval.
+
+- `base44/functions/triggerCatchUpOnProfileCreate`
+- `base44/functions/recurringBillingRun`
+- `base44/functions/sweepMissedAdmissionInvoices`
+- `base44/functions/autoStopRecuperativeBilling`
+- `base44/functions/claimInvoiceNumber`
+- `base44/_shared/computeAdmissionCatchUp.ts` (canonical helper; logic is inlined by Deno into trigger, recurring, and sweep — all four must move together)
+
+## Locked alias rules
+
+### MasterCare Recuperative
+- `billing_type`: `usage_based`
+- `invoice_schedule`: `15th_and_last` (semi-monthly)
+- `billing_period_direction`: `reverse` (arrears)
+- `billing_calculation_method`: `daily_rate_by_days`
+- 90-day cap per resident (`autoStopRecuperativeBilling` fires at Day 90)
+- Daily rate: `$202.70/day` (per resident facility config)
+- Payment terms: `Net 45`
+- Delivery: emailed
+
+### MasterCare Long-Term
+- `billing_type`: `usage_based`
+- `invoice_schedule`: `last_of_month`
+- `billing_period_direction`: `reverse`
+- `billing_calculation_method`: `split_15_50_rule`
+  - 100% rate days 1–15, 50% rate days 16–31, `$0` after day 31
+- Payment terms: `Net 45`
+- Delivery: emailed
+
+### Private Pay (Full)
+- `billing_type`: `calendar_based`
+- `invoice_schedule`: `20th_of_month`
+- `billing_period_direction`: `forward` (prepaid)
+- `billing_calculation_method`: `full_month_flat`
+- `move_in_proration_allowed`: `true`
+- `move_out_proration_allowed`: `false`
+- Payment terms: `Net 15`
+- Delivery: emailed
+
+### Private Pay (Resident's Portion)
+- Same configuration as Private Pay (Full).
+- MUST be paired with a primary insurance profile. `triggerCatchUpOnProfileCreate` raises a `SystemAlert` if a Resident's-Portion profile is created without a primary.
+
+## Operational properties
+
+### Batch-safe rate-limit defense (recurringBillingRun)
+Since 2026-05-15, `recurringBillingRun` enforces a per-invocation elapsed-time budget (`BUDGET_MS = 25_000`, ~5s under the observed Base44 platform rate-limit cutoff). When the budget is exhausted mid-run, the function exits gracefully, emits a `SystemAlert` (`alert_domain: 'automation'`, `alert_type: 'recurring_billing_partial_completion'`, `severity: 'warning'`), and returns `partial_completion: true` in its response. Remaining residents are picked up by subsequent scheduled runs (8 AM, 9 AM) via the existing `next_invoice_date` advancement-on-success idempotency model — no profile is re-processed; no invoice is duplicated.
+
+Fatal exceptions now also emit a `SystemAlert` (`alert_type: 'recurring_billing_failure'`, `severity: 'critical'`).
+
+### Idempotency
+The per-profile `next_invoice_date` is advanced ONLY after successful invoice creation. As of PR for `fix/engine-next-invoice-date-atomicity`, the advance is performed **inline** — the instant a profile's FINAL invoice for the run commits, in the same `await` sequence as the invoice write — rather than in a deferred post-loop pass. The former deferred pass opened a stranding window: a Base44 rate-limit process kill landing between the invoice commit and the deferred advance left the invoice on the books with `next_invoice_date` frozen, so the next run re-billed the same period (confirmed: Vickie/Carlos LLC0010 stuck at 2026-04-30, Thelma LLC0007). A profile's invoice that is skipped or fails never decrements the per-profile remaining-invoice counter, so the date is held and the period is retried next run — `next_invoice_date` never advances until ALL of a profile's invoices commit (multi-segment atomicity preserved). Profiles whose invoices failed (or whose residents were never reached due to budget exhaustion) keep their original `next_invoice_date` and remain eligible candidates on the next scheduled run. Period-based idempotency guards in both decision-time (exact-match for usage_based, overlap for calendar_based) and materialization-time (overlap recheck for both) prevent any duplicate period from being written.
+
+## Rules for AI assistants
+
+If you are an AI assistant (Claude Code, Base44 AI, or other) and you are asked to modify any protected path:
+
+1. **STOP.** Do not modify.
+2. Identify which protected logic path would be affected and which alias's billing might be impacted.
+3. Respond to the operator with:
+
+   > "I cannot modify `[function name]` without explicit approval. This file powers the locked billing logic for `[affected alias(es)]`. Modifying it could break `[specific risk]`. Please confirm: 'Yes, I authorize modification to `[function]` for `[reason]`.'"
+
+4. Only proceed if the operator gives that exact-form authorization.
+5. After modification, update this document's **Last validated** line and note the PR number in the modification log.
+
+## Test scenarios that must continue to pass
+
+These scenarios must produce the expected output. If a change to any protected file would alter these results, the change is rejected.
+
+### MC Recup with backdated billing_start
+Resident onboarded with `billing_start` = N months before today.
+- **Expected**: One invoice per completed period (15th of month, last of month) from billing_start to today.
+- **Expected**: Each invoice has correct prefix (full 7-char LLC code).
+- **Expected**: Net 45 days from invoice date to due date.
+- **Expected**: Each invoice tagged `invoice_type: 'prorated_admission'`.
+- **Expected**: NO duplicate periods.
+
+### MC Long-Term with backdated billing_start
+- **Expected**: One invoice per completed calendar month from billing_start.
+- **Expected**: Math via `split_15_50` (full first 15 days, half days 16–31).
+- **Expected**: Net 45 days.
+
+### Private Pay (Full or Resident's Portion) with backdated billing_start
+- **Expected**: Prorated first month + one invoice per full subsequent month up to today.
+- **Expected**: Net 15 days.
+
+### recurringBillingRun under load (batch-safe)
+- **Expected**: A run where wall-clock exceeds `BUDGET_MS` exits with `status: 'partial'`, `partial_completion: true`, and a populated `remaining_resident_ids` list.
+- **Expected**: A `SystemAlert` with `alert_type: 'recurring_billing_partial_completion'` is written.
+- **Expected**: The next scheduled run picks up exactly the residents in `remaining_resident_ids` and produces no duplicate invoices.
+
+## Modification log
+
+| Date       | PR    | Modifier      | Approval        | Summary                                     |
+|------------|-------|---------------|-----------------|---------------------------------------------|
+| 2026-05-15 | #110  | Claude Code   | Troy Johnson    | Initial guardrail (PROTECTED headers + CODEOWNERS + this doc) |
+| 2026-05-15 | #111  | Claude Code   | Troy Johnson    | Authorized modification to recurringBillingRun: batch-safe per-resident budget + SystemAlert on partial completion / fatal failure. Billing math, idempotency model, invoice fields, and external contract preserved. |
+| 2026-06-02 | fix/engine-next-invoice-date-atomicity | Claude Code | Troy Johnson | Authorized fix for engine-side duplicate-invoice bug. `recurringBillingRun`: `next_invoice_date` now advanced inline the instant a profile's FINAL invoice commits (gated on a per-profile remaining-invoice counter reaching 0), removing the deferred post-loop advance passes that allowed a rate-limit process kill to strand the date and re-bill the same period. Semantic: advance only when ALL of a profile's invoices commit. NO billing math, periods, prefixes, invoice fields, or external contract changed — only *when* `next_invoice_date` is written. `claimInvoiceNumber` and all other protected files untouched. |
+| 2026-05-15 | (audit rollup) | Claude Code | Troy Johnson | Authorized audit-attribution rollup. UI: strict `displayActor` (never falls back to email; falls through to "Unknown User (id)"). PROTECTED files (trigger, sweep, recurringBillingRun) replace `performed_by: 'system:<fn>'` with `backendActorLabel(currentUser, '<fn>')` so cron runs label "Automation: <fn>" and manual admin invocations record the operator's display name. NO billing math, periods, prefixes, or invoice fields changed. |
+
+## Last validated
+
+2026-06-02 — `recurringBillingRun` engine-side duplicate-invoice fix (`fix/engine-next-invoice-date-atomicity`): `next_invoice_date` advance moved inline to the instant a profile's final invoice commits, gated on a per-profile remaining-invoice counter (advance only when ALL invoices commit). File validated via esbuild bundle-parse (no syntax errors); `claimInvoiceNumber` and all other protected files confirmed untouched. See modification log.
+
+2026-05-15 — All three alias paths smoke-tested end-to-end; batch-safe budget behavior verified via execution log analysis (29.1s rate-limit cutoff observed); audit attribution validated via grep across protected files (zero remaining `performed_by: 'system'` strings in audit-write paths).

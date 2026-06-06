@@ -1,0 +1,83 @@
+{
+  "name": "InsuranceWorkflow",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string",
+      "description": "Linked Resident ID"
+    },
+    "policy_id": {
+      "type": "string",
+      "description": "Linked InsurancePolicy ID (null for resident-level setup)"
+    },
+    "workflow_type": {
+      "type": "string",
+      "enum": [
+        "setup",
+        "renewal"
+      ],
+      "description": "Type of workflow"
+    },
+    "current_status": {
+      "type": "string",
+      "description": "Current workflow status key"
+    },
+    "custom_status_note": {
+      "type": "string",
+      "description": "Free-text note when status is 'other'"
+    },
+    "assigned_to": {
+      "type": "string",
+      "description": "User ID assigned to this workflow"
+    },
+    "started_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "last_activity_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "completed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "completed",
+        "cancelled"
+      ],
+      "description": "Final outcome when workflow ends"
+    },
+    "cancellation_reason": {
+      "type": "string"
+    },
+    "case_number": {
+      "type": "string"
+    },
+    "case_number_received_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "mc382_submitted_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "follow_up_date": {
+      "type": "string",
+      "format": "date",
+      "description": "Follow-up date set when a call or voicemail is logged"
+    },
+    "follow_up_set_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Timestamp when follow_up_date was last written. Used by the cron to determine whether activities after this point count as a completed follow-up."
+    }
+  },
+  "required": [
+    "resident_id",
+    "workflow_type",
+    "current_status"
+  ]
+}

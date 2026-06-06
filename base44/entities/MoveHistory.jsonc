@@ -1,0 +1,63 @@
+{
+  "name": "MoveHistory",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string",
+      "description": "ID of the resident who moved"
+    },
+    "move_in_date": {
+      "type": "string",
+      "format": "date",
+      "description": "Date of the transfer"
+    },
+    "from_facility_id": {
+      "type": "string",
+      "description": "Origin facility ID"
+    },
+    "from_llc_id": {
+      "type": "string",
+      "description": "Origin LLC ID"
+    },
+    "to_facility_id": {
+      "type": "string",
+      "description": "Destination facility ID"
+    },
+    "to_llc_id": {
+      "type": "string",
+      "description": "Destination LLC ID"
+    },
+    "transfer_type": {
+      "type": "string",
+      "enum": [
+        "in_house_transfer",
+        "to_bed_lease",
+        "other"
+      ],
+      "description": "Type of move"
+    },
+    "transfer_reason": {
+      "type": "string",
+      "description": "Why the transfer happened"
+    },
+    "billing_closed": {
+      "type": "boolean",
+      "default": false,
+      "description": "Has billing at origin been closed?"
+    },
+    "accuracy_confirmed": {
+      "type": "boolean",
+      "default": false,
+      "description": "Has the transfer been confirmed accurate?"
+    },
+    "needs_admin_review": {
+      "type": "boolean",
+      "default": false,
+      "description": "Flagged for admin attention"
+    }
+  },
+  "required": [
+    "resident_id",
+    "move_in_date"
+  ]
+}

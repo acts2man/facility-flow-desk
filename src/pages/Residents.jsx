@@ -1,0 +1,245 @@
+import React, { useState, useEffect, useMemo, useCallback } from "react";
+import { base44 } from "@/api/base44Client";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Users, Plus, Pencil, Trash2, User } from "lucide-react";
+import { Link, useNavigate } from "react-router-dom";
+import { useReturnTo } from "@/hooks/useReturnTo";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Card, CardContent } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { useToast } from "@/components/ui/use-toast";
+import PageHeader from "@/components/PageHeader";
+import EmptyState from "@/components/EmptyState";
+import ResidentStatusBadge from "@/components/residents/ResidentStatusBadge";
+import { format } from "date-fns";
+
+const emptyResident = { first_name: "", last_name: "", date_of_birth: "", gender: "male", status: "pending" };
+
+export default function Residents() {
+  const navigate = useNavigate();
+  const { buildReturnTo } = useReturnTo();
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [form, setForm] = useState(emptyResident);
+  const [deleteId, setDeleteId] = useState(null);
+  const qc = useQueryClient();
+  const { toast } = useToast();
+
+  const { data: rawResidents = [], isLoading: residentsLoading } = useQuery({
+    queryKey: ["residents", "all"],
+    queryFn: () => base44.entities.Resident.list("-created_date"),
+  });
+
+  const { data: allAssignments = [], isLoading: assignmentsLoading } = useQuery({
+    queryKey: ["all-assignments"],
+    queryFn: () => base44.entities.Assignment.list(""),
+  });
+
+  const { data: allBeds = [], isLoading: bedsLoading } = useQuery({
+    queryKey: ["all-beds"],
+    queryFn: () => base44.entities.Bed.list(),
+  });
+
+  const { data: allRooms = [], isLoading: roomsLoading } = useQuery({
+    queryKey: ["all-rooms"],
+    queryFn: () => base44.entities.Room.list(),
+  });
+
+  const { data: facilities = [], isLoading: facilitiesLoading } = useQuery({
+    queryKey: ["facilities"],
+    queryFn: () => base44.entities.Facility.list(),
+  });
+
+  const isLoading = residentsLoading || assignmentsLoading || bedsLoading || roomsLoading || facilitiesLoading;
+
+  const facilityMap = React.useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f])), [facilities]);
+  const roomMap = React.useMemo(() => Object.fromEntries(allRooms.map(r => [r.id, r])), [allRooms]);
+  const bedMap = React.useMemo(() => Object.fromEntries(allBeds.map(b => [b.id, b])), [allBeds]);
+
+  const getResidentFacility = React.useCallback((residentId) => {
+    const activeAssignment = allAssignments.find(a => a.resident_id === residentId && a.status === "active");
+    if (!activeAssignment) return null;
+    const bed = bedMap[activeAssignment.bed_id];
+    if (!bed) return null;
+    const room = roomMap[bed.room_id];
+    if (!room) return null;
+    return facilityMap[room.facility_id] || null;
+  }, [allAssignments, bedMap, roomMap, facilityMap]);
+
+  const residents = [...rawResidents].sort((a, b) => {
+    const nameA = `${a.first_name} ${a.last_name}`.toLowerCase();
+    const nameB = `${b.first_name} ${b.last_name}`.toLowerCase();
+    return nameA.localeCompare(nameB);
+  });
+
+  const ResidentPhoto = ({ resident }) => {
+    return (
+      <div className="w-10 h-10 rounded-full overflow-hidden flex-shrink-0 bg-muted flex items-center justify-center">
+        {resident.profile_image_url ? (
+          <img src={resident.profile_image_url} alt={resident.first_name} className="w-full h-full object-cover" />
+        ) : (
+          <User className="w-5 h-5 text-muted-foreground" />
+        )}
+      </div>
+    );
+  };
+
+  const saveMutation = useMutation({
+    mutationFn: async (data) => {
+      // Duplicate check: same first_name + last_name + date_of_birth
+      if (!editing) {
+        const existing = await base44.entities.Resident.filter({
+          first_name: data.first_name,
+          last_name: data.last_name,
+          date_of_birth: data.date_of_birth,
+        });
+        if (existing.length > 0) {
+          throw new Error("A resident with the same name and date of birth already exists.");
+        }
+        // Generate resident_match_key for new residents
+        data.resident_match_key = `${data.first_name.toLowerCase().trim()}|${data.last_name.toLowerCase().trim()}|${data.date_of_birth}`;
+      }
+      return editing
+        ? base44.entities.Resident.update(editing.id, data)
+        : base44.entities.Resident.create(data);
+    },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["residents", "all"] }); closeDialog(); },
+    onError: (err) => { toast({ title: "Error", description: err.message, variant: "destructive" }); },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id) => base44.entities.Resident.delete(id),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["residents", "all"] }); setDeleteId(null); },
+  });
+
+  const formatDateForInput = (dateStr) => {
+    if (!dateStr) return "";
+    if (dateStr.includes("/")) {
+      const [m, d, y] = dateStr.split("/");
+      return `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
+    }
+    return dateStr;
+  };
+
+  const openNew = () => { setEditing(null); setForm(emptyResident); setDialogOpen(true); };
+  const openEdit = (r) => { setEditing(r); setForm({ first_name: r.first_name, last_name: r.last_name, date_of_birth: formatDateForInput(r.date_of_birth), gender: r.gender || "", status: r.status || "pending" }); setDialogOpen(true); };
+  const closeDialog = () => { setDialogOpen(false); setEditing(null); setForm(emptyResident); };
+
+  return (
+    <div>
+      <PageHeader title="Residents" description="Manage resident records">
+        <Button onClick={openNew} size="sm"><Plus className="w-4 h-4 mr-2" />Add Resident</Button>
+      </PageHeader>
+
+      <Card>
+        <CardContent className="p-0">
+          {isLoading ? (
+            <div className="flex justify-center py-12"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>
+          ) : residents.length === 0 ? (
+            <EmptyState icon={Users} title="No residents yet" description="Add your first resident." />
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Name</TableHead>
+                  <TableHead className="hidden sm:table-cell">Facility</TableHead>
+                  <TableHead className="hidden md:table-cell">Address</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead className="w-24">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {residents.map((r) => (
+                  <TableRow key={r.id}>
+                    <TableCell className="font-medium">
+                      <div className="flex items-center gap-3">
+                        <ResidentPhoto resident={r} />
+                        <button onClick={() => navigate(buildReturnTo(`/residents/${r.id}`))} className="text-primary hover:underline text-left">{r.first_name} {r.last_name}</button>
+                      </div>
+                    </TableCell>
+                    <TableCell className="hidden sm:table-cell text-sm text-muted-foreground">
+                      {(() => { const f = getResidentFacility(r.id); return f ? f.name : "—"; })()}
+                    </TableCell>
+                    <TableCell className="hidden md:table-cell text-sm text-muted-foreground">
+                      {(() => { const f = getResidentFacility(r.id); return f?.address || "—"; })()}
+                    </TableCell>
+                    <TableCell>
+                      <ResidentStatusBadge assignments={allAssignments.filter(a => a.resident_id === r.id)} />
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex gap-1">
+                        <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEdit(r)}><Pencil className="w-3.5 h-3.5" /></Button>
+                        <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => setDeleteId(r.id)}><Trash2 className="w-3.5 h-3.5" /></Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>{editing ? "Edit Resident" : "New Resident"}</DialogTitle></DialogHeader>
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-4">
+              <div><Label>First Name *</Label><Input value={form.first_name} onChange={(e) => setForm({ ...form, first_name: e.target.value })} /></div>
+              <div><Label>Last Name *</Label><Input value={form.last_name} onChange={(e) => setForm({ ...form, last_name: e.target.value })} /></div>
+            </div>
+            <div><Label>Date of Birth *</Label><Input type="date" value={form.date_of_birth || ""} onChange={(e) => setForm({ ...form, date_of_birth: e.target.value })} /></div>
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <Label>Gender</Label>
+                <Select value={form.gender || ""} onValueChange={(v) => setForm({ ...form, gender: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="male">Male</SelectItem>
+                    <SelectItem value="female">Female</SelectItem>
+                    <SelectItem value="other">Other</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <Label>Status</Label>
+                <Select value={form.status || ""} onValueChange={(v) => setForm({ ...form, status: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="pending">Pending</SelectItem>
+                    <SelectItem value="active">Active</SelectItem>
+                    <SelectItem value="discharged">Discharged</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={closeDialog}>Cancel</Button>
+            <Button onClick={() => saveMutation.mutate(form)} disabled={!form.first_name || !form.last_name || !form.date_of_birth || saveMutation.isPending}>
+              {saveMutation.isPending ? "Saving..." : "Save"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog open={!!deleteId} onOpenChange={() => setDeleteId(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Resident?</AlertDialogTitle>
+            <AlertDialogDescription>This will permanently delete this resident record.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => deleteMutation.mutate(deleteId)} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">Delete</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}

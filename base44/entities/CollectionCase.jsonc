@@ -1,0 +1,112 @@
+{
+  "name": "CollectionCase",
+  "type": "object",
+  "properties": {
+    "llc_id": {
+      "type": "string"
+    },
+    "facility_id": {
+      "type": "string"
+    },
+    "resident_id": {
+      "type": "string"
+    },
+    "payer_alias_id": {
+      "type": "string",
+      "description": "PayerAlias ID \u2014 makes collections payer-centric for multi-payer residents"
+    },
+    "payer_name": {
+      "type": "string",
+      "description": "Denormalized payer name for display"
+    },
+    "invoice_id": {
+      "type": "string",
+      "description": "Optional: linked AccountingInvoice ID \u2014 for invoice-level collections tracking"
+    },
+    "collector_id": {
+      "type": "string",
+      "description": "User email of assigned collector"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "active",
+        "payment_plan",
+        "final_demand",
+        "sent_to_collections",
+        "closed"
+      ],
+      "default": "active"
+    },
+    "priority": {
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ],
+      "default": "medium"
+    },
+    "aging_bucket": {
+      "type": "string",
+      "enum": [
+        "0-30",
+        "31-60",
+        "61-90",
+        "91-120",
+        "120+"
+      ]
+    },
+    "balance_due": {
+      "type": "number",
+      "default": 0
+    },
+    "amount_owed": {
+      "type": "number",
+      "default": 0
+    },
+    "invoice_due_date": {
+      "type": "string",
+      "format": "date",
+      "description": "Due date of the oldest outstanding invoice"
+    },
+    "next_follow_up_date": {
+      "type": "string",
+      "format": "date",
+      "description": "Scheduled next follow-up date"
+    },
+    "last_attempt_date": {
+      "type": "string",
+      "format": "date",
+      "description": "Date of most recent collection attempt"
+    },
+    "last_attempt_method": {
+      "type": "string",
+      "enum": [
+        "phone",
+        "text",
+        "email",
+        "in_person",
+        "mail",
+        "other"
+      ]
+    },
+    "attempt_count": {
+      "type": "number",
+      "default": 0
+    },
+    "notes": {
+      "type": "string"
+    },
+    "last_activity_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Timestamp of most recent activity (CollectionEffort logged)"
+    }
+  },
+  "required": [
+    "llc_id",
+    "resident_id"
+  ]
+}

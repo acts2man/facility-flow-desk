@@ -1,0 +1,539 @@
+import React, { useState, useEffect } from "react";
+import { base44 } from "@/api/base44Client";
+import PageHeader from "@/components/PageHeader";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Checkbox } from "@/components/ui/checkbox";
+import { AlertTriangle, Loader2, Pencil, Check, X, ChevronDown, Camera } from "lucide-react";
+import { useRef } from "react";
+import { AVAILABLE_TABS, TAB_DESCRIPTIONS } from "@/lib/tabAccessConfig";
+
+const DEPARTMENT_OPTIONS = [
+  { value: "placement",         label: "Placement" },
+  { value: "accounting",        label: "Accounting" },
+  { value: "resident_services", label: "Resident Services" },
+  { value: "billing",           label: "Billing" },
+  { value: "admin",             label: "Admin" },
+  { value: "it_department",     label: "IT Department" },
+];
+
+const DEPARTMENT_LABEL_BY_VALUE = Object.fromEntries(
+  DEPARTMENT_OPTIONS.map(o => [o.value, o.label])
+);
+
+const TROY_EMAIL = "troy@reputationguardians.net";
+
+export default function UserManagement() {
+  const [user, setUser] = useState(null);
+  const [users, setUsers] = useState([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [editingUser, setEditingUser] = useState(null);
+  const [editForm, setEditForm] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState({ message: "", type: "" });
+  const photoInputRef = useRef();
+
+  useEffect(() => {
+    const loadData = async () => {
+      try {
+        const currentUser = await base44.auth.me();
+        setUser(currentUser);
+
+        const usersRes = await base44.functions.invoke('listAllUsers', {});
+        setUsers(usersRes?.data?.users || []);
+      } catch (error) {
+        console.error("Error loading data:", error);
+        setFeedback({ message: "Error loading users", type: "error" });
+      } finally {
+        setIsLoading(false);
+      }
+    };
+
+    loadData();
+  }, []);
+
+  const handleToggleActive = async (userRecord, value) => {
+    try {
+      await base44.entities.User.update(userRecord.id, { is_active: value });
+      setUsers(prev => prev.map(u => u.id === userRecord.id ? { ...u, is_active: value } : u));
+      setFeedback({ message: `✓ ${userRecord.first_name} ${userRecord.last_name} access ${value ? "enabled" : "disabled"}`, type: "success" });
+      setTimeout(() => setFeedback({ message: "", type: "" }), 3000);
+    } catch (error) {
+      setFeedback({ message: `Error: ${error.message}`, type: "error" });
+    }
+  };
+
+  const handlePhotoUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file || !editingUser) return;
+    setSaving(true);
+    const reader = new FileReader();
+    reader.onload = async (ev) => {
+      const { file_url } = await base44.integrations.Core.UploadFile({ file });
+      await base44.functions.invoke("updateUserProfilePicture", {
+        userId: editingUser.id,
+        profilePictureUrl: file_url,
+      });
+      setEditForm(f => ({ ...f, profile_picture_url: file_url }));
+      setUsers(prev => prev.map(u => u.id === editingUser.id ? { ...u, profile_picture_url: file_url } : u));
+      setSaving(false);
+    };
+    reader.readAsDataURL(file);
+    e.target.value = "";
+  };
+
+  const handleEditClick = (userRecord) => {
+    // Read multi-dept from `departments` array, fall back to legacy single
+    // `department` for users not yet backfilled.
+    const initialDepts = Array.isArray(userRecord.departments) && userRecord.departments.length > 0
+      ? userRecord.departments
+      : (userRecord.department ? [userRecord.department] : []);
+    setEditingUser(userRecord);
+    setEditForm({
+      firstName: userRecord.first_name || "",
+      lastName: userRecord.last_name || "",
+      fullName: userRecord.display_name || `${userRecord.first_name || ""} ${userRecord.last_name || ""}`.trim(),
+      role: userRecord.role || "user",
+      inbox_email: userRecord.inbox_email || "",
+      departments: initialDepts,
+      is_active: userRecord.is_active === true,
+      profile_picture_url: userRecord.profile_picture_url || "",
+      tab_access: userRecord.tab_access || [],
+    });
+  };
+
+  const toggleDepartment = (value) => {
+    setEditForm(prev => {
+      const current = prev.departments || [];
+      const next = current.includes(value)
+        ? current.filter(d => d !== value)
+        : [...current, value];
+      return { ...prev, departments: next };
+    });
+  };
+
+  const handleSaveChanges = async () => {
+    if (!editForm.firstName.trim() || !editForm.lastName.trim()) {
+      setFeedback({ message: "First and last name are required", type: "error" });
+      return;
+    }
+
+    setSaving(true);
+    try {
+      // Update name
+      await base44.functions.invoke("updateUserName", {
+        userId: editingUser.id,
+        firstName: editForm.firstName,
+        lastName: editForm.lastName,
+        fullName: editForm.fullName || `${editForm.firstName} ${editForm.lastName}`,
+      });
+
+      // Persist `departments` (the source of truth) plus a legacy
+      // `department = departments[0]` mirror for any code path that still
+      // reads the single field.
+      const depts = editForm.departments || [];
+      await base44.entities.User.update(editingUser.id, {
+        role: editForm.role,
+        inbox_email: editForm.inbox_email,
+        departments: depts,
+        department: depts[0] || null,
+        is_active: editForm.is_active,
+        tab_access: editForm.tab_access || [],
+      });
+
+      // Refresh user list
+      const updatedRes = await base44.functions.invoke('listAllUsers', {});
+      setUsers(updatedRes?.data?.users || []);
+      setEditingUser(null);
+      setFeedback({ message: `✓ User updated successfully`, type: "success" });
+      setTimeout(() => setFeedback({ message: "", type: "" }), 3000);
+    } catch (error) {
+      console.error("Error updating user:", error);
+      setFeedback({ message: `Error: ${error.message}`, type: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center h-64">
+        <div className="w-8 h-8 border-4 border-slate-200 border-t-slate-800 rounded-full animate-spin"></div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="flex items-center justify-center min-h-screen">
+        <Card className="max-w-md">
+          <CardContent className="pt-6 text-center">
+            <AlertTriangle className="w-12 h-12 text-destructive mx-auto mb-4" />
+            <h2 className="text-lg font-semibold text-foreground mb-2">Access Denied</h2>
+            <p className="text-sm text-muted-foreground">You must be logged in.</p>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <PageHeader
+        title="User Management"
+        description="View and edit user profiles, identity, and permissions."
+      />
+
+      {feedback.message && (
+        <Alert className={`mb-6 ${feedback.type === "success" ? "bg-green-50 border-green-200" : "bg-red-50 border-red-200"}`}>
+          <AlertDescription className={feedback.type === "success" ? "text-green-800" : "text-red-800"}>
+            {feedback.message}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      <Card>
+        <CardHeader>
+          <CardTitle>All Users ({users.length})</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Name / Email</TableHead>
+                  <TableHead>Role</TableHead>
+                  <TableHead>Access</TableHead>
+                  <TableHead>Created</TableHead>
+                  <TableHead className="text-right">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {users.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan="5" className="text-center py-8 text-muted-foreground">
+                      No users found
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  users.map(u => (
+                    <TableRow key={u.id}>
+                      <TableCell>
+                        <div className="flex items-center gap-3">
+                          {u.profile_picture_url ? (
+                            <img src={u.profile_picture_url} alt="" className="w-8 h-8 rounded-full object-cover shrink-0 border border-border" />
+                          ) : (
+                            <div className="w-8 h-8 rounded-full bg-muted flex items-center justify-center text-xs font-bold text-muted-foreground shrink-0">
+                              {(u.first_name?.[0] || u.email?.[0] || "?").toUpperCase()}
+                            </div>
+                          )}
+                          <div>
+                            <div className="font-medium text-foreground">
+                              {u.display_name
+                                ? u.display_name
+                                : (u.first_name && u.last_name
+                                  ? `${u.first_name} ${u.last_name}`
+                                  : u.first_name || u.last_name || "No Name Set")}
+                            </div>
+                            <div className="text-xs text-muted-foreground">{u.email}</div>
+                          </div>
+                        </div>
+                      </TableCell>
+                      
+                      <TableCell>
+                        <span className="inline-block px-2 py-1 rounded text-xs font-medium bg-blue-100 text-blue-800">
+                          {u.role || "user"}
+                        </span>
+                      </TableCell>
+                      <TableCell>
+                        {u.email === TROY_EMAIL ? (
+                          <span className="text-xs text-emerald-600 font-medium">Always Active</span>
+                        ) : (
+                          <Switch
+                            checked={u.is_active === true}
+                            onCheckedChange={(val) => handleToggleActive(u, val)}
+                          />
+                        )}
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground">
+                        {u.created_date ? new Date(u.created_date).toLocaleDateString() : "—"}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleEditClick(u)}
+                          className="gap-2"
+                        >
+                          <Pencil className="w-4 h-4" />
+                          Edit
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Edit User Modal */}
+      <Dialog open={!!editingUser} onOpenChange={(open) => !open && setEditingUser(null)}>
+        <DialogContent className="max-w-2xl max-h-[90vh] flex flex-col">
+          <DialogHeader>
+            <DialogTitle>Edit User</DialogTitle>
+          </DialogHeader>
+
+          {editingUser && (
+            <div className="space-y-4 overflow-y-auto flex-1 pr-1">
+              {/* Profile Photo */}
+              <div className="flex justify-center">
+                <div className="relative group cursor-pointer" onClick={() => photoInputRef.current?.click()}>
+                  {editForm.profile_picture_url ? (
+                    <img src={editForm.profile_picture_url} alt="" className="w-20 h-20 rounded-full object-cover border-2 border-border" />
+                  ) : (
+                    <div className="w-20 h-20 rounded-full bg-muted flex items-center justify-center text-2xl font-bold text-muted-foreground border-2 border-border">
+                      {(editForm.firstName?.[0] || editingUser.email?.[0] || "?").toUpperCase()}
+                    </div>
+                  )}
+                  <div className="absolute inset-0 rounded-full bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                    <Camera className="w-6 h-6 text-white" />
+                  </div>
+                </div>
+                <input ref={photoInputRef} type="file" accept="image/*" className="hidden" onChange={handlePhotoUpload} />
+              </div>
+
+              {/* Read-only fields */}
+              <div className="bg-muted p-3 rounded-md space-y-2">
+                <div>
+                  <label className="text-xs font-semibold text-muted-foreground">USER ID</label>
+                  <div className="text-sm font-mono text-foreground">{editingUser.id}</div>
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-muted-foreground">CREATED</label>
+                  <div className="text-sm text-foreground">
+                    {editingUser.created_date ? new Date(editingUser.created_date).toLocaleDateString() : "—"}
+                  </div>
+                </div>
+              </div>
+
+              {/* Editable fields */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-sm font-semibold text-foreground">First Name</label>
+                  <Input
+                    value={editForm.firstName}
+                    onChange={(e) => setEditForm({ ...editForm, firstName: e.target.value })}
+                    placeholder="First name"
+                    className="mt-1"
+                    disabled={saving}
+                  />
+                </div>
+                <div>
+                  <label className="text-sm font-semibold text-foreground">Last Name</label>
+                  <Input
+                    value={editForm.lastName}
+                    onChange={(e) => setEditForm({ ...editForm, lastName: e.target.value })}
+                    placeholder="Last name"
+                    className="mt-1"
+                    disabled={saving}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-sm font-semibold text-foreground">
+                  Display Name <span className="text-xs text-muted-foreground font-normal">(overrides what shows in the Name column)</span>
+                </label>
+                <Input
+                  value={editForm.fullName}
+                  onChange={(e) => setEditForm({ ...editForm, fullName: e.target.value })}
+                  placeholder="e.g. Nina Johnson"
+                  className="mt-1"
+                  disabled={saving}
+                />
+              </div>
+
+              <div>
+                <label className="text-sm font-semibold text-foreground">Login Email <span className="text-xs text-muted-foreground font-normal">(read-only)</span></label>
+                <Input
+                  type="email"
+                  value={editingUser?.email || ""}
+                  className="mt-1 bg-muted text-muted-foreground"
+                  disabled
+                  readOnly
+                />
+              </div>
+
+              <div>
+                <label className="text-sm font-semibold text-foreground">Inbox Email</label>
+                <Input
+                  type="email"
+                  value={editForm.inbox_email}
+                  onChange={(e) => setEditForm({ ...editForm, inbox_email: e.target.value })}
+                  placeholder="e.g. djohnson@inbox.sacseniorcarecrm.com"
+                  className="mt-1"
+                  disabled={saving}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-sm font-semibold text-foreground">Departments</label>
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <Button
+                        variant="outline"
+                        type="button"
+                        className="mt-1 w-full justify-between font-normal h-auto min-h-[2.25rem] py-1.5 px-2"
+                        disabled={saving}
+                      >
+                        <div className="flex flex-wrap gap-1 items-center">
+                          {(editForm.departments || []).length === 0 ? (
+                            <span className="text-muted-foreground">Select…</span>
+                          ) : (
+                            (editForm.departments || []).map(d => (
+                              <span
+                                key={d}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-muted text-xs"
+                              >
+                                {DEPARTMENT_LABEL_BY_VALUE[d] || d}
+                                <button
+                                  type="button"
+                                  onClick={(e) => { e.stopPropagation(); toggleDepartment(d); }}
+                                  className="text-muted-foreground hover:text-foreground"
+                                  aria-label={`Remove ${d}`}
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </span>
+                            ))
+                          )}
+                        </div>
+                        <ChevronDown className="w-4 h-4 opacity-50 shrink-0 ml-1" />
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-1" align="start">
+                      {DEPARTMENT_OPTIONS.map(opt => {
+                        const checked = (editForm.departments || []).includes(opt.value);
+                        return (
+                          <label
+                            key={opt.value}
+                            className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-muted cursor-pointer text-sm"
+                          >
+                            <Checkbox
+                              checked={checked}
+                              onCheckedChange={() => toggleDepartment(opt.value)}
+                            />
+                            <span>{opt.label}</span>
+                          </label>
+                        );
+                      })}
+                    </PopoverContent>
+                  </Popover>
+                </div>
+
+                <div>
+                  <label className="text-sm font-semibold text-foreground">Role</label>
+                  <Select
+                    value={editForm.role}
+                    onValueChange={(value) => setEditForm({ ...editForm, role: value })}
+                    disabled={saving}
+                  >
+                    <SelectTrigger className="mt-1">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="user">User</SelectItem>
+                      <SelectItem value="admin">Admin</SelectItem>
+                      <SelectItem value="manager">Manager</SelectItem>
+                      <SelectItem value="accounting">Accounting</SelectItem>
+                      <SelectItem value="resident_services">Resident Services</SelectItem>
+                      <SelectItem value="placement">Placement</SelectItem>
+                      <SelectItem value="caregiver">Caregiver</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between py-2 border rounded-md px-3">
+                <label className="text-sm font-semibold text-foreground">App Access</label>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-muted-foreground">{editForm.is_active ? "Enabled" : "Disabled"}</span>
+                  <Switch
+                    checked={editForm.is_active}
+                    onCheckedChange={(val) => setEditForm({ ...editForm, is_active: val })}
+                    disabled={saving}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-sm font-semibold text-foreground">Additional Tab Access</label>
+                <p className="text-xs text-muted-foreground mb-3">Grant access to additional tabs (stacks with functional role permissions)</p>
+                <div className="grid grid-cols-2 gap-2">
+                  {AVAILABLE_TABS.map(tab => {
+                    const isChecked = (editForm.tab_access || []).includes(tab);
+                    return (
+                      <label key={tab} className="flex items-start gap-2 p-2 rounded hover:bg-muted cursor-pointer">
+                        <Checkbox
+                          checked={isChecked}
+                          onCheckedChange={() => {
+                            const current = editForm.tab_access || [];
+                            const next = isChecked
+                              ? current.filter(t => t !== tab)
+                              : [...current, tab];
+                            setEditForm({ ...editForm, tab_access: next });
+                          }}
+                        />
+                        <div className="flex-1 min-w-0">
+                          <div className="text-xs font-medium text-foreground">{tab}</div>
+                          <div className="text-[10px] text-muted-foreground">{TAB_DESCRIPTIONS[tab]}</div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+              </div>
+              )}
+
+          <DialogFooter className="gap-2 pt-4 border-t mt-2 shrink-0">
+            <Button
+              variant="outline"
+              onClick={() => setEditingUser(null)}
+              disabled={saving}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={handleSaveChanges}
+              disabled={saving}
+              className="gap-2"
+            >
+              {saving ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Saving...
+                </>
+              ) : (
+                <>
+                  <Check className="w-4 h-4" />
+                  Save Changes
+                </>
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}

@@ -1,0 +1,75 @@
+{
+  "name": "IncidentReport",
+  "type": "object",
+  "properties": {
+    "care_home_id": {
+      "type": "string"
+    },
+    "client_profile_id": {
+      "type": "string"
+    },
+    "incident_type": {
+      "type": "string",
+      "enum": [
+        "AWOL (Elopement)",
+        "Hospitalization",
+        "Fall (No Injury)",
+        "Fall (With Injury)",
+        "Injury (Non-Fall)",
+        "Behavioral Outburst",
+        "Medication Error",
+        "Death",
+        "Other"
+      ]
+    },
+    "description": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "Open",
+        "In Progress",
+        "Resolved",
+        "Closed",
+        "Escalated"
+      ],
+      "default": "Open"
+    },
+    "billing_signal": {
+      "type": "string",
+      "enum": [
+        "none",
+        "pause_billing",
+        "prorate_service",
+        "resume_billing"
+      ],
+      "default": "none"
+    },
+    "billing_paused": {
+      "type": "boolean",
+      "default": false
+    },
+    "steps_taken": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "steps_completed": {
+      "type": "object"
+    },
+    "reported_by": {
+      "type": "string"
+    },
+    "reported_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "care_home_id",
+    "incident_type",
+    "description"
+  ]
+}

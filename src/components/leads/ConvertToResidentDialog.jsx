@@ -1,0 +1,266 @@
+import React, { useState, useMemo } from "react";
+import { base44 } from "@/api/base44Client";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Badge } from "@/components/ui/badge";
+import { useToast } from "@/components/ui/use-toast";
+import { CheckCircle2, BedDouble } from "lucide-react";
+import { format } from "date-fns";
+
+export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
+  const [facilityId, setFacilityId] = useState("");
+  const [roomId, setRoomId] = useState("");
+  const [bedId, setBedId] = useState("");
+  const [moveInDate, setMoveInDate] = useState(format(new Date(), "yyyy-MM-dd"));
+  const [done, setDone] = useState(false);
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const navigate = useNavigate();
+
+  const { data: facilities = [] } = useQuery({
+    queryKey: ["facilities"],
+    queryFn: () => base44.entities.Facility.list(),
+    enabled: open,
+  });
+
+  const { data: rooms = [] } = useQuery({
+    queryKey: ["all-rooms"],
+    queryFn: () => base44.entities.Room.list(),
+    enabled: open,
+  });
+
+  const { data: beds = [] } = useQuery({
+    queryKey: ["all-beds"],
+    queryFn: () => base44.entities.Bed.list(),
+    enabled: open,
+  });
+
+  const { data: activeAssignments = [] } = useQuery({
+    queryKey: ["active-assignments"],
+    queryFn: () => base44.entities.Assignment.filter({ status: "active" }),
+    enabled: open,
+  });
+
+  const occupiedBedIds = useMemo(() => new Set(activeAssignments.map(a => a.bed_id)), [activeAssignments]);
+
+  const filteredRooms = useMemo(
+    () => rooms.filter(r => r.facility_id === facilityId),
+    [rooms, facilityId]
+  );
+
+  const filteredBeds = useMemo(
+    () => beds.filter(b => b.room_id === roomId && !occupiedBedIds.has(b.id)),
+    [beds, roomId, occupiedBedIds]
+  );
+
+  const selectedBed = useMemo(() => beds.find(b => b.id === bedId), [beds, bedId]);
+  const selectedRoom = useMemo(() => rooms.find(r => r.id === roomId), [rooms, roomId]);
+  const selectedFacility = useMemo(() => facilities.find(f => f.id === facilityId), [facilities, facilityId]);
+
+  const handleFacilityChange = (v) => { setFacilityId(v); setRoomId(""); setBedId(""); };
+  const handleRoomChange = (v) => { setRoomId(v); setBedId(""); };
+
+  const convertMutation = useMutation({
+    mutationFn: async () => {
+      if (!bedId) throw new Error("Please select a bed.");
+
+      // Check if resident already exists (linked via lead.converted_resident_id)
+      let resident = null;
+      if (lead.converted_resident_id) {
+        const existing = await base44.entities.Resident.filter({ id: lead.converted_resident_id }).then(r => r[0]);
+        if (existing) resident = existing;
+      }
+
+      // If no existing resident, create new one
+      if (!resident) {
+        resident = await base44.entities.Resident.create({
+          first_name: lead.first_name,
+          last_name: lead.last_name,
+          date_of_birth: lead.date_of_birth || null,
+          gender: lead.gender || null,
+          status: "active",
+          move_in_date: moveInDate,
+          resident_match_key: `${lead.first_name.toLowerCase().trim()}|${lead.last_name.toLowerCase().trim()}|${lead.date_of_birth || ""}`,
+        });
+
+        // Link lead to resident
+        await base44.entities.Lead.update(lead.id, { converted_resident_id: resident.id });
+
+        // ── Re-point any InPersonAssessment created during the lead phase ──
+        // InPersonAssessmentForm writes resident_id=lead.id while still on the
+        // lead (the field is symmetric until conversion). After conversion the
+        // assessment must be remapped to the new Resident.id, otherwise the
+        // activation_score's care_baseline component (15 pts) reads
+        // assessmentByResident[Resident.id] and finds nothing. Historical
+        // backfill of pre-existing orphaned records is a separate Base44 op.
+        try {
+          const orphanedAssessments = await base44.entities.InPersonAssessment.filter({ resident_id: lead.id });
+          for (const a of orphanedAssessments) {
+            await base44.entities.InPersonAssessment.update(a.id, { resident_id: resident.id });
+          }
+        } catch (remapErr) {
+          console.warn("[ConvertToResidentDialog] InPersonAssessment remap failed (non-blocking):", remapErr);
+        }
+      }
+
+      // Create assignment (start_date = move-in date)
+      await base44.entities.Assignment.create({
+        resident_id: resident.id,
+        bed_id: bedId,
+        start_date: moveInDate,
+        status: "active",
+      });
+
+      // Update bed status
+      await base44.entities.Bed.update(bedId, { status: "occupied" });
+
+      // Sync facility + LLC ID onto resident
+      await base44.functions.invoke('syncResidentFromAssignment', {
+        resident_id: resident.id,
+        bed_id: bedId,
+      });
+
+      // Mark lead as placed
+      await base44.entities.Lead.update(lead.id, { status: "placed" });
+
+      return resident;
+    },
+    onSuccess: (resident) => {
+      qc.invalidateQueries({ queryKey: ["leads"] });
+      qc.invalidateQueries({ queryKey: ["active-assignments"] });
+      qc.invalidateQueries({ queryKey: ["all-beds"] });
+      qc.invalidateQueries({ queryKey: ["residents"] });
+      setDone(true);
+      // Auto-navigate to activation wizard after 1s
+      setTimeout(() => {
+        navigate(`/activation/${resident.id}`);
+        handleClose();
+      }, 1000);
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const handleClose = () => {
+    setFacilityId(""); setRoomId(""); setBedId(""); setDone(false);
+    setMoveInDate(format(new Date(), "yyyy-MM-dd"));
+    onOpenChange(false);
+  };
+
+  if (!lead) return null;
+
+  return (
+    <Dialog open={open} onOpenChange={handleClose}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>Convert to Resident</DialogTitle>
+        </DialogHeader>
+
+        {done ? (
+          <div className="flex flex-col items-center py-6 gap-3 text-center">
+            <CheckCircle2 className="w-12 h-12 text-emerald-500" />
+            <p className="font-semibold text-foreground">
+              {lead.first_name} {lead.last_name} has been placed!
+            </p>
+            <p className="text-sm text-muted-foreground">
+              Assigned to {selectedFacility?.name} → Room {selectedRoom?.room_number} → Bed {selectedBed?.bed_label}
+            </p>
+            <p className="text-xs text-muted-foreground mt-2">Redirecting to activation wizard...</p>
+          </div>
+        ) : (
+          <>
+            <div className="space-y-4">
+              {/* Lead summary */}
+              <div className="p-3 rounded-lg bg-muted text-sm space-y-1">
+                <p className="font-medium">{lead.first_name} {lead.last_name}</p>
+                {lead.care_level && (
+                  <Badge variant="outline" className="text-xs capitalize">{lead.care_level} care</Badge>
+                )}
+              </div>
+
+              {/* Move-In Date */}
+              <div>
+                <Label>Move-In Date *</Label>
+                <input
+                  type="date"
+                  value={moveInDate}
+                  onChange={e => setMoveInDate(e.target.value)}
+                  className="mt-1 flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                />
+                <p className="text-xs text-muted-foreground mt-0.5">Defaults to today. Backdate if resident moved in earlier.</p>
+              </div>
+
+              {/* Step 1: Facility */}
+              <div>
+                <Label>1. Select Facility *</Label>
+                <Select value={facilityId} onValueChange={handleFacilityChange}>
+                  <SelectTrigger><SelectValue placeholder="Choose facility" /></SelectTrigger>
+                  <SelectContent>
+                    {[...facilities].sort((a, b) => {
+                      const numA = parseInt((a.name || "").match(/^\#?(\d+)/)?.[1] || "9999");
+                      const numB = parseInt((b.name || "").match(/^\#?(\d+)/)?.[1] || "9999");
+                      if (numA !== numB) return numA - numB;
+                      return (a.name || "").localeCompare(b.name || "");
+                    }).map(f => (
+                      <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {/* Step 2: Room */}
+              <div>
+                <Label>2. Select Room *</Label>
+                <Select value={roomId} onValueChange={handleRoomChange} disabled={!facilityId}>
+                  <SelectTrigger><SelectValue placeholder={facilityId ? "Choose room" : "Select facility first"} /></SelectTrigger>
+                  <SelectContent>
+                    {filteredRooms.map(r => (
+                      <SelectItem key={r.id} value={r.id}>Room {r.room_number}{r.floor ? ` (Floor ${r.floor})` : ""}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {/* Step 3: Bed — only vacant beds shown */}
+              <div>
+                <Label className="flex items-center gap-1.5">
+                  3. Select Available Bed *
+                  <span className="text-xs text-muted-foreground font-normal">(vacant only)</span>
+                </Label>
+                <Select value={bedId} onValueChange={setBedId} disabled={!roomId}>
+                  <SelectTrigger><SelectValue placeholder={roomId ? (filteredBeds.length ? "Choose bed" : "No vacant beds") : "Select room first"} /></SelectTrigger>
+                  <SelectContent>
+                    {filteredBeds.map(b => (
+                      <SelectItem key={b.id} value={b.id}>
+                        <div className="flex items-center gap-2">
+                          <BedDouble className="w-3.5 h-3.5" />
+                          Bed {b.bed_label}
+                        </div>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {roomId && filteredBeds.length === 0 && (
+                  <p className="text-xs text-destructive mt-1">No vacant beds in this room. Please select a different room.</p>
+                )}
+              </div>
+            </div>
+
+            <DialogFooter>
+              <Button variant="outline" onClick={handleClose}>Cancel</Button>
+              <Button
+                onClick={() => convertMutation.mutate()}
+                disabled={!bedId || !moveInDate || convertMutation.isPending}
+              >
+                {convertMutation.isPending ? "Converting..." : "Convert & Assign"}
+              </Button>
+            </DialogFooter>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}

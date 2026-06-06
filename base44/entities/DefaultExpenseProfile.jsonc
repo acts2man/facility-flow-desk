@@ -1,0 +1,28 @@
+{
+  "name": "DefaultExpenseProfile",
+  "type": "object",
+  "properties": {
+    "facility_id": {
+      "type": "string",
+      "description": "Facility this default profile applies to"
+    },
+    "expense_category_id": {
+      "type": "string",
+      "description": "Expense category to allocate to"
+    },
+    "default_percentage": {
+      "type": "number",
+      "description": "Default allocation percentage (0-100). Must sum to 100% across all profiles for a facility."
+    },
+    "priority_order": {
+      "type": "number",
+      "description": "Sort order for display and processing (lower = higher priority)"
+    }
+  },
+  "required": [
+    "facility_id",
+    "expense_category_id",
+    "default_percentage",
+    "priority_order"
+  ]
+}

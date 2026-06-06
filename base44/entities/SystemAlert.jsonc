@@ -1,0 +1,123 @@
+{
+  "name": "SystemAlert",
+  "type": "object",
+  "properties": {
+    "alert_domain": {
+      "type": "string",
+      "enum": [
+        "billing",
+        "billing_setup",
+        "authorization",
+        "delivery",
+        "automation",
+        "compliance",
+        "placement",
+        "system",
+        "insurance",
+        "collections",
+        "data_integrity",
+        "hold",
+        "transfer",
+        "notes"
+      ],
+      "description": "High-level domain this alert belongs to"
+    },
+    "alert_type": {
+      "type": "string",
+      "description": "Specific subtype within domain (e.g. resident_no_billing_profile)"
+    },
+    "severity": {
+      "type": "string",
+      "enum": [
+        "info",
+        "warning",
+        "critical"
+      ],
+      "default": "warning",
+      "description": "Alert severity level"
+    },
+    "resident_id": {
+      "type": "string",
+      "description": "Linked resident ID (nullable)"
+    },
+    "facility_id": {
+      "type": "string",
+      "description": "Linked facility ID (nullable)"
+    },
+    "llc_id": {
+      "type": "string",
+      "description": "Linked LLC ID (nullable)"
+    },
+    "triggered_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When this alert was first triggered"
+    },
+    "triggered_by_action": {
+      "type": "string",
+      "description": "What action/function created this alert (nullable)"
+    },
+    "grace_period_minutes": {
+      "type": "number",
+      "default": 60,
+      "description": "Minutes before this alert is considered actionable"
+    },
+    "resolved_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When this alert was resolved (null = still open)"
+    },
+    "resolved_by": {
+      "type": "string",
+      "description": "Who or what resolved this alert (nullable)"
+    },
+    "last_escalated_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When this alert was last escalated (nullable)"
+    },
+    "escalation_status": {
+      "type": "string",
+      "enum": [
+        "none",
+        "banner",
+        "email",
+        "sms"
+      ],
+      "default": "none",
+      "description": "Current escalation level"
+    },
+    "title": {
+      "type": "string",
+      "description": "Short human-readable alert title"
+    },
+    "description": {
+      "type": "string",
+      "description": "Full description of what's wrong and why (nullable)"
+    },
+    "action_url": {
+      "type": "string",
+      "description": "Deep link to where the user should go to fix the issue (nullable)"
+    },
+    "context_key": {
+      "type": "string",
+      "description": "Unique key to identify this specific alert instance (e.g. profile_id, invoice_id) \u2014 used for deduplication"
+    },
+    "source_entity_type": {
+      "type": "string",
+      "description": "e.g. 'CollectionEscalation' \u2014 the entity type that spawned this alert"
+    },
+    "source_entity_id": {
+      "type": "string",
+      "description": "The CollectionEscalation id (or other source entity id) for clean sync-back"
+    },
+    "assigned_to_user_id": {
+      "type": "string",
+      "description": "Target user for a personally-routed alert (e.g. notes follow-up notifications). Nullable."
+    }
+  },
+  "required": [
+    "triggered_at",
+    "title"
+  ]
+}

@@ -1,0 +1,186 @@
+{
+  "name": "CollectionEscalation",
+  "type": "object",
+  "properties": {
+    "collection_case_id": {
+      "type": "string",
+      "description": "The CollectionCase this escalation belongs to"
+    },
+    "collection_effort_id": {
+      "type": "string",
+      "description": "The originating 'Mark Escalated' CollectionEffort"
+    },
+    "resident_id": {
+      "type": "string",
+      "description": "Denormalized for filtering"
+    },
+    "facility_id": {
+      "type": "string",
+      "description": "Denormalized for filtering"
+    },
+    "llc_id": {
+      "type": "string",
+      "description": "Denormalized for filtering"
+    },
+    "escalated_to_role": {
+      "type": "string",
+      "description": "Target role key (e.g. home_director) or external destination (e.g. sent_to_legal)"
+    },
+    "escalated_to_user": {
+      "type": "string",
+      "description": "Optional specific user email for courtesy/fallback notification"
+    },
+    "target_type": {
+      "type": "string",
+      "enum": [
+        "role",
+        "email_only",
+        "manual"
+      ],
+      "description": "role = routes to FunctionalAssignment role-holders; email_only = external destination, email only; manual = no auto-routing"
+    },
+    "escalation_reason": {
+      "type": "string",
+      "description": "Why it was escalated"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "open",
+        "acknowledged",
+        "reassigned",
+        "resolved"
+      ],
+      "default": "open"
+    },
+    "acknowledged_by": {
+      "type": "string",
+      "description": "Email of the user who acknowledged it"
+    },
+    "acknowledged_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "current_owner_role": {
+      "type": "string",
+      "description": "The role currently responsible (changes on reassign)"
+    },
+    "current_severity": {
+      "type": "string",
+      "enum": [
+        "warning",
+        "critical"
+      ],
+      "default": "warning",
+      "description": "Sticky-upward severity level"
+    },
+    "last_activity_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Timestamp of the most recent activity on this escalation (acknowledge, note, reassign, follow-up). Drives the neglect ladder."
+    },
+    "last_escalated_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the ladder last bumped severity/roles"
+    },
+    "next_follow_up_date": {
+      "type": "string",
+      "format": "date",
+      "description": "Follow-up date the owner sets while working it"
+    },
+    "notify_roles": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Roles currently notified (expands as the ladder climbs)"
+    },
+    "reassigned_from_role": {
+      "type": "string",
+      "description": "If rerouted, the role it came from"
+    },
+    "reassigned_to_role": {
+      "type": "string",
+      "description": "If rerouted, the role it went to"
+    },
+    "reassigned_by": {
+      "type": "string",
+      "description": "Who rerouted it"
+    },
+    "reassigned_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "resolved_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "resolved_by": {
+      "type": "string",
+      "description": "Email of resolver"
+    },
+    "resolution_outcome": {
+      "type": "string",
+      "enum": [
+        "payment_received",
+        "payment_plan_agreed",
+        "dispute_resolved",
+        "wrote_off",
+        "sent_to_legal",
+        "could_not_collect",
+        "other"
+      ],
+      "description": "How the escalation closed"
+    },
+    "resolution_notes": {
+      "type": "string",
+      "description": "Freeform closing notes"
+    },
+    "system_alert_id": {
+      "type": "string",
+      "description": "The SystemAlert row this escalation spawned (for sync)"
+    },
+    "created_by": {
+      "type": "string"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "triggered_by_action": {
+      "type": "string",
+      "description": "Set to 'collections_escalation_sweep' for the sweep's auto-resolve discriminator"
+    },
+    "email_status": {
+      "type": "string",
+      "enum": [
+        "not_attempted",
+        "sent",
+        "failed",
+        "no_recipient"
+      ],
+      "default": "not_attempted",
+      "description": "Outcome of the escalation notification email send attempt"
+    },
+    "email_sent_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Timestamp when the escalation email was successfully sent"
+    },
+    "email_recipients": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Email addresses the escalation notification was sent to"
+    },
+    "email_resend_id": {
+      "type": "string",
+      "description": "Resend API message ID for delivery tracking and retry"
+    }
+  },
+  "required": [
+    "collection_case_id"
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "name": "WrapPacket",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string"
+    },
+    "assignment_id": {
+      "type": "string"
+    },
+    "form_602_completed": {
+      "type": "boolean",
+      "default": false
+    },
+    "form_602_url": {
+      "type": "string"
+    },
+    "form_602_completed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "form_603_completed": {
+      "type": "boolean",
+      "default": false
+    },
+    "form_603_url": {
+      "type": "string"
+    },
+    "form_603_completed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "form_604_completed": {
+      "type": "boolean",
+      "default": false
+    },
+    "form_604_url": {
+      "type": "string"
+    },
+    "form_604_completed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "rate_justification_completed": {
+      "type": "boolean",
+      "default": false
+    },
+    "rate_justification_url": {
+      "type": "string"
+    },
+    "rate_justification_completed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "mc_scorecard_completed": {
+      "type": "boolean",
+      "default": false
+    },
+    "mc_scorecard_url": {
+      "type": "string"
+    },
+    "mc_scorecard_completed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "discharge_paperwork_completed": {
+      "type": "boolean",
+      "default": false
+    },
+    "discharge_paperwork_url": {
+      "type": "string"
+    },
+    "discharge_paperwork_completed_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "resident_id"
+  ]
+}

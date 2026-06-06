@@ -1,0 +1,51 @@
+{
+  "name": "LLC",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Legal entity name"
+    },
+    "ein": {
+      "type": "string",
+      "description": "Employer Identification Number (FEIN)"
+    },
+    "principal_address": {
+      "type": "string",
+      "description": "Principal business address of the LLC entity"
+    },
+    "licensee": {
+      "type": "string",
+      "description": "Licensee name"
+    },
+    "ccld": {
+      "type": "string",
+      "description": "CCLD identifier"
+    },
+    "default_collector_email": {
+      "type": "string",
+      "description": "Default collector email for billing"
+    },
+    "llc_id": {
+      "type": "string",
+      "description": "System-generated unique LLC identifier (LLC-0001, LLC-0002, etc.)",
+      "pattern": "^LLC-[0-9]+$"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "active",
+        "inactive"
+      ],
+      "default": "active",
+      "description": "LLC status"
+    },
+    "notes": {
+      "type": "string",
+      "description": "Internal notes about the LLC"
+    }
+  },
+  "required": [
+    "name"
+  ]
+}

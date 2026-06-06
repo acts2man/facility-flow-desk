@@ -1,0 +1,31 @@
+{
+  "name": "Sacramento Senior Care",
+  "short_name": "SSC",
+  "description": "Operations & finance CRM for Sacramento Senior Care.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#000000",
+  "theme_color": "#3372cc",
+  "icons": [
+    {
+      "src": "/icon-source.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-source.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-source.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

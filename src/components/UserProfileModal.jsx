@@ -1,0 +1,266 @@
+import React, { useState, useEffect } from "react";
+import { base44 } from "@/api/base44Client";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Upload, Loader2, Lock, ShieldCheck } from "lucide-react";
+import { useAuth } from "@/lib/AuthContext";
+import { canAccessSSN } from "@/lib/permissions";
+
+export default function UserProfileModal({ open, onOpenChange, user, onProfileUpdate }) {
+  const [uploading, setUploading] = useState(false);
+  const [pinStatus, setPinStatus] = useState(null);
+  const [pinForm, setPinForm] = useState({ current: "", next: "", confirm: "" });
+  const [pinSaving, setPinSaving] = useState(false);
+  const [pinMessage, setPinMessage] = useState(null);
+
+  const { functionalRole, isImpersonating } = useAuth();
+  const canManagePin = canAccessSSN(functionalRole, user?.role);
+
+  useEffect(() => {
+    if (!open || !canManagePin) return;
+    base44.functions.invoke("getSSNPinStatus", {})
+      .then(r => setPinStatus(r.data))
+      .catch(() => setPinStatus(null));
+  }, [open, canManagePin]);
+
+  const handleSavePin = async () => {
+    setPinMessage(null);
+    if (isImpersonating) {
+      setPinMessage({ type: "error", text: "PIN changes are disabled while viewing as another user." });
+      return;
+    }
+    if (!/^\d{4}$/.test(pinForm.next)) {
+      setPinMessage({ type: "error", text: "PIN must be exactly 4 digits" });
+      return;
+    }
+    if (pinForm.next !== pinForm.confirm) {
+      setPinMessage({ type: "error", text: "PINs do not match" });
+      return;
+    }
+    if (pinStatus?.has_pin && !/^\d{4}$/.test(pinForm.current)) {
+      setPinMessage({ type: "error", text: "Enter your current PIN" });
+      return;
+    }
+    setPinSaving(true);
+    try {
+      const res = await base44.functions.invoke("setSSNPin", {
+        current_pin: pinForm.current || undefined,
+        new_pin: pinForm.next,
+      });
+      if (res.data?.error) throw new Error(res.data.error);
+      setPinMessage({ type: "success", text: "PIN saved" });
+      setPinForm({ current: "", next: "", confirm: "" });
+      const r = await base44.functions.invoke("getSSNPinStatus", {});
+      setPinStatus(r.data);
+    } catch (e) {
+      setPinMessage({ type: "error", text: e?.response?.data?.error || e.message || "Save failed" });
+    } finally {
+      setPinSaving(false);
+    }
+  };
+
+  const handleProfilePictureUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file || !user) return;
+    if (isImpersonating) {
+      console.warn("[UserProfileModal] Refusing profile picture upload while impersonating.");
+      return;
+    }
+
+    setUploading(true);
+    try {
+      const reader = new FileReader();
+      reader.onload = async (event) => {
+        const base64Data = event.target.result;
+        const fileName = `${user.id}_${Date.now()}_${file.name}`;
+
+        const response = await base44.functions.invoke('uploadProfilePhoto', {
+          base64Data,
+          filename: fileName,
+        });
+
+        onProfileUpdate({ ...user, profile_picture_url: response.data.url });
+      };
+      reader.readAsDataURL(file);
+    } catch (error) {
+      console.error("Error uploading profile picture:", error);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleNameUpdate = async () => {
+    if (isImpersonating) {
+      console.warn("[UserProfileModal] Refusing profile update while impersonating.");
+      return;
+    }
+    try {
+      const fullName = `${(user.first_name || "").trim()} ${(user.last_name || "").trim()}`.trim();
+      await base44.auth.updateMe({
+        first_name: user.first_name,
+        last_name: user.last_name,
+        full_name: fullName,
+      });
+      // full_name is the source of truth — always write it to the User entity
+      await base44.entities.User.update(user.id, {
+        first_name: user.first_name,
+        last_name: user.last_name,
+        full_name: fullName,
+      });
+      onProfileUpdate({ ...user, full_name: fullName });
+    } catch (error) {
+      console.error("Error updating name:", error);
+    }
+  };
+
+  if (!user) return null;
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>My Profile</DialogTitle>
+        </DialogHeader>
+
+        <div className="space-y-6">
+          {isImpersonating && (
+            <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+              Profile edits are disabled while viewing as another user. Exit View As to change your name, photo, or SSN PIN.
+            </div>
+          )}
+          {/* Profile Picture Section */}
+          <div className="flex flex-col items-center gap-4">
+            {user.profile_picture_url ? (
+              <img
+                src={user.profile_picture_url}
+                alt={user.full_name}
+                className="w-24 h-24 rounded-full object-cover"
+              />
+            ) : (
+              <div className="w-24 h-24 rounded-full bg-primary/10 flex items-center justify-center">
+                <span className="text-2xl font-bold text-primary">
+                  {user.full_name?.substring(0, 1).toUpperCase()}
+                </span>
+              </div>
+            )}
+            <label className="cursor-pointer">
+              <Button variant="outline" size="sm" disabled={uploading} asChild>
+                <span>
+                  {uploading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin mr-2" />
+                      Uploading...
+                    </>
+                  ) : (
+                    <>
+                      <Upload className="w-4 h-4 mr-2" />
+                      Upload Photo
+                    </>
+                  )}
+                </span>
+              </Button>
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={handleProfilePictureUpload}
+                disabled={uploading}
+              />
+            </label>
+          </div>
+
+          {/* User Info Section */}
+          <div className="space-y-4 border-t pt-4">
+            <div>
+              <label className="text-xs font-semibold text-muted-foreground">FIRST NAME</label>
+              <Input 
+                value={user.first_name || ""} 
+                onChange={(e) => onProfileUpdate({ ...user, first_name: e.target.value })}
+                className="mt-1" 
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-muted-foreground">LAST NAME</label>
+              <Input 
+                value={user.last_name || ""} 
+                onChange={(e) => onProfileUpdate({ ...user, last_name: e.target.value })}
+                className="mt-1" 
+              />
+            </div>
+            <Button onClick={handleNameUpdate} variant="outline" className="w-full" disabled={isImpersonating}>
+              Update Name
+            </Button>
+            <div>
+              <label className="text-xs font-semibold text-muted-foreground">EMAIL</label>
+              <Input value={user.email || ""} disabled className="mt-1" />
+            </div>
+          </div>
+
+          {canManagePin && (
+            <div className="space-y-3 border-t pt-4">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-amber-600" />
+                <p className="text-sm font-semibold">SSN Access PIN</p>
+                {pinStatus?.has_pin && (
+                  <span className="text-xs text-emerald-700 flex items-center gap-1">
+                    <ShieldCheck className="w-3 h-3" />Set
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Required to view or edit SSNs. Keep this PIN private. 3 wrong attempts locks you out for 15 minutes.
+              </p>
+              {pinStatus?.locked && (
+                <p className="text-xs text-red-600">
+                  PIN locked until {new Date(pinStatus.locked_until).toLocaleTimeString()}.
+                </p>
+              )}
+              {pinStatus?.has_pin && (
+                <div>
+                  <label className="text-xs font-semibold text-muted-foreground">CURRENT PIN</label>
+                  <Input
+                    type="password" inputMode="numeric" maxLength={4}
+                    className="mt-1 font-mono"
+                    value={pinForm.current}
+                    onChange={e => setPinForm(p => ({ ...p, current: e.target.value.replace(/\D/g, "").slice(0, 4) }))}
+                  />
+                </div>
+              )}
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">NEW PIN</label>
+                <Input
+                  type="password" inputMode="numeric" maxLength={4}
+                  className="mt-1 font-mono"
+                  value={pinForm.next}
+                  onChange={e => setPinForm(p => ({ ...p, next: e.target.value.replace(/\D/g, "").slice(0, 4) }))}
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">CONFIRM NEW PIN</label>
+                <Input
+                  type="password" inputMode="numeric" maxLength={4}
+                  className="mt-1 font-mono"
+                  value={pinForm.confirm}
+                  onChange={e => setPinForm(p => ({ ...p, confirm: e.target.value.replace(/\D/g, "").slice(0, 4) }))}
+                />
+              </div>
+              {pinMessage && (
+                <p className={`text-xs ${pinMessage.type === "error" ? "text-red-600" : "text-emerald-700"}`}>
+                  {pinMessage.text}
+                </p>
+              )}
+              <Button onClick={handleSavePin} disabled={pinSaving || isImpersonating} variant="outline" className="w-full">
+                {pinSaving ? "Saving..." : pinStatus?.has_pin ? "Change PIN" : "Set PIN"}
+              </Button>
+            </div>
+          )}
+
+          <Button onClick={() => onOpenChange(false)} className="w-full">
+            Close
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

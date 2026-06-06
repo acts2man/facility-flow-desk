@@ -1,0 +1,54 @@
+{
+  "name": "CRMMessage",
+  "type": "object",
+  "properties": {
+    "conversation_id": {
+      "type": "string",
+      "description": "Normalized phone or email used as the conversation key"
+    },
+    "contact_name": {
+      "type": "string"
+    },
+    "contact_phone": {
+      "type": "string"
+    },
+    "contact_email": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "sms",
+        "email",
+        "note"
+      ]
+    },
+    "direction": {
+      "type": "string",
+      "enum": [
+        "inbound",
+        "outbound",
+        "internal"
+      ]
+    },
+    "text": {
+      "type": "string"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "pingram_message_id": {
+      "type": "string"
+    },
+    "sent_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "required": [
+    "conversation_id",
+    "type",
+    "direction",
+    "text"
+  ]
+}

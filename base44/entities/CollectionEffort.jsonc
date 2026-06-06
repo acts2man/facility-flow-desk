@@ -1,0 +1,143 @@
+{
+  "name": "CollectionEffort",
+  "type": "object",
+  "properties": {
+    "collection_case_id": {
+      "type": "string"
+    },
+    "llc_id": {
+      "type": "string"
+    },
+    "resident_id": {
+      "type": "string"
+    },
+    "payer_alias_id": {
+      "type": "string",
+      "description": "PayerAlias ID \u2014 denormalized for direct payer-level reporting without joining through CollectionCase"
+    },
+    "invoice_id": {
+      "type": "string",
+      "description": "Optional: linked AccountingInvoice ID for effort-level invoice tracking"
+    },
+    "contact_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "contact_method": {
+      "type": "string",
+      "enum": [
+        "phone",
+        "text",
+        "email",
+        "in_person",
+        "mail",
+        "other"
+      ]
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "no_answer",
+        "left_voicemail",
+        "spoke_to_rp",
+        "payment_promised",
+        "payment_received",
+        "disputed",
+        "other",
+        "refused",
+        "escalated",
+        "bad_contact",
+        "escalation_acknowledged",
+        "escalation_reassigned",
+        "escalation_resolved"
+      ]
+    },
+    "amount_collected": {
+      "type": "number",
+      "default": 0
+    },
+    "follow_up_date": {
+      "type": "string",
+      "format": "date",
+      "description": "Scheduled follow-up date from this specific effort"
+    },
+    "notes": {
+      "type": "string"
+    },
+    "performed_by": {
+      "type": "string",
+      "description": "Email of user who logged attempt"
+    },
+    "contact_name": {
+      "type": "string",
+      "description": "Name of contact person (resident, RP, billing contact, etc.)"
+    },
+    "contact_relationship": {
+      "type": "string",
+      "description": "Relationship to resident: Resident / Responsible Party / Billing Contact / Other"
+    },
+    "contact_phone": {
+      "type": "string",
+      "description": "Phone number of contact"
+    },
+    "contact_email": {
+      "type": "string",
+      "description": "Email address of contact"
+    },
+    "sub_type": {
+      "type": "string",
+      "description": "Subtype of action: left_message, spoke_to_someone, mailed, emailed, in_person_discussion, ptp_received, payment_received"
+    },
+    "amount_promised": {
+      "type": "number",
+      "description": "Amount promised to pay in Promise to Pay action"
+    },
+    "promise_date": {
+      "type": "string",
+      "format": "date",
+      "description": "Date promised for payment"
+    },
+    "payment_method": {
+      "type": "string",
+      "description": "Payment method if Payment Received: check, ach, cash, card, money_order"
+    },
+    "payment_reference": {
+      "type": "string",
+      "description": "Check number, reference ID, or other payment identifier"
+    },
+    "attachment_urls": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "URLs of evidence attachments (e.g. text-message screenshots)"
+    },
+    "escalated_to_role": {
+      "type": "string",
+      "description": "Target role when this effort is an escalation (e.g. home_director)"
+    },
+    "escalated_to_user": {
+      "type": "string",
+      "description": "Optional specific user ID or email if escalated to a named person"
+    },
+    "escalation_reason": {
+      "type": "string",
+      "description": "Freeform reason for escalation"
+    },
+    "escalation_resolved_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Sync-back when the linked escalation resolves"
+    },
+    "escalation_resolved_by": {
+      "type": "string",
+      "description": "Who resolved the linked escalation"
+    }
+  },
+  "required": [
+    "collection_case_id",
+    "llc_id",
+    "contact_date",
+    "contact_method"
+  ]
+}

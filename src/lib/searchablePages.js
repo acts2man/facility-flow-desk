@@ -1,0 +1,199 @@
+/**
+ * Static index of all CRM pages searchable from the global search bar.
+ *
+ * Per-page RBAC is enforced at search-time using canAccess() from permissions.js,
+ * which is the single source of truth for which roles can reach which paths.
+ *
+ * Add new pages here when a route is added. Keywords/aliases should cover what
+ * staff would actually type (e.g. "bank rec" for Bank Reconciliation).
+ */
+export const SEARCHABLE_PAGES = [
+  // ── Dashboard / Alerts ─────────────────────────────────────────────────────
+  { label: "Dashboard", path: "/", section: "Dashboard", keywords: ["home", "main", "overview"] },
+  { label: "All Alerts", path: "/alerts", section: "Alerts", keywords: ["alerts", "notifications"] },
+  { label: "Billing Alerts", path: "/alerts?category=billing", section: "Alerts", keywords: ["billing alerts"] },
+  { label: "Finance Alerts", path: "/finance-alerts", section: "Alerts", keywords: ["finance alerts"] },
+  { label: "Compliance Alerts", path: "/alerts?category=compliance", section: "Alerts", keywords: ["compliance alerts"] },
+  { label: "Insurance Alerts", path: "/alerts?category=insurance", section: "Alerts", keywords: ["insurance alerts"] },
+  { label: "Placement Alerts", path: "/alerts?category=placement", section: "Alerts", keywords: ["placement alerts"] },
+  { label: "System Alerts", path: "/alerts?category=system", section: "Alerts", keywords: ["system alerts"] },
+
+  // ── Placement ──────────────────────────────────────────────────────────────
+  { label: "Placement Pipeline", path: "/pipeline", section: "Placement", keywords: ["leads", "kanban", "pipeline"] },
+  { label: "Pending Activations", path: "/pending-activations", section: "Placement", keywords: ["activations", "wrap packet", "wrappacket"] },
+  { label: "Vacancy Tracker", path: "/occupancy", section: "Placement", keywords: ["occupancy", "beds", "vacancy", "who is where"] },
+  { label: "Facility Matching", path: "/facility-matching", section: "Placement", keywords: ["matching engine", "match"] },
+  { label: "Backfill Planning", path: "/backfill", section: "Placement", keywords: ["backfill", "vacancy planning"] },
+
+  // ── Residents ──────────────────────────────────────────────────────────────
+  { label: "Resident Directory", path: "/residents", section: "Residents", keywords: ["residents", "people"] },
+  { label: "Assignments", path: "/assignments", section: "Residents", keywords: ["bed assignments", "room assignments"] },
+  { label: "Roster", path: "/roster", section: "Residents", keywords: ["active roster", "placement roster"] },
+  { label: "Transfers", path: "/transfers", section: "Residents", keywords: ["resident transfers", "move", "relocate"] },
+
+  // ── Facilities ─────────────────────────────────────────────────────────────
+  { label: "Care Homes", path: "/facilities", section: "Facilities", keywords: ["facilities", "homes", "rcfe"] },
+  { label: "Bed Lease", path: "/bed-lease", section: "Facilities", keywords: ["lease", "bed lease"] },
+  { label: "Partner Facilities", path: "/partner-facilities", section: "Facilities", keywords: ["partners"] },
+
+  // ── Workforce ──────────────────────────────────────────────────────────────
+  { label: "Staff Directory", path: "/staff", section: "Workforce", keywords: ["employees", "staff", "team"] },
+  { label: "Scheduling", path: "/scheduling", section: "Workforce", keywords: ["schedule", "shifts"] },
+  { label: "Time Clock", path: "/timelogs", section: "Workforce", keywords: ["clock in", "clock out", "timelogs", "timesheet"] },
+  { label: "Timecard Approval", path: "/timecard-approval", section: "Workforce", keywords: ["timecards", "approve timecard"] },
+  { label: "PTO", path: "/time-off", section: "Workforce", keywords: ["time off", "vacation", "pto"] },
+  { label: "PTO Balances", path: "/pto-balances", section: "Workforce", keywords: ["pto balances", "vacation balance"] },
+  { label: "Contractors", path: "/contractor-portal", section: "Workforce", keywords: ["1099", "contractors"] },
+  { label: "Training", path: "/training-dashboard", section: "Workforce", keywords: ["training", "certifications"] },
+  { label: "Attendance Exceptions", path: "/attendance-exceptions", section: "Workforce", keywords: ["attendance", "exceptions", "missed"] },
+  { label: "Payroll Dashboard", path: "/payroll-dashboard", section: "Workforce", keywords: ["payroll", "wages"] },
+  { label: "Disbursement Export", path: "/contractor-disbursement-export", section: "Workforce", keywords: ["disbursement", "contractor pay", "1099 export"] },
+
+  // ── Billing ────────────────────────────────────────────────────────────────
+  { label: "Transactions", path: "/transactions", section: "Billing", keywords: ["bank transactions"] },
+  { label: "Expense Coding", path: "/expense-coding", section: "Billing", keywords: ["coding", "expenses"] },
+  { label: "Billing Profiles", path: "/billing-profiles", section: "Billing", keywords: ["billing profiles", "payer"] },
+  { label: "Billing Contacts", path: "/billing-contacts", section: "Billing", keywords: ["billing contacts", "responsible party"] },
+  { label: "Rates & Fees", path: "/rates-and-fees", section: "Billing", keywords: ["rates", "fees", "pricing"] },
+  { label: "Payer Aliases", path: "/payer-aliases", section: "Billing", keywords: ["payer aliases", "mastercare", "private pay"] },
+  { label: "Billing Entity Audit", path: "/billing-entity-audit", section: "Billing", keywords: ["audit", "billing audit"] },
+  { label: "Billing Profile Audit", path: "/billing-profile-audit", section: "Billing", keywords: ["profile audit"] },
+  { label: "Billing Hierarchy Audit", path: "/billing-hierarchy-audit", section: "Billing", keywords: ["hierarchy"] },
+  { label: "Invoice Automation", path: "/invoice-automation", section: "Billing", keywords: ["invoices", "automation"] },
+  { label: "Portal Submission Queue", path: "/billing-portal-queue", section: "Billing", keywords: ["portal queue", "submission queue"] },
+  { label: "Manual Delivery Queue", path: "/manual-delivery-queue", section: "Billing", keywords: ["delivery queue", "manual delivery"] },
+  { label: "Test Billing Run", path: "/test-billing-run", section: "Billing", keywords: ["test billing", "dry run"] },
+
+  // ── Finance ────────────────────────────────────────────────────────────────
+  { label: "Daily Operations", path: "/daily-operations", section: "Finance", keywords: ["daily ops", "operations"] },
+  { label: "Finance Dashboard", path: "/finance-dashboard", section: "Finance", keywords: ["finance", "dashboard"] },
+  { label: "Profitability", path: "/profitability", section: "Finance", keywords: ["profit", "margin", "p&l"] },
+  { label: "Bank Accounts", path: "/bank-accounts", section: "Finance", keywords: ["banks", "accounts"] },
+  { label: "Bank Connections", path: "/bank-connections", section: "Finance", keywords: ["plaid", "connections"] },
+  { label: "Import Bank CSV", path: "/bank-import", section: "Finance", keywords: ["bank import", "csv import"] },
+  { label: "Card Holders", path: "/cardholders", section: "Finance", keywords: ["cardholders", "credit cards"] },
+  { label: "Revenue Ledger", path: "/finance-revenue", section: "Finance", keywords: ["revenue", "ledger", "ar"] },
+  { label: "Collections", path: "/finance-collections", section: "Finance", keywords: ["collections", "overdue", "ar"] },
+  { label: "Bank Reconciliation", path: "/finance-reconciliation", section: "Finance", keywords: ["reconciliation", "bank rec", "reconcile"] },
+  { label: "GL Coding", path: "/finance-gl", section: "Finance", keywords: ["gl", "general ledger"] },
+  { label: "Financial Reports", path: "/finance-reports", section: "Finance", keywords: ["financial reports", "reports"] },
+  { label: "P&L Report", path: "/finance/pl-report", section: "Finance", keywords: ["profit and loss", "p&l", "pl"] },
+  { label: "Coded Transactions", path: "/coded-transactions", section: "Finance", keywords: ["coded transactions"] },
+  { label: "Expense Categories", path: "/expense-categories", section: "Finance", keywords: ["categories", "expense categories"] },
+  { label: "Vendor Rules", path: "/vendor-rules", section: "Finance", keywords: ["vendors", "rules"] },
+  { label: "Check Register", path: "/check-register", section: "Finance", keywords: ["check", "register", "checks", "deborah"] },
+  { label: "Payee Matching", path: "/payee-matching", section: "Finance", keywords: ["payee", "auto-match", "vendor matching", "ach"] },
+  { label: "Vendors", path: "/vendors", section: "Finance", keywords: ["vendor", "payee", "1099", "contractor"] },
+  { label: "Bulk Vendor Setup", path: "/bulk-vendor-setup", section: "Finance", keywords: ["bulk vendor", "vendor setup", "1099"] },
+  { label: "Recurring Expenses", path: "/finance/recurring", section: "Finance", keywords: ["recurring", "subscriptions"] },
+  { label: "Export Wizard", path: "/finance-export", section: "Finance", keywords: ["export", "download"] },
+  { label: "Transaction Reconciliation", path: "/transaction-reconciliation", section: "Finance", keywords: ["transaction reconciliation"] },
+
+  // ── Documents ──────────────────────────────────────────────────────────────
+  { label: "Document Generators", path: "/documents", section: "Documents", keywords: ["documents", "generators"] },
+  { label: "Medical Documents", path: "/documents?category=medical_document", section: "Documents", keywords: ["medical documents"] },
+  { label: "Payer Authorizations", path: "/documents?category=payer_authorization", section: "Documents", keywords: ["authorizations"] },
+  { label: "Legal Documents", path: "/documents?category=legal_document", section: "Documents", keywords: ["legal"] },
+  { label: "Facility Documents", path: "/documents?category=facility_document", section: "Documents", keywords: ["facility documents"] },
+  { label: "Staff Documents", path: "/documents?category=staff_document", section: "Documents", keywords: ["staff documents"] },
+
+  // ── Reports ────────────────────────────────────────────────────────────────
+  { label: "Report Center", path: "/reports", section: "Reports", keywords: ["reports", "report center"] },
+  { label: "Placement Reports", path: "/agent-metrics", section: "Reports", keywords: ["placement reports", "agent metrics"] },
+  { label: "Executive Overview", path: "/executive-overview", section: "Reports", keywords: ["executive", "overview"] },
+  { label: "Compliance Reports", path: "/compliance-reports", section: "Reports", keywords: ["compliance reports"] },
+  { label: "Custom Reports", path: "/custom-reports", section: "Reports", keywords: ["custom reports"] },
+  { label: "Transfer Report", path: "/transfers-report", section: "Reports", keywords: ["transfer report"] },
+  { label: "Collector Performance", path: "/collector-performance", section: "Reports", keywords: ["collector", "performance"] },
+  { label: "PCP Override Report", path: "/pcp-override-report", section: "Reports", keywords: ["pcp override"] },
+
+  // ── Communications ─────────────────────────────────────────────────────────
+  { label: "Conversations", path: "/communications?tab=conversations", section: "Communications", keywords: ["conversations", "inbox", "messages", "email"] },
+  { label: "Contacts", path: "/communications?tab=contacts", section: "Communications", keywords: ["contacts"] },
+  { label: "IVR System", path: "/ivr-system", section: "Communications", keywords: ["ivr", "phone tree"] },
+  { label: "Call Recordings", path: "/call-recordings", section: "Communications", keywords: ["calls", "recordings", "voicemail"] },
+
+  // ── System ─────────────────────────────────────────────────────────────────
+  { label: "System Health", path: "/system-health", section: "System", keywords: ["health", "diagnostics"] },
+  { label: "Data Audit", path: "/data-audit", section: "System", keywords: ["data audit", "consistency"] },
+  { label: "QB Migration Import", path: "/qb-migration", section: "System", keywords: ["quickbooks", "qb migration"] },
+  { label: "Migration Follow-Ups", path: "/migration-follow-ups", section: "System", keywords: ["follow ups", "migration"] },
+  { label: "LLC Facility Export", path: "/llc-facility-export", section: "System", keywords: ["llc export"] },
+  { label: "Trello Import (Parser)", path: "/trello-import", section: "System", keywords: ["trello"] },
+  { label: "Trello Import Wizard", path: "/trello-import-wizard", section: "System", keywords: ["trello wizard"] },
+  { label: "Trello File Migration", path: "/trello-file-migration", section: "System", keywords: ["trello files"] },
+  { label: "Infrastructure Import", path: "/infrastructure-import", section: "System", keywords: ["infrastructure"] },
+  { label: "Resident Import", path: "/resident-import", section: "System", keywords: ["resident import"] },
+  { label: "Staff Import", path: "/staff-import", section: "System", keywords: ["staff import"] },
+  { label: "Billing Profile Import", path: "/billing-profile-import", section: "System", keywords: ["billing profile import"] },
+  { label: "Duplicate Manager", path: "/duplicate-manager", section: "System", keywords: ["duplicates"] },
+  { label: "Bed Cleanup", path: "/bed-cleanup", section: "System", keywords: ["bed cleanup"] },
+  { label: "Bed Reset (CSV)", path: "/bed-reset", section: "System", keywords: ["bed reset"] },
+  { label: "Photo Matcher", path: "/photo-matcher", section: "System", keywords: ["photo matcher", "photos"] },
+  { label: "Impersonation Audit", path: "/admin/impersonation-audit", section: "System", keywords: ["impersonation", "view as audit"] },
+
+  // ── System Settings ────────────────────────────────────────────────────────
+  { label: "User Management", path: "/user-management", section: "System Settings", keywords: ["users", "user management"] },
+  { label: "User Access Control", path: "/AdminUsers", section: "System Settings", keywords: ["access control", "admin users"] },
+  { label: "Roles & Permissions", path: "/RolesPermissions", section: "System Settings", keywords: ["roles", "permissions"] },
+  { label: "Admin Settings", path: "/AdminSettings", section: "System Settings", keywords: ["settings", "admin settings"] },
+  { label: "LLC Directory", path: "/LLCList", section: "System Settings", keywords: ["llc", "llc directory"] },
+  { label: "Facility Directory (Legacy)", path: "/facility-directory", section: "System Settings", keywords: ["facility directory"] },
+  { label: "Workflows", path: "/WorkflowBuilder", section: "System Settings", keywords: ["workflow", "automation builder"] },
+  { label: "Accounting Integrations", path: "/AccountingIntegrations", section: "System Settings", keywords: ["integrations", "accounting"] },
+  { label: "Audit Logs", path: "/AccountingAuditLog", section: "System Settings", keywords: ["audit logs"] },
+  { label: "Dunning Templates", path: "/DunningTemplates", section: "System Settings", keywords: ["dunning", "templates"] },
+  { label: "Pending Approvals", path: "/PendingApprovals", section: "System Settings", keywords: ["approvals"] },
+  { label: "Feature Flags", path: "/AdminToggle", section: "System Settings", keywords: ["flags", "toggles"] },
+  { label: "Disclaimer Settings", path: "/DisclaimerSettings", section: "System Settings", keywords: ["disclaimer"] },
+  { label: "Automations", path: "/automations", section: "System Settings", keywords: ["automations"] },
+  { label: "Email Operations Setup", path: "/email-operations-setup", section: "System Settings", keywords: ["email", "inbound email"] },
+  { label: "Inbound Email Diagnostics", path: "/inbound-email-diagnostics", section: "System Settings", keywords: ["email diagnostics", "resend"] },
+  { label: "Resend Webhook Debug", path: "/resend-webhook-debug", section: "System Settings", keywords: ["resend", "webhook"] },
+  { label: "CRM Documentation", path: "/crm-documentation", section: "System Settings", keywords: ["documentation", "docs", "help"] },
+
+  // ── Security (it_department / executive / app_manager) ────────────────────
+  { label: "Security Ops", path: "/security-dashboard", section: "Security", keywords: ["security", "ops"] },
+  { label: "Security Incidents", path: "/security-incidents", section: "Security", keywords: ["incidents", "security incidents"] },
+  { label: "Security Alerts", path: "/security-alerts", section: "Security", keywords: ["security alerts"] },
+  { label: "Access Reviews", path: "/access-reviews", section: "Security", keywords: ["access reviews"] },
+  { label: "HIPAA", path: "/hipaa", section: "Security", keywords: ["hipaa", "phi"] },
+];
+
+/**
+ * Build a fuzzy-match score between a user query and a candidate text.
+ * Returns 0 when no match, otherwise a positive number where larger = better.
+ *
+ * Behavior:
+ *   - case-insensitive
+ *   - exact match > startsWith > substring > token coverage
+ *   - multi-word tolerant: "john mary" matches "Mary Johnson"
+ */
+export function fuzzyScore(query, text) {
+  if (!query || !text) return 0;
+  const q = query.toLowerCase().trim();
+  if (!q) return 0;
+  const t = String(text).toLowerCase();
+
+  if (t === q) return 1000;
+  if (t.startsWith(q)) return 800 - Math.min(100, t.length);
+  if (t.includes(q)) return 600 - Math.min(100, t.indexOf(q));
+
+  const tokens = q.split(/\s+/).filter(Boolean);
+  if (tokens.length > 1 && tokens.every((tok) => t.includes(tok))) {
+    return 400;
+  }
+  return 0;
+}
+
+/**
+ * Best score across multiple candidate strings for one query.
+ */
+export function bestScore(query, candidates) {
+  let best = 0;
+  for (const c of candidates) {
+    const s = fuzzyScore(query, c);
+    if (s > best) best = s;
+  }
+  return best;
+}

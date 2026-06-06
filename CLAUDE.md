@@ -1,0 +1,526 @@
+# CLAUDE.md — Sacramento Senior Care CRM
+## Project Briefing for Claude Code
+
+---
+
+## 0. READ FIRST — Base44 Platform Reference
+
+**Authoritative platform reference:** [`docs/BASE44_PLATFORM_GUIDE.md`](docs/BASE44_PLATFORM_GUIDE.md). Read this before any bulk operation, schema change, or destructive function call.
+
+Three rules dominate everything below:
+
+1. **Schemas live in Base44's internal database, not in this repo.** Two deployment paths exist:
+   - **Base44 AI `write_file` tool** — proven. Address by path `entities/EntityName.json` (Base44's metadata convention); the AI updates the internal record directly and the change is live immediately.
+   - **GitHub commit to `entities/EntityName.json` at repo root** — per Base44, a two-way sync should propagate this to the platform. **Unverified for this app** — no `entities/` directory has ever existed in our git history. Phase 1a (Vendor + CheckRegister) will be the first real test. If schemas don't appear in Base44 after a merge, fall back to the AI `write_file` path. See FU-28.
+2. **The `base44/entities/*.jsonc` files are dead documentation.** Neither read by Base44 nor part of any sync. Every JSONC schema edit committed there since project inception has been ignored. Fate of the 115+ dead JSONC files is tracked as FU-24 in `docs/followups.md`.
+3. **Base44 has three data environments:**
+   - **Production** — `environment: null`, persistent (30-day soft-delete recovery), where every app-UI action and every running automation lands.
+   - **Test** — separate persistent DB, enabled via Dashboard → Settings → Test Data toggle.
+   - **Dev shard** — **ephemeral**, destroyed at session end. Where Base44 AI lands data when `data_env="dev"` is passed. **Never use for data you intend to keep.** (See FU-23 and the May 14 2026 incident log in the platform guide.)
+
+**Before any bulk operation or destructive action**, consult `docs/BASE44_PLATFORM_GUIDE.md`. Verify Production by reading any record and confirming `environment: null`. Dry-run destructive functions first. CSV-export the affected entities before mutating.
+
+**Before any work on payments, vendors, CheckRegister, staff payouts, or 1099 reporting, read [`docs/PAYMENT_1099_ARCHITECTURE.md`](docs/PAYMENT_1099_ARCHITECTURE.md).** It defines the single source of truth (the sacred quad on payment records) and the non-negotiable rules. **Do not add stored derived totals.**
+
+**Conversational rule for every Base44 AI session:**
+> "This session is read-only for Production. Any write you want to make must be explicitly confirmed by me first."
+
+---
+
+## WHAT THIS SYSTEM IS
+
+A **Senior Care / RCFE (Residential Care Facility for the Elderly) Operations & Finance CRM** built for a multi-facility, multi-LLC senior care organization operating in California. It manages the full business lifecycle: prospect intake → clinical assessment → resident placement → daily care operations → workforce management → multi-entity billing → AR/collections → executive reporting.
+
+**Platform:** Base44 (React + Tailwind CSS + shadcn/ui + Deno serverless backend functions)
+**Domain:** https://sacseniorcarecrm.com
+**GitHub Repo:** sac-senior-care-crm-v2
+**External Services:** Supabase (file storage), Telnyx (IVR phone), Resend (inbound email), Pingram (SMS/email), Base44 LLM
+**Data Model:** 100+ entities, 80+ pages, 90+ backend functions
+
+---
+
+## 1. GIT WORKFLOW — MANDATORY
+
+### Branch Rules
+- NEVER push directly to `main`
+- NEVER reuse a branch that has already been merged into main
+- Before starting ANY work, run:
+  ```bash
+  git log --oneline -5
+  git branch
+  git status
+  ```
+- If the current branch has already been merged, create a new branch immediately before making any changes
+
+### Branch Naming Convention
+- Bug fixes: `fix/short-description` (e.g. `fix/communications-sender-name`)
+- New features: `feature/short-description` (e.g. `feature/department-inbox-routing`)
+- Audits/refactors: `audit/short-description` (e.g. `audit/communications-system`)
+
+### Workflow for Every Session
+1. Check current branch and status before touching anything
+2. Create a new branch if needed
+3. Make changes
+4. Commit with a clear descriptive message
+5. Push to the feature branch only
+6. Open a PR to main
+7. Report the PR URL so it can be reviewed and merged
+8. NEVER merge your own PR — always leave it for manual review
+
+### PR Requirements
+Every PR must include:
+- A clear title describing what was changed
+- A bullet list of every change made
+- A test checklist so the reviewer knows what to verify after merging
+
+### Auto-merge behavior & commit stranding
+This repo has **no auto-merge bot** — no GitHub Actions, no Mergify, no Kodiak. All merges are performed manually by Troy (acts2man). Merge timing is variable (seconds to hours, sometimes longer); do not assume instant merge.
+
+The real risk is **commit stranding**: once a PR is opened, commits pushed to its branch afterward will NOT be included in that PR if it has already been merged. This is standard Git/GitHub behavior, not a repo quirk — the merge commit captures the snapshot at merge time, and subsequent branch updates are invisible to it.
+
+- **RULE 1 — Bundle before opening.** Push every commit you intend to ship, run `git log --oneline origin/<branch>` to confirm the remote has them all, and only THEN open the PR. The PR is the terminal action of a unit of work.
+- **RULE 2 — Mid-thread additions.** If more work is requested after a PR is open, check its status first with the PR-read tool. If `merged: false` AND `state: open`, pushing to the head branch is still safe. If `merged: true` or `state: closed`, STOP — cut a new branch from current `origin/main`, recreate the work there, and open a separate PR. Never push to a merged/closed PR's branch expecting inclusion.
+- **RULE 3 — High-risk multi-step work.** Open the PR as a draft (`draft: true`), push all follow-up commits, then mark ready (`draft: false`). A draft PR cannot be merged, which is the one reliable brake on premature merge.
+- **RULE 4 — Never amend/force-push** a feature branch whose PR is already merged.
+- **RULE 5 — Picking up cross-session work.** Run `git fetch origin && git log --oneline origin/main -5` and check whether the prior session's PR is merged. If merged, treat its feature branch as terminal and start fresh from `origin/main`.
+
+---
+
+## 2. VERIFY BEFORE DECLARING DONE
+
+This is non-negotiable. Before reporting any fix as complete:
+
+1. **Read the actual file** — do not assume the edit was applied correctly
+2. **Trace the logic** — follow the code path end to end
+3. **Check both branches** — if a fix applies to supervisor view AND regular user view, verify BOTH
+4. **Confirm no regressions** — check that fixing one thing didn't break another
+5. **Report exactly what lines were changed** and what the code now says
+
+If a fix cannot be fully verified (e.g. no network to run tests), say so explicitly. Never say "this is fixed" without reading back the changed code.
+
+---
+
+## 3. ABSOLUTE ARCHITECTURE RULES
+> These are non-negotiable. Never violate them in any fix or new feature.
+
+1. **Assignment is the source of truth for placement.** A resident's current bed, room, and facility are ALWAYS derived from: `Assignment → Bed → Room → Facility`. Never trust `Bed.status` alone. Never trust `Resident.assigned_facility_id` as source of truth.
+
+2. **Billing never controls occupancy.** `BillingProfile` records never affect roster counts or placement status.
+
+3. **`LLC.llc_id` is the canonical key for all finance.** Every invoice, bank account, and transaction MUST reference a valid `llc_id`. Derive LLC from: `Assignment → Facility → llc_id`. Do NOT use `Resident.llc_id` as source of truth — it is a denormalized convenience copy only. New LLCs created via the `/llc-directory` UI auto-generate this code (`LLC-NNNN` pattern, computed off the current max sequence — see `src/lib/llcIdGenerator.js`). Direct `LLC.create` calls and seed scripts must also set it.
+
+4. **Denormalized fields require sync discipline.** `Resident.assigned_facility_id` and `Resident.llc_id` are convenience copies. Always sync via `syncResidentFromAssignment()` after any transfer.
+
+5. **Invoice status is immutable once written.** Payments reduce `invoice.balance`. They never retroactively modify historical periods.
+
+6. **Billing is assignment-driven, not profile-driven.** `Billing = BillingProfile × Assignment Segments`. Profiles persist across facilities and are NOT cloned on transfer.
+
+7. **FacilityDirectory is legacy/unused.** The live system uses the `Facility` entity everywhere. Do not reference or write to `FacilityDirectory`.
+
+8. **Facility names in PDFs must strip the `#NN` prefix.** The `#23` prefix is a UI-only label. PDFs, invoices, and statements use clean names only. Use: `name.replace(/^#\d+\s*/, '').trim()`
+
+9. **1 AccountingPayment row = 1 invoice.** Multi-invoice payments are represented as multiple `AccountingPayment` rows sharing the same `reference_number`. There is NO junction table.
+
+---
+
+## 4. SOURCE OF TRUTH MAP
+
+| Concept | Authoritative Table |
+|---|---|
+| Resident identity | `Resident` |
+| Current placement | `Assignment` |
+| Bed/facility occupancy | `Assignment` (derived) |
+| Billing/payer rules | `BillingProfile` + `PayerAlias` |
+| LLC attribution | `Assignment → Facility → llc_id` |
+| Revenue / AR | `AccountingInvoice` |
+| Remaining balance | `invoice.balance` (pre-reduced at write time) |
+| Facility for payments | `payment.facility_id` OR derive from `invoiceMap[payment.invoice_id]?.facility_id` |
+| Collection activity | `CollectionCase` + `CollectionEffort` |
+| Pipeline stage | `Lead.status` |
+
+---
+
+## 5. TECH STACK DETAILS
+
+```
+Frontend:  React + Tailwind CSS + shadcn/ui + Framer Motion + TanStack React Query + React Router
+Backend:   Base44 serverless Deno functions
+Database:  Base44 entity system (base44.entities.*)
+Storage:   Supabase (photos, docs, PDFs, audio)
+SMS/Email: Pingram
+Inbound Email: Resend (inbox.sacseniorcarecrm.com)
+IVR:       Telnyx
+Import:    base44 from "@/api/base44Client"
+UI Kit:    @/components/ui/* (shadcn components)
+Icons:     lucide-react
+Dates:     date-fns
+```
+
+**Import pattern used throughout codebase:**
+```javascript
+import base44 from "@/api/base44Client";
+import { Button } from "@/components/ui/button";
+import { format, parseISO } from "date-fns";
+```
+
+---
+
+## 6. BILLING SYSTEM — CRITICAL KNOWLEDGE
+
+### Two Billing Paths (driven by `PayerAlias.billing_type`)
+
+**`calendar_based`** (e.g. Private Pay):
+- Full calendar month, no proration
+- Facility determined by assignment active on `period_start`
+- No splitting across facilities
+- No retroactive adjustments
+
+**`usage_based`** (e.g. MasterCare):
+- Billed by actual days of occupancy
+- Period split into segments per Assignment
+- Each segment carries its own `facility_id` and `llc_id`
+- Hold adjustments applied per segment
+
+### PayerAlias Configurations
+| Alias | billing_type | prepaid | proration_allowed | hold_adjustment_type |
+|---|---|---|---|---|
+| Private Pay (Resident's Portion) | calendar_based | true | false | none |
+| Private Pay (Full) | calendar_based | true | false | none |
+| MasterCare Recuperative | usage_based | false | true | recuperative_rules |
+| MasterCare Long-Term | usage_based | false | true | long_term_rules |
+
+### Hold Rules (MasterCare ONLY — non-MasterCare payers always bill in full)
+- **Recuperative:** First 24h billed normally → then $0. At 48h, automated notification email sent.
+- **Long-Term:** 100% billing days 1–15 → 50% days 16–31 → $0 day 32+. Notification at 48h mark.
+- Hold history stays inside **ONE** hold record (append to `hold_reason_history`, never create duplicate records)
+- Hold status flow: `ER → Hospital → SNF`
+- Hold logic must be **clipped to each assignment segment's date range**, never applied globally
+
+### Invoice Idempotency (CRITICAL — prevents duplicate invoices)
+Uniqueness key: `(resident_id, payer_alias_id, facility_id, period_start, period_end)`
+Always check for existing invoice before creating. Do NOT advance `next_invoice_date` until ALL segments for a payer are generated successfully.
+
+### Invoice Number Format
+`LLC_CODE-INV-YEAR-SEQ` (e.g. `LLC01-INV-2025-0042`)
+Always use `claimInvoiceNumber()` — never generate manually.
+
+### Outstanding A/R Calculation
+```javascript
+// CORRECT:
+SUM(invoice.balance WHERE status IN ['open','overdue'] AND balance > 0)
+// WRONG — never sum invoice.total:
+SUM(invoice.total) // ignores payments already made
+```
+
+---
+
+## 7. KNOWN BUGS & ISSUES TO FIX
+
+### CRITICAL — Billing Engine
+
+1. **Hold logic not clipped to segments** — Hold adjustments must be clipped to each assignment segment's date range. If hold is Apr 5–12 and a transfer happened Apr 10, Facility A gets hold Apr 5–10, Facility B gets hold Apr 11–12.
+
+2. **`next_invoice_date` advancing too early** — Must NOT advance until ALL segments for ALL payers in the run succeed. Partial advancement causes missed invoices silently.
+
+3. **Multi-payer atomicity missing** — If any payer fails during `recurringBillingRun`, no payer's `next_invoice_date` should advance. Currently may partially complete.
+
+4. **Duplicate invoice protection** — The idempotency check `(resident_id, payer_alias_id, facility_id, period_start, period_end)` must be in place before any production billing run.
+
+### CRITICAL — Transfers
+
+5. **Transfer billing gap** — When a resident transfers, the system must: (a) generate pro-rated final invoice for old facility via `generateTransferFinalInvoice()`, (b) start billing at new facility from transfer date, (c) ensure NO double-billing and NO billing gap. BillingProfiles must NOT be cloned.
+
+6. **`syncResidentFromAssignment()` must run after every transfer** — Failure to do so leaves `Resident.assigned_facility_id` and `Resident.llc_id` stale.
+
+### IMPORTANT — Payments
+
+7. **Partial payment allocation undefined** — No enforced rule for how partial payments are allocated (oldest-first vs user-selected). Needs policy decision + implementation.
+
+8. **Smarter payment screen needed** — Allow user to enter one payment event and apply across multiple invoices. Behind the scenes, must create multiple `AccountingPayment` rows (one per invoice). Must NOT break the 1-payment-1-invoice architecture.
+
+### IMPORTANT — Responsible Party / Conservators
+
+9. **Conservator support missing** — Many residents have conservators. The responsible party section needs to support distinct roles: `resident`, `responsible_party`, `conservator`, `guarantor`, `billing_contact`, `legal_representative`, `payer_organization`. Each needs: name, relationship, email, phone, address, financial_responsibility flag, document upload.
+
+### IMPORTANT — Scheduler / Automations
+
+10. **Scheduler idempotency** — `holdNotificationCheck`, `invoiceDelivery`, and `collectionsAutomation` must have "already processed" guards. Running twice should be safe (idempotent).
+
+11. **Return notification email must send only once** — Use `return_notification_sent` flag. Currently at risk of sending duplicates.
+
+12. **Timezone consistency** — All time calculations must use consistent timezone (Pacific Time). Schedulers must handle DST. Hold threshold calculations (24h, 48h, day 16, day 32) must be consistently calculated.
+
+### PENDING FEATURES (not bugs)
+
+13. **Global search** — Resident lookup from dashboard, search bar in resident directory.
+
+14. **Statement readiness** — Statements must show: opening balance, charges, credits, payments, write-offs, adjustments, aging/due status, closing balance.
+
+15. **Segment-based billing engine rewrite** — `recurringBillingRun` needs to be rewritten to use assignment segments as the source of billing truth.
+
+---
+
+## 8. COMMUNICATIONS SYSTEM
+
+### Key Backend Functions
+| Function | Purpose |
+|----------|---------|
+| `resendInboundWebhook` | Receives inbound emails from Resend |
+| `processInboundEmail` | Routes inbound emails to correct department/user inbox |
+| `crmSendMessage` | Sends outbound email or SMS |
+
+### Inbox Access Control — HARD RULES
+Enforced at the query level, never just the UI:
+
+- **App Manager / Admin / Executive Director:** Full access to all threads
+- **All other users:** Can ONLY see:
+  - `inbox_type = "personal"` AND `assigned_to` = their own user ID
+  - OR `inbox_type = "team"` AND `department` = their own department
+- A placement agent must NEVER see billing threads and vice versa
+- These rules apply to every query, every component, every code path
+
+### Inbox Routing Rules
+- Emails to personal addresses (e.g. `djohnson@inbox.sacseniorcarecrm.com`) → `inbox_type = "personal"`, `assigned_to` = matched user ID
+- Emails to department addresses (e.g. `placement@inbox.sacseniorcarecrm.com`) → `inbox_type = "team"`, `assigned_to` = null
+- Internal chat threads → `inbox_type = "internal"`
+
+### Department List
+- placement, accounting, resident_services, billing, admin
+
+### Email Infrastructure
+**Inbound subdomain:** `inbox.sacseniorcarecrm.com` — managed by Resend
+**Webhook endpoint:** `https://sacseniorcarecrm.com/api/functions/resendInboundWebhook`
+All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additional subdomain config needed for new addresses.
+
+---
+
+## 9. TELNYX / IVR RULES
+
+**Webhook endpoint:** `https://sacseniorcarecrm.com/api/functions/telnyxVoiceWebhook`
+**Recording endpoint:** `https://sacseniorcarecrm.com/api/functions/processCallRecording`
+
+- Recording starts at `call.bridged` (not `call.answered`) so IVR greeting is excluded
+- Recording uses `channels: "single"` (mono)
+- Caller number captured at `call.initiated` and stored in `client_state`
+- `call.recording.saved` handler extracts caller number from decoded `client_state`
+- Do NOT change `telnyxVoiceWebhook` auth or client initialization — will break IVR
+- `processCallRecording` uses direct API key auth (not `asServiceRole`)
+
+---
+
+## 10. USER ROLES AND ACCESS
+
+| Role | Access Level |
+|---|---|
+| App Manager (Troy Johnson) | Full access, always active, cannot be deactivated |
+| Executive Director | Full system access + communications supervisor view |
+| Accounting Manager | Full billing + finance |
+| Home Director | Full facility-level management |
+| Home Admin | Scheduling, timecards, staff, compliance |
+| Caregiver | Clock in/out, own timesheet, care notes |
+| Placement Coordinator | Pipeline, leads, assessments + placement inbox only |
+| Compliance Manager | Documents, compliance queue |
+| Operations Supervisor | Admin department + personal inbox only |
+
+### is_active Flag
+- All new users default to `is_active = false` (Under Construction screen)
+- Troy Johnson is always `is_active = true` and cannot be changed
+- Only admins can toggle `is_active` via `/user-management`
+
+**Hold override:** Available to Home Admin, Home Director, Executive Director, Accounting Manager, Compliance Manager ONLY. Never Caregivers.
+
+`runHoldEvaluation()` is admin-only. `dry_run` must default to `true`.
+
+---
+
+## 11. BASE44 DEPLOYMENT
+
+- Base44 reads from the `main` branch
+- After merging a PR to main, go to Base44 and click **Publish** to deploy
+- Changes merged to main do NOT auto-deploy — manual Publish always required
+- Base44 app ID: `69c4c32065e536b51efb03db`
+
+### Authentication Notes
+- External webhook functions use direct API key auth
+- The Base44 API key is stored as an environment secret — never hardcode in committed files
+- `asServiceRole` does NOT work for external webhook functions
+
+---
+
+## 12. PIPELINE STAGES & SLA TIMERS
+
+| Stage | SLA |
+|---|---|
+| New | 24 hours |
+| Pre-Assessment Scheduled | 48 hours |
+| Pre-Assessment Complete | 48 hours |
+| In-Person Scheduled | 72 hours |
+| In-Person Complete | 48 hours |
+| Facility Tour | 48 hours |
+| Decision Pending | 24 hours |
+| Placed | Terminal |
+| Closed Lost | Terminal |
+
+---
+
+## 13. BACKEND FUNCTIONS — KEY ONES
+
+```javascript
+// Billing Engine
+recurringBillingRun()           // Monthly auto-invoicing — NEEDS SEGMENT REWRITE
+manualRecurringBillingRun()     // Admin-triggered version
+generateTransferFinalInvoice()  // Pro-rated invoice when resident transfers
+claimInvoiceNumber()            // ALWAYS use this — never generate invoice numbers manually
+scheduleInvoiceDelivery()       // Queues invoice for delivery
+processInvoiceDelivery()        // Sends queued invoices (runs every 15 min)
+
+// Documents
+generateInvoiceDocument()       // Invoice PDF (jsPDF, letter size)
+generateStatementDocument()     // Statement PDF
+emailStatement()                // Sends statement via email
+
+// Hold System
+holdNotificationCheck()         // Scheduled — fires MasterCare hold emails
+dischargeOverrideReminder()     // Scheduled — 24/48/72h reminders for missing discharge doc
+runHoldEvaluation()             // Admin-only test tool — dry_run defaults true
+
+// Collections
+collectionsAutomation()         // Creates CollectionCases for overdue invoices
+collectionsFollowUpReminder()   // Sends follow-up on open cases
+brokenPTPAlert()                // Alerts on broken payment promises
+
+// Communications
+resendInboundWebhook()          // Receives inbound emails from Resend
+processInboundEmail()           // Routes inbound emails to correct inbox
+crmSendMessage()                // Sends outbound email or SMS
+telnyxVoiceWebhook()            // Handles ALL Telnyx voice events — DO NOT BREAK
+processCallRecording()          // Saves call recordings to CallRecording entity
+
+// Data Maintenance (use with caution)
+fixResidentFacilityLinks()      // Re-syncs assigned_facility_id from Assignment chain
+fixBedStatuses()                // Re-syncs Bed.status from active Assignments
+syncAllResidentLLCIds()         // Re-syncs all Resident.llc_id
+reconcileInvoiceStatuses()      // Fixes invoice status inconsistencies
+consistencyAudit()              // 18-point data integrity check
+```
+
+---
+
+## 14. KEY PAGES REFERENCE
+
+```
+/pipeline                   Kanban board — active leads by stage
+/leads/:id                  Lead detail with assessment timeline
+/residents                  Resident directory
+/residents/:id              Resident detail (profile, billing, care, compliance, docs)
+/roster                     Active placement roster
+/occupancy                  Facility occupancy dashboard
+/transfers                  Transfer management
+/transactions               Bank transaction list
+/expense-coding             Transaction coding queue
+/collections                Collections queue
+/billing-activity           AR billing activity
+/communications             CRM inbox (SMS + email + internal chat)
+/call-recordings            IVR call recordings dashboard
+/user-management            Admin user management with is_active toggle
+/daily-operations           Daily care home operations
+/system-health              System integrity dashboard
+/data-audit                 18-point consistency audit
+/AccountingAuditLog         Accounting action audit trail
+/WorkflowBuilder            Workflow automation rules
+```
+
+---
+
+## 15. PATTERNS & CONVENTIONS
+
+### Data fetching pattern
+```javascript
+const data = await base44.entities.EntityName?.filter(query, "-created_date", 50) || [];
+```
+
+### Entity update pattern
+```javascript
+await base44.entities.EntityName.update(id, { field: value });
+```
+
+### Timestamp normalization
+```javascript
+const normalized = ts.endsWith('Z') ? ts : ts + 'Z';
+new Date(normalized).toLocaleString('en-US', { timeZone: 'America/Los_Angeles' });
+```
+
+### Circular import prevention
+- Never create `.js` shim files that re-export `.jsx` files
+- Import explicitly with `.jsx` extension when needed
+- If Vite shows "Detected cycle while resolving name 'default'", look for shim files and delete them
+
+### Facility display name
+```javascript
+// UI: show with prefix
+`#${facility.home_number} ${facility.name}`
+// PDFs/external docs: strip prefix
+facility.name.replace(/^#\d+\s*/, '').trim()
+```
+
+---
+
+## 16. STATEMENT ARCHITECTURE
+
+**Facility filter for payments:** Must derive from `invoiceMap[payment.invoice_id]?.facility_id`
+
+**Running balance formula:** Start from `openingBalance`. Each row: `balance += row.amount` (invoices = positive, payments/credits/write-offs = negative).
+
+**PDF:** Generated by `generateStatementDocument()`. Must receive clean facility name (no `#NN` prefix).
+
+---
+
+## 17. WHAT NOT TO BREAK
+
+1. **Invoice balance** — must accurately reflect `total - payments_applied - credits_applied - write_offs_applied`
+2. **Statements facility filter** — Payment rows must derive facility from `invoiceMap` lookup
+3. **Hold record integrity** — One hold record per hold event; transitions append to `hold_reason_history`
+4. **MasterCare email routing** — Hold notifications use `hold_notification_email`, NOT `invoice_email`
+5. **TEST_MODE** — Email redirects must still work when `TEST_MODE=true`
+6. **LLC chain** — All invoice/payment creation must pass `llc_id` derived from `Assignment → Facility → llc_id`
+7. **Invoice number uniqueness** — Always use `claimInvoiceNumber()`, never generate manually
+8. **IVR call routing** — Do not change `telnyxVoiceWebhook` auth or client initialization
+9. **Department access control** — Placement agents must never see billing threads and vice versa
+10. **is_active gate** — Troy Johnson must always have access regardless of any flags
+
+---
+
+## 18. WHAT NOT TO DO
+
+- Do NOT push directly to main
+- Do NOT reuse already-merged branches
+- Do NOT declare a fix complete without reading back the changed code
+- Do NOT apply fixes to only one layout branch — always check supervisor AND regular user views
+- Do NOT send invite emails to users without explicit permission
+- Do NOT run any seed function without explicit permission
+- Do NOT modify `recurringBillingRun` without explicit approval — this is the live billing engine
+- Do NOT use `asServiceRole` for external webhook functions
+- Do NOT generate invoice numbers manually — always use `claimInvoiceNumber()`
+- Do NOT use `Resident.llc_id` as source of truth — always derive from Assignment chain
+- Do NOT clone BillingProfiles on transfer
+- Do NOT change `telnyxVoiceWebhook` auth/client initialization without explicit permission
+
+---
+
+## 19. TESTING CHECKLIST (for billing changes)
+
+Before any billing-related PR is merged, verify:
+
+- [ ] Full payment: Invoice $200 → Pay $200 → balance = 0, status = paid
+- [ ] Partial payment: Invoice $200 → Pay $50 → balance = $150, status = open
+- [ ] Multiple payments: Pay $50 + $150 → balance = 0, both visible in history
+- [ ] Payment reversal: Pay $200 → Delete → balance returns to $200
+- [ ] Transfer billing: Resident transfers mid-month → both facilities billed correctly, no gap, no overlap
+- [ ] MasterCare hold (Recup): Day 0–1 billed → Day 2+ = $0 → notification at 48h
+- [ ] MasterCare hold (Long-Term): Day 1–15 = 100% → Day 16–31 = 50% → Day 32+ = $0
+- [ ] Billing run idempotency: Run billing twice → no duplicate invoices
+- [ ] Facility name in PDF: No `#NN` prefix appears in any PDF output
+
+---
+
+*Last updated: May 2026*

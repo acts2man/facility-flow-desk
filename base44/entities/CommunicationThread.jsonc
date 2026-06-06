@@ -1,0 +1,99 @@
+{
+  "name": "CommunicationThread",
+  "type": "object",
+  "properties": {
+    "inbox_type": {
+      "type": "string",
+      "enum": [
+        "personal",
+        "team"
+      ],
+      "default": "team",
+      "description": "personal = routed to a specific user's inbox; team = routed to a department inbox"
+    },
+    "department_key": {
+      "type": "string",
+      "description": "Department routing key (billing, admissions, support, placement, records, unassigned)"
+    },
+    "department_inbox_id": {
+      "type": "string",
+      "description": "DepartmentInbox ID if routed to known department"
+    },
+    "source_channel": {
+      "type": "string",
+      "enum": [
+        "email",
+        "sms",
+        "phone",
+        "portal",
+        "internal"
+      ],
+      "default": "email"
+    },
+    "subject": {
+      "type": "string",
+      "description": "Original email subject"
+    },
+    "normalized_subject": {
+      "type": "string",
+      "description": "Normalized subject (Re:/Fwd:/FW: removed) for threading"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "open",
+        "in_progress",
+        "waiting_response",
+        "resolved",
+        "closed"
+      ],
+      "default": "open"
+    },
+    "priority": {
+      "type": "string",
+      "enum": [
+        "low",
+        "normal",
+        "high",
+        "urgent"
+      ],
+      "default": "normal"
+    },
+    "assigned_to": {
+      "type": "string",
+      "description": "User ID assigned to this thread"
+    },
+    "contact_id": {
+      "type": "string",
+      "description": "Linked billing contact/external contact ID"
+    },
+    "resident_id": {
+      "type": "string",
+      "description": "Linked resident ID if matched"
+    },
+    "payer_id": {
+      "type": "string",
+      "description": "Linked payer/insurance contact ID"
+    },
+    "facility_id": {
+      "type": "string",
+      "description": "Linked facility ID"
+    },
+    "external_thread_key": {
+      "type": "string",
+      "description": "Resend conversation ID or message thread reference"
+    },
+    "last_message_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "notes": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "department_key",
+    "source_channel",
+    "status"
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "name": "Assignment",
+  "type": "object",
+  "properties": {
+    "resident_id": {
+      "type": "string",
+      "description": "ID of the resident"
+    },
+    "bed_id": {
+      "type": "string",
+      "description": "ID of the bed"
+    },
+    "start_date": {
+      "type": "string",
+      "format": "date",
+      "description": "Start date of the assignment"
+    },
+    "end_date": {
+      "type": "string",
+      "format": "date",
+      "description": "End date (null if still active)"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "active",
+        "reserved",
+        "hold",
+        "completed"
+      ],
+      "default": "active",
+      "description": "Assignment status"
+    }
+  },
+  "required": [
+    "resident_id",
+    "bed_id",
+    "start_date",
+    "status"
+  ]
+}

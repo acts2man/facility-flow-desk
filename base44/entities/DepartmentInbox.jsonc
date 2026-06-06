@@ -1,0 +1,43 @@
+{
+  "name": "DepartmentInbox",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Display name for this department (e.g., 'Billing Department')"
+    },
+    "department_key": {
+      "type": "string",
+      "description": "Lowercase unique key (e.g., 'billing', 'admissions', 'support')"
+    },
+    "public_email": {
+      "type": "string",
+      "description": "Public-facing email address (e.g., billing@sacseniorcarecrm.com)"
+    },
+    "inbound_email": {
+      "type": "string",
+      "description": "Resend receiving address (e.g., billing@inbox.sacseniorcarecrm.com)"
+    },
+    "default_assignee_id": {
+      "type": "string",
+      "description": "Default user ID to assign new threads to"
+    },
+    "team_id": {
+      "type": "string",
+      "description": "Team/group ID for this department"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "active",
+        "inactive"
+      ],
+      "default": "active"
+    }
+  },
+  "required": [
+    "name",
+    "department_key",
+    "inbound_email"
+  ]
+}

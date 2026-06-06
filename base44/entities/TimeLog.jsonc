@@ -1,0 +1,33 @@
+{
+  "name": "TimeLog",
+  "type": "object",
+  "properties": {
+    "staff_id": {
+      "type": "string",
+      "description": "ID of the staff member"
+    },
+    "facility_id": {
+      "type": "string",
+      "description": "ID of the facility"
+    },
+    "clock_in_time": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Clock-in timestamp"
+    },
+    "clock_out_time": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Clock-out timestamp (null if still clocked in)"
+    },
+    "shift_id": {
+      "type": "string",
+      "description": "Optional linked shift ID"
+    }
+  },
+  "required": [
+    "staff_id",
+    "facility_id",
+    "clock_in_time"
+  ]
+}

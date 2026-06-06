@@ -1,0 +1,278 @@
+{
+  "name": "AccountingInvoice",
+  "type": "object",
+  "properties": {
+    "llc_id": {
+      "type": "string"
+    },
+    "facility_id": {
+      "type": "string"
+    },
+    "customer_id": {
+      "type": "string",
+      "description": "AccountingCustomer ID"
+    },
+    "resident_id": {
+      "type": "string"
+    },
+    "billing_profile_id": {
+      "type": "string"
+    },
+    "payer_alias_id": {
+      "type": "string",
+      "description": "PayerAlias ID \u2014 links invoice to canonical payer for collections and reporting"
+    },
+    "revenue_period_id": {
+      "type": "string"
+    },
+    "number": {
+      "type": "string",
+      "description": "Format: LLC_CODE-INV-YEAR-SEQ"
+    },
+    "date": {
+      "type": "string",
+      "format": "date"
+    },
+    "due_date": {
+      "type": "string",
+      "format": "date"
+    },
+    "billing_start_date": {
+      "type": "string",
+      "format": "date",
+      "description": "Explicit billing start (may differ from move-in)"
+    },
+    "period_start": {
+      "type": "string",
+      "format": "date"
+    },
+    "period_end": {
+      "type": "string",
+      "format": "date"
+    },
+    "terms": {
+      "type": "string",
+      "enum": [
+        "due_on_receipt",
+        "net_10",
+        "net_15",
+        "net_30",
+        "net_45",
+        "net_60",
+        "net_90"
+      ],
+      "default": "net_30"
+    },
+    "subtotal": {
+      "type": "number",
+      "default": 0
+    },
+    "tax": {
+      "type": "number",
+      "default": 0
+    },
+    "total": {
+      "type": "number",
+      "default": 0
+    },
+    "balance": {
+      "type": "number",
+      "default": 0
+    },
+    "amount_paid": {
+      "type": "number",
+      "default": 0
+    },
+    "credits_applied": {
+      "type": "number",
+      "default": 0,
+      "description": "Total credit memo amounts applied against this invoice"
+    },
+    "write_offs_applied": {
+      "type": "number",
+      "default": 0,
+      "description": "Total write-off amounts applied against this invoice"
+    },
+    "applied_to_invoice_id": {
+      "type": "string",
+      "description": "For credit memo invoices: the invoice ID this credit was applied to. Null = unapplied."
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "open",
+        "paid",
+        "void",
+        "overdue",
+        "credit_memo",
+        "write_off"
+      ],
+      "default": "draft",
+      "description": "write_off = balance zeroed by bad debt write-off (not actual payment)"
+    },
+    "invoice_type": {
+      "type": "string",
+      "enum": [
+        "standard",
+        "manual_charge",
+        "credit_memo",
+        "write_off",
+        "void",
+        "late_fee"
+      ],
+      "default": "standard"
+    },
+    "late_fee_applied": {
+      "type": "boolean",
+      "default": false,
+      "description": "True if a late fee has already been applied to this invoice"
+    },
+    "credit_reason": {
+      "type": "string",
+      "enum": [
+        "billing_adjustment",
+        "bad_debt_write_off",
+        "courtesy_credit",
+        "overpayment",
+        "manual_adjustment",
+        "other"
+      ],
+      "description": "Reason for credit memo or write-off"
+    },
+    "delivery_status": {
+      "type": "string",
+      "enum": [
+        "not_sent",
+        "queued",
+        "sending",
+        "sent",
+        "failed",
+        "manual_delivery_required",
+        "manual_delivered",
+        "portal_required",
+        "portal_uploaded"
+      ],
+      "default": "not_sent",
+      "description": "Invoice delivery status for email/portal routing"
+    },
+    "delivery_email": {
+      "type": "string"
+    },
+    "delivery_method": {
+      "type": "string"
+    },
+    "delivery_attempts": {
+      "type": "number",
+      "default": 0
+    },
+    "last_delivery_error": {
+      "type": "string"
+    },
+    "last_delivery_attempted_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "delivered_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "delivered_by": {
+      "type": "string"
+    },
+    "scheduled_send_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "pdf_url": {
+      "type": "string"
+    },
+    "attachment_urls": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "notes": {
+      "type": "string"
+    },
+    "void_reason": {
+      "type": "string"
+    },
+    "created_by_email": {
+      "type": "string"
+    },
+    "last_edited_by_email": {
+      "type": "string"
+    },
+    "last_edited_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "voided_by_email": {
+      "type": "string"
+    },
+    "voided_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "qb_invoice_id": {
+      "type": "string",
+      "description": "QuickBooks invoice ID \u2014 used as dedup key during QB migration import"
+    },
+    "import_batch_id": {
+      "type": "string",
+      "description": "Migration batch ID \u2014 used for rollback"
+    },
+    "import_source": {
+      "type": "string",
+      "description": "e.g. qb_migration"
+    },
+    "is_imported": {
+      "type": "boolean",
+      "default": false
+    },
+    "is_soft_deleted": {
+      "type": "boolean",
+      "default": false
+    },
+    "soft_deleted_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "soft_deleted_by": {
+      "type": "string"
+    },
+    "soft_deleted_reason": {
+      "type": "string"
+    },
+    "is_legacy_import": {
+      "type": "boolean",
+      "default": false,
+      "description": "True if invoice was imported via the Create Legacy Invoice dialog from QuickBooks"
+    },
+    "legacy_imported_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Timestamp of legacy import"
+    },
+    "legacy_imported_by": {
+      "type": "string",
+      "description": "User ID who imported"
+    },
+    "legacy_qb_invoice_number": {
+      "type": "string",
+      "description": "Original QuickBooks invoice number"
+    },
+    "legacy_import_notes": {
+      "type": "string",
+      "description": "Free-text operator notes captured at import"
+    }
+  },
+  "required": [
+    "llc_id",
+    "customer_id",
+    "date",
+    "total"
+  ]
+}

@@ -1,0 +1,273 @@
+import React, { useState, useEffect, useMemo } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { base44 } from "@/api/base44Client";
+import { useNavigate } from "react-router-dom";
+import { ArrowLeft, Building2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import OverviewTab from "@/components/carehome/OverviewTab";
+import ResidentsTab from "@/components/carehome/ResidentsTab";
+import StaffTab from "@/components/carehome/StaffTab";
+import ScheduleTab from "@/components/carehome/ScheduleTab";
+import DailyOpsTab from "@/components/carehome/DailyOpsTab";
+import IncidentsTab from "@/components/carehome/IncidentsTab";
+import PhotosTab from "@/components/carehome/PhotosTab";
+import TimeCardsTab from "@/components/carehome/TimeCardsTab";
+import ChecklistTab from "@/components/carehome/ChecklistTab";
+import AppointmentsTab from "@/components/carehome/AppointmentsTab";
+import WeeklyWalkthroughTab from "@/components/carehome/WeeklyWalkthroughTab";
+import FacilityLicensingTab from "@/components/carehome/FacilityLicensingTab";
+import TrainingTab from "@/components/carehome/TrainingTab";
+import MealsTab from "@/components/carehome/MealsTab";
+import StaffAssociationTab from "@/components/carehome/StaffAssociationTab";
+import BlankFormsTab from "@/components/carehome/BlankFormsTab";
+import FacilityInformationTab from "@/components/carehome/FacilityInformationTab";
+import ToDoTab from "@/components/carehome/ToDoTab";
+import MaintenanceTab from "@/components/carehome/MaintenanceTab";
+import ReportsTab from "@/components/carehome/ReportsTab";
+import CareHomeDocumentsTab from "@/components/carehome/CareHomeDocumentsTab";
+
+const TABS = [
+  { id: "overview",    label: "Overview" },
+  { id: "residents",   label: "Residents" },
+  { id: "staff",       label: "Staff" },
+  { id: "schedule",    label: "Schedule" },
+  { id: "daily-ops",   label: "Daily Operations" },
+  { id: "incidents",   label: "Incidents" },
+  { id: "photos",      label: "Photos & Activities" },
+  { id: "timecards",   label: "Time Cards" },
+  { id: "facility-info",       label: "Facility Information" },
+  { id: "todo",                label: "To-Do" },
+  { id: "maintenance",         label: "Maintenance" },
+  { id: "appointments",        label: "Appointments" },
+  { id: "walkthrough",         label: "Weekly Walkthrough" },
+  { id: "licensing",           label: "Facility Licensing" },
+  { id: "training",            label: "Training" },
+  { id: "meals",               label: "Meals & Diet Menus" },
+  { id: "staff-association",   label: "Staff Association" },
+  { id: "blank-forms",         label: "Blank Forms" },
+  { id: "checklist",   label: "Checklist" },
+  { id: "reports",     label: "Reports" },
+  { id: "documents",   label: "Documents" },
+  { id: "settings",    label: "Settings" },
+];
+
+export default function CareHomeDetail() {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const params = new URLSearchParams(window.location.search);
+  const careHomeId = params.get("id");
+  const facilityId = params.get("facility_id");
+  const [activeTab, setActiveTab] = useState("overview");
+  const [creating, setCreating] = useState(false);
+
+  // Load by direct care home ID
+  const { data: careHome, isLoading: loadingCareHome } = useQuery({
+    queryKey: ["carehome", careHomeId],
+    queryFn: () => base44.entities.CareHome.filter({ id: careHomeId }).then(r => r[0]),
+    enabled: !!careHomeId,
+  });
+
+  // Load facility data (used for display and auto-create)
+  const { data: facility, isLoading: loadingFacility } = useQuery({
+    queryKey: ["facility", facilityId],
+    queryFn: () => base44.entities.Facility.filter({ id: facilityId }).then(r => r[0]),
+    enabled: !!facilityId,
+  });
+
+  // Load CareHome linked to facility
+  const { data: linkedCareHome, isLoading: loadingLinked } = useQuery({
+    queryKey: ["carehome-by-facility", facilityId],
+    queryFn: () => base44.entities.CareHome.filter({ facility_id: facilityId }).then(r => r[0]),
+    enabled: !!facilityId && !careHomeId,
+  });
+
+  // Auto-create CareHome record if facility exists but no CareHome linked yet
+  useEffect(() => {
+    if (
+      facilityId &&
+      !careHomeId &&
+      !loadingFacility &&
+      !loadingLinked &&
+      facility &&
+      !linkedCareHome &&
+      !creating
+    ) {
+      setCreating(true);
+      base44.entities.CareHome.create({
+        name: facility.name,
+        address: facility.address || "",
+        facility_id: facilityId,
+        capacity: 0,
+        current_occupancy: 0,
+        compliance_score: 0,
+      }).then(() => {
+        qc.invalidateQueries({ queryKey: ["carehome-by-facility", facilityId] });
+        setCreating(false);
+      });
+    }
+  }, [facilityId, careHomeId, loadingFacility, loadingLinked, facility, linkedCareHome, creating, qc]);
+
+  const resolved = careHome || linkedCareHome;
+
+  const updateMutation = useMutation({
+    mutationFn: (data) => base44.entities.CareHome.update(resolved.id, data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["carehome", careHomeId] });
+      qc.invalidateQueries({ queryKey: ["carehome-by-facility", facilityId] });
+    },
+  });
+
+  async function handleUpdate(field, value) {
+    // License number, phone, and email go to Facility entity, not CareHome
+    if (field === "care_home_license_number" || field === "facility_phone" || field === "facility_email") {
+      if (resolvedFacilityId) {
+        await base44.entities.Facility.update(resolvedFacilityId, { [field]: value });
+        qc.invalidateQueries({ queryKey: ["facility", facilityId] });
+      }
+    } else {
+      await updateMutation.mutateAsync({ [field]: value });
+    }
+  }
+
+  // ── Real occupancy: Facility → Rooms → Beds → active Assignments (single source of truth) ──
+  const resolvedFacilityId = resolved?.facility_id || facilityId;
+
+  const { data: rooms = [] } = useQuery({
+    queryKey: ["facility-rooms", resolvedFacilityId],
+    queryFn: () => base44.entities.Room.filter({ facility_id: resolvedFacilityId }),
+    enabled: !!resolvedFacilityId,
+  });
+
+  const { data: allBeds = [] } = useQuery({
+    queryKey: ["facility-beds", resolvedFacilityId],
+    queryFn: () => base44.entities.Bed.list(),
+    enabled: rooms.length > 0,
+  });
+
+  const { data: activeAssignments = [] } = useQuery({
+    queryKey: ["active-assignments"],
+    queryFn: () => base44.entities.Assignment.filter({ status: "active" }),
+  });
+
+  const { data: facilityResidents = [] } = useQuery({
+    queryKey: ["facility-residents", resolvedFacilityId],
+    queryFn: () => base44.entities.Resident.filter({ assigned_facility_id: resolvedFacilityId }),
+    enabled: !!resolvedFacilityId,
+  });
+
+  const { data: staffAssignments = [] } = useQuery({
+    queryKey: ["functional-assignments", resolved?.id],
+    queryFn: () => base44.entities.FunctionalAssignment.filter({ care_home_id: resolved?.id }),
+    enabled: !!resolved?.id,
+  });
+
+  const occupancyStats = useMemo(() => {
+    const roomIds = new Set(rooms.map(r => r.id));
+    const facilityBeds = allBeds.filter(b => roomIds.has(b.room_id));
+    const facilityBedIds = new Set(facilityBeds.map(b => b.id));
+    const occupied = activeAssignments.filter(a => facilityBedIds.has(a.bed_id)).length;
+    const total = facilityBeds.length;
+    const pct = total > 0 ? Math.round((occupied / total) * 100) : 0;
+    return { occupied, total, pct, roomIds, facilityBeds, facilityBedIds };
+  }, [rooms, allBeds, activeAssignments]);
+
+  const isLoading = loadingCareHome || loadingFacility || loadingLinked || creating;
+
+  if (isLoading) {
+    return (
+      <div className="flex flex-col justify-center items-center py-24 gap-3">
+        <div className="w-7 h-7 border-4 border-primary border-t-transparent rounded-full animate-spin" />
+        {creating && <p className="text-sm text-muted-foreground">Setting up care home profile…</p>}
+      </div>
+    );
+  }
+
+  if (!resolved) {
+    return (
+      <div className="text-center py-24">
+        <Building2 className="w-12 h-12 text-muted-foreground/30 mx-auto mb-4" />
+        <p className="text-muted-foreground">Care home not found.</p>
+        <Button size="sm" variant="outline" className="mt-4" onClick={() => navigate("/facilities")}>
+          <ArrowLeft className="w-3.5 h-3.5 mr-1" /> Back to Facilities
+        </Button>
+      </div>
+    );
+  }
+
+  const { occupied, total, pct: occupancyPct } = occupancyStats;
+  const occupancyColor = occupancyPct >= 95 ? "text-red-600" : occupancyPct >= 80 ? "text-amber-600" : "text-emerald-600";
+
+  return (
+    <div>
+      {/* Header */}
+      <div className="mb-6">
+        <button onClick={() => navigate("/facilities")} className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4 transition-colors">
+          <ArrowLeft className="w-3.5 h-3.5" /> Back to Facilities
+        </button>
+        <div className="flex items-start justify-between gap-4 flex-wrap">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 bg-primary/10 rounded-xl">
+              <Building2 className="w-5 h-5 text-primary" />
+            </div>
+            <div>
+              <h1 className="text-2xl font-semibold text-foreground tracking-tight">{resolved.name}</h1>
+              <p className="text-sm text-muted-foreground mt-0.5">{resolved.address}</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-3 flex-wrap">
+            {resolved.region && <Badge variant="outline" className="capitalize">{resolved.region}</Badge>}
+            <span className={`text-sm font-semibold ${occupancyColor}`}>{occupied}/{total} beds · {occupancyPct}%</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Tab Nav */}
+      <div className="flex gap-1 flex-wrap mb-6 border-b border-border pb-0 overflow-x-auto">
+        {TABS.map(t => (
+          <button
+            key={t.id}
+            onClick={() => setActiveTab(t.id)}
+            className={`px-3 py-2 text-sm font-medium whitespace-nowrap border-b-2 transition-colors -mb-px ${
+              activeTab === t.id
+                ? "border-primary text-primary"
+                : "border-transparent text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Tab Content */}
+      <div>
+        {activeTab === "overview"   && <OverviewTab careHome={resolved} facility={facility} onUpdate={handleUpdate} occupancyStats={occupancyStats} staffCount={staffAssignments.length} />}
+        {activeTab === "residents"  && <ResidentsTab careHome={resolved} residents={facilityResidents} beds={allBeds} rooms={rooms} assignments={activeAssignments} occupancyStats={occupancyStats} />}
+        {activeTab === "staff"      && <StaffTab careHome={resolved} canManage={true} />}
+        {activeTab === "schedule"   && <ScheduleTab careHome={resolved} />}
+        {activeTab === "daily-ops"  && <DailyOpsTab careHome={resolved} />}
+        {activeTab === "incidents"  && <IncidentsTab careHome={resolved} />}
+        {activeTab === "photos"     && <PhotosTab careHome={resolved} />}
+        {activeTab === "timecards"  && <TimeCardsTab careHome={resolved} />}
+        {activeTab === "facility-info"       && <FacilityInformationTab careHome={resolved} />}
+        {activeTab === "todo"                && <ToDoTab careHome={resolved} />}
+        {activeTab === "maintenance"         && <MaintenanceTab careHome={resolved} />}
+        {activeTab === "appointments"        && <AppointmentsTab careHome={resolved} />}
+        {activeTab === "walkthrough"         && <WeeklyWalkthroughTab careHome={resolved} />}
+        {activeTab === "licensing"           && <FacilityLicensingTab careHome={resolved} />}
+        {activeTab === "training"            && <TrainingTab careHome={resolved} />}
+        {activeTab === "meals"               && <MealsTab careHome={resolved} />}
+        {activeTab === "staff-association"   && <StaffAssociationTab careHome={resolved} />}
+        {activeTab === "blank-forms"         && <BlankFormsTab careHome={resolved} />}
+        {activeTab === "checklist"  && <ChecklistTab careHome={resolved} />}
+        {activeTab === "reports"    && <ReportsTab careHome={resolved} />}
+        {activeTab === "documents"  && <CareHomeDocumentsTab careHome={resolved} />}
+        {activeTab === "settings"   && (
+          <div className="text-center py-16 text-muted-foreground">
+            <p className="text-sm">Settings tab coming soon.</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

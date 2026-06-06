@@ -1,0 +1,97 @@
+{
+  "name": "GeneralLedgerTransaction",
+  "type": "object",
+  "properties": {
+    "llc_id": {
+      "type": "string",
+      "description": "LLC this transaction belongs to"
+    },
+    "transaction_date": {
+      "type": "string",
+      "format": "date",
+      "description": "Date of transaction"
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "income",
+        "expense",
+        "transfer",
+        "owner_draw",
+        "consulting_fee",
+        "cash_undeposited"
+      ],
+      "description": "Transaction type"
+    },
+    "gl_code": {
+      "type": "string",
+      "description": "Chart of Accounts code"
+    },
+    "amount": {
+      "type": "number",
+      "description": "Transaction amount in dollars"
+    },
+    "description": {
+      "type": "string"
+    },
+    "bank_account_id": {
+      "type": "string",
+      "description": "Related bank account"
+    },
+    "resident_id": {
+      "type": "string",
+      "description": "Related resident (if applicable)"
+    },
+    "invoice_id": {
+      "type": "string",
+      "description": "Related invoice (if applicable)"
+    },
+    "facility_id": {
+      "type": "string",
+      "description": "Related facility within LLC"
+    },
+    "payment_method": {
+      "type": "string",
+      "enum": [
+        "ACH",
+        "Check",
+        "Cash",
+        "Credit Card",
+        "Cash-Undeposited"
+      ],
+      "description": "Payment method"
+    },
+    "reference_number": {
+      "type": "string",
+      "description": "Check number, ACH trace ID, etc"
+    },
+    "receipt_attached": {
+      "type": "boolean",
+      "default": false
+    },
+    "notes": {
+      "type": "string"
+    },
+    "created_by": {
+      "type": "string",
+      "description": "Email of user who created this transaction"
+    },
+    "reconciled": {
+      "type": "boolean",
+      "default": false,
+      "description": "Whether this transaction has been reconciled"
+    },
+    "reconciled_date": {
+      "type": "string",
+      "format": "date",
+      "description": "Date reconciliation occurred"
+    }
+  },
+  "required": [
+    "llc_id",
+    "transaction_date",
+    "type",
+    "gl_code",
+    "amount"
+  ]
+}
