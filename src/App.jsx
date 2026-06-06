@@ -9,7 +9,6 @@ import { MobileTitleProvider } from '@/contexts/MobileTitleContext';
 import { MobileDrawerProvider } from '@/contexts/MobileDrawerContext';
 import { PWAInstallProvider } from '@/contexts/PWAInstallContext';
 import UserNotRegisteredError from '@/components/UserNotRegisteredError';
-import ServiceWorkerUpdateNotifier from '@/components/ServiceWorkerUpdateNotifier';
 import ErrorBoundary from '@/components/ui/ErrorBoundary';
 
 import Layout from '@/components/Layout';
@@ -462,7 +461,6 @@ function App() {
                 </ErrorBoundary>
               </Router>
               <Toaster />
-              <ServiceWorkerUpdateNotifier />
             </PWAInstallProvider>
           </MobileDrawerProvider>
         </MobileTitleProvider>
