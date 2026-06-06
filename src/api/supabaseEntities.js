@@ -179,6 +179,15 @@ function makeEntity(supabase, name) {
     schema() {
       throw new Error("schema() not supported by Supabase adapter");
     },
+
+    subscribe() {
+      // Real-time isn't implemented in the Supabase adapter yet; return a no-op unsubscribe.
+      const unsubscribe = () => {};
+      unsubscribe.unsubscribe = () => {};
+      return unsubscribe;
+    },
+
+    unsubscribe() {},
   };
 }
 
