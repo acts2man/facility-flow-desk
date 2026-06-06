@@ -29,6 +29,27 @@
 const VERSION = "v1-2026-05-12";
 const CACHE_NAME = `ssc-mobile-${VERSION}`;
 
+function isLovablePreviewHost(hostname) {
+  return hostname.endsWith(".lovableproject.com")
+    || hostname.endsWith(".lovableproject-dev.com")
+    || hostname === "beta.lovable.dev"
+    || hostname.endsWith(".beta.lovable.dev")
+    || hostname.startsWith("id-preview--")
+    || hostname.startsWith("preview--")
+    || (hostname.includes("-preview--") && hostname.endsWith(".lovable.app"));
+}
+
+const IS_PREVIEW_HOST = isLovablePreviewHost(self.location.hostname);
+
+async function removeThisWorkerAndCaches() {
+  const keys = await caches.keys();
+  await Promise.all(keys.filter((key) => key.startsWith("ssc-mobile-")).map((key) => caches.delete(key)));
+  await self.clients.claim();
+  const clients = await self.clients.matchAll({ type: "window" });
+  await Promise.allSettled(clients.map((client) => client.navigate(client.url)));
+  await self.registration.unregister();
+}
+
 // Minimal precache: just the entry HTML. The SPA's JS / CSS chunks (under
 // /assets/) are populated on demand via cache-first fetch and live forever
 // in the cache because Vite hashes their filenames — when content changes,
@@ -37,6 +58,11 @@ const CACHE_NAME = `ssc-mobile-${VERSION}`;
 const APP_SHELL = ["/", "/index.html"];
 
 self.addEventListener("install", (event) => {
+  if (IS_PREVIEW_HOST) {
+    event.waitUntil(self.skipWaiting());
+    return;
+  }
+
   event.waitUntil(
     caches.open(CACHE_NAME)
       .then((cache) => cache.addAll(APP_SHELL))
@@ -45,6 +71,11 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
+  if (IS_PREVIEW_HOST) {
+    event.waitUntil(removeThisWorkerAndCaches());
+    return;
+  }
+
   event.waitUntil(
     caches.keys()
       .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
@@ -81,6 +112,8 @@ self.addEventListener("message", (event) => {
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
+
+  if (IS_PREVIEW_HOST) return;
 
   const url = new URL(req.url);
 
