@@ -15,16 +15,51 @@
 // broken SW gets cached on your phone. Documented in MOBILE_CHANGELOG.md.
 
 const REGISTRATION_PATH = "/sw.js";
+const PREVIEW_HOST_SUFFIX = ".lovableproject.com";
+const PREVIEW_APP_MARKER = "-preview--";
+const PREVIEW_RELOAD_FLAG = "ssc-sw-preview-cleanup-reloaded";
+
+function isLovablePreviewHost(hostname) {
+  return hostname.endsWith(PREVIEW_HOST_SUFFIX)
+    || (hostname.includes(PREVIEW_APP_MARKER) && hostname.endsWith(".lovable.app"));
+}
+
+async function cleanupStalePreviewWorker() {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+
+  try {
+    const registrations = await navigator.serviceWorker.getRegistrations();
+    await Promise.all(registrations.map((registration) => registration.unregister()));
+
+    if (typeof caches !== "undefined") {
+      const keys = await caches.keys();
+      await Promise.all(keys.filter((key) => key.startsWith("ssc-mobile-")).map((key) => caches.delete(key)));
+    }
+
+    if (navigator.serviceWorker.controller && window.sessionStorage?.getItem(PREVIEW_RELOAD_FLAG) !== "1") {
+      window.sessionStorage?.setItem(PREVIEW_RELOAD_FLAG, "1");
+      window.location.reload();
+    }
+  } catch (err) {
+    console.warn("[sw] preview cleanup failed:", err?.message || err);
+  }
+}
 
 function shouldRegister() {
   if (typeof window === "undefined") return false;
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return false;
 
+  const { protocol, hostname } = window.location;
+
+  // Lovable preview/editor hosts should always be network-driven. A production
+  // PWA worker installed on the same HTTPS origin can otherwise survive into the
+  // Vite preview and serve stale cached HTML after reloads.
+  if (isLovablePreviewHost(hostname)) return false;
+
   // Vite dev: SW is not emitted; skip.
   if (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.DEV) return false;
 
   // Only HTTPS or localhost.
-  const { protocol, hostname } = window.location;
   if (protocol === "https:") return true;
   if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]") return true;
   return false;
@@ -38,7 +73,12 @@ function shouldRegister() {
  *   `{ type: "SKIP_WAITING" }` to `registration.waiting`.
  */
 export function registerServiceWorker(opts = {}) {
-  if (!shouldRegister()) return;
+  if (!shouldRegister()) {
+    cleanupStalePreviewWorker();
+    return;
+  }
+
+  window.sessionStorage?.removeItem(PREVIEW_RELOAD_FLAG);
 
   // controllerchange fires exactly once after the new SW skips waiting and
   // claims clients. Reload then so the new bundle is in control.
