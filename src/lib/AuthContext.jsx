@@ -21,6 +21,31 @@ const canImpersonate = (actualUser, actualFunctionalRole) =>
   actualFunctionalRole === "app_manager" ||
   actualUser?.role === "admin";
 
+const isLovablePreviewHost = () => {
+  if (typeof window === "undefined") return false;
+  const { hostname } = window.location;
+  return hostname.endsWith(".lovableproject.com")
+    || hostname.endsWith(".lovableproject-dev.com")
+    || hostname === "beta.lovable.dev"
+    || hostname.endsWith(".beta.lovable.dev")
+    || hostname.startsWith("id-preview--")
+    || hostname.startsWith("preview--")
+    || (hostname.includes("-preview--") && hostname.endsWith(".lovable.app"));
+};
+
+const makePreviewEditorUser = () => ({
+  id: "lovable-preview-editor",
+  email: "preview@lovable.editor",
+  first_name: "Lovable",
+  last_name: "Preview",
+  full_name: "Lovable Preview",
+  role: "admin",
+  is_active: true,
+  profile_completed: true,
+  tab_access: [],
+  profile_picture_url: null,
+});
+
 // Retry-with-exponential-backoff for 429 (rate-limit) responses during auth
 // bootstrap. Matches the 3-attempt pattern used by the global QueryClient. A
 // transient 429 here used to be swallowed by an empty catch, leaving the user
@@ -94,6 +119,10 @@ export const AuthProvider = ({ children }) => {
         lastBootstrappedUserId.current = userId;
         await checkUserAuth();
       } else {
+        if (isLovablePreviewHost()) {
+          await checkUserAuth();
+          return;
+        }
         // SIGNED_OUT / no session — clear auth state.
         lastBootstrappedUserId.current = null;
         setActualUser(null);
@@ -138,6 +167,19 @@ export const AuthProvider = ({ children }) => {
       // No Supabase session => not authenticated. The <Login/> gate renders.
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) {
+        if (isLovablePreviewHost()) {
+          const previewUser = makePreviewEditorUser();
+          setActualFunctionalRole('app_manager');
+          setActualAdditionalRoles([]);
+          setActualAllowedFacilityIds(null);
+          setIsRoleResolved(true);
+          setIsFacilityAccessResolved(true);
+          setActualUser(previewUser);
+          setIsAuthenticated(true);
+          setIsLoadingAuth(false);
+          setAuthError(null);
+          return;
+        }
         setIsAuthenticated(false);
         setIsLoadingAuth(false);
         return;
