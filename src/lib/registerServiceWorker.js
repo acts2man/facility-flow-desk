@@ -5,10 +5,10 @@
 //      production builds too (dev convenience).
 //   2. Skip in Vite dev mode (`import.meta.env.DEV`) — the SW is not
 //      emitted there, so registration would just 404.
-//   3. Never silently force-reload. When an update is found, surface a
-//      toast via the ServiceWorkerUpdateNotifier component; user-driven
-//      "Reload" posts SKIP_WAITING and the new SW takes over, which
-//      triggers a single controllerchange-driven reload.
+//   3. Never silently force-reload in production. When an update is found,
+//      surface a toast via the ServiceWorkerUpdateNotifier component;
+//      user-driven "Reload" posts SKIP_WAITING and the new SW takes over.
+//      Preview/dev cleanup may reload once after unregistering a stale worker.
 //
 // Kill switch (window.__unregisterSW): wipes every Cache Storage entry,
 // unregisters all SW registrations, and reloads the page. Use this if a
@@ -16,12 +16,25 @@
 
 const REGISTRATION_PATH = "/sw.js";
 const PREVIEW_HOST_SUFFIX = ".lovableproject.com";
+const PREVIEW_DEV_HOST_SUFFIX = ".lovableproject-dev.com";
+const BETA_HOST_SUFFIX = ".beta.lovable.dev";
 const PREVIEW_APP_MARKER = "-preview--";
 const PREVIEW_RELOAD_FLAG = "ssc-sw-preview-cleanup-reloaded";
 
 function isLovablePreviewHost(hostname) {
   return hostname.endsWith(PREVIEW_HOST_SUFFIX)
+    || hostname.endsWith(PREVIEW_DEV_HOST_SUFFIX)
+    || hostname === "beta.lovable.dev"
+    || hostname.endsWith(BETA_HOST_SUFFIX)
+    || hostname.startsWith("id-preview--")
+    || hostname.startsWith("preview--")
     || (hostname.includes(PREVIEW_APP_MARKER) && hostname.endsWith(".lovable.app"));
+}
+
+function isAppServiceWorkerRegistration(registration) {
+  return registration.active?.scriptURL.endsWith(REGISTRATION_PATH)
+    || registration.installing?.scriptURL.endsWith(REGISTRATION_PATH)
+    || registration.waiting?.scriptURL.endsWith(REGISTRATION_PATH);
 }
 
 async function cleanupStalePreviewWorker() {
@@ -29,7 +42,7 @@ async function cleanupStalePreviewWorker() {
 
   try {
     const registrations = await navigator.serviceWorker.getRegistrations();
-    await Promise.all(registrations.map((registration) => registration.unregister()));
+    await Promise.all(registrations.filter(isAppServiceWorkerRegistration).map((registration) => registration.unregister()));
 
     if (typeof caches !== "undefined") {
       const keys = await caches.keys();
