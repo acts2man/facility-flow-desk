@@ -31,6 +31,11 @@ function isLovablePreviewHost(hostname) {
     || (hostname.includes(PREVIEW_APP_MARKER) && hostname.endsWith(".lovable.app"));
 }
 
+function removePreviewManifestLink() {
+  if (typeof document === "undefined") return;
+  document.querySelector('link[rel="manifest"]')?.remove();
+}
+
 function isAppServiceWorkerRegistration(registration) {
   return registration.active?.scriptURL.endsWith(REGISTRATION_PATH)
     || registration.installing?.scriptURL.endsWith(REGISTRATION_PATH)
@@ -87,6 +92,9 @@ function shouldRegister() {
  */
 export function registerServiceWorker(opts = {}) {
   if (!shouldRegister()) {
+    if (typeof window !== "undefined" && isLovablePreviewHost(window.location.hostname)) {
+      removePreviewManifestLink();
+    }
     cleanupStalePreviewWorker();
     return;
   }
