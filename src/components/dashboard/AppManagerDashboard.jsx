@@ -75,9 +75,15 @@ export default function AppManagerDashboard({ user }) {
       .sort((a, b) => b.days - a.days);
   }, [billingProfiles, residentMap, facilityMap]);
 
+  const firstName = user?.first_name || (user?.full_name ? user.full_name.split(" ")[0] : null) || "there";
+
   return (
     <div>
-      <PageHeader title="System Administration" description="Full system access — manage users, settings, and infrastructure" />
+      {firstName === "Troy" ? (
+        <PageHeader title="Welcome back, Troy." description="Here's what's happening in your dashboard." />
+      ) : (
+        <PageHeader title="System Administration" description="Full system access — manage users, settings, and infrastructure" />
+      )}
 
       <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">My Follow-ups</h2>
       <div className="mb-8 grid grid-cols-1 lg:grid-cols-2 gap-4">
