@@ -119,10 +119,6 @@ export const AuthProvider = ({ children }) => {
         lastBootstrappedUserId.current = userId;
         await checkUserAuth();
       } else {
-        if (isLovablePreviewHost()) {
-          await checkUserAuth();
-          return;
-        }
         // SIGNED_OUT / no session — clear auth state.
         lastBootstrappedUserId.current = null;
         setActualUser(null);
@@ -167,19 +163,6 @@ export const AuthProvider = ({ children }) => {
       // No Supabase session => not authenticated. The <Login/> gate renders.
       const { data: { session } } = await supabase.auth.getSession();
       if (!session) {
-        if (isLovablePreviewHost()) {
-          const previewUser = makePreviewEditorUser();
-          setActualFunctionalRole('app_manager');
-          setActualAdditionalRoles([]);
-          setActualAllowedFacilityIds(null);
-          setIsRoleResolved(true);
-          setIsFacilityAccessResolved(true);
-          setActualUser(previewUser);
-          setIsAuthenticated(true);
-          setIsLoadingAuth(false);
-          setAuthError(null);
-          return;
-        }
         setIsAuthenticated(false);
         setIsLoadingAuth(false);
         return;
