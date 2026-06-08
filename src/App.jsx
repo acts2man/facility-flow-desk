@@ -204,6 +204,15 @@ const AuthenticatedApp = () => {
     setUserState(updatedUser);
   };
 
+  // Always render the Supabase login gate first when there is no
+  // authenticated session. This prevents the "preview shows a hanging
+  // spinner before deciding what to render" failure mode — if auth
+  // hasn't resolved yet, we still show Login (signing in triggers the
+  // onAuthStateChange listener which finishes the bootstrap).
+  if (!isAuthenticated) return <Login />;
+
+  // Authenticated but still loading post-signin bootstrap
+  // (role / facility access). Spinner is bounded by a real session.
   if (isLoadingPublicSettings || isLoadingAuth) {
     return (
       <div className="fixed inset-0 flex items-center justify-center">
@@ -211,9 +220,6 @@ const AuthenticatedApp = () => {
       </div>
     );
   }
-
-  // No Supabase session — render the in-app login gate.
-  if (!isAuthenticated) return <Login />;
 
   // Role / facility access fetch failed during bootstrap. Show a retry button
   // instead of letting the app render with role=null / allowedFacilityIds=[]
