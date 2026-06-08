@@ -6,6 +6,9 @@ import { Input } from "@/components/ui/input";
 import { Upload, Loader2, Lock, ShieldCheck } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { canAccessSSN } from "@/lib/permissions";
+import { supabase } from "@/lib/supabaseClient";
+
+const PROFILE_PHOTO_BUCKET = "user-profile-photos";
 
 export default function UserProfileModal({ open, onOpenChange, user, onProfileUpdate }) {
   const [uploading, setUploading] = useState(false);
@@ -70,21 +73,42 @@ export default function UserProfileModal({ open, onOpenChange, user, onProfileUp
 
     setUploading(true);
     try {
-      const reader = new FileReader();
-      reader.onload = async (event) => {
-        const base64Data = event.target.result;
-        const fileName = `${user.id}_${Date.now()}_${file.name}`;
+      const ext = (file.name.split(".").pop() || "jpg").toLowerCase();
+      const path = `${user.id}/profile-${Date.now()}.${ext}`;
 
-        const response = await base44.functions.invoke('uploadProfilePhoto', {
-          base64Data,
-          filename: fileName,
+      const { error: uploadError } = await supabase.storage
+        .from(PROFILE_PHOTO_BUCKET)
+        .upload(path, file, {
+          contentType: file.type || "image/jpeg",
+          upsert: true,
+          cacheControl: "3600",
         });
 
-        onProfileUpdate({ ...user, profile_picture_url: response.data.url });
-      };
-      reader.readAsDataURL(file);
+      if (uploadError) {
+        console.error("[UserProfileModal] Supabase upload failed:", uploadError);
+        alert(
+          `Profile photo upload failed: ${uploadError.message}\n\n` +
+          `If this says "Bucket not found", create a public bucket named "${PROFILE_PHOTO_BUCKET}" in Supabase Storage.`
+        );
+        return;
+      }
+
+      const { data: pub } = supabase.storage
+        .from(PROFILE_PHOTO_BUCKET)
+        .getPublicUrl(path);
+      const publicUrl = `${pub.publicUrl}?v=${Date.now()}`;
+
+      // Persist to the User entity so it sticks across reloads.
+      try {
+        await base44.entities.User.update(user.id, { profile_picture_url: publicUrl });
+      } catch (persistErr) {
+        console.error("[UserProfileModal] Failed to persist profile_picture_url to User:", persistErr);
+      }
+
+      onProfileUpdate({ ...user, profile_picture_url: publicUrl });
     } catch (error) {
       console.error("Error uploading profile picture:", error);
+      alert(`Profile photo upload failed: ${error?.message || error}`);
     } finally {
       setUploading(false);
     }
