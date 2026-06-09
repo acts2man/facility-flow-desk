@@ -14,13 +14,14 @@ const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || window.env?.SUPABASE_U
 
 // Backend-function name -> Supabase bucket. Lets existing call sites keep
 // passing the old function name while the upload goes straight to Storage.
-// (uploadStaffDocument is intentionally NOT mapped — different contract.)
 const FN_BUCKET_MAP = {
   uploadResidentDocument: 'resident-documents',
   uploadDischargepaperwork: 'discharge-paperwork',
   uploadCareHomeActivity: 'care-home-activity',
   uploadFacilityImage: 'facility-images',
   uploadResidentPhotoToSupabase: 'resident-photos',
+  // Staff docs are CareHomeFile rows; their bytes live in the care-home-files bucket.
+  uploadStaffDocument: 'care-home-files',
 };
 
 // Bucket definitions matching backend configuration
@@ -192,7 +193,7 @@ export async function validateFileUrl(url) {
  *
  * @param {File} file - File to upload
  * @param {string} functionName - legacy backend-function name; maps to a bucket
- * @param {object} additionalParams - { resident_id? , care_home_id? } scope the path
+ * @param {object} additionalParams - { resident_id? , care_home_id? , staffId? , primary_entity_id? } scope the path
  * @returns {Promise<{success: boolean, publicUrl?: string, file_url?: string, url?: string, bucket?: string, filename?: string, storage_path?: string, error?: string}>}
  */
 export async function uploadFileToSupabase(file, functionName, additionalParams = {}) {
@@ -200,7 +201,11 @@ export async function uploadFileToSupabase(file, functionName, additionalParams 
     if (!file) throw new Error('No file provided');
 
     const bucket = FN_BUCKET_MAP[functionName] || 'resident-documents';
-    const scope = additionalParams.resident_id || additionalParams.care_home_id || 'misc';
+    const scope = additionalParams.resident_id
+      || additionalParams.care_home_id
+      || additionalParams.staffId
+      || additionalParams.primary_entity_id
+      || 'misc';
     const safeFileName = (file.name || 'file').replace(/[^a-zA-Z0-9._-]/g, '_');
     const path = `${scope}/${Date.now()}-${safeFileName}`;
 
