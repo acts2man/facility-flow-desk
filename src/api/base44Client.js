@@ -264,6 +264,52 @@ const FUNCTION_ROUTES = {
       p_notes: p.notes ?? null,
     }),
   },
+
+  // ── Resident-notes follow-up actions ──────────────────────────────────────
+  // These RPCs return jsonb; business outcomes come back INSIDE the result as
+  // { error: '...' } (e.g. manager_approval_required / max_snoozes) or as data
+  // ({ users }, { notified_author }). The invoke wrapper returns { data: <jsonb> }
+  // unchanged, so the UI reads r.data.error / r.data.users / r.data.notified_author.
+  // A business { error } is NOT a transport error and is never thrown.
+  listAssignableNoteUsers: {
+    rpc: 'note_assignable_users',
+    args: () => ({}),
+  },
+  completeFollowUp: {
+    rpc: 'note_complete_follow_up',
+    args: (p = {}) => ({
+      p_follow_up_id: p.follow_up_id,
+      p_completion_reply: p.completion_reply ?? null,
+    }),
+  },
+  snoozeFollowUp: {
+    rpc: 'note_snooze_follow_up',
+    args: (p = {}) => ({
+      p_follow_up_id: p.follow_up_id,
+      p_new_due_date: p.new_due_date,
+      p_reason_code: p.reason_code,
+      p_reason_text: p.reason_text ?? null,
+    }),
+  },
+  requestSnoozeApproval: {
+    rpc: 'note_request_snooze_approval',
+    args: (p = {}) => ({
+      p_follow_up_id: p.follow_up_id,
+    }),
+  },
+  reassignFollowUp: {
+    rpc: 'note_reassign_follow_up',
+    args: (p = {}) => ({
+      p_follow_up_id: p.follow_up_id,
+      p_new_assignee_user_id: p.new_assignee_user_id,
+    }),
+  },
+  softDeleteNote: {
+    rpc: 'note_soft_delete',
+    args: (p = {}) => ({
+      p_note_id: p.note_id,
+    }),
+  },
 };
 
 // Backend functions: route known names to a Supabase RPC; fail LOUD on the
