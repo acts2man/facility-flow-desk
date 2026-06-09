@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
+import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -341,33 +342,23 @@ export default function TransportationTab({ residentId, resident }) {
       return;
     }
     setUploading(true);
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        const result = reader.result;
-        if (!result || typeof result !== "string" || !result.includes(",")) {
-          throw new Error("Failed to read file.");
-        }
-        const base64Data = result.split(",")[1];
-        const res = await base44.functions.invoke("uploadResidentDocument", {
-          resident_id: residentId, filename: file.name, base64Data,
-        });
-        const publicUrl = res.data.publicUrl;
-        const now = new Date().toISOString();
-        // NOTE: the ResidentDocument "pcs_form" mirror row is intentionally NOT
-        // created here. It is created at appointment SAVE time (in saveMutation)
-        // so cancelling the dialog never leaves an orphaned doc row. An orphaned
-        // file in Supabase storage on cancel is acceptable (not staff-visible).
-        setForm(f => ({ ...f, pcs_form_file_url: publicUrl, pcs_form_uploaded_at: now, pcs_form_filled: true, pcs_form_filename: file.name }));
-        toast({ title: "PCS form uploaded" });
-      } catch (err) {
-        toast({ title: "Upload failed", description: err.message, variant: "destructive" });
-      } finally {
-        setUploading(false);
-        e.target.value = "";
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const up = await uploadFileToSupabase(file, "uploadResidentDocument", { resident_id: residentId });
+      if (!up.success || !up.file_url) throw new Error(up.error || "Upload returned no URL");
+      const publicUrl = up.file_url;
+      const now = new Date().toISOString();
+      // NOTE: the ResidentDocument "pcs_form" mirror row is intentionally NOT
+      // created here. It is created at appointment SAVE time (in saveMutation)
+      // so cancelling the dialog never leaves an orphaned doc row. An orphaned
+      // file in Supabase storage on cancel is acceptable (not staff-visible).
+      setForm(f => ({ ...f, pcs_form_file_url: publicUrl, pcs_form_uploaded_at: now, pcs_form_filled: true, pcs_form_filename: file.name }));
+      toast({ title: "PCS form uploaded" });
+    } catch (err) {
+      toast({ title: "Upload failed", description: err.message, variant: "destructive" });
+    } finally {
+      setUploading(false);
+      e.target.value = "";
+    }
   };
 
   const copyToClipboard = (text, label) => {
