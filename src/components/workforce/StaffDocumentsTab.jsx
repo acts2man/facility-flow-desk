@@ -1,6 +1,7 @@
 import React, { useState, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
+import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { FileText, Image, ExternalLink, Upload, Trash2, Loader2, AlertCircle, CheckCircle2, Clock } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -74,17 +75,12 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
         ? staffName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")
         : staffId;
 
-      const fileBase64 = await new Promise((resolve) => {
-        const reader = new FileReader();
-        reader.onload = (ev) => resolve(ev.target.result);
-        reader.readAsDataURL(file);
-      });
+      // Direct Supabase Storage upload (the old base64 -> uploadStaffDocument
+      // function path is dead off-platform). Staff docs land in care-home-files.
+      const res = await uploadFileToSupabase(file, "uploadStaffDocument", { staffId, staffSlug: slug });
+      if (!res.success || !res.file_url) throw new Error(res.error || "Upload failed");
 
-      const res = await base44.functions.invoke("uploadStaffDocument", {
-        staffId, staffSlug: slug, fileBase64, fileName: file.name, fileType: file.type, category: activeTab,
-      });
-
-      const { file_url, storage_path } = res.data;
+      const { file_url, storage_path } = res;
 
       await base44.entities.CareHomeFile.create({
         care_home_slug: careHomeSlug || "abounding-peace-elderly-care",
