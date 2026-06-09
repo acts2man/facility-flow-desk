@@ -1,7 +1,7 @@
 import { createClient } from '@base44/sdk';
 import { appParams } from '@/lib/app-params';
 import { supabase } from '@/lib/supabaseClient';
-import { makeSupabaseEntities } from '@/api/supabaseEntities';
+import { makeSupabaseEntities, mapEntityRead, mapEntityWrite } from '@/api/supabaseEntities';
 
 const { appId, token, functionsVersion, appBaseUrl } = appParams;
 
@@ -54,48 +54,50 @@ try {
 // ---------------------------------------------------------------------------
 const supabaseEntities = makeSupabaseEntities(supabase);
 
-// Derive a {first,last} name pair from Supabase user_metadata, falling back to
-// the email local-part ("jane.doe@x.com" -> "Jane Doe").
-function deriveName(user) {
-  const meta = user?.user_metadata || {};
-  let first = meta.first_name || meta.given_name || '';
-  let last = meta.last_name || meta.family_name || '';
-
-  if (!first && !last && meta.full_name) {
-    const parts = String(meta.full_name).trim().split(/\s+/);
-    first = parts[0] || '';
-    last = parts.slice(1).join(' ') || '';
-  }
-
-  if (!first && !last && user?.email) {
-    const localPart = user.email.split('@')[0] || '';
-    const parts = localPart.split(/[._-]+/).filter(Boolean);
-    const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
-    first = cap(parts[0] || '');
-    last = cap(parts.slice(1).join(' '));
-  }
-
-  return { first, last };
-}
+// The `User` Base44 entity is backed by the Supabase `user_profile` table.
+// Keep this table name in sync with ENTITY_ALIASES in supabaseEntities.js.
+const USER_PROFILE_TABLE = 'user_profile';
 
 // Supabase-backed replacement for base44.auth.*. Returns Base44-User-shaped
-// objects so AuthContext and every consumer keep working unchanged.
+// objects so AuthContext and every consumer keep working unchanged. Profile
+// identity (name, photo, role, active) lives in the `user_profile` row, mapped
+// to/from the Base44 shape via the shared mapEntityRead/mapEntityWrite helpers.
 const supabaseAuth = {
   async me() {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) throw { status: 401 };
-    const { first, last } = deriveName(user);
+
+    // Fetch the caller's profile row; self-provision a minimal row the first
+    // time an authenticated user without a profile signs in.
+    let { data: row, error } = await supabase
+      .from(USER_PROFILE_TABLE)
+      .select('*')
+      .eq('id', user.id)
+      .maybeSingle();
+    if (error) throw error;
+
+    if (!row) {
+      const { data: created, error: insertError } = await supabase
+        .from(USER_PROFILE_TABLE)
+        .insert({ id: user.id, email: user.email, role: 'staff' })
+        .select()
+        .single();
+      if (insertError) throw insertError;
+      row = created;
+    }
+
+    const profile = mapEntityRead(USER_PROFILE_TABLE, row);
     return {
       id: user.id,
       email: user.email,
-      first_name: first,
-      last_name: last,
-      full_name: `${first} ${last}`.trim(),
-      role: 'admin',
-      is_active: true,
+      first_name: profile.first_name || '',
+      last_name: profile.last_name || '',
+      full_name: profile.full_name,
+      role: profile.role || 'staff',
+      is_active: profile.is_active ?? true,
       profile_completed: true,
       tab_access: [],
-      profile_picture_url: null,
+      profile_picture_url: profile.profile_picture_url ?? null,
     };
   },
 
@@ -110,9 +112,18 @@ const supabaseAuth = {
     window.location.assign('/');
   },
 
-  async updateMe(_data) {
-    // No-op for now — profile writes are not yet ported to Supabase.
-    return {};
+  async updateMe(data) {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) throw { status: 401 };
+    const patch = mapEntityWrite(USER_PROFILE_TABLE, data);
+    const { data: updated, error } = await supabase
+      .from(USER_PROFILE_TABLE)
+      .update(patch)
+      .eq('id', user.id)
+      .select()
+      .single();
+    if (error) throw error;
+    return mapEntityRead(USER_PROFILE_TABLE, updated);
   },
 };
 
