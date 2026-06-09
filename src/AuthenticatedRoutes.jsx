@@ -152,6 +152,7 @@ import EmailOperationsSetup from '@/pages/EmailOperationsSetup';
 import CaregiverPortal from '@/pages/CaregiverPortal';
 import AutomationsManagement from '@/pages/AutomationsManagement';
 import UnderConstruction from '@/pages/UnderConstruction';
+import PendingAccess from '@/pages/PendingAccess';
 import QbMigrationWizard from '@/pages/QbMigrationWizard';
 import MigrationFollowUps from '@/pages/MigrationFollowUps';
 import LLCFacilityExport from '@/pages/LLCFacilityExport';
@@ -177,7 +178,7 @@ const AuthLoadErrorScreen = ({ message, onRetry }) => (
 );
 
 export default function AuthenticatedRoutes() {
-  const { actualUser, isImpersonating, isLoadingAuth, isLoadingPublicSettings, authError, authLoadError, retryAuthBootstrap, navigateToLogin } = useAuth();
+  const { actualUser, actualFunctionalRole, isImpersonating, isLoadingAuth, isLoadingPublicSettings, authError, authLoadError, retryAuthBootstrap, navigateToLogin } = useAuth();
   // OnboardingModal mutates the *platform* identity (auth.updateMe + User.update
   // by id). During impersonation, `user` is the impersonated user — its
   // profile_completed flag must NEVER trigger the modal because:
@@ -258,6 +259,24 @@ export default function AuthenticatedRoutes() {
     actualUser.is_active !== true
   ) {
     return <UnderConstruction />;
+  }
+
+  // Pending Access gate — an authenticated, active, non-admin user who has no
+  // functional role assigned yet (no FunctionalAssignment row → actualFunctionalRole
+  // is null after the AuthContext resolution). Same bypass conditions as the
+  // is_active gate (editor iframe, impersonation, platform admin, Troy). Only
+  // reachable after auth has resolved, since it sits below the loading/error/
+  // is_active early-returns.
+  if (
+    !isInEditor &&
+    !isImpersonating &&
+    actualUser &&
+    actualUser.role !== 'admin' &&
+    actualUser.is_admin !== true &&
+    actualUser.email !== TROY_EMAIL &&
+    !actualFunctionalRole
+  ) {
+    return <PendingAccess />;
   }
 
   return (
