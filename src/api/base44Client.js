@@ -334,6 +334,31 @@ const FUNCTION_ROUTES = {
       p_profile_picture_url: p.profilePictureUrl,
     }),
   },
+
+  // ── Impersonation ("View As") ─────────────────────────────────────────────
+  // These RPCs return jsonb; the invoke wrapper returns { data: <jsonb> } so the
+  // client reads res.data.users / res.data.target / res.data.log_id. A business
+  // { error } comes back inside data and is NOT thrown.
+  listImpersonationCandidates: {
+    rpc: 'list_impersonation_candidates',
+    args: () => ({}),
+  },
+  getImpersonationContext: {
+    rpc: 'get_impersonation_context',
+    args: (p = {}) => ({ p_target_id: p.target_id }),
+  },
+  startImpersonation: {
+    rpc: 'start_impersonation',
+    args: (p = {}) => ({ p_target_id: p.target_id }),
+  },
+  stopImpersonation: {
+    rpc: 'stop_impersonation',
+    args: (p = {}) => ({ p_log_id: p.log_id }),
+  },
+  logImpersonationPageView: {
+    rpc: 'log_impersonation_page_view',
+    args: (p = {}) => ({ p_log_id: p.log_id, p_path: p.path }),
+  },
 };
 
 // Backend functions: route known names to a Supabase RPC; fail LOUD on the
