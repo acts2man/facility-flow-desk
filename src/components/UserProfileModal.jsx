@@ -65,6 +65,7 @@ export default function UserProfileModal({ open, onOpenChange, user, onProfileUp
 
   const handleProfilePictureUpload = async (e) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file || !user) return;
     if (isImpersonating) {
       console.warn("[UserProfileModal] Refusing profile picture upload while impersonating.");
@@ -73,8 +74,12 @@ export default function UserProfileModal({ open, onOpenChange, user, onProfileUp
 
     setUploading(true);
     try {
-      const ext = (file.name.split(".").pop() || "jpg").toLowerCase();
-      const path = `${user.id}/profile-${Date.now()}.${ext}`;
+      // Upload the raw File straight to Supabase Storage. Never read it as
+      // text/JSON or base64 first — that is what surfaced the
+      // "Unexpected token … is not valid JSON" error on binary image bytes.
+      // Unique path per user so re-uploads never collide.
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const path = `${user.id}/${Date.now()}-${safeName}`;
 
       const { error: uploadError } = await supabase.storage
         .from(PROFILE_PHOTO_BUCKET)
@@ -83,32 +88,25 @@ export default function UserProfileModal({ open, onOpenChange, user, onProfileUp
           upsert: true,
           cacheControl: "3600",
         });
-
-      if (uploadError) {
-        console.error("[UserProfileModal] Supabase upload failed:", uploadError);
-        alert(
-          `Profile photo upload failed: ${uploadError.message}\n\n` +
-          `If this says "Bucket not found", create a public bucket named "${PROFILE_PHOTO_BUCKET}" in Supabase Storage.`
-        );
-        return;
-      }
+      if (uploadError) throw uploadError;
 
       const { data: pub } = supabase.storage
         .from(PROFILE_PHOTO_BUCKET)
         .getPublicUrl(path);
       const publicUrl = `${pub.publicUrl}?v=${Date.now()}`;
 
-      // Persist to the User entity so it sticks across reloads.
-      try {
-        await base44.entities.User.update(user.id, { profile_picture_url: publicUrl });
-      } catch (persistErr) {
-        console.error("[UserProfileModal] Failed to persist profile_picture_url to User:", persistErr);
-      }
+      // Persist for the CURRENT user via the own-profile path (wired in PR #1),
+      // not entities.User.update — this is the logged-in user editing themself.
+      await base44.auth.updateMe({ profile_picture_url: publicUrl });
 
       onProfileUpdate({ ...user, profile_picture_url: publicUrl });
     } catch (error) {
-      console.error("Error uploading profile picture:", error);
-      alert(`Profile photo upload failed: ${error?.message || error}`);
+      console.error("[UserProfileModal] Profile photo upload failed:", error);
+      const msg = error?.message || String(error);
+      const hint = /bucket not found/i.test(msg)
+        ? `\n\n(Tip: ensure a public Supabase Storage bucket named "${PROFILE_PHOTO_BUCKET}" exists.)`
+        : "";
+      alert(`Profile photo upload failed: ${msg}${hint}`);
     } finally {
       setUploading(false);
     }
