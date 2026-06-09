@@ -21,12 +21,25 @@ function snakeCase(name) {
   return name.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase();
 }
 
+// Base44 entity name -> Supabase table name, for cases where the table name
+// is NOT a simple snake_case of the entity name. Consulted BEFORE snakeCase().
+// Example: the Base44 `User` entity is backed by the `user_profile` table.
+const ENTITY_ALIASES = {
+  User: "user_profile",
+};
+
+// Resolve a Base44 entity name to its Supabase table: alias first, else snake.
+function tableFor(name) {
+  return ENTITY_ALIASES[name] || snakeCase(name);
+}
+
 // Tables that actually exist in Supabase today. Keep table names (snake_case).
 const KNOWN_TABLES = new Set([
   "accounting_customer",
   "accounting_invoice",
   "accounting_payment",
   "app_config",
+  "user_profile",
   "assignment",
   "bed",
   "billing_contact",
@@ -76,6 +89,68 @@ function aliasQuery(query) {
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// Per-entity field mapping (distinct from the global FIELD_ALIASES above).
+// Some Supabase tables use column names that differ from the Base44 entity
+// shape the React app expects. Each entry may define:
+//   - mapWrite(payload) : transform an OUTBOUND record before insert/update —
+//                         rename columns and DROP keys that aren't real columns
+//                         so the write doesn't error.
+//   - mapRead(row)      : transform an INBOUND row into the Base44 shape.
+// Entities with no entry pass through untouched. Keyed by TABLE name
+// (post-ENTITY_ALIASES) so both this entity adapter and the auth shim in
+// base44Client.js share one mapping.
+// ---------------------------------------------------------------------------
+const ENTITY_FIELD_MAP = {
+  user_profile: {
+    mapWrite(data) {
+      const out = { ...(data || {}) };
+      // Base44 calls it profile_picture_url; the column is profile_photo_url.
+      if ("profile_picture_url" in out) {
+        out.profile_photo_url = out.profile_picture_url;
+        delete out.profile_picture_url;
+      }
+      // These arrive from the profile UI / Base44-User shape but are NOT
+      // user_profile columns — drop them so the write doesn't error.
+      delete out.full_name;
+      delete out.profile_completed;
+      delete out.is_admin;
+      return out;
+    },
+    mapRead(row) {
+      if (!row) return row;
+      const first = (row.first_name || "").trim();
+      const last = (row.last_name || "").trim();
+      const fullName = `${first} ${last}`.trim() || row.email || "";
+      return {
+        ...row,
+        // Expose the Base44-shaped fields the app reads.
+        profile_picture_url: row.profile_photo_url ?? null,
+        full_name: fullName,
+      };
+    },
+  },
+};
+
+// Apply a table's outbound write mapping (identity if none defined).
+export function mapEntityWrite(table, data) {
+  const m = ENTITY_FIELD_MAP[table];
+  return m && m.mapWrite ? m.mapWrite(data) : data;
+}
+
+// Apply a table's inbound read mapping to a single row (identity if none).
+export function mapEntityRead(table, row) {
+  const m = ENTITY_FIELD_MAP[table];
+  return m && m.mapRead ? m.mapRead(row) : row;
+}
+
+// Apply a table's inbound read mapping across an array of rows.
+function mapReadList(table, rows) {
+  const m = ENTITY_FIELD_MAP[table];
+  if (!m || !m.mapRead) return rows || [];
+  return (rows || []).map((r) => m.mapRead(r));
+}
+
 // sort is a string; a leading "-" means descending (Base44 convention).
 function applySort(builder, sort) {
   if (!sort || typeof sort !== "string") return builder;
@@ -90,7 +165,7 @@ function applyLimit(builder, limit) {
 }
 
 function makeEntity(supabase, name) {
-  const table = snakeCase(name);
+  const table = tableFor(name);
   const isMigrated = KNOWN_TABLES.has(table);
 
   const refuseWrite = () => {
@@ -106,7 +181,7 @@ function makeEntity(supabase, name) {
       query = applyLimit(query, limit);
       const { data, error } = await query;
       if (error) throw error;
-      return data || [];
+      return mapReadList(table, data);
     },
 
     // query is a plain equality-match object -> .match(query). -> Array
@@ -117,7 +192,7 @@ function makeEntity(supabase, name) {
       q = applyLimit(q, limit);
       const { data, error } = await q;
       if (error) throw error;
-      return data || [];
+      return mapReadList(table, data);
     },
 
     // -> single record object or null
@@ -129,7 +204,7 @@ function makeEntity(supabase, name) {
         .eq("id", id)
         .maybeSingle();
       if (error) throw error;
-      return data || null;
+      return data ? mapEntityRead(table, data) : null;
     },
 
     // -> created record object
@@ -137,11 +212,11 @@ function makeEntity(supabase, name) {
       if (!isMigrated) refuseWrite();
       const { data: created, error } = await supabase
         .from(table)
-        .insert(data)
+        .insert(mapEntityWrite(table, data))
         .select()
         .single();
       if (error) throw error;
-      return created;
+      return mapEntityRead(table, created);
     },
 
     // -> updated record object
@@ -149,12 +224,12 @@ function makeEntity(supabase, name) {
       if (!isMigrated) refuseWrite();
       const { data: updated, error } = await supabase
         .from(table)
-        .update(data)
+        .update(mapEntityWrite(table, data))
         .eq("id", id)
         .select()
         .single();
       if (error) throw error;
-      return updated;
+      return mapEntityRead(table, updated);
     },
 
     // -> { success: true }
@@ -168,12 +243,13 @@ function makeEntity(supabase, name) {
     // -> Array of created records
     async bulkCreate(rows) {
       if (!isMigrated) refuseWrite();
+      const mapped = (rows || []).map((r) => mapEntityWrite(table, r));
       const { data: created, error } = await supabase
         .from(table)
-        .insert(rows)
+        .insert(mapped)
         .select();
       if (error) throw error;
-      return created || [];
+      return mapReadList(table, created);
     },
 
     schema() {
