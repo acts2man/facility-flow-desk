@@ -166,7 +166,17 @@ export const ROLE_NAV_ACCESS = {
   // compliance_manager has full nav EXCEPT payroll pages
   compliance_manager: null,
   app_manager: null,
-  it_department: null,
+  // it_department is NOT full-access: it is restricted to the Security +
+  // Communications pages (the two groups in its sidebar — see navConfig.js
+  // buildNavGroups). SECURITY_PATHS / canAccessSecurity only GATE these paths,
+  // they don't GRANT, so every IT-visible path must be listed explicitly here.
+  it_department: [
+    "/",
+    "/security-dashboard", "/security-incidents", "/security-alerts",
+    "/access-reviews", "/hipaa",
+    "/AccountingAuditLog", "/AdminUsers", "/system-health", "/data-audit", "/AdminSettings",
+    "/communications", "/ivr-system", "/call-recordings",
+  ],
 
   accounting_manager: [
     "/",
@@ -597,7 +607,7 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // Block payroll paths for everyone except app_manager and executive_director
   if (PAYROLL_PATHS.has(path) && !canAccessPayroll(functionalRole)) return false;
   // Block app-manager-only paths for everyone else (incl. executive_director).
-  if (APP_MANAGER_ONLY_PATHS.has(path) && functionalRole !== "app_manager" && functionalRole !== "it_department") return false;
+  if (APP_MANAGER_ONLY_PATHS.has(path) && functionalRole !== "app_manager") return false;
   // Block security paths for everyone except it_department, app_manager, executive_director
   if (SECURITY_PATHS.has(path) && !canAccessSecurity(functionalRole)) return false;
   // office_manager has access to system settings (same as executive_director)
@@ -606,7 +616,9 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
 
   // Functional role always wins for nav filtering.
   // Platform "admin" alone does NOT bypass nav — only app_manager functional role does.
-  if (functionalRole === "app_manager" || functionalRole === "it_department") return true;
+  // it_department is intentionally NOT a blanket-grant role: it is restricted to
+  // its explicit Security + Communications allow-list in ROLE_NAV_ACCESS below.
+  if (functionalRole === "app_manager") return true;
   if (functionalRole === "executive_director") return true;
   if (functionalRole === "office_manager") return true;
   if (functionalRole === "compliance_manager") return true;
@@ -649,7 +661,10 @@ export const ROLE_DEFAULT_LANDING = {
 };
 
 /** Roles that have full unrestricted access (no facility filter, no nav filter) */
-export const FULL_ACCESS_ROLES = new Set(["executive_director", "office_manager", "compliance_manager", "app_manager", "it_department"]);
+// NOTE: it_department was removed here — it is now restricted to Security +
+// Communications via ROLE_NAV_ACCESS. (This set is documentation only; it is not
+// consulted by canAccess, so this edit has no functional effect on gating.)
+export const FULL_ACCESS_ROLES = new Set(["executive_director", "office_manager", "compliance_manager", "app_manager"]);
 
 // ── Resident Notes RBAC ──────────────────────────────────────────────────────
 // NOTE ON ROLE NAMING: CLAUDE.md §10 lists "Operations Supervisor" — the code
