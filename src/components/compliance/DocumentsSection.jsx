@@ -12,6 +12,7 @@ import { Upload, FileText, Trash2, ExternalLink } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
 import { format } from "date-fns";
 import SensitiveDocLink from "@/components/security/SensitiveDocLink";
+import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 
 // Label map is the source of truth for *rendering* an existing document's
 // badge — it must keep historical keys (form_603/form_604) so legacy records
@@ -87,28 +88,6 @@ const DOC_TYPE_COLORS = {
   other:                         "bg-gray-100 text-gray-600",
 };
 
-// TODO(uploadResidentDocument-contract): this helper uses the wrong contract
-// for uploadResidentDocument — it sends `residentId`/`fileName`/`mimeType` and
-// reads `file_url`, but the function expects `resident_id`/`filename`/
-// `base64Data` and returns `publicUrl`. See WrapPacketSection.handleFileChange
-// (and ActivationSteps.UploadRow) for the canonical pattern. Fix queued for a
-// follow-up prompt; not in scope for the wrap-packet PR.
-async function uploadFileToSupabase(residentId, file) {
-  const base64Data = await new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result.split(',')[1]);
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
-  const response = await base44.functions.invoke('uploadResidentDocument', {
-    resident_id: residentId,
-    filename: file.name,
-    base64Data,
-  });
-  if (!response.data?.publicUrl) throw new Error("Upload failed — no URL returned");
-  return response.data.publicUrl;
-}
-
 export default function DocumentsSection({ residentId }) {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -137,7 +116,9 @@ export default function DocumentsSection({ residentId }) {
       if (form.file) {
         setUploading(true);
         try {
-          file_url = await uploadFileToSupabase(residentId, form.file);
+          const up = await uploadFileToSupabase(form.file, "uploadResidentDocument", { resident_id: residentId });
+          if (!up.success) throw new Error(up.error || "Upload failed — no URL returned");
+          file_url = up.file_url;
         } finally {
           setUploading(false);
         }

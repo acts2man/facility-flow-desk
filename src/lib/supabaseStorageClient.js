@@ -8,7 +8,20 @@
  * - Manage file access with error handling
  */
 
+import { supabase } from '@/lib/supabaseClient';
+
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || window.env?.SUPABASE_URL;
+
+// Backend-function name -> Supabase bucket. Lets existing call sites keep
+// passing the old function name while the upload goes straight to Storage.
+// (uploadStaffDocument is intentionally NOT mapped — different contract.)
+const FN_BUCKET_MAP = {
+  uploadResidentDocument: 'resident-documents',
+  uploadDischargepaperwork: 'discharge-paperwork',
+  uploadCareHomeActivity: 'care-home-activity',
+  uploadFacilityImage: 'facility-images',
+  uploadResidentPhotoToSupabase: 'resident-photos',
+};
 
 // Bucket definitions matching backend configuration
 export const BUCKETS = {
@@ -172,42 +185,51 @@ export async function validateFileUrl(url) {
  * Upload wrapper for use in frontend components
  * Calls backend function to upload to Supabase
  * 
+ * Uploads the raw File directly to Supabase Storage (the old base64 ->
+ * base44.functions.invoke path is dead off-platform). `functionName` now only
+ * selects the bucket via FN_BUCKET_MAP. Returns a SUPERSET shape so every
+ * existing caller works regardless of which field it reads.
+ *
  * @param {File} file - File to upload
- * @param {string} functionName - Backend function name (uploadResidentDocument, uploadFacilityImage, etc.)
- * @param {object} additionalParams - Additional params for the function
- * @returns {Promise<{success: boolean, publicUrl?: string, error?: string}>}
+ * @param {string} functionName - legacy backend-function name; maps to a bucket
+ * @param {object} additionalParams - { resident_id? , care_home_id? } scope the path
+ * @returns {Promise<{success: boolean, publicUrl?: string, file_url?: string, url?: string, bucket?: string, filename?: string, storage_path?: string, error?: string}>}
  */
 export async function uploadFileToSupabase(file, functionName, additionalParams = {}) {
   try {
     if (!file) throw new Error('No file provided');
 
-    // Read file as base64
-    const base64Data = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result.split(',')[1]);
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
-    });
+    const bucket = FN_BUCKET_MAP[functionName] || 'resident-documents';
+    const scope = additionalParams.resident_id || additionalParams.care_home_id || 'misc';
+    const safeFileName = (file.name || 'file').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const path = `${scope}/${Date.now()}-${safeFileName}`;
 
-    // Import base44 client
-    const { base44 } = await import('@/api/base44Client');
+    // No upsert — paths are unique. storage-js can throw a response-parse error
+    // AFTER the object is created, so treat an upload error as inconclusive and
+    // verify existence before failing (same resilient pattern as the photo fix).
+    const { error } = await supabase.storage
+      .from(bucket)
+      .upload(path, file, { contentType: file.type || 'application/octet-stream' });
 
-    // Call backend function
-    const response = await base44.functions.invoke(functionName, {
-      filename: file.name,
-      base64Data,
-      ...additionalParams,
-    });
-
-    if (!response.data?.success) {
-      throw new Error(response.data?.error || 'Upload failed');
+    if (error) {
+      const folder = path.split('/')[0];
+      const fname = path.split('/').slice(1).join('/');
+      const { data: listed } = await supabase.storage.from(bucket).list(folder, { search: fname });
+      const created = Array.isArray(listed) && listed.some((o) => o.name === fname);
+      if (!created) throw error; // genuine failure — object was not created
+      console.warn('[supabaseStorageClient] upload reported an error but the object exists; continuing.', error);
     }
+
+    const publicUrl = supabase.storage.from(bucket).getPublicUrl(path).data.publicUrl;
 
     return {
       success: true,
-      publicUrl: response.data.publicUrl,
-      bucket: response.data.bucket,
-      filename: response.data.filename,
+      publicUrl,
+      file_url: publicUrl,
+      url: publicUrl,
+      bucket,
+      filename: safeFileName,
+      storage_path: path,
     };
   } catch (error) {
     console.error(`[supabaseStorageClient] Upload error: ${error.message}`);

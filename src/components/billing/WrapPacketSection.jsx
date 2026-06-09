@@ -16,37 +16,16 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
 import { WRAP_PACKET_DOCS } from "@/lib/wrapPacket";
+import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 
-// Read a File into the base64 string the uploadResidentDocument function
-// expects (matches the working caller in ActivationSteps.jsx).
-function fileToBase64(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = reader.result;
-      if (typeof result !== "string" || !result.includes(",")) {
-        reject(new Error("Failed to read file"));
-        return;
-      }
-      resolve(result.split(",")[1]);
-    };
-    reader.onerror = () => reject(reader.error || new Error("FileReader error"));
-    reader.readAsDataURL(file);
-  });
-}
-
+// Direct Supabase Storage upload via the shared helper (the old base64 ->
+// base44.functions.invoke path is dead off-platform).
 async function uploadToSupabase(residentId, file) {
-  const base64Data = await fileToBase64(file);
-  const res = await base44.functions.invoke("uploadResidentDocument", {
-    resident_id: residentId,
-    filename: file.name,
-    base64Data,
-  });
-  const url = res?.data?.publicUrl;
-  if (!url) {
-    throw new Error(res?.data?.error || "Upload returned no URL");
+  const up = await uploadFileToSupabase(file, "uploadResidentDocument", { resident_id: residentId });
+  if (!up.success || !up.file_url) {
+    throw new Error(up.error || "Upload returned no URL");
   }
-  return url;
+  return up.file_url;
 }
 
 const OTHER_DOC_TYPE = "wrap_packet_other";

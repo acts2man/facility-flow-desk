@@ -54,6 +54,10 @@ const ENTITY_ALIASES = {
   UserFacilityAccess: "user_facility_access",
   // Impersonation ("View As") audit log.
   ImpersonationLog: "impersonation_log",
+  // Documents feature. snakeCase already yields these; explicit for clarity.
+  ResidentDocument: "resident_document",
+  CareHomeFile: "care_home_file",
+  CommunicationAttachment: "communication_attachment",
 };
 
 // Resolve a Base44 entity name to its Supabase table: alias first, else snake.
@@ -101,6 +105,9 @@ const KNOWN_TABLES = new Set([
   "functional_assignment",
   "user_facility_access",
   "impersonation_log",
+  "resident_document",
+  "care_home_file",
+  "communication_attachment",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
@@ -210,6 +217,10 @@ const ENTITY_FIELD_MAP = {
   // Impersonation audit. The audit pages sort by started_at (a real column,
   // passed through via the row spread); also expose created_date for parity.
   impersonation_log: exposeCreatedDate,
+  // Documents feature: the UI sorts/reads by created_date; columns are created_at.
+  resident_document: exposeCreatedDate,
+  care_home_file: exposeCreatedDate,
+  communication_attachment: exposeCreatedDate,
   user_profile: {
     mapWrite(data) {
       const out = { ...(data || {}) };

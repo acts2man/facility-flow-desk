@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
+import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { format, parseISO, endOfMonth, differenceInDays } from "date-fns";
 import { safeFormat } from "@/lib/dateValidation";
 import { AlertCircle, CheckCircle2, Upload, AlertTriangle } from "lucide-react";
@@ -701,15 +702,9 @@ export function Step5AMCNotification({ draft, onDraftChange, facility, resident,
     setUploading(true);
     setUploadError(null);
     try {
-      const base64Data = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => { const r = reader.result; if (typeof r === 'string' && r.includes(',')) { resolve(r.split(',')[1]); } else { reject(new Error("Invalid file data")); } };
-        reader.onerror = () => reject(new Error("File read failed"));
-        reader.readAsDataURL(file);
-      });
-      const res = await base44.functions.invoke('uploadDischargepaperwork', { filename: file.name, base64Data });
-      if (!res.data?.publicUrl) throw new Error("Upload succeeded but no URL returned");
-      onDraftChange({ discharge_paperwork_url: res.data.publicUrl, discharge_paperwork_filename: file.name, discharge_paperwork_uploaded_at: new Date().toISOString() });
+      const up = await uploadFileToSupabase(file, 'uploadDischargepaperwork', {});
+      if (!up.success || !up.file_url) throw new Error(up.error || "Upload succeeded but no URL returned");
+      onDraftChange({ discharge_paperwork_url: up.file_url, discharge_paperwork_filename: file.name, discharge_paperwork_uploaded_at: new Date().toISOString() });
       toast({ title: "✓ Discharge paperwork uploaded successfully" });
     } catch (err) {
       setUploadError(err.message || "Upload failed. Please try again.");
@@ -865,22 +860,16 @@ export function UploadRow({ itemId, label, optional, draft, onDraftChange, resid
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const result = reader.result;
-      if (!result || typeof result !== 'string' || !result.includes(',')) {
-        alert('Failed to read file. Please try again.');
-        return;
-      }
-      const base64Data = result.split(',')[1];
-      if (!base64Data || !residentId || !file.name) {
-        console.error('[UploadRow] Missing upload data', { base64Data: !!base64Data, residentId, filename: file.name });
-        return;
-      }
-      const res = await base44.functions.invoke('uploadResidentDocument', { resident_id: residentId, filename: file.name, base64Data });
-      onDraftChange({ [`${itemId}_url`]: res.data.publicUrl, [`${itemId}_uploaded_at`]: new Date().toISOString(), [`${itemId}_filename`]: file.name });
-    };
-    reader.readAsDataURL(file);
+    if (!residentId || !file.name) {
+      console.error('[UploadRow] Missing upload data', { residentId, filename: file.name });
+      return;
+    }
+    const up = await uploadFileToSupabase(file, 'uploadResidentDocument', { resident_id: residentId });
+    if (!up.success || !up.file_url) {
+      alert(`Upload failed: ${up.error || 'no URL returned'}`);
+      return;
+    }
+    onDraftChange({ [`${itemId}_url`]: up.file_url, [`${itemId}_uploaded_at`]: new Date().toISOString(), [`${itemId}_filename`]: file.name });
   };
 
   const uploaded = draft?.[`${itemId}_uploaded_at`];
@@ -952,22 +941,10 @@ function AdditionalDocumentsSection({ draft, onDraftChange, residentId }) {
 
     setRow(idx, { uploading: true });
     try {
-      const base64Data = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const result = reader.result;
-          if (typeof result === "string" && result.includes(",")) resolve(result.split(",")[1]);
-          else reject(new Error("Failed to read file"));
-        };
-        reader.onerror = () => reject(reader.error || new Error("Failed to read file"));
-        reader.readAsDataURL(file);
-      });
-      const res = await base44.functions.invoke("uploadResidentDocument", {
-        resident_id: residentId, filename: file.name, base64Data,
-      });
-      if (!res?.data?.publicUrl) throw new Error(res?.data?.error || "Upload returned no file URL");
+      const up = await uploadFileToSupabase(file, "uploadResidentDocument", { resident_id: residentId });
+      if (!up.success || !up.file_url) throw new Error(up.error || "Upload returned no file URL");
       setRow(idx, {
-        file_url: res.data.publicUrl,
+        file_url: up.file_url,
         filename: file.name,
         uploaded_at: new Date().toISOString(),
         uploading: false,

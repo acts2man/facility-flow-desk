@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { useLocation } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
+import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -176,19 +177,8 @@ export default function Documents() {
     const uploadType = categoryTypes.includes(selectedType) ? selectedType : "uploaded";
     for (const file of files) {
       try {
-        const base64Data = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result.split(',')[1]);
-          reader.onerror = reject;
-          reader.readAsDataURL(file);
-        });
-        const response = await base44.functions.invoke('uploadResidentDocument', {
-          residentId: 'general',
-          base64Data,
-          fileName: file.name,
-          mimeType: file.type,
-        });
-        const file_url = response.data?.file_url || "";
+        const up = await uploadFileToSupabase(file, 'uploadResidentDocument', { resident_id: 'general' });
+        const file_url = up.success ? up.file_url : "";
         saveDocument({
           name: file.name,
           type: uploadType,
