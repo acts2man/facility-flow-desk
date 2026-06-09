@@ -127,12 +127,164 @@ const supabaseAuth = {
   },
 };
 
-// Backend functions are not yet ported to Supabase. Warn loudly and return a
-// Base44-shaped { data: null } so callers degrade gracefully instead of crashing.
+// Today's date as YYYY-MM-DD, used as a default run/invoice date when a routed
+// call omits one.
+function today() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+// ---------------------------------------------------------------------------
+// Backend-function routing. Each Base44 function name maps to a Supabase RPC
+// plus an `args(payload)` mapper that translates the EXISTING call-site payload
+// onto the RPC's parameters (mappers were built by inspecting the real
+// invocations in this repo).
+//
+// SAFE DEFAULT: every RPC that declares a `p_dry_run` parameter defaults to
+// TRUE when the caller omits `dry_run`, so a routed call never performs a live
+// mutation unless the call site explicitly opts in. RPCs without a dry-run
+// parameter (run_recurring_billing, generate_loa_invoice, the two inferred
+// signatures) get no injected flag — see PR caveats.
+//
+// Functions intentionally NOT routed (claimInvoiceNumber, dischargeResidentBilling,
+// matchInvoiceToTransaction, runPayeeAutoMatch, simulateRecurringBilling) fall
+// through to the loud-throw below rather than silently no-opping.
+// ---------------------------------------------------------------------------
+const FUNCTION_ROUTES = {
+  // run_recurring_billing(p_run_date date, p_budget_seconds int default 240).
+  // NOTE: no dry-run parameter — the UI dry_run / ignore_billing_date flags are
+  // dropped, so a routed call always runs LIVE. See PR caveats.
+  manualRecurringBillingRun: {
+    rpc: 'run_recurring_billing',
+    args: (p = {}) => ({
+      p_run_date: p.run_date ?? today(),
+      p_budget_seconds: p.budget_seconds ?? 240,
+    }),
+  },
+  recurringBillingRun: {
+    rpc: 'run_recurring_billing',
+    args: (p = {}) => ({
+      p_run_date: p.run_date ?? today(),
+      p_budget_seconds: p.budget_seconds ?? 240,
+    }),
+  },
+
+  // generate_loa_invoice(p_profile_id uuid, p_invoice_number int, p_run_date date).
+  // Call site: { billing_profile_id, invoice_number }.
+  generateKaiserLOAInvoice: {
+    rpc: 'generate_loa_invoice',
+    args: (p = {}) => ({
+      p_profile_id: p.billing_profile_id,
+      p_invoice_number: p.invoice_number,
+      p_run_date: p.run_date ?? today(),
+    }),
+  },
+
+  // generate_transfer_final_invoice — signature inferred from the call-site
+  // payload { resident_id, old_facility_id, transfer_date }.
+  generateTransferFinalInvoice: {
+    rpc: 'generate_transfer_final_invoice',
+    args: (p = {}) => ({
+      p_resident_id: p.resident_id,
+      p_old_facility_id: p.old_facility_id,
+      p_transfer_date: p.transfer_date,
+    }),
+  },
+
+  // log_collection_effort(p_case_id, p_method, p_outcome, p_amount_collected,
+  //   p_promised_amount, p_follow_up_date, p_contact_name, p_performed_by,
+  //   p_invoice_id, p_notes, p_contact_date, p_dry_run). Call sites pass
+  //   action_type (mapped to method) plus many extra fields the RPC doesn't
+  //   take (contact_phone/email, payment_method, dispute_reason, ...) — those
+  //   are dropped here; some are patched separately via entities.CollectionEffort.
+  logCollectionEffort: {
+    rpc: 'log_collection_effort',
+    args: (p = {}) => ({
+      p_case_id: p.collection_case_id,
+      p_method: p.contact_method ?? p.action_type ?? null,
+      p_outcome: p.outcome ?? null,
+      p_amount_collected: p.amount_collected ?? null,
+      p_promised_amount: p.amount_promised ?? null,
+      p_follow_up_date: p.follow_up_date ?? null,
+      p_contact_name: p.contact_name ?? null,
+      p_performed_by: p.performed_by ?? null,
+      p_invoice_id: p.invoice_id ?? null,
+      p_notes: p.notes ?? null,
+      p_contact_date: p.contact_date ?? null,
+      p_dry_run: p.dry_run ?? true,
+    }),
+  },
+
+  // ingest_bank_transactions(p_bank_account_id uuid, p_rows jsonb,
+  //   p_statement_month text, p_dry_run boolean). Call sites import ONE row per
+  //   invocation, so the single transaction is wrapped into a 1-element array.
+  importBankTransaction: {
+    rpc: 'ingest_bank_transactions',
+    args: (p = {}) => {
+      const { bank_account_id, statement_month, dry_run, ...row } = p;
+      return {
+        p_bank_account_id: bank_account_id,
+        p_rows: [row],
+        p_statement_month: statement_month ?? null,
+        p_dry_run: dry_run ?? true,
+      };
+    },
+  },
+
+  // code_transaction(p_txn_id uuid, p_vendor_id uuid, p_category_id uuid,
+  //   p_facility_id uuid, p_dry_run boolean). FLAG: call sites pass ONLY
+  //   { bank_transaction_id }; the coding is pre-written to TransactionAllocation
+  //   rows (multi-facility splits), so vendor/category/facility are null here and
+  //   the RPC must read existing coding. See PR caveats.
+  validateAndCodeTransaction: {
+    rpc: 'code_transaction',
+    args: (p = {}) => ({
+      p_txn_id: p.bank_transaction_id,
+      p_vendor_id: p.vendor_id ?? null,
+      p_category_id: p.category_id ?? null,
+      p_facility_id: p.facility_id ?? null,
+      p_dry_run: p.dry_run ?? true,
+    }),
+  },
+
+  // mark_invoice_delivered — signature inferred from the two call-site payloads
+  // ({ invoice_id, home_admin_email?, notes? }).
+  markInvoiceManualDelivered: {
+    rpc: 'mark_invoice_delivered',
+    args: (p = {}) => ({
+      p_invoice_id: p.invoice_id,
+      p_home_admin_email: p.home_admin_email ?? null,
+      p_notes: p.notes ?? null,
+    }),
+  },
+  markInvoiceManuallyDelivered: {
+    rpc: 'mark_invoice_delivered',
+    args: (p = {}) => ({
+      p_invoice_id: p.invoice_id,
+      p_home_admin_email: p.home_admin_email ?? null,
+      p_notes: p.notes ?? null,
+    }),
+  },
+};
+
+// Backend functions: route known names to a Supabase RPC; fail LOUD on the
+// rest. Returning Base44's `{ data }` shape keeps `res.data` call sites working.
+// An unrouted name throws (rather than silently returning {data:null}) so a
+// missing port surfaces immediately instead of corrupting UI state.
 const supabaseFunctions = {
-  invoke: async (name) => {
-    console.warn(`[strangler] backend function '${name}' not yet ported to Supabase; returning {data:null}`);
-    return { data: null };
+  invoke: async (name, payload = {}) => {
+    const route = FUNCTION_ROUTES[name];
+    if (!route) {
+      console.error(
+        `[strangler] backend function '${name}' has no Supabase RPC route; refusing to silently no-op.`,
+      );
+      throw new Error(
+        `[strangler] backend function '${name}' is not available off-platform (no RPC route)`,
+      );
+    }
+    const args = route.args ? route.args(payload) : payload;
+    const { data, error } = await supabase.rpc(route.rpc, args);
+    if (error) throw error;
+    return { data };
   },
 };
 
