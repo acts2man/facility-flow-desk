@@ -24,8 +24,25 @@ function snakeCase(name) {
 // Base44 entity name -> Supabase table name, for cases where the table name
 // is NOT a simple snake_case of the entity name. Consulted BEFORE snakeCase().
 // Example: the Base44 `User` entity is backed by the `user_profile` table.
+//
+// Several distinct Base44 entity names intentionally resolve to ONE real table
+// (e.g. ResidentBillingProfile + BillingProfile both -> billing_profile): the
+// UI uses different entity names for the same underlying data.
 const ENTITY_ALIASES = {
   User: "user_profile",
+  // Billing profiles: BillingProfile already snake_cases to billing_profile;
+  // ResidentBillingProfile call sites (InvoiceAutomation, RatesAndFees,
+  // BillingHierarchyAudit) read the same records via .list().
+  ResidentBillingProfile: "billing_profile",
+  // Contractors are workers paid via disbursement and live in the staff table.
+  // NOTE: contractor call sites filter on active/pto_eligible/user_id, a
+  // different field vocabulary than Staff (status) — see PR caveats.
+  Contractor: "staff",
+  // Payroll == disbursement in the live schema.
+  PayrollBatch: "disbursement_batch",
+  PayrollEntry: "disbursement_entry",
+  // Chart-of-accounts / expense coding categories share one table.
+  ChartOfAccounts: "expense_category",
 };
 
 // Resolve a Base44 entity name to its Supabase table: alias first, else snake.
@@ -80,13 +97,67 @@ function aliasField(field) {
   return FIELD_ALIASES[field] || field;
 }
 
-// Map every key of a plain equality-match object through FIELD_ALIASES.
-function aliasQuery(query) {
-  const out = {};
-  for (const [key, value] of Object.entries(query || {})) {
-    out[aliasField(key)] = value;
+// Translate a Base44-style filter object onto the PostgREST query builder.
+// Each key is field-aliased (created_date -> created_at, ...). Each value is
+// either a plain value (-> .eq), null (-> .is null), or an operator object:
+//   {$in:[...]}      -> .in            {$nin:[...]} -> NOT in (...)
+//   {$gt|$gte|$lt|$lte:v} -> .gt/.gte/.lt/.lte
+//   {$ne:v}          -> .neq          {$exists:bool} -> NOT is null / is null
+// A value of `undefined` means "no constraint" and is skipped (call sites use
+// it to express an absent filter, e.g. llc_id when "all" is selected).
+// Any unrecognized operator throws, so a typo fails loud instead of silently
+// returning the wrong rows.
+function applyFilters(builder, query) {
+  let q = builder;
+  for (const [rawKey, value] of Object.entries(query || {})) {
+    if (value === undefined) continue;
+    const col = aliasField(rawKey);
+
+    if (value === null) {
+      q = q.is(col, null);
+      continue;
+    }
+
+    if (typeof value === "object" && !Array.isArray(value)) {
+      for (const [op, operand] of Object.entries(value)) {
+        switch (op) {
+          case "$in":
+            q = q.in(col, operand);
+            break;
+          case "$nin":
+            q = q.not(col, "in", `(${operand.join(",")})`);
+            break;
+          case "$gt":
+            q = q.gt(col, operand);
+            break;
+          case "$gte":
+            q = q.gte(col, operand);
+            break;
+          case "$lt":
+            q = q.lt(col, operand);
+            break;
+          case "$lte":
+            q = q.lte(col, operand);
+            break;
+          case "$ne":
+            q = q.neq(col, operand);
+            break;
+          case "$exists":
+            q = operand ? q.not(col, "is", null) : q.is(col, null);
+            break;
+          default:
+            throw new Error(
+              `[Supabase adapter] Unsupported filter operator '${op}' on field '${rawKey}'`,
+            );
+        }
+      }
+      continue;
+    }
+
+    // Plain scalar -> equality.
+    q = q.eq(col, value);
   }
-  return out;
+  return q;
 }
 
 // ---------------------------------------------------------------------------
@@ -184,10 +255,11 @@ function makeEntity(supabase, name) {
       return mapReadList(table, data);
     },
 
-    // query is a plain equality-match object -> .match(query). -> Array
+    // query is a Base44 filter object (plain values + operators). -> Array
     async filter(query, sort, limit) {
       if (!isMigrated) return [];
-      let q = supabase.from(table).select("*").match(aliasQuery(query));
+      let q = supabase.from(table).select("*");
+      q = applyFilters(q, query);
       q = applySort(q, sort);
       q = applyLimit(q, limit);
       const { data, error } = await q;
