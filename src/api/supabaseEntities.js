@@ -43,6 +43,11 @@ const ENTITY_ALIASES = {
   PayrollEntry: "disbursement_entry",
   // Chart-of-accounts / expense coding categories share one table.
   ChartOfAccounts: "expense_category",
+  // Resident notes feature. snakeCase already yields these table names; the
+  // explicit aliases document the mapping and guard against future drift.
+  ResidentNote: "resident_note",
+  NoteFollowUp: "note_follow_up",
+  CareNote: "care_note",
 };
 
 // Resolve a Base44 entity name to its Supabase table: alias first, else snake.
@@ -84,6 +89,9 @@ const KNOWN_TABLES = new Set([
   "timecard",
   "disbursement_batch",
   "disbursement_entry",
+  "resident_note",
+  "note_follow_up",
+  "care_note",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
@@ -172,7 +180,21 @@ function applyFilters(builder, query) {
 // (post-ENTITY_ALIASES) so both this entity adapter and the auth shim in
 // base44Client.js share one mapping.
 // ---------------------------------------------------------------------------
+// Read-only mapping shared by the notes tables: their timestamp column is
+// `created_at`, but the notes UI reads a `created_date` property on each note
+// and follow-up object. Expose it on read; writes are untouched (write payloads
+// never include created_date — created_at is set by the DB default).
+const exposeCreatedDate = {
+  mapRead(row) {
+    if (!row) return row;
+    return { ...row, created_date: row.created_at ?? null };
+  },
+};
+
 const ENTITY_FIELD_MAP = {
+  resident_note: exposeCreatedDate,
+  note_follow_up: exposeCreatedDate,
+  care_note: exposeCreatedDate,
   user_profile: {
     mapWrite(data) {
       const out = { ...(data || {}) };
