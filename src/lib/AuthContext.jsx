@@ -2,8 +2,27 @@ import React, { createContext, useState, useContext, useEffect, useRef } from 'r
 import { base44 } from '@/api/base44Client';
 import { appParams } from '@/lib/app-params';
 import { supabase } from '@/lib/supabaseClient';
+// Imported from permissions.js (NOT facilityAccess.js) on purpose:
+// facilityAccess.js imports useAuth from this module, so importing from it here
+// would create a circular dependency. permissions.js has no such back-edge.
+import { FACILITY_SCOPED_ROLES } from '@/lib/permissions';
 
 const AuthContext = createContext();
+
+// Legacy functional-role aliases -> canonical permissions.js names. Applied to
+// assigned_role + additional_roles during resolution so every downstream
+// scope/nav check (which keys off the canonical names) works regardless of how
+// the FunctionalAssignment row was stored. Returns null/undefined unchanged so
+// the "no role assigned" signal is preserved.
+const LEGACY_ROLE_ALIASES = {
+  care_home_admin: 'home_admin',
+  care_home_director: 'home_director',
+  care_home_staff: 'caregiver',
+};
+function normalizeRole(role) {
+  if (!role) return role;
+  return LEGACY_ROLE_ALIASES[role] || role;
+}
 
 const VIEW_AS_STORAGE_KEY = "sscrm.viewAs";
 // Drop a stored impersonation older than this on rehydrate. Prevents the
@@ -170,14 +189,64 @@ export const AuthProvider = ({ children }) => {
 
       const currentUser = await base44.auth.me();
 
-      // STRANGLER STEP: the User / FunctionalAssignment / UserFacilityAccess
-      // tables are not yet populated in Supabase, so we skip those fetches and
-      // grant the authenticated user full access (app_manager, no facility
-      // scoping). This keeps the app behaviorally identical for a full-access
-      // user while auth runs entirely off-platform.
-      const resolvedFunctionalRole = 'app_manager';
-      const resolvedAdditionalRoles = [];
-      const resolvedFacilityIds = null;
+      // ── Resolve functional role + facility scope from Supabase ──────────────
+      // Replaces the old strangler stub that granted everyone app_manager.
+      //
+      // resolvedFunctionalRole === null means "logged in, no role assigned yet"
+      // — the PendingAccess holding-screen signal. It is NEVER defaulted to a
+      // role, and a fetch failure is NEVER allowed to fall back to full access.
+      let resolvedFunctionalRole;
+      let resolvedAdditionalRoles;
+      let resolvedFacilityIds;
+
+      // Platform admins (e.g. Troy) are full-access and must NEVER depend on a
+      // FunctionalAssignment row existing — short-circuit before any fetch.
+      if (currentUser.role === 'admin' || currentUser.is_admin === true) {
+        resolvedFunctionalRole = 'app_manager';
+        resolvedAdditionalRoles = [];
+        resolvedFacilityIds = null;
+      } else {
+        try {
+          // One FunctionalAssignment per user, keyed by email.
+          const assignments = await fetchWithBackoff(
+            () => base44.entities.FunctionalAssignment.filter({ user_email: currentUser.email }),
+            'FunctionalAssignment.filter',
+          );
+          const assignment = (Array.isArray(assignments) ? assignments : [])[0] || null;
+          resolvedFunctionalRole = normalizeRole(assignment?.assigned_role ?? null);
+          resolvedAdditionalRoles = (assignment?.additional_roles ?? [])
+            .map(normalizeRole)
+            .filter(Boolean);
+
+          // Facility-scoped roles (caregiver / home_admin / home_director) are
+          // restricted to their UserFacilityAccess rows; every other role sees
+          // all facilities (null). Non-admin here by construction.
+          if (resolvedFunctionalRole && FACILITY_SCOPED_ROLES.has(resolvedFunctionalRole)) {
+            const access = await fetchWithBackoff(
+              () => base44.entities.UserFacilityAccess.filter({ user_email: currentUser.email }),
+              'UserFacilityAccess.filter',
+            );
+            resolvedFacilityIds = (Array.isArray(access) ? access : [])
+              .map((r) => r.facility_id)
+              .filter(Boolean);
+          } else {
+            resolvedFacilityIds = null;
+          }
+        } catch (resolveErr) {
+          // A genuine fetch failure must NOT silently grant full access (that
+          // would be a privilege-escalation hole). Surface a retryable error
+          // screen and leave role/facility access UNRESOLVED.
+          console.error('[AuthContext] role/facility resolution failed:', resolveErr);
+          setActualUser(currentUser);
+          setIsAuthenticated(true);
+          setAuthLoadError({
+            phase: 'role_resolution',
+            message: 'Could not load your access permissions. Please retry.',
+          });
+          setIsLoadingAuth(false);
+          return;
+        }
+      }
 
       setActualFunctionalRole(resolvedFunctionalRole);
       setActualAdditionalRoles(resolvedAdditionalRoles);
