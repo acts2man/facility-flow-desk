@@ -66,47 +66,62 @@ export default function UserProfileModal({ open, onOpenChange, user, onProfileUp
   const handleProfilePictureUpload = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = "";
-    if (!file || !user) return;
+    if (!file) return;
     if (isImpersonating) {
       console.warn("[UserProfileModal] Refusing profile picture upload while impersonating.");
+      return;
+    }
+    // Guard the path: without a user id we'd build an "undefined/..." object
+    // key and get a confusing failure. Surface the real reason instead.
+    if (!user?.id) {
+      console.error("photo upload error: missing user id", user);
+      alert("Profile photo upload failed: no user id (are you signed in?).");
       return;
     }
 
     setUploading(true);
     try {
       // Upload the raw File straight to Supabase Storage. Never read it as
-      // text/JSON or base64 first — that is what surfaced the
-      // "Unexpected token … is not valid JSON" error on binary image bytes.
-      // Unique path per user so re-uploads never collide.
+      // text/JSON or base64 first. Unique path per user so re-uploads don't collide.
       const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
       const path = `${user.id}/${Date.now()}-${safeName}`;
 
-      const { error: uploadError } = await supabase.storage
+      // Destructured { data, error } form: surface Supabase's STRUCTURED error
+      // rather than relying on a thrown promise.
+      const { data, error } = await supabase.storage
         .from(PROFILE_PHOTO_BUCKET)
         .upload(path, file, {
           contentType: file.type || "image/jpeg",
           upsert: true,
           cacheControl: "3600",
         });
-      if (uploadError) throw uploadError;
+      if (error) throw error;
+      console.debug("[UserProfileModal] upload ok:", data?.path ?? path);
 
       const { data: pub } = supabase.storage
         .from(PROFILE_PHOTO_BUCKET)
         .getPublicUrl(path);
       const publicUrl = `${pub.publicUrl}?v=${Date.now()}`;
 
-      // Persist for the CURRENT user via the own-profile path (wired in PR #1),
-      // not entities.User.update — this is the logged-in user editing themself.
+      // Persist for the CURRENT user via the own-profile path (wired in PR #1).
       await base44.auth.updateMe({ profile_picture_url: publicUrl });
 
       onProfileUpdate({ ...user, profile_picture_url: publicUrl });
-    } catch (error) {
-      console.error("[UserProfileModal] Profile photo upload failed:", error);
-      const msg = error?.message || String(error);
-      const hint = /bucket not found/i.test(msg)
-        ? `\n\n(Tip: ensure a public Supabase Storage bucket named "${PROFILE_PHOTO_BUCKET}" exists.)`
-        : "";
-      alert(`Profile photo upload failed: ${msg}${hint}`);
+    } catch (err) {
+      // Log the FULL error so the real cause is always recoverable from the console.
+      console.error("photo upload error", err);
+
+      let detail = err?.message || "";
+      if (!detail) {
+        try { detail = JSON.stringify(err); } catch { detail = ""; }
+      }
+      // Never dump binary / non-printable bytes (e.g. an image body some layer
+      // tried to JSON-parse) into the alert — show a generic message instead.
+      const printable = detail && detail.length < 300
+        && /^[\t\n\r\x20-\x7E]*$/.test(detail);
+      alert(printable
+        ? `Profile photo upload failed: ${detail}`
+        : "Upload failed — see console for details.");
     } finally {
       setUploading(false);
     }
