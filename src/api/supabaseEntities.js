@@ -52,6 +52,8 @@ const ENTITY_ALIASES = {
   // explicit aliases document the mapping and guard against future drift.
   FunctionalAssignment: "functional_assignment",
   UserFacilityAccess: "user_facility_access",
+  // Impersonation ("View As") audit log.
+  ImpersonationLog: "impersonation_log",
 };
 
 // Resolve a Base44 entity name to its Supabase table: alias first, else snake.
@@ -98,6 +100,7 @@ const KNOWN_TABLES = new Set([
   "care_note",
   "functional_assignment",
   "user_facility_access",
+  "impersonation_log",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
@@ -204,6 +207,9 @@ const ENTITY_FIELD_MAP = {
   // Admin user-management pages sort/read by created_date; columns are created_at.
   functional_assignment: exposeCreatedDate,
   user_facility_access: exposeCreatedDate,
+  // Impersonation audit. The audit pages sort by started_at (a real column,
+  // passed through via the row spread); also expose created_date for parity.
+  impersonation_log: exposeCreatedDate,
   user_profile: {
     mapWrite(data) {
       const out = { ...(data || {}) };
