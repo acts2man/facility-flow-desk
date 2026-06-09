@@ -48,6 +48,10 @@ const ENTITY_ALIASES = {
   ResidentNote: "resident_note",
   NoteFollowUp: "note_follow_up",
   CareNote: "care_note",
+  // User-management role tables. snakeCase already yields these names; the
+  // explicit aliases document the mapping and guard against future drift.
+  FunctionalAssignment: "functional_assignment",
+  UserFacilityAccess: "user_facility_access",
 };
 
 // Resolve a Base44 entity name to its Supabase table: alias first, else snake.
@@ -92,6 +96,8 @@ const KNOWN_TABLES = new Set([
   "resident_note",
   "note_follow_up",
   "care_note",
+  "functional_assignment",
+  "user_facility_access",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
@@ -195,6 +201,9 @@ const ENTITY_FIELD_MAP = {
   resident_note: exposeCreatedDate,
   note_follow_up: exposeCreatedDate,
   care_note: exposeCreatedDate,
+  // Admin user-management pages sort/read by created_date; columns are created_at.
+  functional_assignment: exposeCreatedDate,
+  user_facility_access: exposeCreatedDate,
   user_profile: {
     mapWrite(data) {
       const out = { ...(data || {}) };

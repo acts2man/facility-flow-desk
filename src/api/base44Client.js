@@ -310,6 +310,30 @@ const FUNCTION_ROUTES = {
       p_note_id: p.note_id,
     }),
   },
+
+  // ── User management ───────────────────────────────────────────────────────
+  // list_all_users() returns { users: [...] } as jsonb; the invoke wrapper
+  // returns { data: <jsonb> } so the admin pages read res.data.users.
+  listAllUsers: {
+    rpc: 'list_all_users',
+    args: () => ({}),
+  },
+  updateUserName: {
+    rpc: 'update_user_name',
+    args: (p = {}) => ({
+      p_user_id: p.userId,
+      p_first_name: p.firstName,
+      p_last_name: p.lastName,
+      p_full_name: p.fullName,
+    }),
+  },
+  updateUserProfilePicture: {
+    rpc: 'update_user_profile_picture',
+    args: (p = {}) => ({
+      p_user_id: p.userId,
+      p_profile_picture_url: p.profilePictureUrl,
+    }),
+  },
 };
 
 // Backend functions: route known names to a Supabase RPC; fail LOUD on the
