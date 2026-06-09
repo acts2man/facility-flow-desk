@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
 import PageHeader from "@/components/PageHeader";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -29,6 +30,10 @@ const DEPARTMENT_LABEL_BY_VALUE = Object.fromEntries(
 );
 
 const TROY_EMAIL = "troy@reputationguardians.net";
+
+// Public Supabase Storage bucket shared with the My Profile modal
+// (src/components/UserProfileModal.jsx). Same bucket, same upload pattern.
+const PROFILE_PHOTO_BUCKET = "user-profile-photos";
 
 export default function UserManagement() {
   const [user, setUser] = useState(null);
@@ -72,21 +77,44 @@ export default function UserManagement() {
 
   const handlePhotoUpload = async (e) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file || !editingUser) return;
     setSaving(true);
-    const reader = new FileReader();
-    reader.onload = async (ev) => {
-      const { file_url } = await base44.integrations.Core.UploadFile({ file });
+    try {
+      // Direct upload to Supabase Storage (the old base44.integrations.Core
+      // .UploadFile path is dead off-platform and hung the spinner forever).
+      // Unique path per user so re-uploads never collide.
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const path = `${editingUser.id}/${Date.now()}-${safeName}`;
+
+      const { error: uploadError } = await supabase.storage
+        .from(PROFILE_PHOTO_BUCKET)
+        .upload(path, file, {
+          contentType: file.type || "image/jpeg",
+          upsert: true,
+          cacheControl: "3600",
+        });
+      if (uploadError) throw uploadError;
+
+      const { data: pub } = supabase.storage
+        .from(PROFILE_PHOTO_BUCKET)
+        .getPublicUrl(path);
+      const publicUrl = `${pub.publicUrl}?v=${Date.now()}`;
+
+      // Persist via the routed RPC (admin updating another user's photo).
       await base44.functions.invoke("updateUserProfilePicture", {
         userId: editingUser.id,
-        profilePictureUrl: file_url,
+        profilePictureUrl: publicUrl,
       });
-      setEditForm(f => ({ ...f, profile_picture_url: file_url }));
-      setUsers(prev => prev.map(u => u.id === editingUser.id ? { ...u, profile_picture_url: file_url } : u));
+
+      setEditForm(f => ({ ...f, profile_picture_url: publicUrl }));
+      setUsers(prev => prev.map(u => u.id === editingUser.id ? { ...u, profile_picture_url: publicUrl } : u));
+    } catch (error) {
+      console.error("Error uploading profile picture:", error);
+      setFeedback({ message: `Photo upload failed: ${error?.message || error}`, type: "error" });
+    } finally {
       setSaving(false);
-    };
-    reader.readAsDataURL(file);
-    e.target.value = "";
+    }
   };
 
   const handleEditClick = (userRecord) => {
