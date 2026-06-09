@@ -86,22 +86,30 @@ export default function UserProfileModal({ open, onOpenChange, user, onProfileUp
       const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
       const path = `${user.id}/${Date.now()}-${safeName}`;
 
-      // Destructured { data, error } form: surface Supabase's STRUCTURED error
-      // rather than relying on a thrown promise.
-      const { data, error } = await supabase.storage
+      // No upsert — paths are unique. storage-js can throw a response-parse
+      // error ("StorageUnknownError / not valid JSON") AFTER the object was
+      // actually created, which used to abort before the URL got saved. Treat
+      // an upload error as INCONCLUSIVE: verify the object exists before
+      // declaring failure.
+      const { error } = await supabase.storage
         .from(PROFILE_PHOTO_BUCKET)
-        .upload(path, file, {
-          contentType: file.type || "image/jpeg",
-          upsert: true,
-          cacheControl: "3600",
-        });
-      if (error) throw error;
-      console.debug("[UserProfileModal] upload ok:", data?.path ?? path);
+        .upload(path, file, { contentType: file.type || "image/jpeg" });
 
-      const { data: pub } = supabase.storage
+      if (error) {
+        const folder = path.split("/")[0];
+        const fname = path.split("/").slice(1).join("/");
+        const { data: listed } = await supabase.storage
+          .from(PROFILE_PHOTO_BUCKET)
+          .list(folder, { search: fname });
+        const created = Array.isArray(listed) && listed.some((o) => o.name === fname);
+        if (!created) throw error; // genuine failure — object was not created
+        console.warn("[UserProfileModal] upload reported an error but the object exists; continuing.", error);
+      }
+
+      // Derive the public URL from OUR path — independent of the upload return shape.
+      const publicUrl = supabase.storage
         .from(PROFILE_PHOTO_BUCKET)
-        .getPublicUrl(path);
-      const publicUrl = `${pub.publicUrl}?v=${Date.now()}`;
+        .getPublicUrl(path).data.publicUrl;
 
       // Persist for the CURRENT user via the own-profile path (wired in PR #1).
       await base44.auth.updateMe({ profile_picture_url: publicUrl });
