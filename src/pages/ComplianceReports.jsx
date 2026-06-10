@@ -23,6 +23,7 @@ export default function ComplianceReports() {
   const { data: incidents = [] } = useQuery({ queryKey: ["compliance-incidents", refreshKey], queryFn: () => base44.entities.IncidentReport.list() });
   const { data: residents = [] } = useQuery({ queryKey: ["residents", "all"], queryFn: () => base44.entities.Resident.list() });
   const { data: facilities = [] } = useQuery({ queryKey: ["compliance-facilities"], queryFn: () => base44.entities.Facility.list() });
+  const { data: lic602Records = [] } = useQuery({ queryKey: ["lic602-records", refreshKey], queryFn: () => base44.entities.LIC602Record.list() });
   const { data: lic603Records = [] } = useQuery({ queryKey: ["lic603-records", refreshKey], queryFn: () => base44.entities.LIC603Record.list() });
   const { data: lic625Records = [] } = useQuery({ queryKey: ["lic625-records", refreshKey], queryFn: () => base44.entities.LIC625Record.list() });
 
@@ -77,6 +78,7 @@ export default function ComplianceReports() {
     }
     return m;
   };
+  const lic602ByResident = useMemo(() => latestRecordByResident(lic602Records), [lic602Records]);
   const lic603ByResident = useMemo(() => latestRecordByResident(lic603Records), [lic603Records]);
   const lic625ByResident = useMemo(() => latestRecordByResident(lic625Records), [lic625Records]);
 
@@ -251,8 +253,10 @@ export default function ComplianceReports() {
             <div className="flex justify-end p-3 border-b border-gray-100">
               <Button variant="outline" size="sm" className="gap-1" onClick={() =>
                 exportCSV(placedResidents.map(r => {
-                  const days = r.lic602_expiry ? differenceInDays(new Date(r.lic602_expiry), new Date()) : null;
-                  return [`${r.first_name} ${r.last_name}`, r.payer_type || "—", r.lic602_expiry || "No Date", days !== null ? days : "—", days === null ? "No Date" : days < 0 ? "Expired" : days <= 30 ? "Expiring Soon" : "Active"];
+                  const rec = lic602ByResident[r.id];
+                  const expiry = rec?.expiration_date || null;
+                  const days = expiry ? differenceInDays(new Date(expiry), new Date()) : null;
+                  return [`${r.first_name} ${r.last_name}`, r.payer_type || "—", expiry || "No Date", days !== null ? days : "—", days === null ? "No Date" : days < 0 ? "Expired" : days <= 30 ? "Expiring Soon" : "Active"];
                 }), "lic602-status.csv", ["Resident","Payer","LIC602 Expiry","Days Until Expiry","Status"])}>
                 <Download className="w-3.5 h-3.5" /> Export CSV
               </Button>
@@ -266,7 +270,8 @@ export default function ComplianceReports() {
                 </tr></thead>
                 <tbody>
                   {placedResidents.map(r => {
-                    const expiry = r.lic602_expiry || r.form_602_expiration_date;
+                    const rec = lic602ByResident[r.id];
+                    const expiry = rec?.expiration_date || null;
                     const days = expiry ? differenceInDays(new Date(expiry), new Date()) : null;
                     return (
                       <tr key={r.id} className="border-b border-gray-50 hover:bg-gray-50">
