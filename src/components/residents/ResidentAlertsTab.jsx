@@ -47,6 +47,11 @@ export default function ResidentAlertsTab({ residentId, residentName }) {
       const data = {
         ...form,
         resident_id: residentId,
+        // start_date defaults to today if left blank; never a hard blocker.
+        start_date: form.start_date || format(new Date(), "yyyy-MM-dd"),
+        // Blank end_date = indefinite alert. Send null (NOT "") so the date
+        // column accepts it.
+        end_date: form.end_date || null,
         is_active: !form.end_date || form.end_date >= format(new Date(), "yyyy-MM-dd"),
       };
       const saved = editingId
@@ -216,7 +221,7 @@ export default function ResidentAlertsTab({ residentId, residentName }) {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
-            <Button onClick={() => saveMutation.mutate()} disabled={!form.label || !form.start_date || saveMutation.isPending}>
+            <Button onClick={() => saveMutation.mutate()} disabled={!form.label || saveMutation.isPending}>
               {saveMutation.isPending ? "Saving..." : "Save"}
             </Button>
           </DialogFooter>
