@@ -111,6 +111,9 @@ const KNOWN_TABLES = new Set([
   "care_home_file",
   "communication_attachment",
   "ssn_access_log",
+  "health_flag",
+  "resident_health_flag",
+  "resident_alert",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
@@ -226,6 +229,11 @@ const ENTITY_FIELD_MAP = {
   communication_attachment: exposeCreatedDate,
   // SSN access audit: SecurityDashboard sorts by created_date.
   ssn_access_log: exposeCreatedDate,
+  // Health-flag feature: HealthFlagsSection / ResidentAlertsTab / Occupancy
+  // sort/read by created_date; columns are created_at.
+  health_flag: exposeCreatedDate,
+  resident_health_flag: exposeCreatedDate,
+  resident_alert: exposeCreatedDate,
   user_profile: {
     mapWrite(data) {
       const out = { ...(data || {}) };
