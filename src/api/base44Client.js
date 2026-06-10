@@ -196,6 +196,28 @@ const FUNCTION_ROUTES = {
     }),
   },
 
+  // fire_pcp_alert(p_pcp_choice text, p_resident_id uuid, p_res_name text,
+  //   p_pcp_override_reason text, p_cheema_appt_date date, p_cheema_appt_time text,
+  //   p_pcp_appointment_date date, p_pcp_appointment_time text,
+  //   p_current_pcp_name text) returns jsonb. Call sites (ActivationWizard) pass
+  //   a subset of these per pcp_choice (override vs cheema/existing); absent keys
+  //   map to undefined and the RPC accepts them as null. No dry-run param — this
+  //   only inserts an alert row, so it always executes.
+  firePCPAlert: {
+    rpc: 'fire_pcp_alert',
+    args: (p = {}) => ({
+      p_pcp_choice: p.pcp_choice,
+      p_resident_id: p.resident_id,
+      p_res_name: p.res_name,
+      p_pcp_override_reason: p.pcp_override_reason,
+      p_cheema_appt_date: p.cheema_appt_date,
+      p_cheema_appt_time: p.cheema_appt_time,
+      p_pcp_appointment_date: p.pcp_appointment_date,
+      p_pcp_appointment_time: p.pcp_appointment_time,
+      p_current_pcp_name: p.current_pcp_name,
+    }),
+  },
+
   // log_collection_effort(p_case_id, p_method, p_outcome, p_amount_collected,
   //   p_promised_amount, p_follow_up_date, p_contact_name, p_performed_by,
   //   p_invoice_id, p_notes, p_contact_date, p_dry_run). Call sites pass
