@@ -98,6 +98,12 @@ const supabaseAuth = {
       profile_completed: true,
       tab_access: [],
       profile_picture_url: profile.profile_picture_url ?? null,
+      // Communications: the inbox access filter (lib/threadAccess.js
+      // getUserDepartments) and the From-address selector read these
+      // verbatim off the user object. Sourced from the same user_profile row.
+      inbox_email: profile.inbox_email ?? null,
+      department: profile.department ?? null,
+      departments: profile.departments ?? null,
     };
   },
 
