@@ -1,7 +1,9 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Plus, ChevronDown, ChevronUp, CheckCircle2, XCircle, AlertCircle } from "lucide-react";
+import { useAuth } from "@/lib/AuthContext";
+import { canManageSensitiveResidentData } from "@/lib/permissions";
+import { Plus, ChevronDown, ChevronUp, CheckCircle2, XCircle, AlertCircle, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
@@ -85,14 +87,145 @@ function LogAdminDialog({ open, onOpenChange, medicationId, residentId }) {
   );
 }
 
-function MedicationRow({ med, residentId }) {
+// Shared medication form fields — used by both the Add and Edit dialogs so the
+// field set never drifts. `showStatus` adds the active/discontinued selector
+// (Edit only; new meds default to active).
+function MedicationFormFields({ form, setForm, showStatus = false }) {
+  const f = (field) => (e) => setForm({ ...form, [field]: e.target.value });
+  return (
+    <div className="space-y-3">
+      <div>
+        <Label>Medication Name *</Label>
+        <Input value={form.medication_name} onChange={f("medication_name")} />
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div><Label>Dosage *</Label><Input value={form.dosage} onChange={f("dosage")} placeholder="e.g. 10mg" /></div>
+        <div><Label>Frequency *</Label><Input value={form.frequency} onChange={f("frequency")} placeholder="e.g. Twice daily" /></div>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <Label>Route *</Label>
+          <Select value={form.route} onValueChange={v => setForm({ ...form, route: v })}>
+            <SelectTrigger><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {["oral","injection","topical","inhaled","sublingual","rectal","transdermal","other"].map(r => (
+                <SelectItem key={r} value={r} className="capitalize">{r}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div><Label>Prescribing Physician</Label><Input value={form.prescribing_physician} onChange={f("prescribing_physician")} placeholder="Dr. name" /></div>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <div><Label>Start Date *</Label><Input type="date" value={form.start_date} onChange={f("start_date")} /></div>
+        <div><Label>End Date</Label><Input type="date" value={form.end_date} onChange={f("end_date")} /></div>
+      </div>
+      {showStatus && (
+        <div>
+          <Label>Status</Label>
+          <Select value={form.status} onValueChange={v => setForm({ ...form, status: v })}>
+            <SelectTrigger><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="active">Active</SelectItem>
+              <SelectItem value="discontinued">Discontinued</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Edit an existing medication. Pre-fills from `med`; allows changing status
+// (active <-> discontinued) and applies the same blank-date guard as create.
+function MedicationEditDialog({ open, onOpenChange, med, residentId }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [form, setForm] = useState(emptyMed);
+
+  useEffect(() => {
+    if (med) {
+      setForm({
+        medication_name: med.medication_name || "",
+        dosage: med.dosage || "",
+        frequency: med.frequency || "",
+        route: med.route || "oral",
+        prescribing_physician: med.prescribing_physician || "",
+        start_date: med.start_date || "",
+        end_date: med.end_date || "",
+        status: med.status || "active",
+      });
+    }
+  }, [med]);
+
+  const saveMutation = useMutation({
+    mutationFn: () => base44.entities.Medication.update(med.id, {
+      medication_name: form.medication_name,
+      dosage: form.dosage,
+      frequency: form.frequency,
+      route: form.route,
+      prescribing_physician: form.prescribing_physician,
+      status: form.status,
+      // Blank dates must be null, not "" — a Postgres date column rejects "".
+      start_date: form.start_date || null,
+      end_date: form.end_date || null,
+    }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["medications", residentId] });
+      onOpenChange(false);
+      toast({ title: "Medication updated" });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader><DialogTitle>Edit Medication</DialogTitle></DialogHeader>
+        <MedicationFormFields form={form} setForm={setForm} showStatus />
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button
+            onClick={() => saveMutation.mutate()}
+            disabled={!form.medication_name || !form.dosage || !form.frequency || !form.route || !form.start_date || saveMutation.isPending}
+          >
+            {saveMutation.isPending ? "Saving..." : "Save Changes"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function MedicationRow({ med, residentId, canManage }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
   const [expanded, setExpanded] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
 
   const { data: logs = [] } = useQuery({
     queryKey: ["med-logs", med.id],
     queryFn: () => base44.entities.MedicationLog.filter({ medication_id: med.id }, "-created_date"),
     enabled: expanded,
+  });
+
+  const deleteMedMutation = useMutation({
+    mutationFn: () => base44.entities.Medication.delete(med.id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["medications", residentId] });
+      toast({ title: "Medication deleted" });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  const deleteLogMutation = useMutation({
+    mutationFn: (logId) => base44.entities.MedicationLog.delete(logId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["med-logs", med.id] });
+      toast({ title: "Log deleted" });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
 
   return (
@@ -117,6 +250,23 @@ function MedicationRow({ med, residentId }) {
             {med.status === "active" && (
               <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setLogOpen(true)}>
                 <Plus className="w-3 h-3 mr-1" />Log
+              </Button>
+            )}
+            {canManage && (
+              <Button variant="ghost" size="icon" className="h-7 w-7" title="Edit medication" onClick={() => setEditOpen(true)}>
+                <Pencil className="w-3.5 h-3.5" />
+              </Button>
+            )}
+            {canManage && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7 text-destructive"
+                title="Delete medication"
+                disabled={deleteMedMutation.isPending}
+                onClick={() => { if (window.confirm("Delete this medication? This cannot be undone.")) deleteMedMutation.mutate(); }}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
               </Button>
             )}
             <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setExpanded(!expanded)}>
@@ -149,6 +299,17 @@ function MedicationRow({ med, residentId }) {
                     </span>
                     {log.administered_by && <span className="text-muted-foreground">· {log.administered_by}</span>}
                     {log.notes && <span className="text-muted-foreground truncate max-w-[120px]">· {log.notes}</span>}
+                    {canManage && (
+                      <button
+                        type="button"
+                        className="ml-1 shrink-0 text-destructive/70 hover:text-destructive disabled:opacity-50"
+                        title="Delete log"
+                        disabled={deleteLogMutation.isPending}
+                        onClick={() => { if (window.confirm("Delete this administration log? This cannot be undone.")) deleteLogMutation.mutate(log.id); }}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
                   </div>
                 );
               })}
@@ -158,6 +319,9 @@ function MedicationRow({ med, residentId }) {
       )}
 
       <LogAdminDialog open={logOpen} onOpenChange={setLogOpen} medicationId={med.id} residentId={residentId} />
+      {canManage && (
+        <MedicationEditDialog open={editOpen} onOpenChange={setEditOpen} med={med} residentId={residentId} />
+      )}
     </Card>
   );
 }
@@ -165,6 +329,9 @@ function MedicationRow({ med, residentId }) {
 export default function MARTab({ residentId }) {
   const qc = useQueryClient();
   const { toast } = useToast();
+  // Permission gates use the REAL identity, never the impersonated one.
+  const { actualUser, actualFunctionalRole } = useAuth();
+  const canManage = canManageSensitiveResidentData(actualFunctionalRole, actualUser?.role);
   const [addOpen, setAddOpen] = useState(false);
   const [form, setForm] = useState(emptyMed);
   const [showDiscontinued, setShowDiscontinued] = useState(false);
@@ -196,7 +363,6 @@ export default function MARTab({ residentId }) {
 
   const active = medications.filter(m => m.status === "active");
   const discontinued = medications.filter(m => m.status === "discontinued");
-  const f = (field) => (e) => setForm({ ...form, [field]: e.target.value });
 
   return (
     <div className="space-y-4">
@@ -214,7 +380,7 @@ export default function MARTab({ residentId }) {
       ) : (
         <>
           <div className="space-y-3">
-            {active.map(med => <MedicationRow key={med.id} med={med} residentId={residentId} />)}
+            {active.map(med => <MedicationRow key={med.id} med={med} residentId={residentId} canManage={canManage} />)}
           </div>
 
           {discontinued.length > 0 && (
@@ -227,7 +393,7 @@ export default function MARTab({ residentId }) {
               </button>
               {showDiscontinued && (
                 <div className="space-y-3 mt-3">
-                  {discontinued.map(med => <MedicationRow key={med.id} med={med} residentId={residentId} />)}
+                  {discontinued.map(med => <MedicationRow key={med.id} med={med} residentId={residentId} canManage={canManage} />)}
                 </div>
               )}
             </div>
@@ -239,34 +405,7 @@ export default function MARTab({ residentId }) {
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
         <DialogContent className="max-w-lg">
           <DialogHeader><DialogTitle>Add Medication</DialogTitle></DialogHeader>
-          <div className="space-y-3">
-            <div>
-              <Label>Medication Name *</Label>
-              <Input value={form.medication_name} onChange={f("medication_name")} />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div><Label>Dosage *</Label><Input value={form.dosage} onChange={f("dosage")} placeholder="e.g. 10mg" /></div>
-              <div><Label>Frequency *</Label><Input value={form.frequency} onChange={f("frequency")} placeholder="e.g. Twice daily" /></div>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <Label>Route *</Label>
-                <Select value={form.route} onValueChange={v => setForm({ ...form, route: v })}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {["oral","injection","topical","inhaled","sublingual","rectal","transdermal","other"].map(r => (
-                      <SelectItem key={r} value={r} className="capitalize">{r}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div><Label>Prescribing Physician</Label><Input value={form.prescribing_physician} onChange={f("prescribing_physician")} placeholder="Dr. name" /></div>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div><Label>Start Date *</Label><Input type="date" value={form.start_date} onChange={f("start_date")} /></div>
-              <div><Label>End Date</Label><Input type="date" value={form.end_date} onChange={f("end_date")} /></div>
-            </div>
-          </div>
+          <MedicationFormFields form={form} setForm={setForm} />
           <DialogFooter>
             <Button variant="outline" onClick={() => setAddOpen(false)}>Cancel</Button>
             <Button
