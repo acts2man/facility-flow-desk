@@ -139,6 +139,7 @@ const KNOWN_TABLES = new Set([
   "compliance_task",
   "incident_report",
   "care_home",
+  "system_alert",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
@@ -275,6 +276,9 @@ const ENTITY_FIELD_MAP = {
   // Care-home detail screen: CareHomeDetail sorts/reads by created_date; the
   // column is created_at. Mirrors care_home_file / functional_assignment.
   care_home: exposeCreatedDate,
+  // System alerts: AlertCenter / dashboards / banners sort and read by
+  // created_date (and triggered_at); the column is created_at. Expose it on read.
+  system_alert: exposeCreatedDate,
   user_profile: {
     mapWrite(data) {
       const out = { ...(data || {}) };
