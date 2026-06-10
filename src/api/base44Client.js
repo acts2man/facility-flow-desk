@@ -359,6 +359,33 @@ const FUNCTION_ROUTES = {
     rpc: 'log_impersonation_page_view',
     args: (p = {}) => ({ p_log_id: p.log_id, p_path: p.path }),
   },
+
+  // ── SSN access PIN ────────────────────────────────────────────────────────
+  // These RPCs return jsonb; the invoke wrapper returns { data: <jsonb> } so the
+  // UI reads res.data.can_access / has_pin / locked / locked_until / error /
+  // attempts_remaining. A business { error: 'INVALID_PIN' | 'LOCKED' |
+  // 'PIN_NOT_SET' } comes back inside data and is NOT thrown.
+  // (revealSSN / editSSN / encryptSSN remain UNROUTED — deferred SSN-vault layer.)
+  getSSNPinStatus: {
+    rpc: 'get_ssn_pin_status',
+    args: () => ({}),
+  },
+  setSSNPin: {
+    rpc: 'set_ssn_pin',
+    args: (p = {}) => ({
+      p_current_pin: p.current_pin ?? null,
+      p_new_pin: p.new_pin,
+    }),
+  },
+  verifySSNPin: {
+    rpc: 'verify_ssn_pin',
+    args: (p = {}) => ({
+      p_pin: p.pin,
+      p_resident_id: p.resident_id ?? null,
+      p_document_id: p.document_id ?? null,
+      p_vendor_id: p.vendor_id ?? null,
+    }),
+  },
 };
 
 // Backend functions: route known names to a Supabase RPC; fail LOUD on the

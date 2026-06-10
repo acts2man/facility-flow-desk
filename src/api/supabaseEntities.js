@@ -58,6 +58,8 @@ const ENTITY_ALIASES = {
   ResidentDocument: "resident_document",
   CareHomeFile: "care_home_file",
   CommunicationAttachment: "communication_attachment",
+  // SSN access audit log (PHI).
+  SSNAccessLog: "ssn_access_log",
 };
 
 // Resolve a Base44 entity name to its Supabase table: alias first, else snake.
@@ -108,6 +110,7 @@ const KNOWN_TABLES = new Set([
   "resident_document",
   "care_home_file",
   "communication_attachment",
+  "ssn_access_log",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
@@ -221,6 +224,8 @@ const ENTITY_FIELD_MAP = {
   resident_document: exposeCreatedDate,
   care_home_file: exposeCreatedDate,
   communication_attachment: exposeCreatedDate,
+  // SSN access audit: SecurityDashboard sorts by created_date.
+  ssn_access_log: exposeCreatedDate,
   user_profile: {
     mapWrite(data) {
       const out = { ...(data || {}) };
