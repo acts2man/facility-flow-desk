@@ -15,6 +15,7 @@ import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import OccupancyBar from "@/components/facility/OccupancyBar";
 import RoomCard from "@/components/facility/RoomCard";
+import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 
 const ROOM_TYPE_LABELS = {
   private: "Private",
@@ -159,20 +160,14 @@ export default function FacilityDetail() {
 
   const uploadImageMutation = useMutation({
     mutationFn: async (file) => {
-      const base64 = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result.split(',')[1]);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
+      const result = await uploadFileToSupabase(file, 'uploadFacilityImage', {
+        primary_entity_id: facilityId,
       });
-      return base44.functions.invoke('uploadFacilityImage', {
-        facility_id: facilityId,
-        filename: file.name,
-        base64Data: base64,
-      });
+      if (!result.success) throw new Error(result.error || "Upload failed");
+      return base44.entities.Facility.update(facilityId, { image_url: result.publicUrl });
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["facility-images", facilityId] });
+      qc.invalidateQueries({ queryKey: ["facility", facilityId] });
       setImageFile(null);
       setShowImageUpload(false);
     },
@@ -199,6 +194,18 @@ export default function FacilityDetail() {
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
         <Card className="md:col-span-2">
           <CardContent className="p-5 space-y-3">
+            {facility?.image_url ? (
+              <img
+                src={facility.image_url}
+                alt={facility?.name || "Facility"}
+                className="h-40 w-full object-cover rounded-md border"
+              />
+            ) : (
+              <div className="h-40 w-full rounded-md border border-dashed bg-muted/40 flex flex-col items-center justify-center gap-1.5 text-muted-foreground">
+                <Building2 className="w-6 h-6" />
+                <span className="text-xs">No photo</span>
+              </div>
+            )}
             {facility?.address && (
               <div className="flex items-start gap-2.5 text-sm">
                 <Building2 className="w-4 h-4 text-muted-foreground mt-0.5 shrink-0" />
