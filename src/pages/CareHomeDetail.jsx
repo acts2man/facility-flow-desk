@@ -104,6 +104,11 @@ export default function CareHomeDetail() {
       }).then(() => {
         qc.invalidateQueries({ queryKey: ["carehome-by-facility", facilityId] });
         setCreating(false);
+      }).catch((err) => {
+        // Never leave the screen stuck spinning on creating=true if the create
+        // fails (e.g. care_home table unmigrated). Surface non-blocking + recover.
+        console.error("CareHome auto-create failed:", err);
+        setCreating(false);
       });
     }
   }, [facilityId, careHomeId, loadingFacility, loadingLinked, facility, linkedCareHome, creating, qc]);
@@ -207,9 +212,17 @@ export default function CareHomeDetail() {
         </button>
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-primary/10 rounded-xl">
-              <Building2 className="w-5 h-5 text-primary" />
-            </div>
+            {facility?.image_url ? (
+              <img
+                src={facility.image_url}
+                alt={resolved.name || "Facility"}
+                className="h-14 w-14 object-cover rounded-xl border shrink-0"
+              />
+            ) : (
+              <div className="h-14 w-14 rounded-xl border border-dashed bg-muted/40 flex items-center justify-center text-muted-foreground shrink-0">
+                <Building2 className="w-5 h-5" />
+              </div>
+            )}
             <div>
               <h1 className="text-2xl font-semibold text-foreground tracking-tight">{resolved.name}</h1>
               <p className="text-sm text-muted-foreground mt-0.5">{resolved.address}</p>
