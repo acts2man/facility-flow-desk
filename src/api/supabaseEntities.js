@@ -138,6 +138,7 @@ const KNOWN_TABLES = new Set([
   "lic625_alert",
   "compliance_task",
   "incident_report",
+  "care_home",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
@@ -271,6 +272,9 @@ const ENTITY_FIELD_MAP = {
   lic602_record: exposeCreatedDate,
   lic603_record: exposeCreatedDate,
   lic625_record: exposeCreatedDate,
+  // Care-home detail screen: CareHomeDetail sorts/reads by created_date; the
+  // column is created_at. Mirrors care_home_file / functional_assignment.
+  care_home: exposeCreatedDate,
   user_profile: {
     mapWrite(data) {
       const out = { ...(data || {}) };
