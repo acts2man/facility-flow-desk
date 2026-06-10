@@ -596,6 +596,35 @@ export function canSwapBeds(functionalRole, platformRole) {
 }
 
 /**
+ * Source-of-truth predicate for editing/deleting sensitive resident data.
+ * Management + admin roles may edit/delete existing sensitive records on the
+ * resident profile (e.g. medications and their administration logs). Frontline
+ * roles (caregiver, placement_agent) are intentionally excluded — they may add
+ * records but not retroactively edit or delete them. Platform `admin` is a
+ * fallback for users not yet assigned a functional role.
+ *
+ * Kept GENERAL (not medication-specific) so it can gate sensitive-data
+ * edit/delete across the resident profile.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string|null|undefined} platformRole  "admin" | "user"
+ */
+export function canManageSensitiveResidentData(functionalRole, platformRole) {
+  if (
+    functionalRole === "app_manager" ||
+    functionalRole === "it_department" ||
+    functionalRole === "executive_director" ||
+    functionalRole === "office_manager" ||
+    functionalRole === "compliance_manager" ||
+    functionalRole === "home_admin" ||
+    functionalRole === "home_director" ||
+    functionalRole === "resident_services_coordinator"
+  ) return true;
+  if (!functionalRole && platformRole === "admin") return true;
+  return false;
+}
+
+/**
  * Check if a user can access a given path.
  * @param {string} functionalRole
  * @param {string} platformRole  "admin" | "user"
