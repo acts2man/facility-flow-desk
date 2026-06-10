@@ -60,6 +60,18 @@ const ENTITY_ALIASES = {
   CommunicationAttachment: "communication_attachment",
   // SSN access audit log (PHI).
   SSNAccessLog: "ssn_access_log",
+  // Compliance / licensing. snakeCase() would mishandle these: the digit->upper
+  // boundary in "LIC602Record" is NOT a lower->upper boundary, so it collapses
+  // to "lic602record" (no underscore). Pin every name explicitly so resolution
+  // never depends on the snake-case guess.
+  LIC602Record: "lic602_record",
+  LIC603Record: "lic603_record",
+  LIC625Record: "lic625_record",
+  LIC602Alert: "lic602_alert",
+  LIC603Alert: "lic603_alert",
+  LIC625Alert: "lic625_alert",
+  ComplianceTask: "compliance_task",
+  IncidentReport: "incident_report",
 };
 
 // Resolve a Base44 entity name to its Supabase table: alias first, else snake.
@@ -118,6 +130,14 @@ const KNOWN_TABLES = new Set([
   "health_flag",
   "resident_health_flag",
   "resident_alert",
+  "lic602_record",
+  "lic603_record",
+  "lic625_record",
+  "lic602_alert",
+  "lic603_alert",
+  "lic625_alert",
+  "compliance_task",
+  "incident_report",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
@@ -244,6 +264,13 @@ const ENTITY_FIELD_MAP = {
   health_flag: exposeCreatedDate,
   resident_health_flag: exposeCreatedDate,
   resident_alert: exposeCreatedDate,
+  // Compliance LIC records: LIC602/603/625Section pick the latest record by
+  // sorting on a `created_date` PROPERTY of each row; the column is created_at,
+  // so expose it on read. (The global FIELD_ALIASES only rewrites inbound
+  // query/sort keys, not outbound row properties.)
+  lic602_record: exposeCreatedDate,
+  lic603_record: exposeCreatedDate,
+  lic625_record: exposeCreatedDate,
   user_profile: {
     mapWrite(data) {
       const out = { ...(data || {}) };
