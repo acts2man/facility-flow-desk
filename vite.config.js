@@ -20,21 +20,20 @@ export default defineConfig(({ mode }) => ({
       '@': path.resolve(__dirname, 'src'),
     },
   },
-  // Pre-bundle the full dependency set up front, deterministically, so the
-  // preview dev server's restarts/cache rebuilds don't regenerate dependency
-  // hashes mid-session and strand the browser on stale chunks (which surfaces
-  // as "Preview has not been built yet"). `entries` makes Vite crawl every
-  // source file at cold start instead of discovering deps lazily as routes
-  // load; `include` pins the known-heavy packages so the optimize result is
-  // stable across restarts.
+  // Keep dependency optimization aligned with the login-first boot path.
+  // Do not crawl `src/**/*` here: that forces Vite to scan the entire CRM
+  // during cold preview startup, which defeats PreAuthBoot and can leave the
+  // Lovable iframe on its own "Preview has not been built yet" placeholder.
   optimizeDeps: {
-    entries: ['index.html', 'src/**/*.{js,jsx}'],
+    entries: ['index.html'],
     include: [
-      'react', 'react-dom', 'react-dom/client', 'react-router-dom',
-      '@supabase/supabase-js', '@tanstack/react-query',
-      'recharts', 'xlsx', 'jspdf', 'html2canvas', 'papaparse',
-      'date-fns', 'lucide-react', 'clsx', 'tailwind-merge',
-      'class-variance-authority', 'cmdk', 'dompurify', '@base44/sdk',
+      'react',
+      'react-dom',
+      'react-dom/client',
+      '@supabase/supabase-js',
+      'clsx',
+      'tailwind-merge',
+      'class-variance-authority',
     ],
   },
 }));
