@@ -414,6 +414,14 @@ const FUNCTION_ROUTES = {
       p_vendor_id: p.vendor_id ?? null,
     }),
   },
+
+  // Outbound communications send. Routed to a Supabase EDGE function (not an
+  // RPC) because sending hits Resend over the network — SQL functions can't.
+  // No args mapper: the raw call-site payload (type / to_email / from_email /
+  // from_display_name / reply_to_email / thread_id / conversation_id / text /
+  // body_html / subject / cc / bcc / attachment_urls) is passed straight
+  // through as the edge function body.
+  crmSendMessage: { edge: "crm-send-message" },
 };
 
 // Backend functions: route known names to a Supabase RPC; fail LOUD on the
@@ -432,6 +440,11 @@ const supabaseFunctions = {
       );
     }
     const args = route.args ? route.args(payload) : payload;
+    if (route.edge) {
+      const { data, error } = await supabase.functions.invoke(route.edge, { body: args });
+      if (error) throw error;
+      return { data };
+    }
     const { data, error } = await supabase.rpc(route.rpc, args);
     if (error) throw error;
     return { data };
