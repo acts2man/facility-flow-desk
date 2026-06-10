@@ -15,6 +15,7 @@ import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import OccupancyBar from "@/components/facility/OccupancyBar";
 import RoomCard from "@/components/facility/RoomCard";
+import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 
 const ROOM_TYPE_LABELS = {
   private: "Private",
@@ -159,20 +160,14 @@ export default function FacilityDetail() {
 
   const uploadImageMutation = useMutation({
     mutationFn: async (file) => {
-      const base64 = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result.split(',')[1]);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
+      const result = await uploadFileToSupabase(file, 'uploadFacilityImage', {
+        primary_entity_id: facilityId,
       });
-      return base44.functions.invoke('uploadFacilityImage', {
-        facility_id: facilityId,
-        filename: file.name,
-        base64Data: base64,
-      });
+      if (!result.success) throw new Error(result.error || "Upload failed");
+      return base44.entities.Facility.update(facilityId, { image_url: result.publicUrl });
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["facility-images", facilityId] });
+      qc.invalidateQueries({ queryKey: ["facility", facilityId] });
       setImageFile(null);
       setShowImageUpload(false);
     },
