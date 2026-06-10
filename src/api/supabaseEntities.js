@@ -140,6 +140,8 @@ const KNOWN_TABLES = new Set([
   "incident_report",
   "care_home",
   "system_alert",
+  "medication",
+  "medication_log",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
@@ -279,6 +281,10 @@ const ENTITY_FIELD_MAP = {
   // System alerts: AlertCenter / dashboards / banners sort and read by
   // created_date (and triggered_at); the column is created_at. Expose it on read.
   system_alert: exposeCreatedDate,
+  // MAR (medication administration): the med list and admin log sort
+  // newest-first by created_date; the column is created_at. Expose it on read.
+  medication: exposeCreatedDate,
+  medication_log: exposeCreatedDate,
   user_profile: {
     mapWrite(data) {
       const out = { ...(data || {}) };
