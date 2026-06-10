@@ -194,6 +194,18 @@ export default function FacilityDetail() {
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
         <Card className="md:col-span-2">
           <CardContent className="p-5 space-y-3">
+            {facility?.image_url ? (
+              <img
+                src={facility.image_url}
+                alt={facility?.name || "Facility"}
+                className="h-40 w-full object-cover rounded-md border"
+              />
+            ) : (
+              <div className="h-40 w-full rounded-md border border-dashed bg-muted/40 flex flex-col items-center justify-center gap-1.5 text-muted-foreground">
+                <Building2 className="w-6 h-6" />
+                <span className="text-xs">No photo</span>
+              </div>
+            )}
             {facility?.address && (
               <div className="flex items-start gap-2.5 text-sm">
                 <Building2 className="w-4 h-4 text-muted-foreground mt-0.5 shrink-0" />
