@@ -421,7 +421,7 @@ const FUNCTION_ROUTES = {
   // from_display_name / reply_to_email / thread_id / conversation_id / text /
   // body_html / subject / cc / bcc / attachment_urls) is passed straight
   // through as the edge function body.
-  crmSendMessage: { edge: "crm-send-message" },
+  crmSendMessage: { edge: "crm-send-messages" },
 };
 
 // Backend functions: route known names to a Supabase RPC; fail LOUD on the
