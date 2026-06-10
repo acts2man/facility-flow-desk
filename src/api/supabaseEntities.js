@@ -110,6 +110,10 @@ const KNOWN_TABLES = new Set([
   "resident_document",
   "care_home_file",
   "communication_attachment",
+  "communication_thread",
+  "communication_message",
+  "communication_contact",
+  "communication_draft",
   "ssn_access_log",
   "health_flag",
   "resident_health_flag",
@@ -227,6 +231,12 @@ const ENTITY_FIELD_MAP = {
   resident_document: exposeCreatedDate,
   care_home_file: exposeCreatedDate,
   communication_attachment: exposeCreatedDate,
+  // Communications feature: the inbox/thread/contact/draft UIs sort and read
+  // by created_date; columns are created_at. Mirrors communication_attachment.
+  communication_thread: exposeCreatedDate,
+  communication_message: exposeCreatedDate,
+  communication_contact: exposeCreatedDate,
+  communication_draft: exposeCreatedDate,
   // SSN access audit: SecurityDashboard sorts by created_date.
   ssn_access_log: exposeCreatedDate,
   // Health-flag feature: HealthFlagsSection / ResidentAlertsTab / Occupancy
