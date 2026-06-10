@@ -176,7 +176,15 @@ export default function MARTab({ residentId }) {
   });
 
   const addMutation = useMutation({
-    mutationFn: () => base44.entities.Medication.create({ ...form, resident_id: residentId }),
+    mutationFn: () => base44.entities.Medication.create({
+      ...form,
+      resident_id: residentId,
+      // Blank dates must be null, not "" — a Postgres date column rejects "".
+      // end_date blank = ongoing medication. start_date is required by the
+      // Save guard, but null-guard it defensively too.
+      start_date: form.start_date || null,
+      end_date: form.end_date || null,
+    }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["medications", residentId] });
       setForm(emptyMed);
