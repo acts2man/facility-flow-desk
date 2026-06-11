@@ -75,6 +75,11 @@ const ENTITY_ALIASES = {
   // LLC change/audit history. snakeCase('LLCAuditLog') collapses the LLCA
   // acronym run to "llcaudit_log" (only the t->L boundary splits), so pin it.
   LLCAuditLog: "llc_audit_log",
+  // Supplemental assessment. snakeCase('RCFEAssessment') has NO lower->upper
+  // boundary (the RCFEA run is all-uppercase before lowercase "ssessment"), so
+  // it collapses to "rcfeassessment" (no underscore) — pin it. The other four
+  // supplemental assessments snake_case correctly and need no alias.
+  RCFEAssessment: "rcfe_assessment",
 };
 
 // Resolve a Base44 entity name to its Supabase table: alias first, else snake.
@@ -153,6 +158,11 @@ const KNOWN_TABLES = new Set([
   "pre_assessment",
   "llc_audit_log",
   "in_person_assessment",
+  "dementia_assessment",
+  "mental_health_assessment",
+  "heavy_care_assessment",
+  "medical_assessment",
+  "rcfe_assessment",
   "partner_facility",
 ]);
 
