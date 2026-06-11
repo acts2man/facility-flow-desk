@@ -315,6 +315,11 @@ export default function ComposeEmailModal({
         status: "open",
         assigned_to: threadAssignedTo,
         last_message_at: new Date().toISOString(),
+        // Recipient identity so the inbox name-resolver can match this thread
+        // to a known contact by email (and link the contact panel directly).
+        to_email: toEmail.trim(),
+        contact_email: toEmail.trim(),
+        contact_id: matchedRecipient?.source === "communication_contact" ? matchedRecipient.id : undefined,
       });
 
       // Diagnostic: confirm the rich-text HTML actually leaves the client
