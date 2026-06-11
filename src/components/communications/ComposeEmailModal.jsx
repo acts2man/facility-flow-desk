@@ -7,6 +7,7 @@ import { useAuth, useReadOnlyMode } from "@/lib/AuthContext";
 import { READ_ONLY_MESSAGE } from "@/components/ReadOnlyTooltip";
 import { getDepartmentEmailConfig, DEPARTMENT_EMAIL_CONFIG } from "@/lib/departmentEmailConfig";
 import { useDraftAutoSave } from "@/lib/useDraftAutoSave";
+import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 import RecipientAutocomplete from "./RecipientAutocomplete";
 import RichTextToolbar from "./composer/RichTextToolbar";
 import AttachmentPreviewList from "./composer/AttachmentPreviewList";
@@ -241,7 +242,7 @@ export default function ComposeEmailModal({
     const startIdx = attachments.length;
     await Promise.all(files.map(async (file, i) => {
       try {
-        const { file_url } = await base44.integrations.Core.UploadFile({ file });
+        const { file_url } = await uploadCommunicationAttachment(file);
         setAttachments(prev => {
           const next = [...prev];
           // Preserve previewUrl so the thumbnail doesn't flicker mid-upload.

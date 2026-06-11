@@ -1,6 +1,6 @@
 import React, { useRef, useCallback, useMemo } from "react";
 import ReactQuill from "react-quill";
-import { base44 } from "@/api/base44Client";
+import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 
 // Quill toolbar configuration — full featured
 const TOOLBAR_OPTIONS = [
@@ -46,7 +46,7 @@ export default function RichEmailEditor({ value, onChange, placeholder = "Write 
       editor.insertText(range.index, "Uploading image…", "italic", true);
 
       try {
-        const { file_url } = await base44.integrations.Core.UploadFile({ file });
+        const { file_url } = await uploadCommunicationAttachment(file);
         // Remove placeholder text and insert the image
         editor.deleteText(range.index, "Uploading image…".length);
         editor.insertEmbed(range.index, "image", file_url);

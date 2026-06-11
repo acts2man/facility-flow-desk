@@ -7,6 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 
 import { getDepartmentEmailConfig } from "@/lib/departmentEmailConfig";
+import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
 
@@ -186,7 +187,7 @@ export default function ThreadView({ thread, onThreadUpdated }) {
     setUploadingFile(true);
     try {
       const uploaded = await Promise.all(files.map(async (file) => {
-        const { file_url } = await base44.integrations.Core.UploadFile({ file });
+        const { file_url } = await uploadCommunicationAttachment(file);
         return { name: file.name, url: file_url };
       }));
       setAttachments(prev => [...prev, ...uploaded]);

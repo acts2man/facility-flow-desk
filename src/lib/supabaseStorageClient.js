@@ -37,6 +37,7 @@ export const BUCKETS = {
   CARE_HOME_FILES: 'care-home-files',
   IVR_AUDIO: 'ivr-audio',
   CALL_RECORDINGS: 'call-recordings',
+  COMMUNICATION_ATTACHMENTS: 'communication-attachments',
 };
 
 /**
@@ -245,9 +246,47 @@ export async function uploadFileToSupabase(file, functionName, additionalParams 
   }
 }
 
+/**
+ * Upload a single communications attachment (email/SMS) to Supabase Storage.
+ *
+ * Drop-in replacement for the dead `base44.integrations.Core.UploadFile({ file })`
+ * call sites: returns the SAME `{ file_url }` shape they already destructure,
+ * where `file_url` is the public URL. Throws on a genuine upload failure so the
+ * existing try/catch + toast paths at the call sites keep working.
+ *
+ * @param {File} file
+ * @returns {Promise<{ file_url: string }>}
+ */
+export async function uploadCommunicationAttachment(file) {
+  if (!file) throw new Error('No file provided');
+
+  const bucket = BUCKETS.COMMUNICATION_ATTACHMENTS;
+  const safeFileName = (file.name || 'file').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const path = `attachments/${Date.now()}-${safeFileName}`;
+
+  // No upsert — paths are unique. storage-js can throw a response-parse error
+  // AFTER the object is created, so treat an upload error as inconclusive and
+  // verify existence before failing (same resilient pattern as uploadFileToSupabase).
+  const { error } = await supabase.storage
+    .from(bucket)
+    .upload(path, file, { contentType: file.type || 'application/octet-stream' });
+
+  if (error) {
+    const folder = path.split('/')[0];
+    const fname = path.split('/').slice(1).join('/');
+    const { data: listed } = await supabase.storage.from(bucket).list(folder, { search: fname });
+    const created = Array.isArray(listed) && listed.some((o) => o.name === fname);
+    if (!created) throw error; // genuine failure — object was not created
+    console.warn('[supabaseStorageClient] attachment upload reported an error but the object exists; continuing.', error);
+  }
+
+  return { file_url: getPublicFileUrl(bucket, path) };
+}
+
 export default {
   BUCKETS,
   getPublicFileUrl,
+  uploadCommunicationAttachment,
   getResidentPhoto,
   getResidentDocuments,
   getFacilityImages,
