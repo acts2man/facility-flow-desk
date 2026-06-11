@@ -196,6 +196,21 @@ const FUNCTION_ROUTES = {
     }),
   },
 
+  // swap_resident_bed_assignments(p_pairs jsonb, p_dry_run boolean) returns jsonb
+  // { results: [...], error }. Same-facility bed swap (NOT a transfer; no billing
+  // effect). Call site (SwapBedsModal) sends { pairs:[{resident_a_id,resident_b_id}],
+  // dry_run } in a two-step flow: dry_run:true preview (status would_swap) then
+  // dry_run:false commit (status swapped). p_dry_run uses `?? true` so an EXPLICIT
+  // false (the real commit) passes through unchanged — only a missing/undefined
+  // flag falls back to the safe true default.
+  swapResidentBedAssignments: {
+    rpc: 'swap_resident_bed_assignments',
+    args: (p = {}) => ({
+      p_pairs: p.pairs,
+      p_dry_run: p.dry_run ?? true,
+    }),
+  },
+
   // fire_pcp_alert(p_pcp_choice text, p_resident_id uuid, p_res_name text,
   //   p_pcp_override_reason text, p_cheema_appt_date date, p_cheema_appt_time text,
   //   p_pcp_appointment_date date, p_pcp_appointment_time text,
