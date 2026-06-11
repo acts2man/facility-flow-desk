@@ -38,6 +38,19 @@ const IN_DISCUSSION_STATUSES = ["in_discussion","meeting_scheduled","site_assess
 
 const EMPTY_FORM = { name:"", address:"", city:"", state:"CA", zip:"", phone:"", facility_number:"", licensee_name:"", contact_person:"", contact_email:"", capacity:"", priority:"medium", languages_spoken:[] };
 
+// Hoisted to MODULE SCOPE so its component identity is stable across AddDialog
+// re-renders. Previously this lived inside AddDialog, so every keystroke (which
+// calls setForm) redefined it with a fresh identity, remounting the input and
+// dropping focus after a single character. State/handlers are passed in as props.
+function BedLeaseField({ name, label, type = "text", placeholder, form, setForm, errors, setErrors }) {
+  return (
+    <div>
+      <Label className="text-xs mb-1 block">{label}{errors[name] && <span className="text-red-500 ml-1">*</span>}</Label>
+      <Input type={type} value={form[name]} onChange={e => { setForm(p => ({ ...p, [name]: e.target.value })); setErrors(p => ({ ...p, [name]: "" })); }} placeholder={placeholder} className={`h-8 text-sm ${errors[name] ? "border-red-400" : ""}`} />
+    </div>
+  );
+}
+
 function AddDialog({ onClose }) {
   const qc = useQueryClient();
   const [form, setForm] = useState(EMPTY_FORM);
@@ -74,27 +87,20 @@ function AddDialog({ onClose }) {
     setForm(p => ({ ...p, languages_spoken: p.languages_spoken.includes(lang) ? p.languages_spoken.filter(l => l !== lang) : [...p.languages_spoken, lang] }));
   }
 
-  function F({ name, label, type = "text", placeholder }) {
-    return (
-      <div>
-        <Label className="text-xs mb-1 block">{label}{errors[name] && <span className="text-red-500 ml-1">*</span>}</Label>
-        <Input type={type} value={form[name]} onChange={e => { setForm(p => ({ ...p, [name]: e.target.value })); setErrors(p => ({ ...p, [name]: "" })); }} placeholder={placeholder} className={`h-8 text-sm ${errors[name] ? "border-red-400" : ""}`} />
-      </div>
-    );
-  }
+  const fieldProps = { form, setForm, errors, setErrors };
 
   return (
     <Dialog open onOpenChange={onClose}>
       <DialogContent className="max-w-2xl">
         <DialogHeader><DialogTitle>Add Bed Lease Facility</DialogTitle></DialogHeader>
         <div className="grid grid-cols-2 gap-4 py-2 max-h-[70vh] overflow-y-auto">
-          <div className="col-span-2"><F name="name" label="Facility Name *" /></div>
-          <div className="col-span-2"><F name="address" label="Address *" /></div>
-          <F name="city" label="City *" /><F name="state" label="State *" />
-          <F name="zip" label="Zip *" /><F name="phone" label="Phone *" />
-          <F name="facility_number" label="Facility Number (License) *" /><F name="licensee_name" label="Licensee Name" />
-          <F name="contact_person" label="Contact Person" /><F name="contact_email" label="Contact Email" type="email" />
-          <F name="capacity" label="Capacity" type="number" />
+          <div className="col-span-2"><BedLeaseField name="name" label="Facility Name *" {...fieldProps} /></div>
+          <div className="col-span-2"><BedLeaseField name="address" label="Address *" {...fieldProps} /></div>
+          <BedLeaseField name="city" label="City *" {...fieldProps} /><BedLeaseField name="state" label="State *" {...fieldProps} />
+          <BedLeaseField name="zip" label="Zip *" {...fieldProps} /><BedLeaseField name="phone" label="Phone *" {...fieldProps} />
+          <BedLeaseField name="facility_number" label="Facility Number (License) *" {...fieldProps} /><BedLeaseField name="licensee_name" label="Licensee Name" {...fieldProps} />
+          <BedLeaseField name="contact_person" label="Contact Person" {...fieldProps} /><BedLeaseField name="contact_email" label="Contact Email" type="email" {...fieldProps} />
+          <BedLeaseField name="capacity" label="Capacity" type="number" {...fieldProps} />
           <div>
             <Label className="text-xs mb-1 block">Priority</Label>
             <Select value={form.priority} onValueChange={v => setForm(p => ({ ...p, priority: v }))}>
