@@ -14,7 +14,7 @@ import { differenceInDays, parseISO } from "date-fns";
  * Special handling for "finance" category: computes count from invoices, transactions, collections
  */
 export default function AlertBadge({ category = null, showZero = false }) {
-  const { user } = useAuth();
+  const { user, functionalRole } = useAuth();
   const isAdmin = user?.role === "admin";
   const today = new Date();
   const queryClient = useQueryClient();
@@ -71,7 +71,7 @@ export default function AlertBadge({ category = null, showZero = false }) {
       if (category) queryFilter.alert_domain = category;
       const all = await base44.entities.SystemAlert.filter(queryFilter);
       if (isAdmin) return all;
-      return all.filter(a => !a.assigned_role || a.assigned_role === user?.role);
+      return all.filter(a => !a.assigned_role || a.assigned_role === functionalRole);
     },
     staleTime: 5000,
   });
