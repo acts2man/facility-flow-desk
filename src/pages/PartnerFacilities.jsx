@@ -25,6 +25,31 @@ function validate(form) {
   return e;
 }
 
+// Hoisted to MODULE SCOPE so its component identity is stable across
+// PartnerDialog re-renders. Previously this lived inside PartnerDialog, so every
+// keystroke (which calls setForm) redefined it with a fresh identity, remounting
+// the input and dropping focus after a single character. State/handlers are
+// passed in as props.
+function PartnerField({ name, label, type = "text", rows, form, setForm, errors, setErrors }) {
+  const err = errors[name];
+  const onChange = (e) => {
+    const { value } = e.target;
+    setForm(p => ({ ...p, [name]: value }));
+    setErrors(p => ({ ...p, [name]: "" }));
+  };
+  return (
+    <div>
+      <Label className="text-xs mb-1 block">{label}{err && <span className="text-red-500 ml-1">*</span>}</Label>
+      {rows ? (
+        <textarea rows={rows} value={form[name] || ""} onChange={onChange} className={`w-full rounded-md border px-3 py-2 text-sm resize-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${err ? "border-red-400" : "border-input"}`} />
+      ) : (
+        <Input type={type} value={form[name] || ""} onChange={onChange} className={`h-8 text-sm ${err ? "border-red-400" : ""}`} />
+      )}
+      {err && <p className="text-xs text-red-500 mt-0.5">{err}</p>}
+    </div>
+  );
+}
+
 function PartnerDialog({ partner, onClose }) {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -45,34 +70,21 @@ function PartnerDialog({ partner, onClose }) {
     saveMutation.mutate();
   }
 
-  function F({ name, label, type = "text", rows }) {
-    const err = errors[name];
-    return (
-      <div>
-        <Label className="text-xs mb-1 block">{label}{err && <span className="text-red-500 ml-1">*</span>}</Label>
-        {rows ? (
-          <textarea rows={rows} value={form[name] || ""} onChange={e => { setForm(p => ({ ...p, [name]: e.target.value })); setErrors(p => ({ ...p, [name]: "" })); }} className={`w-full rounded-md border px-3 py-2 text-sm resize-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring ${err ? "border-red-400" : "border-input"}`} />
-        ) : (
-          <Input type={type} value={form[name] || ""} onChange={e => { setForm(p => ({ ...p, [name]: e.target.value })); setErrors(p => ({ ...p, [name]: "" })); }} className={`h-8 text-sm ${err ? "border-red-400" : ""}`} />
-        )}
-        {err && <p className="text-xs text-red-500 mt-0.5">{err}</p>}
-      </div>
-    );
-  }
+  const fieldProps = { form, setForm, errors, setErrors };
 
   return (
     <Dialog open onOpenChange={onClose}>
       <DialogContent className="max-w-3xl">
         <DialogHeader><DialogTitle>{partner?.id ? "Edit Partner Facility" : "Add Partner Facility"}</DialogTitle></DialogHeader>
         <div className="grid grid-cols-2 gap-4 py-2 max-h-[70vh] overflow-y-auto">
-          <div className="col-span-2"><F name="partner_facility_name" label="Facility Name *" /></div>
-          <div className="col-span-2"><F name="address" label="Address *" rows={2} /></div>
-          <F name="license_number" label="License Number *" />
-          <F name="monthly_lease_rate" label="Monthly Lease Rate ($/bed/month)" type="number" />
-          <F name="contact_name" label="Contact Person" />
-          <F name="contact_phone" label="Contact Phone" />
-          <div className="col-span-2"><F name="contact_email" label="Contact Email" type="email" /></div>
-          <div className="col-span-2"><F name="notes" label="Notes" rows={3} /></div>
+          <div className="col-span-2"><PartnerField name="partner_facility_name" label="Facility Name *" {...fieldProps} /></div>
+          <div className="col-span-2"><PartnerField name="address" label="Address *" rows={2} {...fieldProps} /></div>
+          <PartnerField name="license_number" label="License Number *" {...fieldProps} />
+          <PartnerField name="monthly_lease_rate" label="Monthly Lease Rate ($/bed/month)" type="number" {...fieldProps} />
+          <PartnerField name="contact_name" label="Contact Person" {...fieldProps} />
+          <PartnerField name="contact_phone" label="Contact Phone" {...fieldProps} />
+          <div className="col-span-2"><PartnerField name="contact_email" label="Contact Email" type="email" {...fieldProps} /></div>
+          <div className="col-span-2"><PartnerField name="notes" label="Notes" rows={3} {...fieldProps} /></div>
           <div className="col-span-2 flex items-center gap-3">
             <Switch checked={!!form.active} onCheckedChange={v => setForm(p => ({ ...p, active: v }))} id="active-sw" />
             <label htmlFor="active-sw" className="text-sm">{form.active ? "Active" : "Inactive"} — inactive facilities won't appear in dropdowns</label>
