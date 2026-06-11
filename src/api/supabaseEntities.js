@@ -332,9 +332,26 @@ const ENTITY_FIELD_MAP = {
 };
 
 // Apply a table's outbound write mapping (identity if none defined).
+//
+// First strip the read-only timestamp aliases the adapter injects on READ
+// (created_date <- created_at, updated_date <- updated_at). By convention these
+// are NEVER real Supabase columns, so any write payload that echoes a
+// previously-read row back — e.g. the SecurityAlerts edit modal sending the
+// whole record on update — must not carry them, or Supabase rejects the write
+// with "Could not find the 'created_date' column ... in the schema cache".
+// created_at / updated_at stay server-managed; we never derive them from these.
+// Applies to every table (create / update / bulkCreate all route through here),
+// then the per-entity mapWrite (if any) runs on the sanitized payload.
 export function mapEntityWrite(table, data) {
+  let out = data;
+  if (out && typeof out === "object" && !Array.isArray(out)
+      && ("created_date" in out || "updated_date" in out)) {
+    out = { ...out };
+    delete out.created_date;
+    delete out.updated_date;
+  }
   const m = ENTITY_FIELD_MAP[table];
-  return m && m.mapWrite ? m.mapWrite(data) : data;
+  return m && m.mapWrite ? m.mapWrite(out) : out;
 }
 
 // Apply a table's inbound read mapping to a single row (identity if none).
