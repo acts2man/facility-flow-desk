@@ -9,6 +9,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
+import { useAuth } from "@/lib/AuthContext";
+import { canManageSensitiveResidentData } from "@/lib/permissions";
 
 export const ALERT_TYPE_CONFIG = {
   food_med_allergy: { label: "Food/Med Allergy", color: "bg-red-500 text-white" },
@@ -30,6 +32,11 @@ const EMPTY = {
 export default function ResidentAlertsTab({ residentId, residentName }) {
   const qc = useQueryClient();
   const { toast } = useToast();
+  // Permission gate uses the REAL identity, never the impersonated one.
+  // Editing/deleting/deactivating existing alerts is admin/management-only;
+  // adding an alert stays open to all (e.g. caregivers flagging an observation).
+  const { actualUser, actualFunctionalRole } = useAuth();
+  const canManage = canManageSensitiveResidentData(actualFunctionalRole, actualUser?.role);
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({ ...EMPTY });
   const [editingId, setEditingId] = useState(null);
@@ -143,12 +150,14 @@ export default function ResidentAlertsTab({ residentId, residentName }) {
                     {alert.end_date ? ` → ${format(new Date(alert.end_date), "MMM d, yyyy")}` : " (indefinite)"}
                   </p>
                 </div>
-                <div className="flex gap-1">
-                  <Button variant="ghost" size="sm" onClick={() => openEdit(alert)}>Edit</Button>
-                  <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => deleteMutation.mutate(alert.id)}>
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </Button>
-                </div>
+                {canManage && (
+                  <div className="flex gap-1">
+                    <Button variant="ghost" size="sm" onClick={() => openEdit(alert)}>Edit</Button>
+                    <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => deleteMutation.mutate(alert.id)}>
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </Button>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -167,9 +176,11 @@ export default function ResidentAlertsTab({ residentId, residentName }) {
                   <div className="flex-1 min-w-0">
                     <p className="text-sm text-muted-foreground">{alert.label}</p>
                   </div>
-                  <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => deleteMutation.mutate(alert.id)}>
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </Button>
+                  {canManage && (
+                    <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => deleteMutation.mutate(alert.id)}>
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </Button>
+                  )}
                 </div>
               );
             })}
