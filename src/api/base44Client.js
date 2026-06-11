@@ -459,6 +459,9 @@ const FUNCTION_ROUTES = {
   // through as the edge function body.
   crmSendMessage: { edge: "crm-send-messages" },
   getCommunicationAttachmentUrl: { edge: "get-communication-attachment-url" },
+
+  // mark_thread_read(p_thread_id uuid) — per-user thread read-state upsert.
+  markThreadRead: { rpc: 'mark_thread_read', args: (p = {}) => ({ p_thread_id: p.thread_id }) },
 };
 
 // Backend functions: route known names to a Supabase RPC; fail LOUD on the
