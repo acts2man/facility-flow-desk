@@ -142,6 +142,8 @@ const KNOWN_TABLES = new Set([
   "system_alert",
   "medication",
   "medication_log",
+  "assessment_schedule",
+  "placement_decision",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
