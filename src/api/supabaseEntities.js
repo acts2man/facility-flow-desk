@@ -133,6 +133,9 @@ const KNOWN_TABLES = new Set([
   "health_flag",
   "resident_health_flag",
   "resident_alert",
+  "budget_alert",
+  "insurance_alert",
+  "security_alert",
   "lic602_record",
   "lic603_record",
   "lic625_record",
@@ -275,6 +278,11 @@ const ENTITY_FIELD_MAP = {
   health_flag: exposeCreatedDate,
   resident_health_flag: exposeCreatedDate,
   resident_alert: exposeCreatedDate,
+  // Alert-engine tables: BudgetAlertsList / InsuranceAlertsBanner / SecurityAlerts
+  // sort/read by created_date; columns are created_at. Mirrors resident_alert.
+  budget_alert: exposeCreatedDate,
+  insurance_alert: exposeCreatedDate,
+  security_alert: exposeCreatedDate,
   // Compliance LIC records: LIC602/603/625Section pick the latest record by
   // sorting on a `created_date` PROPERTY of each row; the column is created_at,
   // so expose it on read. (The global FIELD_ALIASES only rewrites inbound
