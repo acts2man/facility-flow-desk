@@ -458,6 +458,7 @@ const FUNCTION_ROUTES = {
   // body_html / subject / cc / bcc / attachment_urls) is passed straight
   // through as the edge function body.
   crmSendMessage: { edge: "crm-send-messages" },
+  getCommunicationAttachmentUrl: { edge: "get-communication-attachment-url" },
 };
 
 // Backend functions: route known names to a Supabase RPC; fail LOUD on the
