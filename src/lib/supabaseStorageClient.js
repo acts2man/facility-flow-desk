@@ -10,8 +10,6 @@
 
 import { supabase } from '@/lib/supabaseClient';
 
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || window.env?.SUPABASE_URL;
-
 // Backend-function name -> Supabase bucket. Lets existing call sites keep
 // passing the old function name while the upload goes straight to Storage.
 const FN_BUCKET_MAP = {
@@ -41,17 +39,16 @@ export const BUCKETS = {
 };
 
 /**
- * Generate public Supabase URL for a file
+ * Generate public Supabase URL for a file.
+ * Derives the URL from the live client (the same project the app actually
+ * connects to) rather than a VITE_SUPABASE_URL env var that isn't set in this
+ * app — the old env-var path returned '' and silently dropped file links.
  * @param {string} bucket - Bucket name (use BUCKETS constants)
  * @param {string} filePath - Full file path within bucket
  * @returns {string} Public URL
  */
 export function getPublicFileUrl(bucket, filePath) {
-  if (!SUPABASE_URL) {
-    console.error('[supabaseStorageClient] SUPABASE_URL not configured');
-    return '';
-  }
-  return `${SUPABASE_URL}/storage/v1/object/public/${bucket}/${filePath}`;
+  return supabase.storage.from(bucket).getPublicUrl(filePath).data.publicUrl;
 }
 
 /**
@@ -280,7 +277,13 @@ export async function uploadCommunicationAttachment(file) {
     console.warn('[supabaseStorageClient] attachment upload reported an error but the object exists; continuing.', error);
   }
 
-  return { file_url: getPublicFileUrl(bucket, path) };
+  const file_url = getPublicFileUrl(bucket, path);
+  // A blank URL would let the attachment be silently dropped downstream
+  // (filter(a => a.url) -> omitted attachment_urls). Fail loud instead.
+  if (!file_url) {
+    throw new Error('[supabaseStorageClient] Uploaded attachment but resolved an empty public URL');
+  }
+  return { file_url };
 }
 
 export default {
