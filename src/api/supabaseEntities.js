@@ -149,6 +149,7 @@ const KNOWN_TABLES = new Set([
   "placement_decision",
   "pre_assessment",
   "llc_audit_log",
+  "in_person_assessment",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
