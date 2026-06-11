@@ -49,15 +49,17 @@ export default function LLCFacilityExport() {
   });
 
   const { data: facilities = [], isLoading: loadingFacilities } = useQuery({
-    queryKey: ["facility-directory-export"],
-    queryFn: () => base44.entities.FacilityDirectory.list("home_number", 1000),
+    queryKey: ["facility-export-all"],
+    queryFn: () => base44.entities.Facility.list("home_number", 1000),
   });
 
   const loading = loadingLLCs || loadingFacilities;
 
-  // Build LLC lookup by system ID
-  const llcById = useMemo(
-    () => Object.fromEntries(llcs.map((l) => [l.id, l])),
+  // Build LLC lookup keyed on the LLC CODE (llc_id, e.g. "LLC-0001"). Live
+  // facilities link via Facility.llc_id, which is the code — NOT the LLC system
+  // UUID. (Keying on l.id would leave every facility unmatched -> "Unknown LLC".)
+  const llcByCode = useMemo(
+    () => Object.fromEntries(llcs.filter((l) => l.llc_id).map((l) => [l.llc_id, l])),
     [llcs]
   );
 
@@ -69,17 +71,19 @@ export default function LLCFacilityExport() {
         return true;
       })
       .map((f) => {
-        const llc = llcById[f.parent_llc_id] || {};
+        const llc = llcByCode[f.llc_id] || {};
         // home_number: strip any leading "#" if present
         const homeNum = (f.home_number || "").replace(/^#/, "").trim();
+        // facility name: strip the UI-only "#NN " prefix for a clean export name
+        const cleanName = (f.name || "").replace(/^#\d+\s*/, "").trim();
         return {
-          llc_display_name: llc.name || f.parent_llc_name || "",
-          llc_legal_name: llc.name || f.parent_llc_name || "",
+          llc_display_name: llc.name || "",
+          llc_legal_name: llc.name || "",
           llc_id: llc.llc_id || f.llc_id || "",
-          facility_name: f.facility_name || "",
+          facility_name: cleanName,
           home_number: homeNum,
           facility_id: f.id || "",
-          facility_address: f.full_site_address || "",
+          facility_address: f.address || "",
           care_home_license_number: f.care_home_license_number || "",
           facility_active: "TRUE",
         };
@@ -93,7 +97,7 @@ export default function LLCFacilityExport() {
         if (!isNaN(na) && !isNaN(nb)) return na - nb;
         return (a.home_number || "").localeCompare(b.home_number || "");
       });
-  }, [facilities, llcById]);
+  }, [facilities, llcByCode]);
 
   const handleExport = () => {
     downloadCSV(rows);
@@ -212,7 +216,7 @@ export default function LLCFacilityExport() {
               <Card>
                 <CardContent className="py-12 flex flex-col items-center gap-3">
                   <AlertTriangle className="w-8 h-8 text-amber-500" />
-                  <p className="text-sm text-muted-foreground">No active facilities found. Check that FacilityDirectory records have status = active.</p>
+                  <p className="text-sm text-muted-foreground">No active facilities found. Check that Facility records have status = active.</p>
                 </CardContent>
               </Card>
             )}
