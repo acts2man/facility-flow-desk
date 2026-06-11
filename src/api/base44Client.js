@@ -254,6 +254,35 @@ const FUNCTION_ROUTES = {
     }),
   },
 
+  // fire_activation_incomplete_alert(p_resident_id uuid, p_resident_name text)
+  //   returns jsonb. Call site (ActivationWizard) passes { resident_id,
+  //   resident_name }. No dry-run param — this only inserts an alert row, so it
+  //   always executes.
+  fireActivationIncompleteAlert: {
+    rpc: 'fire_activation_incomplete_alert',
+    args: (p = {}) => ({
+      p_resident_id: p.resident_id,
+      p_resident_name: p.resident_name,
+    }),
+  },
+
+  // trigger_unposted_funds_alert(p_payment_id uuid, p_llc_id, p_resident_id uuid,
+  //   p_amount numeric, p_invoice_id uuid, p_facility_id uuid) returns jsonb.
+  //   Call sites (PostPaymentDialog / PostPaymentSplitDialog / MobilePostPayment)
+  //   pass { payment_id, llc_id, resident_id, amount, invoice_id, facility_id }.
+  //   No dry-run param — this only inserts an alert row, so it always executes.
+  triggerUnpositedFundsAlert: {
+    rpc: 'trigger_unposted_funds_alert',
+    args: (p = {}) => ({
+      p_payment_id: p.payment_id,
+      p_llc_id: p.llc_id,
+      p_resident_id: p.resident_id,
+      p_amount: p.amount,
+      p_invoice_id: p.invoice_id,
+      p_facility_id: p.facility_id,
+    }),
+  },
+
   // log_collection_effort(p_case_id, p_method, p_outcome, p_amount_collected,
   //   p_promised_amount, p_follow_up_date, p_contact_name, p_performed_by,
   //   p_invoice_id, p_notes, p_contact_date, p_dry_run). Call sites pass
