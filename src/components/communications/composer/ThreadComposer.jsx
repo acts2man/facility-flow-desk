@@ -5,6 +5,7 @@ import { useAuth, useReadOnlyMode } from "@/lib/AuthContext";
 import { READ_ONLY_MESSAGE } from "@/components/ReadOnlyTooltip";
 import { getDepartmentEmailConfig } from "@/lib/departmentEmailConfig";
 import { useDraftAutoSave } from "@/lib/useDraftAutoSave";
+import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 import {
   Send, Loader2, Mail, MessageSquare, SquarePen, Paperclip,
   Image as ImageIcon, Sparkles,
@@ -388,7 +389,7 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
     setAttachments(prev => [...prev, ...placeholders]);
     await Promise.all(files.map(async (file, i) => {
       try {
-        const { file_url } = await base44.integrations.Core.UploadFile({ file });
+        const { file_url } = await uploadCommunicationAttachment(file);
         setAttachments(prev => {
           const next = [...prev];
           const prevItem = next[startIdx + i] || {};

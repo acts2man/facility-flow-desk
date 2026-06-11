@@ -31,6 +31,9 @@ export const BUCKETS = {
   // Audio & Media
   IVR_AUDIO: 'ivr-audio',                    // Telnyx IVR welcome/menu audio
   CALL_RECORDINGS: 'call-recordings',        // Call recordings from Telnyx
+
+  // Communications
+  COMMUNICATION_ATTACHMENTS: 'communication-attachments', // Email/SMS attachments
 };
 
 /**
