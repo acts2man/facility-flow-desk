@@ -72,6 +72,9 @@ const ENTITY_ALIASES = {
   LIC625Alert: "lic625_alert",
   ComplianceTask: "compliance_task",
   IncidentReport: "incident_report",
+  // LLC change/audit history. snakeCase('LLCAuditLog') collapses the LLCA
+  // acronym run to "llcaudit_log" (only the t->L boundary splits), so pin it.
+  LLCAuditLog: "llc_audit_log",
 };
 
 // Resolve a Base44 entity name to its Supabase table: alias first, else snake.
@@ -145,6 +148,7 @@ const KNOWN_TABLES = new Set([
   "assessment_schedule",
   "placement_decision",
   "pre_assessment",
+  "llc_audit_log",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
