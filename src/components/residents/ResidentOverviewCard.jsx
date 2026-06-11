@@ -14,6 +14,8 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useQueryClient } from "@tanstack/react-query";
+import { useAuth } from "@/lib/AuthContext";
+import { canManageSensitiveResidentData } from "@/lib/permissions";
 
 const RP_RELATIONSHIPS = [
   { value: "conservator", label: "Conservator" },
@@ -46,6 +48,11 @@ function InfoRow({ icon: IconComponent, label, value }) {
 }
 
 export default function ResidentOverviewCard({ resident, activeFacility, activeRoom, activeBed, activeAssignment, activeBillingProfile }) {
+  // Permission gate uses the REAL identity, never the impersonated one.
+  // Editing PCP status/appointment/override is admin/management-only (incl.
+  // RSC); the read-only PCP display stays visible to everyone.
+  const { actualUser, actualFunctionalRole } = useAuth();
+  const canManage = canManageSensitiveResidentData(actualFunctionalRole, actualUser?.role);
   const [editRPOpen, setEditRPOpen] = useState(false);
   const [editPCPOpen, setEditPCPOpen] = useState(false);
   const [editCINOpen, setEditCINOpen] = useState(false);
@@ -270,26 +277,28 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
               <Stethoscope className="w-3.5 h-3.5 text-violet-700" />
               <p className="text-sm font-bold text-violet-900 uppercase tracking-wide">Primary Care Physician (PCP)</p>
             </div>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-6 px-2 text-xs text-violet-700 hover:text-violet-900"
-              onClick={() => {
-                setPcpForm({
-                  pcp_status: resident.pcp_status || (resident.cheema_pcp ? "cheema" : null),
-                  cheema_appt_date: resident.cheema_appt_date || "",
-                  cheema_appt_time: resident.cheema_appt_time || "",
-                  current_pcp_name: resident.current_pcp_name || "",
-                  current_pcp_phone: resident.current_pcp_phone || "",
-                  pcp_appointment_date: resident.pcp_appointment_date || "",
-                  pcp_appointment_time: resident.pcp_appointment_time || "",
-                  pcp_override_reason: resident.pcp_override_reason || "",
-                });
-                setEditPCPOpen(true);
-              }}
-            >
-              <Pencil className="w-3 h-3 mr-1" />Edit
-            </Button>
+            {canManage && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-6 px-2 text-xs text-violet-700 hover:text-violet-900"
+                onClick={() => {
+                  setPcpForm({
+                    pcp_status: resident.pcp_status || (resident.cheema_pcp ? "cheema" : null),
+                    cheema_appt_date: resident.cheema_appt_date || "",
+                    cheema_appt_time: resident.cheema_appt_time || "",
+                    current_pcp_name: resident.current_pcp_name || "",
+                    current_pcp_phone: resident.current_pcp_phone || "",
+                    pcp_appointment_date: resident.pcp_appointment_date || "",
+                    pcp_appointment_time: resident.pcp_appointment_time || "",
+                    pcp_override_reason: resident.pcp_override_reason || "",
+                  });
+                  setEditPCPOpen(true);
+                }}
+              >
+                <Pencil className="w-3 h-3 mr-1" />Edit
+              </Button>
+            )}
           </div>
 
           {/* No PCP status yet */}
@@ -312,10 +321,12 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
               ) : (
                 <div className="flex items-center justify-between">
                   <span className="text-sm font-semibold text-destructive">⚠ Appointment not yet scheduled</span>
-                  <Button size="sm" variant="outline" className="h-6 text-xs border-destructive text-destructive hover:bg-destructive/10"
-                    onClick={() => { setPcpForm({ pcp_status: "cheema", cheema_appt_date: "", cheema_appt_time: "", current_pcp_name: "", current_pcp_phone: "", pcp_appointment_date: "", pcp_appointment_time: "", pcp_override_reason: "", pcp_override_reason_category: "", pcp_override_expires_at: "" }); setEditPCPOpen(true); }}>
-                    Schedule
-                  </Button>
+                  {canManage && (
+                    <Button size="sm" variant="outline" className="h-6 text-xs border-destructive text-destructive hover:bg-destructive/10"
+                      onClick={() => { setPcpForm({ pcp_status: "cheema", cheema_appt_date: "", cheema_appt_time: "", current_pcp_name: "", current_pcp_phone: "", pcp_appointment_date: "", pcp_appointment_time: "", pcp_override_reason: "", pcp_override_reason_category: "", pcp_override_expires_at: "" }); setEditPCPOpen(true); }}>
+                      Schedule
+                    </Button>
+                  )}
                 </div>
               )}
               <div><span className="text-xs text-muted-foreground block">Transportation</span>
@@ -381,10 +392,12 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
                 <span className="text-sm text-foreground">{resident.pcp_override_by}</span></div>}
               {resident.pcp_override_date && <div><span className="text-xs text-muted-foreground block">Recorded</span>
                 <span className="text-sm text-foreground">{format(new Date(resident.pcp_override_date), "MMM d, yyyy")}</span></div>}
-              <Button size="sm" className="w-full mt-1 bg-primary hover:bg-primary/90 text-xs"
-                onClick={() => { setPcpForm({ pcp_status: "cheema", cheema_appt_date: "", cheema_appt_time: "", current_pcp_name: "", current_pcp_phone: "", pcp_appointment_date: "", pcp_appointment_time: "", pcp_override_reason: "", pcp_override_reason_category: "", pcp_override_expires_at: "" }); setEditPCPOpen(true); }}>
-                Schedule Appointment
-              </Button>
+              {canManage && (
+                <Button size="sm" className="w-full mt-1 bg-primary hover:bg-primary/90 text-xs"
+                  onClick={() => { setPcpForm({ pcp_status: "cheema", cheema_appt_date: "", cheema_appt_time: "", current_pcp_name: "", current_pcp_phone: "", pcp_appointment_date: "", pcp_appointment_time: "", pcp_override_reason: "", pcp_override_reason_category: "", pcp_override_expires_at: "" }); setEditPCPOpen(true); }}>
+                  Schedule Appointment
+                </Button>
+              )}
             </div>
           )}
         </div>
