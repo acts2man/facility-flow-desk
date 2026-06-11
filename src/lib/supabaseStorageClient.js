@@ -257,6 +257,11 @@ export async function uploadFileToSupabase(file, functionName, additionalParams 
 export async function uploadCommunicationAttachment(file) {
   if (!file) throw new Error('No file provided');
 
+  const MAX_BYTES = 20 * 1024 * 1024; // 20 MB — keeps emails under recipient mail-server caps
+  if (file && file.size > MAX_BYTES) {
+    throw new Error(`That file is ${(file.size / 1024 / 1024).toFixed(1)} MB. Max is 20 MB — larger attachments get rejected by email providers.`);
+  }
+
   const bucket = BUCKETS.COMMUNICATION_ATTACHMENTS;
   const safeFileName = (file.name || 'file').replace(/[^a-zA-Z0-9._-]/g, '_');
   const path = `attachments/${Date.now()}-${safeFileName}`;
