@@ -7,9 +7,17 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useAuth } from "@/lib/AuthContext";
+import { canManageSensitiveResidentData } from "@/lib/permissions";
 
 export default function HealthFlagsSection({ residentId }) {
   const qc = useQueryClient();
+  // Permission gate uses the REAL identity, never the impersonated one.
+  // Admin/management may create catalog flag TYPES and remove a flag from a
+  // resident; assigning an existing flag stays open (e.g. caregivers flagging
+  // an observation).
+  const { actualUser, actualFunctionalRole } = useAuth();
+  const canManage = canManageSensitiveResidentData(actualFunctionalRole, actualUser?.role);
   const [addOpen, setAddOpen] = useState(false);
   const [newFlagName, setNewFlagName] = useState("");
 
@@ -70,9 +78,11 @@ export default function HealthFlagsSection({ residentId }) {
         {residentFlags.map(rf => (
           <Badge key={rf.id} variant="outline" className="bg-red-50 text-red-700 border-red-200 gap-1 pr-1">
             {rf.health_flag_name || rf.health_flag_id}
-            <button onClick={() => removeFlagMutation.mutate(rf.id)} className="ml-0.5 hover:text-red-900 rounded-full">
-              <X className="w-3 h-3" />
-            </button>
+            {canManage && (
+              <button onClick={() => removeFlagMutation.mutate(rf.id)} className="ml-0.5 hover:text-red-900 rounded-full">
+                <X className="w-3 h-3" />
+              </button>
+            )}
           </Badge>
         ))}
         <Button size="sm" variant="ghost" className="h-6 text-xs text-muted-foreground" onClick={() => setAddOpen(true)}>
@@ -97,15 +107,17 @@ export default function HealthFlagsSection({ residentId }) {
                 </div>
               </div>
             )}
-            <div>
-              <Label>Or create new flag</Label>
-              <div className="flex gap-2 mt-1">
-                <Input placeholder="e.g. Fall Risk" value={newFlagName} onChange={e => setNewFlagName(e.target.value)} />
-                <Button onClick={() => createAndAddFlagMutation.mutate()} disabled={!newFlagName.trim() || createAndAddFlagMutation.isPending}>
-                  Add
-                </Button>
+            {canManage && (
+              <div>
+                <Label>Or create new flag</Label>
+                <div className="flex gap-2 mt-1">
+                  <Input placeholder="e.g. Fall Risk" value={newFlagName} onChange={e => setNewFlagName(e.target.value)} />
+                  <Button onClick={() => createAndAddFlagMutation.mutate()} disabled={!newFlagName.trim() || createAndAddFlagMutation.isPending}>
+                    Add
+                  </Button>
+                </div>
               </div>
-            </div>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setAddOpen(false)}>Close</Button>
