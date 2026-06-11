@@ -211,6 +211,27 @@ const FUNCTION_ROUTES = {
     }),
   },
 
+  // update_llc_details(p_record_id uuid, p_legal_name, p_ein, p_license_number,
+  //   p_pending_license_change bool, p_change_notes, p_effective_date date)
+  //   returns jsonb { success, audit_entries_created, error }. Updates the LLC
+  //   row (name/ein/ccld/pending_license_change) and writes llc_audit_log rows.
+  //   Call site (LLCEditDialog) reads res.data.success / .audit_entries_created /
+  //   .error. payload.llc_id is identifier-only and is NOT passed — the llc_id
+  //   code mutation is handled separately via a direct LLC.update in the dialog.
+  //   No dry-run param.
+  updateLLCDetails: {
+    rpc: 'update_llc_details',
+    args: (p = {}) => ({
+      p_record_id: p.record_id,
+      p_legal_name: p.legal_name,
+      p_ein: p.ein,
+      p_license_number: p.license_number,
+      p_pending_license_change: p.pending_license_change,
+      p_change_notes: p.change_notes,
+      p_effective_date: p.effective_date,
+    }),
+  },
+
   // fire_pcp_alert(p_pcp_choice text, p_resident_id uuid, p_res_name text,
   //   p_pcp_override_reason text, p_cheema_appt_date date, p_cheema_appt_time text,
   //   p_pcp_appointment_date date, p_pcp_appointment_time text,
