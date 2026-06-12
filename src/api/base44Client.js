@@ -504,6 +504,9 @@ const FUNCTION_ROUTES = {
   // list_internal_chat_users() returns { users: [...] } as jsonb; no role gate,
   // so internal chat works for every authenticated user. Read as res.data.users.
   listInternalChatUsers: { rpc: 'list_internal_chat_users', args: () => ({}) },
+  // Inbox management — bulk trash (soft delete / restore) and permanent delete.
+  bulkSetThreadDeleted: { rpc: 'bulk_set_thread_deleted', args: (p = {}) => ({ p_ids: p.ids, p_deleted: p.deleted }) },
+  bulkDeleteThreadsPermanent: { rpc: 'bulk_delete_threads_permanent', args: (p = {}) => ({ p_ids: p.ids }) },
   updateUserName: {
     rpc: 'update_user_name',
     args: (p = {}) => ({
