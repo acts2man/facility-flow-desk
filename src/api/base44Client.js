@@ -507,6 +507,9 @@ const FUNCTION_ROUTES = {
   // Inbox management — bulk trash (soft delete / restore) and permanent delete.
   bulkSetThreadDeleted: { rpc: 'bulk_set_thread_deleted', args: (p = {}) => ({ p_ids: p.ids, p_deleted: p.deleted }) },
   bulkDeleteThreadsPermanent: { rpc: 'bulk_delete_threads_permanent', args: (p = {}) => ({ p_ids: p.ids }) },
+  // Inbox management — bulk junk (spam) toggle and move-to-folder/label.
+  bulkSetThreadJunk: { rpc: 'bulk_set_thread_junk', args: (p = {}) => ({ p_ids: p.ids, p_junk: p.junk }) },
+  bulkSetThreadFolder: { rpc: 'bulk_set_thread_folder', args: (p = {}) => ({ p_ids: p.ids, p_folder: p.folder ?? null }) },
   updateUserName: {
     rpc: 'update_user_name',
     args: (p = {}) => ({
