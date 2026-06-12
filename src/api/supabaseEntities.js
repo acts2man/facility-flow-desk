@@ -86,6 +86,9 @@ const ENTITY_ALIASES = {
   // parity and to guard against future drift.
   Title22Condition: "title22_condition",
   LeadCondition: "lead_condition",
+  // Placement lead documents. snakeCase('LeadDocument') yields lead_document
+  // correctly; pin it for parity with LeadCondition and to guard against drift.
+  LeadDocument: "lead_document",
 };
 
 // Resolve a Base44 entity name to its Supabase table: alias first, else snake.
@@ -178,6 +181,7 @@ const KNOWN_TABLES = new Set([
   "billing_audit_log",
   "lead_condition",
   "title22_condition",
+  "lead_document",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
