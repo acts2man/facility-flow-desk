@@ -4,19 +4,18 @@ import { DEPARTMENT_COLORS } from "@/lib/departmentColors";
 import { getInternalDepartmentLabel } from "@/lib/departmentEmailConfig";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
 
-const ACTIVE_BG = "#E0EBFF";
-const ACTIVE_TEXT = "#1D4ED8";
+// Signature accent shared across the comms workspace (selected/active states).
+const GOLD = "#d4a23b";
 
 function UnreadBadge({ count, active }) {
   if (!count) return null;
   return (
-    <span style={{
-      display: "inline-flex", alignItems: "center", justifyContent: "center",
-      minWidth: "1.25rem", height: "1.125rem", borderRadius: "9999px",
-      background: active ? ACTIVE_TEXT : "hsl(var(--muted-foreground)/0.18)",
-      color: active ? "#fff" : "hsl(var(--foreground))",
-      fontSize: "0.625rem", fontWeight: "700", padding: "0 0.35rem", flexShrink: 0,
-    }}>
+    <span
+      className={`inline-flex items-center justify-center min-w-[1.125rem] h-[1.125rem] px-1.5 rounded-full
+        text-[10px] font-semibold leading-none tabular-nums
+        transition-colors duration-150 motion-reduce:transition-none
+        ${active ? "bg-primary text-primary-foreground" : "bg-foreground/[0.08] text-foreground/80"}`}
+    >
       {count > 99 ? "99+" : count}
     </span>
   );
@@ -24,10 +23,10 @@ function UnreadBadge({ count, active }) {
 
 function Dot({ color }) {
   return (
-    <span style={{
-      width: "0.5rem", height: "0.5rem", borderRadius: "9999px",
-      background: color, flexShrink: 0,
-    }} />
+    <span
+      className="w-2 h-2 rounded-full shrink-0 ring-1 ring-inset ring-black/5"
+      style={{ background: color }}
+    />
   );
 }
 
@@ -35,23 +34,21 @@ function NavRow({ label, icon: Icon, dotColor, active, onClick, unread }) {
   return (
     <button
       onClick={onClick}
-      style={{
-        width: "100%", display: "flex", alignItems: "center", gap: "0.625rem",
-        padding: "0.45rem 0.875rem",
-        borderRadius: "0.4rem", border: "none", cursor: "pointer", textAlign: "left",
-        background: active ? ACTIVE_BG : "transparent",
-        color: active ? ACTIVE_TEXT : "hsl(var(--foreground))",
-        fontWeight: active ? "600" : "500", fontSize: "0.8125rem",
-        transition: "background 0.1s",
-      }}
-      onMouseEnter={e => { if (!active) e.currentTarget.style.background = "hsl(var(--muted)/0.55)"; }}
-      onMouseLeave={e => { if (!active) e.currentTarget.style.background = "transparent"; }}
+      aria-current={active ? "true" : undefined}
+      className={`relative w-full h-8 flex items-center gap-2.5 pl-3.5 pr-2 rounded-md text-left text-[13px]
+        cursor-pointer transition-colors duration-150 motion-reduce:transition-none
+        ${active
+          ? "bg-primary/10 text-primary font-semibold"
+          : "text-foreground font-medium hover:bg-muted/60"}`}
     >
-      {Icon && <Icon style={{ width: "0.9375rem", height: "0.9375rem", flexShrink: 0, color: active ? ACTIVE_TEXT : "hsl(var(--muted-foreground))" }} />}
+      <span
+        aria-hidden
+        className="absolute left-1 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-full transition-colors duration-150 motion-reduce:transition-none"
+        style={{ background: active ? GOLD : "transparent" }}
+      />
+      {Icon && <Icon className={`w-[15px] h-[15px] shrink-0 ${active ? "text-primary" : "text-muted-foreground"}`} />}
       {dotColor && <Dot color={dotColor} />}
-      <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-        {label}
-      </span>
+      <span className="flex-1 truncate">{label}</span>
       <UnreadBadge count={unread} active={active} />
     </button>
   );
@@ -59,11 +56,8 @@ function NavRow({ label, icon: Icon, dotColor, active, onClick, unread }) {
 
 function SectionHeader({ label }) {
   return (
-    <div style={{ padding: "0.75rem 0.875rem 0.25rem" }}>
-      <span style={{
-        fontSize: "0.6875rem", fontWeight: "700", letterSpacing: "0.07em",
-        textTransform: "uppercase", color: "hsl(var(--muted-foreground))",
-      }}>
+    <div className="px-3 pt-4 pb-1 first:pt-2">
+      <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/90">
         {label}
       </span>
     </div>
@@ -109,10 +103,7 @@ export default function MultiDepartmentNavPanel({
   ).length;
 
   return (
-    <div style={{
-      display: "flex", flexDirection: "column", height: "100%", overflowY: "auto",
-      padding: "0.5rem 0.5rem 1rem",
-    }}>
+    <div className="flex flex-col h-full overflow-y-auto px-1.5 pt-2 pb-4">
       <SectionHeader label="My View" />
       <NavRow
         label="My Inbox"

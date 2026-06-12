@@ -2,7 +2,10 @@ import React, { useState, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
-import { Search, Star, Check, SquarePen, Plus, Paperclip, ArrowUpDown, FileText } from "lucide-react";
+import {
+  Search, Star, Check, SquarePen, Plus, Paperclip, ArrowUpDown, FileText,
+  Mail, MessageSquare, MessageCircle,
+} from "lucide-react";
 import { DEPARTMENT_COLORS, pickDepartmentColorForString, getDepartmentLabel } from "@/lib/departmentColors";
 import { getInternalCounterpartName } from "@/lib/internalChat";
 import { resolveThreadContactName } from "@/lib/contactResolution";
@@ -26,6 +29,16 @@ const INBOX_LABELS = {
   my: "My Inbox",
   team: "Team Inbox",
   internal: "Internal Chat",
+};
+
+// Signature accent shared across the comms workspace (selected states).
+const GOLD = "#d4a23b";
+
+// Display-only per-row channel glyph keyed off source_channel.
+const CHANNEL_ICONS = {
+  email: Mail,
+  sms: MessageCircle,
+  internal: MessageSquare,
 };
 
 // Drafts is wired through the SAME controlledFilterTab handshake as the
@@ -198,21 +211,32 @@ export default function GHLInboxPanel({
   const isInternalView = inboxMode === "internal" || inboxLabel === "Internal Chat";
   const showInboxEmail = (inboxMode === "my" || inboxLabel === "My Inbox") && user?.inbox_email;
 
+  // Small count chip used inside the segmented filter tabs.
+  function TabCount({ value, active }) {
+    if (!value) return null;
+    return (
+      <span
+        className={`inline-flex items-center justify-center min-w-4 h-4 px-1 rounded-full
+          text-[10px] font-semibold leading-none tabular-nums
+          transition-colors duration-150 motion-reduce:transition-none
+          ${active ? "bg-primary text-primary-foreground" : "bg-foreground/10 text-muted-foreground"}`}
+      >
+        {value > 99 ? "99+" : value}
+      </span>
+    );
+  }
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+    <div className="flex flex-col h-full overflow-hidden">
       {/* Header */}
-      <div style={{ padding: "0.875rem 1rem 0.5rem", flexShrink: 0 }}>
-        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "0.5rem" }}>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <h2 style={{ fontSize: "0.9375rem", fontWeight: "600", color: "hsl(var(--foreground))", margin: 0 }}>
+      <div className="px-4 pt-3.5 pb-2 shrink-0">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex-1 min-w-0">
+            <h2 className="m-0 text-[15px] font-semibold tracking-tight text-foreground">
               {inboxLabel || INBOX_LABELS[inboxMode] || "Inbox"}
             </h2>
             {showInboxEmail && (
-              <p style={{
-                margin: "0.125rem 0 0", fontSize: "0.6875rem",
-                color: "hsl(var(--muted-foreground))",
-                overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-              }}>
+              <p className="mt-0.5 mb-0 text-[11px] text-muted-foreground truncate">
                 {user.inbox_email}
               </p>
             )}
@@ -221,83 +245,55 @@ export default function GHLInboxPanel({
             <button
               onClick={onNewDirectMessage}
               title="New Direct Message"
-              style={{
-                display: "flex", alignItems: "center", gap: "0.25rem",
-                padding: "0.4rem 0.7rem", borderRadius: "0.4rem",
-                border: "none", background: "#111",
-                color: "#fff", fontSize: "0.75rem", fontWeight: "600", cursor: "pointer",
-                flexShrink: 0,
-              }}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md shrink-0
+                bg-foreground text-background text-xs font-semibold
+                hover:opacity-90 transition-opacity duration-150 motion-reduce:transition-none"
             >
-              <Plus style={{ width: "0.8125rem", height: "0.8125rem" }} /> New
+              <Plus className="w-[0.8125rem] h-[0.8125rem]" /> New
             </button>
           ) : onCompose && (
             <button
               onClick={onCompose}
               title="Compose new email"
-              style={{
-                display: "flex", alignItems: "center", gap: "0.25rem",
-                padding: "0.4rem 0.7rem", borderRadius: "0.4rem",
-                border: "none", background: "#111",
-                color: "#fff", fontSize: "0.75rem", fontWeight: "600", cursor: "pointer",
-                flexShrink: 0,
-              }}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md shrink-0
+                bg-foreground text-background text-xs font-semibold
+                hover:opacity-90 transition-opacity duration-150 motion-reduce:transition-none"
             >
-              <SquarePen style={{ width: "0.8125rem", height: "0.8125rem" }} /> Compose
+              <SquarePen className="w-[0.8125rem] h-[0.8125rem]" /> Compose
             </button>
           )}
         </div>
       </div>
 
       {/* Search */}
-      <div style={{ padding: "0 1rem 0.625rem", flexShrink: 0 }}>
-        <div style={{ position: "relative" }}>
-          <Search style={{
-            position: "absolute", left: "0.625rem", top: "50%", transform: "translateY(-50%)",
-            width: "0.875rem", height: "0.875rem", color: "hsl(var(--muted-foreground))", pointerEvents: "none"
-          }} />
+      <div className="px-4 pb-2.5 shrink-0">
+        <div className="relative">
+          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
           <input
             value={search}
             onChange={e => setSearch(e.target.value)}
             placeholder="Search conversations..."
-            style={{
-              width: "100%",
-              paddingLeft: "2rem", paddingRight: "0.75rem",
-              paddingTop: "0.45rem", paddingBottom: "0.45rem",
-              fontSize: "0.8125rem",
-              background: "hsl(var(--muted)/0.5)",
-              border: "1px solid hsl(var(--border))",
-              borderRadius: "0.5rem",
-              outline: "none",
-              color: "hsl(var(--foreground))",
-              boxSizing: "border-box",
-            }}
+            className="w-full h-9 box-border rounded-lg border border-border bg-muted/40
+              pl-8 pr-3 text-[13px] text-foreground placeholder:text-muted-foreground/70
+              outline-none focus:border-ring/60 focus:bg-card
+              transition-colors duration-150 motion-reduce:transition-none"
           />
         </div>
       </div>
 
       {/* Sort row — sits between Search and Tabs. Keeps the list dense by
           using a native <select> rather than a custom dropdown. */}
-      <div style={{
-        display: "flex", alignItems: "center", justifyContent: "space-between",
-        padding: "0 1rem 0.4rem", flexShrink: 0,
-      }}>
-        <span style={{ fontSize: "0.625rem", color: "hsl(var(--muted-foreground))", textTransform: "uppercase", letterSpacing: "0.06em", fontWeight: "700" }}>
+      <div className="flex items-center justify-between px-4 pb-1.5 shrink-0">
+        <span className="text-[10px] font-bold uppercase tracking-[0.06em] text-muted-foreground">
           {filtered.length} {filtered.length === 1 ? "thread" : "threads"}
         </span>
-        <div style={{ display: "flex", alignItems: "center", gap: "0.25rem" }}>
-          <ArrowUpDown style={{ width: "0.75rem", height: "0.75rem", color: "hsl(var(--muted-foreground))" }} />
+        <div className="flex items-center gap-1">
+          <ArrowUpDown className="w-3 h-3 text-muted-foreground" />
           <select
             value={sortOrder}
             onChange={e => setSortOrder(e.target.value)}
             aria-label="Sort threads"
-            style={{
-              fontSize: "0.6875rem", fontWeight: "600",
-              color: "hsl(var(--foreground))",
-              background: "transparent",
-              border: "none", outline: "none", cursor: "pointer",
-              padding: "0",
-            }}
+            className="text-[11px] font-semibold text-foreground bg-transparent border-none outline-none cursor-pointer p-0"
           >
             <option value="newest">Newest</option>
             <option value="oldest">Oldest</option>
@@ -306,82 +302,50 @@ export default function GHLInboxPanel({
         </div>
       </div>
 
-      {/* Tabs */}
-      <div style={{
-        display: "flex",
-        borderBottom: "1px solid hsl(var(--border))",
-        flexShrink: 0,
-        background: "hsl(var(--card))",
-      }}>
-        {FILTER_TABS.map(tab => {
-          const active = filterTab === tab;
-          return (
-            <button
-              key={tab}
-              onClick={() => setFilterTab(tab)}
-              title={tab}
-              style={{
-                flex: 1,
-                padding: "0.5rem 0.25rem",
-                fontSize: "0.7rem",
-                fontWeight: active ? "700" : "500",
-                color: active ? "#111" : "hsl(var(--muted-foreground))",
-                background: "transparent",
-                border: "none",
-                borderBottom: active ? "2px solid #111" : "2px solid transparent",
-                cursor: "pointer",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: "0.25rem",
-              }}
-            >
-              {tab === "Starred"
-                ? <Star style={{ width: "0.8rem", height: "0.8rem" }} />
-                : tab === "Drafts"
-                  ? <FileText style={{ width: "0.8rem", height: "0.8rem" }} />
-                  : null}
-              {tab !== "Starred" && tab}
-              {tab === "Unread" && unreadCount > 0 && (
-                <span style={{
-                  display: "inline-flex", alignItems: "center", justifyContent: "center",
-                  minWidth: "1rem", height: "1rem", borderRadius: "9999px",
-                  background: active ? "#111" : "hsl(var(--muted-foreground)/0.3)",
-                  color: active ? "#fff" : "hsl(var(--muted-foreground))",
-                  fontSize: "0.6rem", fontWeight: "700", padding: "0 0.3rem",
-                }}>
-                  {unreadCount > 99 ? "99+" : unreadCount}
-                </span>
-              )}
-              {tab === "Drafts" && draftsCount > 0 && (
-                <span style={{
-                  display: "inline-flex", alignItems: "center", justifyContent: "center",
-                  minWidth: "1rem", height: "1rem", borderRadius: "9999px",
-                  background: active ? "#111" : "hsl(var(--muted-foreground)/0.3)",
-                  color: active ? "#fff" : "hsl(var(--muted-foreground))",
-                  fontSize: "0.6rem", fontWeight: "700", padding: "0 0.3rem",
-                }}>
-                  {draftsCount > 99 ? "99+" : draftsCount}
-                </span>
-              )}
-            </button>
-          );
-        })}
+      {/* Filter tabs — segmented control */}
+      <div className="px-3 pb-2.5 border-b border-border/70 shrink-0">
+        <div className="flex items-center gap-0.5 rounded-lg bg-muted/60 p-0.5">
+          {FILTER_TABS.map(tab => {
+            const active = filterTab === tab;
+            return (
+              <button
+                key={tab}
+                onClick={() => setFilterTab(tab)}
+                title={tab}
+                aria-pressed={active}
+                className={`flex-1 h-7 inline-flex items-center justify-center gap-1 rounded-[0.4rem]
+                  text-[11px] transition-colors duration-150 motion-reduce:transition-none
+                  ${active
+                    ? "bg-card text-foreground font-semibold shadow-sm"
+                    : "text-muted-foreground font-medium hover:text-foreground"}`}
+              >
+                {tab === "Starred"
+                  ? <Star className="w-3 h-3" />
+                  : tab === "Drafts"
+                    ? <FileText className="w-3 h-3" />
+                    : null}
+                {tab !== "Starred" && tab}
+                {tab === "Unread" && <TabCount value={unreadCount} active={active} />}
+                {tab === "Drafts" && <TabCount value={draftsCount} active={active} />}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Thread list — or Drafts list when Drafts tab is active */}
       {filterTab === "Drafts" ? (
-        <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+        <div className="flex-1 min-h-0 overflow-y-auto">
           <DraftsList actualUserId={actualUserId} onOpenDraft={onOpenDraft || (() => {})} />
         </div>
       ) : (
-      <div style={{ flex: 1, overflowY: "auto" }}>
+      <div className="flex-1 overflow-y-auto">
         {isLoading ? (
-          <div style={{ display: "flex", justifyContent: "center", padding: "2rem" }}>
-            <div style={{ width: "1.25rem", height: "1.25rem", border: "2px solid hsl(var(--primary))", borderTopColor: "transparent", borderRadius: "9999px", animation: "spin 0.8s linear infinite" }} />
+          <div className="flex justify-center py-8">
+            <div className="w-5 h-5 rounded-full border-2 border-primary border-t-transparent animate-spin motion-reduce:animate-none" />
           </div>
         ) : filtered.length === 0 ? (
-          <p style={{ textAlign: "center", color: "hsl(var(--muted-foreground))", fontSize: "0.8125rem", padding: "2rem 1rem" }}>
+          <p className="text-center text-muted-foreground text-[13px] px-4 py-10">
             No conversations found
           </p>
         ) : (
@@ -403,133 +367,112 @@ export default function GHLInboxPanel({
             const deptColor = (thread.department_key && thread.inbox_type !== "personal")
               ? DEPARTMENT_COLORS[thread.department_key]
               : null;
-            // Department color owns the always-on left stripe (per spec).
-            // Selected rows swap to the gold accent so the selected state
-            // is unmistakable even on team threads where the dept color
-            // is already visible.
-            const stripeColor = isSelected
-              ? "#d4a23b"
-              : (deptColor?.bg || "transparent");
             const isReplied = thread.message_count && thread.message_count > 1 && !isUnread;
             // Schema doesn't currently expose a thread-level attachment flag;
             // we render the paperclip when one is present (truthy) and stay
             // silent otherwise. Wired up now so a future field flips the UI.
             const hasAttachment = !!(thread.has_attachment || thread.attachment_count);
+            const ChannelIcon = CHANNEL_ICONS[thread.source_channel] || null;
+            // The notch (signature accent): gold when selected, otherwise the
+            // department color on team threads — same color-coding users
+            // already scan by, rendered as a centered bookmark bar instead of
+            // a full-height hard border.
+            const notchColor = isSelected ? GOLD : (deptColor?.bg || "transparent");
 
             return (
               <div
                 key={thread.id}
                 onClick={() => onSelectThread(thread.id)}
-                style={{
-                  display: "flex",
-                  alignItems: "flex-start",
-                  gap: "0.625rem",
-                  padding: "0.75rem 0.875rem",
-                  cursor: "pointer",
-                  borderBottom: "1px solid hsl(var(--border)/0.5)",
-                  borderLeft: `3px solid ${stripeColor}`,
-                  background: isSelected ? "rgba(212,162,59,0.10)" : "transparent",
-                  minHeight: "44px",
-                  transition: "background 0.1s",
-                }}
-                onMouseEnter={e => { if (!isSelected) e.currentTarget.style.background = "hsl(var(--muted)/0.4)"; }}
-                onMouseLeave={e => { if (!isSelected) e.currentTarget.style.background = "transparent"; }}
                 aria-selected={isSelected}
+                className={`relative flex items-start gap-2.5 pl-4 pr-3 py-2.5 min-h-[68px] cursor-pointer
+                  border-b border-border/40
+                  transition-colors duration-150 motion-reduce:transition-none
+                  ${isSelected
+                    ? "bg-[#d4a23b]/10"
+                    : isUnread
+                      ? "bg-primary/[0.04] hover:bg-muted/50"
+                      : "hover:bg-muted/40"}`}
               >
-                {/* Avatar */}
-                <div style={{
-                  width: "2rem", height: "2rem", borderRadius: "9999px",
-                  display: "flex", alignItems: "center", justifyContent: "center",
-                  fontSize: "0.6875rem", fontWeight: "700",
-                  background: avatarColor.bg, color: avatarColor.text,
-                  flexShrink: 0, marginTop: "0.125rem",
-                }}>
+                {/* Notch */}
+                <span
+                  aria-hidden
+                  className="absolute left-1 top-1/2 -translate-y-1/2 w-[3px] h-5 rounded-full
+                    transition-colors duration-150 motion-reduce:transition-none"
+                  style={{ background: notchColor }}
+                />
+
+                {/* Avatar — department-tinted ring on team threads */}
+                <div
+                  className="w-9 h-9 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 mt-0.5"
+                  style={{
+                    background: avatarColor.bg,
+                    color: avatarColor.text,
+                    boxShadow: deptColor
+                      ? `0 0 0 1.5px hsl(var(--card)), 0 0 0 3px ${deptColor.bg}`
+                      : undefined,
+                  }}
+                >
                   {initials}
                 </div>
 
                 {/* Content */}
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: "0.25rem" }}>
-                    <span style={{
-                      fontSize: "0.8125rem",
-                      fontWeight: isUnread ? "700" : "500",
-                      color: isUnread ? "hsl(var(--foreground))" : "hsl(var(--muted-foreground))",
-                      overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-                      flex: 1,
-                    }}>
-                      {contactName}
-                    </span>
-                    <span style={{
-                      display: "inline-flex", alignItems: "center", gap: "0.25rem",
-                      fontSize: "0.625rem", color: "hsl(var(--muted-foreground))", flexShrink: 0,
-                    }}>
-                      {hasAttachment && (
-                        <Paperclip
-                          aria-label="Has attachments"
-                          style={{ width: "0.75rem", height: "0.75rem", opacity: 0.75 }}
-                        />
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 flex-1 min-w-0">
+                      {isUnread && (
+                        <span aria-hidden className="w-[7px] h-[7px] rounded-full bg-primary shrink-0" />
                       )}
-                      {formatTime(thread.last_message_at)}
+                      <span
+                        className={`text-[13px] truncate
+                          ${isUnread ? "font-bold text-foreground" : "font-medium text-muted-foreground"}`}
+                      >
+                        {contactName}
+                      </span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 shrink-0 text-[11px] text-muted-foreground">
+                      {ChannelIcon && (
+                        <ChannelIcon aria-hidden className="w-3 h-3 opacity-60" />
+                      )}
+                      {hasAttachment && (
+                        <Paperclip aria-label="Has attachments" className="w-3 h-3 opacity-75" />
+                      )}
+                      <span className="tabular-nums">{formatTime(thread.last_message_at)}</span>
                     </span>
                   </div>
 
                   {subject && (
-                    <p style={{
-                      margin: "0.15rem 0 0",
-                      fontSize: "0.75rem",
-                      fontWeight: isUnread ? "700" : "500",
-                      color: "hsl(var(--foreground))",
-                      overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-                    }}>
+                    <p className={`mt-0.5 mb-0 text-xs truncate
+                      ${isUnread ? "font-bold text-foreground" : "font-medium text-foreground/80"}`}
+                    >
                       {subject}
                     </p>
                   )}
 
                   {preview && (
-                    <p style={{
-                      margin: "0.1rem 0 0",
-                      fontSize: "0.6875rem",
-                      color: "hsl(var(--muted-foreground))",
-                      overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-                      lineHeight: "1.3",
-                    }}>
+                    <p className="mt-0.5 mb-0 text-[11px] leading-snug text-muted-foreground truncate">
                       {preview}
                     </p>
                   )}
 
                   {/* Meta line: Replied indicator + dept badge + inbox tag */}
                   {(isReplied || deptColor || inboxTag) && (
-                    <div style={{
-                      display: "flex", alignItems: "center", gap: "0.4rem",
-                      marginTop: "0.3rem", flexWrap: "wrap",
-                    }}>
+                    <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                       {isReplied && (
-                        <span style={{
-                          display: "inline-flex", alignItems: "center", gap: "0.15rem",
-                          fontSize: "0.625rem", color: "#1D4ED8", fontWeight: "600",
-                        }}>
-                          <Check style={{ width: "0.625rem", height: "0.625rem" }} />
+                        <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-primary">
+                          <Check className="w-2.5 h-2.5" />
                           Replied
                         </span>
                       )}
                       {deptColor && (
-                        <span style={{
-                          fontSize: "0.5625rem", fontWeight: "700",
-                          padding: "0.1rem 0.4rem",
-                          borderRadius: "9999px",
-                          background: deptColor.bg, color: deptColor.text,
-                          textTransform: "uppercase", letterSpacing: "0.04em",
-                        }}>
+                        <span
+                          className="text-[9px] font-bold px-1.5 py-px rounded-full uppercase tracking-[0.04em]"
+                          style={{ background: deptColor.bg, color: deptColor.text }}
+                        >
                           {getDepartmentLabel(thread.department_key)}
                         </span>
                       )}
                       {inboxTag && !deptColor && (
-                        <span style={{
-                          fontSize: "0.5625rem", fontWeight: "600",
-                          padding: "0.1rem 0.4rem", borderRadius: "9999px",
-                          background: "hsl(var(--muted)/0.7)", color: "hsl(var(--muted-foreground))",
-                          textTransform: "capitalize",
-                        }}>
+                        <span className="text-[9px] font-semibold px-1.5 py-px rounded-full capitalize bg-muted/70 text-muted-foreground">
                           {inboxTag}
                         </span>
                       )}
@@ -540,18 +483,11 @@ export default function GHLInboxPanel({
                 {/* Star */}
                 <button
                   onClick={e => toggleStar(e, thread.id)}
-                  style={{
-                    padding: "0.125rem",
-                    color: isStarred ? "#f59e0b" : "hsl(var(--muted-foreground)/0.3)",
-                    background: "transparent",
-                    border: "none",
-                    cursor: "pointer",
-                    flexShrink: 0,
-                    marginTop: "0.125rem",
-                    transition: "color 0.15s",
-                  }}
+                  aria-label={isStarred ? "Unstar conversation" : "Star conversation"}
+                  className={`p-0.5 mt-0.5 shrink-0 transition-colors duration-150 motion-reduce:transition-none
+                    ${isStarred ? "text-amber-500" : "text-muted-foreground/30 hover:text-muted-foreground/60"}`}
                 >
-                  <Star style={{ width: "0.875rem", height: "0.875rem", fill: isStarred ? "#f59e0b" : "none" }} />
+                  <Star className="w-3.5 h-3.5" fill={isStarred ? "currentColor" : "none"} />
                 </button>
               </div>
             );
