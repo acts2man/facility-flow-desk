@@ -33,6 +33,9 @@ export default function ComposeEmailModal({
   // record so the modal can prefill from it and continue editing that
   // same row. `null` = a fresh Compose; do NOT auto-load any draft.
   initialDraft = null,
+  // Scoped comms theme class so the (portal-free) fixed overlay re-themes to
+  // match the inbox instead of rendering with the global light palette.
+  themeClass = "",
 }) {
   const { user, actualUser } = useAuth();
   const isReadOnly = useReadOnlyMode();
@@ -408,18 +411,20 @@ export default function ComposeEmailModal({
 
   return (
     <div
+      className={themeClass}
       style={{
         position: "fixed", inset: 0, zIndex: 9999,
-        background: "rgba(0,0,0,0.5)",
+        background: "rgba(0,0,0,0.55)",
         display: "flex", alignItems: "center", justifyContent: "center",
       }}
       onClick={(e) => { if (e.target === e.currentTarget) handleClose(); }}
     >
       <div
         style={{
-          background: "hsl(var(--background))",
+          background: "hsl(var(--card))",
           borderRadius: "0.75rem",
-          boxShadow: "0 20px 60px rgba(0,0,0,0.25)",
+          border: "1px solid var(--comms-hairline, hsl(var(--border)))",
+          boxShadow: "var(--comms-elev, 0 20px 60px rgba(0,0,0,0.25))",
           width: "660px", maxWidth: "95vw",
           maxHeight: "90vh",
           display: "flex", flexDirection: "column",
@@ -427,6 +432,8 @@ export default function ComposeEmailModal({
         }}
         onClick={e => e.stopPropagation()}
       >
+        {/* Ambient sheen — faint luminous edge along the top of the window */}
+        <div aria-hidden style={{ height: "1px", flexShrink: 0, background: "var(--comms-ambient)" }} />
         {/* Header */}
         <div style={{
           display: "flex", alignItems: "center", justifyContent: "space-between",
@@ -612,8 +619,8 @@ export default function ComposeEmailModal({
                 display: "flex", alignItems: "center", gap: "0.5rem",
                 padding: "11px 22px", borderRadius: "0.5rem",
                 minHeight: "44px", minWidth: "96px",
-                background: "hsl(var(--foreground))",
-                color: "hsl(var(--background))",
+                background: "hsl(var(--primary))",
+                color: "hsl(var(--primary-foreground))",
                 border: "none", fontSize: "0.875rem", fontWeight: "600",
                 cursor: isReadOnly ? "not-allowed" : "pointer",
                 opacity: (isReadOnly || sendMutation.isPending || !toEmail.trim() || !subject.trim() || !bodyHtml) ? 0.5 : 1,

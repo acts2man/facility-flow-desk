@@ -187,6 +187,7 @@ export default function Communications() {
         open={composeWindow.open}
         title={titleText}
         fullScreen={composeWindow.fullScreen}
+        themeClass={commsThemeClass}
         onToggleFullScreen={() => setComposeWindow(prev => ({ ...prev, fullScreen: !prev.fullScreen }))}
         onAttemptClose={attemptCloseCompose}
       >
@@ -564,10 +565,11 @@ export default function Communications() {
 
   return (
     <>
-      {newDMOpen && <NewDirectMessageModal open={newDMOpen} onClose={() => setNewDMOpen(false)} onThreadCreated={handleNewDMCreated} />}
+      {newDMOpen && <NewDirectMessageModal open={newDMOpen} themeClass={commsThemeClass} onClose={() => setNewDMOpen(false)} onThreadCreated={handleNewDMCreated} />}
       {composeOpen && (
         <ComposeEmailModal
           open={composeOpen}
+          themeClass={commsThemeClass}
           onClose={(thread) => { handleComposeCreated(thread); setComposeInitialDraft(null); }}
           activeInboxType={
             supervisorComposeProps?.activeInboxType
@@ -754,10 +756,11 @@ function NarrowLayout({
 
   return (
     <>
-      {newDMOpen && <NewDirectMessageModal open={newDMOpen} onClose={onCloseDM} onThreadCreated={onDMCreated} />}
+      {newDMOpen && <NewDirectMessageModal open={newDMOpen} themeClass={commsThemeClass} onClose={onCloseDM} onThreadCreated={onDMCreated} />}
       {composeOpen && (
         <ComposeEmailModal
           open={composeOpen}
+          themeClass={commsThemeClass}
           onClose={onComposeClose}
           activeInboxType={
             supervisorComposeProps?.activeInboxType

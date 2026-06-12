@@ -51,6 +51,7 @@ export default function PopoutCompose({
   onToggleFullScreen,
   onAttemptClose,
   children,
+  themeClass = "",
 }) {
   const narrow = useNarrow();
   const effectiveFullScreen = fullScreen || narrow;
@@ -157,10 +158,10 @@ export default function PopoutCompose({
     height: "min(540px, calc(100vh - 5rem))",
     zIndex: 70,
     display: "flex", flexDirection: "column",
-    background: "hsl(var(--background))",
-    border: "1px solid hsl(var(--border))",
+    background: "hsl(var(--card))",
+    border: "1px solid var(--comms-hairline, hsl(var(--border)))",
     borderRadius: "12px",
-    boxShadow: "0 20px 50px rgba(0,0,0,0.30), 0 8px 16px rgba(0,0,0,0.18)",
+    boxShadow: "var(--comms-elev, 0 20px 50px rgba(0,0,0,0.30))",
     overflow: "hidden",
   };
 
@@ -175,10 +176,10 @@ export default function PopoutCompose({
     height: "min(820px, 88vh)",
     zIndex: 71,
     display: "flex", flexDirection: "column",
-    background: "hsl(var(--background))",
-    border: "1px solid hsl(var(--border))",
+    background: "hsl(var(--card))",
+    border: "1px solid var(--comms-hairline, hsl(var(--border)))",
     borderRadius: "16px",
-    boxShadow: "0 30px 80px rgba(0,0,0,0.40), 0 12px 24px rgba(0,0,0,0.22)",
+    boxShadow: "var(--comms-elev, 0 30px 80px rgba(0,0,0,0.40))",
     overflow: "hidden",
   };
 
@@ -188,7 +189,7 @@ export default function PopoutCompose({
     top: 0, left: 0, right: 0, bottom: 0,
     zIndex: 71,
     display: "flex", flexDirection: "column",
-    background: "hsl(var(--background))",
+    background: "hsl(var(--card))",
     overflow: "hidden",
   };
 
@@ -223,8 +224,11 @@ export default function PopoutCompose({
         role="dialog"
         aria-label="Compose message"
         aria-modal={effectiveFullScreen ? "true" : "false"}
+        className={themeClass}
         style={windowStyle}
       >
+        {/* Ambient sheen — faint luminous edge along the top of the window */}
+        <div aria-hidden style={{ height: "1px", flexShrink: 0, background: "var(--comms-ambient)" }} />
         {/* Title bar — drag handle on floating mode. */}
         <div
           onMouseDown={onTitleMouseDown}
