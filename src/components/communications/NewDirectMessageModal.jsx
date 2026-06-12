@@ -8,7 +8,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { useAuth, useReadOnlyMode } from "@/lib/AuthContext";
 import { READ_ONLY_MESSAGE } from "@/components/ReadOnlyTooltip";
 
-export default function NewDirectMessageModal({ open, onClose, onThreadCreated }) {
+export default function NewDirectMessageModal({ open, onClose, onThreadCreated, themeClass = "" }) {
   const { user } = useAuth();
   const isReadOnly = useReadOnlyMode();
   const { toast } = useToast();
@@ -120,7 +120,7 @@ export default function NewDirectMessageModal({ open, onClose, onThreadCreated }
 
   return (
     <Dialog open={open} onOpenChange={onClose}>
-      <DialogContent className="max-w-md">
+      <DialogContent className={`${themeClass} max-w-md`}>
         <DialogHeader>
           <DialogTitle>New Direct Message</DialogTitle>
         </DialogHeader>

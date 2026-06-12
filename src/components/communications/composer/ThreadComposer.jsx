@@ -615,8 +615,8 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
         )}
         {channel === "email" && (
           <div style={{ display: "flex", gap: "0.4rem" }}>
-            <button onClick={() => setShowCc(s => !s)} style={{ fontSize: "0.625rem", fontWeight: "600", color: showCc ? "#1D4ED8" : "hsl(var(--muted-foreground))", background: "none", border: "none", cursor: "pointer" }}>CC</button>
-            <button onClick={() => setShowBcc(s => !s)} style={{ fontSize: "0.625rem", fontWeight: "600", color: showBcc ? "#1D4ED8" : "hsl(var(--muted-foreground))", background: "none", border: "none", cursor: "pointer" }}>BCC</button>
+            <button onClick={() => setShowCc(s => !s)} style={{ fontSize: "0.625rem", fontWeight: "600", color: showCc ? "hsl(var(--primary))" : "hsl(var(--muted-foreground))", background: "none", border: "none", cursor: "pointer" }}>CC</button>
+            <button onClick={() => setShowBcc(s => !s)} style={{ fontSize: "0.625rem", fontWeight: "600", color: showBcc ? "hsl(var(--primary))" : "hsl(var(--muted-foreground))", background: "none", border: "none", cursor: "pointer" }}>BCC</button>
           </div>
         )}
       </div>
@@ -771,15 +771,15 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
               gap: "0.5rem",
               padding: "11px 22px", borderRadius: "0.5rem",
               minHeight: "44px", minWidth: "96px",
-              background: "hsl(var(--foreground))",
-              color: "hsl(var(--background))",
+              background: "hsl(var(--primary))",
+              color: "hsl(var(--primary-foreground))",
               border: "none",
               fontSize: "0.875rem", fontWeight: "600",
               cursor: isReadOnly ? "not-allowed" : "pointer",
               opacity: (isReadOnly || (channel === "email" ? !bodyHtml : !body.trim()) || sendMutation.isPending) ? 0.5 : 1,
               transition: "opacity 150ms ease, transform 100ms ease, box-shadow 150ms ease",
             }}
-            onMouseEnter={(e) => { if (!e.currentTarget.disabled) e.currentTarget.style.boxShadow = "0 2px 8px hsl(var(--foreground)/0.25)"; }}
+            onMouseEnter={(e) => { if (!e.currentTarget.disabled) e.currentTarget.style.boxShadow = "var(--comms-glow-gold)"; }}
             onMouseLeave={(e) => { e.currentTarget.style.boxShadow = "none"; }}
             onMouseDown={(e) => { if (!e.currentTarget.disabled) e.currentTarget.style.transform = "scale(0.97)"; }}
             onMouseUp={(e) => { e.currentTarget.style.transform = "scale(1)"; }}
