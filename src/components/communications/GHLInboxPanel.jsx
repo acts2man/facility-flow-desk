@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
 import {
   Search, Star, Check, SquarePen, Plus, Paperclip, ArrowUpDown, FileText,
-  Mail, MessageSquare, MessageCircle,
+  Mail, MessageSquare, MessageCircle, Sun, Moon,
 } from "lucide-react";
 import { DEPARTMENT_COLORS, pickDepartmentColorForString, getDepartmentLabel } from "@/lib/departmentColors";
 import { getInternalCounterpartName } from "@/lib/internalChat";
@@ -69,6 +69,9 @@ export default function GHLInboxPanel({
   // Drafts pane props — passed through when the parent wires up the Drafts tab
   actualUserId,
   onOpenDraft,
+  // Scoped comms theme toggle (display-only here; state lives on the page).
+  commsTheme,
+  onToggleTheme,
 }) {
   const { user } = useAuth();
   const { isThreadUnread } = useThreadReadState();
@@ -241,27 +244,43 @@ export default function GHLInboxPanel({
               </p>
             )}
           </div>
-          {isInternalView && onNewDirectMessage ? (
-            <button
-              onClick={onNewDirectMessage}
-              title="New Direct Message"
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md shrink-0
-                bg-foreground text-background text-xs font-semibold
-                hover:opacity-90 transition-opacity duration-150 motion-reduce:transition-none"
-            >
-              <Plus className="w-[0.8125rem] h-[0.8125rem]" /> New
-            </button>
-          ) : onCompose && (
-            <button
-              onClick={onCompose}
-              title="Compose new email"
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md shrink-0
-                bg-foreground text-background text-xs font-semibold
-                hover:opacity-90 transition-opacity duration-150 motion-reduce:transition-none"
-            >
-              <SquarePen className="w-[0.8125rem] h-[0.8125rem]" /> Compose
-            </button>
-          )}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onToggleTheme && (
+              <button
+                onClick={onToggleTheme}
+                title={commsTheme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+                aria-label={commsTheme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+                className="w-8 h-8 rounded-md flex items-center justify-center
+                  text-muted-foreground hover:text-foreground hover:bg-muted/60
+                  transition-colors duration-150 motion-reduce:transition-none"
+              >
+                {commsTheme === "dark"
+                  ? <Sun className="w-4 h-4" />
+                  : <Moon className="w-4 h-4" />}
+              </button>
+            )}
+            {isInternalView && onNewDirectMessage ? (
+              <button
+                onClick={onNewDirectMessage}
+                title="New Direct Message"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md shrink-0
+                  bg-foreground text-background text-xs font-semibold
+                  hover:opacity-90 transition-opacity duration-150 motion-reduce:transition-none"
+              >
+                <Plus className="w-[0.8125rem] h-[0.8125rem]" /> New
+              </button>
+            ) : onCompose && (
+              <button
+                onClick={onCompose}
+                title="Compose new email"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md shrink-0
+                  bg-foreground text-background text-xs font-semibold
+                  hover:opacity-90 transition-opacity duration-150 motion-reduce:transition-none"
+              >
+                <SquarePen className="w-[0.8125rem] h-[0.8125rem]" /> Compose
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

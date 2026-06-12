@@ -72,6 +72,14 @@ export default function Communications() {
   // action bar so users can reclaim that ~320px when they don't need it.
   const [contactPanelOpen, setContactPanelOpen] = useState(true);
 
+  // Scoped comms theme (command-center dark / airy light). Lives ONLY on this
+  // page's wrapper class — global :root/.dark tokens are untouched. Defaults
+  // dark; remembered per-browser via localStorage "comms_theme".
+  const [commsTheme, setCommsTheme] = useState(() => (typeof localStorage !== "undefined" && localStorage.getItem("comms_theme")) || "dark");
+  useEffect(() => { try { localStorage.setItem("comms_theme", commsTheme); } catch {} }, [commsTheme]);
+  const toggleCommsTheme = () => setCommsTheme(t => (t === "dark" ? "light" : "dark"));
+  const commsThemeClass = `comms-theme ${commsTheme === "dark" ? "comms-dark" : "comms-light"}`;
+
   // Pop-out compose window state. The Outlook-style window opens when the
   // user clicks Reply / Reply All / Forward / New on the active thread.
   // `mode` drives the prefill inside ThreadComposer. `fullScreen` toggles
@@ -545,6 +553,9 @@ export default function Communications() {
         userDrafts={userDrafts}
         composeInitialDraft={composeInitialDraft}
         onOpenDraft={handleOpenDraft}
+        commsThemeClass={commsThemeClass}
+        commsTheme={commsTheme}
+        onToggleCommsTheme={toggleCommsTheme}
       />
       {renderComposePopout(selectedThread)}
       </>
@@ -573,7 +584,7 @@ export default function Communications() {
         />
       )}
 
-      <div style={{
+      <div className={commsThemeClass} style={{
         display: "flex",
         height: "calc(100vh - 4rem)",
         margin: "-1.5rem",
@@ -648,6 +659,8 @@ export default function Communications() {
                 draftsCount={userDrafts.length}
                 actualUserId={actualUser?.id}
                 onOpenDraft={handleOpenDraft}
+                commsTheme={commsTheme}
+                onToggleTheme={toggleCommsTheme}
               />
             </div>
 
@@ -735,6 +748,7 @@ function NarrowLayout({
   supervisorComposeProps, selectedViewKey, extraDepartmentKeys,
   onReply, onReplyAll, onForward, onComposeNew,
   actualUserId, userDrafts, composeInitialDraft, onOpenDraft,
+  commsThemeClass, commsTheme, onToggleCommsTheme,
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -756,7 +770,7 @@ function NarrowLayout({
         />
       )}
 
-      <div style={{
+      <div className={commsThemeClass} style={{
         display: "flex", flexDirection: "column",
         height: "calc(100vh - 4rem)", margin: "-1.5rem",
         overflow: "hidden", background: "hsl(var(--background))",
@@ -858,6 +872,8 @@ function NarrowLayout({
               draftsCount={userDrafts?.length || 0}
               actualUserId={actualUserId}
               onOpenDraft={onOpenDraft}
+              commsTheme={commsTheme}
+              onToggleTheme={onToggleCommsTheme}
             />
           </div>
         ) : (
