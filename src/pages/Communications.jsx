@@ -9,6 +9,7 @@ import GHLThreadPanel from "@/components/communications/GHLThreadPanel";
 import GHLContactPanel from "@/components/communications/GHLContactPanel";
 import NewDirectMessageModal from "@/components/communications/NewDirectMessageModal";
 import ComposeEmailModal from "@/components/communications/ComposeEmailModal";
+import SignatureEditorModal from "@/components/communications/SignatureEditorModal";
 import ContactsTab from "@/components/communications/ContactsTab";
 import { isSupervisorAccess, filterThreadsByAccess, isInternalParticipant, getUserDepartments } from "@/lib/threadAccess";
 import FolderRail from "@/components/communications/workspace/FolderRail";
@@ -79,6 +80,12 @@ export default function Communications() {
   useEffect(() => { try { localStorage.setItem("comms_theme", commsTheme); } catch {} }, [commsTheme]);
   const toggleCommsTheme = () => setCommsTheme(t => (t === "dark" ? "light" : "dark"));
   const commsThemeClass = `comms-theme ${commsTheme === "dark" ? "comms-dark" : "comms-light"}`;
+
+  // Email-signature editor. Seeded from the user's saved signature; Save
+  // persists via the updateUserSignature route and updates this local copy.
+  const [signatureHtml, setSignatureHtml] = useState("");
+  useEffect(() => { setSignatureHtml(actualUser?.email_signature || ""); }, [actualUser?.email_signature]);
+  const [signatureOpen, setSignatureOpen] = useState(false);
 
   // Pop-out compose window state. The Outlook-style window opens when the
   // user clicks Reply / Reply All / Forward / New on the active thread.
@@ -557,8 +564,16 @@ export default function Communications() {
         commsThemeClass={commsThemeClass}
         commsTheme={commsTheme}
         onToggleCommsTheme={toggleCommsTheme}
+        onOpenSignature={() => setSignatureOpen(true)}
       />
       {renderComposePopout(selectedThread)}
+      <SignatureEditorModal
+        open={signatureOpen}
+        onClose={() => setSignatureOpen(false)}
+        themeClass={commsThemeClass}
+        initialHtml={signatureHtml}
+        onSaved={(html) => setSignatureHtml(html)}
+      />
       </>
     );
   }
@@ -663,6 +678,7 @@ export default function Communications() {
                 onOpenDraft={handleOpenDraft}
                 commsTheme={commsTheme}
                 onToggleTheme={toggleCommsTheme}
+                onOpenSignature={() => setSignatureOpen(true)}
               />
             </div>
 
@@ -726,6 +742,13 @@ export default function Communications() {
       </div>
 
       {renderComposePopout(selectedThread)}
+      <SignatureEditorModal
+        open={signatureOpen}
+        onClose={() => setSignatureOpen(false)}
+        themeClass={commsThemeClass}
+        initialHtml={signatureHtml}
+        onSaved={(html) => setSignatureHtml(html)}
+      />
     </>
   );
 }
@@ -750,7 +773,7 @@ function NarrowLayout({
   supervisorComposeProps, selectedViewKey, extraDepartmentKeys,
   onReply, onReplyAll, onForward, onComposeNew,
   actualUserId, userDrafts, composeInitialDraft, onOpenDraft,
-  commsThemeClass, commsTheme, onToggleCommsTheme,
+  commsThemeClass, commsTheme, onToggleCommsTheme, onOpenSignature,
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -877,6 +900,7 @@ function NarrowLayout({
               onOpenDraft={onOpenDraft}
               commsTheme={commsTheme}
               onToggleTheme={onToggleCommsTheme}
+              onOpenSignature={onOpenSignature}
             />
           </div>
         ) : (
