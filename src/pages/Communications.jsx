@@ -321,10 +321,12 @@ export default function Communications() {
   const isLoading = isSupervisor ? loadingSupervisor : (loadingPersonal || loadingTeam || loadingInternal);
 
   // Derive threads for the center panel based on selected view / inbox mode.
-  // Trash is a cross-folder view of soft-deleted threads; every other folder
-  // hides soft-deleted threads. Both stay access-gated (allThreads already is).
+  // Trash/Junk are cross-folder views; every normal folder hides both
+  // soft-deleted and junk threads. All stay access-gated (allThreads already is).
   const isTrashView =
     (isSupervisor || isMultiDept) ? selectedView.type === "trash" : inboxMode === "trash";
+  const isJunkView =
+    (isSupervisor || isMultiDept) ? selectedView.type === "junk" : inboxMode === "junk";
   const threads = useMemo(() => {
     const base = (() => {
     if (isSupervisor || isMultiDept) {
@@ -377,8 +379,12 @@ export default function Communications() {
     }
     })();
     // Trash shows ONLY soft-deleted; every other folder hides them.
-    return base.filter(t => isTrashView ? t.is_deleted : !t.is_deleted);
-  }, [allThreads, isSupervisor, isMultiDept, selectedView, inboxMode, user, userDepartments, isTrashView]);
+    // View precedence: Trash (deleted) → Junk (junk, not deleted) → normal
+    // folders (neither deleted nor junk).
+    if (isTrashView) return base.filter(t => t.is_deleted);
+    if (isJunkView) return base.filter(t => t.is_junk && !t.is_deleted);
+    return base.filter(t => !t.is_deleted && !t.is_junk);
+  }, [allThreads, isSupervisor, isMultiDept, selectedView, inboxMode, user, userDepartments, isTrashView, isJunkView]);
 
   // Deep-link: consume `?thread={id}` once `allThreads` is loaded. We switch
   // the active inbox to whatever inbox the thread lives in (so the thread
@@ -502,8 +508,8 @@ export default function Communications() {
   // Pick the active type for the message-list "label" header
   const activeViewType = (isSupervisor || isMultiDept) ? selectedView.type : inboxMode;
   const activeViewLabel = (isSupervisor || isMultiDept)
-    ? (selectedView.label || (selectedView.type === "my" ? "My Inbox" : selectedView.type === "internal" ? "Internal Chat" : selectedView.type === "trash" ? "Trash" : "Inbox"))
-    : (inboxMode === "my" ? "My Inbox" : inboxMode === "team" ? "Team Inbox" : inboxMode === "internal" ? "Internal Chat" : inboxMode === "trash" ? "Trash" : "Inbox");
+    ? (selectedView.label || (selectedView.type === "my" ? "My Inbox" : selectedView.type === "internal" ? "Internal Chat" : selectedView.type === "trash" ? "Trash" : selectedView.type === "junk" ? "Junk" : "Inbox"))
+    : (inboxMode === "my" ? "My Inbox" : inboxMode === "team" ? "Team Inbox" : inboxMode === "internal" ? "Internal Chat" : inboxMode === "trash" ? "Trash" : inboxMode === "junk" ? "Junk" : "Inbox");
 
   const isContactsView = activeViewType === "contacts";
 
@@ -578,6 +584,7 @@ export default function Communications() {
         onOpenSignature={() => setSignatureOpen(true)}
         signatureHtml={signatureHtml}
         isTrashView={isTrashView}
+        isJunkView={isJunkView}
         canPurge={isSupervisor}
       />
       {renderComposePopout(selectedThread)}
@@ -695,6 +702,7 @@ export default function Communications() {
                 onToggleTheme={toggleCommsTheme}
                 onOpenSignature={() => setSignatureOpen(true)}
                 isTrashView={isTrashView}
+                isJunkView={isJunkView}
                 canPurge={isSupervisor}
               />
             </div>
@@ -791,7 +799,7 @@ function NarrowLayout({
   onReply, onReplyAll, onForward, onComposeNew,
   actualUserId, userDrafts, composeInitialDraft, onOpenDraft,
   commsThemeClass, commsTheme, onToggleCommsTheme, onOpenSignature, signatureHtml,
-  isTrashView, canPurge,
+  isTrashView, isJunkView, canPurge,
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -921,6 +929,7 @@ function NarrowLayout({
               onToggleTheme={onToggleCommsTheme}
               onOpenSignature={onOpenSignature}
               isTrashView={isTrashView}
+              isJunkView={isJunkView}
               canPurge={canPurge}
             />
           </div>
