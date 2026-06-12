@@ -20,65 +20,45 @@ export default function ReadingPaneActionBar({
   onToggleContactPanel,
   disabled = false,
 }) {
-  const btnBase = {
-    display: "inline-flex", alignItems: "center", gap: "0.375rem",
-    height: "30px", padding: "0 0.6rem",
-    borderRadius: "0.4rem",
-    border: "1px solid hsl(var(--border))",
-    background: "transparent",
-    fontSize: "0.75rem", fontWeight: "600",
-    color: "hsl(var(--foreground))",
-    cursor: disabled ? "not-allowed" : "pointer",
-    transition: "background 120ms ease",
-  };
-
   function makeBtn({ onClick, icon: Icon, label, title }) {
     const enabled = !!onClick && !disabled;
-    const style = enabled ? btnBase : { ...btnBase, color: "hsl(var(--muted-foreground)/0.7)", cursor: "not-allowed" };
     return (
       <button
         type="button"
         onClick={enabled ? onClick : undefined}
         disabled={!enabled}
         title={title}
-        style={style}
-        onMouseEnter={e => { if (enabled) e.currentTarget.style.background = "hsl(var(--muted)/0.6)"; }}
-        onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}
+        className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border text-xs font-semibold
+          transition-colors duration-150 motion-reduce:transition-none
+          ${enabled
+            ? "text-foreground cursor-pointer hover:bg-muted/60"
+            : "text-muted-foreground/70 cursor-not-allowed"}`}
       >
-        <Icon style={{ width: "0.875rem", height: "0.875rem" }} /> {label}
+        <Icon className="w-3.5 h-3.5" /> {label}
       </button>
     );
   }
 
   return (
-    <div style={{
-      display: "flex", alignItems: "center", gap: "0.4rem",
-      padding: "0.45rem 1rem",
-      borderBottom: "1px solid hsl(var(--border))",
-      background: "hsl(var(--card))",
-      flexShrink: 0,
-    }}>
+    <div className="flex items-center gap-1.5 px-4 py-1.5 border-b border-border bg-card shrink-0">
       {makeBtn({ onClick: onReply,    icon: Reply,    label: "Reply",     title: "Reply" })}
       {makeBtn({ onClick: onReplyAll, icon: ReplyAll, label: "Reply All", title: onReplyAll ? "Reply to everyone" : "Not available for this thread" })}
       {makeBtn({ onClick: onForward,  icon: Forward,  label: "Forward",   title: onForward ? "Forward this message" : "Not available for this thread" })}
 
-      <div style={{ flex: 1 }} />
+      <div className="flex-1" />
 
       <button
         type="button"
         onClick={onToggleContactPanel}
         title={contactPanelOpen ? "Hide contact panel" : "Show contact panel"}
         aria-pressed={contactPanelOpen}
-        style={{
-          ...btnBase,
-          color: contactPanelOpen ? "hsl(var(--foreground))" : "hsl(var(--muted-foreground))",
-        }}
-        onMouseEnter={e => e.currentTarget.style.background = "hsl(var(--muted)/0.6)"}
-        onMouseLeave={e => e.currentTarget.style.background = "transparent"}
+        className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border text-xs font-semibold cursor-pointer
+          transition-colors duration-150 motion-reduce:transition-none hover:bg-muted/60
+          ${contactPanelOpen ? "text-foreground" : "text-muted-foreground"}`}
       >
         {contactPanelOpen
-          ? <PanelRightClose style={{ width: "0.875rem", height: "0.875rem" }} />
-          : <PanelRight style={{ width: "0.875rem", height: "0.875rem" }} />}
+          ? <PanelRightClose className="w-3.5 h-3.5" />
+          : <PanelRight className="w-3.5 h-3.5" />}
         {contactPanelOpen ? "Hide details" : "Details"}
       </button>
     </div>
