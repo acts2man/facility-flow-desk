@@ -142,6 +142,7 @@ const KNOWN_TABLES = new Set([
   "resident_alert",
   "budget_alert",
   "insurance_alert",
+  "insurance_policy",
   "security_alert",
   "lic602_record",
   "lic603_record",
@@ -300,6 +301,10 @@ const ENTITY_FIELD_MAP = {
   // sort/read by created_date; columns are created_at. Mirrors resident_alert.
   budget_alert: exposeCreatedDate,
   insurance_alert: exposeCreatedDate,
+  // Insurance policies: InsuranceTab sorts/reads by created_date; column is
+  // created_at. Table columns otherwise match entity field names, so no
+  // FIELD_ALIASES / mapWrite needed.
+  insurance_policy: exposeCreatedDate,
   security_alert: exposeCreatedDate,
   // Compliance LIC records: LIC602/603/625Section pick the latest record by
   // sorting on a `created_date` PROPERTY of each row; the column is created_at,
