@@ -259,6 +259,20 @@ const FUNCTION_ROUTES = {
     }),
   },
 
+  // find_resident_by_name_and_dob(p_first_name text, p_last_name text,
+  //   p_date_of_birth date) returns jsonb { residents: [...] }. Call site
+  //   (ActivationWizard gated fallback) passes { first_name, last_name,
+  //   date_of_birth } and reads res.data.residents ([0].id). No dry-run param —
+  //   read-only lookup.
+  findResidentByNameAndDOB: {
+    rpc: 'find_resident_by_name_and_dob',
+    args: (p = {}) => ({
+      p_first_name: p.first_name,
+      p_last_name: p.last_name,
+      p_date_of_birth: p.date_of_birth,
+    }),
+  },
+
   // sync_resident_from_assignment(p_resident_id uuid, p_bed_id uuid) returns
   //   jsonb. Call sites (ConvertToResidentDialog, TransferDialog, Assignments)
   //   pass { resident_id, bed_id }; the RPC derives the Assignment -> Bed -> Room
