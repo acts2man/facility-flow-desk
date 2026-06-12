@@ -320,8 +320,13 @@ export default function Communications() {
   const allThreads = filterThreadsByAccess(allThreadsRaw, user, functionalRole);
   const isLoading = isSupervisor ? loadingSupervisor : (loadingPersonal || loadingTeam || loadingInternal);
 
-  // Derive threads for the center panel based on selected view / inbox mode
+  // Derive threads for the center panel based on selected view / inbox mode.
+  // Trash is a cross-folder view of soft-deleted threads; every other folder
+  // hides soft-deleted threads. Both stay access-gated (allThreads already is).
+  const isTrashView =
+    (isSupervisor || isMultiDept) ? selectedView.type === "trash" : inboxMode === "trash";
   const threads = useMemo(() => {
+    const base = (() => {
     if (isSupervisor || isMultiDept) {
       const { type, key, userId, userEmail } = selectedView;
       if (type === "my") {
@@ -348,6 +353,8 @@ export default function Communications() {
           t => t.source_channel === "internal" || t.department_key === "internal"
         );
       }
+      // Trash (and any other type) falls through to the full access-gated set;
+      // the is_deleted gate below narrows it to trashed-only.
       return allThreads;
     } else {
       // Regular user filtering
@@ -368,7 +375,10 @@ export default function Communications() {
       }
       return allThreads;
     }
-  }, [allThreads, isSupervisor, selectedView, inboxMode, user]);
+    })();
+    // Trash shows ONLY soft-deleted; every other folder hides them.
+    return base.filter(t => isTrashView ? t.is_deleted : !t.is_deleted);
+  }, [allThreads, isSupervisor, isMultiDept, selectedView, inboxMode, user, userDepartments, isTrashView]);
 
   // Deep-link: consume `?thread={id}` once `allThreads` is loaded. We switch
   // the active inbox to whatever inbox the thread lives in (so the thread
@@ -492,8 +502,8 @@ export default function Communications() {
   // Pick the active type for the message-list "label" header
   const activeViewType = (isSupervisor || isMultiDept) ? selectedView.type : inboxMode;
   const activeViewLabel = (isSupervisor || isMultiDept)
-    ? (selectedView.label || (selectedView.type === "my" ? "My Inbox" : selectedView.type === "internal" ? "Internal Chat" : "Inbox"))
-    : (inboxMode === "my" ? "My Inbox" : inboxMode === "team" ? "Team Inbox" : inboxMode === "internal" ? "Internal Chat" : "Inbox");
+    ? (selectedView.label || (selectedView.type === "my" ? "My Inbox" : selectedView.type === "internal" ? "Internal Chat" : selectedView.type === "trash" ? "Trash" : "Inbox"))
+    : (inboxMode === "my" ? "My Inbox" : inboxMode === "team" ? "Team Inbox" : inboxMode === "internal" ? "Internal Chat" : inboxMode === "trash" ? "Trash" : "Inbox");
 
   const isContactsView = activeViewType === "contacts";
 
@@ -567,6 +577,8 @@ export default function Communications() {
         onToggleCommsTheme={toggleCommsTheme}
         onOpenSignature={() => setSignatureOpen(true)}
         signatureHtml={signatureHtml}
+        isTrashView={isTrashView}
+        canPurge={isSupervisor}
       />
       {renderComposePopout(selectedThread)}
       <SignatureEditorModal
@@ -682,6 +694,8 @@ export default function Communications() {
                 commsTheme={commsTheme}
                 onToggleTheme={toggleCommsTheme}
                 onOpenSignature={() => setSignatureOpen(true)}
+                isTrashView={isTrashView}
+                canPurge={isSupervisor}
               />
             </div>
 
@@ -777,6 +791,7 @@ function NarrowLayout({
   onReply, onReplyAll, onForward, onComposeNew,
   actualUserId, userDrafts, composeInitialDraft, onOpenDraft,
   commsThemeClass, commsTheme, onToggleCommsTheme, onOpenSignature, signatureHtml,
+  isTrashView, canPurge,
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -905,6 +920,8 @@ function NarrowLayout({
               commsTheme={commsTheme}
               onToggleTheme={onToggleCommsTheme}
               onOpenSignature={onOpenSignature}
+              isTrashView={isTrashView}
+              canPurge={canPurge}
             />
           </div>
         ) : (
