@@ -492,6 +492,9 @@ const FUNCTION_ROUTES = {
     rpc: 'list_all_users',
     args: () => ({}),
   },
+  // list_internal_chat_users() returns { users: [...] } as jsonb; no role gate,
+  // so internal chat works for every authenticated user. Read as res.data.users.
+  listInternalChatUsers: { rpc: 'list_internal_chat_users', args: () => ({}) },
   updateUserName: {
     rpc: 'update_user_name',
     args: (p = {}) => ({
