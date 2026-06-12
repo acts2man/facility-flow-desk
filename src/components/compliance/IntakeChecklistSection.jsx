@@ -3,23 +3,30 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { CheckCircle2, Circle } from "lucide-react";
+import { CheckCircle2, Circle, AlertTriangle } from "lucide-react";
 import { computeIntakeChecklist } from "@/lib/computeIntakeChecklist";
 
 /**
  * IntakeChecklistSection
  *
- * Per-resident intake checklist on the Compliance tab. Renders the COMPLIANCE
- * track only (insurance / PCP / wrap packet / income). The billing track is
- * computed by the engine but surfaced in a later PR on the Billing tab.
+ * Per-resident intake checklist, driven by the shared computeIntakeChecklist
+ * engine. The `track` prop selects which engine track to render:
+ *   - "compliance" (default) — Compliance tab: insurance / PCP / wrap packet / income.
+ *   - "billing"             — Billing tab: profile / secondary / auth / rate / contact.
  *
- * Applicable items each link (when linkTab is set) to the relevant resident
- * tab. ResidentDetail reads the active tab from the `?tab=` search param, so
- * deep-linking follows that established convention (also used by AlertCenter
- * action_urls). Items with linkTab === null render as plain text.
+ * Compliance items deep-link to the relevant resident tab via the `?tab=`
+ * convention (ResidentDetail reads the active tab from that search param, as do
+ * AlertCenter action_urls). Billing items render as plain status rows — the
+ * user is already on the Billing tab, so no deep-link is needed.
  */
-export default function IntakeChecklistSection({ residentId }) {
+const TRACK_TITLES = {
+  compliance: "Intake checklist",
+  billing: "Billing checklist",
+};
+
+export default function IntakeChecklistSection({ residentId, track = "compliance" }) {
   const navigate = useNavigate();
+  const title = TRACK_TITLES[track] || TRACK_TITLES.compliance;
 
   const { data: resident, isLoading: rLoading } = useQuery({
     queryKey: ["residents", "by-id", residentId],
@@ -54,7 +61,7 @@ export default function IntakeChecklistSection({ residentId }) {
     return (
       <Card>
         <CardHeader className="pb-3">
-          <CardTitle className="text-base">Intake checklist</CardTitle>
+          <CardTitle className="text-base">{title}</CardTitle>
         </CardHeader>
         <CardContent>
           <div className="flex justify-center py-4">
@@ -65,15 +72,17 @@ export default function IntakeChecklistSection({ residentId }) {
     );
   }
 
-  const { compliance } = computeIntakeChecklist({
+  const checklist = computeIntakeChecklist({
     resident,
     profiles,
     aliases,
     insurancePolicies,
   });
 
-  const applicableItems = compliance.items.filter((i) => i.applicable);
-  const { doneCount, applicableCount } = compliance;
+  const section = checklist[track] || checklist.compliance;
+  const { structuralFlags } = checklist;
+  const applicableItems = section.items.filter((i) => i.applicable);
+  const { doneCount, applicableCount } = section;
   const pct = applicableCount > 0 ? (doneCount / applicableCount) * 100 : 0;
   const allDone = applicableCount > 0 && doneCount === applicableCount;
 
@@ -81,7 +90,7 @@ export default function IntakeChecklistSection({ residentId }) {
     <Card>
       <CardHeader className="pb-3">
         <div className="flex items-center justify-between gap-3 flex-wrap">
-          <CardTitle className="text-base">Intake checklist</CardTitle>
+          <CardTitle className="text-base">{title}</CardTitle>
           <span
             className={`text-xs font-semibold px-3 py-1 rounded-full ${
               allDone ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"
@@ -100,38 +109,59 @@ export default function IntakeChecklistSection({ residentId }) {
       <CardContent>
         {applicableCount === 0 ? (
           <p className="text-sm text-muted-foreground py-2">
-            No intake items apply to this resident.
+            No checklist items apply to this resident.
           </p>
         ) : (
           <div className="space-y-2">
-            {applicableItems.map((item) => (
-              <div
-                key={item.key}
-                className="flex items-start gap-3 py-1.5 border-b last:border-0"
-              >
-                {item.done ? (
-                  <CheckCircle2 className="w-4 h-4 text-green-500 shrink-0 mt-0.5" />
-                ) : (
-                  <Circle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                )}
-                <div className="min-w-0 flex-1">
-                  {item.linkTab ? (
-                    <button
-                      type="button"
-                      onClick={() => navigate(`/residents/${residentId}?tab=${item.linkTab}`)}
-                      className="text-sm font-medium text-primary hover:underline text-left"
-                    >
-                      {item.label}
-                    </button>
+            {applicableItems.map((item) => {
+              // HARD-STOP: a required-but-missing secondary profile is a billing
+              // blocker. Display-only for now (no blocking modal yet).
+              const isHardStop =
+                item.key === "secondary_profile" && structuralFlags.missingRequiredSecondary;
+              // Billing items don't deep-link — the user is already on the tab.
+              const showLink = track === "compliance" && item.linkTab;
+
+              return (
+                <div
+                  key={item.key}
+                  className="flex items-start gap-3 py-1.5 border-b last:border-0"
+                >
+                  {isHardStop ? (
+                    <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  ) : item.done ? (
+                    <CheckCircle2 className="w-4 h-4 text-green-500 shrink-0 mt-0.5" />
                   ) : (
-                    <span className="text-sm font-medium text-foreground">{item.label}</span>
+                    <Circle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                   )}
-                  {item.statusText && (
-                    <p className="text-xs text-muted-foreground truncate">{item.statusText}</p>
-                  )}
+                  <div className="min-w-0 flex-1">
+                    {showLink ? (
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/residents/${residentId}?tab=${item.linkTab}`)}
+                        className="text-sm font-medium text-primary hover:underline text-left"
+                      >
+                        {item.label}
+                      </button>
+                    ) : (
+                      <span
+                        className={`text-sm font-medium ${isHardStop ? "text-red-700" : "text-foreground"}`}
+                      >
+                        {item.label}
+                      </span>
+                    )}
+                    {isHardStop ? (
+                      <p className="text-xs text-red-600">
+                        Required — billing held until a resident-portion profile is added
+                      </p>
+                    ) : (
+                      item.statusText && (
+                        <p className="text-xs text-muted-foreground truncate">{item.statusText}</p>
+                      )
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </CardContent>

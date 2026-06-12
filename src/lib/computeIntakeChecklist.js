@@ -176,7 +176,7 @@ export function computeIntakeChecklist({ resident, profiles, aliases, insuranceP
     },
     {
       key: "secondary_profile",
-      label: "Secondary payer profile",
+      label: "Secondary profile",
       applicable: !!primaryAlias?.requires_secondary_profile,
       done: !!secondaryProfile,
       statusText: secondaryProfile
@@ -198,7 +198,7 @@ export function computeIntakeChecklist({ resident, profiles, aliases, insuranceP
     },
     {
       key: "rate_config",
-      label: "Rate configured",
+      label: "Rate & billing config",
       applicable: true,
       done: rateDone,
       statusText: rateDone

@@ -15,6 +15,7 @@ import DischargePendingBanner from "./DischargePendingBanner";
 import ResidentCollectionsTab from "./ResidentCollectionsTab";
 import BillingActivityTab from "./BillingActivityTab";
 import VerifyNewResidentBanner from "@/components/alerts/VerifyNewResidentBanner";
+import IntakeChecklistSection from "@/components/compliance/IntakeChecklistSection";
 import { format, parseISO } from "date-fns";
 import { Calendar, CreditCard, FileText, History, Activity } from "lucide-react";
 import { isMCWrapPacketResident } from "@/lib/wrapPacket";
@@ -174,6 +175,7 @@ export default function ResidentBillingTab({ resident }) {
     <div className="space-y-4">
       <DischargePendingBanner holdEvents={holdEvents} />
       <VerifyNewResidentBanner residentId={residentId} kind="billing" />
+      <IntakeChecklistSection residentId={resident.id} track="billing" />
       {/* Header summary row */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <div className="bg-card border rounded-lg p-3">
