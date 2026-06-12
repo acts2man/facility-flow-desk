@@ -147,9 +147,14 @@ function today() {
 //
 // SAFE DEFAULT: every RPC that declares a `p_dry_run` parameter defaults to
 // TRUE when the caller omits `dry_run`, so a routed call never performs a live
-// mutation unless the call site explicitly opts in. RPCs without a dry-run
-// parameter (run_recurring_billing, generate_loa_invoice, the two inferred
-// signatures) get no injected flag — see PR caveats.
+// mutation unless the call site explicitly opts in. (Exception:
+// importBankTransaction deliberately defaults to FALSE — see its entry.) RPCs
+// without a dry-run parameter (run_recurring_billing, generate_loa_invoice,
+// the two inferred signatures) get no injected flag — see PR caveats.
+//
+// A route may also define an optional `mapResponse(rpcJson)` translator; when
+// present, the invoke path applies it to the backend result BEFORE wrapping it
+// as { data }. Routes without one are wrapped unchanged.
 //
 // Functions intentionally NOT routed (claimInvoiceNumber, dischargeResidentBilling,
 // matchInvoiceToTransaction, runPayeeAutoMatch, simulateRecurringBilling) fall
@@ -323,6 +328,15 @@ const FUNCTION_ROUTES = {
   // ingest_bank_transactions(p_bank_account_id uuid, p_rows jsonb,
   //   p_statement_month text, p_dry_run boolean). Call sites import ONE row per
   //   invocation, so the single transaction is wrapped into a 1-element array.
+  // PERSISTS by default (deliberate exception to the dry-run-safe rule above):
+  // the invoke IS the final commit on both call sites (BankImport commitImport,
+  // ManualBankTransactionDialog submit) — neither has a preview pass — so an
+  // omitted dry_run means SAVE. An explicit dry_run:true still passes through.
+  // mapResponse translates the batch-shaped RPC reply ({ ok, dry_run,
+  // import_batch_id, inserted, skipped_dupes, errors, skipped, error_rows })
+  // into the per-row { success, duplicate, error } shape both call sites read.
+  // The final fallback is deliberately fail-safe: a row that "succeeded" under
+  // dry-run reports success:false rather than falsely claiming it was saved.
   importBankTransaction: {
     rpc: 'ingest_bank_transactions',
     args: (p = {}) => {
@@ -331,7 +345,34 @@ const FUNCTION_ROUTES = {
         p_bank_account_id: bank_account_id,
         p_rows: [row],
         p_statement_month: statement_month ?? null,
-        p_dry_run: dry_run ?? true,
+        p_dry_run: dry_run ?? false,
+      };
+    },
+    mapResponse: (result) => {
+      if (!result || result.ok === false) {
+        return {
+          success: false,
+          error: result?.error || 'import failed',
+          import_batch_id: result?.import_batch_id,
+        };
+      }
+      if ((result.errors ?? 0) >= 1) {
+        return {
+          success: false,
+          error: result.error_rows?.[0]?.reason || 'row rejected',
+          import_batch_id: result.import_batch_id,
+        };
+      }
+      if ((result.skipped_dupes ?? 0) >= 1) {
+        return { success: true, duplicate: true, import_batch_id: result.import_batch_id };
+      }
+      if ((result.inserted ?? 0) >= 1 && result.dry_run === false) {
+        return { success: true, duplicate: false, import_batch_id: result.import_batch_id };
+      }
+      return {
+        success: false,
+        error: 'not persisted (dry-run)',
+        import_batch_id: result?.import_batch_id,
       };
     },
   },
@@ -525,11 +566,11 @@ const supabaseFunctions = {
     if (route.edge) {
       const { data, error } = await supabase.functions.invoke(route.edge, { body: args });
       if (error) throw error;
-      return { data };
+      return { data: route.mapResponse ? route.mapResponse(data) : data };
     }
     const { data, error } = await supabase.rpc(route.rpc, args);
     if (error) throw error;
-    return { data };
+    return { data: route.mapResponse ? route.mapResponse(data) : data };
   },
 };
 
