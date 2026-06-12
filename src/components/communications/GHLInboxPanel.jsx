@@ -6,7 +6,7 @@ import {
   Search, Star, Check, SquarePen, Plus, Paperclip, ArrowUpDown, FileText,
   Mail, MessageSquare, MessageCircle, Sun, Moon,
 } from "lucide-react";
-import { DEPARTMENT_COLORS, pickDepartmentColorForString, getDepartmentLabel } from "@/lib/departmentColors";
+import { DEPARTMENT_COLORS, pickDepartmentColorForString, getDepartmentLabel, deptRingShadow } from "@/lib/departmentColors";
 import { getInternalCounterpartName } from "@/lib/internalChat";
 import { resolveThreadContactName } from "@/lib/contactResolution";
 import DraftsList from "@/components/communications/workspace/DraftsList";
@@ -235,7 +235,7 @@ export default function GHLInboxPanel({
       <div className="px-4 pt-3.5 pb-2 shrink-0">
         <div className="flex items-start justify-between gap-2">
           <div className="flex-1 min-w-0">
-            <h2 className="m-0 text-[15px] font-semibold tracking-tight text-foreground">
+            <h2 className="comms-display m-0 text-[15px] font-semibold tracking-tight text-foreground">
               {inboxLabel || INBOX_LABELS[inboxMode] || "Inbox"}
             </h2>
             {showInboxEmail && (
@@ -392,11 +392,17 @@ export default function GHLInboxPanel({
             // silent otherwise. Wired up now so a future field flips the UI.
             const hasAttachment = !!(thread.has_attachment || thread.attachment_count);
             const ChannelIcon = CHANNEL_ICONS[thread.source_channel] || null;
-            // The notch (signature accent): gold when selected, otherwise the
-            // department color on team threads — same color-coding users
-            // already scan by, rendered as a centered bookmark bar instead of
-            // a full-height hard border.
-            const notchColor = isSelected ? GOLD : (deptColor?.bg || "transparent");
+            const isInternalRow =
+              thread.source_channel === "internal" ||
+              thread.inbox_type === "internal" ||
+              thread.department_key === "internal";
+            // Mode-adaptive department-tinted ring for team-thread avatars.
+            const deptRing = deptColor ? deptRingShadow(thread.department_key) : undefined;
+            // The notch (signature accent): gold glow for selected OR unread so
+            // unread is unmistakable; calm department color on read team threads.
+            // Department identity is still carried by the avatar ring + pill.
+            const notchGold = isSelected || isUnread;
+            const notchColor = notchGold ? GOLD : (deptColor?.bg || "transparent");
 
             return (
               <div
@@ -412,26 +418,33 @@ export default function GHLInboxPanel({
                       ? "bg-primary/[0.04] hover:bg-muted/50"
                       : "hover:bg-muted/40"}`}
               >
-                {/* Notch */}
+                {/* Notch — gold accent glows on unread/selected */}
                 <span
                   aria-hidden
                   className="absolute left-1 top-1/2 -translate-y-1/2 w-[3px] h-5 rounded-full
-                    transition-colors duration-150 motion-reduce:transition-none"
-                  style={{ background: notchColor }}
+                    transition-[background,box-shadow] duration-150 motion-reduce:transition-none"
+                  style={{ background: notchColor, boxShadow: notchGold ? "var(--comms-glow-gold)" : undefined }}
                 />
 
-                {/* Avatar — department-tinted ring on team threads */}
-                <div
-                  className="w-9 h-9 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 mt-0.5"
-                  style={{
-                    background: avatarColor.bg,
-                    color: avatarColor.text,
-                    boxShadow: deptColor
-                      ? `0 0 0 1.5px hsl(var(--card)), 0 0 0 3px ${deptColor.bg}`
-                      : undefined,
-                  }}
-                >
-                  {initials}
+                {/* Avatar — mode-adaptive department-tinted ring; cyan presence
+                    dot on internal-chat rows */}
+                <div className="relative shrink-0 mt-0.5">
+                  <div
+                    className="w-9 h-9 rounded-full flex items-center justify-center text-[11px] font-bold"
+                    style={{ background: avatarColor.bg, color: avatarColor.text, boxShadow: deptRing }}
+                  >
+                    {initials}
+                  </div>
+                  {isInternalRow && (
+                    <span
+                      aria-hidden
+                      className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full"
+                      style={{
+                        background: "var(--comms-presence)",
+                        boxShadow: "0 0 0 2px hsl(var(--card)), 0 0 6px var(--comms-presence)",
+                      }}
+                    />
+                  )}
                 </div>
 
                 {/* Content */}
@@ -450,17 +463,23 @@ export default function GHLInboxPanel({
                     </span>
                     <span className="inline-flex items-center gap-1.5 shrink-0 text-[11px] text-muted-foreground">
                       {ChannelIcon && (
-                        <ChannelIcon aria-hidden className="w-3 h-3 opacity-60" />
+                        <ChannelIcon
+                          aria-hidden
+                          className={`w-3 h-3 ${isInternalRow ? "" : "opacity-60"}`}
+                          style={isInternalRow ? { color: "var(--comms-presence)" } : undefined}
+                        />
                       )}
                       {hasAttachment && (
                         <Paperclip aria-label="Has attachments" className="w-3 h-3 opacity-75" />
                       )}
-                      <span className="tabular-nums">{formatTime(thread.last_message_at)}</span>
+                      <span className={`tabular-nums ${isUnread ? "text-primary font-semibold" : ""}`}>
+                        {formatTime(thread.last_message_at)}
+                      </span>
                     </span>
                   </div>
 
                   {subject && (
-                    <p className={`mt-0.5 mb-0 text-xs truncate
+                    <p className={`comms-display mt-0.5 mb-0 text-xs truncate
                       ${isUnread ? "font-bold text-foreground" : "font-medium text-foreground/80"}`}
                     >
                       {subject}
