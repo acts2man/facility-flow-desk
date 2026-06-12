@@ -150,8 +150,9 @@ function today() {
 //
 // SAFE DEFAULT: every RPC that declares a `p_dry_run` parameter defaults to
 // TRUE when the caller omits `dry_run`, so a routed call never performs a live
-// mutation unless the call site explicitly opts in. (Exception:
-// importBankTransaction deliberately defaults to FALSE — see its entry.) RPCs
+// mutation unless the call site explicitly opts in. (Exceptions:
+// importBankTransaction and validateAndCodeTransaction deliberately default to
+// FALSE — see their entries.) RPCs
 // without a dry-run parameter (run_recurring_billing, generate_loa_invoice,
 // the two inferred signatures) get no injected flag — see PR caveats.
 //
@@ -412,6 +413,11 @@ const FUNCTION_ROUTES = {
   //   { bank_transaction_id }; the coding is pre-written to TransactionAllocation
   //   rows (multi-facility splits), so vendor/category/facility are null here and
   //   the RPC must read existing coding. See PR caveats.
+  // PERSISTS by default (second deliberate exception to the dry-run-safe rule
+  // above): the invoke is the final commit step of the coding flow on all three
+  // call sites (ExpenseCoding, EditCodingModal, CodeTransactionSheet) — the
+  // allocation rows are already written when it fires — so an omitted dry_run
+  // means SAVE. An explicit dry_run:true still passes through.
   validateAndCodeTransaction: {
     rpc: 'code_transaction',
     args: (p = {}) => ({
@@ -419,7 +425,7 @@ const FUNCTION_ROUTES = {
       p_vendor_id: p.vendor_id ?? null,
       p_category_id: p.category_id ?? null,
       p_facility_id: p.facility_id ?? null,
-      p_dry_run: p.dry_run ?? true,
+      p_dry_run: p.dry_run ?? false,
     }),
   },
 
