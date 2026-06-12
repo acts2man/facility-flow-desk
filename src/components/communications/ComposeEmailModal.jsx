@@ -36,6 +36,9 @@ export default function ComposeEmailModal({
   // Scoped comms theme class so the (portal-free) fixed overlay re-themes to
   // match the inbox instead of rendering with the global light palette.
   themeClass = "",
+  // The current user's saved email signature (HTML). Seeded into FRESH new
+  // emails only — restored drafts already contain it.
+  signatureHtml = "",
 }) {
   const { user, actualUser } = useAuth();
   const isReadOnly = useReadOnlyMode();
@@ -159,8 +162,12 @@ export default function ComposeEmailModal({
         if (editorRef.current) editorRef.current.innerHTML = html;
       } else {
         setToEmail(""); setSubject(""); setCc(""); setBcc("");
-        setShowCc(false); setShowBcc(false); setBodyHtml("");
-        if (editorRef.current) editorRef.current.innerHTML = "";
+        setShowCc(false); setShowBcc(false);
+        // Fresh new email: seed with the signature (blank line to type above it).
+        const sig = (signatureHtml || "").trim();
+        const initial = sig ? `<div><br></div><div class="comms-signature">${sig}</div>` : "";
+        setBodyHtml(initial);
+        if (editorRef.current) editorRef.current.innerHTML = initial;
       }
       setAttachments([]);
     }

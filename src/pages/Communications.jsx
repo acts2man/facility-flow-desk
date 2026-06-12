@@ -205,6 +205,7 @@ export default function Communications() {
           onSent={handleSentFromCompose}
           onClose={attemptCloseCompose}
           initialDraft={composeWindow.initialDraft || null}
+          signatureHtml={signatureHtml}
         />
       </PopoutCompose>
     );
@@ -565,6 +566,7 @@ export default function Communications() {
         commsTheme={commsTheme}
         onToggleCommsTheme={toggleCommsTheme}
         onOpenSignature={() => setSignatureOpen(true)}
+        signatureHtml={signatureHtml}
       />
       {renderComposePopout(selectedThread)}
       <SignatureEditorModal
@@ -598,6 +600,7 @@ export default function Communications() {
           activeUser={supervisorComposeProps?.activeUser || null}
           extraDepartmentKeys={userDepartments}
           initialDraft={composeInitialDraft}
+          signatureHtml={signatureHtml}
         />
       )}
 
@@ -773,7 +776,7 @@ function NarrowLayout({
   supervisorComposeProps, selectedViewKey, extraDepartmentKeys,
   onReply, onReplyAll, onForward, onComposeNew,
   actualUserId, userDrafts, composeInitialDraft, onOpenDraft,
-  commsThemeClass, commsTheme, onToggleCommsTheme, onOpenSignature,
+  commsThemeClass, commsTheme, onToggleCommsTheme, onOpenSignature, signatureHtml,
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -793,6 +796,7 @@ function NarrowLayout({
           activeUser={supervisorComposeProps?.activeUser || null}
           extraDepartmentKeys={extraDepartmentKeys}
           initialDraft={composeInitialDraft || null}
+          signatureHtml={signatureHtml}
         />
       )}
 

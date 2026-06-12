@@ -201,6 +201,9 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
   // the parent looks it up and passes it here. The composer then prefills
   // from the draft instead of the blank/quoted default. `null` = no draft.
   initialDraft = null,
+  // The current user's saved email signature (HTML). Seeded into fresh
+  // reply/replyAll/forward/new bodies — never into a restored draft.
+  signatureHtml = "",
 }, ref) {
   const { user, actualUser } = useAuth();
   const isReadOnly = useReadOnlyMode();
@@ -318,6 +321,12 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
     const lastInbound = [...messages].reverse().find(m => m.direction === "inbound");
     const baseSubject = (lastInbound?.subject || thread.subject || "").replace(/^(re:|fwd?:)\s*/i, "").trim();
 
+    // Signature block (blank line to type above + signature). Empty signature
+    // ⇒ "" so behavior is unchanged. Seeded into fresh bodies only — the draft
+    // branch above returned early, so restored drafts never get it re-added.
+    const sig = (signatureHtml || "").trim();
+    const sigBlock = sig ? `<div><br></div><div class="comms-signature">${sig}</div>` : "";
+
     if (actionMode === "reply") {
       setToEmail(lastInbound?.from_email || linkedContact?.email || "");
       setSubject(baseSubject ? `Re: ${baseSubject}` : "Re: (no subject)");
@@ -325,7 +334,7 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
       setBcc("");
       setShowCc(false);
       setShowBcc(false);
-      const quoted = buildQuotedHtml(lastInbound);
+      const quoted = sigBlock + buildQuotedHtml(lastInbound);
       setBodyHtml(quoted);
       if (editorRef.current) editorRef.current.innerHTML = quoted;
     } else if (actionMode === "replyAll") {
@@ -341,7 +350,7 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
       setBcc("");
       setShowBcc(false);
       setSubject(baseSubject ? `Re: ${baseSubject}` : "Re: (no subject)");
-      const quoted = buildQuotedHtml(lastInbound);
+      const quoted = sigBlock + buildQuotedHtml(lastInbound);
       setBodyHtml(quoted);
       if (editorRef.current) editorRef.current.innerHTML = quoted;
     } else if (actionMode === "forward") {
@@ -361,7 +370,7 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
       const attNote = source?.attachment_count > 0
         ? `<p style="color:#888; font-size: 0.85em;"><em>(Original message included ${source.attachment_count} attachment${source.attachment_count === 1 ? "" : "s"} — re-attach below if needed.)</em></p>`
         : "";
-      const html = quoted + attNote;
+      const html = sigBlock + quoted + attNote;
       setBodyHtml(html);
       if (editorRef.current) editorRef.current.innerHTML = html;
     } else if (actionMode === "new") {
@@ -369,8 +378,8 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
       setCc(""); setBcc("");
       setShowCc(false); setShowBcc(false);
       setSubject("");
-      setBodyHtml("");
-      if (editorRef.current) editorRef.current.innerHTML = "";
+      setBodyHtml(sigBlock);
+      if (editorRef.current) editorRef.current.innerHTML = sigBlock;
     }
     prefilledKeyRef.current = key;
   }, [thread?.id, actionMode, messages.length, linkedContact?.email, user?.email, user?.inbox_email]);
