@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
 import {
   Search, Star, Check, SquarePen, Plus, Paperclip, ArrowUpDown, FileText,
-  Mail, MessageSquare, MessageCircle, Sun, Moon,
+  Mail, MessageSquare, MessageCircle, Sun, Moon, PenLine,
 } from "lucide-react";
 import { DEPARTMENT_COLORS, getDepartmentLabel } from "@/lib/departmentColors";
 import { getInternalCounterpartName } from "@/lib/internalChat";
@@ -65,6 +65,8 @@ export default function GHLInboxPanel({
   // Scoped comms theme toggle (display-only here; state lives on the page).
   commsTheme,
   onToggleTheme,
+  // Opens the email-signature editor modal (state lives on the page).
+  onOpenSignature,
 }) {
   const { user } = useAuth();
   const { isThreadUnread } = useThreadReadState();
@@ -232,6 +234,18 @@ export default function GHLInboxPanel({
             )}
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            {onOpenSignature && (
+              <button
+                onClick={onOpenSignature}
+                title="Email signature"
+                aria-label="Email signature"
+                className="w-8 h-8 rounded-md flex items-center justify-center
+                  text-muted-foreground hover:text-foreground hover:bg-muted/60
+                  transition-colors duration-150 motion-reduce:transition-none"
+              >
+                <PenLine className="w-4 h-4" />
+              </button>
+            )}
             {onToggleTheme && (
               <button
                 onClick={onToggleTheme}
