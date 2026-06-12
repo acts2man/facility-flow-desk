@@ -5,7 +5,7 @@ import { useAuth } from "@/lib/AuthContext";
 import {
   Search, Star, Check, SquarePen, Plus, Paperclip, ArrowUpDown, FileText,
   Mail, MessageSquare, MessageCircle, Sun, Moon, PenLine, Trash2, RotateCcw, X, Ban,
-  FolderInput, ChevronDown,
+  FolderInput, ChevronDown, SlidersHorizontal,
 } from "lucide-react";
 import { DEPARTMENT_COLORS, getDepartmentLabel } from "@/lib/departmentColors";
 import { getInternalCounterpartName } from "@/lib/internalChat";
@@ -91,6 +91,36 @@ export default function GHLInboxPanel({
   // matches the existing default (threads arrive ordered by -last_message_at).
   const [sortOrder, setSortOrder] = useState("newest");
   const [starred, setStarred] = useState(new Set());
+
+  // ── Combinable filters (session-local; applied on top of folder/tab/search) ─
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [fAttachment, setFAttachment] = useState(false);
+  const [fChannels, setFChannels] = useState([]);   // subset of source_channel values
+  const [fDate, setFDate] = useState("any");          // any | today | 7d | 30d
+  const [fDepts, setFDepts] = useState([]);           // supervisor only
+  const activeFilterCount =
+    (fAttachment ? 1 : 0) + (fChannels.length ? 1 : 0) + (fDate !== "any" ? 1 : 0) + (fDepts.length ? 1 : 0);
+  const clearAllFilters = () => { setFAttachment(false); setFChannels([]); setFDate("any"); setFDepts([]); };
+  const toggleInArray = (setter, val) =>
+    setter(prev => prev.includes(val) ? prev.filter(x => x !== val) : [...prev, val]);
+
+  const filtersRef = useRef(null);
+  useEffect(() => {
+    if (!filtersOpen) return;
+    const onDocDown = (e) => { if (filtersRef.current && !filtersRef.current.contains(e.target)) setFiltersOpen(false); };
+    const onKey = (e) => { if (e.key === "Escape") setFiltersOpen(false); };
+    document.addEventListener("mousedown", onDocDown);
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDocDown); document.removeEventListener("keydown", onKey); };
+  }, [filtersOpen]);
+
+  // Distinct department_key values present in the current thread set (for the
+  // supervisor department filter chips).
+  const deptsPresent = useMemo(() => {
+    const s = new Set();
+    for (const t of threads) if (t.department_key && t.inbox_type === "team") s.add(t.department_key);
+    return [...s].sort((a, b) => a.localeCompare(b));
+  }, [threads]);
 
   // Multi-select for bulk delete/restore. Cleared on folder/view switch.
   const [selected, setSelected] = useState(new Set());
@@ -200,6 +230,25 @@ export default function GHLInboxPanel({
         t.subject?.toLowerCase().includes(q)
       );
     }
+    // Combinable filters (compose on top of tab + search).
+    if (fAttachment) list = list.filter(t => t.has_attachment || (t.attachment_count > 0));
+    if (fChannels.length) list = list.filter(t => fChannels.includes(t.source_channel));
+    if (fDepts.length) list = list.filter(t => fDepts.includes(t.department_key));
+    if (fDate !== "any") {
+      const now = new Date();
+      const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      const cutoff = fDate === "today" ? startOfToday
+        : fDate === "7d" ? now.getTime() - 7 * 86400000
+        : fDate === "30d" ? now.getTime() - 30 * 86400000
+        : null;
+      list = list.filter(t => {
+        const s = t?.last_message_at;
+        if (!s) return false; // null timestamps excluded from dated filters
+        const d = new Date(s.endsWith?.("Z") || s.includes?.("+") ? s : `${s}Z`);
+        const ms = d.getTime();
+        return !isNaN(ms) && ms >= cutoff;
+      });
+    }
     // Client-side sort. Threads already arrive newest-first from the
     // upstream query, so "newest" is effectively a no-op — kept explicit
     // for clarity. "oldest" / "unreadFirst" reorder without re-fetching.
@@ -222,7 +271,7 @@ export default function GHLInboxPanel({
       list.sort((a, b) => tsOf(b) - tsOf(a));
     }
     return list;
-  }, [threads, filterTab, search, starred, contactMap, user, sortOrder, isThreadUnread]);
+  }, [threads, filterTab, search, starred, contactMap, user, sortOrder, isThreadUnread, fAttachment, fChannels, fDate, fDepts]);
 
   const unreadCount = threads.filter(t => isThreadUnread(t)).length;
 
@@ -384,9 +433,108 @@ export default function GHLInboxPanel({
       {/* Sort row — sits between Search and Tabs. Keeps the list dense by
           using a native <select> rather than a custom dropdown. */}
       <div className="flex items-center justify-between px-4 pb-1.5 shrink-0">
-        <span className="text-[10px] font-bold uppercase tracking-[0.06em] text-muted-foreground">
-          {filtered.length} {filtered.length === 1 ? "thread" : "threads"}
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="text-[10px] font-bold uppercase tracking-[0.06em] text-muted-foreground">
+            {filtered.length} {filtered.length === 1 ? "thread" : "threads"}
+          </span>
+          {/* Filters — inline themed panel (not a Radix portal) */}
+          <span ref={filtersRef} className="relative inline-flex">
+            <button
+              onClick={() => setFiltersOpen(o => !o)}
+              title="Filters"
+              aria-haspopup="true"
+              aria-expanded={filtersOpen}
+              className={`inline-flex items-center gap-1 h-6 px-1.5 rounded-md text-[11px] font-semibold
+                transition-colors duration-150 motion-reduce:transition-none
+                ${activeFilterCount > 0 ? "text-primary bg-primary/10" : "text-muted-foreground hover:text-foreground hover:bg-muted/60"}`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" /> Filters
+              {activeFilterCount > 0 && (
+                <span className="inline-flex items-center justify-center min-w-4 h-4 px-1 rounded-full
+                  text-[10px] font-bold leading-none tabular-nums bg-primary text-primary-foreground">
+                  {activeFilterCount}
+                </span>
+              )}
+            </button>
+            {filtersOpen && (
+              <div
+                role="menu"
+                className="absolute left-0 top-[calc(100%+6px)] z-50 w-64 rounded-lg border bg-popover text-popover-foreground p-3 space-y-3"
+                style={{
+                  borderColor: "var(--comms-hairline, hsl(var(--border)))",
+                  boxShadow: "var(--comms-elev, 0 8px 24px rgba(0,0,0,0.18))",
+                }}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="comms-display text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Filters</span>
+                  {activeFilterCount > 0 && (
+                    <button onClick={clearAllFilters} className="text-[11px] font-semibold text-primary hover:underline">Clear all</button>
+                  )}
+                </div>
+
+                {/* Attachments */}
+                <label className="flex items-center gap-2 cursor-pointer select-none">
+                  <input type="checkbox" checked={fAttachment} onChange={() => setFAttachment(v => !v)}
+                    className="w-3.5 h-3.5 accent-[var(--comms-gold)] cursor-pointer" />
+                  <span className="text-[12px] text-foreground">Has attachment</span>
+                </label>
+
+                {/* Channel */}
+                <div className="space-y-1.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">Channel</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[["email", "Email"], ["sms", "SMS"], ["internal", "Internal"]].map(([val, label]) => {
+                      const on = fChannels.includes(val);
+                      return (
+                        <button key={val} onClick={() => toggleInArray(setFChannels, val)}
+                          className={`h-6 px-2 rounded-full text-[11px] font-semibold border transition-colors duration-150 motion-reduce:transition-none
+                            ${on ? "bg-primary text-primary-foreground border-transparent" : "border-border text-muted-foreground hover:text-foreground hover:bg-muted/60"}`}>
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Date */}
+                <div className="space-y-1.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">Date</div>
+                  <div className="flex items-center gap-0.5 rounded-lg bg-muted/60 p-0.5">
+                    {[["any", "Any"], ["today", "Today"], ["7d", "7 days"], ["30d", "30 days"]].map(([val, label]) => {
+                      const on = fDate === val;
+                      return (
+                        <button key={val} onClick={() => setFDate(val)}
+                          className={`flex-1 h-6 rounded-[0.4rem] text-[10px] font-semibold transition-colors duration-150 motion-reduce:transition-none
+                            ${on ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}>
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Department — supervisors only, when ≥2 depts present */}
+                {isSupervisor && deptsPresent.length >= 2 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">Department</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {deptsPresent.map(key => {
+                        const on = fDepts.includes(key);
+                        return (
+                          <button key={key} onClick={() => toggleInArray(setFDepts, key)}
+                            className={`h-6 px-2 rounded-full text-[11px] font-semibold border transition-colors duration-150 motion-reduce:transition-none
+                              ${on ? "bg-primary text-primary-foreground border-transparent" : "border-border text-muted-foreground hover:text-foreground hover:bg-muted/60"}`}>
+                            {getDepartmentLabel(key)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </span>
+        </div>
         <div className="flex items-center gap-1">
           <ArrowUpDown className="w-3 h-3 text-muted-foreground" />
           <select
