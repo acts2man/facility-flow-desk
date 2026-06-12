@@ -80,6 +80,12 @@ const ENTITY_ALIASES = {
   // it collapses to "rcfeassessment" (no underscore) — pin it. The other four
   // supplemental assessments snake_case correctly and need no alias.
   RCFEAssessment: "rcfe_assessment",
+  // Placement pre-assessment condition tables. snakeCase('Title22Condition')
+  // splits at the digit boundary incorrectly, so pin it (same reason as
+  // LIC602Record above). LeadCondition snake_cases correctly; pin it too for
+  // parity and to guard against future drift.
+  Title22Condition: "title22_condition",
+  LeadCondition: "lead_condition",
 };
 
 // Resolve a Base44 entity name to its Supabase table: alias first, else snake.
@@ -170,6 +176,8 @@ const KNOWN_TABLES = new Set([
   "bed_lease_facility",
   "wrap_packet",
   "billing_audit_log",
+  "lead_condition",
+  "title22_condition",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
