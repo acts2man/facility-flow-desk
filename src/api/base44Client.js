@@ -104,6 +104,9 @@ const supabaseAuth = {
       inbox_email: profile.inbox_email ?? null,
       department: profile.department ?? null,
       departments: profile.departments ?? null,
+      // Per-user email signature (HTML), appended to outgoing mail. Pulled by
+      // the select('*') above; exposed app-wide via useAuth() like inbox_email.
+      email_signature: profile.email_signature ?? "",
     };
   },
 
@@ -504,6 +507,8 @@ const FUNCTION_ROUTES = {
       p_full_name: p.fullName,
     }),
   },
+  // update_user_signature(p_html text) — sets the caller's email_signature.
+  updateUserSignature: { rpc: 'update_user_signature', args: (p = {}) => ({ p_html: p.html }) },
   updateUserProfilePicture: {
     rpc: 'update_user_profile_picture',
     args: (p = {}) => ({
