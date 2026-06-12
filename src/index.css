@@ -87,3 +87,50 @@
     font-family: var(--font-sans);
   }
 }
+
+/* ---------------------------------------------------------------------------
+   Communications workspace — SCOPED theme overrides.
+   Applied only under the .comms-theme wrapper on the Communications page;
+   the global :root / .dark token blocks above are untouched. Everything
+   inside the wrapper re-themes automatically because Tailwind colors resolve
+   through hsl(var(--...)) at the element.
+--------------------------------------------------------------------------- */
+.comms-theme{
+  --comms-display: 'Space Grotesk', 'Inter', ui-sans-serif, system-ui, sans-serif;
+}
+.comms-theme.comms-dark{
+  --background: 222 32% 6%;   --foreground: 222 40% 97%;
+  --card: 224 34% 11%;        --card-foreground: 222 40% 97%;
+  --popover: 224 34% 11%;     --popover-foreground: 222 40% 97%;
+  --primary: 38 72% 65%;      --primary-foreground: 33 55% 9%;
+  --secondary: 224 30% 16%;   --secondary-foreground: 222 30% 90%;
+  --muted: 224 32% 13%;       --muted-foreground: 222 20% 66%;
+  --accent: 224 30% 16%;      --accent-foreground: 222 30% 90%;
+  --destructive: 350 70% 60%; --destructive-foreground: 0 0% 100%;
+  --border: 224 24% 18%;      --input: 224 24% 18%;   --ring: 38 72% 65%;
+  --comms-gold:#E5B567;  --comms-hairline:rgba(255,255,255,.07);
+  --comms-glow-gold:0 0 12px rgba(229,181,103,.55);
+  --comms-elev:0 18px 50px -24px rgba(0,0,0,.75);
+  --comms-ambient:linear-gradient(90deg,transparent,rgba(229,181,103,.45),rgba(84,208,232,.30),transparent);
+  --comms-dept-emerald:#46C99A; --comms-dept-violet:#A98BF0; --comms-dept-amber:#EBA34B;
+  --comms-dept-cyan:#54D0E8;    --comms-dept-rose:#F08597;
+  --comms-ring-alpha:.40;       --comms-presence:#54D0E8;
+}
+.comms-theme.comms-light{
+  --background: 224 30% 97%;   --foreground: 224 38% 12%;
+  --card: 0 0% 100%;           --card-foreground: 224 38% 12%;
+  --popover: 0 0% 100%;        --popover-foreground: 224 38% 12%;
+  --primary: 35 56% 48%;       --primary-foreground: 0 0% 100%;
+  --secondary: 224 28% 94%;    --secondary-foreground: 224 30% 24%;
+  --muted: 224 30% 95%;        --muted-foreground: 224 16% 44%;
+  --accent: 224 28% 94%;       --accent-foreground: 224 30% 24%;
+  --destructive: 0 72% 51%;    --destructive-foreground: 0 0% 100%;
+  --border: 224 24% 91%;       --input: 224 24% 91%;   --ring: 35 56% 48%;
+  --comms-gold:#B7833A;  --comms-hairline:rgba(16,22,40,.08);
+  --comms-glow-gold:0 1px 10px rgba(183,131,58,.28);
+  --comms-elev:0 18px 44px -26px rgba(20,28,48,.30);
+  --comms-ambient:linear-gradient(90deg,transparent,rgba(183,131,58,.40),rgba(56,150,180,.22),transparent);
+  --comms-dept-emerald:#1F9D74; --comms-dept-violet:#7C5CD6; --comms-dept-amber:#C9882E;
+  --comms-dept-cyan:#2C9FC0;    --comms-dept-rose:#D45C72;
+  --comms-ring-alpha:.35;       --comms-presence:#2C9FC0;
+}
