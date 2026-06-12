@@ -6,6 +6,7 @@ import {
 import { DEPARTMENT_COLORS, getDepartmentLabel } from "@/lib/departmentColors";
 import SupervisorNavPanel from "../SupervisorNavPanel";
 import MultiDepartmentNavPanel from "../MultiDepartmentNavPanel";
+import { useThreadReadState } from "@/hooks/useThreadReadState";
 
 const ACTIVE_BG = "#E0EBFF";
 const ACTIVE_TEXT = "#1D4ED8";
@@ -140,21 +141,22 @@ function RegularUserFolderRail({
   onJumpToFilter,
   draftsCount = 0,
 }) {
+  const { isThreadUnread } = useThreadReadState();
   const myUnread = useMemo(() => allThreads.filter(
-    t => t.inbox_type === "personal" && t.status === "open" &&
+    t => t.inbox_type === "personal" && isThreadUnread(t) &&
       (t.assigned_to === user?.id || t.assigned_to === user?.email)
-  ).length, [allThreads, user]);
+  ).length, [allThreads, user, isThreadUnread]);
 
   const internalUnread = useMemo(() => allThreads.filter(
-    t => (t.source_channel === "internal" || t.department_key === "internal") && t.status === "open"
-  ).length, [allThreads]);
+    t => (t.source_channel === "internal" || t.department_key === "internal") && isThreadUnread(t)
+  ).length, [allThreads, isThreadUnread]);
 
   const teamUnread = useMemo(() => {
     if (!user?.department) return 0;
     return allThreads.filter(
-      t => t.inbox_type === "team" && t.department_key === user.department && t.status === "open"
+      t => t.inbox_type === "team" && t.department_key === user.department && isThreadUnread(t)
     ).length;
-  }, [allThreads, user]);
+  }, [allThreads, user, isThreadUnread]);
 
   return (
     <div style={{

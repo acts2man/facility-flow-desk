@@ -7,6 +7,7 @@ import { DEPARTMENT_COLORS, pickDepartmentColorForString, getDepartmentLabel } f
 import { getInternalCounterpartName } from "@/lib/internalChat";
 import { resolveThreadContactName } from "@/lib/contactResolution";
 import DraftsList from "@/components/communications/workspace/DraftsList";
+import { useThreadReadState } from "@/hooks/useThreadReadState";
 
 function formatTime(dateStr) {
   if (!dateStr) return "";
@@ -57,6 +58,7 @@ export default function GHLInboxPanel({
   onOpenDraft,
 }) {
   const { user } = useAuth();
+  const { isThreadUnread } = useThreadReadState();
   const [search, setSearch] = useState("");
   const [internalFilterTab, setInternalFilterTab] = useState("All");
   const filterTab = controlledFilterTab ?? internalFilterTab;
@@ -145,7 +147,7 @@ export default function GHLInboxPanel({
 
   const filtered = useMemo(() => {
     let list = [...threads];
-    if (filterTab === "Unread") list = list.filter(t => t.status === "open");
+    if (filterTab === "Unread") list = list.filter(t => isThreadUnread(t));
     if (filterTab === "Sent") {
       const myId = user?.id, myEmail = user?.email;
       list = list.filter(t => t.assigned_to === myId || t.assigned_to === myEmail);
@@ -171,8 +173,8 @@ export default function GHLInboxPanel({
       list.sort((a, b) => tsOf(a) - tsOf(b));
     } else if (sortOrder === "unreadFirst") {
       list.sort((a, b) => {
-        const au = a.status === "open" ? 0 : 1;
-        const bu = b.status === "open" ? 0 : 1;
+        const au = isThreadUnread(a) ? 0 : 1;
+        const bu = isThreadUnread(b) ? 0 : 1;
         if (au !== bu) return au - bu;
         return tsOf(b) - tsOf(a);
       });
@@ -180,9 +182,9 @@ export default function GHLInboxPanel({
       list.sort((a, b) => tsOf(b) - tsOf(a));
     }
     return list;
-  }, [threads, filterTab, search, starred, contactMap, user, sortOrder]);
+  }, [threads, filterTab, search, starred, contactMap, user, sortOrder, isThreadUnread]);
 
-  const unreadCount = threads.filter(t => t.status === "open").length;
+  const unreadCount = threads.filter(t => isThreadUnread(t)).length;
 
   function toggleStar(e, id) {
     e.stopPropagation();
@@ -385,7 +387,7 @@ export default function GHLInboxPanel({
         ) : (
           filtered.map(thread => {
             const isSelected = thread.id === selectedThreadId;
-            const isUnread = thread.status === "open";
+            const isUnread = isThreadUnread(thread);
             const isStarred = starred.has(thread.id);
             const contactName = getContactName(thread);
             const initials = getInitials(contactName);

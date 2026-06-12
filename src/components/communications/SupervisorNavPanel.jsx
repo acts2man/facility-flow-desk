@@ -5,6 +5,7 @@ import {
   Inbox, MessageSquare, ChevronRight, ChevronDown, User, Users
 } from "lucide-react";
 import { DEPARTMENT_COLORS } from "@/lib/departmentColors";
+import { useThreadReadState } from "@/hooks/useThreadReadState";
 
 const DEPARTMENTS = [
   { key: "placement",         label: "Placement" },
@@ -94,6 +95,7 @@ function SectionHeader({ label, expanded, onToggle, collapsible = false }) {
 }
 
 export default function SupervisorNavPanel({ allThreads, selectedView, onSelectView, currentUser }) {
+  const { isThreadUnread } = useThreadReadState();
   const [usersExpanded, setUsersExpanded] = useState(false);
 
   const { data: allUsers = [] } = useQuery({
@@ -109,29 +111,29 @@ export default function SupervisorNavPanel({ allThreads, selectedView, onSelectV
     const counts = {};
     DEPARTMENTS.forEach(d => {
       counts[d.key] = allThreads.filter(
-        t => t.department_key === d.key && t.status === "open"
+        t => t.department_key === d.key && isThreadUnread(t)
       ).length;
     });
     return counts;
-  }, [allThreads]);
+  }, [allThreads, isThreadUnread]);
 
   const userUnread = useMemo(() => {
     const counts = {};
     allUsers.forEach(u => {
       counts[u.id] = allThreads.filter(
-        t => (t.assigned_to === u.id || t.assigned_to === u.email) && t.status === "open"
+        t => (t.assigned_to === u.id || t.assigned_to === u.email) && isThreadUnread(t)
       ).length;
     });
     return counts;
-  }, [allThreads, allUsers]);
+  }, [allThreads, allUsers, isThreadUnread]);
 
   const myUnread = allThreads.filter(
-    t => t.inbox_type === "personal" && t.status === "open" &&
+    t => t.inbox_type === "personal" && isThreadUnread(t) &&
       (t.assigned_to === currentUser?.id || t.assigned_to === currentUser?.email)
   ).length;
 
   const internalUnread = allThreads.filter(
-    t => (t.source_channel === "internal" || t.department_key === "internal") && t.status === "open"
+    t => (t.source_channel === "internal" || t.department_key === "internal") && isThreadUnread(t)
   ).length;
 
   return (
