@@ -18,6 +18,7 @@ import { useResizableColumns } from "@/components/communications/workspace/useRe
 import PopoutCompose from "@/components/communications/workspace/PopoutCompose";
 import ThreadComposer from "@/components/communications/composer/ThreadComposer";
 import { findThreadDraft, listUserDrafts } from "@/lib/communicationDrafts";
+import { useThreadReadState } from "@/hooks/useThreadReadState";
 
 // Default column widths (px) for the three-column workspace. Persisted to
 // localStorage by useResizableColumns — see comms_layout_widths_v1.
@@ -44,6 +45,7 @@ function useViewportNarrow() {
 export default function Communications() {
   const { user, actualUser, functionalRole } = useAuth();
   const qc = useQueryClient();
+  const { isThreadUnread, markThreadRead } = useThreadReadState();
   const isSupervisor = isSupervisorAccess(functionalRole, user?.role);
   const userDepartments = getUserDepartments(user);
   // Multi-department view sits between regular and supervisor — same sidebar
@@ -416,6 +418,14 @@ export default function Communications() {
 
   const selectedThread = allThreads.find(t => t.id === selectedThreadId) || null;
 
+  // Mark the open thread read for the current real user (per-user read-state).
+  useEffect(() => {
+    if (selectedThreadId && selectedThread && isThreadUnread(selectedThread)) {
+      markThreadRead(selectedThreadId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedThreadId, selectedThread?.last_message_at]);
+
   // Determine label to show on each thread row for supervisor
   function getThreadInboxLabel(thread) {
     if (!isSupervisor) return null;
@@ -445,12 +455,6 @@ export default function Communications() {
   function handleSelectThread(id) {
     setSelectedThreadId(id);
     setMobileView("thread");
-    const thread = allThreads.find(t => t.id === id);
-    if (thread && thread.status === "open") {
-      base44.entities.CommunicationThread.update(id, { status: "closed" })
-        .then(() => qc.invalidateQueries({ queryKey: ["comm-threads-main"] }))
-        .catch(() => {});
-    }
   }
 
   const isInternal =

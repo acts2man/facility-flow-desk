@@ -2,6 +2,7 @@ import React, { useMemo } from "react";
 import { Inbox, MessageSquare, User, Users } from "lucide-react";
 import { DEPARTMENT_COLORS } from "@/lib/departmentColors";
 import { getInternalDepartmentLabel } from "@/lib/departmentEmailConfig";
+import { useThreadReadState } from "@/hooks/useThreadReadState";
 
 const ACTIVE_BG = "#E0EBFF";
 const ACTIVE_TEXT = "#1D4ED8";
@@ -87,23 +88,24 @@ export default function MultiDepartmentNavPanel({
   currentUser,
   departments,
 }) {
+  const { isThreadUnread } = useThreadReadState();
   const deptUnread = useMemo(() => {
     const counts = {};
     for (const key of departments) {
       counts[key] = allThreads.filter(
-        t => t.department_key === key && t.status === "open"
+        t => t.department_key === key && isThreadUnread(t)
       ).length;
     }
     return counts;
-  }, [allThreads, departments]);
+  }, [allThreads, departments, isThreadUnread]);
 
   const myUnread = allThreads.filter(
-    t => t.inbox_type === "personal" && t.status === "open" &&
+    t => t.inbox_type === "personal" && isThreadUnread(t) &&
       (t.assigned_to === currentUser?.id || t.assigned_to === currentUser?.email)
   ).length;
 
   const internalUnread = allThreads.filter(
-    t => (t.source_channel === "internal" || t.department_key === "internal") && t.status === "open"
+    t => (t.source_channel === "internal" || t.department_key === "internal") && isThreadUnread(t)
   ).length;
 
   return (
