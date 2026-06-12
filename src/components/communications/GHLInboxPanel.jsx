@@ -1,10 +1,10 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
 import {
   Search, Star, Check, SquarePen, Plus, Paperclip, ArrowUpDown, FileText,
-  Mail, MessageSquare, MessageCircle, Sun, Moon, PenLine,
+  Mail, MessageSquare, MessageCircle, Sun, Moon, PenLine, Trash2, RotateCcw, X,
 } from "lucide-react";
 import { DEPARTMENT_COLORS, getDepartmentLabel } from "@/lib/departmentColors";
 import { getInternalCounterpartName } from "@/lib/internalChat";
@@ -67,8 +67,13 @@ export default function GHLInboxPanel({
   onToggleTheme,
   // Opens the email-signature editor modal (state lives on the page).
   onOpenSignature,
+  // Trash folder is active (list is soft-deleted threads); canPurge gates
+  // permanent deletion (supervisors/admins only).
+  isTrashView = false,
+  canPurge = false,
 }) {
   const { user } = useAuth();
+  const qc = useQueryClient();
   const { isThreadUnread } = useThreadReadState();
   const [search, setSearch] = useState("");
   const [internalFilterTab, setInternalFilterTab] = useState("All");
@@ -82,6 +87,20 @@ export default function GHLInboxPanel({
   // matches the existing default (threads arrive ordered by -last_message_at).
   const [sortOrder, setSortOrder] = useState("newest");
   const [starred, setStarred] = useState(new Set());
+
+  // Multi-select for bulk delete/restore. Cleared on folder/view switch.
+  const [selected, setSelected] = useState(new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  useEffect(() => { setSelected(new Set()); }, [inboxMode, isTrashView]);
+
+  function toggleSelected(e, id) {
+    e.stopPropagation();
+    setSelected(prev => {
+      const next = new Set(prev);
+      next.has(id) ? next.delete(id) : next.add(id);
+      return next;
+    });
+  }
 
   const { data: contacts = [] } = useQuery({
     queryKey: ["ghl-contacts"],
@@ -190,6 +209,43 @@ export default function GHLInboxPanel({
   }, [threads, filterTab, search, starred, contactMap, user, sortOrder, isThreadUnread]);
 
   const unreadCount = threads.filter(t => isThreadUnread(t)).length;
+
+  // ── Bulk selection helpers ────────────────────────────────────────────────
+  const allVisibleIds = filtered.map(t => t.id);
+  const allSelected = allVisibleIds.length > 0 && allVisibleIds.every(id => selected.has(id));
+  const someSelected = selected.size > 0 && !allSelected;
+
+  function toggleSelectAll() {
+    setSelected(allSelected ? new Set() : new Set(allVisibleIds));
+  }
+
+  function invalidateThreads() {
+    qc.invalidateQueries({
+      predicate: q => typeof q.queryKey?.[0] === "string" && q.queryKey[0].startsWith("comm-threads"),
+    });
+  }
+
+  async function runBulk(fn) {
+    const ids = [...selected];
+    if (!ids.length || bulkBusy) return;
+    setBulkBusy(true);
+    try {
+      await fn(ids);
+      setSelected(new Set());
+      invalidateThreads();
+    } catch (err) {
+      console.error("[GHLInboxPanel] bulk action failed:", err);
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  const bulkTrash = () => runBulk(ids => base44.functions.invoke("bulkSetThreadDeleted", { ids, deleted: true }));
+  const bulkRestore = () => runBulk(ids => base44.functions.invoke("bulkSetThreadDeleted", { ids, deleted: false }));
+  const bulkPurge = () => {
+    if (!window.confirm(`Permanently delete ${selected.size} conversation(s)? This cannot be undone.`)) return;
+    runBulk(ids => base44.functions.invoke("bulkDeleteThreadsPermanent", { ids }));
+  };
 
   function toggleStar(e, id) {
     e.stopPropagation();
@@ -353,6 +409,78 @@ export default function GHLInboxPanel({
         </div>
       </div>
 
+      {/* Select / bulk-action strip — hidden on the Drafts tab (no thread rows) */}
+      {filterTab !== "Drafts" && (
+        <div className="flex items-center gap-2 px-3 py-1.5 border-b border-border/60 shrink-0 min-h-[36px]">
+          <label className="flex items-center gap-2 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              aria-label="Select all conversations"
+              checked={allSelected}
+              ref={el => { if (el) el.indeterminate = someSelected; }}
+              onChange={toggleSelectAll}
+              className="w-3.5 h-3.5 accent-[var(--comms-gold)] cursor-pointer"
+            />
+            <span className="text-[11px] font-medium text-muted-foreground">
+              {selected.size > 0 ? `${selected.size} selected` : "Select"}
+            </span>
+          </label>
+
+          {selected.size > 0 && (
+            <div className="flex items-center gap-1.5 ml-auto">
+              {isTrashView ? (
+                <>
+                  <button
+                    onClick={bulkRestore}
+                    disabled={bulkBusy}
+                    title="Restore to inbox"
+                    className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11px] font-semibold
+                      bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-50
+                      transition-opacity duration-150 motion-reduce:transition-none"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" /> Restore
+                  </button>
+                  {canPurge && (
+                    <button
+                      onClick={bulkPurge}
+                      disabled={bulkBusy}
+                      title="Delete forever"
+                      className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11px] font-semibold
+                        border border-destructive/40 text-destructive hover:bg-destructive/10 disabled:opacity-50
+                        transition-colors duration-150 motion-reduce:transition-none"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Delete forever
+                    </button>
+                  )}
+                </>
+              ) : (
+                <button
+                  onClick={bulkTrash}
+                  disabled={bulkBusy}
+                  title="Move to Trash"
+                  className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11px] font-semibold
+                    bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-50
+                    transition-opacity duration-150 motion-reduce:transition-none"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Delete
+                </button>
+              )}
+              <button
+                onClick={() => setSelected(new Set())}
+                disabled={bulkBusy}
+                title="Clear selection"
+                aria-label="Clear selection"
+                className="w-7 h-7 rounded-md flex items-center justify-center text-muted-foreground
+                  hover:text-foreground hover:bg-muted/60 disabled:opacity-50
+                  transition-colors duration-150 motion-reduce:transition-none"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Thread list — or Drafts list when Drafts tab is active */}
       {filterTab === "Drafts" ? (
         <div className="flex-1 min-h-0 overflow-y-auto">
@@ -421,6 +549,16 @@ export default function GHLInboxPanel({
                   className="absolute left-1 top-1/2 -translate-y-1/2 w-[3px] h-5 rounded-full
                     transition-[background,box-shadow] duration-150 motion-reduce:transition-none"
                   style={{ background: notchColor, boxShadow: notchGold ? "var(--comms-glow-gold)" : undefined }}
+                />
+
+                {/* Per-row select checkbox — stops propagation so it doesn't open the thread */}
+                <input
+                  type="checkbox"
+                  aria-label="Select conversation"
+                  checked={selected.has(thread.id)}
+                  onChange={(e) => toggleSelected(e, thread.id)}
+                  onClick={(e) => e.stopPropagation()}
+                  className="mt-1 w-3.5 h-3.5 shrink-0 accent-[var(--comms-gold)] cursor-pointer"
                 />
 
                 {/* Content */}
