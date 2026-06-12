@@ -9,7 +9,7 @@ import {
   FileText, Image as ImageIcon, FileSpreadsheet, File as FileIcon, Download, AlertTriangle,
   ChevronDown, Paperclip,
 } from "lucide-react";
-import { DEPARTMENT_COLORS, pickDepartmentColorForString, getDepartmentLabel } from "@/lib/departmentColors";
+import { DEPARTMENT_COLORS, pickDepartmentColorForString, getDepartmentLabel, deptRingShadow } from "@/lib/departmentColors";
 import { getInternalCounterpartName, getMessageSenderName } from "@/lib/internalChat";
 import { resolveThreadContactName } from "@/lib/contactResolution";
 
@@ -75,6 +75,16 @@ function attachmentIcon(contentType) {
   if (ct.includes("spreadsheet") || ct === "text/csv" || ct === "application/vnd.ms-excel") return FileSpreadsheet;
   if (ct.startsWith("text/")) return FileText;
   return FileIcon;
+}
+
+// File-type → scoped comms accent var for the chip tile tint (mode-adaptive).
+function attachmentTintVar(contentType) {
+  const ct = (contentType || "").toLowerCase();
+  if (ct === "application/pdf") return "--comms-dept-rose";
+  if (ct.startsWith("image/")) return "--comms-dept-violet";
+  if (ct.includes("spreadsheet") || ct === "text/csv" || ct === "application/vnd.ms-excel") return "--comms-dept-emerald";
+  if (ct.startsWith("text/")) return "--comms-dept-cyan";
+  return null;
 }
 
 // Renders the attachment cards attached to a single CommunicationMessage.
@@ -175,6 +185,7 @@ function AttachmentList({ messageId, expectedCount = 0, isMine }) {
         const isAvailable = att.download_status === "downloaded";
         const Icon = attachmentIcon(att.content_type);
         const skippedReason = !isAvailable ? (att.download_error || att.download_status) : null;
+        const tintVar = isAvailable ? attachmentTintVar(att.content_type) : null;
         return (
           <button
             key={att.id}
@@ -187,8 +198,14 @@ function AttachmentList({ messageId, expectedCount = 0, isMine }) {
               transition-colors duration-150 motion-reduce:transition-none
               ${isAvailable ? "cursor-pointer hover:bg-accent hover:border-border" : "cursor-not-allowed bg-muted/40"}`}
           >
-            <span className={`w-8 h-8 rounded-md flex items-center justify-center shrink-0
-              ${isAvailable ? "bg-muted/70 text-foreground/70" : "bg-muted/50 text-muted-foreground"}`}
+            <span
+              className={`w-8 h-8 rounded-md flex items-center justify-center shrink-0
+                ${isAvailable && !tintVar ? "bg-muted/70 text-foreground/70" : ""}
+                ${!isAvailable ? "bg-muted/50 text-muted-foreground" : ""}`}
+              style={isAvailable && tintVar ? {
+                background: `color-mix(in srgb, var(${tintVar}) 16%, transparent)`,
+                color: `var(${tintVar})`,
+              } : undefined}
             >
               {isAvailable
                 ? <Icon className="w-4 h-4" />
@@ -301,15 +318,20 @@ function EmailMessageCard({ msg, thread, contactName, isAdmin, onDelete, viewer,
   return (
     <div
       role="article"
-      className={`relative bg-card rounded-xl mb-2.5 overflow-hidden
-        transition-[border-color,box-shadow] duration-150 motion-reduce:transition-none
-        ${expanded ? "border border-border shadow-sm" : "border border-border/60"}`}
+      className="relative bg-card rounded-xl mb-2.5 overflow-hidden border
+        transition-[border-color,box-shadow] duration-150 motion-reduce:transition-none"
+      style={{
+        borderColor: "var(--comms-hairline)",
+        // Soft elevation (dialed down via the var's negative spread) only when
+        // expanded so the active message reads as a real, lifted mail card.
+        boxShadow: expanded ? "var(--comms-elev)" : undefined,
+      }}
     >
-      {/* Signature notch: gold marks the viewer's own (outbound) messages. */}
+      {/* Signature notch: gold (with glow) marks the viewer's own outbound messages. */}
       <span
         aria-hidden
         className="absolute left-0 top-0 bottom-0 w-[3px] rounded-r-full"
-        style={{ background: isMine ? GOLD : "transparent" }}
+        style={{ background: isMine ? GOLD : "transparent", boxShadow: isMine ? "var(--comms-glow-gold)" : undefined }}
       />
       {/* Header — always visible. Whole row is the toggle button. */}
       <div
@@ -324,7 +346,15 @@ function EmailMessageCard({ msg, thread, contactName, isAdmin, onDelete, viewer,
       >
         <div
           className="w-9 h-9 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0"
-          style={{ background: avatar.bg, color: avatar.text }}
+          style={{
+            background: avatar.bg,
+            color: avatar.text,
+            // The viewer's own card gets a gold ring; inbound team messages get
+            // a mode-adaptive department-tinted ring.
+            boxShadow: isMine
+              ? "0 0 0 1.5px hsl(var(--card)), 0 0 0 3px var(--comms-gold)"
+              : deptRingShadow(thread.department_key),
+          }}
         >
           {initials}
         </div>
@@ -656,8 +686,11 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
   if (!thread) {
     return (
       <div className="flex-1 h-full flex flex-col items-center justify-center gap-3 px-6 text-center bg-background">
-        <div className="w-14 h-14 rounded-2xl bg-muted/60 flex items-center justify-center ring-1 ring-inset ring-border">
-          <MessageSquare className="w-6 h-6 text-muted-foreground/70" />
+        <div
+          className="w-14 h-14 rounded-2xl bg-muted/60 flex items-center justify-center ring-1 ring-inset ring-border"
+          style={{ boxShadow: "var(--comms-glow-gold)" }}
+        >
+          <MessageSquare className="w-6 h-6" style={{ color: "var(--comms-gold)" }} />
         </div>
         <div className="space-y-1">
           <p className="text-sm font-semibold text-foreground">Select a conversation</p>
@@ -773,6 +806,8 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
 
   return (
     <div className="flex flex-col h-full overflow-hidden bg-background">
+      {/* Ambient sheen — faint luminous edge at the very top of the reading pane */}
+      <div aria-hidden className="h-px w-full shrink-0" style={{ background: "var(--comms-ambient)" }} />
       {/* Thread Header */}
       <div className="flex items-center gap-3 px-5 py-3 border-b border-border bg-card shrink-0">
         <div
@@ -780,13 +815,13 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
           style={{
             background: headerAvatar.bg,
             color: headerAvatar.text,
-            boxShadow: deptColor ? `0 0 0 1.5px hsl(var(--card)), 0 0 0 3px ${deptColor.bg}` : undefined,
+            boxShadow: deptColor ? deptRingShadow(thread.department_key) : undefined,
           }}
         >
           {getInitials(headerName)}
         </div>
         <div className="flex-1 min-w-0">
-          <h2 className="m-0 text-sm font-semibold tracking-tight text-foreground truncate">
+          <h2 className="comms-display m-0 text-[15px] font-semibold tracking-tight text-foreground truncate">
             {headerName}
           </h2>
           <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-muted-foreground">

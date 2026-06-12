@@ -134,3 +134,6 @@
   --comms-dept-cyan:#2C9FC0;    --comms-dept-rose:#D45C72;
   --comms-ring-alpha:.35;       --comms-presence:#2C9FC0;
 }
+
+/* Confident display typeface for comms titles/subjects (Step 2). */
+.comms-display{ font-family: var(--comms-display); letter-spacing:-.01em; }

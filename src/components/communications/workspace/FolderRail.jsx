@@ -18,7 +18,7 @@ function UnreadBadge({ count, active }) {
       className={`inline-flex items-center justify-center min-w-[1.125rem] h-[1.125rem] px-1.5 rounded-full
         text-[10px] font-semibold leading-none tabular-nums
         transition-colors duration-150 motion-reduce:transition-none
-        ${active ? "bg-primary text-primary-foreground" : "bg-foreground/[0.08] text-foreground/80"}`}
+        ${active ? "bg-primary text-primary-foreground" : "bg-primary/15 text-primary"}`}
     >
       {count > 99 ? "99+" : count}
     </span>
@@ -37,7 +37,7 @@ function Dot({ color }) {
 function SectionHeader({ label }) {
   return (
     <div className="px-3 pt-4 pb-1 first:pt-2">
-      <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/90">
+      <span className="comms-display text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/90">
         {label}
       </span>
     </div>
@@ -61,8 +61,8 @@ function NavRow({ label, icon: Icon, dotColor, active, onClick, unread, disabled
       {/* Signature notch: a centered 3px bookmark bar instead of a full-height border. */}
       <span
         aria-hidden
-        className="absolute left-1 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-full transition-colors duration-150 motion-reduce:transition-none"
-        style={{ background: active ? GOLD : "transparent" }}
+        className="absolute left-1 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-full transition-[background,box-shadow] duration-150 motion-reduce:transition-none"
+        style={{ background: active ? GOLD : "transparent", boxShadow: active ? "var(--comms-glow-gold)" : undefined }}
       />
       {Icon && <Icon className={`w-[15px] h-[15px] shrink-0 ${active ? "text-primary" : "text-muted-foreground"}`} />}
       {dotColor && <Dot color={dotColor} />}

@@ -14,6 +14,32 @@ export const DEPARTMENT_COLORS = {
 
 const DEFAULT = { bg: "#E5E7EB", text: "#374151", label: "General" };
 
+// Per-department → scoped comms ring CSS-variable name. The ring tint adapts
+// per mode (dark/light) because these vars are redefined under .comms-dark /
+// .comms-light. Presentation only — used for avatar rings in the comms UI.
+export const DEPARTMENT_RING_VARS = {
+  placement:         "--comms-dept-emerald",
+  accounting:        "--comms-dept-cyan",
+  resident_services: "--comms-dept-rose",
+  billing:           "--comms-dept-amber",
+  admin:             "--comms-dept-violet",
+};
+
+export function getDepartmentRingVar(key) {
+  return DEPARTMENT_RING_VARS[key] || null;
+}
+
+/**
+ * Soft, mode-adaptive department ring as a box-shadow string (gap ring over the
+ * card surface, tinted to --comms-ring-alpha). Returns undefined when there is
+ * no department, so callers can spread it conditionally.
+ */
+export function deptRingShadow(key) {
+  const v = getDepartmentRingVar(key);
+  if (!v) return undefined;
+  return `0 0 0 1.5px hsl(var(--card)), 0 0 0 3px color-mix(in srgb, var(${v}) calc(var(--comms-ring-alpha) * 100%), transparent)`;
+}
+
 export function getDepartmentColor(key) {
   if (!key) return DEFAULT;
   return DEPARTMENT_COLORS[key] || DEFAULT;
