@@ -573,6 +573,13 @@ const FUNCTION_ROUTES = {
   crmSendMessage: { edge: "crm-send-messages" },
   getCommunicationAttachmentUrl: { edge: "get-communication-attachment-url" },
 
+  // MasterCare move-in notification email. Routed to a Supabase EDGE function
+  // (not an RPC) because sending hits Resend over the network. No args mapper:
+  // the edge function reads the raw call-site payload (to / bcc / subject /
+  // text / attachment_url / attachment_filename / resident_id) directly, and
+  // returns { success, error } as the wizard's handleSend expects.
+  sendMCNotificationEmail: { edge: "send-mc-notification" },
+
   // mark_thread_read(p_thread_id uuid) — per-user thread read-state upsert.
   markThreadRead: { rpc: 'mark_thread_read', args: (p = {}) => ({ p_thread_id: p.thread_id }) },
 };
