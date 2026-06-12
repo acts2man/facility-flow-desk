@@ -111,6 +111,7 @@ const KNOWN_TABLES = new Set([
   "bank_account",
   "bank_transaction",
   "bank_payment_match",
+  "transaction_allocation",
   "expense_category",
   "vendor",
   "vendor_rule",
