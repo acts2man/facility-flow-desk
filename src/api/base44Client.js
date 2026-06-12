@@ -259,6 +259,19 @@ const FUNCTION_ROUTES = {
     }),
   },
 
+  // sync_resident_from_assignment(p_resident_id uuid, p_bed_id uuid) returns
+  //   jsonb. Call sites (ConvertToResidentDialog, TransferDialog, Assignments)
+  //   pass { resident_id, bed_id }; the RPC derives the Assignment -> Bed -> Room
+  //   -> Facility -> llc_id chain and syncs resident.assigned_facility_id /
+  //   llc_id. No dry-run param — callers rely on a thrown error for failure.
+  syncResidentFromAssignment: {
+    rpc: 'sync_resident_from_assignment',
+    args: (p = {}) => ({
+      p_resident_id: p.resident_id,
+      p_bed_id: p.bed_id,
+    }),
+  },
+
   // submit_wrap_packet(p_resident_id uuid, p_recipient_override text) returns
   // jsonb. Call site (billing/WrapPacketSection) passes { resident_id,
   // recipient_override }. The RPC gathers the resident's wrap docs, flips
