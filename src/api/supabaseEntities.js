@@ -166,6 +166,7 @@ const KNOWN_TABLES = new Set([
   "rcfe_assessment",
   "partner_facility",
   "bed_lease_facility",
+  "wrap_packet",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to

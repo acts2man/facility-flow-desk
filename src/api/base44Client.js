@@ -254,6 +254,19 @@ const FUNCTION_ROUTES = {
     }),
   },
 
+  // submit_wrap_packet(p_resident_id uuid, p_recipient_override text) returns
+  // jsonb. Call site (billing/WrapPacketSection) passes { resident_id,
+  // recipient_override }. The RPC gathers the resident's wrap docs, flips
+  // resident.wrap_packet_submitted (+ stamps _at/_by), and returns
+  // { success, attachments_count, sent_to }. No dry-run param.
+  submitWrapPacket: {
+    rpc: 'submit_wrap_packet',
+    args: (p = {}) => ({
+      p_resident_id: p.resident_id,
+      p_recipient_override: p.recipient_override,
+    }),
+  },
+
   // fire_activation_incomplete_alert(p_resident_id uuid, p_resident_name text)
   //   returns jsonb. Call site (ActivationWizard) passes { resident_id,
   //   resident_name }. No dry-run param — this only inserts an alert row, so it
