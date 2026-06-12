@@ -293,8 +293,6 @@ function EmailMessageCard({ msg, thread, contactName, isAdmin, onDelete, viewer,
     senderDisplay = (isMine && viewerFullName) || (fromNameLooksReal ? msg.from_name : null) || viewerFullName || "Staff";
   }
 
-  const avatar = avatarColorFor(senderDisplay);
-  const initials = getInitials(senderDisplay);
   const snippet = bodySnippet(msg);
   const hasAttachments = msg.attachment_count > 0;
 
@@ -344,21 +342,6 @@ function EmailMessageCard({ msg, thread, contactName, isAdmin, onDelete, viewer,
           transition-colors duration-150 motion-reduce:transition-none
           ${expanded ? "" : "hover:bg-muted/35"}`}
       >
-        <div
-          className="w-9 h-9 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0"
-          style={{
-            background: avatar.bg,
-            color: avatar.text,
-            // The viewer's own card gets a gold ring; inbound team messages get
-            // a mode-adaptive department-tinted ring.
-            boxShadow: isMine
-              ? "0 0 0 1.5px hsl(var(--card)), 0 0 0 3px var(--comms-gold)"
-              : deptRingShadow(thread.department_key),
-          }}
-        >
-          {initials}
-        </div>
-
         <div className="flex-1 min-w-0">
           <div className="flex items-baseline gap-1.5 text-[13px]">
             <span className="font-semibold text-foreground truncate">
