@@ -6,7 +6,7 @@ import {
   Search, Star, Check, SquarePen, Plus, Paperclip, ArrowUpDown, FileText,
   Mail, MessageSquare, MessageCircle, Sun, Moon,
 } from "lucide-react";
-import { DEPARTMENT_COLORS, pickDepartmentColorForString, getDepartmentLabel, deptRingShadow } from "@/lib/departmentColors";
+import { DEPARTMENT_COLORS, getDepartmentLabel } from "@/lib/departmentColors";
 import { getInternalCounterpartName } from "@/lib/internalChat";
 import { resolveThreadContactName } from "@/lib/contactResolution";
 import DraftsList from "@/components/communications/workspace/DraftsList";
@@ -47,13 +47,6 @@ const CHANNEL_ICONS = {
 // own `filtered` memo never has to handle that case — it just sets the
 // state and unmounts when the parent re-renders.
 const FILTER_TABS = ["Unread", "All", "Sent", "Drafts", "Starred"];
-
-function getRowAvatarColor(thread) {
-  if (thread.department_key && DEPARTMENT_COLORS[thread.department_key]) {
-    return DEPARTMENT_COLORS[thread.department_key];
-  }
-  return pickDepartmentColorForString(thread.id || thread.contact_id || "");
-}
 
 export default function GHLInboxPanel({
   inboxMode, setInboxMode, threads, isLoading, selectedThreadId, onSelectThread,
@@ -153,12 +146,6 @@ export default function GHLInboxPanel({
       contactById: contactMap,
       candidateEmails: candidates,
     });
-  }
-
-  function getInitials(name) {
-    const parts = name.trim().split(/\s+/);
-    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
-    return name.slice(0, 2).toUpperCase() || "?";
   }
 
   const filtered = useMemo(() => {
@@ -373,11 +360,9 @@ export default function GHLInboxPanel({
             const isUnread = isThreadUnread(thread);
             const isStarred = starred.has(thread.id);
             const contactName = getContactName(thread);
-            const initials = getInitials(contactName);
             const preview = thread.last_message_preview || "";
             const subject = thread.subject || "";
             const inboxTag = isSupervisor && getThreadInboxLabel ? getThreadInboxLabel(thread) : null;
-            const avatarColor = getRowAvatarColor(thread);
             // Personal inbox threads must NEVER show a department badge —
             // the badge is reserved for team threads (Bug 2). Even if a
             // legacy thread record carries a department_key, hide it when
@@ -396,11 +381,9 @@ export default function GHLInboxPanel({
               thread.source_channel === "internal" ||
               thread.inbox_type === "internal" ||
               thread.department_key === "internal";
-            // Mode-adaptive department-tinted ring for team-thread avatars.
-            const deptRing = deptColor ? deptRingShadow(thread.department_key) : undefined;
             // The notch (signature accent): gold glow for selected OR unread so
             // unread is unmistakable; calm department color on read team threads.
-            // Department identity is still carried by the avatar ring + pill.
+            // Department identity is still carried by the notch + dept pill.
             const notchGold = isSelected || isUnread;
             const notchColor = notchGold ? GOLD : (deptColor?.bg || "transparent");
 
@@ -425,27 +408,6 @@ export default function GHLInboxPanel({
                     transition-[background,box-shadow] duration-150 motion-reduce:transition-none"
                   style={{ background: notchColor, boxShadow: notchGold ? "var(--comms-glow-gold)" : undefined }}
                 />
-
-                {/* Avatar — mode-adaptive department-tinted ring; cyan presence
-                    dot on internal-chat rows */}
-                <div className="relative shrink-0 mt-0.5">
-                  <div
-                    className="w-9 h-9 rounded-full flex items-center justify-center text-[11px] font-bold"
-                    style={{ background: avatarColor.bg, color: avatarColor.text, boxShadow: deptRing }}
-                  >
-                    {initials}
-                  </div>
-                  {isInternalRow && (
-                    <span
-                      aria-hidden
-                      className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full"
-                      style={{
-                        background: "var(--comms-presence)",
-                        boxShadow: "0 0 0 2px hsl(var(--card)), 0 0 6px var(--comms-presence)",
-                      }}
-                    />
-                  )}
-                </div>
 
                 {/* Content */}
                 <div className="flex-1 min-w-0">
