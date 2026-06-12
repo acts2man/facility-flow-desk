@@ -2,7 +2,7 @@ import React, { useState, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Inbox, MessageSquare, ChevronRight, ChevronDown, User, Users, Trash2, Ban
+  Inbox, MessageSquare, ChevronRight, ChevronDown, User, Users, Trash2, Ban, Folder
 } from "lucide-react";
 import { DEPARTMENT_COLORS } from "@/lib/departmentColors";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
@@ -87,7 +87,7 @@ function SectionHeader({ label, expanded, onToggle, collapsible = false }) {
   );
 }
 
-export default function SupervisorNavPanel({ allThreads, selectedView, onSelectView, currentUser }) {
+export default function SupervisorNavPanel({ allThreads, selectedView, onSelectView, currentUser, folderNames = [], activeFolderName, activeViewType, onSelectFolder }) {
   const { isThreadUnread } = useThreadReadState();
   const [usersExpanded, setUsersExpanded] = useState(false);
 
@@ -227,6 +227,21 @@ export default function SupervisorNavPanel({ allThreads, selectedView, onSelectV
         active={selectedView.type === "trash"}
         onClick={() => onSelectView({ type: "trash" })}
       />
+
+      {folderNames.length > 0 && (
+        <>
+          <SectionHeader label="Folders" />
+          {folderNames.map(name => (
+            <NavRow
+              key={name}
+              label={name}
+              icon={Folder}
+              active={activeViewType === "folder" && activeFolderName === name}
+              onClick={() => onSelectFolder?.(name)}
+            />
+          ))}
+        </>
+      )}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import React, { useMemo } from "react";
 import {
   Inbox, Users, MessageSquare, User as UserIcon,
-  Send, Star, FileText, Mail, ChevronLeft, ChevronRight, Trash2, Ban,
+  Send, Star, FileText, Mail, ChevronLeft, ChevronRight, Trash2, Ban, Folder,
 } from "lucide-react";
 import { DEPARTMENT_COLORS, getDepartmentLabel } from "@/lib/departmentColors";
 import SupervisorNavPanel from "../SupervisorNavPanel";
@@ -132,6 +132,10 @@ function RegularUserFolderRail({
   filterTab,
   onJumpToFilter,
   draftsCount = 0,
+  folderNames = [],
+  activeFolderName,
+  activeViewType,
+  onSelectFolder,
 }) {
   const { isThreadUnread } = useThreadReadState();
   const myUnread = useMemo(() => allThreads.filter(
@@ -201,6 +205,21 @@ function RegularUserFolderRail({
         onClick={() => setInboxMode("trash")}
       />
 
+      {folderNames.length > 0 && (
+        <>
+          <SectionHeader label="Folders" />
+          {folderNames.map(name => (
+            <NavRow
+              key={name}
+              label={name}
+              icon={Folder}
+              active={activeViewType === "folder" && activeFolderName === name}
+              onClick={() => onSelectFolder?.(name)}
+            />
+          ))}
+        </>
+      )}
+
       <FiltersSection currentFilter={filterTab} onJumpToTab={onJumpToFilter} draftsCount={draftsCount} />
     </div>
   );
@@ -235,6 +254,11 @@ export default function FolderRail({
   collapsed,
   onToggleCollapse,
   draftsCount = 0,
+  // custom folders
+  folderNames = [],
+  activeFolderName,
+  activeViewType,
+  onSelectFolder,
 }) {
   if (collapsed) {
     return (
@@ -261,6 +285,10 @@ export default function FolderRail({
               selectedView={selectedView}
               onSelectView={onSelectView}
               currentUser={currentUser}
+              folderNames={folderNames}
+              activeFolderName={activeFolderName}
+              activeViewType={activeViewType}
+              onSelectFolder={onSelectFolder}
             />
             <div className="border-t border-border/50 mx-2 mt-2 pt-1">
               <FiltersSection currentFilter={filterTab} onJumpToTab={onJumpToFilter} draftsCount={draftsCount} />
@@ -276,6 +304,10 @@ export default function FolderRail({
               onSelectView={onSelectView}
               currentUser={currentUser}
               departments={departments}
+              folderNames={folderNames}
+              activeFolderName={activeFolderName}
+              activeViewType={activeViewType}
+              onSelectFolder={onSelectFolder}
             />
             <div className="border-t border-border/50 mx-2 mt-2 pt-1">
               <FiltersSection currentFilter={filterTab} onJumpToTab={onJumpToFilter} draftsCount={draftsCount} />
@@ -293,6 +325,10 @@ export default function FolderRail({
             filterTab={filterTab}
             onJumpToFilter={onJumpToFilter}
             draftsCount={draftsCount}
+            folderNames={folderNames}
+            activeFolderName={activeFolderName}
+            activeViewType={activeViewType}
+            onSelectFolder={onSelectFolder}
           />
         )}
       </div>

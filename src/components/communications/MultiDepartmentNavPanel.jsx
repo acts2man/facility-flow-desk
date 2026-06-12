@@ -1,5 +1,5 @@
 import React, { useMemo } from "react";
-import { Inbox, MessageSquare, User, Users, Trash2, Ban } from "lucide-react";
+import { Inbox, MessageSquare, User, Users, Trash2, Ban, Folder } from "lucide-react";
 import { DEPARTMENT_COLORS } from "@/lib/departmentColors";
 import { getInternalDepartmentLabel } from "@/lib/departmentEmailConfig";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
@@ -81,6 +81,10 @@ export default function MultiDepartmentNavPanel({
   onSelectView,
   currentUser,
   departments,
+  folderNames = [],
+  activeFolderName,
+  activeViewType,
+  onSelectFolder,
 }) {
   const { isThreadUnread } = useThreadReadState();
   const deptUnread = useMemo(() => {
@@ -155,6 +159,21 @@ export default function MultiDepartmentNavPanel({
         active={selectedView.type === "trash"}
         onClick={() => onSelectView({ type: "trash" })}
       />
+
+      {folderNames.length > 0 && (
+        <>
+          <SectionHeader label="Folders" />
+          {folderNames.map(name => (
+            <NavRow
+              key={name}
+              label={name}
+              icon={Folder}
+              active={activeViewType === "folder" && activeFolderName === name}
+              onClick={() => onSelectFolder?.(name)}
+            />
+          ))}
+        </>
+      )}
     </div>
   );
 }

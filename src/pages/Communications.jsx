@@ -56,9 +56,11 @@ export default function Communications() {
 
   // ── Regular mode state ──
   const [inboxMode, setInboxMode] = useState("my");
+  // Active custom folder name when inboxMode === "folder" (regular variant).
+  const [selectedFolderName, setSelectedFolderName] = useState(null);
 
   // ── Supervisor / Multi-dept mode state ──
-  // selectedView = { type: "my" | "dept" | "user" | "internal" | "contacts", key?, userId?, userEmail?, label? }
+  // selectedView = { type: "my" | "dept" | "user" | "internal" | "contacts" | "trash" | "junk" | "folder", key?, userId?, userEmail?, label? }
   const [selectedView, setSelectedView] = useState({ type: "my" });
 
   const [selectedThreadId, setSelectedThreadId] = useState(null);
@@ -327,6 +329,21 @@ export default function Communications() {
     (isSupervisor || isMultiDept) ? selectedView.type === "trash" : inboxMode === "trash";
   const isJunkView =
     (isSupervisor || isMultiDept) ? selectedView.type === "junk" : inboxMode === "junk";
+  // Active custom-folder view + the folder name being viewed.
+  const isFolderView =
+    (isSupervisor || isMultiDept) ? selectedView.type === "folder" : inboxMode === "folder";
+  const activeFolderName = isFolderView
+    ? ((isSupervisor || isMultiDept) ? selectedView.key : selectedFolderName)
+    : null;
+
+  // Distinct custom-folder names across the access-gated, non-trashed/non-junk
+  // threads — the left rail's "Folders" section is derived from these.
+  const folderNames = useMemo(() => {
+    const s = new Set();
+    for (const t of allThreads) if (t.folder && !t.is_deleted && !t.is_junk) s.add(t.folder);
+    return [...s].sort((a, b) => a.localeCompare(b));
+  }, [allThreads]);
+
   const threads = useMemo(() => {
     const base = (() => {
     if (isSupervisor || isMultiDept) {
@@ -378,13 +395,14 @@ export default function Communications() {
       return allThreads;
     }
     })();
-    // Trash shows ONLY soft-deleted; every other folder hides them.
-    // View precedence: Trash (deleted) → Junk (junk, not deleted) → normal
-    // folders (neither deleted nor junk).
+    // View precedence: Trash (deleted) → Junk (junk, not deleted) → custom
+    // folder (filed into activeFolderName) → normal folders (none of the above,
+    // and NOT filed into any custom folder).
     if (isTrashView) return base.filter(t => t.is_deleted);
     if (isJunkView) return base.filter(t => t.is_junk && !t.is_deleted);
-    return base.filter(t => !t.is_deleted && !t.is_junk);
-  }, [allThreads, isSupervisor, isMultiDept, selectedView, inboxMode, user, userDepartments, isTrashView, isJunkView]);
+    if (isFolderView) return base.filter(t => t.folder === activeFolderName && !t.is_deleted && !t.is_junk);
+    return base.filter(t => !t.is_deleted && !t.is_junk && !t.folder);
+  }, [allThreads, isSupervisor, isMultiDept, selectedView, inboxMode, user, userDepartments, isTrashView, isJunkView, isFolderView, activeFolderName]);
 
   // Deep-link: consume `?thread={id}` once `allThreads` is loaded. We switch
   // the active inbox to whatever inbox the thread lives in (so the thread
@@ -507,9 +525,21 @@ export default function Communications() {
 
   // Pick the active type for the message-list "label" header
   const activeViewType = (isSupervisor || isMultiDept) ? selectedView.type : inboxMode;
-  const activeViewLabel = (isSupervisor || isMultiDept)
-    ? (selectedView.label || (selectedView.type === "my" ? "My Inbox" : selectedView.type === "internal" ? "Internal Chat" : selectedView.type === "trash" ? "Trash" : selectedView.type === "junk" ? "Junk" : "Inbox"))
-    : (inboxMode === "my" ? "My Inbox" : inboxMode === "team" ? "Team Inbox" : inboxMode === "internal" ? "Internal Chat" : inboxMode === "trash" ? "Trash" : inboxMode === "junk" ? "Junk" : "Inbox");
+  const activeViewLabel = activeViewType === "folder"
+    ? (activeFolderName || "Folder")
+    : (isSupervisor || isMultiDept)
+      ? (selectedView.label || (selectedView.type === "my" ? "My Inbox" : selectedView.type === "internal" ? "Internal Chat" : selectedView.type === "trash" ? "Trash" : selectedView.type === "junk" ? "Junk" : "Inbox"))
+      : (inboxMode === "my" ? "My Inbox" : inboxMode === "team" ? "Team Inbox" : inboxMode === "internal" ? "Internal Chat" : inboxMode === "trash" ? "Trash" : inboxMode === "junk" ? "Junk" : "Inbox");
+
+  // Select a custom folder by name (variant-aware).
+  const onSelectFolder = (name) => {
+    if (isSupervisor || isMultiDept) {
+      setSelectedView({ type: "folder", key: name, label: name });
+    } else {
+      setSelectedFolderName(name);
+      setInboxMode("folder");
+    }
+  };
 
   const isContactsView = activeViewType === "contacts";
 
@@ -586,6 +616,10 @@ export default function Communications() {
         isTrashView={isTrashView}
         isJunkView={isJunkView}
         canPurge={isSupervisor}
+        folderNames={folderNames}
+        activeFolderName={activeFolderName}
+        activeViewType={activeViewType}
+        onSelectFolder={onSelectFolder}
       />
       {renderComposePopout(selectedThread)}
       <SignatureEditorModal
@@ -656,6 +690,10 @@ export default function Communications() {
             collapsed={collapsed.folderRail}
             onToggleCollapse={() => toggleCollapsed("folderRail")}
             draftsCount={userDrafts.length}
+            folderNames={folderNames}
+            activeFolderName={activeFolderName}
+            activeViewType={activeViewType}
+            onSelectFolder={onSelectFolder}
           />
         </div>
 
@@ -704,6 +742,7 @@ export default function Communications() {
                 isTrashView={isTrashView}
                 isJunkView={isJunkView}
                 canPurge={isSupervisor}
+                folderNames={folderNames}
               />
             </div>
 
@@ -800,6 +839,7 @@ function NarrowLayout({
   actualUserId, userDrafts, composeInitialDraft, onOpenDraft,
   commsThemeClass, commsTheme, onToggleCommsTheme, onOpenSignature, signatureHtml,
   isTrashView, isJunkView, canPurge,
+  folderNames, activeFolderName, activeViewType, onSelectFolder,
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -858,6 +898,10 @@ function NarrowLayout({
                 onJumpToFilter={(t) => { setInboxFilterTab(t); setDrawerOpen(false); }}
                 collapsed={false}
                 onToggleCollapse={() => setDrawerOpen(false)}
+                folderNames={folderNames}
+                activeFolderName={activeFolderName}
+                activeViewType={activeViewType}
+                onSelectFolder={(name) => { onSelectFolder(name); setDrawerOpen(false); }}
               />
             </div>
           </>
@@ -931,6 +975,7 @@ function NarrowLayout({
               isTrashView={isTrashView}
               isJunkView={isJunkView}
               canPurge={canPurge}
+              folderNames={folderNames}
             />
           </div>
         ) : (

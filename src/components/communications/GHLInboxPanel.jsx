@@ -1,10 +1,11 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
 import {
   Search, Star, Check, SquarePen, Plus, Paperclip, ArrowUpDown, FileText,
   Mail, MessageSquare, MessageCircle, Sun, Moon, PenLine, Trash2, RotateCcw, X, Ban,
+  FolderInput, ChevronDown,
 } from "lucide-react";
 import { DEPARTMENT_COLORS, getDepartmentLabel } from "@/lib/departmentColors";
 import { getInternalCounterpartName } from "@/lib/internalChat";
@@ -72,6 +73,8 @@ export default function GHLInboxPanel({
   isTrashView = false,
   isJunkView = false,
   canPurge = false,
+  // Existing custom-folder names, for the bulk "Move to" menu.
+  folderNames = [],
 }) {
   const { user } = useAuth();
   const qc = useQueryClient();
@@ -93,6 +96,18 @@ export default function GHLInboxPanel({
   const [selected, setSelected] = useState(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
   useEffect(() => { setSelected(new Set()); }, [inboxMode, isTrashView, isJunkView]);
+
+  // Inline "Move to" menu (not a Radix portal, so it inherits the scoped theme).
+  const [moveOpen, setMoveOpen] = useState(false);
+  const moveRef = useRef(null);
+  useEffect(() => {
+    if (!moveOpen) return;
+    const onDocDown = (e) => { if (moveRef.current && !moveRef.current.contains(e.target)) setMoveOpen(false); };
+    const onKey = (e) => { if (e.key === "Escape") setMoveOpen(false); };
+    document.addEventListener("mousedown", onDocDown);
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDocDown); document.removeEventListener("keydown", onKey); };
+  }, [moveOpen]);
 
   function toggleSelected(e, id) {
     e.stopPropagation();
@@ -245,6 +260,12 @@ export default function GHLInboxPanel({
   const bulkRestore = () => runBulk(ids => base44.functions.invoke("bulkSetThreadDeleted", { ids, deleted: false }));
   const bulkJunk = () => runBulk(ids => base44.functions.invoke("bulkSetThreadJunk", { ids, junk: true }));
   const bulkNotJunk = () => runBulk(ids => base44.functions.invoke("bulkSetThreadJunk", { ids, junk: false }));
+  const bulkMove = (folder) => { setMoveOpen(false); runBulk(ids => base44.functions.invoke("bulkSetThreadFolder", { ids, folder })); };
+  const bulkNewFolder = () => {
+    setMoveOpen(false);
+    const name = window.prompt("New folder name");
+    if (name && name.trim()) bulkMove(name.trim());
+  };
   const bulkPurge = () => {
     if (!window.confirm(`Permanently delete ${selected.size} conversation(s)? This cannot be undone.`)) return;
     runBulk(ids => base44.functions.invoke("bulkDeleteThreadsPermanent", { ids }));
@@ -501,6 +522,61 @@ export default function GHLInboxPanel({
                   >
                     <Ban className="w-3.5 h-3.5" /> Mark as junk
                   </button>
+
+                  {/* Move to — inline themed menu (not a Radix portal) */}
+                  <span ref={moveRef} className="relative inline-flex">
+                    <button
+                      onClick={() => setMoveOpen(o => !o)}
+                      disabled={bulkBusy}
+                      title="Move to folder"
+                      aria-haspopup="true"
+                      aria-expanded={moveOpen}
+                      className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11px] font-semibold
+                        border border-border text-foreground hover:bg-muted/60 disabled:opacity-50
+                        transition-colors duration-150 motion-reduce:transition-none"
+                    >
+                      <FolderInput className="w-3.5 h-3.5" /> Move to
+                      <ChevronDown className="w-3 h-3" />
+                    </button>
+                    {moveOpen && (
+                      <div
+                        role="menu"
+                        className="absolute right-0 top-[calc(100%+4px)] z-50 min-w-[180px] max-h-64 overflow-y-auto
+                          rounded-lg border bg-popover text-popover-foreground p-1"
+                        style={{
+                          borderColor: "var(--comms-hairline, hsl(var(--border)))",
+                          boxShadow: "var(--comms-elev, 0 8px 24px rgba(0,0,0,0.18))",
+                        }}
+                      >
+                        {folderNames.map(name => (
+                          <button
+                            key={name}
+                            onClick={() => bulkMove(name)}
+                            className="flex items-center gap-2 w-full px-2.5 py-1.5 rounded-md text-left text-[12px]
+                              text-popover-foreground hover:bg-muted/60 transition-colors duration-150 motion-reduce:transition-none"
+                          >
+                            <FolderInput className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                            <span className="truncate">{name}</span>
+                          </button>
+                        ))}
+                        {folderNames.length > 0 && <div className="my-1 h-px bg-border/70" />}
+                        <button
+                          onClick={bulkNewFolder}
+                          className="flex items-center gap-2 w-full px-2.5 py-1.5 rounded-md text-left text-[12px]
+                            text-popover-foreground hover:bg-muted/60 transition-colors duration-150 motion-reduce:transition-none"
+                        >
+                          <FolderInput className="w-3.5 h-3.5 shrink-0 opacity-70" /> New folder…
+                        </button>
+                        <button
+                          onClick={() => bulkMove(null)}
+                          className="flex items-center gap-2 w-full px-2.5 py-1.5 rounded-md text-left text-[12px]
+                            text-muted-foreground hover:bg-muted/60 transition-colors duration-150 motion-reduce:transition-none"
+                        >
+                          <X className="w-3.5 h-3.5 shrink-0 opacity-70" /> Remove from folder
+                        </button>
+                      </div>
+                    )}
+                  </span>
                 </>
               )}
               <button
