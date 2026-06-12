@@ -8,20 +8,18 @@ import SupervisorNavPanel from "../SupervisorNavPanel";
 import MultiDepartmentNavPanel from "../MultiDepartmentNavPanel";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
 
-const ACTIVE_BG = "#E0EBFF";
-const ACTIVE_TEXT = "#1D4ED8";
+// Signature accent shared across the comms workspace (selected/active states).
 const GOLD = "#d4a23b";
 
 function UnreadBadge({ count, active }) {
   if (!count) return null;
   return (
-    <span style={{
-      display: "inline-flex", alignItems: "center", justifyContent: "center",
-      minWidth: "1.25rem", height: "1.125rem", borderRadius: "9999px",
-      background: active ? ACTIVE_TEXT : "hsl(var(--muted-foreground)/0.18)",
-      color: active ? "#fff" : "hsl(var(--foreground))",
-      fontSize: "0.625rem", fontWeight: "700", padding: "0 0.35rem", flexShrink: 0,
-    }}>
+    <span
+      className={`inline-flex items-center justify-center min-w-[1.125rem] h-[1.125rem] px-1.5 rounded-full
+        text-[10px] font-semibold leading-none tabular-nums
+        transition-colors duration-150 motion-reduce:transition-none
+        ${active ? "bg-primary text-primary-foreground" : "bg-foreground/[0.08] text-foreground/80"}`}
+    >
       {count > 99 ? "99+" : count}
     </span>
   );
@@ -29,20 +27,17 @@ function UnreadBadge({ count, active }) {
 
 function Dot({ color }) {
   return (
-    <span style={{
-      width: "0.5rem", height: "0.5rem", borderRadius: "9999px",
-      background: color, flexShrink: 0,
-    }} />
+    <span
+      className="w-2 h-2 rounded-full shrink-0 ring-1 ring-inset ring-black/5"
+      style={{ background: color }}
+    />
   );
 }
 
 function SectionHeader({ label }) {
   return (
-    <div style={{ padding: "0.75rem 0.875rem 0.25rem" }}>
-      <span style={{
-        fontSize: "0.6875rem", fontWeight: "700", letterSpacing: "0.07em",
-        textTransform: "uppercase", color: "hsl(var(--muted-foreground))",
-      }}>
+    <div className="px-3 pt-4 pb-1 first:pt-2">
+      <span className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/90">
         {label}
       </span>
     </div>
@@ -55,26 +50,23 @@ function NavRow({ label, icon: Icon, dotColor, active, onClick, unread, disabled
       onClick={disabled ? undefined : onClick}
       disabled={disabled}
       title={hint || label}
-      style={{
-        width: "100%", display: "flex", alignItems: "center", gap: "0.625rem",
-        padding: "0.45rem 0.875rem",
-        borderRadius: "0.4rem", border: "none",
-        cursor: disabled ? "not-allowed" : "pointer", textAlign: "left",
-        background: active ? ACTIVE_BG : "transparent",
-        color: active ? ACTIVE_TEXT : "hsl(var(--foreground))",
-        fontWeight: active ? "600" : "500", fontSize: "0.8125rem",
-        opacity: disabled ? 0.55 : 1,
-        borderLeft: active ? `3px solid ${GOLD}` : "3px solid transparent",
-        transition: "background 0.1s, border-color 0.1s",
-      }}
-      onMouseEnter={e => { if (!active && !disabled) e.currentTarget.style.background = "hsl(var(--muted)/0.55)"; }}
-      onMouseLeave={e => { if (!active && !disabled) e.currentTarget.style.background = "transparent"; }}
+      aria-current={active ? "true" : undefined}
+      className={`relative w-full h-8 flex items-center gap-2.5 pl-3.5 pr-2 rounded-md text-left text-[13px]
+        transition-colors duration-150 motion-reduce:transition-none
+        ${disabled ? "opacity-55 cursor-not-allowed" : "cursor-pointer"}
+        ${active
+          ? "bg-primary/10 text-primary font-semibold"
+          : "text-foreground font-medium hover:bg-muted/60"}`}
     >
-      {Icon && <Icon style={{ width: "0.9375rem", height: "0.9375rem", flexShrink: 0, color: active ? ACTIVE_TEXT : "hsl(var(--muted-foreground))" }} />}
+      {/* Signature notch: a centered 3px bookmark bar instead of a full-height border. */}
+      <span
+        aria-hidden
+        className="absolute left-1 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-full transition-colors duration-150 motion-reduce:transition-none"
+        style={{ background: active ? GOLD : "transparent" }}
+      />
+      {Icon && <Icon className={`w-[15px] h-[15px] shrink-0 ${active ? "text-primary" : "text-muted-foreground"}`} />}
       {dotColor && <Dot color={dotColor} />}
-      <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-        {label}
-      </span>
+      <span className="flex-1 truncate">{label}</span>
       <UnreadBadge count={unread} active={active} />
     </button>
   );
@@ -159,10 +151,7 @@ function RegularUserFolderRail({
   }, [allThreads, user, isThreadUnread]);
 
   return (
-    <div style={{
-      display: "flex", flexDirection: "column", height: "100%", overflowY: "auto",
-      padding: "0.5rem 0.5rem 1rem",
-    }}>
+    <div className="flex flex-col h-full overflow-y-auto px-1.5 pt-2 pb-4">
       <SectionHeader label="My View" />
       <NavRow
         label="My Inbox"
@@ -237,35 +226,22 @@ export default function FolderRail({
 }) {
   if (collapsed) {
     return (
-      <div style={{
-        height: "100%",
-        display: "flex", flexDirection: "column", alignItems: "center",
-        padding: "0.5rem 0", gap: "0.25rem",
-        background: "hsl(var(--card))",
-      }}>
+      <div className="h-full flex flex-col items-center py-2 gap-1 bg-card">
         <button
           onClick={onToggleCollapse}
           title="Expand folders"
-          style={{
-            width: "32px", height: "32px", borderRadius: "0.4rem",
-            border: "none", background: "transparent", cursor: "pointer",
-            display: "flex", alignItems: "center", justifyContent: "center",
-            color: "hsl(var(--muted-foreground))",
-          }}
+          className="w-8 h-8 rounded-md flex items-center justify-center text-muted-foreground
+            hover:bg-muted/60 hover:text-foreground transition-colors duration-150 motion-reduce:transition-none"
         >
-          <ChevronRight style={{ width: "1rem", height: "1rem" }} />
+          <ChevronRight className="w-4 h-4" />
         </button>
       </div>
     );
   }
 
   return (
-    <div style={{
-      height: "100%", display: "flex", flexDirection: "column",
-      background: "hsl(var(--card))",
-      overflow: "hidden",
-    }}>
-      <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
+    <div className="h-full flex flex-col bg-card overflow-hidden">
+      <div className="flex-1 min-h-0 overflow-y-auto">
         {variant === "supervisor" && (
           <>
             <SupervisorNavPanel
@@ -274,7 +250,7 @@ export default function FolderRail({
               onSelectView={onSelectView}
               currentUser={currentUser}
             />
-            <div style={{ borderTop: "1px solid hsl(var(--border)/0.5)", margin: "0.5rem 0.5rem 0", paddingTop: "0.25rem" }}>
+            <div className="border-t border-border/50 mx-2 mt-2 pt-1">
               <FiltersSection currentFilter={filterTab} onJumpToTab={onJumpToFilter} draftsCount={draftsCount} />
             </div>
           </>
@@ -289,7 +265,7 @@ export default function FolderRail({
               currentUser={currentUser}
               departments={departments}
             />
-            <div style={{ borderTop: "1px solid hsl(var(--border)/0.5)", margin: "0.5rem 0.5rem 0", paddingTop: "0.25rem" }}>
+            <div className="border-t border-border/50 mx-2 mt-2 pt-1">
               <FiltersSection currentFilter={filterTab} onJumpToTab={onJumpToFilter} draftsCount={draftsCount} />
             </div>
           </>
@@ -310,26 +286,14 @@ export default function FolderRail({
       </div>
 
       {/* Collapse toggle at the bottom */}
-      <div style={{
-        borderTop: "1px solid hsl(var(--border))",
-        padding: "0.4rem 0.5rem",
-        display: "flex", justifyContent: "flex-end",
-        flexShrink: 0,
-        background: "hsl(var(--card))",
-      }}>
+      <div className="border-t border-border px-2 py-1.5 flex justify-end shrink-0 bg-card">
         <button
           onClick={onToggleCollapse}
           title="Collapse folders"
-          style={{
-            width: "28px", height: "28px", borderRadius: "0.4rem",
-            border: "none", background: "transparent", cursor: "pointer",
-            display: "flex", alignItems: "center", justifyContent: "center",
-            color: "hsl(var(--muted-foreground))",
-          }}
-          onMouseEnter={e => e.currentTarget.style.background = "hsl(var(--muted)/0.6)"}
-          onMouseLeave={e => e.currentTarget.style.background = "transparent"}
+          className="w-7 h-7 rounded-md flex items-center justify-center text-muted-foreground
+            hover:bg-muted/60 hover:text-foreground transition-colors duration-150 motion-reduce:transition-none"
         >
-          <ChevronLeft style={{ width: "0.875rem", height: "0.875rem" }} />
+          <ChevronLeft className="w-3.5 h-3.5" />
         </button>
       </div>
     </div>
