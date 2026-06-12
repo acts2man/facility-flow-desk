@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { format } from "date-fns";
 import ThreadView from "./ThreadView";
 import ContactFormDialog from "./ContactFormDialog";
+import { useThreadReadState } from "@/hooks/useThreadReadState";
 
 const AVATAR_COLORS = [
   "bg-blue-500", "bg-green-500", "bg-purple-500", "bg-amber-500",
@@ -30,6 +31,7 @@ function initials(c) {
 
 export default function DashboardCommunications() {
   const { user } = useAuth();
+  const { isThreadUnread } = useThreadReadState();
   const isAdmin = user?.role === "admin";
   const [activeTab, setActiveTab] = useState("conversations"); // "conversations" or "contacts"
   const [selectedThread, setSelectedThread] = useState(null);
@@ -164,7 +166,7 @@ export default function DashboardCommunications() {
                     >
                       <div className="flex items-start justify-between gap-2 mb-1">
                         <p className="font-medium text-foreground truncate">{contactName}</p>
-                        {thread.status === "unread" && <div className="w-2 h-2 rounded-full bg-primary shrink-0 mt-0.5" />}
+                        {isThreadUnread(thread) && <div className="w-2 h-2 rounded-full bg-primary shrink-0 mt-0.5" />}
                       </div>
                       <div className="flex items-center gap-1.5 text-muted-foreground">
                         <Badge variant="outline" className="text-[10px] capitalize">{thread.department_key || "unassigned"}</Badge>

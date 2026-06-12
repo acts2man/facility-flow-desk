@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { filterThreadsByAccess } from "@/lib/threadAccess";
+import { useThreadReadState } from "@/hooks/useThreadReadState";
 import { DEPARTMENT_COLORS, getDepartmentLabel } from "@/lib/departmentColors";
 import { Mail, MessageSquare, ExternalLink, MessageCircle } from "lucide-react";
 
@@ -46,6 +47,7 @@ function StatusBadge({ status }) {
 
 export default function ResidentCommunicationsTab({ residentId }) {
   const { user, functionalRole } = useAuth();
+  const { isThreadUnread } = useThreadReadState();
   const navigate = useNavigate();
 
   const { data: threadsRaw = [], isLoading } = useQuery({
@@ -125,7 +127,7 @@ export default function ResidentCommunicationsTab({ residentId }) {
           const isEmail = t.source_channel === "email";
           const Icon = isEmail ? Mail : MessageSquare;
           const deptColor = t.department_key ? DEPARTMENT_COLORS[t.department_key] : null;
-          const isUnread = t.status === "open";
+          const isUnread = isThreadUnread(t);
           const preview = t.last_message_preview || "";
           return (
             <button
