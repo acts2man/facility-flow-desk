@@ -82,3 +82,53 @@ export function findAliasByPayerText(payerText, payerAliases) {
   if (!canonical) return null;
   return payerAliases.find((a) => getCanonical(a) === canonical) || null;
 }
+
+// ── Intake-checklist primary/secondary detection ──────────────────────────
+// "Secondary" payers are resident-contribution payers that sit alongside a
+// primary payer (the primary covers the bulk of the bill; the secondary covers
+// the resident's portion or a charity subsidy). These are exactly the
+// Private Pay (Resident's Portion) and Charity aliases.
+//
+// NOTE ON CANONICAL VALUES: the build spec referenced literal canonicals
+// 'private_pay_residents_portion' and 'charity', but the canonical source of
+// truth above defines these as PRIVATE_PAY_RESIDENT ("private_pay") and
+// CHARITY ("charity_subsidy"). To stay correct against real PayerAlias.canonical
+// data we bind to the existing predicates (isPrivatePayResident / isCharity)
+// rather than re-hardcoding the spec's strings, per FILE 1's "reuse the existing
+// predicates" instruction.
+export const isSecondaryAlias = (a) => isPrivatePayResident(a) || isCharity(a);
+
+// Primary = a real alias that is NOT one of the secondary "resident portion" payers.
+export const isPrimaryAlias = (a) => !!a && !isSecondaryAlias(a);
+
+// Resolve the PayerAlias record backing a billing profile, given a list of aliases.
+export function aliasForProfile(profile, aliases) {
+  if (!profile || !Array.isArray(aliases)) return null;
+  return aliases.find((x) => x && x.id === profile.payer_alias_id) || null;
+}
+
+// Among status==='active' profiles whose alias is a PRIMARY payer, prefer the
+// one flagged is_primary===true, else the first. Secondary-alias profiles are
+// excluded so a resident's-portion profile is never mistaken for the primary.
+export function getPrimaryProfile(profiles, aliases) {
+  if (!Array.isArray(profiles)) return null;
+  const candidates = profiles.filter(
+    (p) => p && p.status === "active" && isPrimaryAlias(aliasForProfile(p, aliases)),
+  );
+  return candidates.find((p) => p.is_primary === true) || candidates[0] || null;
+}
+
+// First status==='active' profile whose alias is a SECONDARY ("resident portion") payer.
+export function getSecondaryProfile(profiles, aliases) {
+  if (!Array.isArray(profiles)) return null;
+  return (
+    profiles.find(
+      (p) => p && p.status === "active" && isSecondaryAlias(aliasForProfile(p, aliases)),
+    ) || null
+  );
+}
+
+// NOTE: isPrivatePayFull is already exported above (canonical
+// PRIVATE_PAY_FULL = "private_pay_full_private_pay"), a distinct canonical from
+// the resident's-portion private pay. The intake checklist reuses it directly —
+// no TODO needed, no fallback-to-false required.
