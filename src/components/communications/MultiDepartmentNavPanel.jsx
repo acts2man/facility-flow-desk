@@ -1,5 +1,5 @@
 import React, { useMemo } from "react";
-import { Inbox, MessageSquare, User, Users, Trash2 } from "lucide-react";
+import { Inbox, MessageSquare, User, Users, Trash2, Ban } from "lucide-react";
 import { DEPARTMENT_COLORS } from "@/lib/departmentColors";
 import { getInternalDepartmentLabel } from "@/lib/departmentEmailConfig";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
@@ -142,6 +142,12 @@ export default function MultiDepartmentNavPanel({
         icon={Users}
         active={selectedView.type === "contacts"}
         onClick={() => onSelectView({ type: "contacts" })}
+      />
+      <NavRow
+        label="Junk"
+        icon={Ban}
+        active={selectedView.type === "junk"}
+        onClick={() => onSelectView({ type: "junk" })}
       />
       <NavRow
         label="Trash"

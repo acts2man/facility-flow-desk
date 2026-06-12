@@ -2,7 +2,7 @@ import React, { useState, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Inbox, MessageSquare, ChevronRight, ChevronDown, User, Users, Trash2
+  Inbox, MessageSquare, ChevronRight, ChevronDown, User, Users, Trash2, Ban
 } from "lucide-react";
 import { DEPARTMENT_COLORS } from "@/lib/departmentColors";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
@@ -214,6 +214,12 @@ export default function SupervisorNavPanel({ allThreads, selectedView, onSelectV
         icon={Users}
         active={selectedView.type === "contacts"}
         onClick={() => onSelectView({ type: "contacts" })}
+      />
+      <NavRow
+        label="Junk"
+        icon={Ban}
+        active={selectedView.type === "junk"}
+        onClick={() => onSelectView({ type: "junk" })}
       />
       <NavRow
         label="Trash"

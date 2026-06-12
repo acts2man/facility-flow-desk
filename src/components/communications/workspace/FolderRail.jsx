@@ -1,7 +1,7 @@
 import React, { useMemo } from "react";
 import {
   Inbox, Users, MessageSquare, User as UserIcon,
-  Send, Star, FileText, Mail, ChevronLeft, ChevronRight, Trash2,
+  Send, Star, FileText, Mail, ChevronLeft, ChevronRight, Trash2, Ban,
 } from "lucide-react";
 import { DEPARTMENT_COLORS, getDepartmentLabel } from "@/lib/departmentColors";
 import SupervisorNavPanel from "../SupervisorNavPanel";
@@ -187,6 +187,12 @@ function RegularUserFolderRail({
         icon={UserIcon}
         active={inboxMode === "contacts"}
         onClick={() => setInboxMode("contacts")}
+      />
+      <NavRow
+        label="Junk"
+        icon={Ban}
+        active={inboxMode === "junk"}
+        onClick={() => setInboxMode("junk")}
       />
       <NavRow
         label="Trash"

@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
 import {
   Search, Star, Check, SquarePen, Plus, Paperclip, ArrowUpDown, FileText,
-  Mail, MessageSquare, MessageCircle, Sun, Moon, PenLine, Trash2, RotateCcw, X,
+  Mail, MessageSquare, MessageCircle, Sun, Moon, PenLine, Trash2, RotateCcw, X, Ban,
 } from "lucide-react";
 import { DEPARTMENT_COLORS, getDepartmentLabel } from "@/lib/departmentColors";
 import { getInternalCounterpartName } from "@/lib/internalChat";
@@ -68,8 +68,9 @@ export default function GHLInboxPanel({
   // Opens the email-signature editor modal (state lives on the page).
   onOpenSignature,
   // Trash folder is active (list is soft-deleted threads); canPurge gates
-  // permanent deletion (supervisors/admins only).
+  // permanent deletion (supervisors/admins only). isJunkView = Junk folder.
   isTrashView = false,
+  isJunkView = false,
   canPurge = false,
 }) {
   const { user } = useAuth();
@@ -91,7 +92,7 @@ export default function GHLInboxPanel({
   // Multi-select for bulk delete/restore. Cleared on folder/view switch.
   const [selected, setSelected] = useState(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
-  useEffect(() => { setSelected(new Set()); }, [inboxMode, isTrashView]);
+  useEffect(() => { setSelected(new Set()); }, [inboxMode, isTrashView, isJunkView]);
 
   function toggleSelected(e, id) {
     e.stopPropagation();
@@ -242,6 +243,8 @@ export default function GHLInboxPanel({
 
   const bulkTrash = () => runBulk(ids => base44.functions.invoke("bulkSetThreadDeleted", { ids, deleted: true }));
   const bulkRestore = () => runBulk(ids => base44.functions.invoke("bulkSetThreadDeleted", { ids, deleted: false }));
+  const bulkJunk = () => runBulk(ids => base44.functions.invoke("bulkSetThreadJunk", { ids, junk: true }));
+  const bulkNotJunk = () => runBulk(ids => base44.functions.invoke("bulkSetThreadJunk", { ids, junk: false }));
   const bulkPurge = () => {
     if (!window.confirm(`Permanently delete ${selected.size} conversation(s)? This cannot be undone.`)) return;
     runBulk(ids => base44.functions.invoke("bulkDeleteThreadsPermanent", { ids }));
@@ -453,17 +456,52 @@ export default function GHLInboxPanel({
                     </button>
                   )}
                 </>
+              ) : isJunkView ? (
+                <>
+                  <button
+                    onClick={bulkNotJunk}
+                    disabled={bulkBusy}
+                    title="Not junk — move back to inbox"
+                    className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11px] font-semibold
+                      bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-50
+                      transition-opacity duration-150 motion-reduce:transition-none"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" /> Not junk
+                  </button>
+                  <button
+                    onClick={bulkTrash}
+                    disabled={bulkBusy}
+                    title="Move to Trash"
+                    className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11px] font-semibold
+                      border border-border text-foreground hover:bg-muted/60 disabled:opacity-50
+                      transition-colors duration-150 motion-reduce:transition-none"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Delete
+                  </button>
+                </>
               ) : (
-                <button
-                  onClick={bulkTrash}
-                  disabled={bulkBusy}
-                  title="Move to Trash"
-                  className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11px] font-semibold
-                    bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-50
-                    transition-opacity duration-150 motion-reduce:transition-none"
-                >
-                  <Trash2 className="w-3.5 h-3.5" /> Delete
-                </button>
+                <>
+                  <button
+                    onClick={bulkTrash}
+                    disabled={bulkBusy}
+                    title="Move to Trash"
+                    className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11px] font-semibold
+                      bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-50
+                      transition-opacity duration-150 motion-reduce:transition-none"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Delete
+                  </button>
+                  <button
+                    onClick={bulkJunk}
+                    disabled={bulkBusy}
+                    title="Mark as junk"
+                    className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-[11px] font-semibold
+                      border border-border text-foreground hover:bg-muted/60 disabled:opacity-50
+                      transition-colors duration-150 motion-reduce:transition-none"
+                  >
+                    <Ban className="w-3.5 h-3.5" /> Mark as junk
+                  </button>
+                </>
               )}
               <button
                 onClick={() => setSelected(new Set())}
