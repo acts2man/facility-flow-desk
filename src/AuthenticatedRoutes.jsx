@@ -19,6 +19,7 @@ import Roster from '@/pages/Roster';
 import MyFollowUps from '@/pages/MyFollowUps';
 import Pipeline from '@/pages/Pipeline';
 import PendingActivations from '@/pages/PendingActivations';
+import IntakeQueue from '@/pages/IntakeQueue';
 import LeadDetail from '@/pages/LeadDetail';
 import ActivationWizard from '@/pages/ActivationWizard';
 import BackfillPlans from '@/pages/BackfillPlans';
@@ -312,6 +313,8 @@ export default function AuthenticatedRoutes() {
           element={<ResponsiveContainer mobileView={<MobilePipeline />} desktopView={<Pipeline />} />}
         />
         <Route path="/pending-activations" element={<PendingActivations />} />
+        <Route path="/intake-queue/compliance" element={<IntakeQueue track="compliance" />} />
+        <Route path="/intake-queue/billing" element={<IntakeQueue track="billing" />} />
         <Route
           path="/leads/:id"
           element={<ResponsiveContainer mobileView={<MobileLeadDetail />} desktopView={<LeadDetail />} />}

@@ -65,6 +65,9 @@ export const ALL_NAV_ITEMS = [
   { group: "System", label: "System Health", path: "/system-health", icon: ShieldCheck },
   { group: "System", label: "Impersonation Audit", path: "/admin/impersonation-audit", icon: Shield },
 
+  { group: "Compliance", label: "Compliance Queue", path: "/intake-queue/compliance", icon: ClipboardCheck },
+
+  { group: "Billing", label: "Billing Queue",          path: "/intake-queue/billing",    icon: ClipboardCheck },
   { group: "Billing", label: "Transactions",           path: "/transactions",            icon: Receipt },
   { group: "Billing", label: "Expense Coding",       path: "/expense-coding",          icon: DollarSign },
   { group: "Billing", label: "Billing Profiles",     path: "/billing-profiles",        icon: Users },
