@@ -13,6 +13,9 @@ import { DEPARTMENT_COLORS, pickDepartmentColorForString, getDepartmentLabel } f
 import { getInternalCounterpartName, getMessageSenderName } from "@/lib/internalChat";
 import { resolveThreadContactName } from "@/lib/contactResolution";
 
+// Signature accent shared across the comms workspace (Pass 1 / Pass 2).
+const GOLD = "#d4a23b";
+
 function formatMsgTime(dateStr) {
   if (!dateStr) return "";
   const normalizedStr = typeof dateStr === "string" && !dateStr.endsWith("Z") && !dateStr.includes("+") ? `${dateStr}Z` : dateStr;
@@ -167,12 +170,7 @@ function AttachmentList({ messageId, expectedCount = 0, isMine }) {
   }
 
   return (
-    <div style={{
-      display: "flex", flexDirection: "column", gap: "0.25rem",
-      marginTop: "0.375rem",
-      alignItems: isMine ? "flex-end" : "flex-start",
-      width: "100%",
-    }}>
+    <div className={`flex flex-wrap gap-2 mt-2 w-full ${isMine ? "justify-end" : "justify-start"}`}>
       {attachments.map((att) => {
         const isAvailable = att.download_status === "downloaded";
         const Icon = attachmentIcon(att.content_type);
@@ -184,39 +182,28 @@ function AttachmentList({ messageId, expectedCount = 0, isMine }) {
             disabled={!isAvailable}
             onClick={() => isAvailable && openAttachment(att)}
             title={isAvailable ? `${att.filename} — click to download` : `Unavailable: ${skippedReason}`}
-            style={{
-              display: "flex", alignItems: "center", gap: "0.5rem",
-              padding: "0.4rem 0.6rem",
-              borderRadius: "0.5rem",
-              border: "0.5px solid hsl(var(--border))",
-              background: isAvailable ? "hsl(var(--background))" : "hsl(var(--muted)/0.4)",
-              color: "hsl(var(--foreground))",
-              fontSize: "0.75rem",
-              cursor: isAvailable ? "pointer" : "not-allowed",
-              maxWidth: "100%",
-              textAlign: "left",
-            }}
-            onMouseEnter={(e) => { if (isAvailable) e.currentTarget.style.background = "hsl(var(--accent))"; }}
-            onMouseLeave={(e) => { if (isAvailable) e.currentTarget.style.background = "hsl(var(--background))"; }}
+            className={`group/att inline-flex items-center gap-2.5 max-w-full text-left
+              pl-2 pr-2.5 py-1.5 rounded-lg border border-border bg-card
+              transition-colors duration-150 motion-reduce:transition-none
+              ${isAvailable ? "cursor-pointer hover:bg-accent hover:border-border" : "cursor-not-allowed bg-muted/40"}`}
           >
-            {isAvailable
-              ? <Icon style={{ width: "1rem", height: "1rem", flexShrink: 0, opacity: 0.7 }} />
-              : <AlertTriangle style={{ width: "1rem", height: "1rem", flexShrink: 0, color: "hsl(var(--muted-foreground))" }} />}
-            <div style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1 }}>
-              <span style={{
-                fontWeight: "600",
-                overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-              }}>
+            <span className={`w-8 h-8 rounded-md flex items-center justify-center shrink-0
+              ${isAvailable ? "bg-muted/70 text-foreground/70" : "bg-muted/50 text-muted-foreground"}`}
+            >
+              {isAvailable
+                ? <Icon className="w-4 h-4" />
+                : <AlertTriangle className="w-4 h-4" />}
+            </span>
+            <span className="flex flex-col min-w-0">
+              <span className="text-xs font-semibold text-foreground truncate max-w-[12rem]">
                 {att.filename}
               </span>
-              <span style={{ fontSize: "0.6875rem", opacity: 0.7 }}>
-                {isAvailable
-                  ? formatBytes(att.size)
-                  : `unavailable · ${skippedReason}`}
+              <span className="text-[11px] text-muted-foreground">
+                {isAvailable ? formatBytes(att.size) : `unavailable · ${skippedReason}`}
               </span>
-            </div>
+            </span>
             {isAvailable && (
-              <Download style={{ width: "0.875rem", height: "0.875rem", flexShrink: 0, opacity: 0.6 }} />
+              <Download className="w-3.5 h-3.5 shrink-0 text-muted-foreground/50 group-hover/att:text-muted-foreground transition-colors duration-150 motion-reduce:transition-none" />
             )}
           </button>
         );
@@ -314,17 +301,16 @@ function EmailMessageCard({ msg, thread, contactName, isAdmin, onDelete, viewer,
   return (
     <div
       role="article"
-      style={{
-        background: "hsl(var(--card))",
-        border: expanded ? "1px solid hsl(var(--border))" : "1px solid hsl(var(--border)/0.6)",
-        borderLeft: expanded ? `3px solid ${isMine ? "#d4a23b" : "hsl(var(--border))"}` : "1px solid hsl(var(--border)/0.6)",
-        borderRadius: "0.625rem",
-        marginBottom: "0.625rem",
-        boxShadow: expanded ? "0 1px 3px hsl(var(--foreground)/0.05)" : "none",
-        overflow: "hidden",
-        transition: "border-color 150ms ease, box-shadow 150ms ease",
-      }}
+      className={`relative bg-card rounded-xl mb-2.5 overflow-hidden
+        transition-[border-color,box-shadow] duration-150 motion-reduce:transition-none
+        ${expanded ? "border border-border shadow-sm" : "border border-border/60"}`}
     >
+      {/* Signature notch: gold marks the viewer's own (outbound) messages. */}
+      <span
+        aria-hidden
+        className="absolute left-0 top-0 bottom-0 w-[3px] rounded-r-full"
+        style={{ background: isMine ? GOLD : "transparent" }}
+      />
       {/* Header — always visible. Whole row is the toggle button. */}
       <div
         role="button"
@@ -332,131 +318,87 @@ function EmailMessageCard({ msg, thread, contactName, isAdmin, onDelete, viewer,
         aria-expanded={expanded}
         onClick={() => setExpanded(v => !v)}
         onKeyDown={onHeaderKey}
-        style={{
-          display: "flex", alignItems: "center", gap: "0.625rem",
-          padding: "0.625rem 0.875rem",
-          cursor: "pointer",
-          outline: "none",
-        }}
-        onMouseEnter={e => { if (!expanded) e.currentTarget.style.background = "hsl(var(--muted)/0.35)"; }}
-        onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}
+        className={`flex items-center gap-2.5 px-3.5 py-2.5 cursor-pointer outline-none
+          transition-colors duration-150 motion-reduce:transition-none
+          ${expanded ? "" : "hover:bg-muted/35"}`}
       >
-        <div style={{
-          width: "2rem", height: "2rem", borderRadius: "9999px",
-          background: avatar.bg, color: avatar.text,
-          display: "flex", alignItems: "center", justifyContent: "center",
-          fontSize: "0.6875rem", fontWeight: "700", flexShrink: 0,
-        }}>
+        <div
+          className="w-9 h-9 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0"
+          style={{ background: avatar.bg, color: avatar.text }}
+        >
           {initials}
         </div>
 
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{
-            display: "flex", alignItems: "baseline", gap: "0.4rem",
-            fontSize: "0.8125rem",
-          }}>
-            <span style={{ fontWeight: "600", color: "hsl(var(--foreground))", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-baseline gap-1.5 text-[13px]">
+            <span className="font-semibold text-foreground truncate">
               {senderDisplay}
             </span>
             {isMine && (
-              <span style={{
-                fontSize: "0.625rem", fontWeight: "700", letterSpacing: "0.04em",
-                color: "#a37f25",
-                background: "rgba(212,162,59,0.15)",
-                padding: "0 0.35rem", borderRadius: "9999px",
-                textTransform: "uppercase",
-                flexShrink: 0,
-              }}>
+              <span
+                className="shrink-0 text-[10px] font-bold uppercase tracking-[0.04em] px-1.5 rounded-full"
+                style={{ color: "#a37f25", background: "rgba(212,162,59,0.15)" }}
+              >
                 You
               </span>
             )}
             {expanded && msg.from_email && (
-              <span style={{ fontSize: "0.6875rem", color: "hsl(var(--muted-foreground))", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              <span className="text-[11px] text-muted-foreground truncate">
                 &lt;{msg.from_email}&gt;
               </span>
             )}
           </div>
 
           {!expanded && snippet && (
-            <p style={{
-              margin: "0.15rem 0 0", fontSize: "0.75rem",
-              color: "hsl(var(--muted-foreground))",
-              overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-              lineHeight: 1.3,
-            }}>
+            <p className="mt-0.5 mb-0 text-xs leading-snug text-muted-foreground truncate">
               {snippet}
             </p>
           )}
 
           {expanded && recipientLine && (
-            <p style={{
-              margin: "0.15rem 0 0", fontSize: "0.6875rem",
-              color: "hsl(var(--muted-foreground))",
-              overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-            }}>
+            <p className="mt-0.5 mb-0 text-[11px] text-muted-foreground truncate">
               to: {recipientLine}
             </p>
           )}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexShrink: 0 }}>
+        <div className="flex items-center gap-1.5 shrink-0">
           {hasAttachments && (
-            <Paperclip
-              aria-label="Has attachments"
-              style={{ width: "0.875rem", height: "0.875rem", color: "hsl(var(--muted-foreground))" }}
-            />
+            <Paperclip aria-label="Has attachments" className="w-3.5 h-3.5 text-muted-foreground" />
           )}
-          <span title={timeLong} style={{
-            fontSize: "0.6875rem", color: "hsl(var(--muted-foreground))",
-            whiteSpace: "nowrap",
-          }}>
+          <span title={timeLong} className="text-[11px] text-muted-foreground whitespace-nowrap tabular-nums">
             {expanded ? timeLong : timeShort}
           </span>
           <ChevronDown
             aria-hidden="true"
-            style={{
-              width: "0.875rem", height: "0.875rem",
-              color: "hsl(var(--muted-foreground))",
-              transform: expanded ? "rotate(180deg)" : "rotate(0deg)",
-              transition: "transform 180ms ease",
-            }}
+            className="w-3.5 h-3.5 text-muted-foreground transition-transform duration-200 motion-reduce:transition-none"
+            style={{ transform: expanded ? "rotate(180deg)" : "rotate(0deg)" }}
           />
         </div>
       </div>
 
       {/* Collapsible body. Grid 0fr→1fr trick gives a smooth height
           transition without needing to measure the content. */}
-      <div style={{
-        display: "grid",
-        gridTemplateRows: expanded ? "1fr" : "0fr",
-        transition: "grid-template-rows 200ms ease",
-      }}>
-        <div style={{ overflow: "hidden" }}>
-          <div style={{
-            borderTop: "1px solid hsl(var(--border)/0.6)",
-            padding: "0.875rem 1rem 1rem",
-            background: "hsl(var(--background))",
-            fontSize: "0.875rem", lineHeight: "1.55",
-            color: "hsl(var(--foreground))",
-            wordBreak: "break-word",
-          }}>
+      <div
+        className="grid transition-[grid-template-rows] duration-200 ease-out motion-reduce:transition-none"
+        style={{ gridTemplateRows: expanded ? "1fr" : "0fr" }}
+      >
+        <div className="overflow-hidden">
+          <div className="border-t border-border/60 px-4 pt-3.5 pb-4 bg-background text-foreground break-words">
             {msg.subject && (
-              <p style={{ margin: "0 0 0.6rem", fontSize: "0.8125rem", fontWeight: "700", color: "hsl(var(--foreground))" }}>
+              <p className="mt-0 mb-2.5 text-[13px] font-bold text-foreground">
                 {msg.subject}
               </p>
             )}
             {hasRichBody ? (
               <div
-                className="email-html-body"
+                className="email-html-body max-w-[68ch] text-sm leading-relaxed [&_p]:my-2 [&_a]:text-primary [&_a]:underline [&_img]:max-w-full [&_img]:h-auto [&_img]:rounded"
                 dangerouslySetInnerHTML={{ __html: msg.body_html }}
-                style={{ whiteSpace: "normal" }}
               />
             ) : body ? (
-              <div style={{ whiteSpace: "pre-wrap" }}>{body}</div>
+              <div className="max-w-[68ch] text-sm leading-relaxed whitespace-pre-wrap">{body}</div>
             ) : (
-              <p style={{ color: "hsl(var(--muted-foreground))", fontStyle: "italic", margin: 0 }}>
-                (no message body)
-              </p>
+              <p className="m-0 text-muted-foreground italic">(no message body)</p>
             )}
 
             {(msg.attachment_count > 0 || msg.attachment_count == null) && (
@@ -468,20 +410,14 @@ function EmailMessageCard({ msg, thread, contactName, isAdmin, onDelete, viewer,
             )}
 
             {isAdmin && (
-              <div style={{ marginTop: "0.625rem", display: "flex", justifyContent: "flex-end" }}>
+              <div className="mt-2.5 flex justify-end">
                 <button
                   onClick={(e) => { e.stopPropagation(); onDelete(msg.id); }}
-                  style={{
-                    background: "none", border: "1px solid hsl(var(--border))",
-                    borderRadius: "0.375rem",
-                    padding: "0.25rem 0.5rem",
-                    cursor: "pointer",
-                    color: "hsl(var(--muted-foreground))",
-                    fontSize: "0.6875rem",
-                    display: "flex", alignItems: "center", gap: "0.25rem",
-                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border
+                    text-[11px] text-muted-foreground hover:text-destructive hover:border-destructive/40
+                    transition-colors duration-150 motion-reduce:transition-none"
                 >
-                  <Trash2 style={{ width: "0.75rem", height: "0.75rem" }} /> Delete
+                  <Trash2 className="w-3 h-3" /> Delete
                 </button>
               </div>
             )}
@@ -719,9 +655,16 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
 
   if (!thread) {
     return (
-      <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "0.75rem", color: "hsl(var(--muted-foreground))" }}>
-        <MessageSquare style={{ width: "3rem", height: "3rem", opacity: 0.2 }} />
-        <p style={{ fontSize: "0.875rem" }}>Select a conversation to view messages</p>
+      <div className="flex-1 h-full flex flex-col items-center justify-center gap-3 px-6 text-center bg-background">
+        <div className="w-14 h-14 rounded-2xl bg-muted/60 flex items-center justify-center ring-1 ring-inset ring-border">
+          <MessageSquare className="w-6 h-6 text-muted-foreground/70" />
+        </div>
+        <div className="space-y-1">
+          <p className="text-sm font-semibold text-foreground">Select a conversation</p>
+          <p className="text-[13px] text-muted-foreground max-w-[15rem]">
+            Choose a thread from the list to read and reply.
+          </p>
+        </div>
       </div>
     );
   }
@@ -829,114 +772,99 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
   const channelLabel = thread.source_channel === "sms" ? "SMS" : (isInternalThread ? "Internal" : "Email");
 
   return (
-    <div style={{
-      display: "flex", flexDirection: "column", height: "100%", overflow: "hidden",
-      background: "hsl(var(--background))",
-    }}>
+    <div className="flex flex-col h-full overflow-hidden bg-background">
       {/* Thread Header */}
-      <div style={{
-        display: "flex", alignItems: "center", gap: "0.75rem",
-        padding: "0.75rem 1.25rem",
-        borderBottom: "1px solid hsl(var(--border))",
-        background: "hsl(var(--card))",
-        flexShrink: 0,
-      }}>
-        <div style={{
-          width: "2.25rem", height: "2.25rem", borderRadius: "9999px",
-          background: headerAvatar.bg, color: headerAvatar.text,
-          display: "flex", alignItems: "center", justifyContent: "center",
-          fontSize: "0.8125rem", fontWeight: "700", flexShrink: 0,
-        }}>
+      <div className="flex items-center gap-3 px-5 py-3 border-b border-border bg-card shrink-0">
+        <div
+          className="w-9 h-9 rounded-full flex items-center justify-center text-[13px] font-bold shrink-0"
+          style={{
+            background: headerAvatar.bg,
+            color: headerAvatar.text,
+            boxShadow: deptColor ? `0 0 0 1.5px hsl(var(--card)), 0 0 0 3px ${deptColor.bg}` : undefined,
+          }}
+        >
           {getInitials(headerName)}
         </div>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <h2 style={{
-            fontSize: "0.875rem", fontWeight: "500",
-            color: "hsl(var(--foreground))", margin: 0,
-            overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
-          }}>
+        <div className="flex-1 min-w-0">
+          <h2 className="m-0 text-sm font-semibold tracking-tight text-foreground truncate">
             {headerName}
           </h2>
-          <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", marginTop: "0.125rem", fontSize: "0.6875rem", color: "hsl(var(--muted-foreground))" }}>
+          <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-muted-foreground">
             {deptColor && (
-              <span style={{
-                width: "0.5rem", height: "0.5rem", borderRadius: "9999px",
-                background: deptColor.bg, flexShrink: 0,
-              }} />
+              <span className="w-2 h-2 rounded-full shrink-0 ring-1 ring-inset ring-black/5" style={{ background: deptColor.bg }} />
             )}
-            <span style={{ textTransform: "capitalize" }}>
+            <span className="capitalize">
               {isInternalThread
                 ? "Direct Message"
                 : (thread.inbox_type === "personal"
                     ? "Personal Inbox"
                     : getDepartmentLabel(thread.department_key))}
             </span>
-            <span style={{ opacity: 0.4 }}>•</span>
+            <span className="opacity-40">•</span>
             <span>{channelLabel}</span>
             {!isInternalThread && (
               <>
-                <span style={{ opacity: 0.4 }}>•</span>
-                <span style={{ textTransform: "capitalize" }}>{thread.status}</span>
+                <span className="opacity-40">•</span>
+                <span className="capitalize">{thread.status}</span>
               </>
             )}
           </div>
         </div>
 
         {/* Right-side actions: star + ••• */}
-        <div style={{ display: "flex", alignItems: "center", gap: "0.375rem", position: "relative" }}>
+        <div className="flex items-center gap-1.5 relative">
           <button
             title="Star"
-            style={{
-              width: "1.75rem", height: "1.75rem", borderRadius: "0.4rem",
-              border: "1px solid hsl(var(--border))", background: "transparent",
-              display: "flex", alignItems: "center", justifyContent: "center",
-              cursor: "pointer", color: "hsl(var(--muted-foreground))",
-            }}
+            className="w-7 h-7 rounded-md border border-border bg-transparent flex items-center justify-center
+              text-muted-foreground hover:bg-muted/60 hover:text-foreground
+              transition-colors duration-150 motion-reduce:transition-none"
           >
-            <Star style={{ width: "0.875rem", height: "0.875rem" }} />
+            <Star className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={() => setMoreOpen(v => !v)}
             title="More"
-            style={{
-              width: "1.75rem", height: "1.75rem", borderRadius: "0.4rem",
-              border: "1px solid hsl(var(--border))", background: "transparent",
-              display: "flex", alignItems: "center", justifyContent: "center",
-              cursor: "pointer", color: "hsl(var(--muted-foreground))",
-            }}
+            aria-haspopup="menu"
+            aria-expanded={moreOpen}
+            className="w-7 h-7 rounded-md border border-border bg-transparent flex items-center justify-center
+              text-muted-foreground hover:bg-muted/60 hover:text-foreground
+              transition-colors duration-150 motion-reduce:transition-none"
           >
-            <MoreHorizontal style={{ width: "0.875rem", height: "0.875rem" }} />
+            <MoreHorizontal className="w-3.5 h-3.5" />
           </button>
           {moreOpen && (
-            <div style={{
-              position: "absolute", top: "calc(100% + 4px)", right: 0,
-              background: "hsl(var(--card))", border: "1px solid hsl(var(--border))",
-              borderRadius: "0.5rem", boxShadow: "0 4px 16px rgba(0,0,0,0.12)",
-              zIndex: 50, minWidth: "180px", overflow: "hidden",
-            }}>
+            <div
+              role="menu"
+              className="absolute right-0 top-[calc(100%+4px)] z-50 min-w-[180px] overflow-hidden
+                rounded-lg border border-border bg-card shadow-lg"
+            >
               {!isInternalThread && onComposeNew && (
                 <button
+                  role="menuitem"
                   onClick={() => { setMoreOpen(false); onComposeNew(); }}
-                  style={{ display: "flex", alignItems: "center", gap: "0.5rem", width: "100%", padding: "0.5rem 0.75rem", fontSize: "0.8125rem", background: "transparent", border: "none", cursor: "pointer", color: "hsl(var(--foreground))", textAlign: "left" }}
+                  className="flex items-center gap-2 w-full px-3 py-2 text-[13px] text-left text-foreground
+                    hover:bg-muted/60 transition-colors duration-150 motion-reduce:transition-none"
                 >
-                  <SquarePen style={{ width: "0.875rem", height: "0.875rem" }} /> New Email
+                  <SquarePen className="w-3.5 h-3.5" /> New Email
                 </button>
               )}
               <button
                 disabled
-                style={{ display: "flex", alignItems: "center", gap: "0.5rem", width: "100%", padding: "0.5rem 0.75rem", fontSize: "0.8125rem", background: "transparent", border: "none", color: "hsl(var(--muted-foreground)/0.5)", textAlign: "left", cursor: "not-allowed" }}
+                className="flex items-center gap-2 w-full px-3 py-2 text-[13px] text-left text-muted-foreground/50 cursor-not-allowed"
               >
-                <Phone style={{ width: "0.875rem", height: "0.875rem" }} /> Call (coming soon)
+                <Phone className="w-3.5 h-3.5" /> Call (coming soon)
               </button>
               {isAdmin && (
                 <button
+                  role="menuitem"
                   onClick={() => {
                     setMoreOpen(false);
                     if (window.confirm("Delete this entire conversation? This cannot be undone.")) deleteThreadMutation.mutate();
                   }}
-                  style={{ display: "flex", alignItems: "center", gap: "0.5rem", width: "100%", padding: "0.5rem 0.75rem", fontSize: "0.8125rem", background: "transparent", border: "none", cursor: "pointer", color: "#dc2626", textAlign: "left" }}
+                  className="flex items-center gap-2 w-full px-3 py-2 text-[13px] text-left text-destructive
+                    hover:bg-destructive/10 transition-colors duration-150 motion-reduce:transition-none"
                 >
-                  <Trash2 style={{ width: "0.875rem", height: "0.875rem" }} /> Delete Conversation
+                  <Trash2 className="w-3.5 h-3.5" /> Delete Conversation
                 </button>
               )}
             </div>
@@ -945,19 +873,13 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
       </div>
 
       {/* Messages */}
-      <div
-        ref={scrollRef}
-        style={{
-          flex: 1, overflowY: "auto", padding: "1.25rem 1.5rem",
-          background: "hsl(var(--muted)/0.25)",
-        }}
-      >
+      <div ref={scrollRef} className="flex-1 overflow-y-auto px-6 py-5 bg-muted/25">
         {loadingMsgs ? (
-          <div style={{ display: "flex", justifyContent: "center", padding: "2.5rem" }}>
-            <div style={{ width: "1.25rem", height: "1.25rem", border: "2px solid hsl(var(--primary))", borderTopColor: "transparent", borderRadius: "9999px", animation: "spin 0.8s linear infinite" }} />
+          <div className="flex justify-center py-10">
+            <div className="w-5 h-5 rounded-full border-2 border-primary border-t-transparent animate-spin motion-reduce:animate-none" />
           </div>
         ) : messages.length === 0 ? (
-          <p style={{ textAlign: "center", color: "hsl(var(--muted-foreground))", fontSize: "0.875rem", paddingTop: "2.5rem" }}>
+          <p className="text-center text-muted-foreground text-sm pt-10">
             No messages in this thread yet
           </p>
         ) : rendered}
@@ -1015,18 +937,14 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
                 onClick={() => { if (!isReadOnly) sendInternalMutation.mutate(); }}
                 disabled={isReadOnly || !body.trim() || sendInternalMutation.isPending}
                 title={isReadOnly ? READ_ONLY_MESSAGE : undefined}
-                style={{
-                  display: "flex", alignItems: "center", gap: "0.375rem",
-                  padding: "6px 14px", borderRadius: "0.4rem",
-                  background: "#111", color: "#fff", border: "none",
-                  fontSize: "0.75rem", fontWeight: "600",
-                  cursor: isReadOnly ? "not-allowed" : "pointer",
-                  opacity: (isReadOnly || !body.trim() || sendInternalMutation.isPending) ? 0.5 : 1,
-                }}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md border-none
+                  bg-foreground text-background text-xs font-semibold
+                  transition-opacity duration-150 motion-reduce:transition-none
+                  ${(isReadOnly || !body.trim() || sendInternalMutation.isPending) ? "opacity-50 cursor-not-allowed" : "cursor-pointer hover:opacity-90"}`}
               >
                 {sendInternalMutation.isPending
-                  ? <Loader2 style={{ width: "0.8125rem", height: "0.8125rem", animation: "spin 0.8s linear infinite" }} />
-                  : <Send style={{ width: "0.8125rem", height: "0.8125rem" }} />}
+                  ? <Loader2 className="w-[0.8125rem] h-[0.8125rem] animate-spin motion-reduce:animate-none" />
+                  : <Send className="w-[0.8125rem] h-[0.8125rem]" />}
                 Send
               </button>
             </div>
