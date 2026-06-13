@@ -170,7 +170,7 @@ export function reasonsForLane(laneKey) {
 // SLA + snooze status for a lead.
 // Returns one of:
 //   null                                  -> no chip (terminal / side lane)
-//   { status: "snoozed", label }          -> calm "Snoozed until <date>" chip
+//   { status: "snoozed", label }          -> calm "Follow-up <date>" badge
 //   { status: "green"|"yellow"|"red", ... } -> live SLA chip
 // Elapsed time is measured from last_activity_at (touch-to-extend), falling
 // back to stage_entered_at then created_at for older rows.
@@ -179,12 +179,18 @@ export function calcSlaStatus(lead) {
   if (!lead) return null;
   const statusKey = normalizeStatus(lead.status);
 
-  // Snoozed leads show a calm chip instead of an SLA countdown, regardless of
-  // how overdue the underlying SLA is.
+  // A lead with a follow-up date set for TODAY OR LATER shows a calm
+  // "Follow-up <Mon D>" badge instead of the live SLA countdown. snooze_until
+  // is a `date` column ('YYYY-MM-DD'); parse it at local midnight (a bare date
+  // would otherwise parse as UTC and drift a day). A past date falls through to
+  // the normal live chip.
   if (lead.snooze_until) {
-    const until = new Date(lead.snooze_until);
-    if (!isNaN(until) && until.getTime() > Date.now()) {
-      return { status: "snoozed", label: `Snoozed until ${format(until, "MMM d")}` };
+    const raw = String(lead.snooze_until);
+    const until = new Date(raw.length <= 10 ? `${raw}T00:00:00` : raw);
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    if (!isNaN(until) && until.getTime() >= startOfToday.getTime()) {
+      return { status: "snoozed", label: `Follow-up ${format(until, "MMM d")}` };
     }
   }
 
