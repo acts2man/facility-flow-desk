@@ -93,6 +93,11 @@ const ENTITY_ALIASES = {
   // closed-lost). snakeCase('LeadEvent') yields lead_event correctly; pin it
   // for parity with the other lead-* tables and to guard against drift.
   LeadEvent: "lead_event",
+  // Bed-lease facility (partner facilities we lease beds from). snakeCase
+  // already yields bed_lease_facility correctly; pin it explicitly to be safe
+  // and self-documenting. The bed_lease_facility table is registered in
+  // KNOWN_TABLES.
+  BedLeaseFacility: "bed_lease_facility",
 };
 
 // Resolve a Base44 entity name to its Supabase table: alias first, else snake.
