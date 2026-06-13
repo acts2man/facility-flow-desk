@@ -366,7 +366,7 @@ export default function ResidentDetail() {
         </TabsContent>
 
         <TabsContent value="compliance">
-          <ComplianceTab residentId={id} />
+          <ComplianceTab residentId={id} onNavigateTab={setActiveTab} />
         </TabsContent>
 
         <TabsContent value="billing">
