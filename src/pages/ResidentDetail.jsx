@@ -21,6 +21,7 @@ import ResidentOverviewCard from "@/components/residents/ResidentOverviewCard";
 import ResidentContactsSection from "@/components/residents/ResidentContactsSection";
 import ResidentEditDialog from "@/components/residents/ResidentEditDialog";
 import { logActivity } from "@/lib/activityLog";
+import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import ResidentNotesTab from "@/components/notes/ResidentNotesTab";
 import { useAuth } from "@/lib/AuthContext";
@@ -229,37 +230,19 @@ export default function ResidentDetail() {
 
     setUploading(true);
     try {
-      // Convert file to base64
-      const reader = new FileReader();
-      reader.onload = async () => {
-        try {
-          const base64Data = reader.result.split(',')[1];
-          
-          // Call backend function to upload with service role
-          const response = await base44.functions.invoke('uploadResidentPhotoToSupabase', {
-            residentId: id,
-            base64Data,
-          });
-
-          if (response.data?.publicUrl) {
-            // Save URL directly to resident record
-            await base44.entities.Resident.update(id, { profile_image_url: response.data.publicUrl });
-            qc.invalidateQueries({ queryKey: ["residents"] });
-            toast({ title: "Photo uploaded" });
-          } else {
-            throw new Error("Failed to get public URL");
-          }
-        } catch (err) {
-          console.error("Upload error:", err);
-          toast({ title: "Error uploading photo", description: err.message, variant: "destructive" });
-        } finally {
-          setUploading(false);
-        }
-      };
-      reader.readAsDataURL(file);
+      // Upload straight to Supabase Storage (resident-photos bucket) via the
+      // client-side helper. The base64 + base44.functions.invoke path is dead
+      // off-platform (uploadResidentPhotoToSupabase is unrouted and throws).
+      const result = await uploadFileToSupabase(file, 'uploadResidentPhotoToSupabase', { resident_id: id });
+      if (!result.success) throw new Error(result.error || "Upload failed");
+      // Save URL directly to resident record
+      await base44.entities.Resident.update(id, { profile_image_url: result.publicUrl });
+      qc.invalidateQueries({ queryKey: ["residents"] });
+      toast({ title: "Photo uploaded" });
     } catch (err) {
-      console.error("Error reading file:", err);
-      toast({ title: "Error reading file", description: err.message, variant: "destructive" });
+      console.error("Upload error:", err);
+      toast({ title: "Error uploading photo", description: err.message, variant: "destructive" });
+    } finally {
       setUploading(false);
     }
   };
