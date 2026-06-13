@@ -14,9 +14,9 @@ import { useActor } from "@/hooks/useActor";
 // Mobile-first bottom sheet for logging a "Working Update" on a lead.
 // Captures a free-text note, an optional short reason, and an optional
 // "check back" date. On save it inserts a lead_event(working_update),
-// bumps lead.last_activity_at (touch-to-extend SLA), and — if a check-back
-// date was supplied — sets lead.snooze_until so the card shows a calm
-// "Snoozed until <date>" chip instead of going red.
+// bumps lead.last_activity_at (touch-to-extend SLA), and sets lead.snooze_until
+// to the picked follow-up date (or null when none) so the card shows a calm
+// "Follow-up <date>" badge instead of going red.
 export default function WorkingUpdateSheet({ open, onOpenChange, lead, onSaved }) {
   const [note, setNote] = useState("");
   const [reason, setReason] = useState("");
@@ -45,13 +45,14 @@ export default function WorkingUpdateSheet({ open, onOpenChange, lead, onSaved }
         actor_role: actorRole,
         occurred_at: now,
       });
-      const leadUpdate = { last_activity_at: now };
-      if (checkBack) {
-        // snooze_until is a `date` column — store the bare YYYY-MM-DD from the
-        // date input. A datetime string (e.g. "...T23:59:59") is rejected by a
-        // date column and would fail the whole update.
-        leadUpdate.snooze_until = checkBack;
-      }
+      // snooze_until is a Postgres `date` column. When the user picked a
+      // follow-up date, save the bare YYYY-MM-DD from the date input (a datetime
+      // string would be rejected by a date column). When they did NOT pick one,
+      // clear it to null — no follow-up means the lead is actively being worked.
+      const leadUpdate = {
+        last_activity_at: now,
+        snooze_until: checkBack || null,
+      };
       await base44.entities.Lead.update(lead.id, leadUpdate);
     },
     onSuccess: () => {
