@@ -271,8 +271,8 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[92vh] flex flex-col p-0">
-        <DialogHeader className="px-4 pt-4">
+      <DialogContent className="max-w-2xl flex flex-col gap-0 p-0 overflow-hidden h-[100dvh] max-h-[100dvh] sm:h-auto sm:max-h-[90vh]">
+        <DialogHeader className="px-4 pt-4 shrink-0">
           <DialogTitle>Full Assessment</DialogTitle>
           <div className="flex items-center gap-2 mt-1 text-sm">
             <span className="text-muted-foreground">Age:</span>
@@ -297,7 +297,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
           </div>
         </DialogHeader>
 
-        <div className="overflow-y-auto flex-1 px-4 pb-2 space-y-3">
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-2 space-y-3">
           {/* 1) Demographics & Contacts */}
           {section === 0 && (
             <>
@@ -588,7 +588,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
           )}
         </div>
 
-        <DialogFooter className="px-4 py-3 border-t border-border bg-background sticky bottom-0">
+        <DialogFooter className="px-4 py-3 border-t border-border bg-background shrink-0">
           <div className="w-full space-y-2">
             {showRequiredHint && !allRequiredFilled && (
               <p className="text-xs text-red-600">Still required on: {missingTabs.join(", ")}</p>
