@@ -38,6 +38,7 @@ const DOC_TYPE_LABELS = {
   loa:                           "LOA / Authorization",
   sba:                           "SBA (Statement of Benefits Authorization)",
   recuperative_agreement:        "Recuperative Agreement",
+  income_packet:                 "Income Packet (Payee)",
   other:                         "Other",
 };
 
