@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Users, Plus, Pencil, Trash2, User, ChevronUp, ChevronDown } from "lucide-react";
+import { Users, Plus, Pencil, Trash2, User, ChevronUp, ChevronDown, ChevronsUpDown } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { useReturnTo } from "@/hooks/useReturnTo";
 import { Button } from "@/components/ui/button";
@@ -86,6 +86,12 @@ export default function Residents() {
     return [...residents].sort((a, b) => {
       let valA, valB;
       switch (sortColumn) {
+        case "name": {
+          // Sort by the displayed name (first + last) shown in the row.
+          valA = `${a.first_name} ${a.last_name}`;
+          valB = `${b.first_name} ${b.last_name}`;
+          return valA.localeCompare(valB) * dir;
+        }
         case "facility": {
           const fa = getResidentFacility(a.id);
           const fb = getResidentFacility(b.id);
@@ -180,12 +186,15 @@ export default function Residents() {
       >
         <span className="inline-flex items-center gap-1">
           {label}
-          {isActive &&
-            (sortDirection === "asc" ? (
+          {isActive ? (
+            sortDirection === "asc" ? (
               <ChevronUp className="w-3 h-3" />
             ) : (
               <ChevronDown className="w-3 h-3" />
-            ))}
+            )
+          ) : (
+            <ChevronsUpDown className="w-3 h-3 text-muted-foreground/50" />
+          )}
         </span>
       </TableHead>
     );
@@ -201,6 +210,8 @@ export default function Residents() {
         <Button onClick={openNew} size="sm"><Plus className="w-4 h-4 mr-2" />Add Resident</Button>
       </PageHeader>
 
+      <p className="text-sm text-muted-foreground -mt-4 mb-6">Tip: click a column header to sort — click again to reverse.</p>
+
       <Card>
         <CardContent className="p-0">
           {isLoading ? (
@@ -211,7 +222,7 @@ export default function Residents() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Name</TableHead>
+                  <SortableHeader column="name" label="Name" />
                   <SortableHeader column="facility" label="Facility" className="hidden sm:table-cell" />
                   <SortableHeader column="address" label="Address" className="hidden md:table-cell" />
                   <SortableHeader column="status" label="Status" />
