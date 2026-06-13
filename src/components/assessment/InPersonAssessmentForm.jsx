@@ -9,15 +9,55 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/components/ui/use-toast";
+import { AlertTriangle } from "lucide-react";
+import { useActor } from "@/hooks/useActor";
 
 const SECTIONS = ["Visit Info", "Mobility", "Cognitive", "ADLs", "Medical", "Nutrition", "Psychosocial", "Financial", "Recommendation"];
 
 const ADL_OPTIONS = ["Independent", "Needs assistance", "Fully dependent"];
 const IMPAIR_OPTIONS = ["Intact", "Mildly impaired", "Severely impaired"];
+const RISK_OPTIONS = ["Low", "Medium", "High"];
+
+// Completed-years age from a date string (date column 'YYYY-MM-DD' or ISO).
+function computeAge(dob) {
+  if (!dob) return null;
+  const raw = String(dob);
+  const d = new Date(raw.length <= 10 ? `${raw}T00:00:00` : raw);
+  if (isNaN(d)) return null;
+  const now = new Date();
+  let age = now.getFullYear() - d.getFullYear();
+  const m = now.getMonth() - d.getMonth();
+  if (m < 0 || (m === 0 && now.getDate() < d.getDate())) age -= 1;
+  return age;
+}
+
+// An open-ended/optional field with an "N/A" toggle. Defined at module scope so
+// its identity is stable across renders (a component defined inline would remount
+// the input each keystroke and steal focus). When N/A is on, the input is
+// disabled and the stored value is the literal "N/A".
+function NAField({ label, value, onChange, naActive, onToggleNA, multiline, rows, type, placeholder }) {
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between">
+        <Label className="text-xs">{label}</Label>
+        <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
+          <Checkbox className="h-4 w-4" checked={naActive} onCheckedChange={onToggleNA} />N/A
+        </label>
+      </div>
+      {naActive ? (
+        <Input disabled value="N/A" className="h-11 text-base" />
+      ) : multiline ? (
+        <Textarea value={value} onChange={onChange} rows={rows || 3} placeholder={placeholder} className="text-base" />
+      ) : (
+        <Input type={type} value={value} onChange={onChange} placeholder={placeholder} className="h-11 text-base" />
+      )}
+    </div>
+  );
+}
 
 const emptyForm = {
   assessment_date: "", assessment_location: "", assessor_name: "",
-  ambulatory_status: "", transfer_ability: "", fall_history: false, fall_count: "", fall_circumstances: "", grip_strength: "",
+  ambulatory_status: "", transfer_ability: "", fall_risk: "", fall_history: false, fall_count: "", fall_circumstances: "", grip_strength: "",
   skin_integrity: "", wound_location: "", wound_stage: "", wound_treatment: "",
   cognitive_status: "", cognition_diagnosis: "", short_term_memory: "", long_term_memory: "",
   orientation_person: "", orientation_place: "", orientation_time: "", communication_ability: "",
@@ -36,11 +76,12 @@ const emptyForm = {
   recommendation: "", conditions_required: "", not_recommended_reason: "", assessment_notes: "",
 };
 
-export default function InPersonAssessmentForm({ open, onOpenChange, leadId, existing, onSaved }) {
+export default function InPersonAssessmentForm({ open, onOpenChange, leadId, existing, onSaved, lead }) {
   const [section, setSection] = useState(0);
   const [form, setForm] = useState(emptyForm);
   const qc = useQueryClient();
   const { toast } = useToast();
+  const { actorUserId, actorRole } = useActor();
 
   useEffect(() => {
     if (existing) setForm({ ...emptyForm, ...existing });
@@ -51,21 +92,55 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
   const f = (field) => (e) => setForm(p => ({ ...p, [field]: e.target.value }));
   const fs = (field) => (v) => setForm(p => ({ ...p, [field]: v }));
   const fb = (field) => (checked) => setForm(p => ({ ...p, [field]: checked }));
+  // N/A toggle helpers for open-ended fields.
+  const isNA = (field) => form[field] === "N/A";
+  const naToggle = (field) => (checked) => setForm(p => ({ ...p, [field]: checked ? "N/A" : "" }));
+
+  // Computed age + under-60 eligibility flag (display only; never blocks submit).
+  const age = computeAge(lead?.date_of_birth);
+  const under60 = age != null && age < 60;
+
+  // Three answers are required before submit (heavy-care + safety gates).
+  const missing = [];
+  if (form.weight_lbs === "" || form.weight_lbs == null) missing.push("Weight");
+  if (!form.elopement_risk) missing.push("Elopement risk");
+  if (!form.fall_risk) missing.push("Fall risk");
 
   const mutation = useMutation({
-    mutationFn: (data) => {
+    mutationFn: async (data) => {
+      const now = new Date().toISOString();
       const payload = { ...data };
-      return existing
-        ? base44.entities.InPersonAssessment.update(existing.id, payload)
-        : base44.entities.InPersonAssessment.create({ ...payload, resident_id: leadId, status: "complete", completed_at: new Date().toISOString() });
+      const record = existing
+        ? await base44.entities.InPersonAssessment.update(existing.id, payload)
+        : await base44.entities.InPersonAssessment.create({ ...payload, resident_id: leadId, status: "complete", completed_at: now });
+
+      // Advance the lead in the new flow: full_assessment -> decision.
+      await base44.entities.Lead.update(leadId, { status: "decision", last_activity_at: now });
+      const actor = { lead_id: leadId, actor_user_id: actorUserId, actor_role: actorRole, occurred_at: now };
+      await base44.entities.LeadEvent.create({
+        ...actor, event_type: "stage_change", from_stage: "full_assessment", to_stage: "decision",
+      });
+      // Under-60 is a watch flag only — it does not block submit or change routing.
+      if (under60) {
+        await base44.entities.LeadEvent.create({
+          ...actor, event_type: "flag", severity: "watch", detail: "Under 60 — eligibility review needed",
+        });
+      }
+      return record;
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["inperson-assessment", leadId] });
-      toast({ title: "In-Person Assessment saved" });
+      qc.invalidateQueries({ queryKey: ["lead", leadId] });
+      qc.invalidateQueries({ queryKey: ["leads"] });
+      qc.invalidateQueries({ queryKey: ["lead-events"] });
+      toast({ title: "Full assessment saved — advanced to Decision" });
       onSaved?.();
       onOpenChange(false);
     },
-    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+    onError: (err) => {
+      console.error("Full assessment save failed:", err);
+      toast({ title: "Couldn't save assessment", description: err?.message || String(err), variant: "destructive" });
+    },
   });
 
   const SelectField = ({ label, field, options }) => (
@@ -82,6 +157,16 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
       <DialogContent className="max-w-2xl max-h-[90vh] flex flex-col">
         <DialogHeader>
           <DialogTitle>In-Person Assessment</DialogTitle>
+          <div className="flex items-center gap-2 mt-1 text-sm">
+            <span className="text-muted-foreground">Age:</span>
+            <span className="font-semibold text-foreground">{age != null ? age : "—"}</span>
+          </div>
+          {under60 && (
+            <div className="flex items-start gap-2 mt-1 rounded-md bg-amber-50 text-amber-800 px-2.5 py-1.5 text-xs">
+              <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+              <span>Under 60 — RCFE admission requires DSS-determined compatible needs; flag for review.</span>
+            </div>
+          )}
           <div className="flex gap-1 flex-wrap mt-2">
             {SECTIONS.map((s, i) => (
               <button key={s} onClick={() => setSection(i)}
@@ -95,11 +180,9 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
         <div className="overflow-y-auto flex-1 pr-1 space-y-4">
           {section === 0 && (
             <>
-              <Row2>
-                <Field label="Assessment Date"><Input type="date" value={form.assessment_date} onChange={f("assessment_date")} /></Field>
-                <Field label="Location"><Input value={form.assessment_location} onChange={f("assessment_location")} /></Field>
-              </Row2>
-              <Field label="Assessor Name"><Input value={form.assessor_name} onChange={f("assessor_name")} /></Field>
+              <Field label="Assessment Date"><Input type="date" value={form.assessment_date} onChange={f("assessment_date")} className="h-11 text-base" /></Field>
+              <NAField label="Location" value={form.assessment_location} onChange={f("assessment_location")} naActive={isNA("assessment_location")} onToggleNA={naToggle("assessment_location")} />
+              <NAField label="Assessor Name" value={form.assessor_name} onChange={f("assessor_name")} naActive={isNA("assessor_name")} onToggleNA={naToggle("assessor_name")} />
             </>
           )}
 
@@ -115,6 +198,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
                   <Field label="Wound Stage"><Input value={form.wound_stage} onChange={f("wound_stage")} /></Field>
                 </Row2>
               )}
+              <SelectField label="Fall Risk *" field="fall_risk" options={RISK_OPTIONS} />
               <div className="flex items-center gap-2">
                 <Checkbox id="fall_history" checked={!!form.fall_history} onCheckedChange={fb("fall_history")} />
                 <label htmlFor="fall_history" className="text-sm">Fall history</label>
@@ -140,7 +224,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
               </Row2>
               <SelectField label="Oriented to Time" field="orientation_time" options={["Oriented","Disoriented"]} />
               <SelectField label="Communication Ability" field="communication_ability" options={["Verbal","Limited verbal","Non-verbal"]} />
-              <SelectField label="Elopement Risk" field="elopement_risk" options={["Low","Medium","High"]} />
+              <SelectField label="Elopement Risk *" field="elopement_risk" options={RISK_OPTIONS} />
             </>
           )}
 
@@ -167,13 +251,11 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
 
           {section === 4 && (
             <>
-              <Field label="Current Diagnoses"><Textarea value={form.current_diagnoses} onChange={f("current_diagnoses")} rows={3} /></Field>
-              <Field label="Medications List"><Textarea value={form.medications_list} onChange={f("medications_list")} rows={3} /></Field>
-              <Field label="Allergies"><Input value={form.medical_allergies} onChange={f("medical_allergies")} /></Field>
-              <Row2>
-                <Field label="Physician Name"><Input value={form.physician_name} onChange={f("physician_name")} /></Field>
-                <Field label="Physician Phone"><Input value={form.physician_phone} onChange={f("physician_phone")} /></Field>
-              </Row2>
+              <NAField label="Current Diagnoses" multiline rows={3} value={form.current_diagnoses} onChange={f("current_diagnoses")} naActive={isNA("current_diagnoses")} onToggleNA={naToggle("current_diagnoses")} />
+              <NAField label="Medications List" multiline rows={3} value={form.medications_list} onChange={f("medications_list")} naActive={isNA("medications_list")} onToggleNA={naToggle("medications_list")} />
+              <NAField label="Allergies" value={form.medical_allergies} onChange={f("medical_allergies")} naActive={isNA("medical_allergies")} onToggleNA={naToggle("medical_allergies")} />
+              <NAField label="Physician Name" value={form.physician_name} onChange={f("physician_name")} naActive={isNA("physician_name")} onToggleNA={naToggle("physician_name")} />
+              <NAField label="Physician Phone" value={form.physician_phone} onChange={f("physician_phone")} naActive={isNA("physician_phone")} onToggleNA={naToggle("physician_phone")} />
               <div className="flex items-center gap-2">
                 <Checkbox id="hospice" checked={!!form.hospice_enrolled} onCheckedChange={fb("hospice_enrolled")} />
                 <label htmlFor="hospice" className="text-sm">Hospice enrolled</label>
@@ -184,7 +266,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
                 <label htmlFor="dialysis" className="text-sm">Dialysis</label>
               </div>
               {form.dialysis && <Field label="Dialysis Schedule"><Input value={form.dialysis_schedule} onChange={f("dialysis_schedule")} /></Field>}
-              <Field label="Recent Hospitalizations"><Textarea value={form.recent_hospitalizations} onChange={f("recent_hospitalizations")} rows={2} /></Field>
+              <NAField label="Recent Hospitalizations" multiline rows={2} value={form.recent_hospitalizations} onChange={f("recent_hospitalizations")} naActive={isNA("recent_hospitalizations")} onToggleNA={naToggle("recent_hospitalizations")} />
             </>
           )}
 
@@ -192,27 +274,25 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
             <>
               <SelectField label="Diet Type" field="diet_type" options={["Regular","Mechanical soft","Pureed","Liquid","Diabetic","Other"]} />
               <SelectField label="Fluid Consistency" field="fluid_consistency" options={["Thin","Nectar thick","Honey thick","Pudding thick"]} />
-              <Row2>
-                <Field label="Weight (lbs)"><Input type="number" value={form.weight_lbs} onChange={f("weight_lbs")} /></Field>
-                <Field label="Height"><Input value={form.height} onChange={f("height")} placeholder="e.g. 5'6&quot;" /></Field>
-              </Row2>
+              <Field label="Weight (lbs) *"><Input type="number" inputMode="decimal" value={form.weight_lbs} onChange={f("weight_lbs")} className="h-11 text-base" /></Field>
+              <NAField label="Height" value={form.height} onChange={f("height")} naActive={isNA("height")} onToggleNA={naToggle("height")} placeholder="e.g. 5'6&quot;" />
               <div className="flex items-center gap-2">
                 <Checkbox id="weight_loss" checked={!!form.weight_loss} onCheckedChange={fb("weight_loss")} />
                 <label htmlFor="weight_loss" className="text-sm">Recent weight loss</label>
               </div>
               {form.weight_loss && <Field label="Weight Loss Details"><Input value={form.weight_loss_details} onChange={f("weight_loss_details")} /></Field>}
-              <Field label="Food Allergies"><Input value={form.food_allergies} onChange={f("food_allergies")} /></Field>
-              <Field label="Dietary Preferences"><Input value={form.dietary_preferences} onChange={f("dietary_preferences")} /></Field>
+              <NAField label="Food Allergies" value={form.food_allergies} onChange={f("food_allergies")} naActive={isNA("food_allergies")} onToggleNA={naToggle("food_allergies")} />
+              <NAField label="Dietary Preferences" value={form.dietary_preferences} onChange={f("dietary_preferences")} naActive={isNA("dietary_preferences")} onToggleNA={naToggle("dietary_preferences")} />
             </>
           )}
 
           {section === 6 && (
             <>
               <SelectField label="Emotional Status" field="emotional_status" options={["Calm","Anxious","Depressed","Agitated","Appropriate"]} />
-              <Field label="Social History"><Textarea value={form.social_history} onChange={f("social_history")} rows={3} /></Field>
-              <Field label="Preferred Activities"><Input value={form.preferred_activities} onChange={f("preferred_activities")} /></Field>
+              <NAField label="Social History" multiline rows={3} value={form.social_history} onChange={f("social_history")} naActive={isNA("social_history")} onToggleNA={naToggle("social_history")} />
+              <NAField label="Preferred Activities" value={form.preferred_activities} onChange={f("preferred_activities")} naActive={isNA("preferred_activities")} onToggleNA={naToggle("preferred_activities")} />
               <Row2>
-                <Field label="Primary Language"><Input value={form.primary_language} onChange={f("primary_language")} /></Field>
+                <NAField label="Primary Language" value={form.primary_language} onChange={f("primary_language")} naActive={isNA("primary_language")} onToggleNA={naToggle("primary_language")} />
                 <div className="flex items-center gap-2 mt-5">
                   <Checkbox id="interpreter" checked={!!form.interpreter_needed} onCheckedChange={fb("interpreter_needed")} />
                   <label htmlFor="interpreter" className="text-sm">Interpreter needed</label>
@@ -256,22 +336,33 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
               {form.recommendation === "No" && (
                 <SelectField label="Reason Not Recommended" field="not_recommended_reason" options={["Medical complexity too high","Behavioral risk","Payer issue","Facility mismatch","Other"]} />
               )}
-              <Field label="Assessment Notes"><Textarea value={form.assessment_notes} onChange={f("assessment_notes")} rows={4} /></Field>
+              <NAField label="Assessment Notes" multiline rows={4} value={form.assessment_notes} onChange={f("assessment_notes")} naActive={isNA("assessment_notes")} onToggleNA={naToggle("assessment_notes")} />
             </>
           )}
         </div>
 
-        <DialogFooter className="pt-2 border-t border-border">
-          <div className="flex items-center justify-between w-full">
-            <div className="flex gap-2">
-              <Button variant="outline" size="sm" onClick={() => setSection(s => Math.max(0, s - 1))} disabled={section === 0}>← Prev</Button>
-              <Button variant="outline" size="sm" onClick={() => setSection(s => Math.min(SECTIONS.length - 1, s + 1))} disabled={section === SECTIONS.length - 1}>Next →</Button>
-            </div>
-            <div className="flex gap-2">
-              <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
-              <Button onClick={() => mutation.mutate(form)} disabled={mutation.isPending || section < SECTIONS.length - 1}>
-                {mutation.isPending ? "Saving..." : "Save & Complete"}
-              </Button>
+        <DialogFooter className="pt-2 border-t border-border bg-background sticky bottom-0">
+          <div className="w-full space-y-2">
+            {missing.length > 0 && (
+              <div className="flex items-start gap-2 rounded-md bg-red-50 text-red-700 px-2.5 py-1.5 text-xs">
+                <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                <span>Required before submit: {missing.join(", ")} (Mobility / Cognitive / Nutrition).</span>
+              </div>
+            )}
+            <div className="flex items-center justify-between w-full">
+              <div className="flex gap-2">
+                <Button variant="outline" size="sm" onClick={() => setSection(s => Math.max(0, s - 1))} disabled={section === 0}>← Prev</Button>
+                <Button variant="outline" size="sm" onClick={() => setSection(s => Math.min(SECTIONS.length - 1, s + 1))} disabled={section === SECTIONS.length - 1}>Next →</Button>
+              </div>
+              <div className="flex gap-2">
+                <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
+                <Button
+                  onClick={() => mutation.mutate(form)}
+                  disabled={mutation.isPending || section < SECTIONS.length - 1 || missing.length > 0}
+                >
+                  {mutation.isPending ? "Saving..." : "Save & Complete"}
+                </Button>
+              </div>
             </div>
           </div>
         </DialogFooter>
