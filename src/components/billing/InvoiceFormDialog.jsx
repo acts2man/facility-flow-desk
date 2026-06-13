@@ -16,6 +16,7 @@ import InvoiceDeliveryOverride from "@/components/invoice/InvoiceDeliveryOverrid
 import { Mail, MailX } from "lucide-react";
 import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel, AlertDialogAction } from "@/components/ui/alert-dialog";
 import BillingContactSelector from "@/components/billing/BillingContactSelector";
+import ValidatedDateInput from "@/components/ui/ValidatedDateInput";
 
 const CHARGE_TYPES = [
   { value: "room_and_board", label: "Room & Board" },
@@ -648,16 +649,16 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <div>
               <Label>Invoice Date *</Label>
-              <Input type="date" value={form.date} onChange={e => handleDateChange(e.target.value)} className="mt-1" />
+              <ValidatedDateInput value={form.date} onChange={e => handleDateChange(e.target.value)} className="mt-1" />
             </div>
             <div>
               <Label>Due Date</Label>
-              <Input type="date" value={form.due_date} onChange={e => setForm({ ...form, due_date: e.target.value })} className="mt-1" />
+              <ValidatedDateInput value={form.due_date} onChange={e => setForm({ ...form, due_date: e.target.value })} className="mt-1" />
               <p className="text-xs text-muted-foreground mt-0.5">Auto-set by terms</p>
             </div>
             <div>
               <Label>Billing Start Date</Label>
-              <Input type="date" value={form.billing_start_date} onChange={e => setForm({ ...form, billing_start_date: e.target.value })} className="mt-1" />
+              <ValidatedDateInput value={form.billing_start_date} onChange={e => setForm({ ...form, billing_start_date: e.target.value })} className="mt-1" />
               <p className="text-xs text-muted-foreground mt-0.5">Separate from move-in date</p>
             </div>
             <div>
@@ -680,11 +681,11 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
           <div className="grid grid-cols-2 gap-3">
             <div>
               <Label>Period Start</Label>
-              <Input type="date" value={form.period_start} onChange={e => setForm({ ...form, period_start: e.target.value })} className="mt-1" />
+              <ValidatedDateInput value={form.period_start} onChange={e => setForm({ ...form, period_start: e.target.value })} className="mt-1" />
             </div>
             <div>
               <Label>Period End</Label>
-              <Input type="date" value={form.period_end} onChange={e => setForm({ ...form, period_end: e.target.value })} className="mt-1" />
+              <ValidatedDateInput value={form.period_end} onChange={e => setForm({ ...form, period_end: e.target.value })} className="mt-1" />
             </div>
           </div>
 
