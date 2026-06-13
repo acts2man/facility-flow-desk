@@ -206,11 +206,11 @@ export default function LeadDetail() {
     }
   };
 
-  // After in-person saved, advance
+  // In-person/full assessment advancement is now owned by InPersonAssessmentForm
+  // itself (full_assessment -> decision, with its own LeadEvent). Just refresh.
   const handleInPersonSaved = () => {
-    if (lead?.status === "in_person_scheduled") {
-      advanceMutation.mutate({ nextStatus: "in_person_complete" });
-    }
+    qc.invalidateQueries({ queryKey: ["lead", id] });
+    qc.invalidateQueries({ queryKey: ["leads"] });
   };
 
   // Handle skip facility tour
@@ -267,6 +267,12 @@ export default function LeadDetail() {
           ) : (
             <Button size="sm" onClick={() => setPreScreenOpen(true)}>
               <ClipboardCheck className="w-3.5 h-3.5 mr-1.5" />Begin Pre-Assessment
+            </Button>
+          )}
+          {lead.status === "full_assessment" && (
+            <Button size="sm" onClick={() => setInPersonOpen(true)}>
+              <ClipboardList className="w-3.5 h-3.5 mr-1.5" />
+              {inPersonAssessment ? "Edit Full Assessment" : "Begin Full Assessment"}
             </Button>
           )}
           {!isTerminal && (
@@ -495,6 +501,7 @@ export default function LeadDetail() {
         open={inPersonOpen}
         onOpenChange={setInPersonOpen}
         leadId={id}
+        lead={lead}
         existing={inPersonAssessment}
         onSaved={handleInPersonSaved}
       />
