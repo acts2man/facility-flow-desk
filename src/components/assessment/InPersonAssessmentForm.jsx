@@ -177,11 +177,17 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
   // Stage 3/4 pressure injury is a prohibited condition (flag only).
   const wound34 = form.wound_stage === "Stage 3" || form.wound_stage === "Stage 4";
 
-  // Required before submit: weight, fall history, elopement risk.
-  const missing = [];
-  if (form.weight_lbs === "" || form.weight_lbs == null) missing.push("Weight (Demographics)");
-  if (!form.fall_history) missing.push("Fall history (Mobility & ADLs)");
-  if (!form.elopement_risk) missing.push("Elopement risk (Psychiatric)");
+  // Required before submit, tracked per tab so we can show contextual markers
+  // (inline note under the field, a dot on its tab) instead of a global banner.
+  const [showRequiredHint, setShowRequiredHint] = useState(false);
+  const weightMissing = form.weight_lbs === "" || form.weight_lbs == null;
+  const fallMissing = !form.fall_history;
+  const elopementMissing = !form.elopement_risk;
+  const missingTabs = [];
+  if (weightMissing) missingTabs.push("Demographics");
+  if (fallMissing) missingTabs.push("Mobility & ADLs");
+  if (elopementMissing) missingTabs.push("Psychiatric");
+  const allRequiredFilled = missingTabs.length === 0;
 
   const mutation = useMutation({
     mutationFn: async (data) => {
@@ -283,6 +289,9 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
               <button key={s} onClick={() => setSection(i)}
                 className={`text-xs px-2.5 py-1 rounded-full border whitespace-nowrap transition-colors ${i === section ? "bg-primary text-primary-foreground border-primary" : "bg-background text-muted-foreground border-border hover:border-primary"}`}>
                 {s}
+                {missingTabs.includes(s) && (
+                  <span className="ml-1 text-red-500" aria-label="required field missing">●</span>
+                )}
               </button>
             ))}
           </div>
@@ -310,7 +319,10 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
                   </>
                 )}
               </div>
-              <Field label="Weight (lbs) *"><Input type="number" inputMode="decimal" value={form.weight_lbs} onChange={f("weight_lbs")} className="h-11 text-base" /></Field>
+              <div>
+                <Field label="Weight (lbs) *"><Input type="number" inputMode="decimal" value={form.weight_lbs} onChange={f("weight_lbs")} className="h-11 text-base" /></Field>
+                {weightMissing && <p className="text-xs text-red-600 mt-1">Required</p>}
+              </div>
               {T({ label: "Height", field: "height", placeholder: "e.g. 5'6\"" })}
               {Plain({ label: "SSN", field: "ssn" })}
               {T({ label: "Responsible hospital", field: "responsible_hospital" })}
@@ -344,6 +356,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
               {Sel({ label: "Ambulatory status", field: "ambulatory_status", options: ["Independent", "With assistance", "Non-ambulatory", "Bedridden"] })}
               {Sel({ label: "Transfer ability", field: "transfer_ability", options: ["Independent", "1-person assist", "2-person assist", "Hoyer lift required"] })}
               {Sel({ label: "Fall history *", field: "fall_history", options: ["Yes", "No"] })}
+              {fallMissing && <p className="text-xs text-red-600 -mt-1">Required</p>}
               {Plain({ label: "Fall count", field: "fall_count", type: "number" })}
               {T({ label: "Fall circumstances", field: "fall_circumstances" })}
               {Sel({ label: "Fall risk", field: "fall_risk", options: RISK_OPTIONS })}
@@ -413,6 +426,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
               {T({ label: "Next psych appointment", field: "psych_next_appointment" })}
               {Sel({ label: "Emotional status", field: "emotional_status", options: ["Calm", "Anxious", "Depressed", "Agitated", "Appropriate"] })}
               {Sel({ label: "Elopement risk *", field: "elopement_risk", options: RISK_OPTIONS })}
+              {elopementMissing && <p className="text-xs text-red-600 -mt-1">Required</p>}
               <SubHead>Behaviors</SubHead>
               {YN({ label: "Wandering", field: "behavior_wandering" })}
               {YN({ label: "Aggression — verbal", field: "behavior_aggression_verbal" })}
@@ -576,11 +590,8 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
 
         <DialogFooter className="px-4 py-3 border-t border-border bg-background sticky bottom-0">
           <div className="w-full space-y-2">
-            {missing.length > 0 && (
-              <div className="flex items-start gap-2 rounded-md bg-red-50 text-red-700 px-2.5 py-1.5 text-xs">
-                <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-                <span>Required before submit: {missing.join(", ")}.</span>
-              </div>
+            {showRequiredHint && !allRequiredFilled && (
+              <p className="text-xs text-red-600">Still required on: {missingTabs.join(", ")}</p>
             )}
             <div className="flex items-center justify-between w-full">
               <div className="flex gap-2">
@@ -590,8 +601,14 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
               <div className="flex gap-2">
                 <Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button>
                 <Button
-                  onClick={() => mutation.mutate(form)}
-                  disabled={mutation.isPending || section < SECTIONS.length - 1 || missing.length > 0}
+                  onClick={() => {
+                    // Looks disabled until required fields are filled; clicking
+                    // while incomplete surfaces which tabs still need attention.
+                    if (!allRequiredFilled) { setShowRequiredHint(true); return; }
+                    mutation.mutate(form);
+                  }}
+                  disabled={mutation.isPending || section < SECTIONS.length - 1}
+                  className={!allRequiredFilled ? "opacity-60" : ""}
                 >
                   {mutation.isPending ? "Saving..." : "Save & Complete"}
                 </Button>
