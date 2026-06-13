@@ -7,6 +7,7 @@ import { DEPARTMENT_COLORS, getDepartmentLabel } from "@/lib/departmentColors";
 import SupervisorNavPanel from "../SupervisorNavPanel";
 import MultiDepartmentNavPanel from "../MultiDepartmentNavPanel";
 import FoldersSection from "./FoldersSection";
+import { useThreadDropTarget } from "./useThreadDropTarget";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
 
 // Signature accent shared across the comms workspace (selected/active states).
@@ -45,19 +46,23 @@ function SectionHeader({ label }) {
   );
 }
 
-function NavRow({ label, icon: Icon, dotColor, active, onClick, unread, disabled, hint }) {
+function NavRow({ label, icon: Icon, dotColor, active, onClick, unread, disabled, hint, onDropThreads }) {
+  const { dragOver, dropProps } = useThreadDropTarget(onDropThreads);
   return (
     <button
       onClick={disabled ? undefined : onClick}
       disabled={disabled}
       title={hint || label}
       aria-current={active ? "true" : undefined}
+      {...dropProps}
       className={`relative w-full h-8 flex items-center gap-2.5 pl-3.5 pr-2 rounded-md text-left text-[13px]
-        transition-colors duration-150 motion-reduce:transition-none
+        transition-[background-color,box-shadow,transform] duration-150 motion-reduce:transition-none
         ${disabled ? "opacity-55 cursor-not-allowed" : "cursor-pointer"}
+        ${dragOver ? "scale-[0.99] ring-2 ring-inset ring-[#d4a23b] bg-primary/10" : ""}
         ${active
           ? "bg-primary/10 text-primary font-semibold"
           : "text-foreground font-medium hover:bg-muted/60"}`}
+      style={dragOver ? { boxShadow: "var(--comms-glow-gold)" } : undefined}
     >
       {/* Signature notch: a centered 3px bookmark bar instead of a full-height border. */}
       <span
@@ -139,6 +144,7 @@ function RegularUserFolderRail({
   onSelectFolder,
   onCreateFolder,
   onDeleteFolder,
+  onDropThreads,
 }) {
   const { isThreadUnread } = useThreadReadState();
   const myUnread = useMemo(() => allThreads.filter(
@@ -200,12 +206,14 @@ function RegularUserFolderRail({
         icon={Ban}
         active={inboxMode === "junk"}
         onClick={() => setInboxMode("junk")}
+        onDropThreads={onDropThreads ? (ids) => onDropThreads({ type: "junk" }, ids) : undefined}
       />
       <NavRow
         label="Trash"
         icon={Trash2}
         active={inboxMode === "trash"}
         onClick={() => setInboxMode("trash")}
+        onDropThreads={onDropThreads ? (ids) => onDropThreads({ type: "trash" }, ids) : undefined}
       />
 
       <FoldersSection
@@ -215,6 +223,7 @@ function RegularUserFolderRail({
         onSelectFolder={onSelectFolder}
         onCreateFolder={onCreateFolder}
         onDeleteFolder={onDeleteFolder}
+        onDropThreads={onDropThreads}
       />
 
       <FiltersSection currentFilter={filterTab} onJumpToTab={onJumpToFilter} draftsCount={draftsCount} />
@@ -258,6 +267,7 @@ export default function FolderRail({
   onSelectFolder,
   onCreateFolder,
   onDeleteFolder,
+  onDropThreads,
 }) {
   if (collapsed) {
     return (
@@ -290,6 +300,7 @@ export default function FolderRail({
               onSelectFolder={onSelectFolder}
               onCreateFolder={onCreateFolder}
               onDeleteFolder={onDeleteFolder}
+              onDropThreads={onDropThreads}
             />
             <div className="border-t border-border/50 mx-2 mt-2 pt-1">
               <FiltersSection currentFilter={filterTab} onJumpToTab={onJumpToFilter} draftsCount={draftsCount} />
@@ -311,6 +322,7 @@ export default function FolderRail({
               onSelectFolder={onSelectFolder}
               onCreateFolder={onCreateFolder}
               onDeleteFolder={onDeleteFolder}
+              onDropThreads={onDropThreads}
             />
             <div className="border-t border-border/50 mx-2 mt-2 pt-1">
               <FiltersSection currentFilter={filterTab} onJumpToTab={onJumpToFilter} draftsCount={draftsCount} />
@@ -334,6 +346,7 @@ export default function FolderRail({
             onSelectFolder={onSelectFolder}
             onCreateFolder={onCreateFolder}
             onDeleteFolder={onDeleteFolder}
+            onDropThreads={onDropThreads}
           />
         )}
       </div>

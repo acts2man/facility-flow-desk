@@ -1,5 +1,6 @@
 import React from "react";
 import { Folder, Plus, Trash2 } from "lucide-react";
+import { useThreadDropTarget } from "./useThreadDropTarget";
 
 // Signature accent shared across the comms workspace (selected/active states).
 const GOLD = "#d4a23b";
@@ -34,9 +35,15 @@ function FoldersHeader({ onCreateFolder }) {
   );
 }
 
-function FolderRowItem({ name, active, onSelect, onDelete }) {
+function FolderRowItem({ name, active, onSelect, onDelete, onDropThreads }) {
+  const { dragOver, dropProps } = useThreadDropTarget(onDropThreads);
   return (
-    <div className="group relative w-full flex items-center">
+    <div
+      {...dropProps}
+      className={`group relative w-full flex items-center rounded-md transition-[box-shadow,transform] duration-150 motion-reduce:transition-none
+        ${dragOver ? "scale-[0.99] ring-2 ring-inset ring-[#d4a23b] bg-primary/10" : ""}`}
+      style={dragOver ? { boxShadow: "var(--comms-glow-gold)" } : undefined}
+    >
       <button
         onClick={onSelect}
         aria-current={active ? "true" : undefined}
@@ -80,6 +87,7 @@ export default function FoldersSection({
   onSelectFolder,
   onCreateFolder,
   onDeleteFolder,
+  onDropThreads,
 }) {
   return (
     <>
@@ -94,6 +102,7 @@ export default function FoldersSection({
             active={activeViewType === "folder" && activeFolderId === f.id}
             onSelect={() => onSelectFolder?.(f)}
             onDelete={() => onDeleteFolder?.(f.id)}
+            onDropThreads={onDropThreads ? (ids) => onDropThreads({ type: "folder", id: f.id }, ids) : undefined}
           />
         ))
       )}
