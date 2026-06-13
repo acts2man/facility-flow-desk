@@ -574,6 +574,10 @@ export default function BillingProfileSection({ residentId, resident }) {
 
   const saveMutation = useMutation({
     mutationFn: async (data) => {
+      // saveToDirectory is a UI-only flag (it decides whether a BillingContact
+      // is created below); it is NOT a billing_profile column, so keep it out of
+      // the persisted payload. profileData carries every real column.
+      const { saveToDirectory, ...profileData } = data;
       const alias = findAlias(data.payer_name, payerAliases);
       const payer_alias_id = alias?.id || data.payer_alias_id;
 
@@ -591,9 +595,9 @@ export default function BillingProfileSection({ residentId, resident }) {
       // Auto-create BillingContact only if user checked "Save to Directory"
       let contactId = data.billing_contact_id;
       const attemptedEmail = (data.billing_contact_email || "").toLowerCase().trim();
-      console.log("[BillingProfileSection] saveToDirectory:", data.saveToDirectory, "name:", data.billing_contact_name, "email:", attemptedEmail);
-      
-      if (data.billing_contact_name && !data.billing_contact_id && data.saveToDirectory) {
+      console.log("[BillingProfileSection] saveToDirectory:", saveToDirectory, "name:", data.billing_contact_name, "email:", attemptedEmail);
+
+      if (data.billing_contact_name && !data.billing_contact_id && saveToDirectory) {
         // Always fetch fresh contacts list for duplicate check
         const allContacts = await base44.entities.BillingContact.list();
         const normalizedName = data.billing_contact_name.trim().toLowerCase();
@@ -642,7 +646,7 @@ export default function BillingProfileSection({ residentId, resident }) {
       }
 
       const payload = {
-        ...data,
+        ...profileData,
         resident_id: residentId,
         rate_amount: parseFloat(data.rate_amount),
         payer_alias_id: payer_alias_id || undefined,
