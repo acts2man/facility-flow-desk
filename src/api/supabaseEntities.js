@@ -109,6 +109,7 @@ const KNOWN_TABLES = new Set([
   "user_profile",
   "assignment",
   "bed",
+  "backfill_plan",
   "billing_contact",
   "billing_entity",
   "billing_profile",
