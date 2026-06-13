@@ -3,6 +3,7 @@ import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import PCPSection from "@/components/residents/PCPSection";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -372,6 +373,12 @@ export default function TransportationTab({ residentId, resident }) {
 
   return (
     <div className="space-y-4">
+      {/* ── PCP (moved here from ResidentOverviewCard — PCP & Transportation) ── */}
+      <PCPSection
+        resident={resident}
+        onUpdated={() => qc.invalidateQueries({ queryKey: ["residents"] })}
+      />
+
       {/* ── Transportation Profile (per-resident 1:1 config) ──────────────── */}
       <Card className="border-sky-200 bg-sky-50/40">
         <CardContent className="pt-4">
