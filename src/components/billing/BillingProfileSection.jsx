@@ -29,6 +29,7 @@ import {
   computeNextInvoiceDateFromStart,
 } from "@/lib/billingProfileDefaults";
 import { rateTypeForAlias, isMCRecup } from "@/lib/payerCanonical";
+import ValidatedDateInput from "@/components/ui/ValidatedDateInput";
 
 const PAYER_TYPE_OPTIONS = [
   { value: "MasterCare_Long_Term", label: "MasterCare Long-Term" },
@@ -316,10 +317,12 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved }) {
     }
   };
 
-  // Auto-calc end date when start changes
+  // Auto-calc end date when start changes. Re-derive on every complete start
+  // date (no "only if end empty" freeze) — with the masked input `val` only
+  // arrives as a full YYYY-MM-DD, so the year is never a partial value.
   const handleStartChange = (val) => {
     setStartDate(val);
-    if (val && !endDate) {
+    if (val) {
       const d = new Date(val + "T00:00:00");
       d.setMonth(d.getMonth() + renewalMonths);
       setEndDate(d.toISOString().split("T")[0]);
@@ -400,13 +403,13 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved }) {
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className="text-xs text-muted-foreground block mb-0.5">Start Date</label>
-              <input type="date" value={startDate} onChange={e => handleStartChange(e.target.value)}
-                className="w-full h-7 text-xs rounded border border-input bg-background px-2" />
+              <ValidatedDateInput value={startDate} onChange={e => handleStartChange(e.target.value)}
+                className="h-7 text-xs" />
             </div>
             <div>
               <label className="text-xs text-muted-foreground block mb-0.5">Authorization End Date</label>
-              <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)}
-                className="w-full h-7 text-xs rounded border border-input bg-background px-2" />
+              <ValidatedDateInput value={endDate} onChange={e => setEndDate(e.target.value)}
+                className="h-7 text-xs" />
               {renewalMonths && <p className="text-xs text-muted-foreground mt-0.5">Auto: {renewalMonths}mo from start</p>}
             </div>
           </div>
@@ -438,8 +441,7 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved }) {
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <Label className="text-xs">New Effective Date *</Label>
-                <Input
-                  type="date"
+                <ValidatedDateInput
                   className="mt-1"
                   value={renewForm.effective_date}
                   onChange={e => handleEffectiveChange(e.target.value)}
@@ -447,8 +449,7 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved }) {
               </div>
               <div>
                 <Label className="text-xs">New Expiration Date *</Label>
-                <Input
-                  type="date"
+                <ValidatedDateInput
                   className="mt-1"
                   value={renewForm.expiration_date}
                   onChange={e => setRenewForm(f => ({ ...f, expiration_date: e.target.value }))}
@@ -1579,10 +1580,15 @@ export default function BillingProfileSection({ residentId, resident }) {
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <Label>Auth Start Date</Label>
-                    <Input type="date" value={form.authorization_start_date} onChange={e => {
+                    <ValidatedDateInput value={form.authorization_start_date} onChange={e => {
                       const start = e.target.value;
+                      // Re-derive the exp date whenever a complete start date is
+                      // entered. (No "only if exp empty" freeze: with the masked
+                      // input `start` only arrives as a full YYYY-MM-DD, so the
+                      // year is never a partial value like 0002 — the source of
+                      // the 0003-05-01 corruption.)
                       let expDate = form.authorization_exp_date;
-                      if (start && !expDate) {
+                      if (start) {
                         const d = new Date(start + "T00:00:00");
                         d.setFullYear(d.getFullYear() + 1);
                         expDate = d.toISOString().split("T")[0];
@@ -1592,7 +1598,7 @@ export default function BillingProfileSection({ residentId, resident }) {
                   </div>
                   <div>
                     <Label>Auth Exp Date</Label>
-                    <Input type="date" value={form.authorization_exp_date} onChange={e => setForm({ ...form, authorization_exp_date: e.target.value })} />
+                    <ValidatedDateInput value={form.authorization_exp_date} onChange={e => setForm({ ...form, authorization_exp_date: e.target.value })} />
                     <p className="text-xs text-muted-foreground mt-0.5">Auto-set to 12 months from start</p>
                   </div>
                 </div>
