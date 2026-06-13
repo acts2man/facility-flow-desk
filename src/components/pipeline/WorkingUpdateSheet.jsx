@@ -47,8 +47,10 @@ export default function WorkingUpdateSheet({ open, onOpenChange, lead, onSaved }
       });
       const leadUpdate = { last_activity_at: now };
       if (checkBack) {
-        // Keep the lead snoozed through the end of the chosen day.
-        leadUpdate.snooze_until = `${checkBack}T23:59:59`;
+        // snooze_until is a `date` column — store the bare YYYY-MM-DD from the
+        // date input. A datetime string (e.g. "...T23:59:59") is rejected by a
+        // date column and would fail the whole update.
+        leadUpdate.snooze_until = checkBack;
       }
       await base44.entities.Lead.update(lead.id, leadUpdate);
     },
