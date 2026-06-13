@@ -7,16 +7,31 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useToast } from "@/components/ui/use-toast";
 
 const empty = {
   first_name: "", last_name: "", date_of_birth: "", gender: "",
   care_level: "", notes: "", status: "lead", source: "", assigned_agent: "",
 };
 
+// Empty form strings must NOT be sent to the lead table: columns like
+// date_of_birth (date) and screening_result (CHECK: null | 'pass' |
+// 'restricted_flagged' | 'prohibited_hold') reject '' and Postgres fails the
+// whole insert. Send null instead (valid for every nullable column, and the
+// way to clear a field on edit) and drop blank values.
+function cleanPayload(obj) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    out[k] = typeof v === "string" && v.trim() === "" ? null : v;
+  }
+  return out;
+}
+
 export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
   const [form, setForm] = useState(empty);
   const [agentOther, setAgentOther] = useState("");
   const qc = useQueryClient();
+  const { toast } = useToast();
   const isNew = !lead;
 
   const { data: agents = [] } = useQuery({
@@ -52,7 +67,18 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
       : base44.entities.Lead.create(data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["leads"] });
+      toast({ title: lead ? "Lead updated" : "Lead created" });
       onOpenChange(false);
+    },
+    // Surface the real Postgres/Supabase error instead of failing silently —
+    // a swallowed rejection here is exactly what hid the bad-payload bug.
+    onError: (err) => {
+      console.error("Lead save failed:", err);
+      toast({
+        title: "Couldn't save lead",
+        description: err?.message || String(err),
+        variant: "destructive",
+      });
     },
   });
 
@@ -61,12 +87,15 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
 
   // Resolve the agent value to save: if "other" selected, use the typed name
   const handleSave = () => {
-    const data = { ...form };
+    // Resolve the free-text agent BEFORE cleaning so a blank "other" becomes null.
+    const raw = { ...form };
     if (form.assigned_agent === "__other__") {
-      data.assigned_agent = agentOther.trim() || "";
+      raw.assigned_agent = agentOther.trim();
     }
+    const data = cleanPayload(raw);
     // New leads always start in the "Lead" column with their activity/stage
     // clocks initialized so the board's touch-to-extend SLA works immediately.
+    // Timestamps MUST be real ISO values (timestamptz columns) — never "now()".
     if (isNew) {
       const now = new Date().toISOString();
       data.status = "lead";
