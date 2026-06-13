@@ -51,6 +51,11 @@ const LEGACY_PAYER_MAP = {
   private: "PrivatePay", insurance: "Other", agency: "Other", other: "Other", MasterCare_NFT: "MasterCare_Long_Term",
 };
 
+// Payers whose primary profile requires a secondary profile (resident's portion).
+// Mirrors ChangePayerDialog. The alias's `requires_secondary_profile` flag is the
+// preferred signal; this canonical list is the fallback when the flag isn't set.
+const REQUIRES_SECONDARY_CANONICALS = ['mastercare_long_term', 'ils', 'asc', 'alta', 'kaiser'];
+
 const BILLING_TYPE_LABELS = {
   recuperative: "Recuperative", long_term: "Long Term", private_pay: "Private Pay", supplemental: "Supplemental", other: "Other",
 };
@@ -866,6 +871,20 @@ export default function BillingProfileSection({ residentId, resident }) {
   // payer_alias_id is required — block save and billing_active if missing
   const formPayerMissing = !formAlias && payerAliases.length > 0;
 
+  // Bug 3: warn when adding/editing a primary profile whose payer requires a
+  // secondary profile (resident's portion) but none exists yet. Prefer the
+  // alias's requires_secondary_profile flag; fall back to the canonical list.
+  const formRequiresSecondary = !!formAlias && (
+    formAlias.requires_secondary_profile === true ||
+    REQUIRES_SECONDARY_CANONICALS.includes(formAlias.canonical)
+  );
+  // A secondary profile is any active non-primary profile other than the one
+  // currently being edited.
+  const hasSecondaryProfile = activeProfiles.some(
+    p => p.is_primary === false && p.id !== editing?.id
+  );
+  const showSecondaryWarning = formRequiresSecondary && !hasSecondaryProfile;
+
   // Bug 3 instrumentation: log every condition that could disable the Save button
   // when the modal is open, so we can pinpoint the firing branch on reproduction.
   const saveDisabledReasons = open ? {
@@ -1666,6 +1685,19 @@ export default function BillingProfileSection({ residentId, resident }) {
               </div>
             )}
           </div>
+          {showSecondaryWarning && (
+            <div className="flex items-start gap-2 p-3 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-900">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              <div>
+                <p className="font-semibold">Secondary profile required</p>
+                <p className="mt-0.5">
+                  {formAlias?.alias || "This payer"} residents need a secondary profile
+                  (Private Pay Resident's Portion or Charity) to cover the resident's portion.
+                  No secondary profile exists for this resident yet — add one after saving.
+                </p>
+              </div>
+            </div>
+          )}
           <DialogFooter>
             {editing && (
               <Button 
@@ -1688,7 +1720,7 @@ export default function BillingProfileSection({ residentId, resident }) {
             <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
             <Button
               onClick={() => saveMutation.mutate(form)}
-              disabled={!form.payer_type || !form.rate_amount || !form.start_date || formPayerMissing || saveMutation.isPending}
+              disabled={!form.payer_type || (!form.rate_amount && !formAlias?.rate_locked) || !form.start_date || formPayerMissing || saveMutation.isPending}
               title={formPayerMissing ? "A valid PayerAlias must be linked before saving" : undefined}
             >
               {saveMutation.isPending ? "Saving..." : "Save"}
