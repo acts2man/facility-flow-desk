@@ -19,7 +19,7 @@ import IntakeChecklistSection from "@/components/compliance/IntakeChecklistSecti
 import { format, parseISO } from "date-fns";
 import { Calendar, CreditCard, FileText, History, Activity } from "lucide-react";
 import { isMCWrapPacketResident } from "@/lib/wrapPacket";
-import { isMCRecup } from "@/lib/payerCanonical";
+import { isMCRecup, getPrimaryProfile } from "@/lib/payerCanonical";
 
 export default function ResidentBillingTab({ resident }) {
   const residentId = resident?.id;
@@ -110,7 +110,13 @@ export default function ResidentBillingTab({ resident }) {
     return opts;
   }, [invoicesForFacilityOptions, facilityMap]);
 
-  const primaryProfile = profiles.find(p => p.is_primary && p.status === "active") || profiles.find(p => p.status === "active");
+  // Resolve the primary profile with the SAME canonical helper the intake
+  // engine (computeIntakeChecklist) uses — getPrimaryProfile excludes
+  // secondary-payer aliases (Private Pay Resident's Portion / Charity), so the
+  // tab's primaryAlias / isMCWrapPacket match the engine's wrap applicability by
+  // construction. The old naive `find(is_primary && active) || find(active)`
+  // could surface a secondary profile and hide the WrapPacketSection.
+  const primaryProfile = getPrimaryProfile(profiles, payerAliases);
   const recoupProfiles = profiles.filter(p => p.billing_type === "recuperative" && p.status === "active");
 
   // Show Wrap Packet section for any MasterCare resident (Recuperative OR
