@@ -127,6 +127,10 @@ export default function GHLInboxPanel({
   const [bulkBusy, setBulkBusy] = useState(false);
   useEffect(() => { setSelected(new Set()); }, [inboxMode, isTrashView, isJunkView]);
 
+  // Native HTML5 drag-and-drop: the thread id currently being dragged (for the
+  // subtle dragging visual). Desktop only — touch keeps using the Move-to menu.
+  const [draggingId, setDraggingId] = useState(null);
+
   // Inline "Move to" menu (not a Radix portal, so it inherits the scoped theme).
   const [moveOpen, setMoveOpen] = useState(false);
   const moveRef = useRef(null);
@@ -805,11 +809,21 @@ export default function GHLInboxPanel({
             return (
               <div
                 key={thread.id}
+                draggable
+                onDragStart={(e) => {
+                  const ids = JSON.stringify([thread.id]);
+                  e.dataTransfer.setData("application/x-thread-ids", ids);
+                  e.dataTransfer.setData("text/plain", ids);
+                  e.dataTransfer.effectAllowed = "move";
+                  setDraggingId(thread.id);
+                }}
+                onDragEnd={() => setDraggingId(null)}
                 onClick={() => onSelectThread(thread.id)}
                 aria-selected={isSelected}
-                className={`relative flex items-start gap-2.5 pl-4 pr-3 py-2.5 min-h-[68px] cursor-pointer
+                className={`relative flex items-start gap-2.5 pl-4 pr-3 py-2.5 min-h-[68px]
                   border-b border-border/40
-                  transition-colors duration-150 motion-reduce:transition-none
+                  transition-[background-color,opacity] duration-150 motion-reduce:transition-none
+                  ${draggingId === thread.id ? "opacity-50 cursor-grabbing" : "cursor-grab active:cursor-grabbing"}
                   ${isSelected
                     ? "bg-[#d4a23b]/10"
                     : isUnread

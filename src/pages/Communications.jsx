@@ -570,6 +570,20 @@ export default function Communications() {
     }
   };
 
+  // Drag-and-drop filing: a thread row dropped onto a Folder/Trash/Junk rail
+  // target. Reuses the same bulk routes as the Move-to menu — no new logic.
+  const handleDropThreads = async (target, ids) => {
+    if (!ids?.length) return;
+    if (target.type === "folder") await base44.functions.invoke("bulkSetThreadFolder", { ids, folder: target.name });
+    else if (target.type === "trash") await base44.functions.invoke("bulkSetThreadDeleted", { ids, deleted: true });
+    else if (target.type === "junk") await base44.functions.invoke("bulkSetThreadJunk", { ids, junk: true });
+    else return;
+    qc.invalidateQueries({
+      predicate: q =>
+        typeof q.queryKey?.[0] === "string" && q.queryKey[0].startsWith("comm-threads"),
+    });
+  };
+
   const isContactsView = activeViewType === "contacts";
 
   const supervisorComposeProps = (isSupervisor || isMultiDept) ? (() => {
@@ -651,6 +665,7 @@ export default function Communications() {
         onSelectFolder={onSelectFolder}
         onCreateFolder={handleCreateFolder}
         onDeleteFolder={handleDeleteFolder}
+        onDropThreads={handleDropThreads}
       />
       {renderComposePopout(selectedThread)}
       <SignatureEditorModal
@@ -727,6 +742,7 @@ export default function Communications() {
             onSelectFolder={onSelectFolder}
             onCreateFolder={handleCreateFolder}
             onDeleteFolder={handleDeleteFolder}
+            onDropThreads={handleDropThreads}
           />
         </div>
 
@@ -873,7 +889,7 @@ function NarrowLayout({
   commsThemeClass, commsTheme, onToggleCommsTheme, onOpenSignature, signatureHtml,
   isTrashView, isJunkView, canPurge,
   folderNames, activeFolderName, activeViewType, onSelectFolder,
-  onCreateFolder, onDeleteFolder,
+  onCreateFolder, onDeleteFolder, onDropThreads,
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -938,6 +954,7 @@ function NarrowLayout({
                 onSelectFolder={(name) => { onSelectFolder(name); setDrawerOpen(false); }}
                 onCreateFolder={onCreateFolder}
                 onDeleteFolder={onDeleteFolder}
+                onDropThreads={onDropThreads}
               />
             </div>
           </>
