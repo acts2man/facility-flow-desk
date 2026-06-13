@@ -79,6 +79,37 @@ export default function Residents() {
     return nameA.localeCompare(nameB);
   });
 
+  const sortedResidents = useMemo(() => {
+    if (!sortColumn) return residents;
+    const dir = sortDirection === "asc" ? 1 : -1;
+    return [...residents].sort((a, b) => {
+      let valA, valB;
+      switch (sortColumn) {
+        case "facility": {
+          const fa = getResidentFacility(a.id);
+          const fb = getResidentFacility(b.id);
+          valA = fa?.name || "";
+          valB = fb?.name || "";
+          return valA.localeCompare(valB, undefined, { numeric: true }) * dir;
+        }
+        case "address": {
+          const fa = getResidentFacility(a.id);
+          const fb = getResidentFacility(b.id);
+          valA = fa?.address || "";
+          valB = fb?.address || "";
+          return valA.localeCompare(valB) * dir;
+        }
+        case "status": {
+          valA = a.status || "";
+          valB = b.status || "";
+          return valA.localeCompare(valB) * dir;
+        }
+        default:
+          return 0;
+      }
+    });
+  }, [residents, sortColumn, sortDirection, getResidentFacility]);
+
   const ResidentPhoto = ({ resident }) => {
     return (
       <div className="w-10 h-10 rounded-full overflow-hidden flex-shrink-0 bg-muted flex items-center justify-center">
