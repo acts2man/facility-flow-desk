@@ -216,7 +216,7 @@ export default function Residents() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {residents.map((r) => (
+                {sortedResidents.map((r) => (
                   <TableRow key={r.id}>
                     <TableCell className="font-medium">
                       <div className="flex items-center gap-3">
