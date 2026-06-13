@@ -691,6 +691,7 @@ export default function Communications() {
         onSelectFolder={onSelectFolder}
         onCreateFolder={handleCreateFolder}
         onDeleteFolder={handleDeleteFolder}
+        onDropThreads={handleDropThreads}
       />
       {renderComposePopout(selectedThread)}
       <SignatureEditorModal
@@ -767,6 +768,7 @@ export default function Communications() {
             onSelectFolder={onSelectFolder}
             onCreateFolder={handleCreateFolder}
             onDeleteFolder={handleDeleteFolder}
+            onDropThreads={handleDropThreads}
           />
         </div>
 
@@ -913,7 +915,7 @@ function NarrowLayout({
   commsThemeClass, commsTheme, onToggleCommsTheme, onOpenSignature, signatureHtml,
   isTrashView, isJunkView, canPurge,
   folders, activeFolderId, activeViewType, onSelectFolder,
-  onCreateFolder, onDeleteFolder,
+  onCreateFolder, onDeleteFolder, onDropThreads,
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -978,6 +980,7 @@ function NarrowLayout({
                 onSelectFolder={(folder) => { onSelectFolder(folder); setDrawerOpen(false); }}
                 onCreateFolder={onCreateFolder}
                 onDeleteFolder={onDeleteFolder}
+                onDropThreads={onDropThreads}
               />
             </div>
           </>

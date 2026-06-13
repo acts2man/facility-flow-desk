@@ -7,6 +7,7 @@ import {
 import { DEPARTMENT_COLORS } from "@/lib/departmentColors";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
 import FoldersSection from "./workspace/FoldersSection";
+import { useThreadDropTarget } from "./workspace/useThreadDropTarget";
 
 const DEPARTMENTS = [
   { key: "placement",         label: "Placement" },
@@ -42,16 +43,20 @@ function Dot({ color }) {
   );
 }
 
-function NavRow({ label, icon: Icon, dotColor, active, onClick, unread, indent = false }) {
+function NavRow({ label, icon: Icon, dotColor, active, onClick, unread, indent = false, onDropThreads }) {
+  const { dragOver, dropProps } = useThreadDropTarget(onDropThreads);
   return (
     <button
       onClick={onClick}
       aria-current={active ? "true" : undefined}
+      {...dropProps}
       className={`relative w-full h-8 flex items-center gap-2.5 ${indent ? "pl-7" : "pl-3.5"} pr-2 rounded-md text-left text-[13px]
-        cursor-pointer transition-colors duration-150 motion-reduce:transition-none
+        cursor-pointer transition-[background-color,box-shadow,transform] duration-150 motion-reduce:transition-none
+        ${dragOver ? "scale-[0.99] ring-2 ring-inset ring-[#d4a23b] bg-primary/10" : ""}
         ${active
           ? "bg-primary/10 text-primary font-semibold"
           : "text-foreground font-medium hover:bg-muted/60"}`}
+      style={dragOver ? { boxShadow: "var(--comms-glow-gold)" } : undefined}
     >
       <span
         aria-hidden
@@ -88,7 +93,7 @@ function SectionHeader({ label, expanded, onToggle, collapsible = false }) {
   );
 }
 
-export default function SupervisorNavPanel({ allThreads, selectedView, onSelectView, currentUser, folders = [], activeFolderId, activeViewType, onSelectFolder, onCreateFolder, onDeleteFolder }) {
+export default function SupervisorNavPanel({ allThreads, selectedView, onSelectView, currentUser, folders = [], activeFolderId, activeViewType, onSelectFolder, onCreateFolder, onDeleteFolder, onDropThreads }) {
   const { isThreadUnread } = useThreadReadState();
   const [usersExpanded, setUsersExpanded] = useState(false);
 
@@ -221,12 +226,14 @@ export default function SupervisorNavPanel({ allThreads, selectedView, onSelectV
         icon={Ban}
         active={selectedView.type === "junk"}
         onClick={() => onSelectView({ type: "junk" })}
+        onDropThreads={onDropThreads ? (ids) => onDropThreads({ type: "junk" }, ids) : undefined}
       />
       <NavRow
         label="Trash"
         icon={Trash2}
         active={selectedView.type === "trash"}
         onClick={() => onSelectView({ type: "trash" })}
+        onDropThreads={onDropThreads ? (ids) => onDropThreads({ type: "trash" }, ids) : undefined}
       />
 
       <FoldersSection
@@ -236,6 +243,7 @@ export default function SupervisorNavPanel({ allThreads, selectedView, onSelectV
         onSelectFolder={onSelectFolder}
         onCreateFolder={onCreateFolder}
         onDeleteFolder={onDeleteFolder}
+        onDropThreads={onDropThreads}
       />
     </div>
   );
