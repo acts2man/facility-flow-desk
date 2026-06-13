@@ -27,6 +27,8 @@ export default function Residents() {
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(emptyResident);
   const [deleteId, setDeleteId] = useState(null);
+  const [sortColumn, setSortColumn] = useState(null);
+  const [sortDirection, setSortDirection] = useState("asc");
   const qc = useQueryClient();
   const { toast } = useToast();
 
