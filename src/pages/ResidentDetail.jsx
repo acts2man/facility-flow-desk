@@ -364,7 +364,7 @@ export default function ResidentDetail() {
           <TabsTrigger value="communications">Communications</TabsTrigger>
           <TabsTrigger value="alerts">Alerts</TabsTrigger>
           <TabsTrigger value="insurance">Insurance</TabsTrigger>
-          <TabsTrigger value="transportation">Transportation</TabsTrigger>
+          <TabsTrigger value="transportation">PCP & Transportation</TabsTrigger>
           <TabsTrigger value="history">Assignment History</TabsTrigger>
         </TabsList>
 
