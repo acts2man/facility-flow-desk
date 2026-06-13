@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { DEPARTMENT_COLORS } from "@/lib/departmentColors";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
+import FoldersSection from "./workspace/FoldersSection";
 
 const DEPARTMENTS = [
   { key: "placement",         label: "Placement" },
@@ -87,7 +88,7 @@ function SectionHeader({ label, expanded, onToggle, collapsible = false }) {
   );
 }
 
-export default function SupervisorNavPanel({ allThreads, selectedView, onSelectView, currentUser, folderNames = [], activeFolderName, activeViewType, onSelectFolder }) {
+export default function SupervisorNavPanel({ allThreads, selectedView, onSelectView, currentUser, folderNames = [], activeFolderName, activeViewType, onSelectFolder, onCreateFolder, onDeleteFolder }) {
   const { isThreadUnread } = useThreadReadState();
   const [usersExpanded, setUsersExpanded] = useState(false);
 
@@ -228,20 +229,14 @@ export default function SupervisorNavPanel({ allThreads, selectedView, onSelectV
         onClick={() => onSelectView({ type: "trash" })}
       />
 
-      {folderNames.length > 0 && (
-        <>
-          <SectionHeader label="Folders" />
-          {folderNames.map(name => (
-            <NavRow
-              key={name}
-              label={name}
-              icon={Folder}
-              active={activeViewType === "folder" && activeFolderName === name}
-              onClick={() => onSelectFolder?.(name)}
-            />
-          ))}
-        </>
-      )}
+      <FoldersSection
+        folderNames={folderNames}
+        activeFolderName={activeFolderName}
+        activeViewType={activeViewType}
+        onSelectFolder={onSelectFolder}
+        onCreateFolder={onCreateFolder}
+        onDeleteFolder={onDeleteFolder}
+      />
     </div>
   );
 }
