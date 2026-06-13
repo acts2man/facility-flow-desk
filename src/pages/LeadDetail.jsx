@@ -3,7 +3,7 @@ import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { useReturnTo } from "@/hooks/useReturnTo";
-import { ArrowLeft, Pencil, UserCheck, Trash2, CalendarCheck2, Calendar, ClipboardList, CheckSquare, Zap, MessageSquarePlus } from "lucide-react";
+import { ArrowLeft, Pencil, UserCheck, Trash2, CalendarCheck2, Calendar, ClipboardList, ClipboardCheck, CheckSquare, Zap, MessageSquarePlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -14,6 +14,7 @@ import LeadFormDialog from "@/components/leads/LeadFormDialog";
 import ConvertToResidentDialog from "@/components/leads/ConvertToResidentDialog";
 import SlaChip from "@/components/pipeline/SlaChip";
 import WorkingUpdateSheet from "@/components/pipeline/WorkingUpdateSheet";
+import PreScreen from "@/components/assessment/PreScreen";
 import ScheduleDialog from "@/components/assessment/ScheduleDialog";
 import PreAssessmentForm from "@/components/assessment/PreAssessmentForm";
 import InPersonAssessmentForm from "@/components/assessment/InPersonAssessmentForm";
@@ -75,6 +76,7 @@ export default function LeadDetail() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [skipConfirmOpen, setSkipConfirmOpen] = useState(false);
   const [workingUpdateOpen, setWorkingUpdateOpen] = useState(false);
+  const [preScreenOpen, setPreScreenOpen] = useState(false);
   const [scheduleType, setScheduleType] = useState(null); // "pre_assessment_call" | "in_person" | "facility_tour"
   const [preAssessOpen, setPreAssessOpen] = useState(false);
   const [inPersonOpen, setInPersonOpen] = useState(false);
@@ -258,6 +260,15 @@ export default function LeadDetail() {
           )}
         </div>
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {lead.pre_assessment_completed_at ? (
+            <Button variant="outline" size="sm" onClick={() => setPreScreenOpen(true)}>
+              <ClipboardCheck className="w-3.5 h-3.5 mr-1.5" />Edit Pre-Assessment
+            </Button>
+          ) : (
+            <Button size="sm" onClick={() => setPreScreenOpen(true)}>
+              <ClipboardCheck className="w-3.5 h-3.5 mr-1.5" />Begin Pre-Assessment
+            </Button>
+          )}
           {!isTerminal && (
             <Button size="sm" onClick={() => setWorkingUpdateOpen(true)}>
               <MessageSquarePlus className="w-3.5 h-3.5 mr-1.5" />Working Update
@@ -457,6 +468,7 @@ export default function LeadDetail() {
       )}
 
       {/* Dialogs */}
+      <PreScreen open={preScreenOpen} onOpenChange={setPreScreenOpen} lead={lead} />
       <WorkingUpdateSheet open={workingUpdateOpen} onOpenChange={setWorkingUpdateOpen} lead={lead} />
       <LeadFormDialog open={editOpen} onOpenChange={setEditOpen} lead={lead} />
       <ConvertToResidentDialog open={convertOpen} onOpenChange={setConvertOpen} lead={lead} />
