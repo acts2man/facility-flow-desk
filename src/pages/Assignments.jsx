@@ -81,7 +81,14 @@ export default function Assignments() {
   };
 
   const saveMutation = useMutation({
-    mutationFn: async (data) => {
+    mutationFn: async (rawData) => {
+      // Coerce blank date fields to null — Postgres rejects "" for date columns.
+      const toDateOrNull = (v) => (v ? v : null);
+      const data = {
+        ...rawData,
+        start_date: toDateOrNull(rawData.start_date),
+        end_date: toDateOrNull(rawData.end_date),
+      };
       const isActive = data.status === "active" || data.status === "reserved";
 
       if (isActive) {
