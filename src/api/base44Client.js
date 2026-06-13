@@ -183,6 +183,21 @@ const FUNCTION_ROUTES = {
     }),
   },
 
+  // validate_billing_profile_mapping(p_payer_alias_id uuid, p_payer_name text)
+  // returns jsonb { valid: boolean, error?: string }. Call site
+  // (BillingProfileSection saveMutation) passes { payer_alias_id, payer_name }
+  // and reads res.data.valid / res.data.error before allowing the save. No
+  // dry-run param — read-only validation. The invoke wrapper returns
+  // { data: <jsonb> } unchanged, so res.data.valid / res.data.error resolve
+  // directly, and a Supabase rpc error is thrown rather than swallowed.
+  validateBillingProfileMapping: {
+    rpc: 'validate_billing_profile_mapping',
+    args: (p = {}) => ({
+      p_payer_alias_id: p.payer_alias_id,
+      p_payer_name: p.payer_name,
+    }),
+  },
+
   // generate_loa_invoice(p_profile_id uuid, p_invoice_number int, p_run_date date).
   // Call site: { billing_profile_id, invoice_number }.
   generateKaiserLOAInvoice: {
