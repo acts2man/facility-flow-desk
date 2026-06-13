@@ -1,4 +1,4 @@
-import React, { useRef } from "react";
+import React from "react";
 import LIC602Section from "./LIC602Section";
 import LIC603Section from "./LIC603Section";
 import LIC625Section from "./LIC625Section";
@@ -8,18 +8,15 @@ import VerifyNewResidentBanner from "@/components/alerts/VerifyNewResidentBanner
 import IntakeChecklistSection from "./IntakeChecklistSection";
 
 export default function ComplianceTab({ residentId, onNavigateTab }) {
-  const wrapPacketRef = useRef(null);
-
   // Map a checklist item key to its resolution action (or null = not clickable).
-  // insurance/pcp switch tabs in-page; wrap_packet scrolls to the section that
-  // already lives on this tab; income has no UI yet.
+  // insurance/pcp/wrap_packet switch tabs in-page. wrap_packet routes to the
+  // Billing tab because Resident.wrap_packet_submitted (what the item reads) is
+  // only settable on the Billing tab's WrapPacketSection — the compliance one
+  // below is a read-only document view. income has no UI yet.
   const handleItemAction = (key) => {
     if (key === "insurance") return () => onNavigateTab?.("insurance");
     if (key === "pcp") return () => onNavigateTab?.("transportation");
-    if (key === "wrap_packet") {
-      return () =>
-        wrapPacketRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
+    if (key === "wrap_packet") return () => onNavigateTab?.("billing");
     return null;
   };
 
@@ -30,9 +27,7 @@ export default function ComplianceTab({ residentId, onNavigateTab }) {
       <LIC602Section residentId={residentId} />
       <LIC603Section residentId={residentId} />
       <LIC625Section residentId={residentId} />
-      <div ref={wrapPacketRef}>
-        <WrapPacketSection residentId={residentId} />
-      </div>
+      <WrapPacketSection residentId={residentId} />
       <DocumentsSection residentId={residentId} />
     </div>
   );
