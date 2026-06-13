@@ -504,6 +504,15 @@ export default function LeadDetail() {
         lead={lead}
         existing={inPersonAssessment}
         onSaved={handleInPersonSaved}
+        onLaunchSupplemental={(type) => {
+          // Supplemental assessments are separate deeper tools rendered below on
+          // this page — close the assessment and point the agent to them.
+          setInPersonOpen(false);
+          toast({
+            title: type === "dementia" ? "Open the Dementia assessment" : "Open the Mental Health assessment",
+            description: "Use the Supplemental Assessments section on this page.",
+          });
+        }}
       />
 
       <PlacementDecisionForm
