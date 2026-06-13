@@ -6,6 +6,7 @@ import {
 import { DEPARTMENT_COLORS, getDepartmentLabel } from "@/lib/departmentColors";
 import SupervisorNavPanel from "../SupervisorNavPanel";
 import MultiDepartmentNavPanel from "../MultiDepartmentNavPanel";
+import FoldersSection from "./FoldersSection";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
 
 // Signature accent shared across the comms workspace (selected/active states).
@@ -136,6 +137,8 @@ function RegularUserFolderRail({
   activeFolderName,
   activeViewType,
   onSelectFolder,
+  onCreateFolder,
+  onDeleteFolder,
 }) {
   const { isThreadUnread } = useThreadReadState();
   const myUnread = useMemo(() => allThreads.filter(
@@ -205,20 +208,14 @@ function RegularUserFolderRail({
         onClick={() => setInboxMode("trash")}
       />
 
-      {folderNames.length > 0 && (
-        <>
-          <SectionHeader label="Folders" />
-          {folderNames.map(name => (
-            <NavRow
-              key={name}
-              label={name}
-              icon={Folder}
-              active={activeViewType === "folder" && activeFolderName === name}
-              onClick={() => onSelectFolder?.(name)}
-            />
-          ))}
-        </>
-      )}
+      <FoldersSection
+        folderNames={folderNames}
+        activeFolderName={activeFolderName}
+        activeViewType={activeViewType}
+        onSelectFolder={onSelectFolder}
+        onCreateFolder={onCreateFolder}
+        onDeleteFolder={onDeleteFolder}
+      />
 
       <FiltersSection currentFilter={filterTab} onJumpToTab={onJumpToFilter} draftsCount={draftsCount} />
     </div>
@@ -259,6 +256,8 @@ export default function FolderRail({
   activeFolderName,
   activeViewType,
   onSelectFolder,
+  onCreateFolder,
+  onDeleteFolder,
 }) {
   if (collapsed) {
     return (
@@ -289,6 +288,8 @@ export default function FolderRail({
               activeFolderName={activeFolderName}
               activeViewType={activeViewType}
               onSelectFolder={onSelectFolder}
+              onCreateFolder={onCreateFolder}
+              onDeleteFolder={onDeleteFolder}
             />
             <div className="border-t border-border/50 mx-2 mt-2 pt-1">
               <FiltersSection currentFilter={filterTab} onJumpToTab={onJumpToFilter} draftsCount={draftsCount} />
@@ -308,6 +309,8 @@ export default function FolderRail({
               activeFolderName={activeFolderName}
               activeViewType={activeViewType}
               onSelectFolder={onSelectFolder}
+              onCreateFolder={onCreateFolder}
+              onDeleteFolder={onDeleteFolder}
             />
             <div className="border-t border-border/50 mx-2 mt-2 pt-1">
               <FiltersSection currentFilter={filterTab} onJumpToTab={onJumpToFilter} draftsCount={draftsCount} />
@@ -329,6 +332,8 @@ export default function FolderRail({
             activeFolderName={activeFolderName}
             activeViewType={activeViewType}
             onSelectFolder={onSelectFolder}
+            onCreateFolder={onCreateFolder}
+            onDeleteFolder={onDeleteFolder}
           />
         )}
       </div>

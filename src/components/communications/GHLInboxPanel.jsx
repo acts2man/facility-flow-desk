@@ -310,10 +310,21 @@ export default function GHLInboxPanel({
   const bulkJunk = () => runBulk(ids => base44.functions.invoke("bulkSetThreadJunk", { ids, junk: true }));
   const bulkNotJunk = () => runBulk(ids => base44.functions.invoke("bulkSetThreadJunk", { ids, junk: false }));
   const bulkMove = (folder) => { setMoveOpen(false); runBulk(ids => base44.functions.invoke("bulkSetThreadFolder", { ids, folder })); };
-  const bulkNewFolder = () => {
+  const bulkNewFolder = async () => {
     setMoveOpen(false);
     const name = window.prompt("New folder name");
-    if (name && name.trim()) bulkMove(name.trim());
+    const n = (name || "").trim();
+    if (!n) return;
+    // Register the folder so it persists even if every thread later leaves it,
+    // then file the current selection into it (bulkMove clears the selection
+    // and refreshes the thread lists).
+    try {
+      await base44.functions.invoke("createFolder", { name: n });
+    } catch (err) {
+      console.error("[GHLInboxPanel] createFolder failed:", err);
+    }
+    qc.invalidateQueries({ queryKey: ["communication-folders"] });
+    bulkMove(n);
   };
   const bulkPurge = () => {
     if (!window.confirm(`Permanently delete ${selected.size} conversation(s)? This cannot be undone.`)) return;

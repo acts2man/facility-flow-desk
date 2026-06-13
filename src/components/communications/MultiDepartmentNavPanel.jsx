@@ -3,6 +3,7 @@ import { Inbox, MessageSquare, User, Users, Trash2, Ban, Folder } from "lucide-r
 import { DEPARTMENT_COLORS } from "@/lib/departmentColors";
 import { getInternalDepartmentLabel } from "@/lib/departmentEmailConfig";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
+import FoldersSection from "./workspace/FoldersSection";
 
 // Signature accent shared across the comms workspace (selected/active states).
 const GOLD = "#d4a23b";
@@ -85,6 +86,8 @@ export default function MultiDepartmentNavPanel({
   activeFolderName,
   activeViewType,
   onSelectFolder,
+  onCreateFolder,
+  onDeleteFolder,
 }) {
   const { isThreadUnread } = useThreadReadState();
   const deptUnread = useMemo(() => {
@@ -160,20 +163,14 @@ export default function MultiDepartmentNavPanel({
         onClick={() => onSelectView({ type: "trash" })}
       />
 
-      {folderNames.length > 0 && (
-        <>
-          <SectionHeader label="Folders" />
-          {folderNames.map(name => (
-            <NavRow
-              key={name}
-              label={name}
-              icon={Folder}
-              active={activeViewType === "folder" && activeFolderName === name}
-              onClick={() => onSelectFolder?.(name)}
-            />
-          ))}
-        </>
-      )}
+      <FoldersSection
+        folderNames={folderNames}
+        activeFolderName={activeFolderName}
+        activeViewType={activeViewType}
+        onSelectFolder={onSelectFolder}
+        onCreateFolder={onCreateFolder}
+        onDeleteFolder={onDeleteFolder}
+      />
     </div>
   );
 }

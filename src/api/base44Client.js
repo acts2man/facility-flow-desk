@@ -525,6 +525,9 @@ const FUNCTION_ROUTES = {
   // Inbox management — bulk junk (spam) toggle and move-to-folder/label.
   bulkSetThreadJunk: { rpc: 'bulk_set_thread_junk', args: (p = {}) => ({ p_ids: p.ids, p_junk: p.junk }) },
   bulkSetThreadFolder: { rpc: 'bulk_set_thread_folder', args: (p = {}) => ({ p_ids: p.ids, p_folder: p.folder ?? null }) },
+  // Inbox management — create / delete a custom folder (label registry).
+  createFolder: { rpc: 'create_folder', args: (p = {}) => ({ p_name: p.name }) },
+  deleteFolder: { rpc: 'delete_folder', args: (p = {}) => ({ p_name: p.name }) },
   updateUserName: {
     rpc: 'update_user_name',
     args: (p = {}) => ({

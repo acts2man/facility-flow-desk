@@ -336,13 +336,18 @@ export default function Communications() {
     ? ((isSupervisor || isMultiDept) ? selectedView.key : selectedFolderName)
     : null;
 
-  // Distinct custom-folder names across the access-gated, non-trashed/non-junk
-  // threads — the left rail's "Folders" section is derived from these.
-  const folderNames = useMemo(() => {
-    const s = new Set();
-    for (const t of allThreads) if (t.folder && !t.is_deleted && !t.is_junk) s.add(t.folder);
-    return [...s].sort((a, b) => a.localeCompare(b));
-  }, [allThreads]);
+  // Custom folders come from the CommunicationFolder registry (not derived from
+  // threads), so a folder persists when empty and can be created/deleted on
+  // demand. The left rail's "Folders" section is rendered from these names.
+  const { data: folderRows } = useQuery({
+    queryKey: ["communication-folders"],
+    queryFn: () => base44.entities.CommunicationFolder.filter({}, "name", 200),
+    refetchInterval: 30000,
+  });
+  const folderNames = useMemo(
+    () => (folderRows || []).map(f => f.name).filter(Boolean),
+    [folderRows]
+  );
 
   const threads = useMemo(() => {
     const base = (() => {
@@ -541,6 +546,30 @@ export default function Communications() {
     }
   };
 
+  // Create a folder in the registry so it persists even with zero threads.
+  const handleCreateFolder = async (name) => {
+    const n = (name || "").trim();
+    if (!n) return;
+    await base44.functions.invoke("createFolder", { name: n });
+    qc.invalidateQueries({ queryKey: ["communication-folders"] });
+  };
+
+  // Delete a registry folder; its threads return to the inbox (the RPC clears
+  // their folder). If we were viewing it, fall back to My Inbox.
+  const handleDeleteFolder = async (name) => {
+    await base44.functions.invoke("deleteFolder", { name });
+    qc.invalidateQueries({ queryKey: ["communication-folders"] });
+    qc.invalidateQueries({
+      predicate: q =>
+        typeof q.queryKey?.[0] === "string" && q.queryKey[0].startsWith("comm-threads"),
+    });
+    if (activeFolderName === name) {
+      setInboxMode("my");
+      setSelectedView({ type: "my" });
+      setSelectedFolderName(null);
+    }
+  };
+
   const isContactsView = activeViewType === "contacts";
 
   const supervisorComposeProps = (isSupervisor || isMultiDept) ? (() => {
@@ -620,6 +649,8 @@ export default function Communications() {
         activeFolderName={activeFolderName}
         activeViewType={activeViewType}
         onSelectFolder={onSelectFolder}
+        onCreateFolder={handleCreateFolder}
+        onDeleteFolder={handleDeleteFolder}
       />
       {renderComposePopout(selectedThread)}
       <SignatureEditorModal
@@ -694,6 +725,8 @@ export default function Communications() {
             activeFolderName={activeFolderName}
             activeViewType={activeViewType}
             onSelectFolder={onSelectFolder}
+            onCreateFolder={handleCreateFolder}
+            onDeleteFolder={handleDeleteFolder}
           />
         </div>
 
@@ -840,6 +873,7 @@ function NarrowLayout({
   commsThemeClass, commsTheme, onToggleCommsTheme, onOpenSignature, signatureHtml,
   isTrashView, isJunkView, canPurge,
   folderNames, activeFolderName, activeViewType, onSelectFolder,
+  onCreateFolder, onDeleteFolder,
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -902,6 +936,8 @@ function NarrowLayout({
                 activeFolderName={activeFolderName}
                 activeViewType={activeViewType}
                 onSelectFolder={(name) => { onSelectFolder(name); setDrawerOpen(false); }}
+                onCreateFolder={onCreateFolder}
+                onDeleteFolder={onDeleteFolder}
               />
             </div>
           </>
