@@ -58,7 +58,7 @@ function FolderRowItem({ name, active, onSelect, onDelete }) {
         onClick={(e) => {
           e.stopPropagation();
           if (window.confirm(`Delete folder "${name}"? Its threads return to the inbox.`)) {
-            onDelete?.(name);
+            onDelete?.();
           }
         }}
         title={`Delete folder "${name}"`}
@@ -74,8 +74,8 @@ function FolderRowItem({ name, active, onSelect, onDelete }) {
 }
 
 export default function FoldersSection({
-  folderNames = [],
-  activeFolderName,
+  folders = [],
+  activeFolderId,
   activeViewType,
   onSelectFolder,
   onCreateFolder,
@@ -84,16 +84,16 @@ export default function FoldersSection({
   return (
     <>
       <FoldersHeader onCreateFolder={onCreateFolder} />
-      {folderNames.length === 0 ? (
+      {folders.length === 0 ? (
         <div className="px-3.5 py-1 text-[12px] italic text-muted-foreground/70">No folders yet</div>
       ) : (
-        folderNames.map((name) => (
+        folders.map((f) => (
           <FolderRowItem
-            key={name}
-            name={name}
-            active={activeViewType === "folder" && activeFolderName === name}
-            onSelect={() => onSelectFolder?.(name)}
-            onDelete={onDeleteFolder}
+            key={f.id}
+            name={f.name}
+            active={activeViewType === "folder" && activeFolderId === f.id}
+            onSelect={() => onSelectFolder?.(f)}
+            onDelete={() => onDeleteFolder?.(f.id)}
           />
         ))
       )}

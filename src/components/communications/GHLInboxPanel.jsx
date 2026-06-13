@@ -74,7 +74,7 @@ export default function GHLInboxPanel({
   isJunkView = false,
   canPurge = false,
   // Existing custom-folder names, for the bulk "Move to" menu.
-  folderNames = [],
+  folders = [],
 }) {
   const { user } = useAuth();
   const qc = useQueryClient();
@@ -309,22 +309,45 @@ export default function GHLInboxPanel({
   const bulkRestore = () => runBulk(ids => base44.functions.invoke("bulkSetThreadDeleted", { ids, deleted: false }));
   const bulkJunk = () => runBulk(ids => base44.functions.invoke("bulkSetThreadJunk", { ids, junk: true }));
   const bulkNotJunk = () => runBulk(ids => base44.functions.invoke("bulkSetThreadJunk", { ids, junk: false }));
-  const bulkMove = (folder) => { setMoveOpen(false); runBulk(ids => base44.functions.invoke("bulkSetThreadFolder", { ids, folder })); };
+  // Per-user folder invalidation (folder list + this user's thread→folder map).
+  function invalidateFolders() {
+    if (actualUserId) {
+      qc.invalidateQueries({ queryKey: ["communication-folders", actualUserId] });
+      qc.invalidateQueries({ queryKey: ["communication-thread-folders", actualUserId] });
+    } else {
+      qc.invalidateQueries({
+        predicate: q =>
+          typeof q.queryKey?.[0] === "string" &&
+          (q.queryKey[0] === "communication-folders" || q.queryKey[0] === "communication-thread-folders"),
+      });
+    }
+  }
+
+  // Filing is per-user and keyed by folder id (null = remove from folder).
+  const bulkMove = async (folderId) => {
+    setMoveOpen(false);
+    await runBulk(ids => base44.functions.invoke("bulkSetThreadFolder", { ids, folder_id: folderId }));
+    invalidateFolders();
+  };
   const bulkNewFolder = async () => {
     setMoveOpen(false);
     const name = window.prompt("New folder name");
     const n = (name || "").trim();
     if (!n) return;
-    // Register the folder so it persists even if every thread later leaves it,
-    // then file the current selection into it (bulkMove clears the selection
-    // and refreshes the thread lists).
+    // createFolder returns the new folder id (resp.data); file the current
+    // selection into it, then refresh lists.
+    const ids = [...selected];
     try {
-      await base44.functions.invoke("createFolder", { name: n });
+      const fid = (await base44.functions.invoke("createFolder", { name: n }))?.data;
+      if (fid && ids.length) {
+        await base44.functions.invoke("bulkSetThreadFolder", { ids, folder_id: fid });
+      }
     } catch (err) {
-      console.error("[GHLInboxPanel] createFolder failed:", err);
+      console.error("[GHLInboxPanel] createFolder/move failed:", err);
     }
-    qc.invalidateQueries({ queryKey: ["communication-folders"] });
-    bulkMove(n);
+    setSelected(new Set());
+    invalidateThreads();
+    invalidateFolders();
   };
   const bulkPurge = () => {
     if (!window.confirm(`Permanently delete ${selected.size} conversation(s)? This cannot be undone.`)) return;
@@ -707,18 +730,18 @@ export default function GHLInboxPanel({
                           boxShadow: "var(--comms-elev, 0 8px 24px rgba(0,0,0,0.18))",
                         }}
                       >
-                        {folderNames.map(name => (
+                        {folders.map(f => (
                           <button
-                            key={name}
-                            onClick={() => bulkMove(name)}
+                            key={f.id}
+                            onClick={() => bulkMove(f.id)}
                             className="flex items-center gap-2 w-full px-2.5 py-1.5 rounded-md text-left text-[12px]
                               text-popover-foreground hover:bg-muted/60 transition-colors duration-150 motion-reduce:transition-none"
                           >
                             <FolderInput className="w-3.5 h-3.5 shrink-0 opacity-70" />
-                            <span className="truncate">{name}</span>
+                            <span className="truncate">{f.name}</span>
                           </button>
                         ))}
-                        {folderNames.length > 0 && <div className="my-1 h-px bg-border/70" />}
+                        {folders.length > 0 && <div className="my-1 h-px bg-border/70" />}
                         <button
                           onClick={bulkNewFolder}
                           className="flex items-center gap-2 w-full px-2.5 py-1.5 rounded-md text-left text-[12px]
