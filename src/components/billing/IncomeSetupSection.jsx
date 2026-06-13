@@ -17,6 +17,7 @@ import {
 import { useToast } from "@/components/ui/use-toast";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { getSecondaryProfile, aliasForProfile, isCharity } from "@/lib/payerCanonical";
+import { getIncomeState } from "@/lib/incomeState";
 
 // Income-setup status ladder. "established" is the terminal/done state; the
 // compliance checklist (computeIntakeChecklist) also treats submitted_to_payee
@@ -92,6 +93,8 @@ export default function IncomeSetupSection({ resident, profiles, payerAliases, o
 
   const status = resident?.income_setup_status || null;
   const isEstablished = status === "established";
+  // Shared state — same helper the compliance checklist uses (badge can't drift).
+  const incomeState = getIncomeState(resident);
 
   const latestPacket = [...docs]
     .filter(d => d.document_type === "income_packet")
@@ -172,13 +175,16 @@ export default function IncomeSetupSection({ resident, profiles, payerAliases, o
             <CardTitle className="text-sm font-semibold text-blue-900">Income Setup — Charity</CardTitle>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
-            {isEstablished ? (
+            {/* Badge mirrors the compliance checklist via the shared
+                getIncomeState helper: green/success when done, amber otherwise
+                (overdue or in-progress). */}
+            {incomeState.done ? (
               <Badge className="bg-emerald-100 text-emerald-700 border-emerald-300 border gap-1">
-                <CheckCircle2 className="w-3 h-3" /> Established
+                <CheckCircle2 className="w-3 h-3" /> {incomeState.label}
               </Badge>
             ) : (
               <Badge className="bg-amber-100 text-amber-700 border-amber-300 border">
-                {statusLabel}
+                {incomeState.label}
               </Badge>
             )}
             <Button size="sm" variant="ghost" className="h-7 px-2 text-xs text-blue-700 hover:text-blue-900" onClick={openEdit}>
