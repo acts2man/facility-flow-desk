@@ -63,7 +63,7 @@ export default function OverviewTab({ resident, placement }) {
   }, [resident?.date_of_birth]);
 
   const facilityName = placement?.facility?.name?.replace(/^#\d+\s*/, "") || "Unassigned";
-  const roomBed = [placement?.room?.name, placement?.bed?.name].filter(Boolean).join(" / ");
+  const roomBed = [placement?.room?.room_number, placement?.bed?.bed_label].filter(Boolean).join(" / ");
   const dob = resident?.date_of_birth
     ? new Date(resident.date_of_birth).toLocaleDateString()
     : null;
