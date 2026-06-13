@@ -35,10 +35,10 @@ const TAB_FIELDS = [
   ["weight_lbs", "height", "ssn", "responsible_hospital", "aps_involvement", "dnr_status", "dnr_form_on_file", "religious_preference", "primary_language", "interpreter_needed", "payee_name", "payee_phone", "payee_email"],
   ["hospital_treatment_for", "hospitalizations_6mo", "recent_hospitalizations", "previous_living_situation", "prior_contact_person", "cannot_return_reason"],
   ["ambulatory_status", "transfer_ability", "fall_history", "fall_count", "fall_circumstances", "fall_risk", "grip_strength", "skin_integrity", "adl_bathing", "adl_dressing", "adl_grooming", "adl_toileting", "adl_eating", "adl_meal_prep", "adl_medication_mgmt", "adl_continence", "adl_continence_type"],
-  ["cognitive_status", "cognition_diagnosis", "short_term_memory", "long_term_memory", "communication_ability", "orientation_person", "orientation_place", "orientation_time"],
+  ["cognitive_status", "cognition_diagnosis", "short_term_memory", "long_term_memory", "communication_ability", "orientation_person", "orientation_place", "orientation_time", "orientation_situation"],
   ["current_diagnoses", "medications_list", "medical_allergies", "physician_name", "physician_phone", "pcp_established_duration", "next_appointment_details", "chca_referral", "other_providers", "other_upcoming_appointments"],
   ["mental_health_history", "mental_health_diagnosis", "suicidal_ideation", "suicidal_attempts", "psych_most_recent_episode", "suicide_risk", "psych_behaviors_symptoms", "psych_meds_prescribed", "psych_prn_medications", "mental_health_agency_linked", "mental_health_agency_name", "psychiatrist_name", "psychiatrist_phone", "case_manager_name", "case_manager_phone", "psych_next_appointment", "emotional_status", "elopement_risk", "behavior_wandering", "behavior_aggression_verbal", "behavior_aggression_physical", "behavior_other"],
-  ["diabetes_insulin", "diabetes_insulin_frequency", "diabetes_self_managed", "diabetes_care_plan", "diet_type", "fluid_consistency", "feeding_assistance", "dietary_preferences", "food_allergies", "weight_loss", "weight_loss_details", "history_of_choking", "dialysis", "dialysis_schedule", "dialysis_chair_time", "dialysis_clinic_name", "dialysis_clinic_phone", "dialysis_clinic_address", "dialysis_transport_provider", "dialysis_transport_phone", "wound_location", "wound_stage", "wound_treatment", "wound_details", "wound_provider", "wound_treatment_frequency", "wound_provider_phone"],
+  ["diabetes_insulin", "diabetes_insulin_frequency", "diabetes_self_managed", "diabetes_care_plan", "diet_type", "fluid_consistency", "feeding_assistance", "dietary_preferences", "food_allergies", "weight_loss", "weight_loss_details", "history_of_choking", "dialysis", "dialysis_schedule", "dialysis_chair_time", "dialysis_clinic_name", "dialysis_clinic_phone", "dialysis_clinic_address", "dialysis_transport_provider", "dialysis_transport_phone", "wounds_present", "wound_location", "wound_stage", "wound_treatment", "wound_details", "wound_provider", "wound_treatment_frequency", "wound_provider_phone"],
   ["substance_tobacco", "substance_tobacco_buyer", "substance_marijuana", "substance_alcohol", "substance_methadone", "substance_methadone_treatment", "substance_clinic_name", "substance_clinic_phone", "substance_other", "substance_other_frequency", "substance_history", "substance_sobriety_length", "smoking", "legal_history_when", "legal_conviction_type", "legal_current_status", "legal_other_details"],
   ["likes", "dislikes", "triggers", "what_helps", "preferred_activities", "social_history", "environmental_preference"],
   ["known_complainer", "owns_cell_phone", "cell_phone_number", "visitation_restrictions", "visitation_restricted_who", "can_leave_unassisted", "form_602a_marked_correctly", "transportation_form", "has_vehicle", "valid_drivers_license", "valid_vehicle_registration", "active_vehicle_insurance", "routine_appointments_outings"],
@@ -119,7 +119,7 @@ const emptyForm = {
   adl_meal_prep: "", adl_medication_mgmt: "", adl_continence: "", adl_continence_type: "",
   // Cognition
   cognitive_status: "", cognition_diagnosis: "", short_term_memory: "", long_term_memory: "",
-  communication_ability: "", orientation_person: "", orientation_place: "", orientation_time: "",
+  communication_ability: "", orientation_person: "", orientation_place: "", orientation_time: "", orientation_situation: "",
   // Medical & PCP
   current_diagnoses: "", medications_list: "", medical_allergies: "", physician_name: "", physician_phone: "",
   pcp_established_duration: "", next_appointment_details: "", chca_referral: "", other_providers: "",
@@ -137,6 +137,7 @@ const emptyForm = {
   weight_loss: false, weight_loss_details: "", history_of_choking: "",
   dialysis: false, dialysis_schedule: "", dialysis_chair_time: "", dialysis_clinic_name: "",
   dialysis_clinic_phone: "", dialysis_clinic_address: "", dialysis_transport_provider: "", dialysis_transport_phone: "",
+  wounds_present: false,
   wound_location: "", wound_stage: "", wound_treatment: "", wound_details: "", wound_provider: "",
   wound_treatment_frequency: "", wound_provider_phone: "",
   // Substance & legal
@@ -221,7 +222,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
   // state) and save normally once revealed.
   const showDialysis = form.dialysis === true;
   const showInsulin = form.diabetes_insulin === "Yes";
-  const showWounds = form.skin_integrity === "Active wounds";
+  const showWounds = form.wounds_present === true;
   const showHospiceAgency = form.hospice_enrolled === true;
   const showOxygen = !!form.oxygen_flow_rate && form.oxygen_flow_rate !== "N/A";
   const showMHAgency = form.mental_health_agency_linked === "Yes";
@@ -458,7 +459,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
             <>
               <SectionCard icon={Activity} title="Mobility & transfer">
                 {Chips({ label: "Ambulatory status", field: "ambulatory_status", options: ["Independent", "With assistance", "Non-ambulatory", "Bedridden"] })}
-                {Chips({ label: "Transfer ability", field: "transfer_ability", options: ["Independent", "1-person assist", "2-person assist", "Hoyer lift required"] })}
+                {Chips({ label: "Transfer ability", field: "transfer_ability", options: ["Independent", "SBA / stand-by assist", "1-person assist", "2-person assist", "Hoyer lift required"] })}
                 <div>
                   {Toggle({ label: "Fall history *", field: "fall_history" })}
                   {fallMissing && <p className="text-xs text-red-600 mt-1">Required</p>}
@@ -494,6 +495,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
               {Chips({ label: "Oriented to person", field: "orientation_person", options: ["Oriented", "Disoriented"] })}
               {Chips({ label: "Oriented to place", field: "orientation_place", options: ["Oriented", "Disoriented"] })}
               {Chips({ label: "Oriented to time", field: "orientation_time", options: ["Oriented", "Disoriented"] })}
+              {Chips({ label: "Oriented to situation", field: "orientation_situation", options: ["Oriented", "Disoriented"] })}
             </SectionCard>
           )}
 
@@ -586,7 +588,7 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
                 {showDialysis && Plain({ label: "Transport phone", field: "dialysis_transport_phone" })}
               </SectionCard>
               <SectionCard icon={AlertTriangle} title="Wounds">
-                {Chips({ label: "Skin integrity", field: "skin_integrity", options: ["Intact", "Minor breakdown", "Active wounds"], hint: "Wound details unlock when set to “Active wounds”." })}
+                {Toggle({ label: "Any wounds?", field: "wounds_present", bool: true })}
                 {showWounds && T({ label: "Wound location", field: "wound_location" })}
                 {showWounds && Chips({ label: "Wound stage", field: "wound_stage", options: WOUND_STAGES })}
                 {wound34 && (
