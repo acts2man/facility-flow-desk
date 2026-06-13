@@ -149,6 +149,7 @@ const KNOWN_TABLES = new Set([
   "communication_contact",
   "communication_draft",
   "communication_thread_read_state",
+  "communication_folder",
   "ssn_access_log",
   "health_flag",
   "resident_health_flag",
@@ -307,6 +308,7 @@ const ENTITY_FIELD_MAP = {
   communication_contact: exposeCreatedDate,
   communication_draft: exposeCreatedDate,
   communication_thread_read_state: exposeCreatedDate,
+  communication_folder: exposeCreatedDate,
   // SSN access audit: SecurityDashboard sorts by created_date.
   ssn_access_log: exposeCreatedDate,
   // Health-flag feature: HealthFlagsSection / ResidentAlertsTab / Occupancy
