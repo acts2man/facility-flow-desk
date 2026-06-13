@@ -57,7 +57,7 @@ function StageActions({ lead, onSchedulePreAssess, onPreAssessForm, onScheduleIn
   if (s === "facility_tour") {
     actions.push(<Button key="decision" size="sm" onClick={onDecision}><CheckSquare className="w-3.5 h-3.5 mr-1.5" />Record Decision</Button>);
   }
-  if (s === "decision_pending") {
+  if (s === "decision_pending" || s === "decision") {
     actions.push(<Button key="decision2" size="sm" onClick={onDecision}><CheckSquare className="w-3.5 h-3.5 mr-1.5" />Record Placement Decision</Button>);
   }
 
@@ -519,6 +519,7 @@ export default function LeadDetail() {
         open={decisionOpen}
         onOpenChange={setDecisionOpen}
         leadId={id}
+        lead={lead}
         existing={placementDecision}
       />
 
