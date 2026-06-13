@@ -209,9 +209,9 @@ export default function Residents() {
               <TableHeader>
                 <TableRow>
                   <TableHead>Name</TableHead>
-                  <TableHead className="hidden sm:table-cell">Facility</TableHead>
-                  <TableHead className="hidden md:table-cell">Address</TableHead>
-                  <TableHead>Status</TableHead>
+                  <SortableHeader column="facility" label="Facility" className="hidden sm:table-cell" />
+                  <SortableHeader column="address" label="Address" className="hidden md:table-cell" />
+                  <SortableHeader column="status" label="Status" />
                   <TableHead className="w-24">Actions</TableHead>
                 </TableRow>
               </TableHeader>
