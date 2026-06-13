@@ -19,6 +19,7 @@ import IntakeChecklistSection from "@/components/compliance/IntakeChecklistSecti
 import { format, parseISO } from "date-fns";
 import { Calendar, CreditCard, FileText, History, Activity } from "lucide-react";
 import { isMCWrapPacketResident } from "@/lib/wrapPacket";
+import { isMCRecup } from "@/lib/payerCanonical";
 
 export default function ResidentBillingTab({ resident }) {
   const residentId = resident?.id;
@@ -121,10 +122,9 @@ export default function ResidentBillingTab({ resident }) {
     : null;
   const isMCWrapPacket = isMCWrapPacketResident(primaryAlias);
   // Legacy boolean — still referenced below for non-wrap-packet UI gates.
-  const isMCRecuperative = !!(
-    primaryAlias?.canonical?.toLowerCase().includes("recuperative") ||
-    primaryProfile?.payer_name?.toLowerCase().includes("recuperative")
-  );
+  // Source of truth is the payer alias canonical (resolved by payer_alias_id
+  // above), NOT denormalized payer_name / canonical substring matching.
+  const isMCRecuperative = isMCRecup(primaryAlias);
 
   // Active hold = hold_start set and no hold_end (status === "active")
   const activeHold = holdEvents.find(h => h.status === "active");

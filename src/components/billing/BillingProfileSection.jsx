@@ -28,7 +28,7 @@ import {
   applyAliasDefaults,
   computeNextInvoiceDateFromStart,
 } from "@/lib/billingProfileDefaults";
-import { rateTypeForAlias } from "@/lib/payerCanonical";
+import { rateTypeForAlias, isMCRecup } from "@/lib/payerCanonical";
 
 const PAYER_TYPE_OPTIONS = [
   { value: "MasterCare_Long_Term", label: "MasterCare Long-Term" },
@@ -988,7 +988,11 @@ export default function BillingProfileSection({ residentId, resident }) {
                 const recuperativeStatus = calcRecuperativeStatus(profile, profiles);
                 const recuperativeDays = profile.billing_type === "recuperative" ? calcRecuperativeDays(profile, profiles) : null;
                 const payerRule = findAlias(profile.payer_name, payerAliases, profile.payer_type);
-                const isMCRecuperative = profile.payer_type === "MasterCare_Recuperative";
+                // Source of truth is the payer alias canonical, resolved by this
+                // profile's payer_alias_id (mirrors the id-based lookups used for
+                // formAlias / the payer label), NOT the denormalized payer_type.
+                const profileAlias = payerAliases.find(a => a.id === profile.payer_alias_id);
+                const isMCRecuperative = isMCRecup(profileAlias);
                 const drift = aliasPayTermsDrift(profile, payerAliases);
                 const missingPayer = !profile.payer_alias_id;
                 return (
