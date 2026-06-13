@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Users, Plus, Pencil, Trash2, User, ArrowUp, ArrowDown } from "lucide-react";
+import { Users, Plus, Pencil, Trash2, User, ChevronUp, ChevronDown } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { useReturnTo } from "@/hooks/useReturnTo";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,7 @@ import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import ResidentStatusBadge from "@/components/residents/ResidentStatusBadge";
+import { getPlacementStatus } from "@/lib/placementStatus";
 import { format } from "date-fns";
 
 const emptyResident = { first_name: "", last_name: "", date_of_birth: "", gender: "male", status: "pending" };
@@ -88,27 +89,29 @@ export default function Residents() {
         case "facility": {
           const fa = getResidentFacility(a.id);
           const fb = getResidentFacility(b.id);
-          valA = fa?.name || "";
-          valB = fb?.name || "";
+          valA = fa ? fa.name : "—";
+          valB = fb ? fb.name : "—";
           return valA.localeCompare(valB, undefined, { numeric: true }) * dir;
         }
         case "address": {
           const fa = getResidentFacility(a.id);
           const fb = getResidentFacility(b.id);
-          valA = fa?.address || "";
-          valB = fb?.address || "";
+          valA = fa?.address || "—";
+          valB = fb?.address || "—";
           return valA.localeCompare(valB) * dir;
         }
         case "status": {
-          valA = a.status || "";
-          valB = b.status || "";
+          // Sort by the placement status shown in the row (Placed/Unplaced),
+          // derived the same way as ResidentStatusBadge — not resident.status.
+          valA = getPlacementStatus(allAssignments.filter(x => x.resident_id === a.id));
+          valB = getPlacementStatus(allAssignments.filter(x => x.resident_id === b.id));
           return valA.localeCompare(valB) * dir;
         }
         default:
           return 0;
       }
     });
-  }, [residents, sortColumn, sortDirection, getResidentFacility]);
+  }, [residents, sortColumn, sortDirection, getResidentFacility, allAssignments]);
 
   const ResidentPhoto = ({ resident }) => {
     return (
@@ -179,9 +182,9 @@ export default function Residents() {
           {label}
           {isActive &&
             (sortDirection === "asc" ? (
-              <ArrowUp className="w-3 h-3" />
+              <ChevronUp className="w-3 h-3" />
             ) : (
-              <ArrowDown className="w-3 h-3" />
+              <ChevronDown className="w-3 h-3" />
             ))}
         </span>
       </TableHead>
