@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Users, Plus, Pencil, Trash2, User } from "lucide-react";
+import { Users, Plus, Pencil, Trash2, User, ArrowUp, ArrowDown } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { useReturnTo } from "@/hooks/useReturnTo";
 import { Button } from "@/components/ui/button";
