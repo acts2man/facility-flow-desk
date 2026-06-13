@@ -22,6 +22,7 @@ import {
   aliasForProfile,
 } from "@/lib/payerCanonical";
 import { isMCWrapPacketResident } from "@/lib/wrapPacket";
+import { getIncomeState } from "@/lib/incomeState";
 
 // Display name for an insurance policy row (mirrors InsuranceTab's rule:
 // "Other" + custom name renders the custom name).
@@ -120,29 +121,13 @@ export function computeIntakeChecklist({ resident, profiles, aliases, insuranceP
         ? "Imported (already wrapped)"
         : "Not submitted";
 
-  // income — only when the secondary payer is Charity (income verification drives subsidy).
-  // "done" once the packet is at least submitted/approved/established, EXCEPT a
-  // submitted packet whose follow-up date has passed (fuOverdue) flips back to
-  // not-done so it resurfaces for action. Date-only comparison (ignore time/tz).
+  // income — only when the secondary payer is Charity (income verification drives
+  // subsidy). done/label come from the shared getIncomeState helper so the
+  // checklist and the Billing-tab IncomeSetupSection badge can't diverge.
   const incomeApplicable = !!secondaryProfile && isCharity(secondaryAlias);
-  const incomeStatusVal = res.income_setup_status;
-  const incomeFu = res.income_followup_date ? String(res.income_followup_date).slice(0, 10) : null;
-  const incomeFuPassed = !!incomeFu && incomeFu < todayStr;
-  const incomeFuOverdue = incomeStatusVal === "submitted_to_payee" && incomeFuPassed;
-  const incomeDone =
-    (incomeStatusVal === "submitted_to_payee" ||
-      incomeStatusVal === "approved" ||
-      incomeStatusVal === "established") &&
-    !incomeFuOverdue;
-  let incomeStatus;
-  if (incomeStatusVal === "established") incomeStatus = "Established";
-  else if (incomeStatusVal === "approved") incomeStatus = "Approved";
-  else if (incomeFuOverdue) incomeStatus = `Follow-up overdue · ${incomeFu}`;
-  else if (incomeStatusVal === "submitted_to_payee")
-    incomeStatus = incomeFu ? `Submitted to payee · F/U ${incomeFu}` : "Submitted to payee";
-  else if (incomeStatusVal === "packet_in_progress") incomeStatus = "Packet in progress";
-  else if (incomeStatusVal === "declined_temp") incomeStatus = "Declined (temporary)";
-  else incomeStatus = "Not started";
+  const incomeState = getIncomeState(res);
+  const incomeDone = incomeState.done;
+  const incomeStatus = incomeState.label;
 
   const compliance = buildTrack([
     {
