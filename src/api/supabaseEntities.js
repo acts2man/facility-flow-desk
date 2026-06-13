@@ -89,6 +89,10 @@ const ENTITY_ALIASES = {
   // Placement lead documents. snakeCase('LeadDocument') yields lead_document
   // correctly; pin it for parity with LeadCondition and to guard against drift.
   LeadDocument: "lead_document",
+  // Placement pipeline activity log (working updates, stage changes, holds,
+  // closed-lost). snakeCase('LeadEvent') yields lead_event correctly; pin it
+  // for parity with the other lead-* tables and to guard against drift.
+  LeadEvent: "lead_event",
 };
 
 // Resolve a Base44 entity name to its Supabase table: alias first, else snake.
@@ -182,6 +186,7 @@ const KNOWN_TABLES = new Set([
   "lead_condition",
   "title22_condition",
   "lead_document",
+  "lead_event",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to

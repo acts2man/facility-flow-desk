@@ -3,217 +3,244 @@ import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { Plus } from "lucide-react";
+import { format, addDays } from "date-fns";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import PageHeader from "@/components/PageHeader";
 import LeadFormDialog from "@/components/leads/LeadFormDialog";
 import PipelineCard from "@/components/pipeline/PipelineCard";
-import CloseLostDialog from "@/components/pipeline/CloseLostDialog";
 import PlacedCard from "@/components/pipeline/PlacedCard";
 import PendingActivationCard from "@/components/pipeline/PendingActivationCard";
 import ConvertToResidentDialog from "@/components/leads/ConvertToResidentDialog";
-import { ACTIVE_STAGES, STAGE_MAP } from "@/lib/assessmentPipeline";
-import { format } from "date-fns";
-import { useToast } from "@/components/ui/use-toast";
-import PlacementDecisionForm from "@/components/assessment/PlacementDecisionForm";
 import PlacedLeadsDialog from "@/components/pipeline/PlacedLeadsDialog";
+import WorkingUpdateSheet from "@/components/pipeline/WorkingUpdateSheet";
+import ReasonPickerSheet from "@/components/pipeline/ReasonPickerSheet";
+import {
+  MAIN_STAGES, SIDE_LANES, STAGE_MAP, REASON_LABELS,
+  normalizeStatus, SIDE_LANE_KEYS,
+} from "@/lib/assessmentPipeline";
+import { useActor } from "@/hooks/useActor";
+import { useToast } from "@/components/ui/use-toast";
 
 export default function Pipeline() {
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [closeLostTarget, setCloseLostTarget] = useState(null);
-  const [advancingId, setAdvancingId] = useState(null);
-  const [placementLead, setPlacementLead] = useState(null); // lead needing placement decision
   const [placedDialogOpen, setPlacedDialogOpen] = useState(false);
   const [convertLeadOpen, setConvertLeadOpen] = useState(false);
-  const [convertTarget, setConvertTarget] = useState(null); // lead to convert to resident
+  const [convertTarget, setConvertTarget] = useState(null);
+  const [updateLead, setUpdateLead] = useState(null);          // lead for Working Update sheet
+  const [laneMove, setLaneMove] = useState(null);              // { lead, laneKey } pending reason
+  const [draggingLead, setDraggingLead] = useState(null);
+  const [dragOverKey, setDragOverKey] = useState(null);
   const qc = useQueryClient();
   const { toast } = useToast();
   const navigate = useNavigate();
-
-  // Stages that require opening a form/scheduler on the lead detail page
-  // rather than just advancing status directly
-  const FORM_REQUIRED_STAGES = new Set([
-    "new",                // needs Schedule Pre-Assessment
-    "pre_assess_scheduled", // needs Complete Pre-Assessment form
-    "pre_assess_complete",  // needs Schedule In-Person
-    "in_person_scheduled",  // needs Complete In-Person form
-    "in_person_complete",   // needs Schedule Facility Tour
-    "facility_tour",        // needs Record Decision
-  ]);
-
-  const skipTourMutation = useMutation({
-    mutationFn: ({ id }) =>
-      base44.entities.Lead.update(id, {
-        status: "decision_pending",
-        stage_entered_at: new Date().toISOString(),
-        notes: "Facility tour skipped — advanced directly to Decision Pending.",
-      }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["leads"] });
-      toast({ title: "Tour skipped → Decision Pending" });
-    },
-    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
-  });
+  const { actorUserId, actorRole } = useActor();
 
   const { data: leads = [], isLoading } = useQuery({
     queryKey: ["leads"],
     queryFn: () => base44.entities.Lead.list("-created_date"),
   });
 
+  const { data: leadEvents = [] } = useQuery({
+    queryKey: ["lead-events"],
+    queryFn: () => base44.entities.LeadEvent.list("-occurred_at"),
+  });
+
   const { data: residents = [] } = useQuery({
     queryKey: ["residents", "all"],
     queryFn: () => base44.entities.Resident.list("-created_date"),
   });
-
   const { data: assignments = [] } = useQuery({
     queryKey: ["assignments"],
     queryFn: () => base44.entities.Assignment.list(),
   });
-
   const { data: billingProfiles = [] } = useQuery({
     queryKey: ["billing-profiles"],
     queryFn: () => base44.entities.BillingProfile.list(),
   });
-
   const { data: placementDecisions = [] } = useQuery({
     queryKey: ["placement-decisions"],
     queryFn: () => base44.entities.PlacementDecision.list(),
   });
+  const { data: beds = [] } = useQuery({ queryKey: ["beds"], queryFn: () => base44.entities.Bed.list() });
+  const { data: rooms = [] } = useQuery({ queryKey: ["rooms"], queryFn: () => base44.entities.Room.list() });
+  const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
 
-  const { data: beds = [] } = useQuery({
-    queryKey: ["beds"],
-    queryFn: () => base44.entities.Bed.list(),
-  });
-
-  const { data: rooms = [] } = useQuery({
-    queryKey: ["rooms"],
-    queryFn: () => base44.entities.Room.list(),
-  });
-
-  const { data: facilities = [] } = useQuery({
-    queryKey: ["facilities"],
-    queryFn: () => base44.entities.Facility.list(),
-  });
-
-  // Advance lead to next stage — sets new status + timestamps stage_entered_at
-  const advanceMutation = useMutation({
-    mutationFn: ({ id, nextStage }) =>
-      base44.entities.Lead.update(id, {
-        status: nextStage,
-        stage_entered_at: new Date().toISOString(),
-      }),
-    onSuccess: (_, { nextStage }) => {
-      qc.invalidateQueries({ queryKey: ["leads"] });
-      setAdvancingId(null);
-      toast({ title: `Advanced to: ${STAGE_MAP[nextStage]?.label}` });
-    },
-    onError: (err) => {
-      setAdvancingId(null);
-      toast({ title: "Error", description: err.message, variant: "destructive" });
-    },
-  });
-
-  const closeLostMutation = useMutation({
-    mutationFn: ({ id, reason, notes }) =>
-      base44.entities.Lead.update(id, {
-        status: "closed_lost",
-        stage_entered_at: new Date().toISOString(),
-        notes: notes || undefined,
-      }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["leads"] });
-      setCloseLostTarget(null);
-      toast({ title: "Lead marked as Closed Lost" });
-    },
-    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
-  });
-
-  const handleAdvance = (lead, nextStage) => {
-    // Stages that require filling out a form/schedule — send them to the lead detail page
-    if (FORM_REQUIRED_STAGES.has(lead.status)) {
-      navigate(`/leads/${lead.id}`);
-      return;
+  // Latest working_update per lead, and latest hold/closed reason per lead.
+  // leadEvents is sorted newest-first, so the first hit per lead is the latest.
+  const { latestUpdateByLead, laneReasonByLead } = useMemo(() => {
+    const updates = {};
+    const reasons = {};
+    for (const ev of leadEvents) {
+      if (ev.event_type === "working_update" && !updates[ev.lead_id]) {
+        updates[ev.lead_id] = ev;
+      }
+      if ((ev.event_type === "hold" || ev.event_type === "closed_lost") && !reasons[ev.lead_id]) {
+        const label = REASON_LABELS[ev.reason_code] || ev.reason_code;
+        reasons[ev.lead_id] = ev.reason_code === "other" && ev.detail ? ev.detail : label;
+      }
     }
-    // Decision Pending → Placed requires the PlacementDecisionForm inline
-    if (lead.status === "decision_pending" && nextStage === "placed") {
-      setPlacementLead(lead);
-      return;
-    }
-    setAdvancingId(lead.id);
-    advanceMutation.mutate({ id: lead.id, nextStage });
-  };
+    return { latestUpdateByLead: updates, laneReasonByLead: reasons };
+  }, [leadEvents]);
 
-  const handleCloseLost = (lead) => {
-    setCloseLostTarget(lead);
-  };
-
-  const handleConfirmClose = ({ reason, notes }) => {
-    closeLostMutation.mutate({ id: closeLostTarget.id, reason, notes });
-  };
-
-  // Group leads by stage — show active pipeline columns + placed/closed_lost counts
+  // Bucket every lead into a main column or side lane (normalizing legacy codes).
   const leadsByStage = useMemo(() => {
     const map = {};
-    for (const s of ACTIVE_STAGES) map[s.key] = [];
-    // Also bucket terminal states
-    map["placed"] = [];
-    map["closed_lost"] = [];
+    for (const s of [...MAIN_STAGES, ...SIDE_LANES]) map[s.key] = [];
     for (const l of leads) {
-      if (map[l.status] !== undefined) map[l.status].push(l);
-      else map["new"] = [...(map["new"] || []), l];
+      const key = normalizeStatus(l.status);
+      (map[key] || (map[key] = [])).push(l);
     }
     return map;
   }, [leads]);
 
-  // Pending Activation: residents with active assignment but activation < 100%
-  // AND whose Activation Wizard has not yet been run. Once the wizard finishes
-  // it sets BillingProfile.billing_setup_complete=true on the primary profile;
-  // those residents drop out of the column (post-activation RSC follow-up is
-  // surfaced via /pending-activations and the pending_activation SystemAlerts).
+  // ----- Mutations -----------------------------------------------------------
+
+  // Move a lead between MAIN columns: set status + reset stage/activity clocks,
+  // clear any snooze, and log a stage_change event.
+  const stageMoveMutation = useMutation({
+    mutationFn: async ({ lead, toStage }) => {
+      const now = new Date().toISOString();
+      const fromStage = normalizeStatus(lead.status);
+      await base44.entities.Lead.update(lead.id, {
+        status: toStage,
+        stage_entered_at: now,
+        last_activity_at: now,
+        snooze_until: null,
+      });
+      await base44.entities.LeadEvent.create({
+        lead_id: lead.id,
+        event_type: "stage_change",
+        from_stage: fromStage,
+        to_stage: toStage,
+        actor_user_id: actorUserId,
+        actor_role: actorRole,
+        occurred_at: now,
+      });
+    },
+    onSuccess: (_, { toStage }) => {
+      qc.invalidateQueries({ queryKey: ["leads"] });
+      qc.invalidateQueries({ queryKey: ["lead-events"] });
+      toast({ title: `Moved to ${STAGE_MAP[toStage]?.label}` });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  // Move a lead INTO a side lane (reason already collected). Logs a hold /
+  // closed_lost event; defaults recheck_due_date to +90d for On Hold.
+  const laneMoveMutation = useMutation({
+    mutationFn: async ({ lead, laneKey, reason_code, detail }) => {
+      const now = new Date().toISOString();
+      const update = { status: laneKey, last_activity_at: now };
+      if (laneKey === "on_hold_recheck" && !lead.recheck_due_date) {
+        update.recheck_due_date = format(addDays(new Date(), 90), "yyyy-MM-dd");
+      }
+      await base44.entities.Lead.update(lead.id, update);
+      await base44.entities.LeadEvent.create({
+        lead_id: lead.id,
+        event_type: laneKey === "on_hold_recheck" ? "hold" : "closed_lost",
+        reason_code,
+        detail: detail || null,
+        actor_user_id: actorUserId,
+        actor_role: actorRole,
+        occurred_at: now,
+      });
+    },
+    onSuccess: (_, { laneKey }) => {
+      qc.invalidateQueries({ queryKey: ["leads"] });
+      qc.invalidateQueries({ queryKey: ["lead-events"] });
+      setLaneMove(null);
+      toast({ title: `Moved to ${STAGE_MAP[laneKey]?.label}` });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  // ----- Move handlers (shared by drag-drop and the Move-to menu) ------------
+
+  const handleMoveStage = (lead, toStage) => {
+    if (normalizeStatus(lead.status) === toStage) return;
+    stageMoveMutation.mutate({ lead, toStage });
+  };
+  const handleMoveLane = (lead, laneKey) => {
+    setLaneMove({ lead, laneKey });
+  };
+  const handleDropOn = (columnKey) => {
+    setDragOverKey(null);
+    const lead = draggingLead;
+    setDraggingLead(null);
+    if (!lead || normalizeStatus(lead.status) === columnKey) return;
+    if (SIDE_LANE_KEYS.has(columnKey)) handleMoveLane(lead, columnKey);
+    else handleMoveStage(lead, columnKey);
+  };
+
+  // Pending Activation: residents with an active assignment but activation < 100%
+  // whose Activation Wizard hasn't been run yet.
   const pendingActivationResidents = useMemo(() => {
-    const bedMap = Object.fromEntries(beds.map(b => [b.id, b]));
-    const roomMap = Object.fromEntries(rooms.map(r => [r.id, r]));
-    const facilityMap = Object.fromEntries(facilities.map(f => [f.id, f]));
-
+    const bedMap = Object.fromEntries(beds.map((b) => [b.id, b]));
+    const roomMap = Object.fromEntries(rooms.map((r) => [r.id, r]));
+    const facilityMap = Object.fromEntries(facilities.map((f) => [f.id, f]));
     return residents
-      .map(resident => {
-        const activeAssignment = assignments.find(a => a.resident_id === resident.id && a.status === "active");
+      .map((resident) => {
+        const activeAssignment = assignments.find((a) => a.resident_id === resident.id && a.status === "active");
         if (!activeAssignment) return null;
-
-        // Wizard-already-run signal: any BillingProfile for this resident with
-        // billing_setup_complete === true. Set by ActivationWizard.handleActivate
-        // at the end of a successful run.
         const hasBillingSetupComplete = billingProfiles.some(
-          p => p.resident_id === resident.id && p.billing_setup_complete === true
+          (p) => p.resident_id === resident.id && p.billing_setup_complete === true,
         );
         if (hasBillingSetupComplete) return null;
-
         const bed = bedMap[activeAssignment.bed_id];
         const room = bed ? roomMap[bed.room_id] : null;
         const facility = room ? facilityMap[room.facility_id] : null;
-
-        // Use activation_score from Resident record (calculated by backfill/sweep)
-        // Treat null as incomplete (0) so they appear in the queue
         const activationScore = resident.activation_score ?? 0;
-
-        return {
-          resident,
-          assignment: activeAssignment,
-          bed,
-          room,
-          facility,
-          activationScore,
-        };
+        return { resident, assignment: activeAssignment, bed, room, facility, activationScore };
       })
-      .filter(item => item && item.activationScore < 100);
+      .filter((item) => item && item.activationScore < 100);
   }, [residents, assignments, beds, rooms, facilities, billingProfiles]);
 
   const placedCount = leadsByStage["placed"]?.length || 0;
   const closedCount = leadsByStage["closed_lost"]?.length || 0;
 
+  // Shared column shell with drop target wiring.
+  const Column = ({ stage, children, count, subtitle }) => (
+    <div
+      className={`flex flex-col gap-2 w-64 shrink-0 rounded-lg p-1 transition-colors ${
+        dragOverKey === stage.key ? "bg-primary/5 ring-2 ring-primary/40" : ""
+      }`}
+      onDragOver={(e) => { e.preventDefault(); if (draggingLead) setDragOverKey(stage.key); }}
+      onDragLeave={() => setDragOverKey((k) => (k === stage.key ? null : k))}
+      onDrop={() => handleDropOn(stage.key)}
+    >
+      <div className="flex items-center justify-between px-1">
+        <span className={`text-xs font-semibold px-2 py-1 rounded-full ${stage.color}`}>{stage.label}</span>
+        <span className="text-xs text-muted-foreground font-medium">{count}</span>
+      </div>
+      {subtitle && <p className="text-xs text-muted-foreground px-1">{subtitle}</p>}
+      <div className="flex flex-col gap-2 min-h-[120px]">{children}</div>
+    </div>
+  );
+
+  const renderLeadCard = (lead) => (
+    <PipelineCard
+      key={lead.id}
+      lead={lead}
+      latestUpdate={latestUpdateByLead[lead.id]}
+      laneReason={laneReasonByLead[lead.id]}
+      onWorkingUpdate={setUpdateLead}
+      onMoveStage={handleMoveStage}
+      onMoveLane={handleMoveLane}
+      onDragStart={setDraggingLead}
+      onDragEnd={() => { setDraggingLead(null); setDragOverKey(null); }}
+    />
+  );
+
+  const emptyState = (
+    <div className="rounded-lg border-2 border-dashed border-border h-20 flex items-center justify-center">
+      <span className="text-xs text-muted-foreground">Empty</span>
+    </div>
+  );
+
   return (
     <div>
-      <PageHeader title="Placement Pipeline" description="Assessment stages from lead to placement">
+      <PageHeader title="Placement Pipeline" description="Lead → placement, with touch-to-extend SLAs">
         <div className="flex items-center gap-2">
           {placedCount > 0 && (
             <Badge
@@ -223,7 +250,7 @@ export default function Pipeline() {
               {placedCount} Placed
             </Badge>
           )}
-          {closedCount > 0 && <Badge className="bg-red-100 text-red-600 border-0">{closedCount} Closed Lost</Badge>}
+          {closedCount > 0 && <Badge className="bg-red-100 text-red-600 border-0">{closedCount} Closed</Badge>}
           <Button size="sm" onClick={() => setDialogOpen(true)}>
             <Plus className="w-4 h-4 mr-2" />New Lead
           </Button>
@@ -236,157 +263,104 @@ export default function Pipeline() {
         </div>
       ) : (
         <div className="overflow-x-auto pb-4">
-          <div className="flex gap-3 min-w-max">
-            {ACTIVE_STAGES.map(stage => {
+          <div className="flex gap-3 min-w-max items-start">
+            {/* Main flow columns */}
+            {MAIN_STAGES.map((stage) => {
               const stageLeads = leadsByStage[stage.key] || [];
-              return (
-                <div key={stage.key} className="flex flex-col gap-2 w-64">
-                  {/* Column header */}
-                  <div className="flex items-center justify-between px-1">
-                    <span className={`text-xs font-semibold px-2 py-1 rounded-full ${stage.color}`}>
-                      {stage.label}
-                    </span>
-                    <span className="text-xs text-muted-foreground font-medium">
-                      {stageLeads.length}
-                    </span>
-                  </div>
-
-                  {/* SLA info for this column */}
-                  {stage.slaHours && (
-                    <p className="text-xs text-muted-foreground px-1">SLA: {stage.slaHours}h</p>
-                  )}
-
-                  {/* Cards */}
-                  <div className="flex flex-col gap-2 min-h-[120px]">
-                    {stageLeads.map(lead => (
-                      <PipelineCard
+              if (stage.key === "placed") {
+                const placedWithoutAssignment = stageLeads.filter((l) => !l.converted_resident_id);
+                return (
+                  <Column key={stage.key} stage={stage} count={placedWithoutAssignment.length}>
+                    {placedWithoutAssignment.map((lead) => (
+                      <PlacedCard
                         key={lead.id}
                         lead={lead}
-                        onAdvance={handleAdvance}
-                        onCloseLost={handleCloseLost}
-                        onSkipTour={(lead) => skipTourMutation.mutate({ id: lead.id })}
-                        isAdvancing={advancingId === lead.id}
+                        decision={placementDecisions.find((d) => d.lead_id === lead.id)}
+                        onConvert={(l) => { setConvertTarget(l); setConvertLeadOpen(true); }}
                       />
                     ))}
-                    {stageLeads.length === 0 && (
-                      <div className="rounded-lg border-2 border-dashed border-border h-20 flex items-center justify-center">
-                        <span className="text-xs text-muted-foreground">Empty</span>
-                      </div>
-                    )}
-                  </div>
-                </div>
+                    {placedWithoutAssignment.length === 0 && emptyState}
+                  </Column>
+                );
+              }
+              return (
+                <Column
+                  key={stage.key}
+                  stage={stage}
+                  count={stageLeads.length}
+                  subtitle={`SLA: ${stage.slaHours}h${stage.optional ? " · optional" : ""}`}
+                >
+                  {stageLeads.map(renderLeadCard)}
+                  {stageLeads.length === 0 && emptyState}
+                </Column>
               );
             })}
 
-            {/* Placed column: status="placed" AND converted_resident_id is null */}
-            <div className="flex flex-col gap-2 w-64">
-              {(() => {
-                const placedWithoutAssignment = (leadsByStage["placed"] || []).filter(lead => {
-                  // Only show placed leads that have NOT been converted to a resident
-                  return !lead.converted_resident_id;
-                });
-                return (
-                  <>
-                    <div className="flex items-center justify-between px-1">
-                      <span className="text-xs font-semibold px-2 py-1 rounded-full bg-emerald-100 text-emerald-700">
-                        Placed
-                      </span>
-                      <span className="text-xs text-muted-foreground font-medium">
-                        {placedWithoutAssignment.length}
-                      </span>
-                    </div>
-                    <p className="text-xs text-muted-foreground px-1">SLA: 4h</p>
-                    <div className="flex flex-col gap-2 min-h-[120px]">
-                      {placedWithoutAssignment.map(lead => {
-                        const decision = placementDecisions.find(d => d.lead_id === lead.id);
-                        return (
-                          <PlacedCard
-                            key={lead.id}
-                            lead={lead}
-                            decision={decision}
-                            onConvert={(l) => { setConvertTarget(l); setConvertLeadOpen(true); }}
-                          />
-                        );
-                      })}
-                      {placedWithoutAssignment.length === 0 && (
-                        <div className="rounded-lg border-2 border-dashed border-border h-20 flex items-center justify-center">
-                          <span className="text-xs text-muted-foreground">Empty</span>
-                        </div>
-                      )}
-                    </div>
-                  </>
-                );
-              })()}
-            </div>
+            {/* Pending Activation (operational hand-off, not a pipeline stage) */}
+            <Column
+              stage={{ key: "__pending_activation__", label: "Pending Activation", color: "bg-amber-100 text-amber-700" }}
+              count={pendingActivationResidents.length}
+              subtitle="SLA: 24h"
+            >
+              {pendingActivationResidents.map((item) => (
+                <PendingActivationCard
+                  key={item.resident.id}
+                  resident={item.resident}
+                  assignment={item.assignment}
+                  room={item.room}
+                  facility={item.facility}
+                  activationScore={item.activationScore}
+                  onActivate={(residentId) => {
+                    const hasSetup = billingProfiles.some(
+                      (p) => p.resident_id === residentId && p.billing_setup_complete === true,
+                    );
+                    navigate(hasSetup ? `/residents/${residentId}` : `/activation/${residentId}`);
+                  }}
+                />
+              ))}
+              {pendingActivationResidents.length === 0 && emptyState}
+            </Column>
 
-            {/* Pending Activation column */}
-            <div className="flex flex-col gap-2 w-64">
-              <div className="flex items-center justify-between px-1">
-                <span className="text-xs font-semibold px-2 py-1 rounded-full bg-amber-100 text-amber-700">
-                  Pending Activation
-                </span>
-                <span className="text-xs text-muted-foreground font-medium">
-                  {pendingActivationResidents.length}
-                </span>
-              </div>
-              <p className="text-xs text-muted-foreground px-1">SLA: 24h</p>
-              <div className="flex flex-col gap-2 min-h-[120px]">
-                {pendingActivationResidents.map(item => (
-                  <PendingActivationCard
-                    key={item.resident.id}
-                    resident={item.resident}
-                    assignment={item.assignment}
-                    room={item.room}
-                    facility={item.facility}
-                    activationScore={item.activationScore}
-                    onActivate={(residentId) => {
-                      // Defensive route choice: if a wizard-complete resident
-                      // somehow lands here (e.g., stale cache before the memo
-                      // filter re-runs), open their account rather than
-                      // reopening the wizard. Filter above normally prevents
-                      // this from being reachable.
-                      const hasSetup = billingProfiles.some(
-                        p => p.resident_id === residentId && p.billing_setup_complete === true
-                      );
-                      navigate(hasSetup ? `/residents/${residentId}` : `/activation/${residentId}`);
-                    }}
-                  />
-                ))}
-                {pendingActivationResidents.length === 0 && (
-                  <div className="rounded-lg border-2 border-dashed border-border h-20 flex items-center justify-center">
-                    <span className="text-xs text-muted-foreground">Empty</span>
-                  </div>
-                )}
-              </div>
-            </div>
+            {/* Visual divider separating side lanes from the main flow */}
+            <div className="self-stretch border-l border-dashed border-border mx-1" />
+
+            {/* Side lanes */}
+            {SIDE_LANES.map((lane) => {
+              const laneLeads = leadsByStage[lane.key] || [];
+              return (
+                <Column key={lane.key} stage={lane} count={laneLeads.length}>
+                  {laneLeads.map(renderLeadCard)}
+                  {laneLeads.length === 0 && emptyState}
+                </Column>
+              );
+            })}
           </div>
         </div>
       )}
 
       <LeadFormDialog open={dialogOpen} onOpenChange={setDialogOpen} />
 
-      {placementLead && (
-        <PlacementDecisionForm
-          open={!!placementLead}
-          onOpenChange={(v) => { if (!v) setPlacementLead(null); }}
-          leadId={placementLead.id}
-          existing={null}
-          onDecisionMade={() => setPlacementLead(null)}
-        />
-      )}
+      <WorkingUpdateSheet
+        open={!!updateLead}
+        onOpenChange={(v) => { if (!v) setUpdateLead(null); }}
+        lead={updateLead}
+      />
+
+      <ReasonPickerSheet
+        open={!!laneMove}
+        onOpenChange={(v) => { if (!v) setLaneMove(null); }}
+        laneKey={laneMove?.laneKey}
+        lead={laneMove?.lead}
+        isPending={laneMoveMutation.isPending}
+        onConfirm={({ reason_code, detail }) =>
+          laneMoveMutation.mutate({ lead: laneMove.lead, laneKey: laneMove.laneKey, reason_code, detail })
+        }
+      />
 
       <PlacedLeadsDialog
         open={placedDialogOpen}
         onOpenChange={setPlacedDialogOpen}
         leads={leadsByStage["placed"] || []}
-      />
-
-      <CloseLostDialog
-        lead={closeLostTarget}
-        open={!!closeLostTarget}
-        onOpenChange={(v) => !v && setCloseLostTarget(null)}
-        onConfirm={handleConfirmClose}
-        isPending={closeLostMutation.isPending}
       />
 
       <ConvertToResidentDialog

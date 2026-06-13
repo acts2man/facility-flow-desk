@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 
 const empty = {
   first_name: "", last_name: "", date_of_birth: "", gender: "",
-  care_level: "", notes: "", status: "new", source: "", assigned_agent: "",
+  care_level: "", notes: "", status: "lead", source: "", assigned_agent: "",
 };
 
 export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
@@ -34,7 +34,7 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
         gender: lead.gender || "",
         care_level: lead.care_level || "",
         notes: lead.notes || "",
-        status: lead.status || "new",
+        status: lead.status || "lead",
         source: lead.source || "",
         assigned_agent: lead.assigned_agent || "",
       });
@@ -65,9 +65,13 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
     if (form.assigned_agent === "__other__") {
       data.assigned_agent = agentOther.trim() || "";
     }
-    // New leads always start as "new" — strip status from payload for new leads
+    // New leads always start in the "Lead" column with their activity/stage
+    // clocks initialized so the board's touch-to-extend SLA works immediately.
     if (isNew) {
-      data.status = "new";
+      const now = new Date().toISOString();
+      data.status = "lead";
+      data.last_activity_at = now;
+      data.stage_entered_at = now;
     }
     mutation.mutate(data);
   };

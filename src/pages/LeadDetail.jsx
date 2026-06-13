@@ -3,7 +3,7 @@ import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { useReturnTo } from "@/hooks/useReturnTo";
-import { ArrowLeft, Pencil, UserCheck, Trash2, CalendarCheck2, Calendar, ClipboardList, CheckSquare, FileText, Zap } from "lucide-react";
+import { ArrowLeft, Pencil, UserCheck, Trash2, CalendarCheck2, Calendar, ClipboardList, CheckSquare, Zap, MessageSquarePlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -13,6 +13,7 @@ import { format } from "date-fns";
 import LeadFormDialog from "@/components/leads/LeadFormDialog";
 import ConvertToResidentDialog from "@/components/leads/ConvertToResidentDialog";
 import SlaChip from "@/components/pipeline/SlaChip";
+import WorkingUpdateSheet from "@/components/pipeline/WorkingUpdateSheet";
 import ScheduleDialog from "@/components/assessment/ScheduleDialog";
 import PreAssessmentForm from "@/components/assessment/PreAssessmentForm";
 import InPersonAssessmentForm from "@/components/assessment/InPersonAssessmentForm";
@@ -73,6 +74,7 @@ export default function LeadDetail() {
   const [convertOpen, setConvertOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [skipConfirmOpen, setSkipConfirmOpen] = useState(false);
+  const [workingUpdateOpen, setWorkingUpdateOpen] = useState(false);
   const [scheduleType, setScheduleType] = useState(null); // "pre_assessment_call" | "in_person" | "facility_tour"
   const [preAssessOpen, setPreAssessOpen] = useState(false);
   const [inPersonOpen, setInPersonOpen] = useState(false);
@@ -256,6 +258,11 @@ export default function LeadDetail() {
           )}
         </div>
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {!isTerminal && (
+            <Button size="sm" onClick={() => setWorkingUpdateOpen(true)}>
+              <MessageSquarePlus className="w-3.5 h-3.5 mr-1.5" />Working Update
+            </Button>
+          )}
           <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
             <Pencil className="w-3.5 h-3.5 mr-1.5" />Edit
           </Button>
@@ -442,7 +449,7 @@ export default function LeadDetail() {
       </div>
 
       {/* Supplemental assessments + Wrap Packet (show once in-person is done) */}
-      {["in_person_complete","facility_tour","decision_pending","placed"].includes(lead.status) && (
+      {["in_person_complete","full_assessment","facility_tour","decision_pending","decision","placed"].includes(lead.status) && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
           <SupplementalAssessments leadId={id} />
           <WrapPacketChecklist leadId={id} />
@@ -450,6 +457,7 @@ export default function LeadDetail() {
       )}
 
       {/* Dialogs */}
+      <WorkingUpdateSheet open={workingUpdateOpen} onOpenChange={setWorkingUpdateOpen} lead={lead} />
       <LeadFormDialog open={editOpen} onOpenChange={setEditOpen} lead={lead} />
       <ConvertToResidentDialog open={convertOpen} onOpenChange={setConvertOpen} lead={lead} />
 
