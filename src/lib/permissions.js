@@ -222,6 +222,7 @@ export const ROLE_NAV_ACCESS = {
     "/billing-entity-audit",
     "/billing-portal-queue",
     "/manual-delivery-queue",
+    "/intake-queue/billing",
     "/test-billing-run",
     "/LLCList",
     "/llc-directory",
@@ -239,6 +240,7 @@ export const ROLE_NAV_ACCESS = {
     // Placement (all)
     "/pipeline",
     "/pending-activations",
+    "/intake-queue/compliance",
     "/activation/:residentId",
     "/occupancy",
     "/facility-matching",
