@@ -1,13 +1,13 @@
 import React from "react";
 import { useNavigate } from "react-router-dom";
 import { useReturnTo } from "@/hooks/useReturnTo";
-import { User, X, ArrowRight, ClipboardList, Calendar, SkipForward } from "lucide-react";
+import { User, MessageSquarePlus, GripVertical } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import SlaChip from "@/components/pipeline/SlaChip";
-import { STAGE_MAP } from "@/lib/assessmentPipeline";
-import { format } from "date-fns";
+import MoveToMenu from "@/components/pipeline/MoveToMenu";
+import { timeInStage, formatRelative, SIDE_LANE_KEYS, normalizeStatus } from "@/lib/assessmentPipeline";
 
 const CARE_COLORS = {
   low:        "bg-emerald-50 text-emerald-700",
@@ -17,36 +17,30 @@ const CARE_COLORS = {
   palliative: "bg-red-50 text-red-700",
 };
 
-// Stages where the button opens a form/scheduler on the lead detail page
-const FORM_STAGES = {
-  new:                  { icon: Calendar,      label: "Schedule Pre-Assessment" },
-  pre_assess_scheduled: { icon: ClipboardList, label: "Complete Pre-Assessment" },
-  pre_assess_complete:  { icon: Calendar,      label: "Schedule In-Person" },
-  in_person_scheduled:  { icon: ClipboardList, label: "Complete In-Person" },
-  in_person_complete:   { icon: Calendar,      label: "Schedule Facility Tour" },
-  facility_tour:        { icon: ClipboardList, label: "Record Decision" },
-};
-
-export default function PipelineCard({ lead, onAdvance, onCloseLost, onSkipTour, isAdvancing }) {
+// A single lead card on the pipeline board.
+//   - name, time-in-stage, SLA/snooze chip
+//   - on a MAIN column: the latest Working Update (detail + relative time)
+//   - on a SIDE lane: the reason label instead
+//   - Working Update control + "Move to…" menu (phone) and HTML5 drag (desktop)
+export default function PipelineCard({
+  lead, latestUpdate, laneReason, onWorkingUpdate, onMoveStage, onMoveLane, onDragStart, onDragEnd,
+}) {
   const navigate = useNavigate();
   const { buildReturnTo } = useReturnTo();
-  const stage = STAGE_MAP[lead.status];
-  const nextStage = stage?.nextStage ? STAGE_MAP[stage.nextStage] : null;
-  const canAdvance = !!nextStage && lead.status !== "placed" && lead.status !== "closed_lost";
-  const canClose = lead.status !== "placed" && lead.status !== "closed_lost";
-  const formStage = FORM_STAGES[lead.status];
+  const isSideLane = SIDE_LANE_KEYS.has(normalizeStatus(lead.status));
 
   return (
     <Card
+      draggable
+      onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; onDragStart?.(lead); }}
+      onDragEnd={() => onDragEnd?.()}
       className="border-border hover:shadow-md transition-shadow cursor-pointer overflow-hidden"
       onClick={() => navigate(buildReturnTo(`/leads/${lead.id}`))}
     >
       <CardContent className="p-3 space-y-2">
-        {/* SLA chip — top, full width so it doesn't fight the stage badge */}
-        <SlaChip lead={lead} />
-
-        {/* Name */}
+        {/* Top row: drag handle + name */}
         <div className="flex items-center gap-2">
+          <GripVertical className="w-3.5 h-3.5 text-muted-foreground shrink-0 hidden sm:block" />
           <div className="w-6 h-6 rounded-full bg-primary/10 flex items-center justify-center shrink-0">
             <User className="w-3 h-3 text-primary" />
           </div>
@@ -55,69 +49,53 @@ export default function PipelineCard({ lead, onAdvance, onCloseLost, onSkipTour,
           </p>
         </div>
 
-        {/* Meta */}
-        <div className="flex flex-wrap gap-1">
-          {lead.care_level && (
-            <Badge variant="outline" className={`text-xs capitalize ${CARE_COLORS[lead.care_level] || ""}`}>
-              {lead.care_level}
-            </Badge>
-          )}
-          {lead.date_of_birth && (
-            <span className="text-xs text-muted-foreground">
-              DOB {format(new Date(lead.date_of_birth + "T12:00:00"), "MM/dd/yy")}
-            </span>
-          )}
+        {/* Time in stage + SLA / snooze chip */}
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="text-xs text-muted-foreground">{timeInStage(lead)}</span>
+          <SlaChip lead={lead} />
         </div>
 
-        {lead.assigned_agent && (
-          <p className="text-xs text-muted-foreground">Agent: {lead.assigned_agent}</p>
+        {/* Care level */}
+        {lead.care_level && (
+          <Badge variant="outline" className={`text-xs capitalize ${CARE_COLORS[lead.care_level] || ""}`}>
+            {lead.care_level}
+          </Badge>
         )}
 
-        {/* Action buttons — stacked vertically so nothing bleeds */}
-        {(canAdvance || canClose) && (
-          <div
-            className="flex flex-col gap-1 pt-2 border-t border-border"
-            onClick={e => e.stopPropagation()}
-          >
-            {canAdvance && (() => {
-              const Icon = formStage?.icon || ArrowRight;
-              const label = formStage?.label || stage.actionLabel;
-              return (
-                <>
-                  <Button
-                    size="sm"
-                    className="w-full h-8 text-xs justify-center"
-                    disabled={isAdvancing}
-                    onClick={() => onAdvance(lead, stage.nextStage)}
-                  >
-                    {isAdvancing ? "..." : <><Icon className="w-3 h-3 mr-1.5" />{label}</>}
-                  </Button>
-                  {lead.status === "in_person_complete" && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="w-full h-8 text-xs justify-center text-amber-700 border-amber-300 hover:bg-amber-50"
-                      disabled={isAdvancing}
-                      onClick={() => onSkipTour(lead)}
-                    >
-                      <SkipForward className="w-3 h-3 mr-1.5" />Skip Tour → Record Decision
-                    </Button>
-                  )}
-                </>
-              );
-            })()}
-            {canClose && (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="w-full h-7 text-xs text-destructive hover:text-destructive hover:bg-destructive/10"
-                onClick={() => onCloseLost(lead)}
-              >
-                <X className="w-3 h-3 mr-1" />Close Lost
-              </Button>
+        {/* Side lane: reason label. Main column: latest working update. */}
+        {isSideLane ? (
+          <div className="rounded-md bg-muted/60 px-2 py-1.5">
+            <p className="text-xs font-medium text-foreground">
+              {laneReason || "No reason recorded"}
+            </p>
+          </div>
+        ) : (
+          <div className="rounded-md bg-muted/40 px-2 py-1.5">
+            {latestUpdate ? (
+              <>
+                <p className="text-xs text-foreground line-clamp-2">{latestUpdate.detail}</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  {formatRelative(latestUpdate.occurred_at)}
+                </p>
+              </>
+            ) : (
+              <p className="text-xs text-muted-foreground italic">No updates yet</p>
             )}
           </div>
         )}
+
+        {/* Actions */}
+        <div className="flex items-center gap-2 pt-2 border-t border-border" onClick={(e) => e.stopPropagation()}>
+          <Button
+            size="sm"
+            variant="secondary"
+            className="h-9 flex-1 text-xs"
+            onClick={() => onWorkingUpdate(lead)}
+          >
+            <MessageSquarePlus className="w-3.5 h-3.5 mr-1" />Update
+          </Button>
+          <MoveToMenu lead={lead} onMoveStage={onMoveStage} onMoveLane={onMoveLane} />
+        </div>
       </CardContent>
     </Card>
   );
