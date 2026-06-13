@@ -99,9 +99,26 @@ export function computeIntakeChecklist({ resident, profiles, aliases, insuranceP
     pcpStatus = `${pcpStatus} — ${res.pcp_override_reason}`;
   }
 
-  // wrap_packet — MasterCare (Recup or Long-Term) only
+  // wrap_packet — MasterCare (Recup or Long-Term) only. `done` mirrors the
+  // Billing tab's suppressSubmit (src/components/billing/WrapPacketSection.jsx
+  // ~498-507), reading the SAME fields so the two surfaces cannot diverge:
+  // submitted, resolved (no record on file), or imported-already-wrapped.
   const wrapApplicable = isMCWrapPacketResident(primaryAlias);
-  const wrapDone = res.wrap_packet_submitted === true;
+  const wrapSubmitted = res.wrap_packet_submitted === true;
+  const wrapResolved = !!res.wrap_packet_resolved_at;
+  const wrapAliasCanonical = (primaryAlias?.canonical || "").toLowerCase();
+  const wrapImportedAlreadyWrapped =
+    primaryProfile?.activation_mode === "existing_resident_import" &&
+    (wrapAliasCanonical === "mastercare_recuperative" ||
+      wrapAliasCanonical === "mastercare_long_term");
+  const wrapDone = wrapSubmitted || wrapResolved || wrapImportedAlreadyWrapped;
+  const wrapStatus = wrapSubmitted
+    ? "Submitted"
+    : wrapResolved
+      ? "No record on file"
+      : wrapImportedAlreadyWrapped
+        ? "Imported (already wrapped)"
+        : "Not submitted";
 
   // income — only when the secondary payer is Charity (income verification drives subsidy)
   const incomeApplicable = !!secondaryProfile && isCharity(secondaryAlias);
@@ -132,7 +149,7 @@ export function computeIntakeChecklist({ resident, profiles, aliases, insuranceP
       label: "Wrap packet submitted",
       applicable: wrapApplicable,
       done: wrapDone,
-      statusText: wrapDone ? "Submitted" : "Not submitted",
+      statusText: wrapStatus,
       linkTab: "compliance",
     },
     {
