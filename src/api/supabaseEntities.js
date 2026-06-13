@@ -190,6 +190,17 @@ const KNOWN_TABLES = new Set([
   "title22_condition",
   "lead_document",
   "lead_event",
+  // Resident-detail feature tables. All 8 entity names snake_case cleanly to
+  // these, so no ENTITY_ALIASES pin is needed. Only insurance_workflow_activity
+  // needs created_date exposure (see ENTITY_FIELD_MAP below).
+  "assessment",
+  "resident_contact",
+  "resident_transportation",
+  "resident_transportation_profile",
+  "move_history",
+  "resident_status_history",
+  "insurance_workflow",
+  "insurance_workflow_activity",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
@@ -345,6 +356,10 @@ const ENTITY_FIELD_MAP = {
   // newest-first by created_date; the column is created_at. Expose it on read.
   medication: exposeCreatedDate,
   medication_log: exposeCreatedDate,
+  // Insurance workflow activity timeline: fetched filter({workflow_id},
+  // "-created_date", 200) and the UI reads activity.created_date / created_by;
+  // the column is created_at. Expose created_date on read.
+  insurance_workflow_activity: exposeCreatedDate,
   user_profile: {
     mapWrite(data) {
       const out = { ...(data || {}) };
