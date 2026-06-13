@@ -574,7 +574,8 @@ const FUNCTION_ROUTES = {
   // UI reads res.data.can_access / has_pin / locked / locked_until / error /
   // attempts_remaining. A business { error: 'INVALID_PIN' | 'LOCKED' |
   // 'PIN_NOT_SET' } comes back inside data and is NOT thrown.
-  // (revealSSN / editSSN / encryptSSN remain UNROUTED — deferred SSN-vault layer.)
+  // (revealSSN / editSSN are now routed to the deployed SSN-vault RPCs below;
+  // encryptSSN remains UNROUTED — unused.)
   getSSNPinStatus: {
     rpc: 'get_ssn_pin_status',
     args: () => ({}),
@@ -593,6 +594,26 @@ const FUNCTION_ROUTES = {
       p_resident_id: p.resident_id ?? null,
       p_document_id: p.document_id ?? null,
       p_vendor_id: p.vendor_id ?? null,
+    }),
+  },
+  revealSSN: {
+    rpc: 'reveal_ssn',
+    args: (p = {}) => ({
+      p_pin: p.pin,
+      p_encrypted: p.encrypted,
+      p_resident_id: p.resident_id ?? null,
+      p_policy_id: p.policy_id ?? null,
+      p_staff_id: p.staff_id ?? null,
+    }),
+  },
+  editSSN: {
+    rpc: 'edit_ssn',
+    args: (p = {}) => ({
+      p_pin: p.pin,
+      p_new_ssn: p.new_ssn,
+      p_resident_id: p.resident_id ?? null,
+      p_policy_id: p.policy_id ?? null,
+      p_staff_id: p.staff_id ?? null,
     }),
   },
 
