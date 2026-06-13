@@ -88,7 +88,7 @@ function SectionHeader({ label, expanded, onToggle, collapsible = false }) {
   );
 }
 
-export default function SupervisorNavPanel({ allThreads, selectedView, onSelectView, currentUser, folderNames = [], activeFolderName, activeViewType, onSelectFolder, onCreateFolder, onDeleteFolder }) {
+export default function SupervisorNavPanel({ allThreads, selectedView, onSelectView, currentUser, folders = [], activeFolderId, activeViewType, onSelectFolder, onCreateFolder, onDeleteFolder }) {
   const { isThreadUnread } = useThreadReadState();
   const [usersExpanded, setUsersExpanded] = useState(false);
 
@@ -230,8 +230,8 @@ export default function SupervisorNavPanel({ allThreads, selectedView, onSelectV
       />
 
       <FoldersSection
-        folderNames={folderNames}
-        activeFolderName={activeFolderName}
+        folders={folders}
+        activeFolderId={activeFolderId}
         activeViewType={activeViewType}
         onSelectFolder={onSelectFolder}
         onCreateFolder={onCreateFolder}

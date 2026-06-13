@@ -82,8 +82,8 @@ export default function MultiDepartmentNavPanel({
   onSelectView,
   currentUser,
   departments,
-  folderNames = [],
-  activeFolderName,
+  folders = [],
+  activeFolderId,
   activeViewType,
   onSelectFolder,
   onCreateFolder,
@@ -164,8 +164,8 @@ export default function MultiDepartmentNavPanel({
       />
 
       <FoldersSection
-        folderNames={folderNames}
-        activeFolderName={activeFolderName}
+        folders={folders}
+        activeFolderId={activeFolderId}
         activeViewType={activeViewType}
         onSelectFolder={onSelectFolder}
         onCreateFolder={onCreateFolder}

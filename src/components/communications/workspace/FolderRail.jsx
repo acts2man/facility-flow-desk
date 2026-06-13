@@ -133,8 +133,8 @@ function RegularUserFolderRail({
   filterTab,
   onJumpToFilter,
   draftsCount = 0,
-  folderNames = [],
-  activeFolderName,
+  folders = [],
+  activeFolderId,
   activeViewType,
   onSelectFolder,
   onCreateFolder,
@@ -209,8 +209,8 @@ function RegularUserFolderRail({
       />
 
       <FoldersSection
-        folderNames={folderNames}
-        activeFolderName={activeFolderName}
+        folders={folders}
+        activeFolderId={activeFolderId}
         activeViewType={activeViewType}
         onSelectFolder={onSelectFolder}
         onCreateFolder={onCreateFolder}
@@ -252,8 +252,8 @@ export default function FolderRail({
   onToggleCollapse,
   draftsCount = 0,
   // custom folders
-  folderNames = [],
-  activeFolderName,
+  folders = [],
+  activeFolderId,
   activeViewType,
   onSelectFolder,
   onCreateFolder,
@@ -284,8 +284,8 @@ export default function FolderRail({
               selectedView={selectedView}
               onSelectView={onSelectView}
               currentUser={currentUser}
-              folderNames={folderNames}
-              activeFolderName={activeFolderName}
+              folders={folders}
+              activeFolderId={activeFolderId}
               activeViewType={activeViewType}
               onSelectFolder={onSelectFolder}
               onCreateFolder={onCreateFolder}
@@ -305,8 +305,8 @@ export default function FolderRail({
               onSelectView={onSelectView}
               currentUser={currentUser}
               departments={departments}
-              folderNames={folderNames}
-              activeFolderName={activeFolderName}
+              folders={folders}
+              activeFolderId={activeFolderId}
               activeViewType={activeViewType}
               onSelectFolder={onSelectFolder}
               onCreateFolder={onCreateFolder}
@@ -328,8 +328,8 @@ export default function FolderRail({
             filterTab={filterTab}
             onJumpToFilter={onJumpToFilter}
             draftsCount={draftsCount}
-            folderNames={folderNames}
-            activeFolderName={activeFolderName}
+            folders={folders}
+            activeFolderId={activeFolderId}
             activeViewType={activeViewType}
             onSelectFolder={onSelectFolder}
             onCreateFolder={onCreateFolder}

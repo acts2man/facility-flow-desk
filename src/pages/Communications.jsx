@@ -56,8 +56,8 @@ export default function Communications() {
 
   // ── Regular mode state ──
   const [inboxMode, setInboxMode] = useState("my");
-  // Active custom folder name when inboxMode === "folder" (regular variant).
-  const [selectedFolderName, setSelectedFolderName] = useState(null);
+  // Active custom folder id when inboxMode === "folder" (regular variant).
+  const [selectedFolderId, setSelectedFolderId] = useState(null);
 
   // ── Supervisor / Multi-dept mode state ──
   // selectedView = { type: "my" | "dept" | "user" | "internal" | "contacts" | "trash" | "junk" | "folder", key?, userId?, userEmail?, label? }
@@ -329,24 +329,46 @@ export default function Communications() {
     (isSupervisor || isMultiDept) ? selectedView.type === "trash" : inboxMode === "trash";
   const isJunkView =
     (isSupervisor || isMultiDept) ? selectedView.type === "junk" : inboxMode === "junk";
-  // Active custom-folder view + the folder name being viewed.
+  // Active custom-folder view + the folder id being viewed.
   const isFolderView =
     (isSupervisor || isMultiDept) ? selectedView.type === "folder" : inboxMode === "folder";
-  const activeFolderName = isFolderView
-    ? ((isSupervisor || isMultiDept) ? selectedView.key : selectedFolderName)
+  const activeFolderId = isFolderView
+    ? ((isSupervisor || isMultiDept) ? selectedView.key : selectedFolderId)
     : null;
 
-  // Custom folders come from the CommunicationFolder registry (not derived from
-  // threads), so a folder persists when empty and can be created/deleted on
-  // demand. The left rail's "Folders" section is rendered from these names.
+  // Folders are PER-USER: each user sees only the folders they created. Scoped
+  // to the current (actual) user and returned as { id, name } objects so the UI
+  // keys on folder id, not name.
   const { data: folderRows } = useQuery({
-    queryKey: ["communication-folders"],
-    queryFn: () => base44.entities.CommunicationFolder.filter({}, "name", 200),
+    queryKey: ["communication-folders", actualUser?.id],
+    queryFn: () => base44.entities.CommunicationFolder.filter({ created_by: actualUser?.id }, "name", 200),
+    enabled: !!actualUser?.id,
     refetchInterval: 30000,
   });
-  const folderNames = useMemo(
-    () => (folderRows || []).map(f => f.name).filter(Boolean),
+  const folders = useMemo(
+    () => (folderRows || []).map(f => ({ id: f.id, name: f.name })),
     [folderRows]
+  );
+
+  // Per-user thread→folder assignments (communication_thread_folder rows for
+  // this user). One folder per thread per user. Filing is per-user, so this map
+  // — not a shared thread.folder column — decides what shows in each folder.
+  const { data: assignRows } = useQuery({
+    queryKey: ["communication-thread-folders", actualUser?.id],
+    queryFn: () => base44.entities.CommunicationThreadFolder.filter({ user_id: actualUser?.id }, "-created_date", 1000),
+    enabled: !!actualUser?.id,
+    refetchInterval: 20000,
+  });
+  const folderMap = useMemo(() => {
+    const m = {};
+    for (const r of (assignRows || [])) if (r.thread_id) m[r.thread_id] = r.folder_id;
+    return m;
+  }, [assignRows]);
+
+  // Label for the active folder view (looked up by id).
+  const activeFolderLabel = useMemo(
+    () => folders.find(f => f.id === activeFolderId)?.name || "Folder",
+    [folders, activeFolderId]
   );
 
   const threads = useMemo(() => {
@@ -401,13 +423,13 @@ export default function Communications() {
     }
     })();
     // View precedence: Trash (deleted) → Junk (junk, not deleted) → custom
-    // folder (filed into activeFolderName) → normal folders (none of the above,
-    // and NOT filed into any custom folder).
+    // folder (filed into activeFolderId for THIS user via folderMap) → normal
+    // folders (none of the above, and NOT filed into any of MY custom folders).
     if (isTrashView) return base.filter(t => t.is_deleted);
     if (isJunkView) return base.filter(t => t.is_junk && !t.is_deleted);
-    if (isFolderView) return base.filter(t => t.folder === activeFolderName && !t.is_deleted && !t.is_junk);
-    return base.filter(t => !t.is_deleted && !t.is_junk && !t.folder);
-  }, [allThreads, isSupervisor, isMultiDept, selectedView, inboxMode, user, userDepartments, isTrashView, isJunkView, isFolderView, activeFolderName]);
+    if (isFolderView) return base.filter(t => folderMap[t.id] === activeFolderId && !t.is_deleted && !t.is_junk);
+    return base.filter(t => !folderMap[t.id] && !t.is_deleted && !t.is_junk);
+  }, [allThreads, isSupervisor, isMultiDept, selectedView, inboxMode, user, userDepartments, isTrashView, isJunkView, isFolderView, activeFolderId, folderMap]);
 
   // Deep-link: consume `?thread={id}` once `allThreads` is loaded. We switch
   // the active inbox to whatever inbox the thread lives in (so the thread
@@ -531,43 +553,61 @@ export default function Communications() {
   // Pick the active type for the message-list "label" header
   const activeViewType = (isSupervisor || isMultiDept) ? selectedView.type : inboxMode;
   const activeViewLabel = activeViewType === "folder"
-    ? (activeFolderName || "Folder")
+    ? activeFolderLabel
     : (isSupervisor || isMultiDept)
       ? (selectedView.label || (selectedView.type === "my" ? "My Inbox" : selectedView.type === "internal" ? "Internal Chat" : selectedView.type === "trash" ? "Trash" : selectedView.type === "junk" ? "Junk" : "Inbox"))
       : (inboxMode === "my" ? "My Inbox" : inboxMode === "team" ? "Team Inbox" : inboxMode === "internal" ? "Internal Chat" : inboxMode === "trash" ? "Trash" : inboxMode === "junk" ? "Junk" : "Inbox");
 
-  // Select a custom folder by name (variant-aware).
-  const onSelectFolder = (name) => {
+  // Select a custom folder by id (variant-aware). Receives the { id, name }.
+  const onSelectFolder = (folder) => {
     if (isSupervisor || isMultiDept) {
-      setSelectedView({ type: "folder", key: name, label: name });
+      setSelectedView({ type: "folder", key: folder.id, label: folder.name });
     } else {
-      setSelectedFolderName(name);
+      setSelectedFolderId(folder.id);
       setInboxMode("folder");
     }
   };
 
-  // Create a folder in the registry so it persists even with zero threads.
+  // Create a per-user folder; createFolder returns the new folder id (resp.data)
+  // so callers (e.g. the Move-to "New folder…" flow) can file into it.
   const handleCreateFolder = async (name) => {
     const n = (name || "").trim();
-    if (!n) return;
-    await base44.functions.invoke("createFolder", { name: n });
-    qc.invalidateQueries({ queryKey: ["communication-folders"] });
+    if (!n) return undefined;
+    const r = await base44.functions.invoke("createFolder", { name: n });
+    qc.invalidateQueries({ queryKey: ["communication-folders", actualUser?.id] });
+    return r?.data;
   };
 
-  // Delete a registry folder; its threads return to the inbox (the RPC clears
-  // their folder). If we were viewing it, fall back to My Inbox.
-  const handleDeleteFolder = async (name) => {
-    await base44.functions.invoke("deleteFolder", { name });
-    qc.invalidateQueries({ queryKey: ["communication-folders"] });
+  // Delete one of MY folders; its threads return to my inbox (the assignment
+  // rows are cleared server-side). If I was viewing it, fall back to My Inbox.
+  const handleDeleteFolder = async (folderId) => {
+    await base44.functions.invoke("deleteFolder", { folder_id: folderId });
+    qc.invalidateQueries({ queryKey: ["communication-folders", actualUser?.id] });
+    qc.invalidateQueries({ queryKey: ["communication-thread-folders", actualUser?.id] });
     qc.invalidateQueries({
       predicate: q =>
         typeof q.queryKey?.[0] === "string" && q.queryKey[0].startsWith("comm-threads"),
     });
-    if (activeFolderName === name) {
+    if (activeFolderId === folderId) {
       setInboxMode("my");
       setSelectedView({ type: "my" });
-      setSelectedFolderName(null);
+      setSelectedFolderId(null);
     }
+  };
+
+  // Drag-and-drop filing target handler (drag wiring lands in a follow-up PR;
+  // kept ready here). Folder filing is per-user via bulkSetThreadFolder.
+  const handleDropThreads = async (target, ids) => {
+    if (!ids?.length) return;
+    if (target.type === "folder") await base44.functions.invoke("bulkSetThreadFolder", { ids, folder_id: target.id });
+    else if (target.type === "trash") await base44.functions.invoke("bulkSetThreadDeleted", { ids, deleted: true });
+    else if (target.type === "junk") await base44.functions.invoke("bulkSetThreadJunk", { ids, junk: true });
+    else return;
+    qc.invalidateQueries({ queryKey: ["communication-thread-folders", actualUser?.id] });
+    qc.invalidateQueries({
+      predicate: q =>
+        typeof q.queryKey?.[0] === "string" && q.queryKey[0].startsWith("comm-threads"),
+    });
   };
 
   const isContactsView = activeViewType === "contacts";
@@ -645,8 +685,8 @@ export default function Communications() {
         isTrashView={isTrashView}
         isJunkView={isJunkView}
         canPurge={isSupervisor}
-        folderNames={folderNames}
-        activeFolderName={activeFolderName}
+        folders={folders}
+        activeFolderId={activeFolderId}
         activeViewType={activeViewType}
         onSelectFolder={onSelectFolder}
         onCreateFolder={handleCreateFolder}
@@ -721,8 +761,8 @@ export default function Communications() {
             collapsed={collapsed.folderRail}
             onToggleCollapse={() => toggleCollapsed("folderRail")}
             draftsCount={userDrafts.length}
-            folderNames={folderNames}
-            activeFolderName={activeFolderName}
+            folders={folders}
+            activeFolderId={activeFolderId}
             activeViewType={activeViewType}
             onSelectFolder={onSelectFolder}
             onCreateFolder={handleCreateFolder}
@@ -775,7 +815,7 @@ export default function Communications() {
                 isTrashView={isTrashView}
                 isJunkView={isJunkView}
                 canPurge={isSupervisor}
-                folderNames={folderNames}
+                folders={folders}
               />
             </div>
 
@@ -872,7 +912,7 @@ function NarrowLayout({
   actualUserId, userDrafts, composeInitialDraft, onOpenDraft,
   commsThemeClass, commsTheme, onToggleCommsTheme, onOpenSignature, signatureHtml,
   isTrashView, isJunkView, canPurge,
-  folderNames, activeFolderName, activeViewType, onSelectFolder,
+  folders, activeFolderId, activeViewType, onSelectFolder,
   onCreateFolder, onDeleteFolder,
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -932,10 +972,10 @@ function NarrowLayout({
                 onJumpToFilter={(t) => { setInboxFilterTab(t); setDrawerOpen(false); }}
                 collapsed={false}
                 onToggleCollapse={() => setDrawerOpen(false)}
-                folderNames={folderNames}
-                activeFolderName={activeFolderName}
+                folders={folders}
+                activeFolderId={activeFolderId}
                 activeViewType={activeViewType}
-                onSelectFolder={(name) => { onSelectFolder(name); setDrawerOpen(false); }}
+                onSelectFolder={(folder) => { onSelectFolder(folder); setDrawerOpen(false); }}
                 onCreateFolder={onCreateFolder}
                 onDeleteFolder={onDeleteFolder}
               />
@@ -1011,7 +1051,7 @@ function NarrowLayout({
               isTrashView={isTrashView}
               isJunkView={isJunkView}
               canPurge={canPurge}
-              folderNames={folderNames}
+              folders={folders}
             />
           </div>
         ) : (
