@@ -75,7 +75,7 @@ export default function MobileResidentDetail() {
     ? (resident.first_name?.[0] || "") + (resident.last_name?.[0] || "")
     : "";
   const facilityName = placement?.facility?.name?.replace(/^#\d+\s*/, "") || "Unassigned";
-  const roomBed = [placement?.room?.name, placement?.bed?.name].filter(Boolean).join(" / ");
+  const roomBed = [placement?.room?.room_number, placement?.bed?.bed_label].filter(Boolean).join(" / ");
 
   if (isLoading || !resident) {
     return (
@@ -100,9 +100,9 @@ export default function MobileResidentDetail() {
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
-          {resident.photo_url ? (
+          {resident.profile_image_url ? (
             <img
-              src={resident.photo_url}
+              src={resident.profile_image_url}
               alt={fullName}
               className="w-14 h-14 rounded-full object-cover shrink-0"
             />
