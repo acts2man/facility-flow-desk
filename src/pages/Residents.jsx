@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Users, Plus, Pencil, Trash2, User } from "lucide-react";
+import { Users, Plus, Pencil, Trash2, User, ArrowUp, ArrowDown } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { useReturnTo } from "@/hooks/useReturnTo";
 import { Button } from "@/components/ui/button";
@@ -27,6 +27,8 @@ export default function Residents() {
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(emptyResident);
   const [deleteId, setDeleteId] = useState(null);
+  const [sortColumn, setSortColumn] = useState(null);
+  const [sortDirection, setSortDirection] = useState("asc");
   const qc = useQueryClient();
   const { toast } = useToast();
 
@@ -77,6 +79,37 @@ export default function Residents() {
     return nameA.localeCompare(nameB);
   });
 
+  const sortedResidents = useMemo(() => {
+    if (!sortColumn) return residents;
+    const dir = sortDirection === "asc" ? 1 : -1;
+    return [...residents].sort((a, b) => {
+      let valA, valB;
+      switch (sortColumn) {
+        case "facility": {
+          const fa = getResidentFacility(a.id);
+          const fb = getResidentFacility(b.id);
+          valA = fa?.name || "";
+          valB = fb?.name || "";
+          return valA.localeCompare(valB, undefined, { numeric: true }) * dir;
+        }
+        case "address": {
+          const fa = getResidentFacility(a.id);
+          const fb = getResidentFacility(b.id);
+          valA = fa?.address || "";
+          valB = fb?.address || "";
+          return valA.localeCompare(valB) * dir;
+        }
+        case "status": {
+          valA = a.status || "";
+          valB = b.status || "";
+          return valA.localeCompare(valB) * dir;
+        }
+        default:
+          return 0;
+      }
+    });
+  }, [residents, sortColumn, sortDirection, getResidentFacility]);
+
   const ResidentPhoto = ({ resident }) => {
     return (
       <div className="w-10 h-10 rounded-full overflow-hidden flex-shrink-0 bg-muted flex items-center justify-center">
@@ -126,6 +159,35 @@ export default function Residents() {
     return dateStr;
   };
 
+  function handleSort(column) {
+    if (sortColumn === column) {
+      setSortDirection((prev) => (prev === "asc" ? "desc" : "asc"));
+    } else {
+      setSortColumn(column);
+      setSortDirection("asc");
+    }
+  }
+
+  function SortableHeader({ column, label, className }) {
+    const isActive = sortColumn === column;
+    return (
+      <TableHead
+        className={`cursor-pointer select-none ${className || ""}`}
+        onClick={() => handleSort(column)}
+      >
+        <span className="inline-flex items-center gap-1">
+          {label}
+          {isActive &&
+            (sortDirection === "asc" ? (
+              <ArrowUp className="w-3 h-3" />
+            ) : (
+              <ArrowDown className="w-3 h-3" />
+            ))}
+        </span>
+      </TableHead>
+    );
+  }
+
   const openNew = () => { setEditing(null); setForm(emptyResident); setDialogOpen(true); };
   const openEdit = (r) => { setEditing(r); setForm({ first_name: r.first_name, last_name: r.last_name, date_of_birth: formatDateForInput(r.date_of_birth), gender: r.gender || "", status: r.status || "pending" }); setDialogOpen(true); };
   const closeDialog = () => { setDialogOpen(false); setEditing(null); setForm(emptyResident); };
@@ -147,14 +209,14 @@ export default function Residents() {
               <TableHeader>
                 <TableRow>
                   <TableHead>Name</TableHead>
-                  <TableHead className="hidden sm:table-cell">Facility</TableHead>
-                  <TableHead className="hidden md:table-cell">Address</TableHead>
-                  <TableHead>Status</TableHead>
+                  <SortableHeader column="facility" label="Facility" className="hidden sm:table-cell" />
+                  <SortableHeader column="address" label="Address" className="hidden md:table-cell" />
+                  <SortableHeader column="status" label="Status" />
                   <TableHead className="w-24">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {residents.map((r) => (
+                {sortedResidents.map((r) => (
                   <TableRow key={r.id}>
                     <TableCell className="font-medium">
                       <div className="flex items-center gap-3">
