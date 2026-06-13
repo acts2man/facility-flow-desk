@@ -159,6 +159,35 @@ export default function Residents() {
     return dateStr;
   };
 
+  function handleSort(column) {
+    if (sortColumn === column) {
+      setSortDirection((prev) => (prev === "asc" ? "desc" : "asc"));
+    } else {
+      setSortColumn(column);
+      setSortDirection("asc");
+    }
+  }
+
+  function SortableHeader({ column, label, className }) {
+    const isActive = sortColumn === column;
+    return (
+      <TableHead
+        className={`cursor-pointer select-none ${className || ""}`}
+        onClick={() => handleSort(column)}
+      >
+        <span className="inline-flex items-center gap-1">
+          {label}
+          {isActive &&
+            (sortDirection === "asc" ? (
+              <ArrowUp className="w-3 h-3" />
+            ) : (
+              <ArrowDown className="w-3 h-3" />
+            ))}
+        </span>
+      </TableHead>
+    );
+  }
+
   const openNew = () => { setEditing(null); setForm(emptyResident); setDialogOpen(true); };
   const openEdit = (r) => { setEditing(r); setForm({ first_name: r.first_name, last_name: r.last_name, date_of_birth: formatDateForInput(r.date_of_birth), gender: r.gender || "", status: r.status || "pending" }); setDialogOpen(true); };
   const closeDialog = () => { setDialogOpen(false); setEditing(null); setForm(emptyResident); };
