@@ -11,6 +11,7 @@ import BillingAuditTrail from "./BillingAuditTrail";
 import RecoupDaysPanel from "./RecoupDaysPanel";
 import HoldHistory from "./HoldHistory.jsx";
 import WrapPacketSection from "./WrapPacketSection";
+import IncomeSetupSection from "./IncomeSetupSection";
 import DischargePendingBanner from "./DischargePendingBanner";
 import ResidentCollectionsTab from "./ResidentCollectionsTab";
 import BillingActivityTab from "./BillingActivityTab";
@@ -234,6 +235,14 @@ export default function ResidentBillingTab({ resident }) {
           }}
         />
       )}
+
+      {/* Income Setup — self-gates to charity-secondary residents */}
+      <IncomeSetupSection
+        resident={resident}
+        profiles={profiles}
+        payerAliases={payerAliases}
+        onResidentUpdated={() => qc.invalidateQueries({ queryKey: ["residents"] })}
+      />
 
       {/* Recoup panels if applicable */}
       {recoupProfiles.length > 0 && (
