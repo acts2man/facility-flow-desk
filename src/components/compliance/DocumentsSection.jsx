@@ -39,6 +39,7 @@ const DOC_TYPE_LABELS = {
   sba:                           "SBA (Statement of Benefits Authorization)",
   recuperative_agreement:        "Recuperative Agreement",
   income_packet:                 "Income Packet (Payee)",
+  calaim_contract:               "CalAIM Contract",
   face_sheet:                    "Face Sheet",
   lic_603_personal_rights:       "LIC 603 Personal Rights",
   lic_621_personal_property:     "LIC 621 Personal Property & Valuables",
