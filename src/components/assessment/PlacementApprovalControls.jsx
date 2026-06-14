@@ -9,19 +9,69 @@ import { useToast } from "@/components/ui/use-toast";
 import { Clock, Check, X, Send } from "lucide-react";
 import { useActor } from "@/hooks/useActor";
 import { useAuth } from "@/lib/AuthContext";
-import { hasPermission } from "@/lib/permissions";
 
-// Managers/admins who may approve/deny/override a placement. Reuses the app's
-// hasPermission (which grants the manager roles + platform admin) and trims
-// it_department so the set is exactly executive_director / office_manager /
-// compliance_manager / app_manager / admin.
+// Roles that approve/deny a placement: Home Director + Executive Director, with
+// platform admin / app_builder as a catch-all.
+const APPROVER_ROLES = ["home_director", "executive_director"];
+
 export function useIsPlacementApprover() {
   const { functionalRole, user } = useAuth();
-  return functionalRole !== "it_department" && hasPermission(functionalRole, user?.role, "manage_users");
+  return APPROVER_ROLES.includes(functionalRole) || user?.role === "admin" || user?.role === "app_builder";
+}
+
+// Override (accept without prior approval) is admin/builder ONLY — intentionally
+// narrower than the approver set.
+export function useIsPlacementOverrider() {
+  const { user } = useAuth();
+  return user?.role === "admin" || user?.role === "app_builder";
+}
+
+// Create/resolve the SystemAlerts that notify approvers of a pending placement.
+// Best-effort: failures are logged but never block the core approval write.
+async function notifyApprovers(lead) {
+  const fullName = [lead.first_name, lead.last_name].filter(Boolean).join(" ") || "Lead";
+  const now = new Date().toISOString();
+  for (const role of APPROVER_ROLES) {
+    const contextKey = `placement_approval:${lead.id}:${role}`;
+    try {
+      const existing = await base44.entities.SystemAlert.filter({ context_key: contextKey, resolved_at: null });
+      if (existing && existing.length > 0) continue; // idempotent
+      await base44.entities.SystemAlert.create({
+        alert_type: "placement_approval",
+        alert_domain: "placement",
+        severity: "warning",
+        assigned_role: role,
+        title: `Placement approval needed: ${fullName}`,
+        description: `Screening: ${lead.screening_result || "n/a"}. Review and approve or deny placement.`,
+        action_url: `/leads/${lead.id}`,
+        context_key: contextKey,
+        triggered_at: now,
+        triggered_by_action: "placement_submit_for_approval",
+        resolved_at: null,
+        resident_id: null,
+      });
+    } catch (err) {
+      console.error("notifyApprovers (placement) failed:", err);
+    }
+  }
+}
+
+async function resolveApprovalAlerts(lead) {
+  const now = new Date().toISOString();
+  const prefix = `placement_approval:${lead.id}:`;
+  try {
+    const open = await base44.entities.SystemAlert.filter({ alert_type: "placement_approval", resolved_at: null });
+    const mine = (open || []).filter((a) => String(a.context_key || "").startsWith(prefix));
+    for (const a of mine) {
+      await base44.entities.SystemAlert.update(a.id, { resolved_at: now });
+    }
+  } catch (err) {
+    console.error("resolveApprovalAlerts (placement) failed:", err);
+  }
 }
 
 // Approval controls for a Decision-stage lead: submit-for-approval (requester),
-// a pending indicator, and approve/deny (managers only). Used on the lead's
+// a pending indicator, and approve/deny (approvers only). Used on the lead's
 // Placement review card and in the Pending placement approvals list.
 export default function PlacementApprovalControls({ lead, onDone }) {
   const qc = useQueryClient();
@@ -40,6 +90,8 @@ export default function PlacementApprovalControls({ lead, onDone }) {
     qc.invalidateQueries({ queryKey: ["lead-events"] });
     qc.invalidateQueries({ queryKey: ["lead-events", lead.id] });
     qc.invalidateQueries({ queryKey: ["pending-placement-approvals"] });
+    qc.invalidateQueries({ queryKey: ["system-alerts"] });
+    qc.invalidateQueries({ queryKey: ["system-alerts-full"] });
     onDone?.();
   };
 
@@ -57,6 +109,7 @@ export default function PlacementApprovalControls({ lead, onDone }) {
       await base44.entities.LeadEvent.create({
         lead_id: lead.id, event_type: "approval_requested", actor_user_id: actorUserId, actor_role: actorRole, occurred_at: now,
       });
+      await notifyApprovers(lead);
     },
     onSuccess: () => { invalidate(); toast({ title: "Submitted for approval" }); },
     onError: fail("submit"),
@@ -71,6 +124,7 @@ export default function PlacementApprovalControls({ lead, onDone }) {
       await base44.entities.LeadEvent.create({
         lead_id: lead.id, event_type: "approval_granted", actor_user_id: actorUserId, actor_role: actorRole, occurred_at: now,
       });
+      await resolveApprovalAlerts(lead);
     },
     onSuccess: () => { invalidate(); toast({ title: "Approved" }); },
     onError: fail("approve"),
@@ -86,6 +140,7 @@ export default function PlacementApprovalControls({ lead, onDone }) {
       await base44.entities.LeadEvent.create({
         lead_id: lead.id, event_type: "approval_denied", detail: note, actor_user_id: actorUserId, actor_role: actorRole, occurred_at: now,
       });
+      await resolveApprovalAlerts(lead);
     },
     onSuccess: () => { setDenyOpen(false); setDenyNote(""); invalidate(); toast({ title: "Denied" }); },
     onError: fail("deny"),
