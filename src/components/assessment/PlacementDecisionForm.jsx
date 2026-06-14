@@ -11,6 +11,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { AlertTriangle } from "lucide-react";
 import { useActor } from "@/hooks/useActor";
 import AssessmentSummary from "@/components/assessment/AssessmentSummary";
+import { useIsPlacementApprover, resolveApprovalAlerts } from "@/components/assessment/PlacementApprovalControls";
 
 const ACCEPT_REASONS = {
   good_fit: "Good fit",
@@ -61,10 +62,14 @@ export default function PlacementDecisionForm({ open, onOpenChange, leadId, lead
   const isDeclined = form.decision === "not_accepted";
   const needsOther = (isAccepted && form.accept_reason === "other") || (isDeclined && form.not_accepted_reason === "other");
 
-  // Acceptance is allowed ONLY when the lead is approved — no override, for any
-  // user. Decline is always allowed.
+  // Acceptance is allowed when the lead is approved OR the current user is an
+  // approver (Home Director / Executive Director / platform admin / app_builder),
+  // who may finalize directly. Non-approvers must route for approval first.
+  // Decline is always allowed.
+  const isApprover = useIsPlacementApprover();
   const approved = lead?.approval_status === "approved";
-  const blockAccept = isAccepted && !approved;
+  const selfFinalizing = isAccepted && !approved && isApprover;
+  const blockAccept = isAccepted && !approved && !isApprover;
 
   const canSubmit =
     !!form.decision &&
@@ -90,13 +95,29 @@ export default function PlacementDecisionForm({ open, onOpenChange, leadId, lead
 
       const actor = { lead_id: leadId, actor_user_id: actorUserId, actor_role: actorRole, occurred_at: now };
       if (form.decision === "accepted") {
-        const detail = (form.notes || "").trim() || null;
-        await base44.entities.Lead.update(leadId, {
+        const detail = [
+          (form.notes || "").trim(),
+          selfFinalizing ? "(self-approved by approver)" : "",
+        ].filter(Boolean).join(" ") || null;
+        const leadUpdate = {
           status: "placed", stage_entered_at: now, last_activity_at: now, snooze_until: null,
-        });
+        };
+        // Approver finalizing an un-approved lead: stamp a self-approval.
+        if (selfFinalizing) {
+          const actorName = user?.full_name || user?.email || "Unknown";
+          leadUpdate.approval_status = "approved";
+          leadUpdate.approval_decided_by = actorName;
+          leadUpdate.approval_decided_at = now;
+          leadUpdate.approval_note = "Self-approved by approver at decision";
+        }
+        await base44.entities.Lead.update(leadId, leadUpdate);
         await base44.entities.LeadEvent.create({
           ...actor, event_type: "decision", reason_code: form.accept_reason || "accepted", detail,
         });
+        // Clear any open placement-approval alerts (same as the normal approve path).
+        if (selfFinalizing) {
+          await resolveApprovalAlerts(lead);
+        }
       } else {
         const detail = [form.other_text.trim(), form.notes.trim()].filter(Boolean).join(" — ") || null;
         await base44.entities.Lead.update(leadId, {
@@ -114,6 +135,9 @@ export default function PlacementDecisionForm({ open, onOpenChange, leadId, lead
       qc.invalidateQueries({ queryKey: ["leads"] });
       qc.invalidateQueries({ queryKey: ["lead-events"] });
       qc.invalidateQueries({ queryKey: ["lead-events", leadId] });
+      qc.invalidateQueries({ queryKey: ["pending-placement-approvals"] });
+      qc.invalidateQueries({ queryKey: ["system-alerts"] });
+      qc.invalidateQueries({ queryKey: ["system-alerts-full"] });
       toast({ title: isAccepted ? "Lead placed!" : "Lead closed as not accepted" });
       onDecisionMade?.();
       onOpenChange(false);
