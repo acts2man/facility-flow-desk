@@ -1,0 +1,149 @@
+import React from "react";
+import { useQuery } from "@tanstack/react-query";
+import { base44 } from "@/api/base44Client";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { ArrowLeft, Building2, MapPin, Phone, User, Mail, FileText, BadgeCheck } from "lucide-react";
+import { Card, CardContent } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+
+// Mirror the outreach_status badge colors used on the Bed Lease list page.
+const STATUS_COLORS = {
+  not_contacted:             "bg-gray-100 text-gray-600",
+  attempted:                 "bg-yellow-100 text-yellow-700",
+  in_discussion:             "bg-blue-100 text-blue-700",
+  meeting_scheduled:         "bg-purple-100 text-purple-700",
+  site_assessment_scheduled: "bg-indigo-100 text-indigo-700",
+  site_assessment_completed: "bg-cyan-100 text-cyan-700",
+  vendor_meeting_scheduled:  "bg-teal-100 text-teal-700",
+  agreement_reached:         "bg-green-100 text-green-700",
+  active_lease:              "bg-green-600 text-white",
+  declined:                  "bg-red-100 text-red-700",
+  rejected:                  "bg-red-200 text-red-800",
+  on_hold:                   "bg-orange-100 text-orange-700",
+};
+
+const titleCase = (s) => (s ? s.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase()) : "");
+
+function DetailRow({ icon: Icon, label, children }) {
+  return (
+    <div className="flex items-start gap-3">
+      <Icon className="w-4 h-4 text-muted-foreground mt-0.5 shrink-0" />
+      <div className="min-w-0">
+        <p className="text-xs text-muted-foreground">{label}</p>
+        <p className="text-sm font-medium break-words">{children || "—"}</p>
+      </div>
+    </div>
+  );
+}
+
+export default function BedLeaseDetail() {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const id = searchParams.get("id");
+
+  const { data: facility, isLoading } = useQuery({
+    queryKey: ["bed-lease", id],
+    queryFn: () => base44.entities.BedLeaseFacility.filter({ id }).then(r => r[0]),
+    enabled: !!id,
+  });
+
+  const backButton = (
+    <Button size="sm" variant="outline" onClick={() => navigate("/bed-lease")}>
+      <ArrowLeft className="w-3.5 h-3.5 mr-1" /> Back to Bed Lease
+    </Button>
+  );
+
+  // Loading — spinner matching the app's convention.
+  if (id && isLoading) {
+    return (
+      <div className="flex justify-center items-center py-24">
+        <div className="w-7 h-7 border-4 border-primary border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
+
+  // No id, or record not found — tidy card, never a 404.
+  if (!id || !facility) {
+    return (
+      <div className="text-center py-24">
+        <Building2 className="w-12 h-12 text-muted-foreground/30 mx-auto mb-4" />
+        <p className="text-muted-foreground mb-4">Facility not found.</p>
+        {backButton}
+      </div>
+    );
+  }
+
+  const cityLine = [facility.city, facility.state].filter(Boolean).join(", ");
+  const addressLine = [facility.address, [cityLine, facility.zip].filter(Boolean).join(" ")]
+    .filter(Boolean)
+    .join(", ");
+
+  return (
+    <div>
+      {/* Header */}
+      <div className="mb-6">
+        <button
+          onClick={() => navigate("/bed-lease")}
+          className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4 transition-colors"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" /> Back to Bed Lease
+        </button>
+        <div className="flex items-start justify-between gap-4 flex-wrap">
+          <div className="flex items-center gap-3">
+            <div className="h-14 w-14 rounded-xl border border-dashed bg-muted/40 flex items-center justify-center text-muted-foreground shrink-0">
+              <Building2 className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-2xl font-semibold text-foreground tracking-tight">{facility.name}</h1>
+              {cityLine && <p className="text-sm text-muted-foreground mt-0.5">{cityLine}</p>}
+            </div>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            {facility.outreach_status && (
+              <Badge className={`text-xs ${STATUS_COLORS[facility.outreach_status] || ""}`}>
+                {titleCase(facility.outreach_status)}
+              </Badge>
+            )}
+            {facility.arrangement_type && (
+              <Badge variant="outline" className="text-xs">{titleCase(facility.arrangement_type)}</Badge>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Details */}
+      <Card>
+        <CardContent className="p-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-5">
+            <DetailRow icon={MapPin} label="Address">{addressLine}</DetailRow>
+            <DetailRow icon={BadgeCheck} label="License #">{facility.facility_number}</DetailRow>
+            <DetailRow icon={Phone} label="Phone">{facility.phone}</DetailRow>
+            <DetailRow icon={User} label="Owner">{facility.licensee_name}</DetailRow>
+            <DetailRow icon={User} label="Point of Contact">{facility.contact_person}</DetailRow>
+            <DetailRow icon={Mail} label="Contact Email">
+              {facility.contact_email ? (
+                <a href={`mailto:${facility.contact_email}`} className="text-primary hover:underline">
+                  {facility.contact_email}
+                </a>
+              ) : "—"}
+            </DetailRow>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Notes — only when present */}
+      {facility.notes && (
+        <Card className="mt-4">
+          <CardContent className="p-6">
+            <div className="flex items-center gap-2 mb-2">
+              <FileText className="w-4 h-4 text-muted-foreground" />
+              <p className="text-sm font-semibold">Notes</p>
+            </div>
+            <p className="text-sm text-muted-foreground whitespace-pre-wrap">{facility.notes}</p>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
