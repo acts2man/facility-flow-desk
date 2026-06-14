@@ -230,9 +230,20 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
           || payTermsStringFromDays(defaultProfileAlias?.payment_terms_days)
           || null;
         const defaultDue = calcDueDate(defaultDate, defaultTerms);
+        // Billing Start Date source priority: the primary active profile's
+        // start_date, else the first active profile that has a start_date, else
+        // the resident move-in date — but never fall back to move-in date when
+        // any active profile already supplies a start_date.
+        const primaryStartProfile = profiles?.find(p => p.is_primary && p.billing_active && p.start_date);
+        const firstStartProfile = profiles?.find(p => p.billing_active && p.start_date);
+        const defaultBillingStartDate =
+          primaryStartProfile?.start_date
+          || firstStartProfile?.start_date
+          || resident?.move_in_date
+          || "";
         setForm({
           billing_profile_id: defaultProfile?.id || "",
-          billing_start_date: defaultProfile?.start_date || resident?.move_in_date || "",
+          billing_start_date: defaultBillingStartDate,
           date: defaultDate,
           due_date: defaultDue,
           period_start: "",
@@ -616,7 +627,16 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
           <div className="grid grid-cols-2 gap-3">
             <div>
               <Label>Billing Profile</Label>
-              <Select value={form.billing_profile_id} onValueChange={v => setForm({ ...form, billing_profile_id: v })}>
+              <Select value={form.billing_profile_id} onValueChange={v => {
+                const chosen = profiles?.find(p => p.id === v);
+                setForm(f => ({
+                  ...f,
+                  billing_profile_id: v,
+                  // Follow the selected profile's start_date; leave the date
+                  // unchanged if the chosen profile doesn't supply one.
+                  billing_start_date: chosen?.start_date || f.billing_start_date,
+                }));
+              }}>
                 <SelectTrigger className="mt-1"><SelectValue placeholder="Select profile..." /></SelectTrigger>
                 <SelectContent>
                    {dedupedProfiles.map(p => (
