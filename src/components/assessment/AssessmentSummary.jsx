@@ -58,6 +58,22 @@ export default function AssessmentSummary({ lead, leadId, bare = false }) {
   const flagEvents = leadEvents.filter((e) => e.event_type === "flag").slice(0, 6);
   const screening = lead?.screening_result;
 
+  // Approval line (Pending / Approved by … / Denied by … — note).
+  const approval = lead?.approval_status;
+  const fmtDate = (v) => { try { return v ? new Date(v).toLocaleDateString() : ""; } catch { return ""; } };
+  let approvalText = null;
+  let approvalClass = "bg-slate-100 text-slate-700";
+  if (approval === "pending") {
+    approvalText = `Pending${lead?.approval_requested_by ? ` — requested by ${lead.approval_requested_by}` : ""}`;
+    approvalClass = "bg-amber-100 text-amber-800";
+  } else if (approval === "approved") {
+    approvalText = `Approved${lead?.approval_decided_by ? ` by ${lead.approval_decided_by}` : ""}${lead?.approval_decided_at ? ` on ${fmtDate(lead.approval_decided_at)}` : ""}`;
+    approvalClass = "bg-emerald-100 text-emerald-700";
+  } else if (approval === "denied") {
+    approvalText = `Denied${lead?.approval_decided_by ? ` by ${lead.approval_decided_by}` : ""}${lead?.approval_note ? ` — ${lead.approval_note}` : ""}`;
+    approvalClass = "bg-red-100 text-red-700";
+  }
+
   const body = (
     <div className="space-y-3">
       <div className="flex items-center gap-2">
@@ -70,6 +86,13 @@ export default function AssessmentSummary({ lead, leadId, bare = false }) {
           <span className="text-sm text-muted-foreground">—</span>
         )}
       </div>
+
+      {approvalText && (
+        <div className="flex items-start gap-2">
+          <span className="text-sm text-muted-foreground shrink-0">Approval:</span>
+          <Badge className={`${approvalClass} border-0`}>{approvalText}</Badge>
+        </div>
+      )}
 
       <div className="space-y-1">
         <p className="text-sm text-muted-foreground">Flagged conditions</p>
