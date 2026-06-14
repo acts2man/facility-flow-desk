@@ -275,8 +275,13 @@ export default function DocumentsSection({ residentId }) {
               <Select value={form.document_type} onValueChange={v => setForm({ ...form, document_type: v })}>
                 <SelectTrigger className="mt-1"><SelectValue placeholder="Select type..." /></SelectTrigger>
                 <SelectContent>
-                  {DOC_TYPE_OPTIONS.map(val => (
-                    <SelectItem key={val} value={val}>{DOC_TYPE_LABELS[val]}</SelectItem>
+                  {DOC_TYPE_GROUPS.map(group => (
+                    <SelectGroup key={group.label}>
+                      <SelectLabel>{group.label}</SelectLabel>
+                      {group.options.map(val => (
+                        <SelectItem key={val} value={val}>{DOC_TYPE_LABELS[val]}</SelectItem>
+                      ))}
+                    </SelectGroup>
                   ))}
                 </SelectContent>
               </Select>
