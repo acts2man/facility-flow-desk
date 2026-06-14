@@ -190,18 +190,25 @@ export default function AlertCenter() {
     return systemFiltered.sort((a, b) => (b.triggered_at || "").localeCompare(a.triggered_at || ""));
   }, [allAlerts, showResolved, filterCategory, filterSeverity]);
 
-  // Summary counts — count unresolved system & recuperative alerts only (finance is separate lookup)
+  // Summary counts — scoped to the active Category filter and the same
+  // role-filtered set the list uses (allAlerts), so the cards match what's
+  // shown below. Intentionally NOT filtered by the Severity selector or the
+  // Open/Resolved view toggle: Critical/Warnings/Info always count OPEN alerts
+  // in the category; Resolved Today always counts resolved-today in the category.
   const summaryData = useMemo(() => {
-    const unresolvedAlerts = allAlerts.filter(a => !a.resolved_at);
-    const resolvedAlerts = allAlerts.filter(a => a.resolved_at);
-    
+    const scope = filterCategory === "all"
+      ? allAlerts
+      : allAlerts.filter(a => a.alert_domain === filterCategory);
+    const unresolvedAlerts = scope.filter(a => !a.resolved_at);
+    const resolvedAlerts = scope.filter(a => a.resolved_at);
+
     return {
       critical: unresolvedAlerts.filter(a => a.severity === "critical").length,
       warning: unresolvedAlerts.filter(a => a.severity === "warning").length,
       info: unresolvedAlerts.filter(a => a.severity === "info").length,
       resolvedToday: resolvedAlerts.filter(a => new Date(a.resolved_at).toDateString() === new Date().toDateString()).length,
     };
-  }, [allAlerts]);
+  }, [allAlerts, filterCategory]);
 
   // Resolve alert mutation
   const resolveMutation = useMutation({
@@ -218,17 +225,44 @@ export default function AlertCenter() {
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
 
-  const handleResolveAlert = (alert) => {
-    const alertType = alert.alert_type;
+  // Signal value: the row should open the existing CollectionCaseActionModal
+  // rather than navigate to a URL.
+  const COLLECTIONS_MODAL = "__collections_modal__";
 
-    // Overdue invoices — route to billing
-    if (alertType === 'overdue_invoice' || (alert.alert_domain === 'billing' && alert.invoice_id)) {
-      navigate(`/residents/${alert.resident_id}?tab=billing`);
-      return;
+  // Resolve where an alert row should take the user. Returns the collections
+  // modal signal, a URL string, or null (no destination). The per-type targets
+  // below are copied verbatim from the previous handleResolveAlert routing so
+  // existing deep-links are preserved exactly.
+  const getAlertDestination = (alert) => {
+    const t = alert.alert_type;
+
+    if (t === 'collection_case_stale' || t === 'collection_overdue') return COLLECTIONS_MODAL;
+    if (t === 'overdue_invoice' || (alert.alert_domain === 'billing' && alert.invoice_id)) {
+      return `/residents/${alert.resident_id}?tab=billing`;
+    }
+    if (t === 'pending_activation') return `/activation/${alert.resident_id}`;
+    if (t === 'pcp_bypass' || t === 'pcp_override') return `/residents/${alert.resident_id}#pcp-section`;
+    if (t === 'recuperative_exceeded' || t === 'missing_billing_profile' || t === 'secondary_without_primary') {
+      return `/residents/${alert.resident_id}?tab=billing`;
     }
 
-    // Collection case stale — open modal
-    if (alertType === 'collection_case_stale' || alertType === 'collection_overdue') {
+    // Generic fallback: explicit action_url, else the resident record.
+    let url = alert.action_url || (alert.resident_id ? `/residents/${alert.resident_id}` : null);
+    // Append a tab when one isn't already encoded, so the deep-link lands on the
+    // right resident tab (covers older alerts created without a ?tab=).
+    if (url && !url.includes('?tab=')) {
+      if (t === 'pcp_unknown_at_import') url += '?tab=transportation';
+      else if (alert.alert_domain === 'compliance') url += '?tab=compliance';
+      else if (alert.alert_domain === 'billing') url += '?tab=billing';
+    }
+    return url;
+  };
+
+  // Row click: deep-link to the source (or open the collections modal); fall
+  // back to the mark-resolved confirm dialog when there's no destination.
+  const onRowActivate = (alert) => {
+    const dest = getAlertDestination(alert);
+    if (dest === COLLECTIONS_MODAL) {
       const collectionCase = collectionCases.find(c => c.id === alert.context_key);
       if (collectionCase) {
         setSelectedCollectionCase(collectionCase);
@@ -236,26 +270,10 @@ export default function AlertCenter() {
       }
       return;
     }
-
-    // Pending activation — route to activation wizard
-    if (alertType === 'pending_activation') {
-      navigate(`/activation/${alert.resident_id}`);
+    if (dest) {
+      navigate(dest);
       return;
     }
-
-    // PCP bypass/override — route to resident with PCP section
-    if (alertType === 'pcp_bypass' || alertType === 'pcp_override') {
-      navigate(`/residents/${alert.resident_id}#pcp-section`);
-      return;
-    }
-
-    // Recuperative, billing profile, secondary issues — route to billing
-    if (alertType === 'recuperative_exceeded' || alertType === 'missing_billing_profile' || alertType === 'secondary_without_primary') {
-      navigate(`/residents/${alert.resident_id}?tab=billing`);
-      return;
-    }
-
-    // All other alert types — show confirmation dialog
     setPendingResolveAlert(alert);
     setConfirmResolveOpen(true);
   };
@@ -274,12 +292,6 @@ export default function AlertCenter() {
     } finally {
       setClearingAll(false);
       setConfirmClearAllOpen(false);
-    }
-  };
-
-  const handleAlertAction = (alert) => {
-    if (alert.action_url) {
-      navigate(alert.action_url);
     }
   };
 
@@ -602,18 +614,18 @@ export default function AlertCenter() {
                       <div className="space-y-1.5 max-h-[600px] overflow-y-auto">
                         {typeAlerts.map((alert) => {
                           const resident = alert.resident_id ? residentMap[alert.resident_id] : null;
-                          // Placement-approval alerts route the user to the lead
-                          // to do the real approve/deny — Review is the primary
-                          // action, not Resolve.
-                          const isPlacement = alert.alert_type === "placement_approval";
+                          // Whole row deep-links to the source (getAlertDestination);
+                          // Resolve is a secondary action that always opens the
+                          // mark-resolved confirm dialog.
                           return (
-                            <div key={alert.id || `recup-${alert.resident_id}`} className="flex items-start justify-between py-2 px-3 rounded bg-muted text-xs gap-2">
-                              <div
-                                className={`flex-1 min-w-0 ${isPlacement && alert.action_url ? "cursor-pointer" : ""}`}
-                                onClick={isPlacement && alert.action_url ? () => handleAlertAction(alert) : undefined}
-                              >
+                            <div
+                              key={alert.id || `recup-${alert.resident_id}`}
+                              className="flex items-start justify-between py-2 px-3 rounded bg-muted hover:bg-muted/70 transition-colors cursor-pointer text-xs gap-2"
+                              onClick={() => onRowActivate(alert)}
+                            >
+                              <div className="flex-1 min-w-0">
                                 <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className={`font-semibold text-foreground ${isPlacement && alert.action_url ? "hover:underline" : ""}`}>{alert.title}</span>
+                                  <span className="font-semibold text-foreground hover:underline">{alert.title}</span>
                                   <Badge className={`text-xs border-0 ${SEVERITY_CONFIG[alert.severity]?.badge || "bg-gray-100 text-gray-700"}`}>
                                     {alert.severity}
                                   </Badge>
@@ -628,32 +640,15 @@ export default function AlertCenter() {
                                 )}
                               </div>
                               {!showResolved && (
-                                isPlacement ? (
-                                  <div className="flex items-center gap-1 flex-shrink-0">
-                                    <Button size="sm" className="h-6 text-xs" onClick={() => handleAlertAction(alert)}>
-                                      Review →
-                                    </Button>
-                                    <Button
-                                      size="sm"
-                                      variant="ghost"
-                                      className="h-6 text-[11px] text-muted-foreground"
-                                      onClick={() => { setPendingResolveAlert(alert); setConfirmResolveOpen(true); }}
-                                      disabled={resolveMutation.isPending}
-                                    >
-                                      Resolve
-                                    </Button>
-                                  </div>
-                                ) : (
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    className="h-6 text-xs flex-shrink-0"
-                                    onClick={() => handleResolveAlert(alert)}
-                                    disabled={resolveMutation.isPending}
-                                  >
-                                    {resolveMutation.isPending ? "..." : "Resolve"}
-                                  </Button>
-                                )
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-6 text-[11px] flex-shrink-0"
+                                  onClick={(e) => { e.stopPropagation(); setPendingResolveAlert(alert); setConfirmResolveOpen(true); }}
+                                  disabled={resolveMutation.isPending}
+                                >
+                                  Resolve
+                                </Button>
                               )}
                             </div>
                           );
