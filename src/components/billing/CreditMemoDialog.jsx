@@ -5,7 +5,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
+import { useAuth } from "@/lib/AuthContext";
 import { format } from "date-fns";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { deriveInvoiceStatus } from "@/lib/invoiceStatus";
@@ -40,8 +42,14 @@ export default function CreditMemoDialog({
 }) {
   const qc = useQueryClient();
   const { toast } = useToast();
+  // Author attribution for auto-notes — sourced the same way ResidentNotesTab does.
+  const { actualUser, actualFunctionalRole } = useAuth();
+  const noteAuthorUserId = actualUser?.id ?? null;
+  const noteAuthorRole = actualFunctionalRole ?? null;
   const standalone = !invoice;
   const [reason, setReason] = useState("");
+  // Free-text reason captured when the reason Select === "other" (required).
+  const [otherReason, setOtherReason] = useState("");
   const [amount, setAmount] = useState((invoice?.balance || 0).toString());
   const [mode, setMode] = useState(initialMode);
   // applyToInvoice: when true (default), credit is immediately applied to the invoice
@@ -86,6 +94,7 @@ export default function CreditMemoDialog({
   useEffect(() => {
     if (open) {
       setMode(initialMode);
+      setOtherReason("");
       if (standalone) {
         setReason("courtesy_credit");
         setAmount("");
@@ -110,11 +119,43 @@ export default function CreditMemoDialog({
 
   const isWriteOff = mode === "write_off";
 
+  // When the reason is "Other", a free-text write-in is required and becomes the
+  // human-facing reason used in notes / audit text. The stored credit_reason
+  // column keeps the code ("other"); the write-in is preserved in the note body.
+  const isOther = reason === "other";
+  const otherReasonTrimmed = otherReason.trim();
+  const effectiveReasonLabel = isOther
+    ? otherReasonTrimmed
+    : (CREDIT_REASONS.find(r => r.value === reason)?.label || reason);
+
+  // Auto-note helper — writes a "Billing — General" note on the resident and
+  // refreshes the Notes tab. Non-blocking: a note failure never rolls back the
+  // credit that was already created.
+  const createBillingNote = async (body, llcId) => {
+    try {
+      await base44.entities.ResidentNote.create({
+        resident_id: residentId,
+        llc_id: llcId ?? null,
+        note_type: "billing_general",
+        body,
+        author_user_id: noteAuthorUserId,
+        author_role: noteAuthorRole,
+        pinned: false,
+        attachments: [],
+        thread: [],
+      });
+      qc.invalidateQueries({ queryKey: ["resident-notes", residentId] });
+    } catch (noteErr) {
+      console.warn("[CreditMemoDialog] auto-note failed (non-blocking):", noteErr?.message);
+    }
+  };
+
   const createMutation = useMutation({
     mutationFn: async () => {
       // ── Standalone account-credit path (no source invoice) ──────────────
       if (standalone) {
         if (!reason) throw new Error("Please select a reason");
+        if (isOther && !otherReasonTrimmed) throw new Error("Please specify the reason");
         if (!amount) throw new Error("Please enter an amount");
         const creditAmount = parseFloat(amount);
         if (isNaN(creditAmount) || creditAmount <= 0) throw new Error("Amount must be greater than 0");
@@ -134,7 +175,7 @@ export default function CreditMemoDialog({
         }
 
         const user = await resolveCurrentActor(base44);
-        const reasonLabel = CREDIT_REASONS.find(r => r.value === reason)?.label || reason;
+        const reasonLabel = effectiveReasonLabel;
 
         // Two-phase create: claim an invoice number (LLC derived server-side
         // from facility_id), then fill in the credit-memo fields. Never pass
@@ -171,11 +212,19 @@ export default function CreditMemoDialog({
           notes: `Account credit (${reasonLabel}) for $${creditAmount.toFixed(2)} — unapplied`,
           performed_by: displayActor(user),
         });
+
+        // Auto-note: log the account credit in the resident's Billing — General notes.
+        const payerName = selectedProfile?.payer_name || resolvedAlias?.alias || "payer";
+        await createBillingNote(
+          `Account credit issued: $${creditAmount.toFixed(2)} to ${payerName}. Reason: ${reasonLabel}.`,
+          selectedProfile?.llc_id ?? null,
+        );
         return;
       }
 
-      // ── Invoice-present path (unchanged) ────────────────────────────────
+      // ── Invoice-present path ────────────────────────────────────────────
       if (!isWriteOff && !reason) throw new Error("Please select a reason");
+      if (!isWriteOff && isOther && !otherReasonTrimmed) throw new Error("Please specify the reason");
       if (!amount) throw new Error("Please enter an amount");
 
       const creditAmount = parseFloat(amount);
@@ -256,7 +305,7 @@ export default function CreditMemoDialog({
           applied_to_invoice_id: applyToInvoice ? invoice.id : null,
           notes: applyToInvoice
             ? `Credit memo applied to invoice #${invoice.number}`
-            : `Unapplied credit memo (${CREDIT_REASONS.find(r => r.value === reason)?.label})`,
+            : `Unapplied credit memo (${effectiveReasonLabel})`,
           created_by_email: user?.email,
         });
 
@@ -277,9 +326,15 @@ export default function CreditMemoDialog({
           entity_type: "Invoice",
           entity_id: draftId,
           action: "credit_memo",
-          notes: `Credit memo (${CREDIT_REASONS.find(r => r.value === reason)?.label}) for $${creditAmount} — ${applyToInvoice ? `applied to invoice #${invoice.number}` : "unapplied"}`,
+          notes: `Credit memo (${effectiveReasonLabel}) for $${creditAmount} — ${applyToInvoice ? `applied to invoice #${invoice.number}` : "unapplied"}`,
           performed_by: displayActor(user),
         });
+
+        // Auto-note: log the credit memo in the resident's Billing — General notes.
+        await createBillingNote(
+          `Credit memo issued: $${creditAmount.toFixed(2)} on invoice #${invoice.number}. Reason: ${effectiveReasonLabel}.`,
+          invoice.llc_id ?? null,
+        );
       }
     },
     onSuccess: () => {
@@ -292,12 +347,14 @@ export default function CreditMemoDialog({
   });
 
   const handleClose = (isOpen) => {
-    if (!isOpen) { setReason(""); setAmount(""); setMode("credit_memo"); setSelectedProfileId(""); }
+    if (!isOpen) { setReason(""); setOtherReason(""); setAmount(""); setMode("credit_memo"); setSelectedProfileId(""); }
     onOpenChange(isOpen);
   };
 
+  // "Other" requires a free-text write-in before submit is allowed (both modes).
+  const otherReasonMissing = isOther && !otherReasonTrimmed;
   const standaloneSubmitDisabled =
-    !reason || !amount || !selectedProfileId || !resolvedFacilityId || activeProfiles.length === 0;
+    !reason || otherReasonMissing || !amount || !selectedProfileId || !resolvedFacilityId || activeProfiles.length === 0;
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
@@ -389,9 +446,12 @@ export default function CreditMemoDialog({
           )}
 
           {standalone && (
-            <p className="text-xs text-purple-600 bg-purple-50 border border-purple-200 rounded p-2">
-              This issues an account-level credit (not tied to an invoice). It will appear as Available Credit and can be applied to a future invoice.
-            </p>
+            <div className="rounded-md border-2 border-red-400 bg-red-50 p-3 text-red-700">
+              <p className="text-base font-bold">⚠ Account-level credit — NOT tied to any invoice</p>
+              <p className="text-sm font-semibold mt-1">
+                This issues a resident-level credit. It will appear as Available Credit and can be applied to a future invoice — it is NOT applied to any specific invoice.
+              </p>
+            </div>
           )}
 
           {isWriteOff ? (
@@ -411,6 +471,17 @@ export default function CreditMemoDialog({
                   ))}
                 </SelectContent>
               </Select>
+              {isOther && (
+                <div className="mt-2">
+                  <Label>Please specify the reason *</Label>
+                  <Textarea
+                    value={otherReason}
+                    onChange={(e) => setOtherReason(e.target.value)}
+                    placeholder="Please specify the reason"
+                    className="mt-1 h-20"
+                  />
+                </div>
+              )}
             </div>
           )}
 
@@ -441,7 +512,7 @@ export default function CreditMemoDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
             onClick={() => createMutation.mutate()}
-            disabled={createMutation.isPending || (standalone ? standaloneSubmitDisabled : (!isWriteOff && !reason))}
+            disabled={createMutation.isPending || (standalone ? standaloneSubmitDisabled : (!isWriteOff && (!reason || otherReasonMissing)))}
             className={isWriteOff ? "bg-red-600 hover:bg-red-700 text-white" : standalone ? "bg-purple-600 hover:bg-purple-700 text-white" : ""}
           >
             {createMutation.isPending
