@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import PageHeader from "@/components/PageHeader";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import PlacementApprovalControls from "@/components/assessment/PlacementApprovalControls";
+import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle
@@ -19,6 +20,12 @@ export default function PendingApprovals() {
   const [denyingUser, setDenyingUser] = useState(null);
   const [denyReason, setDenyReason] = useState("");
   const [isLoading, setIsLoading] = useState(true);
+
+  // Leads awaiting placement approval (Stage 3 gate).
+  const { data: pendingLeads = [] } = useQuery({
+    queryKey: ["pending-placement-approvals"],
+    queryFn: () => base44.entities.Lead.filter({ approval_status: "pending" }),
+  });
 
   useEffect(() => {
     const loadData = async () => {
@@ -78,7 +85,12 @@ export default function PendingApprovals() {
     return <div className="flex items-center justify-center h-64"><div className="w-8 h-8 border-4 border-slate-200 border-t-slate-800 rounded-full animate-spin"></div></div>;
   }
 
-  const hasApprovals = approvals.length > 0 || pendingUsers.length > 0;
+  const SCREENING_BADGE = {
+    pass: "bg-emerald-100 text-emerald-700",
+    restricted_flagged: "bg-amber-100 text-amber-800",
+    prohibited_hold: "bg-red-100 text-red-700",
+  };
+  const hasApprovals = approvals.length > 0 || pendingUsers.length > 0 || pendingLeads.length > 0;
 
   return (
     <>
@@ -95,6 +107,36 @@ export default function PendingApprovals() {
         </div>
       ) : (
         <div className="space-y-6">
+          {pendingLeads.length > 0 && (
+            <div>
+              <h2 className="text-xl font-semibold mb-4">Pending Placement Approvals</h2>
+              <div className="space-y-4">
+                {pendingLeads.map(lead => (
+                  <Card key={lead.id}>
+                    <CardContent className="pt-6">
+                      <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+                        <div>
+                          <h3 className="font-semibold text-foreground">{lead.first_name} {lead.last_name}</h3>
+                          <div className="flex items-center gap-2 mt-2">
+                            {lead.screening_result && (
+                              <Badge className={`${SCREENING_BADGE[lead.screening_result] || "bg-slate-100 text-slate-700"} border-0`}>
+                                {lead.screening_result.replace(/_/g, " ")}
+                              </Badge>
+                            )}
+                            {lead.approval_requested_by && (
+                              <span className="text-xs text-muted-foreground">Requested by {lead.approval_requested_by}</span>
+                            )}
+                          </div>
+                        </div>
+                        <PlacementApprovalControls lead={lead} />
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            </div>
+          )}
+
           {approvals.length > 0 && (
             <div>
               <h2 className="text-xl font-semibold mb-4">Resident Change Requests</h2>

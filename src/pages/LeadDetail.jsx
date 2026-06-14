@@ -14,6 +14,7 @@ import LeadFormDialog from "@/components/leads/LeadFormDialog";
 import ConvertToResidentDialog from "@/components/leads/ConvertToResidentDialog";
 import SlaChip from "@/components/pipeline/SlaChip";
 import AssessmentSummary from "@/components/assessment/AssessmentSummary";
+import PlacementApprovalControls from "@/components/assessment/PlacementApprovalControls";
 import WorkingUpdateSheet from "@/components/pipeline/WorkingUpdateSheet";
 import PreScreen from "@/components/assessment/PreScreen";
 import ScheduleDialog from "@/components/assessment/ScheduleDialog";
@@ -326,6 +327,9 @@ export default function LeadDetail() {
           <CardHeader className="pb-3"><CardTitle className="text-sm font-medium text-muted-foreground">Placement review</CardTitle></CardHeader>
           <CardContent>
             <AssessmentSummary lead={lead} bare />
+            <div className="mt-3">
+              <PlacementApprovalControls lead={lead} />
+            </div>
           </CardContent>
         </Card>
       )}
