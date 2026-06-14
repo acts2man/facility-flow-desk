@@ -5,7 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
 import { Upload, FileText, Trash2, ExternalLink } from "lucide-react";
@@ -39,6 +39,7 @@ const DOC_TYPE_LABELS = {
   sba:                           "SBA (Statement of Benefits Authorization)",
   recuperative_agreement:        "Recuperative Agreement",
   income_packet:                 "Income Packet (Payee)",
+  calaim_contract:               "CalAIM Contract",
   face_sheet:                    "Face Sheet",
   lic_603_personal_rights:       "LIC 603 Personal Rights",
   lic_621_personal_property:     "LIC 621 Personal Property & Valuables",
@@ -50,36 +51,67 @@ const DOC_TYPE_LABELS = {
   other:                         "Other",
 };
 
-// Ordered keys shown in the Upload dialog dropdown. form_603/form_604 are
+// Grouped keys shown in the Upload dialog dropdown. form_603/form_604 are
 // intentionally omitted — they're semantic duplicates of lic_603/lic_604a
 // (see src/lib/trelloClassifier.js mapping "lic 603" → form_603).
-const DOC_TYPE_OPTIONS = [
-  "lic_602",
-  "lic_603",
-  "lic_625",
-  "lic_603_preplacement",
-  "lic_604a",
-  "insurance_card",
-  "tb_test",
-  "house_rules",
-  "admission_agreement_addendum",
-  "cheema_packet",
-  "rate_justification",
-  "mc_scorecard",
-  "discharge_paperwork",
-  "poi_charity_letter",
-  "loa",
-  "sba",
-  "recuperative_agreement",
-  "face_sheet",
-  "lic_603_personal_rights",
-  "lic_621_personal_property",
-  "lic_9158_telecommunications",
-  "lic_627_emergency_consent",
-  "optional_fees_and_services",
-  "rate_change_addendum",
-  "drivers_license",
-  "other",
+const DOC_TYPE_GROUPS = [
+  {
+    label: "Admission Agreement",
+    options: [
+      "lic_604a",
+      "admission_agreement_addendum",
+      "house_rules",
+      "optional_fees_and_services",
+      "rate_change_addendum",
+    ],
+  },
+  {
+    label: "LIC Forms",
+    options: [
+      "lic_603_preplacement",
+      "lic_603_personal_rights",
+      "lic_603",
+      "lic_621_personal_property",
+      "lic_625",
+      "lic_627_emergency_consent",
+      "lic_9158_telecommunications",
+    ],
+  },
+  {
+    label: "MC Wrap / Conversion Packet",
+    options: [
+      "lic_602",
+      "mc_scorecard",
+      "poi_charity_letter",
+      "rate_justification",
+      "discharge_paperwork",
+    ],
+  },
+  {
+    label: "Agreements / Authorizations",
+    options: [
+      "sba",
+      "recuperative_agreement",
+      "loa",
+      "calaim_contract",
+    ],
+  },
+  {
+    label: "Resident Records",
+    options: [
+      "face_sheet",
+      "insurance_card",
+      "drivers_license",
+      "tb_test",
+    ],
+  },
+  {
+    label: "Other",
+    options: [
+      "cheema_packet",
+      "other",
+    ],
+  },
 ];
 
 const DOC_TYPE_COLORS = {
@@ -110,6 +142,7 @@ const DOC_TYPE_COLORS = {
   optional_fees_and_services:    "bg-orange-100 text-orange-700",
   rate_change_addendum:          "bg-pink-100 text-pink-700",
   drivers_license:               "bg-cyan-100 text-cyan-700",
+  calaim_contract:               "bg-green-100 text-green-700",
   other:                         "bg-gray-100 text-gray-600",
 };
 
@@ -242,8 +275,13 @@ export default function DocumentsSection({ residentId }) {
               <Select value={form.document_type} onValueChange={v => setForm({ ...form, document_type: v })}>
                 <SelectTrigger className="mt-1"><SelectValue placeholder="Select type..." /></SelectTrigger>
                 <SelectContent>
-                  {DOC_TYPE_OPTIONS.map(val => (
-                    <SelectItem key={val} value={val}>{DOC_TYPE_LABELS[val]}</SelectItem>
+                  {DOC_TYPE_GROUPS.map(group => (
+                    <SelectGroup key={group.label}>
+                      <SelectLabel>{group.label}</SelectLabel>
+                      {group.options.map(val => (
+                        <SelectItem key={val} value={val}>{DOC_TYPE_LABELS[val]}</SelectItem>
+                      ))}
+                    </SelectGroup>
                   ))}
                 </SelectContent>
               </Select>
