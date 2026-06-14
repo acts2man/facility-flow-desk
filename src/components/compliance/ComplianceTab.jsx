@@ -1,24 +1,31 @@
-import React from "react";
+import React, { useRef } from "react";
 import LIC602Section from "./LIC602Section";
 import LIC603Section from "./LIC603Section";
 import LIC625Section from "./LIC625Section";
 import WrapPacketSection from "./WrapPacketSection";
+import AdmissionPacketSection from "./AdmissionPacketSection";
 import DocumentsSection from "./DocumentsSection";
 import VerifyNewResidentBanner from "@/components/alerts/VerifyNewResidentBanner";
 import IntakeChecklistSection from "./IntakeChecklistSection";
 
 export default function ComplianceTab({ residentId, onNavigateTab }) {
+  const admissionPacketRef = useRef(null);
+
   // Map a checklist item key to its resolution action (or null = not clickable).
   // insurance/pcp/wrap_packet switch tabs in-page. wrap_packet routes to the
   // Billing tab because Resident.wrap_packet_submitted (what the item reads) is
   // only settable on the Billing tab's WrapPacketSection — the compliance one
   // below is a read-only document view. income -> Billing tab too, where the
-  // charity-secondary IncomeSetupSection lives.
+  // charity-secondary IncomeSetupSection lives. admission_packet scrolls to the
+  // AdmissionPacketSection on this tab (always rendered).
   const handleItemAction = (key) => {
     if (key === "insurance") return () => onNavigateTab?.("insurance");
     if (key === "pcp") return () => onNavigateTab?.("transportation");
     if (key === "wrap_packet") return () => onNavigateTab?.("billing");
     if (key === "income") return () => onNavigateTab?.("billing");
+    if (key === "admission_packet") {
+      return () => admissionPacketRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
     return null;
   };
 
@@ -30,6 +37,9 @@ export default function ComplianceTab({ residentId, onNavigateTab }) {
       <LIC603Section residentId={residentId} />
       <LIC625Section residentId={residentId} />
       <WrapPacketSection residentId={residentId} />
+      <div ref={admissionPacketRef}>
+        <AdmissionPacketSection residentId={residentId} />
+      </div>
       <DocumentsSection residentId={residentId} />
     </div>
   );
