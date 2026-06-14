@@ -147,7 +147,20 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
         }
       }
 
-      const result = await base44.entities.Resident.update(resident.id, data);
+      // Sanitize before update: the raw form sends "" for any unset optional
+      // field, and typed/constrained Postgres columns reject "" (e.g. date
+      // columns, and the resident_placement_type_check constraint). Convert every
+      // empty-string value to null, EXCEPT the required fields (first_name,
+      // last_name, status) which must never be nulled. Same fields are sent
+      // otherwise — this mirrors the create path's `|| null` handling.
+      const REQUIRED_KEYS = new Set(["first_name", "last_name", "status"]);
+      const payload = Object.fromEntries(
+        Object.entries(data).map(([k, v]) =>
+          [k, v === "" && !REQUIRED_KEYS.has(k) ? null : v]
+        )
+      );
+
+      const result = await base44.entities.Resident.update(resident.id, payload);
       // Log status change if it changed
       if (prev !== data.status) {
         await base44.entities.ResidentStatusHistory.create({
