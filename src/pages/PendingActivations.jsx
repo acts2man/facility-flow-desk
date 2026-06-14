@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import PageHeader from "@/components/PageHeader";
 import { AlertCircle, Clock, Zap } from "lucide-react";
+import { getPendingActivationResidents } from "@/lib/pendingActivations";
 
 export default function PendingActivations() {
   const navigate = useNavigate();
@@ -43,18 +44,19 @@ export default function PendingActivations() {
     queryFn: () => base44.entities.Facility.list(),
   });
 
-  // Calculate pending activations with incomplete items
+  // Calculate pending activations with incomplete items.
+  // Membership comes from the shared getPendingActivationResidents predicate
+  // (same source the Compliance Hub card uses); we then build the display rows.
   const pendingActivations = useMemo(() => {
     const bedMap = Object.fromEntries(beds.map(b => [b.id, b]));
     const roomMap = Object.fromEntries(rooms.map(r => [r.id, r]));
     const facilityMap = Object.fromEntries(facilities.map(f => [f.id, f]));
 
-    return residents
+    return getPendingActivationResidents(residents, assignments, billingProfiles)
       .map(resident => {
         const activeAssignment = assignments.find(
           a => a.resident_id === resident.id && a.status === "active"
         );
-        if (!activeAssignment) return null;
 
         const bed = bedMap[activeAssignment.bed_id];
         const room = bed ? roomMap[bed.room_id] : null;
@@ -86,20 +88,6 @@ export default function PendingActivations() {
           activationScore,
           incompleteItems,
         };
-      })
-      .filter(item => {
-        if (!item) return false;
-        // Only show residents who are actually in a "needs activation" state
-        // Valid pre-activation statuses: placed, pending, in_person_complete, decision_pending
-        const PRE_ACTIVATION_STATUSES = ["placed", "pending", "in_person_complete", "decision_pending", "facility_tour"];
-        if (!PRE_ACTIVATION_STATUSES.includes(item.resident.status)) return false;
-        if (item.activationScore >= 100) return false;
-        // Exclude residents who have any active billing profile (wizard complete or imported)
-        const hasActiveBilling = billingProfiles.some(
-          bp => bp.resident_id === item.resident.id && bp.status === "active" && bp.billing_active === true
-        );
-        if (hasActiveBilling) return false;
-        return true;
       })
       .sort((a, b) => b.hoursSinceMoveIn - a.hoursSinceMoveIn);
   }, [residents, assignments, billingProfiles, beds, rooms, facilities]);

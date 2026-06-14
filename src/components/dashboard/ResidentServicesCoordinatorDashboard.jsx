@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import PageHeader from "@/components/PageHeader";
 import MyFollowUpsWidget from "@/components/dashboard/MyFollowUpsWidget";
 import { useIntakeQueue } from "@/hooks/useIntakeQueue";
+import { getPendingActivationResidents } from "@/lib/pendingActivations";
 
 function ptToday() {
   return new Date().toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" });
@@ -81,11 +82,9 @@ export default function ResidentServicesCoordinatorDashboard() {
 
   const residentMap = useMemo(() => Object.fromEntries(residents.map(r => [r.id, r])), [residents]);
 
-  // Pending activations = active residents with no active billing profile.
-  const activeAssignments = assignments.filter(a => a.status === "active");
-  const pendingActivations = activeAssignments.filter(a =>
-    !billingProfiles.some(p => p.resident_id === a.resident_id && p.status === "active")
-  ).length;
+  // Pending activations — shared predicate with the Pending Activations page so
+  // the count matches exactly.
+  const pendingActivations = getPendingActivationResidents(residents, assignments, billingProfiles).length;
 
   // Unified compliance alerts feed: domain === "compliance" + role-visible.
   const complianceAlerts = useMemo(() =>
