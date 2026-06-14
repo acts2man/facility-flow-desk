@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { AlertTriangle, CheckCircle2, XCircle, Clock, Plus, RefreshCw, FileUp, ExternalLink } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
+import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 
 function getExpirationStatus(dateStr) {
   if (!dateStr) return null;
@@ -67,9 +68,20 @@ export default function LIC602Section({ residentId }) {
 
       setUploading(true);
       let document_url;
+      let document_id;
       try {
-        const { file_url } = await base44.integrations.Core.UploadFile({ file: renewForm.file });
-        document_url = file_url;
+        const up = await uploadFileToSupabase(renewForm.file, "uploadResidentDocument", { resident_id: residentId });
+        if (!up.success || !up.file_url) throw new Error(up.error || "Upload returned no URL");
+        document_url = up.file_url;
+        // Also record it as a ResidentDocument so it shows on the Documents tab.
+        const doc = await base44.entities.ResidentDocument.create({
+          resident_id: residentId,
+          document_type: "lic_602",
+          document_name: `LIC 602 — ${renewForm.file.name}`,
+          file_url: document_url,
+          uploaded_at: new Date().toISOString(),
+        });
+        document_id = doc?.id;
       } finally {
         setUploading(false);
       }
@@ -81,6 +93,7 @@ export default function LIC602Section({ residentId }) {
         return base44.entities.LIC602Record.update(latest.id, {
           expiration_date: renewForm.expiration_date,
           document_url,
+          document_id,
           status,
           renewed_at: new Date().toISOString(),
         });
@@ -89,6 +102,7 @@ export default function LIC602Section({ residentId }) {
         resident_id: residentId,
         expiration_date: renewForm.expiration_date,
         document_url,
+        document_id,
         status,
         renewed_at: new Date().toISOString(),
       });
