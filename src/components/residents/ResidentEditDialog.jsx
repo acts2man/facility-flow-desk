@@ -147,7 +147,16 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
         }
       }
 
-      const result = await base44.entities.Resident.update(resident.id, data);
+      // Coerce empty-string date fields to null before updating — Postgres date
+      // columns reject "" ("invalid input syntax for type date"). Mirrors the
+      // create path's `|| null` handling for these same date fields. Same fields
+      // sent as before; only blank dates are sanitized.
+      const payload = {
+        ...data,
+        date_of_birth: data.date_of_birth || null,
+        move_in_date: data.move_in_date || null,
+      };
+      const result = await base44.entities.Resident.update(resident.id, payload);
       // Log status change if it changed
       if (prev !== data.status) {
         await base44.entities.ResidentStatusHistory.create({
