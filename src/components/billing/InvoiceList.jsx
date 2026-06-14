@@ -10,6 +10,10 @@ import { Building2, LayoutList, Layers } from "lucide-react";
 import { format, differenceInDays, parseISO } from "date-fns";
 import { useToast } from "@/components/ui/use-toast";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Textarea } from "@/components/ui/textarea";
+import { Label } from "@/components/ui/label";
+import { useAuth } from "@/lib/AuthContext";
 import InvoiceFormDialog from "./InvoiceFormDialog";
 import CreateLegacyInvoiceDialog from "./CreateLegacyInvoiceDialog";
 import CreditMemoDialog from "./CreditMemoDialog";
@@ -74,6 +78,10 @@ function FacilityTag({ facilityId, facilityMap }) {
 export default function InvoiceList({ residentId, resident, profiles, payerFilter = "all", payerOptions = [], onPayerFilterChange, facilityFilter = "all", facilityOptions = [], onFacilityFilterChange, facilityMap = {}, onLogActivity, onAddPTP }) {
   const qc = useQueryClient();
   const { toast } = useToast();
+  // Author attribution for auto-notes — sourced the same way ResidentNotesTab does.
+  const { actualUser, actualFunctionalRole } = useAuth();
+  const noteAuthorUserId = actualUser?.id ?? null;
+  const noteAuthorRole = actualFunctionalRole ?? null;
   const [invoiceDialogOpen, setInvoiceDialogOpen] = useState(false);
   const [legacyInvoiceOpen, setLegacyInvoiceOpen] = useState(false);
   const [showLegacy, setShowLegacy] = useState(true);
@@ -82,6 +90,9 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
   const [creditMemoInvoice, setCreditMemoInvoice] = useState(null);
   const [creditMemoInitialMode, setCreditMemoInitialMode] = useState("credit_memo");
   const [issueCreditOpen, setIssueCreditOpen] = useState(false);
+  // Void-reason modal: holds the invoice being voided and the typed reason.
+  const [voidTarget, setVoidTarget] = useState(null);
+  const [voidReason, setVoidReason] = useState("");
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
   const [paymentInvoice, setPaymentInvoice] = useState(null);
   const [adjustDialogOpen, setAdjustDialogOpen] = useState(false);
@@ -134,9 +145,30 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
         notes: reason,
         performed_by: displayActor(user),
       });
+
+      // Auto-note: log the void in the resident's Billing — General notes.
+      // Non-blocking: a note failure never undoes the void already written.
+      try {
+        await base44.entities.ResidentNote.create({
+          resident_id: residentId,
+          llc_id: invoice.llc_id ?? null,
+          note_type: "billing_general",
+          body: `Invoice #${invoice.number} voided. Reason: ${reason}.`,
+          author_user_id: noteAuthorUserId,
+          author_role: noteAuthorRole,
+          pinned: false,
+          attachments: [],
+          thread: [],
+        });
+      } catch (noteErr) {
+        console.warn("[InvoiceList] void auto-note failed (non-blocking):", noteErr?.message);
+      }
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
+      qc.invalidateQueries({ queryKey: ["resident-notes", residentId] });
+      setVoidTarget(null);
+      setVoidReason("");
       toast({ title: "Invoice voided" });
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
@@ -373,14 +405,14 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
                     <span className="text-xs text-muted-foreground font-medium">Subtotal: ${group.subtotal.toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
                   </div>
                   <div className="space-y-1.5 pl-1">
-                    {group.invoices.map(inv => <InvoiceRow key={inv.id} inv={inv} facilityMap={facilityMap} pdfLoading={pdfLoading} onViewPDF={handleViewInvoicePDF} availableCredit={availableCredit} residentId={residentId} onEdit={(inv) => { setEditingInvoice(inv); setInvoiceDialogOpen(true); }} onApplyCredit={(inv) => { setApplyCreditInvoice(inv); setApplyCreditOpen(true); }} onAdjust={(inv) => { setAdjustInvoice(inv); setAdjustDialogOpen(true); }} onLogActivity={onLogActivity} onAddPTP={onAddPTP} onPostPayment={(inv) => { setPaymentInvoice(inv); setPaymentDialogOpen(true); }} onWriteOff={(inv) => { setCreditMemoInvoice(inv); setCreditMemoInitialMode("write_off"); setCreditMemoOpen(true); }} onCreditMemo={(inv) => { setCreditMemoInvoice(inv); setCreditMemoInitialMode("credit_memo"); setCreditMemoOpen(true); }} onVoid={(inv) => { const reason = window.prompt("Void reason:"); if (reason !== null) voidMutation.mutate({ invoice: inv, reason }); }} onDelete={(inv) => { if (window.confirm("Delete this invoice?")) deleteMutation.mutate(inv); }} onDiscardDraft={(inv) => { if (window.confirm(`Discard draft invoice ${inv.number}? This cannot be undone.`)) discardDraftMutation.mutate(inv); }} qc={qc} payerAliases={payerAliases} />)}
+                    {group.invoices.map(inv => <InvoiceRow key={inv.id} inv={inv} facilityMap={facilityMap} pdfLoading={pdfLoading} onViewPDF={handleViewInvoicePDF} availableCredit={availableCredit} residentId={residentId} onEdit={(inv) => { setEditingInvoice(inv); setInvoiceDialogOpen(true); }} onApplyCredit={(inv) => { setApplyCreditInvoice(inv); setApplyCreditOpen(true); }} onAdjust={(inv) => { setAdjustInvoice(inv); setAdjustDialogOpen(true); }} onLogActivity={onLogActivity} onAddPTP={onAddPTP} onPostPayment={(inv) => { setPaymentInvoice(inv); setPaymentDialogOpen(true); }} onWriteOff={(inv) => { setCreditMemoInvoice(inv); setCreditMemoInitialMode("write_off"); setCreditMemoOpen(true); }} onCreditMemo={(inv) => { setCreditMemoInvoice(inv); setCreditMemoInitialMode("credit_memo"); setCreditMemoOpen(true); }} onVoid={(inv) => { setVoidTarget(inv); setVoidReason(""); }} onDelete={(inv) => { if (window.confirm("Delete this invoice?")) deleteMutation.mutate(inv); }} onDiscardDraft={(inv) => { if (window.confirm(`Discard draft invoice ${inv.number}? This cannot be undone.`)) discardDraftMutation.mutate(inv); }} qc={qc} payerAliases={payerAliases} />)}
                   </div>
                 </div>
               ))}
             </div>
           ) : (
             <div className="space-y-2">
-              {sorted.map(inv => <InvoiceRow key={inv.id} inv={inv} facilityMap={facilityMap} pdfLoading={pdfLoading} onViewPDF={handleViewInvoicePDF} availableCredit={availableCredit} residentId={residentId} onEdit={(inv) => { setEditingInvoice(inv); setInvoiceDialogOpen(true); }} onApplyCredit={(inv) => { setApplyCreditInvoice(inv); setApplyCreditOpen(true); }} onAdjust={(inv) => { setAdjustInvoice(inv); setAdjustDialogOpen(true); }} onLogActivity={onLogActivity} onAddPTP={onAddPTP} onPostPayment={(inv) => { setPaymentInvoice(inv); setPaymentDialogOpen(true); }} onWriteOff={(inv) => { setCreditMemoInvoice(inv); setCreditMemoInitialMode("write_off"); setCreditMemoOpen(true); }} onCreditMemo={(inv) => { setCreditMemoInvoice(inv); setCreditMemoInitialMode("credit_memo"); setCreditMemoOpen(true); }} onVoid={(inv) => { const reason = window.prompt("Void reason:"); if (reason !== null) voidMutation.mutate({ invoice: inv, reason }); }} onDelete={(inv) => { if (window.confirm("Delete this invoice?")) deleteMutation.mutate(inv); }} onDiscardDraft={(inv) => { if (window.confirm(`Discard draft invoice ${inv.number}? This cannot be undone.`)) discardDraftMutation.mutate(inv); }} qc={qc} payerAliases={payerAliases} />)}
+              {sorted.map(inv => <InvoiceRow key={inv.id} inv={inv} facilityMap={facilityMap} pdfLoading={pdfLoading} onViewPDF={handleViewInvoicePDF} availableCredit={availableCredit} residentId={residentId} onEdit={(inv) => { setEditingInvoice(inv); setInvoiceDialogOpen(true); }} onApplyCredit={(inv) => { setApplyCreditInvoice(inv); setApplyCreditOpen(true); }} onAdjust={(inv) => { setAdjustInvoice(inv); setAdjustDialogOpen(true); }} onLogActivity={onLogActivity} onAddPTP={onAddPTP} onPostPayment={(inv) => { setPaymentInvoice(inv); setPaymentDialogOpen(true); }} onWriteOff={(inv) => { setCreditMemoInvoice(inv); setCreditMemoInitialMode("write_off"); setCreditMemoOpen(true); }} onCreditMemo={(inv) => { setCreditMemoInvoice(inv); setCreditMemoInitialMode("credit_memo"); setCreditMemoOpen(true); }} onVoid={(inv) => { setVoidTarget(inv); setVoidReason(""); }} onDelete={(inv) => { if (window.confirm("Delete this invoice?")) deleteMutation.mutate(inv); }} onDiscardDraft={(inv) => { if (window.confirm(`Discard draft invoice ${inv.number}? This cannot be undone.`)) discardDraftMutation.mutate(inv); }} qc={qc} payerAliases={payerAliases} />)}
             </div>
           )}
         </CardContent>
@@ -391,6 +423,41 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
       <CreateLegacyInvoiceDialog open={legacyInvoiceOpen} onOpenChange={setLegacyInvoiceOpen} residentId={residentId} resident={resident} profiles={profiles} />
       {creditMemoInvoice && <CreditMemoDialog open={creditMemoOpen} onOpenChange={setCreditMemoOpen} invoice={creditMemoInvoice} residentId={residentId} initialMode={creditMemoInitialMode} />}
       <CreditMemoDialog open={issueCreditOpen} onOpenChange={setIssueCreditOpen} invoice={null} residentId={residentId} resident={resident} profiles={profiles} payerAliases={payerAliases} />
+      <Dialog open={!!voidTarget} onOpenChange={(isOpen) => { if (!isOpen) { setVoidTarget(null); setVoidReason(""); } }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Reason for voiding this invoice</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            {voidTarget && (
+              <p className="text-sm text-muted-foreground">
+                Invoice #{voidTarget.number} · Balance: ${(voidTarget.balance || 0).toFixed(2)}
+              </p>
+            )}
+            <div>
+              <Label>Reason *</Label>
+              <Textarea
+                value={voidReason}
+                onChange={(e) => setVoidReason(e.target.value)}
+                placeholder="Why is this invoice being voided?"
+                className="mt-1 h-24"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => { setVoidTarget(null); setVoidReason(""); }}>Cancel</Button>
+            <Button
+              className="bg-orange-600 hover:bg-orange-700 text-white"
+              disabled={!voidReason.trim() || voidMutation.isPending}
+              onClick={() => voidMutation.mutate({ invoice: voidTarget, reason: voidReason.trim() })}
+            >
+              {voidMutation.isPending
+                ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Voiding...</>
+                : "Void Invoice"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {paymentInvoice && <PostPaymentDialog open={paymentDialogOpen} onOpenChange={setPaymentDialogOpen} invoice={paymentInvoice} residentId={residentId} />}
       {adjustInvoice && <AdjustInvoiceDialog open={adjustDialogOpen} onOpenChange={setAdjustDialogOpen} invoice={adjustInvoice} residentId={residentId} />}
       {applyCreditInvoice && <ApplyCreditDialog open={applyCreditOpen} onOpenChange={setApplyCreditOpen} invoice={applyCreditInvoice} unappliedCredits={invoices.filter(i => (i.invoice_type === "credit_memo" || i.status === "credit_memo") && !i.applied_to_invoice_id && i.invoice_type !== "write_off" && i.status !== "write_off")} residentId={residentId} />}
