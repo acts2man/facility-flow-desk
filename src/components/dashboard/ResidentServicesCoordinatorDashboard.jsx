@@ -1,31 +1,45 @@
-import React from "react";
+import React, { useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { Users, ClipboardList, FileText, DollarSign, ChevronRight, AlertTriangle, Building2 } from "lucide-react";
+import { useAuth } from "@/lib/AuthContext";
+import {
+  Users, ClipboardList, FileText, ChevronRight, AlertTriangle, Bell, ShieldCheck,
+  ArrowLeftRight, MessageSquare,
+} from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
 import PageHeader from "@/components/PageHeader";
-import InsuranceAlertsBanner from "@/components/dashboard/InsuranceAlertsBanner";
-import LIC602AlertsBanner from "@/components/dashboard/LIC602AlertsBanner";
-import LIC603AlertsBanner from "@/components/dashboard/LIC603AlertsBanner";
-import LIC625AlertsBanner from "@/components/dashboard/LIC625AlertsBanner";
-import BillingAlertsSection from "@/components/system/BillingAlertsSection";
 import MyFollowUpsWidget from "@/components/dashboard/MyFollowUpsWidget";
+import { useIntakeQueue } from "@/hooks/useIntakeQueue";
 
-function StatCard({ icon: Icon, label, value, accent }) {
-  return (
-    <Card>
+function ptToday() {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" });
+}
+
+const SEVERITY_BADGE = {
+  critical: "bg-red-100 text-red-700",
+  warning: "bg-amber-100 text-amber-700",
+  info: "bg-blue-100 text-blue-700",
+};
+
+// Clickable metric card.
+function StatCard({ icon: Icon, label, value, sub, accent, to }) {
+  const inner = (
+    <Card className={to ? "hover:border-primary/40 transition-colors cursor-pointer h-full" : "h-full"}>
       <CardContent className="p-5 flex items-start gap-4">
         <div className={`p-2.5 rounded-lg ${accent || "bg-primary/10"}`}>
           <Icon className={`w-4 h-4 ${accent ? "text-white" : "text-primary"}`} />
         </div>
-        <div>
+        <div className="min-w-0">
           <p className="text-xs text-muted-foreground mb-1">{label}</p>
-          <p className="text-2xl font-bold text-foreground">{value ?? "—"}</p>
+          <p className="text-2xl font-bold text-foreground leading-none">{value ?? "—"}</p>
+          {sub && <p className="text-xs text-muted-foreground mt-1">{sub}</p>}
         </div>
       </CardContent>
     </Card>
   );
+  return to ? <Link to={to}>{inner}</Link> : inner;
 }
 
 function QuickLink({ label, to, icon: Icon }) {
@@ -40,80 +54,200 @@ function QuickLink({ label, to, icon: Icon }) {
   );
 }
 
-export default function ResidentServicesCoordinatorDashboard({ user }) {
-  const { data: residents = [] }       = useQuery({ queryKey: ["residents", "all"],            queryFn: () => base44.entities.Resident.list() });
-  const { data: assignments = [] }     = useQuery({ queryKey: ["assignments"],          queryFn: () => base44.entities.Assignment.list() });
-  const { data: billingProfiles = [] } = useQuery({ queryKey: ["all-billing-profiles"], queryFn: () => base44.entities.BillingProfile.list() });
-  const { data: systemAlerts = [] }    = useQuery({ queryKey: ["system-alerts-rsc"],   queryFn: () => base44.entities.SystemAlert.filter({ resolved_at: null }) });
+function humanizeType(t) {
+  if (!t) return "Other";
+  return t.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+}
 
+export default function ResidentServicesCoordinatorDashboard() {
+  const { actualUser, functionalRole } = useAuth();
+  const userId = actualUser?.id;
+  const today = ptToday();
+
+  // Shared intake aggregation (same source as the Compliance queue page).
+  const { totalOpenResidents, countsByItemKey, itemSkeleton } = useIntakeQueue("compliance");
+
+  const { data: residents = [] }       = useQuery({ queryKey: ["residents", "all"],         queryFn: () => base44.entities.Resident.list() });
+  const { data: assignments = [] }     = useQuery({ queryKey: ["assignments"],              queryFn: () => base44.entities.Assignment.list() });
+  const { data: billingProfiles = [] } = useQuery({ queryKey: ["all-billing-profiles"],     queryFn: () => base44.entities.BillingProfile.list() });
+  const { data: systemAlerts = [] }    = useQuery({ queryKey: ["system-alerts-rsc"],        queryFn: () => base44.entities.SystemAlert.filter({ resolved_at: null }) });
+
+  // My follow-ups — SAME query MyFollowUpsWidget uses.
+  const { data: followUps = [] } = useQuery({
+    queryKey: ["my-followups", userId],
+    queryFn: () => base44.entities.NoteFollowUp.filter({ assigned_to_user_id: userId, status: "open" }, "due_date", 200),
+    enabled: !!userId,
+  });
+
+  const residentMap = useMemo(() => Object.fromEntries(residents.map(r => [r.id, r])), [residents]);
+
+  // Pending activations = active residents with no active billing profile.
   const activeAssignments = assignments.filter(a => a.status === "active");
-  const activeResidentIds = new Set(activeAssignments.map(a => a.resident_id));
-
-  // Pending activations = active residents with no billing profile
-  const pendingActivations = activeAssignments.filter(a => {
-    return !billingProfiles.some(p => p.resident_id === a.resident_id && p.status === "active");
-  }).length;
-
-  const activationAlerts = systemAlerts.filter(a =>
-    ["activation_incomplete", "cheema_appointment", "wrappacket_incomplete", "mc_notification_pending"].includes(a.alert_type)
+  const pendingActivations = activeAssignments.filter(a =>
+    !billingProfiles.some(p => p.resident_id === a.resident_id && p.status === "active")
   ).length;
+
+  // Unified compliance alerts feed: domain === "compliance" + role-visible.
+  const complianceAlerts = useMemo(() =>
+    systemAlerts.filter(a =>
+      a.alert_domain === "compliance" &&
+      (!a.assigned_role || a.assigned_role === functionalRole)
+    ),
+    [systemAlerts, functionalRole]
+  );
+
+  const alertGroups = useMemo(() => {
+    const groups = {};
+    for (const a of complianceAlerts) {
+      const k = a.alert_type || "other";
+      (groups[k] = groups[k] || []).push(a);
+    }
+    return Object.entries(groups);
+  }, [complianceAlerts]);
+
+  // Follow-up counts (same shape as the widget).
+  const myFollowUps = useMemo(() => (followUps || []).filter(f => !f.deleted_at), [followUps]);
+  const followUpCount = myFollowUps.length;
+  const followUpOverdue = myFollowUps.filter(f => f.due_date && f.due_date < today).length;
 
   return (
     <div>
       <PageHeader
-        title="Resident Services"
-        description="Activation queue, compliance, and billing oversight"
+        title="Compliance Hub"
+        description="Intake compliance, alerts, and your worklist in one place"
       />
 
-      <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">Overview</h2>
+      {/* Workload metrics */}
+      <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">Workload</h2>
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-8">
-        <StatCard icon={Users}         label="Active Residents"       value={activeResidentIds.size} />
-        <StatCard icon={ClipboardList} label="Pending Activations"    value={pendingActivations}  accent={pendingActivations > 0 ? "bg-amber-500" : undefined} />
-        <StatCard icon={AlertTriangle} label="Activation Alerts"      value={activationAlerts}    accent={activationAlerts > 0 ? "bg-red-500" : undefined} />
-        <StatCard icon={DollarSign}    label="Active Billing Profiles" value={billingProfiles.filter(p => p.status === "active").length} />
+        <StatCard
+          icon={ShieldCheck}
+          label="Open compliance items"
+          value={totalOpenResidents}
+          accent={totalOpenResidents > 0 ? "bg-amber-500" : undefined}
+          to="/intake-queue/compliance"
+        />
+        <StatCard
+          icon={AlertTriangle}
+          label="Compliance alerts"
+          value={complianceAlerts.length}
+          accent={complianceAlerts.length > 0 ? "bg-red-500" : undefined}
+          to="/alerts?category=compliance"
+        />
+        <StatCard
+          icon={ClipboardList}
+          label="Pending activations"
+          value={pendingActivations}
+          accent={pendingActivations > 0 ? "bg-amber-500" : undefined}
+          to="/pending-activations"
+        />
+        <StatCard
+          icon={Bell}
+          label="My follow-ups"
+          value={followUpCount}
+          sub={followUpOverdue > 0 ? `${followUpOverdue} overdue` : undefined}
+          accent={followUpOverdue > 0 ? "bg-red-500" : undefined}
+        />
       </div>
 
-      {/* Priority queue link */}
-      <div className="mb-8 p-4 rounded-lg border-2 border-primary/30 bg-primary/5 flex items-center justify-between">
-        <div>
-          <p className="font-semibold text-foreground">Pending Activations Queue</p>
-          <p className="text-sm text-muted-foreground">Residents placed but not yet fully activated</p>
-        </div>
-        <Link to="/pending-activations">
-          <button className="px-4 py-2 bg-primary text-primary-foreground rounded-md text-sm font-medium hover:bg-primary/90 transition-colors">
-            View Queue →
-          </button>
+      {/* Compliance queue preview — workload by item type */}
+      <div className="flex items-center justify-between mb-3">
+        <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider">Compliance Queue</h2>
+        <Link to="/intake-queue/compliance" className="text-xs text-primary hover:underline flex items-center gap-0.5">
+          View full queue <ChevronRight className="w-3 h-3" />
         </Link>
       </div>
-
-      {/* Compliance Alerts */}
-      <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">Compliance Alerts</h2>
-      <div className="mb-6">
-        <InsuranceAlertsBanner />
-        <LIC602AlertsBanner />
-        <LIC603AlertsBanner />
-        <LIC625AlertsBanner />
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mb-8">
+        {itemSkeleton.map(it => (
+          <Link key={it.key} to="/intake-queue/compliance">
+            <Card className="hover:border-primary/40 transition-colors h-full">
+              <CardContent className="p-3">
+                <p className="text-xs text-muted-foreground truncate" title={it.label}>{it.label}</p>
+                <p className="text-2xl font-bold">{countsByItemKey[it.key] || 0}</p>
+              </CardContent>
+            </Card>
+          </Link>
+        ))}
       </div>
 
-      {/* Billing Alerts */}
-      <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">Billing Alerts</h2>
+      {/* Unified compliance alerts feed */}
+      <div className="flex items-center justify-between mb-3">
+        <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider">Compliance Alerts</h2>
+        <Link to="/alerts?category=compliance" className="text-xs text-primary hover:underline flex items-center gap-0.5">
+          View all <ChevronRight className="w-3 h-3" />
+        </Link>
+      </div>
       <div className="mb-8">
-        <BillingAlertsSection />
+        {complianceAlerts.length === 0 ? (
+          <Card className="border-emerald-200 bg-emerald-50">
+            <CardContent className="p-6 text-center text-sm font-semibold text-emerald-700">
+              All clear — no open compliance alerts
+            </CardContent>
+          </Card>
+        ) : (
+          <div className="space-y-4">
+            {alertGroups.map(([type, alerts]) => (
+              <Card key={type}>
+                <CardContent className="p-3">
+                  <div className="flex items-center gap-2 mb-2">
+                    <p className="text-sm font-bold">{humanizeType(type)}</p>
+                    <Badge className="bg-muted text-muted-foreground border-0">{alerts.length}</Badge>
+                  </div>
+                  <div className="space-y-1.5">
+                    {alerts.slice(0, 5).map(a => {
+                      const resident = a.resident_id ? residentMap[a.resident_id] : null;
+                      const Row = (
+                        <div className="flex items-start justify-between gap-2 py-1.5 px-2 rounded bg-muted/40 text-xs">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-semibold text-foreground">{a.title || humanizeType(a.alert_type)}</span>
+                              <Badge className={`text-[10px] border-0 ${SEVERITY_BADGE[a.severity] || "bg-gray-100 text-gray-700"}`}>
+                                {a.severity || "info"}
+                              </Badge>
+                            </div>
+                            {a.description && <p className="text-muted-foreground mt-0.5 line-clamp-1">{a.description}</p>}
+                            {resident && (
+                              <p className="text-muted-foreground mt-0.5">{resident.first_name} {resident.last_name}</p>
+                            )}
+                          </div>
+                          <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0 mt-0.5" />
+                        </div>
+                      );
+                      return a.action_url ? (
+                        <Link key={a.id} to={a.action_url} className="block hover:bg-muted rounded">{Row}</Link>
+                      ) : (
+                        <div key={a.id}>{Row}</div>
+                      );
+                    })}
+                    {alerts.length > 5 && (
+                      <Link to="/alerts?category=compliance" className="text-xs text-primary hover:underline">
+                        + {alerts.length - 5} more
+                      </Link>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Quick Links */}
+      {/* My follow-ups widget */}
+      <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">My Follow-ups</h2>
+      <div className="mb-8">
+        <MyFollowUpsWidget />
+      </div>
+
+      {/* Quick Links — compliance-relevant only */}
       <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">Quick Access</h2>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         {[
-          { label: "Pending Activations",  to: "/pending-activations",    icon: ClipboardList },
-          { label: "Residents",            to: "/residents",              icon: Users },
-          { label: "Billing Profiles",     to: "/billing-profiles",       icon: DollarSign },
-          { label: "Collections",          to: "/finance-collections",    icon: AlertTriangle },
-          { label: "Revenue Ledger",       to: "/finance-revenue",        icon: DollarSign },
-          { label: "Care Homes",           to: "/care-home",              icon: Building2 },
-          { label: "Invoice Automation",   to: "/invoice-automation",     icon: FileText },
-          { label: "Documents",            to: "/documents",              icon: FileText },
-          { label: "Finance Dashboard",    to: "/finance-dashboard",      icon: DollarSign },
+          { label: "Residents",            to: "/residents",           icon: Users },
+          { label: "Documents",            to: "/documents",           icon: FileText },
+          { label: "Pending Activations",  to: "/pending-activations", icon: ClipboardList },
+          { label: "Roster",               to: "/roster",              icon: ClipboardList },
+          { label: "Transfers",            to: "/transfers",           icon: ArrowLeftRight },
+          { label: "Communications",       to: "/communications",      icon: MessageSquare },
         ].map(item => <QuickLink key={item.to} {...item} />)}
       </div>
     </div>
