@@ -55,7 +55,7 @@ async function notifyApprovers(lead) {
   }
 }
 
-async function resolveApprovalAlerts(lead) {
+export async function resolveApprovalAlerts(lead) {
   const now = new Date().toISOString();
   // Prefix (no trailing colon) clears the current single alert AND any older
   // per-role rows (placement_approval:<lead_id>:<role>).
