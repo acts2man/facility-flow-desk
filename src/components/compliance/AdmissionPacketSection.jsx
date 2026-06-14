@@ -54,6 +54,12 @@ export default function AdmissionPacketSection({ residentId }) {
   });
   const primaryProfile = getPrimaryProfile(profiles, payerAliases);
   const primaryAlias = aliasForProfile(primaryProfile, payerAliases);
+
+  // Applicability gate — same as the engine item: exclude legacy imports
+  // (the ~200 imported existing residents). Decided off the resolved primary
+  // profile's activation_mode, so the section only shows for new admissions.
+  if (primaryProfile?.activation_mode === "existing_resident_import") return null;
+
   const variantLabel = isPrivatePayFull(primaryAlias) ? "Private Pay" : "Program-Funded";
 
   const presentTypes = new Set(documents.map(d => d.document_type));
