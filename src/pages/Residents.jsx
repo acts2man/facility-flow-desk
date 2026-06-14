@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Users, Plus, Pencil, Trash2, User, ChevronUp, ChevronDown, ChevronsUpDown } from "lucide-react";
+import { Users, Plus, Pencil, Trash2, User, ChevronUp, ChevronDown, ChevronsUpDown, Home, BedDouble } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { useReturnTo } from "@/hooks/useReturnTo";
 import { Button } from "@/components/ui/button";
@@ -30,6 +30,8 @@ export default function Residents() {
   const [deleteId, setDeleteId] = useState(null);
   const [sortColumn, setSortColumn] = useState(null);
   const [sortDirection, setSortDirection] = useState("asc");
+  // Category filter: "all" | "main" (care homes) | "bed_lease". Default "all".
+  const [categoryFilter, setCategoryFilter] = useState("all");
   const qc = useQueryClient();
   const { toast } = useToast();
 
@@ -118,6 +120,31 @@ export default function Residents() {
       }
     });
   }, [residents, sortColumn, sortDirection, getResidentFacility, allAssignments]);
+
+  // Each resident's category is the facility_type of their assigned facility
+  // (derived via Assignment → Bed → Room → Facility). No facility → null.
+  const getResidentCategory = React.useCallback((residentId) => {
+    const f = getResidentFacility(residentId);
+    return f?.facility_type || null;
+  }, [getResidentFacility]);
+
+  // Summary counts always reflect the FULL directory, regardless of the active filter.
+  const summaryCounts = useMemo(() => {
+    let careHome = 0;
+    let bedLease = 0;
+    for (const r of residents) {
+      const cat = getResidentCategory(r.id);
+      if (cat === "main") careHome += 1;
+      else if (cat === "bed_lease") bedLease += 1;
+    }
+    return { total: residents.length, careHome, bedLease };
+  }, [residents, getResidentCategory]);
+
+  // Apply the category filter to the sorted rows shown in the table.
+  const visibleResidents = useMemo(() => {
+    if (categoryFilter === "all") return sortedResidents;
+    return sortedResidents.filter((r) => getResidentCategory(r.id) === categoryFilter);
+  }, [sortedResidents, categoryFilter, getResidentCategory]);
 
   const ResidentPhoto = ({ resident }) => {
     return (
@@ -212,6 +239,49 @@ export default function Residents() {
 
       <p className="text-sm text-muted-foreground -mt-4 mb-6">Tip: click a column header to sort — click again to reverse.</p>
 
+      {/* Summary bar — counts always reflect the full directory, regardless of the active filter */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+        {[
+          { key: "total", icon: Users, label: "Total Residents", value: summaryCounts.total },
+          { key: "main", icon: Home, label: "Care Home Residents", value: summaryCounts.careHome },
+          { key: "bed_lease", icon: BedDouble, label: "Bed Lease Residents", value: summaryCounts.bedLease },
+        ].map(({ key, icon: Icon, label, value }) => (
+          <Card key={key}>
+            <CardContent className="flex items-center gap-3 p-3">
+              <div className="w-9 h-9 rounded-md bg-muted flex items-center justify-center flex-shrink-0">
+                <Icon className="w-4 h-4 text-muted-foreground" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs text-muted-foreground truncate">{label}</div>
+                <div className="text-xl font-semibold leading-tight">{value}</div>
+              </div>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+
+      {/* Category filter — narrows the table only; summary counts stay fixed */}
+      <div className="inline-flex rounded-md border bg-muted/40 p-0.5 mb-4">
+        {[
+          { value: "all", label: "All" },
+          { value: "main", label: "Care Homes" },
+          { value: "bed_lease", label: "Bed Lease" },
+        ].map(({ value, label }) => (
+          <button
+            key={value}
+            type="button"
+            onClick={() => setCategoryFilter(value)}
+            className={`px-3 py-1.5 text-sm rounded-[5px] transition-colors ${
+              categoryFilter === value
+                ? "bg-background shadow-sm font-medium text-foreground"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       <Card>
         <CardContent className="p-0">
           {isLoading ? (
@@ -230,7 +300,7 @@ export default function Residents() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {sortedResidents.map((r) => (
+                {visibleResidents.map((r) => (
                   <TableRow key={r.id}>
                     <TableCell className="font-medium">
                       <div className="flex items-center gap-3">
