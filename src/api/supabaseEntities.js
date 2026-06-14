@@ -213,6 +213,9 @@ const KNOWN_TABLES = new Set([
   // created_date as a rendered property, so no exposeCreatedDate entry is needed.
   "promise_to_pay",
   "billing_exception",
+  // PNI / resident trust ledger — per-resident personal-needs transactions
+  // (deposits in, purchases out). PniTransaction snake_cases to this name.
+  "pni_transaction",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
@@ -372,6 +375,9 @@ const ENTITY_FIELD_MAP = {
   // "-created_date", 200) and the UI reads activity.created_date / created_by;
   // the column is created_at. Expose created_date on read.
   insurance_workflow_activity: exposeCreatedDate,
+  // PNI ledger: the PNI tab sorts/reads by created_date; the column is
+  // created_at. Expose created_date on read.
+  pni_transaction: exposeCreatedDate,
   user_profile: {
     mapWrite(data) {
       const out = { ...(data || {}) };
