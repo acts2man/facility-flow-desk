@@ -51,36 +51,67 @@ const DOC_TYPE_LABELS = {
   other:                         "Other",
 };
 
-// Ordered keys shown in the Upload dialog dropdown. form_603/form_604 are
+// Grouped keys shown in the Upload dialog dropdown. form_603/form_604 are
 // intentionally omitted — they're semantic duplicates of lic_603/lic_604a
 // (see src/lib/trelloClassifier.js mapping "lic 603" → form_603).
-const DOC_TYPE_OPTIONS = [
-  "lic_602",
-  "lic_603",
-  "lic_625",
-  "lic_603_preplacement",
-  "lic_604a",
-  "insurance_card",
-  "tb_test",
-  "house_rules",
-  "admission_agreement_addendum",
-  "cheema_packet",
-  "rate_justification",
-  "mc_scorecard",
-  "discharge_paperwork",
-  "poi_charity_letter",
-  "loa",
-  "sba",
-  "recuperative_agreement",
-  "face_sheet",
-  "lic_603_personal_rights",
-  "lic_621_personal_property",
-  "lic_9158_telecommunications",
-  "lic_627_emergency_consent",
-  "optional_fees_and_services",
-  "rate_change_addendum",
-  "drivers_license",
-  "other",
+const DOC_TYPE_GROUPS = [
+  {
+    label: "Admission Agreement",
+    options: [
+      "lic_604a",
+      "admission_agreement_addendum",
+      "house_rules",
+      "optional_fees_and_services",
+      "rate_change_addendum",
+    ],
+  },
+  {
+    label: "LIC Forms",
+    options: [
+      "lic_603_preplacement",
+      "lic_603_personal_rights",
+      "lic_603",
+      "lic_621_personal_property",
+      "lic_625",
+      "lic_627_emergency_consent",
+      "lic_9158_telecommunications",
+    ],
+  },
+  {
+    label: "MC Wrap / Conversion Packet",
+    options: [
+      "lic_602",
+      "mc_scorecard",
+      "poi_charity_letter",
+      "rate_justification",
+      "discharge_paperwork",
+    ],
+  },
+  {
+    label: "Agreements / Authorizations",
+    options: [
+      "sba",
+      "recuperative_agreement",
+      "loa",
+      "calaim_contract",
+    ],
+  },
+  {
+    label: "Resident Records",
+    options: [
+      "face_sheet",
+      "insurance_card",
+      "drivers_license",
+      "tb_test",
+    ],
+  },
+  {
+    label: "Other",
+    options: [
+      "cheema_packet",
+      "other",
+    ],
+  },
 ];
 
 const DOC_TYPE_COLORS = {
