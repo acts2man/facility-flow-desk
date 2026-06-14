@@ -28,6 +28,14 @@ const RD_TYPE_LABELS = {
   loa:                           "LOA / Authorization",
   sba:                           "SBA (Statement of Benefits Authorization)",
   recuperative_agreement:        "Recuperative Agreement",
+  face_sheet:                    "Face Sheet",
+  lic_603_personal_rights:       "LIC 603 Personal Rights",
+  lic_621_personal_property:     "LIC 621 Personal Property & Valuables",
+  lic_9158_telecommunications:   "LIC 9158 Telecommunications Device Notification",
+  lic_627_emergency_consent:     "LIC 627 Consent For Emergency Medical Treatment",
+  optional_fees_and_services:    "Optional Fees and Services",
+  rate_change_addendum:          "Rate Change Addendum",
+  drivers_license:               "Driver's License/ID Card",
   other:                         "Other",
 };
 
