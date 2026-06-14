@@ -142,6 +142,7 @@ const DOC_TYPE_COLORS = {
   optional_fees_and_services:    "bg-orange-100 text-orange-700",
   rate_change_addendum:          "bg-pink-100 text-pink-700",
   drivers_license:               "bg-cyan-100 text-cyan-700",
+  calaim_contract:               "bg-green-100 text-green-700",
   other:                         "bg-gray-100 text-gray-600",
 };
 
