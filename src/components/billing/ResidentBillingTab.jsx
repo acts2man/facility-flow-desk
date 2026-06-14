@@ -15,6 +15,7 @@ import IncomeSetupSection from "./IncomeSetupSection";
 import DischargePendingBanner from "./DischargePendingBanner";
 import ResidentCollectionsTab from "./ResidentCollectionsTab";
 import BillingActivityTab from "./BillingActivityTab";
+import PniTab from "./PniTab";
 import VerifyNewResidentBanner from "@/components/alerts/VerifyNewResidentBanner";
 import IntakeChecklistSection from "@/components/compliance/IntakeChecklistSection";
 import { format, parseISO } from "date-fns";
@@ -262,6 +263,7 @@ export default function ResidentBillingTab({ resident }) {
           <TabsTrigger value="statements">Statements</TabsTrigger>
           <TabsTrigger value="activity">Billing Activity</TabsTrigger>
           <TabsTrigger value="collections">Collections</TabsTrigger>
+          <TabsTrigger value="pni">PNI</TabsTrigger>
           <TabsTrigger value="audit">Audit Trail</TabsTrigger>
           <TabsTrigger value="holds">Hold History</TabsTrigger>
         </TabsList>
@@ -332,6 +334,10 @@ export default function ResidentBillingTab({ resident }) {
 
         <TabsContent value="audit" className="mt-4">
           <BillingAuditTrail residentId={residentId} />
+        </TabsContent>
+
+        <TabsContent value="pni" className="mt-4">
+          <PniTab residentId={residentId} resident={resident} />
         </TabsContent>
 
         <TabsContent value="holds" className="mt-4">
