@@ -90,7 +90,12 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
         notes: notes || undefined,
         ...(isPurchase
           ? { receipt_url: receiptUrl }
-          : { source_name: sourceName || undefined, reference_number: referenceNumber || undefined }),
+          : {
+              source_name: sourceName || undefined,
+              reference_number: referenceNumber || undefined,
+              // Optional check image for deposits — stored in the same field.
+              receipt_url: receiptUrl || undefined,
+            }),
         created_by_email: actualUser?.email ?? null,
       });
     },
@@ -173,6 +178,39 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
                   className="mt-1.5"
                 />
               </div>
+              {/* Optional check image — does NOT block submit */}
+              <div>
+                <Label>Check image</Label>
+                {receiptUrl ? (
+                  <div className="flex items-center gap-2 p-2 mt-1.5 bg-muted/40 rounded-md border text-xs">
+                    <FileText className="w-4 h-4 text-muted-foreground" />
+                    <span className="flex-1 truncate">{receiptName || "Image attached"}</span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="h-6 w-6"
+                      onClick={() => { setReceiptUrl(""); setReceiptName(""); }}
+                    >
+                      <X className="w-3 h-3" />
+                    </Button>
+                  </div>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="mt-1.5 w-full text-xs"
+                    disabled={uploading}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    {uploading
+                      ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Uploading...</>
+                      : <><Paperclip className="w-3.5 h-3.5 mr-1.5" />Attach Check Image</>}
+                  </Button>
+                )}
+                <p className="text-xs text-muted-foreground mt-1">Optional — photo or scan of the PNI check.</p>
+              </div>
             </>
           )}
 
@@ -208,18 +246,21 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
                     : <><Paperclip className="w-3.5 h-3.5 mr-1.5" />Attach Receipt</>}
                 </Button>
               )}
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*,.pdf"
-                className="hidden"
-                onChange={handleReceipt}
-              />
               {!receiptUrl && (
                 <p className="text-xs text-amber-600 mt-1">A receipt is required to record a purchase.</p>
               )}
             </div>
           )}
+
+          {/* Shared hidden file input — used by both the deposit check image
+              and the purchase receipt upload buttons. */}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*,.pdf"
+            className="hidden"
+            onChange={handleReceipt}
+          />
 
           {/* Notes */}
           <div>
