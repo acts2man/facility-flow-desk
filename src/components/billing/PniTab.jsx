@@ -134,14 +134,14 @@ export default function PniTab({ residentId, resident }) {
                         </td>
                         <td className="py-2 pr-3 text-right whitespace-nowrap">{USD.format(t.runningBalance ?? 0)}</td>
                         <td className="py-2">
-                          {!isDeposit && t.receipt_url ? (
+                          {t.receipt_url ? (
                             <a
                               href={t.receipt_url}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="inline-flex items-center gap-1 text-primary hover:underline text-xs"
                             >
-                              <ExternalLink className="w-3 h-3" />View
+                              <ExternalLink className="w-3 h-3" />{isDeposit ? "Check" : "Receipt"}
                             </a>
                           ) : (
                             <span className="text-muted-foreground text-xs">—</span>
