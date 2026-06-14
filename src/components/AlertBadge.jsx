@@ -71,7 +71,14 @@ export default function AlertBadge({ category = null, showZero = false }) {
       if (category) queryFilter.alert_domain = category;
       const all = await base44.entities.SystemAlert.filter(queryFilter);
       if (isAdmin) return all;
-      return all.filter(a => !a.assigned_role || a.assigned_role === functionalRole);
+      return all.filter(a => {
+        // Placement-approval alerts are visible only to the approver roles
+        // (Home Director / Executive Director) + admin (handled above).
+        if (a.alert_type === "placement_approval") {
+          return functionalRole === "home_director" || functionalRole === "executive_director";
+        }
+        return !a.assigned_role || a.assigned_role === functionalRole;
+      });
     },
     staleTime: 5000,
   });

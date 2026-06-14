@@ -26,39 +26,40 @@ export function useIsPlacementOverrider() {
   return user?.role === "admin" || user?.role === "app_builder";
 }
 
-// Create/resolve the SystemAlerts that notify approvers of a pending placement.
-// Best-effort: failures are logged but never block the core approval write.
+// Create/resolve the SystemAlert that notifies approvers of a pending placement.
+// One alert per lead (assigned_role=null, scoped to approvers + admins in the
+// Alert Center / badge). Best-effort: failures are logged but never block the
+// core approval write.
 async function notifyApprovers(lead) {
   const fullName = [lead.first_name, lead.last_name].filter(Boolean).join(" ") || "Lead";
   const now = new Date().toISOString();
-  for (const role of APPROVER_ROLES) {
-    const contextKey = `placement_approval:${lead.id}:${role}`;
-    try {
-      const existing = await base44.entities.SystemAlert.filter({ context_key: contextKey, resolved_at: null });
-      if (existing && existing.length > 0) continue; // idempotent
-      await base44.entities.SystemAlert.create({
-        alert_type: "placement_approval",
-        alert_domain: "placement",
-        severity: "warning",
-        assigned_role: role,
-        title: `Placement approval needed: ${fullName}`,
-        description: `Screening: ${lead.screening_result || "n/a"}. Review and approve or deny placement.`,
-        action_url: `/leads/${lead.id}`,
-        context_key: contextKey,
-        triggered_at: now,
-        triggered_by_action: "placement_submit_for_approval",
-        resolved_at: null,
-        resident_id: null,
-      });
-    } catch (err) {
-      console.error("notifyApprovers (placement) failed:", err);
-    }
+  const contextKey = `placement_approval:${lead.id}`;
+  try {
+    const existing = await base44.entities.SystemAlert.filter({ context_key: contextKey, resolved_at: null });
+    if (existing && existing.length > 0) return; // idempotent
+    await base44.entities.SystemAlert.create({
+      alert_type: "placement_approval",
+      alert_domain: "placement",
+      severity: "warning",
+      assigned_role: null,
+      title: `Placement approval needed: ${fullName}`,
+      description: `Screening: ${lead.screening_result || "n/a"}. Review and approve or deny placement.`,
+      action_url: `/leads/${lead.id}`,
+      context_key: contextKey,
+      triggered_at: now,
+      triggered_by_action: "placement_submit_for_approval",
+      resolved_at: null,
+    });
+  } catch (err) {
+    console.error("notifyApprovers (placement) failed:", err);
   }
 }
 
 async function resolveApprovalAlerts(lead) {
   const now = new Date().toISOString();
-  const prefix = `placement_approval:${lead.id}:`;
+  // Prefix (no trailing colon) clears the current single alert AND any older
+  // per-role rows (placement_approval:<lead_id>:<role>).
+  const prefix = `placement_approval:${lead.id}`;
   try {
     const open = await base44.entities.SystemAlert.filter({ alert_type: "placement_approval", resolved_at: null });
     const mine = (open || []).filter((a) => String(a.context_key || "").startsWith(prefix));
