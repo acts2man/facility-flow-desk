@@ -186,7 +186,6 @@ function PTPDialog({ residentId, payerAliases, existingPTP, onClose }) {
             facility_id: resident?.assigned_facility_id || undefined,
             status: "active",
             balance_due: parseFloat(form.amount),
-            amount_owed: parseFloat(form.amount),
           });
         }
         await base44.entities.PromiseToPay.create({
