@@ -102,6 +102,14 @@ const DOC_TYPE_COLORS = {
   loa:                           "bg-emerald-100 text-emerald-700",
   sba:                           "bg-rose-100 text-rose-700",
   recuperative_agreement:        "bg-slate-100 text-slate-700",
+  face_sheet:                    "bg-amber-100 text-amber-700",
+  lic_603_personal_rights:       "bg-indigo-100 text-indigo-700",
+  lic_621_personal_property:     "bg-teal-100 text-teal-700",
+  lic_9158_telecommunications:   "bg-violet-100 text-violet-700",
+  lic_627_emergency_consent:     "bg-red-100 text-red-700",
+  optional_fees_and_services:    "bg-orange-100 text-orange-700",
+  rate_change_addendum:          "bg-pink-100 text-pink-700",
+  drivers_license:               "bg-cyan-100 text-cyan-700",
   other:                         "bg-gray-100 text-gray-600",
 };
 
