@@ -13,6 +13,7 @@ import { format } from "date-fns";
 import LeadFormDialog from "@/components/leads/LeadFormDialog";
 import ConvertToResidentDialog from "@/components/leads/ConvertToResidentDialog";
 import SlaChip from "@/components/pipeline/SlaChip";
+import AssessmentSummary from "@/components/assessment/AssessmentSummary";
 import WorkingUpdateSheet from "@/components/pipeline/WorkingUpdateSheet";
 import PreScreen from "@/components/assessment/PreScreen";
 import ScheduleDialog from "@/components/assessment/ScheduleDialog";
@@ -317,6 +318,16 @@ export default function LeadDetail() {
             onDecision={() => setDecisionOpen(true)}
           />
         </div>
+      )}
+
+      {/* Placement review — shown once pre-assessment screening is done */}
+      {lead.screening_result && (
+        <Card className="mb-4">
+          <CardHeader className="pb-3"><CardTitle className="text-sm font-medium text-muted-foreground">Placement review</CardTitle></CardHeader>
+          <CardContent>
+            <AssessmentSummary lead={lead} bare />
+          </CardContent>
+        </Card>
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
