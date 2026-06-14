@@ -1,8 +1,8 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { format, parseISO, addDays } from "date-fns";
+import { parseISO, addDays } from "date-fns";
 import { computeNextInvoiceDate } from "@/lib/computeNextInvoiceDate";
 import { computeNextInvoiceDateFromStart, payTermsStringFromDays, CANONICAL_TO_BILLING_TYPE } from "@/lib/billingProfileDefaults";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
@@ -842,7 +842,7 @@ function ActivationWizardBody() {
         });
         await base44.entities.SystemAlert.create({
           alert_type: 'rsc_verify_new_resident_setup',
-          alert_domain: 'placement',
+          alert_domain: 'compliance',
           assigned_role: 'resident_services_coordinator',
           severity: 'warning',
           escalation_status: 'none',
