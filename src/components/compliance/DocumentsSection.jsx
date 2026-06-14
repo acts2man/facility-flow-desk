@@ -71,6 +71,14 @@ const DOC_TYPE_OPTIONS = [
   "loa",
   "sba",
   "recuperative_agreement",
+  "face_sheet",
+  "lic_603_personal_rights",
+  "lic_621_personal_property",
+  "lic_9158_telecommunications",
+  "lic_627_emergency_consent",
+  "optional_fees_and_services",
+  "rate_change_addendum",
+  "drivers_license",
   "other",
 ];
 
