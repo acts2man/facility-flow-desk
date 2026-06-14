@@ -644,7 +644,7 @@ export default function AlertCenter() {
                                   size="sm"
                                   variant="outline"
                                   className="h-6 text-[11px] flex-shrink-0"
-                                  onClick={(e) => { e.stopPropagation(); setPendingResolveAlert(alert); setConfirmResolveOpen(true); }}
+                                  onClick={(e) => { e.stopPropagation(); onRowActivate(alert); }}
                                   disabled={resolveMutation.isPending}
                                 >
                                   Resolve
