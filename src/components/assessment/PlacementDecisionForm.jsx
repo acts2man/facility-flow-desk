@@ -11,7 +11,6 @@ import { useToast } from "@/components/ui/use-toast";
 import { AlertTriangle } from "lucide-react";
 import { useActor } from "@/hooks/useActor";
 import AssessmentSummary from "@/components/assessment/AssessmentSummary";
-import { useIsPlacementOverrider } from "@/components/assessment/PlacementApprovalControls";
 
 const ACCEPT_REASONS = {
   good_fit: "Good fit",
@@ -62,11 +61,10 @@ export default function PlacementDecisionForm({ open, onOpenChange, leadId, lead
   const isDeclined = form.decision === "not_accepted";
   const needsOther = (isAccepted && form.accept_reason === "other") || (isDeclined && form.not_accepted_reason === "other");
 
-  // Acceptance requires approval first; only platform admin/builder may override.
-  const canOverride = useIsPlacementOverrider();
+  // Acceptance is allowed ONLY when the lead is approved — no override, for any
+  // user. Decline is always allowed.
   const approved = lead?.approval_status === "approved";
-  const isOverride = isAccepted && !approved && canOverride;
-  const blockAccept = isAccepted && !approved && !canOverride;
+  const blockAccept = isAccepted && !approved;
 
   const canSubmit =
     !!form.decision &&
@@ -92,10 +90,7 @@ export default function PlacementDecisionForm({ open, onOpenChange, leadId, lead
 
       const actor = { lead_id: leadId, actor_user_id: actorUserId, actor_role: actorRole, occurred_at: now };
       if (form.decision === "accepted") {
-        const detail = [
-          (form.notes || "").trim(),
-          isOverride ? "(accepted without prior approval — manager override)" : "",
-        ].filter(Boolean).join(" ") || null;
+        const detail = (form.notes || "").trim() || null;
         await base44.entities.Lead.update(leadId, {
           status: "placed", stage_entered_at: now, last_activity_at: now, snooze_until: null,
         });
@@ -212,12 +207,6 @@ export default function PlacementDecisionForm({ open, onOpenChange, leadId, lead
             <div className="flex items-start gap-2 rounded-md bg-red-50 text-red-700 px-2.5 py-1.5 text-xs">
               <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
               <span>Needs management approval before placement — submit for approval first.</span>
-            </div>
-          )}
-          {isOverride && (
-            <div className="flex items-start gap-2 rounded-md bg-amber-50 text-amber-800 px-2.5 py-1.5 text-xs">
-              <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-              <span>Not yet approved — accepting will be recorded as a manager override.</span>
             </div>
           )}
         </div>
