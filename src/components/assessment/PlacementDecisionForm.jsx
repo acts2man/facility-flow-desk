@@ -11,7 +11,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { AlertTriangle } from "lucide-react";
 import { useActor } from "@/hooks/useActor";
 import AssessmentSummary from "@/components/assessment/AssessmentSummary";
-import { useIsPlacementApprover } from "@/components/assessment/PlacementApprovalControls";
+import { useIsPlacementOverrider } from "@/components/assessment/PlacementApprovalControls";
 
 const ACCEPT_REASONS = {
   good_fit: "Good fit",
@@ -62,11 +62,11 @@ export default function PlacementDecisionForm({ open, onOpenChange, leadId, lead
   const isDeclined = form.decision === "not_accepted";
   const needsOther = (isAccepted && form.accept_reason === "other") || (isDeclined && form.not_accepted_reason === "other");
 
-  // Acceptance requires management approval first; a manager/admin may override.
-  const isApprover = useIsPlacementApprover();
+  // Acceptance requires approval first; only platform admin/builder may override.
+  const canOverride = useIsPlacementOverrider();
   const approved = lead?.approval_status === "approved";
-  const isOverride = isAccepted && !approved && isApprover;
-  const blockAccept = isAccepted && !approved && !isApprover;
+  const isOverride = isAccepted && !approved && canOverride;
+  const blockAccept = isAccepted && !approved && !canOverride;
 
   const canSubmit =
     !!form.decision &&
