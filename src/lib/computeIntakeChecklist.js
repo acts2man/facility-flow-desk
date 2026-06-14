@@ -157,7 +157,9 @@ export function computeIntakeChecklist({ resident, profiles, aliases, insuranceP
     {
       key: "admission_packet",
       label: "Admission packet signed",
-      applicable: true,
+      // Only new admissions — exclude the ~200 legacy imports (same primaryProfile
+      // the engine already resolved above).
+      applicable: primaryProfile?.activation_mode !== "existing_resident_import",
       done: !!res.admission_packet_resolved_at,
       statusText: res.admission_packet_resolved_at
         ? ((res.admission_packet_resolved_by || "").includes("no record")
