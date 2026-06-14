@@ -155,6 +155,18 @@ export function computeIntakeChecklist({ resident, profiles, aliases, insuranceP
       linkTab: "compliance",
     },
     {
+      key: "admission_packet",
+      label: "Admission packet signed",
+      applicable: true,
+      done: !!res.admission_packet_resolved_at,
+      statusText: res.admission_packet_resolved_at
+        ? ((res.admission_packet_resolved_by || "").includes("no record")
+            ? "No record on file"
+            : "Signed (on file)")
+        : "Not signed",
+      linkTab: "compliance",
+    },
+    {
       key: "income",
       label: "Income verification",
       applicable: incomeApplicable,
