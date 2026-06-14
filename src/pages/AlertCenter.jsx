@@ -644,7 +644,14 @@ export default function AlertCenter() {
                                   size="sm"
                                   variant="outline"
                                   className="h-6 text-[11px] flex-shrink-0"
-                                  onClick={(e) => { e.stopPropagation(); onRowActivate(alert); }}
+                                  onClick={(e) => {
+                                    // Resolve/dismiss only — never navigate. Stop the
+                                    // click from bubbling to the row's deep-link handler.
+                                    e.stopPropagation();
+                                    e.preventDefault();
+                                    setPendingResolveAlert(alert);
+                                    setConfirmResolveOpen(true);
+                                  }}
                                   disabled={resolveMutation.isPending}
                                 >
                                   Resolve
