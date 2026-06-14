@@ -321,6 +321,15 @@ export default function Occupancy() {
 
   const isLoading = loadingF || loadingR || loadingB || loadingA;
 
+  // Bed-lease facilities (facility_type === 'bed_lease') are outside homes we
+  // rent beds in; they must NOT appear in the vacancy tracker or count toward
+  // occupancy. Restrict facilities — and their rooms/beds — to main care homes.
+  const mainFacilities = useMemo(() => facilities.filter(f => f.facility_type === "main"), [facilities]);
+  const mainFacilityIds = useMemo(() => new Set(mainFacilities.map(f => f.id)), [mainFacilities]);
+  const mainRooms = useMemo(() => rooms.filter(r => mainFacilityIds.has(r.facility_id)), [rooms, mainFacilityIds]);
+  const mainRoomIds = useMemo(() => new Set(mainRooms.map(r => r.id)), [mainRooms]);
+  const mainBeds = useMemo(() => beds.filter(b => mainRoomIds.has(b.room_id)), [beds, mainRoomIds]);
+
   const activeAssignments = useMemo(() => assignments.filter(a => a.status === "active"), [assignments]);
   const residentMap       = useMemo(() => Object.fromEntries(residents.map(r => [r.id, r])), [residents]);
 
@@ -367,24 +376,25 @@ export default function Occupancy() {
     return map;
   }, [billingProfiles]);
 
-  const bedIds       = useMemo(() => new Set(beds.map(b => b.id)), [beds]);
+  // KPIs are computed over MAIN beds only — bed-lease beds never count.
+  const bedIds       = useMemo(() => new Set(mainBeds.map(b => b.id)), [mainBeds]);
   const occupiedBeds = useMemo(() => activeAssignments.filter(a => bedIds.has(a.bed_id)).length, [activeAssignments, bedIds]);
-  const totalBeds    = beds.length;
+  const totalBeds    = mainBeds.length;
   const vacantBeds   = totalBeds - occupiedBeds;
   const pct          = totalBeds > 0 ? Math.round((occupiedBeds / totalBeds) * 100) : 0;
 
   const roomsByFacility = useMemo(() => {
     const map = {};
-    for (const f of facilities) map[f.id] = [];
-    for (const r of rooms) { if (map[r.facility_id]) map[r.facility_id].push(r); }
+    for (const f of mainFacilities) map[f.id] = [];
+    for (const r of mainRooms) { if (map[r.facility_id]) map[r.facility_id].push(r); }
     return map;
-  }, [facilities, rooms]);
+  }, [mainFacilities, mainRooms]);
 
   // Sort facilities alphabetically by care home name (strip leading #N prefix)
   const sortedFacilities = useMemo(() => {
     const stripNum = (name) => name.replace(/^#\d+\s*/, "");
-    return [...facilities].sort((a, b) => stripNum(a.name).localeCompare(stripNum(b.name)));
-  }, [facilities]);
+    return [...mainFacilities].sort((a, b) => stripNum(a.name).localeCompare(stripNum(b.name)));
+  }, [mainFacilities]);
 
   // Filter state
   const [filterFacility, setFilterFacility] = useState("all");
@@ -393,16 +403,16 @@ export default function Occupancy() {
   // Build per-facility vacancy map for filtering
   const facilityVacancyMap = useMemo(() => {
     const map = {};
-    for (const f of facilities) {
+    for (const f of mainFacilities) {
       const fRooms   = roomsByFacility[f.id] || [];
       const fRoomIds = new Set(fRooms.map(r => r.id));
-      const fBeds    = beds.filter(b => fRoomIds.has(b.room_id));
+      const fBeds    = mainBeds.filter(b => fRoomIds.has(b.room_id));
       const fBedIds  = new Set(fBeds.map(b => b.id));
       const fOccupied = activeAssignments.filter(a => fBedIds.has(a.bed_id)).length;
       map[f.id] = { total: fBeds.length, occupied: fOccupied, vacant: fBeds.length - fOccupied };
     }
     return map;
-  }, [facilities, roomsByFacility, beds, activeAssignments]);
+  }, [mainFacilities, roomsByFacility, mainBeds, activeAssignments]);
 
   const filteredFacilities = useMemo(() => {
     return sortedFacilities.filter(f => {
@@ -424,7 +434,7 @@ export default function Occupancy() {
         <CardContent className="p-4">
           <div className="flex flex-wrap items-center gap-6 mb-3">
             <div className="text-center">
-              <p className="text-2xl font-bold text-foreground">{facilities.length}</p>
+              <p className="text-2xl font-bold text-foreground">{mainFacilities.length}</p>
               <p className="text-xs text-muted-foreground">Facilities</p>
             </div>
             <div className="text-center">
@@ -518,7 +528,7 @@ export default function Occupancy() {
               key={facility.id}
               facility={facility}
               rooms={roomsByFacility[facility.id] || []}
-              beds={beds}
+              beds={mainBeds}
               activeAssignments={activeAssignments}
               residentMap={residentMap}
               recuperativeResidentIds={recuperativeResidentIds}

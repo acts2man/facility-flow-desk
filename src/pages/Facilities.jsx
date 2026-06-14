@@ -21,6 +21,8 @@ export default function Facilities() {
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(emptyFacility);
   const [deleteId, setDeleteId] = useState(null);
+  // "main" = our care homes; "bed_lease" = outside homes we rent beds in.
+  const [activeTab, setActiveTab] = useState("main");
   const qc = useQueryClient();
 
   const { data: facilities = [], isLoading } = useQuery({
@@ -61,6 +63,12 @@ export default function Facilities() {
     return [...facilities].sort((a, b) => stripNum(a.name).localeCompare(stripNum(b.name)));
   }, [facilities]);
 
+  // Split by facility_type. Bed-lease facilities are outside homes we rent beds
+  // in; they get their own tab and never mix with the main care-home list.
+  const mainFacilities     = useMemo(() => sortedFacilities.filter(f => f.facility_type === "main"), [sortedFacilities]);
+  const bedLeaseFacilities = useMemo(() => sortedFacilities.filter(f => f.facility_type === "bed_lease"), [sortedFacilities]);
+  const displayedFacilities = activeTab === "bed_lease" ? bedLeaseFacilities : mainFacilities;
+
   const occupancyByFacility = useMemo(() => {
     const map = {};
     for (const f of facilities) {
@@ -72,11 +80,16 @@ export default function Facilities() {
     return map;
   }, [facilities, roomsByFacility, bedsByRoom, activeBedIds]);
 
+  // Occupancy summary is scoped to the facilities shown in the active tab, so
+  // the main "Care Homes" total never includes bed-lease beds (and vice versa).
   const globalOccupancy = useMemo(() => {
-    const total = allBeds.length;
-    const occupied = allBeds.filter(b => activeBedIds.has(b.id)).length;
+    const tabBeds = displayedFacilities
+      .flatMap(f => roomsByFacility[f.id] || [])
+      .flatMap(r => bedsByRoom[r.id] || []);
+    const total = tabBeds.length;
+    const occupied = tabBeds.filter(b => activeBedIds.has(b.id)).length;
     return { total, occupied };
-  }, [allBeds, activeBedIds]);
+  }, [displayedFacilities, roomsByFacility, bedsByRoom, activeBedIds]);
 
   const saveMutation = useMutation({
     mutationFn: (data) => editing
@@ -129,12 +142,32 @@ export default function Facilities() {
         </Card>
       )}
 
+      {/* Tabs: our care homes vs. outside bed-lease facilities */}
+      <div className="flex gap-1 mb-4">
+        <button
+          onClick={() => setActiveTab("main")}
+          className={`px-3 py-1.5 rounded-md text-xs font-medium ${activeTab === "main" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-accent"}`}
+        >
+          Care Homes ({mainFacilities.length})
+        </button>
+        <button
+          onClick={() => setActiveTab("bed_lease")}
+          className={`px-3 py-1.5 rounded-md text-xs font-medium ${activeTab === "bed_lease" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-accent"}`}
+        >
+          Bed Lease ({bedLeaseFacilities.length})
+        </button>
+      </div>
+
       <Card>
         <CardContent className="p-0">
           {isLoading ? (
             <div className="flex justify-center py-12"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>
-          ) : facilities.length === 0 ? (
-            <EmptyState icon={Building2} title="No facilities yet" description="Add your first care home to get started." />
+          ) : displayedFacilities.length === 0 ? (
+            <EmptyState
+              icon={Building2}
+              title={activeTab === "bed_lease" ? "No bed-lease facilities" : "No care homes yet"}
+              description={activeTab === "bed_lease" ? "Outside homes we rent beds in will appear here." : "Add your first care home to get started."}
+            />
           ) : (
             <Table>
               <TableHeader>
@@ -147,7 +180,7 @@ export default function Facilities() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {sortedFacilities.map((f) => {
+                {displayedFacilities.map((f) => {
                   const occ = occupancyByFacility[f.id] || { total: 0, occupied: 0 };
                   return (
                     <TableRow key={f.id}>
