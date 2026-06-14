@@ -3,13 +3,12 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { format, parseISO, differenceInDays } from "date-fns";
-import { AlertTriangle, AlertCircle, Info, CheckCircle2, ChevronRight, FileX, Code2, Clock, Trash2 } from "lucide-react";
+import { parseISO, differenceInDays } from "date-fns";
+import { AlertTriangle, AlertCircle, Info, CheckCircle2, FileX, Code2, Clock, Trash2 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import PageHeader from "@/components/PageHeader";
 import { useToast } from "@/components/ui/use-toast";
@@ -64,7 +63,14 @@ export default function AlertCenter() {
     queryFn: async () => {
       const all = await base44.entities.SystemAlert.list("-triggered_at", 1000);
       if (isAdmin) return all;
-      return all.filter(a => !a.assigned_role || a.assigned_role === functionalRole);
+      return all.filter(a => {
+        // Placement-approval alerts are visible only to the approver roles
+        // (Home Director / Executive Director) + admin (handled above).
+        if (a.alert_type === "placement_approval") {
+          return functionalRole === "home_director" || functionalRole === "executive_director";
+        }
+        return !a.assigned_role || a.assigned_role === functionalRole;
+      });
     },
     staleTime: 15000,
   });
@@ -596,11 +602,18 @@ export default function AlertCenter() {
                       <div className="space-y-1.5 max-h-[600px] overflow-y-auto">
                         {typeAlerts.map((alert) => {
                           const resident = alert.resident_id ? residentMap[alert.resident_id] : null;
+                          // Placement-approval alerts route the user to the lead
+                          // to do the real approve/deny — Review is the primary
+                          // action, not Resolve.
+                          const isPlacement = alert.alert_type === "placement_approval";
                           return (
                             <div key={alert.id || `recup-${alert.resident_id}`} className="flex items-start justify-between py-2 px-3 rounded bg-muted text-xs gap-2">
-                              <div className="flex-1 min-w-0">
+                              <div
+                                className={`flex-1 min-w-0 ${isPlacement && alert.action_url ? "cursor-pointer" : ""}`}
+                                onClick={isPlacement && alert.action_url ? () => handleAlertAction(alert) : undefined}
+                              >
                                 <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="font-semibold text-foreground">{alert.title}</span>
+                                  <span className={`font-semibold text-foreground ${isPlacement && alert.action_url ? "hover:underline" : ""}`}>{alert.title}</span>
                                   <Badge className={`text-xs border-0 ${SEVERITY_CONFIG[alert.severity]?.badge || "bg-gray-100 text-gray-700"}`}>
                                     {alert.severity}
                                   </Badge>
@@ -615,15 +628,32 @@ export default function AlertCenter() {
                                 )}
                               </div>
                               {!showResolved && (
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-6 text-xs flex-shrink-0"
-                                  onClick={() => handleResolveAlert(alert)}
-                                  disabled={resolveMutation.isPending}
-                                >
-                                  {resolveMutation.isPending ? "..." : "Resolve"}
-                                </Button>
+                                isPlacement ? (
+                                  <div className="flex items-center gap-1 flex-shrink-0">
+                                    <Button size="sm" className="h-6 text-xs" onClick={() => handleAlertAction(alert)}>
+                                      Review →
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-6 text-[11px] text-muted-foreground"
+                                      onClick={() => { setPendingResolveAlert(alert); setConfirmResolveOpen(true); }}
+                                      disabled={resolveMutation.isPending}
+                                    >
+                                      Resolve
+                                    </Button>
+                                  </div>
+                                ) : (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-6 text-xs flex-shrink-0"
+                                    onClick={() => handleResolveAlert(alert)}
+                                    disabled={resolveMutation.isPending}
+                                  >
+                                    {resolveMutation.isPending ? "..." : "Resolve"}
+                                  </Button>
+                                )
                               )}
                             </div>
                           );
