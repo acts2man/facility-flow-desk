@@ -164,7 +164,7 @@ function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHol
   );
 }
 
-function FacilityPanel({ facility, rooms, beds, activeAssignments, residentMap, recuperativeResidentIds, onHoldResidentIds, residentPayerLabelMap, residentAlertsMap = {}, residentHealthFlagsMap = {} }) {
+function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByBedId, residentMap, recuperativeResidentIds, onHoldResidentIds, residentPayerLabelMap, residentAlertsMap = {}, residentHealthFlagsMap = {} }) {
   const [expanded, setExpanded] = useState(true);
 
   const facilityRoomIds = useMemo(() => new Set(rooms.map(r => r.id)), [rooms]);
@@ -179,9 +179,14 @@ function FacilityPanel({ facility, rooms, beds, activeAssignments, residentMap, 
     return map;
   }, [activeAssignments, bedIds]);
 
-  const occupied = facilityBeds.filter(b => !!activeAssignmentByBed[b.id]).length;
+  // Occupied is assignment-driven (resolve assignment -> bed -> facility) so the
+  // header/bar reflect real occupancy even if a bed slice is incomplete.
+  const occupied = useMemo(
+    () => activeAssignments.filter(a => facilityIdByBedId.get(a.bed_id) === facility.id).length,
+    [activeAssignments, facilityIdByBedId, facility.id],
+  );
   const total    = facilityBeds.length;
-  const vacant   = total - occupied;
+  const vacant   = Math.max(total - occupied, 0);
   const pct      = total > 0 ? Math.round((occupied / total) * 100) : 0;
 
   const sortedRooms = useMemo(() =>
@@ -376,11 +381,26 @@ export default function Occupancy() {
     return map;
   }, [billingProfiles]);
 
-  // KPIs are computed over MAIN beds only — bed-lease beds never count.
-  const bedIds       = useMemo(() => new Set(mainBeds.map(b => b.id)), [mainBeds]);
-  const occupiedBeds = useMemo(() => activeAssignments.filter(a => bedIds.has(a.bed_id)).length, [activeAssignments, bedIds]);
+  // Resolve every bed to its facility along the room chain
+  // (assignment -> bed -> room -> facility), built from the FULL bed/room sets.
+  // Occupancy is derived from the assignment join itself, so restricting the
+  // tracker to main facilities scopes WHICH homes are shown — it must not zero
+  // out the assignment-based occupied count (the bug fixed here: intersecting
+  // assignments with the pre-filtered `mainBeds` array returned 0 occupied).
+  const facilityIdByBedId = useMemo(() => {
+    const facilityByRoom = new Map(rooms.map(r => [r.id, r.facility_id]));
+    const map = new Map();
+    for (const b of beds) map.set(b.id, facilityByRoom.get(b.room_id));
+    return map;
+  }, [beds, rooms]);
+
+  // Occupied = active assignments whose bed belongs to a MAIN facility.
+  const occupiedBeds = useMemo(
+    () => activeAssignments.filter(a => mainFacilityIds.has(facilityIdByBedId.get(a.bed_id))).length,
+    [activeAssignments, facilityIdByBedId, mainFacilityIds],
+  );
   const totalBeds    = mainBeds.length;
-  const vacantBeds   = totalBeds - occupiedBeds;
+  const vacantBeds   = Math.max(totalBeds - occupiedBeds, 0);
   const pct          = totalBeds > 0 ? Math.round((occupiedBeds / totalBeds) * 100) : 0;
 
   const roomsByFacility = useMemo(() => {
@@ -407,12 +427,13 @@ export default function Occupancy() {
       const fRooms   = roomsByFacility[f.id] || [];
       const fRoomIds = new Set(fRooms.map(r => r.id));
       const fBeds    = mainBeds.filter(b => fRoomIds.has(b.room_id));
-      const fBedIds  = new Set(fBeds.map(b => b.id));
-      const fOccupied = activeAssignments.filter(a => fBedIds.has(a.bed_id)).length;
-      map[f.id] = { total: fBeds.length, occupied: fOccupied, vacant: fBeds.length - fOccupied };
+      // Occupied is assignment-driven (resolve assignment -> bed -> facility),
+      // not an intersection with the facility's bed slice, so it stays correct.
+      const fOccupied = activeAssignments.filter(a => facilityIdByBedId.get(a.bed_id) === f.id).length;
+      map[f.id] = { total: fBeds.length, occupied: fOccupied, vacant: Math.max(fBeds.length - fOccupied, 0) };
     }
     return map;
-  }, [mainFacilities, roomsByFacility, mainBeds, activeAssignments]);
+  }, [mainFacilities, roomsByFacility, mainBeds, activeAssignments, facilityIdByBedId]);
 
   const filteredFacilities = useMemo(() => {
     return sortedFacilities.filter(f => {
@@ -530,6 +551,7 @@ export default function Occupancy() {
               rooms={roomsByFacility[facility.id] || []}
               beds={mainBeds}
               activeAssignments={activeAssignments}
+              facilityIdByBedId={facilityIdByBedId}
               residentMap={residentMap}
               recuperativeResidentIds={recuperativeResidentIds}
               onHoldResidentIds={onHoldResidentIds}
