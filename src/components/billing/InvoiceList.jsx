@@ -81,6 +81,7 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
   const [creditMemoOpen, setCreditMemoOpen] = useState(false);
   const [creditMemoInvoice, setCreditMemoInvoice] = useState(null);
   const [creditMemoInitialMode, setCreditMemoInitialMode] = useState("credit_memo");
+  const [issueCreditOpen, setIssueCreditOpen] = useState(false);
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
   const [paymentInvoice, setPaymentInvoice] = useState(null);
   const [adjustDialogOpen, setAdjustDialogOpen] = useState(false);
@@ -292,6 +293,9 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
               <Button size="sm" variant="outline" onClick={() => setSplitPaymentOpen(true)} className="text-emerald-700 border-emerald-200 hover:bg-emerald-50">
                 <DollarSign className="w-3.5 h-3.5 mr-1.5" />Post Payment
               </Button>
+              <Button size="sm" variant="outline" onClick={() => setIssueCreditOpen(true)} className="text-purple-700 border-purple-200 hover:bg-purple-50">
+                <CreditCard className="w-3.5 h-3.5 mr-1.5" />Issue Credit
+              </Button>
               <Button size="sm" variant="outline" onClick={() => setLegacyInvoiceOpen(true)} className="text-blue-700 border-blue-200 hover:bg-blue-50">
                 <FileText className="w-3.5 h-3.5 mr-1.5" />Create Legacy Invoice
               </Button>
@@ -386,6 +390,7 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
       <InvoiceFormDialog open={invoiceDialogOpen} onOpenChange={setInvoiceDialogOpen} residentId={residentId} resident={resident} profiles={profiles} editingInvoice={editingInvoice} />
       <CreateLegacyInvoiceDialog open={legacyInvoiceOpen} onOpenChange={setLegacyInvoiceOpen} residentId={residentId} resident={resident} profiles={profiles} />
       {creditMemoInvoice && <CreditMemoDialog open={creditMemoOpen} onOpenChange={setCreditMemoOpen} invoice={creditMemoInvoice} residentId={residentId} initialMode={creditMemoInitialMode} />}
+      <CreditMemoDialog open={issueCreditOpen} onOpenChange={setIssueCreditOpen} invoice={null} residentId={residentId} resident={resident} profiles={profiles} payerAliases={payerAliases} />
       {paymentInvoice && <PostPaymentDialog open={paymentDialogOpen} onOpenChange={setPaymentDialogOpen} invoice={paymentInvoice} residentId={residentId} />}
       {adjustInvoice && <AdjustInvoiceDialog open={adjustDialogOpen} onOpenChange={setAdjustDialogOpen} invoice={adjustInvoice} residentId={residentId} />}
       {applyCreditInvoice && <ApplyCreditDialog open={applyCreditOpen} onOpenChange={setApplyCreditOpen} invoice={applyCreditInvoice} unappliedCredits={invoices.filter(i => (i.invoice_type === "credit_memo" || i.status === "credit_memo") && !i.applied_to_invoice_id && i.invoice_type !== "write_off" && i.status !== "write_off")} residentId={residentId} />}
