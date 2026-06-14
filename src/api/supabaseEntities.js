@@ -206,6 +206,13 @@ const KNOWN_TABLES = new Set([
   "resident_status_history",
   "insurance_workflow",
   "insurance_workflow_activity",
+  // Collections: promises to pay + billing-run exceptions. Both entity names
+  // snake_case cleanly (PromiseToPay -> promise_to_pay, BillingException ->
+  // billing_exception), so no ENTITY_ALIASES pin is needed. Both are only
+  // sorted by -created_date (covered by the global FIELD_ALIASES) and never read
+  // created_date as a rendered property, so no exposeCreatedDate entry is needed.
+  "promise_to_pay",
+  "billing_exception",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
