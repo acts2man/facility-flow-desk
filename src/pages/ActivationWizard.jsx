@@ -676,7 +676,7 @@ function ActivationWizardBody() {
             context_key: `pcp_unknown_${effectiveResidentId}`,
             title: `PCP status unknown — ${resName}`,
             description: 'Resident imported without PCP status determined. Investigate and update.',
-            action_url: `/residents/${effectiveResidentId}`,
+            action_url: `/residents/${effectiveResidentId}?tab=transportation`,
             escalation_status: 'none',
           });
         } catch (err) {
