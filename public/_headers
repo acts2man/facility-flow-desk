@@ -1,0 +1,18 @@
+# Cache policy (Netlify) — keep the SPA shell fresh, cache hashed assets forever.
+#
+# Every deploy ships a new index.html that references content-hashed JS/CSS in
+# /assets. If the shell (index.html, served for every route via the SPA rewrite
+# in _redirects) is cached, returning browsers keep loading an OLD shell that
+# points at bundles which no longer exist after a publish — surfacing as
+# "Request failed with status code 404" and stranding staff until they clear
+# site data. So the shell must always be revalidated; only the immutable
+# content-hashed assets are cached long-term.
+#
+# Netlify applies the most specific matching rule, so the /assets/* rule below
+# overrides /* for hashed bundles.
+
+/*
+  Cache-Control: public, max-age=0, must-revalidate
+
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
