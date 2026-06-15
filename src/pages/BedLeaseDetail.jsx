@@ -1,8 +1,8 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
-import { ArrowLeft, Building2, MapPin, Phone, User, Mail, FileText, BadgeCheck, Users, Receipt, DollarSign } from "lucide-react";
+import { ArrowLeft, Building2, MapPin, Phone, User, Mail, FileText, BadgeCheck, Users, Receipt, DollarSign, ChevronDown, ChevronRight } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -186,6 +186,35 @@ export default function BedLeaseDetail() {
       .filter(r => r._idx != null && Math.abs(r._idx - currentMonthIdx) <= 2)
       .sort((a, b) => a._idx - b._idx);
   }, [monthlyOwedRows, currentMonthIdx]);
+
+  // Read-only per-resident monthly payout obligations for this home. Guarded on
+  // residentFacilityId like the other payout queries.
+  const { data: obligations = [] } = useQuery({
+    queryKey: ["bed-lease-obligations", residentFacilityId],
+    queryFn: () => base44.entities.BedLeasePayoutObligation.filter({ facility_id: residentFacilityId }),
+    enabled: !!residentFacilityId,
+  });
+  // Group by status; rows sorted by service_month descending (nulls last); each
+  // group carries its count and summed amount_owed.
+  const obligationGroups = useMemo(() => {
+    const byStatus = { payable: [], pending_mc: [], paid: [] };
+    for (const o of obligations) {
+      if (byStatus[o.status]) byStatus[o.status].push(o);
+    }
+    const summarize = (arr) => ({
+      rows: [...arr].sort((a, b) => (monthIndex(b.service_month) ?? -Infinity) - (monthIndex(a.service_month) ?? -Infinity)),
+      count: arr.length,
+      total: arr.reduce((s, o) => s + (Number(o.amount_owed) || 0), 0),
+    });
+    return {
+      payable: summarize(byStatus.payable),
+      pending_mc: summarize(byStatus.pending_mc),
+      paid: summarize(byStatus.paid),
+    };
+  }, [obligations]);
+  const residentNameFor = (rid) =>
+    residentsById[rid] || (rid ? `Resident ${String(rid).slice(0, 8)}` : "—");
+  const [paidOpen, setPaidOpen] = useState(false);
 
   const backButton = (
     <Button size="sm" variant="outline" onClick={() => navigate("/bed-lease")}>
@@ -400,6 +429,74 @@ export default function BedLeaseDetail() {
                 ))}
               </div>
             )}
+          </div>
+
+          {/* Monthly payout status (read-only) */}
+          <div className="mb-5">
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Monthly payout status</p>
+
+            {/* Payable now */}
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 mb-2">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold text-amber-900">Payable now ({obligationGroups.payable.count})</span>
+                <span className="text-sm font-semibold text-amber-900">{usd.format(obligationGroups.payable.total)}</span>
+              </div>
+              {obligationGroups.payable.count > 0 && (
+                <div className="divide-y divide-amber-200/60 mt-2">
+                  {obligationGroups.payable.rows.map(o => (
+                    <div key={o.id} className="flex items-center justify-between gap-3 py-1.5 text-sm">
+                      <span className="min-w-0 truncate">{residentNameFor(o.resident_id)}</span>
+                      <span className="text-xs text-muted-foreground shrink-0">{formatMonth(monthIndex(o.service_month))}</span>
+                      <span className="font-medium shrink-0">{usd.format(Number(o.amount_owed) || 0)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Pending MasterCare */}
+            <div className="rounded-lg border p-3 mb-2">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold">Pending MasterCare ({obligationGroups.pending_mc.count})</span>
+                <span className="text-sm font-semibold">{usd.format(obligationGroups.pending_mc.total)}</span>
+              </div>
+              {obligationGroups.pending_mc.count > 0 && (
+                <div className="divide-y mt-2">
+                  {obligationGroups.pending_mc.rows.map(o => (
+                    <div key={o.id} className="flex items-center justify-between gap-3 py-1.5 text-sm">
+                      <span className="min-w-0 truncate">{residentNameFor(o.resident_id)}</span>
+                      <span className="text-xs text-muted-foreground shrink-0">{formatMonth(monthIndex(o.service_month))}</span>
+                      <span className="font-medium shrink-0">{usd.format(Number(o.amount_owed) || 0)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Paid — collapsed by default */}
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+              <div
+                className="flex items-center justify-between cursor-pointer select-none"
+                onClick={() => setPaidOpen(v => !v)}
+              >
+                <span className="text-sm font-semibold text-emerald-800 flex items-center gap-1">
+                  {paidOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                  Paid ({obligationGroups.paid.count})
+                </span>
+                <span className="text-sm font-semibold text-emerald-800">{usd.format(obligationGroups.paid.total)}</span>
+              </div>
+              {paidOpen && obligationGroups.paid.count > 0 && (
+                <div className="divide-y divide-emerald-200/60 mt-2">
+                  {obligationGroups.paid.rows.map(o => (
+                    <div key={o.id} className="flex items-center justify-between gap-3 py-1.5 text-sm">
+                      <span className="min-w-0 truncate">{residentNameFor(o.resident_id)}</span>
+                      <span className="text-xs text-muted-foreground shrink-0">{formatMonth(monthIndex(o.service_month))}</span>
+                      <span className="font-medium shrink-0">{usd.format(Number(o.amount_owed) || 0)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Payment history */}
