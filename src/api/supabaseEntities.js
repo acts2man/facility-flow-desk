@@ -103,6 +103,8 @@ const ENTITY_ALIASES = {
   // BedLeaseFacility above. Both tables are registered in KNOWN_TABLES.
   BedLeasePayoutRate: "bed_lease_payout_rate",
   BedLeasePayoutPayment: "bed_lease_payout_payment",
+  // Read-only view: per-month amount owed to a leased home (derived from rates).
+  BedLeaseMonthlyOwed: "bed_lease_monthly_owed",
 };
 
 // Resolve a Base44 entity name to its Supabase table: alias first, else snake.
@@ -196,6 +198,7 @@ const KNOWN_TABLES = new Set([
   "bed_lease_facility",
   "bed_lease_payout_rate",
   "bed_lease_payout_payment",
+  "bed_lease_monthly_owed",
   "wrap_packet",
   "billing_audit_log",
   "lead_condition",

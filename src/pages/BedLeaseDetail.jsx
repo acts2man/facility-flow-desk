@@ -32,6 +32,22 @@ const EXCLUDED_RESIDENT_STATUSES = ["discharged", "deceased", "voluntary_left", 
 // USD formatter for payout amounts (negatives render with a leading minus).
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 
+// Month helpers for the payout schedule. monthIndex collapses a date to a
+// year*12+month integer (parsed from the YYYY-MM prefix to avoid timezone
+// drift); formatMonth renders it like "Jun 2026".
+function monthIndex(val) {
+  const s = String(val ?? "");
+  const m = /^(\d{4})-(\d{2})/.exec(s);
+  if (m) return Number(m[1]) * 12 + (Number(m[2]) - 1);
+  const d = new Date(val);
+  return Number.isNaN(d.getTime()) ? null : d.getFullYear() * 12 + d.getMonth();
+}
+function formatMonth(idx) {
+  if (idx == null) return "—";
+  return new Date(Math.floor(idx / 12), idx % 12, 1)
+    .toLocaleDateString("en-US", { month: "short", year: "numeric" });
+}
+
 // Payout rate model → readable label.
 const PAYOUT_MODEL_LABEL = {
   flat_recup: "Recup flat",
@@ -155,6 +171,21 @@ export default function BedLeaseDetail() {
       return b.send_date.localeCompare(a.send_date);
     });
   }, [payoutPayments]);
+
+  // Read-only per-month owed view. Guarded on residentFacilityId like the others.
+  const { data: monthlyOwedRows = [] } = useQuery({
+    queryKey: ["bed-lease-monthly-owed", residentFacilityId],
+    queryFn: () => base44.entities.BedLeaseMonthlyOwed.filter({ facility_id: residentFacilityId }),
+    enabled: !!residentFacilityId,
+  });
+  const currentMonthIdx = new Date().getFullYear() * 12 + new Date().getMonth();
+  // Window: current month ±2, sorted ascending by month.
+  const schedule = useMemo(() => {
+    return monthlyOwedRows
+      .map(r => ({ ...r, _idx: monthIndex(r.month) }))
+      .filter(r => r._idx != null && Math.abs(r._idx - currentMonthIdx) <= 2)
+      .sort((a, b) => a._idx - b._idx);
+  }, [monthlyOwedRows, currentMonthIdx]);
 
   const backButton = (
     <Button size="sm" variant="outline" onClick={() => navigate("/bed-lease")}>
@@ -324,6 +355,26 @@ export default function BedLeaseDetail() {
               <p className="text-xs text-muted-foreground">Paid to date</p>
               <p className="text-lg font-semibold">{usd.format(paidToDate)}</p>
             </div>
+          </div>
+
+          {/* Monthly schedule */}
+          <div className="mb-5">
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Monthly schedule</p>
+            {schedule.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No schedule yet.</p>
+            ) : (
+              <div className="divide-y">
+                {schedule.map(row => {
+                  const isCurrent = row._idx === currentMonthIdx;
+                  return (
+                    <div key={row._idx} className={`flex items-center justify-between gap-4 py-2 ${isCurrent ? "font-semibold" : ""}`}>
+                      <span className="text-sm">{formatMonth(row._idx)}{isCurrent ? " (current)" : ""}</span>
+                      <span className="text-sm shrink-0">{usd.format(Number(row.owed) || 0)}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Monthly rates */}
