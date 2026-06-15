@@ -14,7 +14,7 @@ import { format, parseISO } from "date-fns";
 import { calcRecuperativeDays, calcRecuperativeStatus, RECUPERATIVE_STATUS_LABELS, RECUPERATIVE_STATUS_COLORS } from "@/lib/recuperative";
 import { logActivity } from "@/lib/activityLog";
 import { BILLING_RULE_LABELS } from "@/lib/payerRules";
-import { Info, Upload, Bell, ZapOff } from "lucide-react";
+import { Info, Upload, Bell, ZapOff, Lock } from "lucide-react";
 import BillingStartPanel from "./BillingStartPanel";
 import BillingContactSelector from "./BillingContactSelector";
 import ChangePayerDialog from "@/components/billing/ChangePayerDialog";
@@ -552,6 +552,22 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
   // These are kept in DB for historical invoice integrity but not selectable for new profiles
   const payerAliases = allPayerAliases.filter(a => a.active !== false);
 
+  // Resident's assigned facility — needed to surface the bed-lease "do not bill"
+  // guardrail on Private Pay profiles. Reuses the same ["facilities"] query the
+  // ResidentDetail page already loads, so this serves from React Query's cache.
+  const { data: facilities = [] } = useQuery({
+    queryKey: ["facilities"],
+    queryFn: () => base44.entities.Facility.list(),
+    staleTime: 60000,
+  });
+  const assignedFacility = resident?.assigned_facility_id
+    ? facilities.find(f => f.id === resident.assigned_facility_id)
+    : null;
+  // Bed-lease facilities are outside care homes we rent beds in. For those
+  // residents the Private Pay portion is collected directly by the leasing
+  // home, never billed by Sacramento Senior Care.
+  const isBedLeaseFacility = assignedFacility?.facility_type === "bed_lease";
+
   const activeProfiles = profiles.filter(p => p.status === "active");
   const inactiveProfiles = profiles.filter(p => p.status !== "active");
   const inactiveCount = inactiveProfiles.length;
@@ -1067,6 +1083,20 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                       borderColor: recuperativeStatus && recuperativeStatus !== "normal" ? "#fcd34d" : "hsl(var(--border))",
                     }}
                   >
+                    {/* Bed-lease guardrail: the Private Pay portion for residents
+                        living in a bed-lease facility is collected by the leasing
+                        care home, not us. Presentation-only — does not disable the
+                        card or change any billing field. */}
+                    {profile.billing_type === "private_pay" && isBedLeaseFacility && (
+                      <div className="flex items-start gap-2 rounded border border-purple-200 bg-purple-50 px-2.5 py-2 text-xs text-purple-900">
+                        <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <span>
+                          <strong>Private Pay portion collected by bed-lease facility — do not bill.</strong>{" "}
+                          This resident's PP balance is collected directly by the leasing care home, not Sacramento Senior Care.
+                        </span>
+                      </div>
+                    )}
+
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2 flex-wrap">
                         <p className="text-sm font-medium">{profile.payer_name}</p>
