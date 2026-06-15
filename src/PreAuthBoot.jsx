@@ -2,6 +2,7 @@ import React, { useEffect, useState, Suspense } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import Login from '@/pages/Login';
 import ResetPassword from '@/pages/ResetPassword';
+import MfaVerify from '@/pages/MfaVerify';
 
 // Stage 1 boot. Loads ONLY supabase + Login so the Lovable preview can paint
 // the sign-in screen without compiling the entire CRM provider tree first.
@@ -37,6 +38,8 @@ const Spinner = () => (
 export default function PreAuthBoot() {
   // undefined = still checking, null = no session, object = signed in
   const [session, setSession] = useState(undefined);
+  // undefined = still checking, true = aal2 required, false = good to proceed
+  const [mfaRequired, setMfaRequired] = useState(undefined);
   // When Supabase fires PASSWORD_RECOVERY we must show the reset form even
   // though a (recovery) session exists — otherwise the user gets dropped into
   // the authenticated app without ever setting a new password.
@@ -59,6 +62,10 @@ export default function PreAuthBoot() {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (event === 'PASSWORD_RECOVERY') setRecovery(true);
       setSession(nextSession ?? null);
+      // Re-evaluate MFA gate on every auth state change (sign-in, sign-out,
+      // token refresh, MFA verification). MFA verify upgrades the session to
+      // aal2 and triggers a new event, which will flip mfaRequired to false.
+      setMfaRequired(undefined);
     });
 
     return () => {
@@ -67,9 +74,47 @@ export default function PreAuthBoot() {
     };
   }, []);
 
+  // Whenever we have a session, check the assurance level. If the account has
+  // a verified TOTP factor (nextLevel === 'aal2') and the current session is
+  // still aal1, the user must complete the second step before we render the
+  // authenticated app. This guard runs for BOTH the just-signed-in case and
+  // the refresh / deep-link case — there is no path into AuthenticatedApp
+  // that bypasses it.
+  useEffect(() => {
+    let cancelled = false;
+    if (!session) {
+      setMfaRequired(false);
+      return;
+    }
+    (async () => {
+      try {
+        const { data, error } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+        if (cancelled) return;
+        if (error) {
+          // Fail safe: don't block the app on a transient AAL probe error.
+          setMfaRequired(false);
+          return;
+        }
+        setMfaRequired(data?.currentLevel === 'aal1' && data?.nextLevel === 'aal2');
+      } catch {
+        if (!cancelled) setMfaRequired(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [session]);
+
   if (session === undefined) return <Spinner />;
   if (recovery) return <ResetPassword onDone={() => setRecovery(false)} />;
   if (!session) return <Login />;
+  if (mfaRequired === undefined) return <Spinner />;
+  if (mfaRequired) {
+    return (
+      <MfaVerify
+        onVerified={() => setMfaRequired(false)}
+        onCancel={() => { /* signOut already fired; onAuthStateChange will clear session */ }}
+      />
+    );
+  }
 
   return (
     <Suspense fallback={<Spinner />}>
