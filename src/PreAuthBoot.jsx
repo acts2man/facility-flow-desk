@@ -1,4 +1,4 @@
-import React, { useEffect, useState, Suspense } from 'react';
+import React, { useEffect, useState, useRef, Suspense } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import Login from '@/pages/Login';
 import ResetPassword from '@/pages/ResetPassword';
@@ -56,23 +56,45 @@ export default function PreAuthBoot() {
     return hash.includes('type=recovery') || hash.includes('error');
   });
 
+  // The Supabase user id the MFA gate was last evaluated for. Used to ignore the
+  // auth events supabase-js re-emits on tab refocus / background token refresh
+  // (TOKEN_REFRESHED, and in some versions a repeat SIGNED_IN / INITIAL_SESSION)
+  // for the SAME user — those must not re-run the gate. See the handler below.
+  const lastGatedUserId = useRef(undefined);
+
   useEffect(() => {
     let mounted = true;
 
     supabase.auth.getSession().then(({ data }) => {
       if (!mounted) return;
-      setSession(data?.session ?? null);
+      const initial = data?.session ?? null;
+      lastGatedUserId.current = initial?.user?.id ?? null;
+      setSession(initial);
     }).catch(() => {
       if (!mounted) return;
+      lastGatedUserId.current = null;
       setSession(null);
     });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (event === 'PASSWORD_RECOVERY') setRecovery(true);
+
+      const nextUserId = nextSession?.user?.id ?? null;
+
+      // supabase-js re-emits auth events (TOKEN_REFRESHED, and in some versions
+      // SIGNED_IN / INITIAL_SESSION) every time the tab regains focus or the
+      // background auto-refresh ticker runs. None of these change the user's MFA
+      // assurance level. Resetting the gate state to `undefined` on them flips
+      // the render gate below to <Spinner/>, which UNMOUNTS the entire
+      // authenticated app — destroying any open dialog (e.g. Create Legacy
+      // Invoice) and all of its unsaved data the instant the user switches tabs
+      // and comes back. So only re-run the gate when the user identity actually
+      // changes: a genuine sign-in, sign-out, or account switch. (MFA
+      // verification flips mfaRequired itself via MfaVerify's onVerified.)
+      if (nextUserId === lastGatedUserId.current) return;
+
+      lastGatedUserId.current = nextUserId;
       setSession(nextSession ?? null);
-      // Re-evaluate MFA gate on every auth state change (sign-in, sign-out,
-      // token refresh, MFA verification). MFA verify upgrades the session to
-      // aal2 and triggers a new event, which will flip mfaRequired to false.
       setMfaRequired(undefined);
       setMfaEnrollRequired(undefined);
     });
