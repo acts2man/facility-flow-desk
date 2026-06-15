@@ -61,6 +61,7 @@ import AdminToggle from '@/pages/AdminToggle';
 import DisclaimerSettings from '@/pages/DisclaimerSettings';
 import Dashboard from '@/pages/Dashboard';
 import MobileHome from '@/pages/MobileHome';
+import AccountSecurity from '@/pages/AccountSecurity';
 import ResponsiveContainer from '@/components/layout/ResponsiveContainer';
 import SecurityDashboard from '@/pages/SecurityDashboard';
 import SecurityIncidents from '@/pages/SecurityIncidents';
@@ -289,6 +290,7 @@ export default function AuthenticatedRoutes() {
           element={<ResponsiveContainer mobileView={<MobileHome />} desktopView={<Dashboard />} />}
         />
         <Route path="/alerts" element={<AlertCenter />} />
+        <Route path="/account/security" element={<AccountSecurity />} />
         <Route path="/facilities" element={<Facilities />} />
         <Route
           path="/facilities/:id"

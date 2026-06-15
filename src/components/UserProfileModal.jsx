@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from "react";
+import { useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Upload, Loader2, Lock, ShieldCheck } from "lucide-react";
+import { Upload, Loader2, Lock, ShieldCheck, Shield } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { canAccessSSN } from "@/lib/permissions";
 import { supabase } from "@/lib/supabaseClient";
@@ -11,6 +12,7 @@ import { supabase } from "@/lib/supabaseClient";
 const PROFILE_PHOTO_BUCKET = "user-profile-photos";
 
 export default function UserProfileModal({ open, onOpenChange, user, onProfileUpdate }) {
+  const navigate = useNavigate();
   const [uploading, setUploading] = useState(false);
   const [pinStatus, setPinStatus] = useState(null);
   const [pinForm, setPinForm] = useState({ current: "", next: "", confirm: "" });
@@ -300,6 +302,21 @@ export default function UserProfileModal({ open, onOpenChange, user, onProfileUp
               </Button>
             </div>
           )}
+
+          <div className="border-t pt-4">
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full justify-start"
+              onClick={() => {
+                onOpenChange(false);
+                navigate("/account/security");
+              }}
+            >
+              <Shield className="w-4 h-4 mr-2" />
+              Security &amp; Two-Factor Authentication
+            </Button>
+          </div>
 
           <Button onClick={() => onOpenChange(false)} className="w-full">
             Close
