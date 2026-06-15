@@ -235,6 +235,12 @@ const KNOWN_TABLES = new Set([
   // Backs base44.entities.ActivityLog.create()/list() — the logActivity()
   // helper, the LeadDetail "Skip to Placed" flow, and the SecurityDashboard feed.
   "activity_log",
+  // Check register (Phase 1a). snakeCase('CheckRegister') -> 'check_register'
+  // (splits at the k->R lower->upper boundary), so no ENTITY_ALIASES pin is
+  // needed. Registering it flips isMigrated true so the CheckRegister page's
+  // list() returns rows instead of short-circuiting to [], and the Add Check /
+  // Void buttons' create()/update() stop throwing "not yet migrated".
+  "check_register",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
