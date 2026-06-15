@@ -537,8 +537,7 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
                       <Button variant="ghost" size="sm" className="h-6 text-xs px-1.5 text-blue-600 hover:text-blue-700" onClick={() => { setEditingPTP(ptp); setPtpDialogOpen(true); }}>Edit</Button>
                       {computedStatus === "pending" && (
                         <div className="flex gap-1">
-                          <Button variant="ghost" size="sm" className="h-6 text-xs px-1.5 text-emerald-600 hover:text-emerald-700" onClick={() => updatePTPStatus.mutate({ id: ptp.id, status: "kept" })}>✓</Button>
-                          <Button variant="ghost" size="sm" className="h-6 text-xs px-1.5 text-red-500 hover:text-red-600" onClick={() => updatePTPStatus.mutate({ id: ptp.id, status: "broken" })}>✗</Button>
+                          <Button variant="ghost" size="sm" title="Mark promise broken" className="h-6 text-xs px-1.5 text-red-500 hover:text-red-600" onClick={() => updatePTPStatus.mutate({ id: ptp.id, status: "broken" })}>✗</Button>
                         </div>
                       )}
                     </div>
