@@ -32,6 +32,7 @@ import ReportTypeSelector, { REPORT_TYPES, getAllowedGroups } from "@/components
 import { useAuth } from "@/lib/AuthContext";
 import InlineCollectionsPanel from "@/components/finance/InlineCollectionsPanel";
 import InsuranceReport from "@/components/finance/InsuranceReport.jsx";
+import ResidentsByPayerType from "@/components/finance/ResidentsByPayerType.jsx";
 import TransportationReport from "@/components/finance/TransportationReport.jsx";
 import LIC602Report from "@/components/finance/LIC602Report.jsx";
 import LIC603Report from "@/components/finance/LIC603Report.jsx";
@@ -713,6 +714,7 @@ function FinanceReportsInner() {
   const isCollectionsReport  = ["collections_activity","followup_required","promise_to_pay","broken_promises"].includes(reportType);
   const isPLReport           = reportType === "pl";
   const isPaymentSummary     = reportType === "payment_summary";
+  const isResidentsByPayerType = reportType === "residents_by_payer_type";
   const isARReport           = ["ar_aging","ar_detail"].includes(reportType);
   const isBadDebtReport      = reportType === "bad_debt";
   const isInsuranceReport    = reportType === "insurance_policies";
@@ -892,7 +894,7 @@ function FinanceReportsInner() {
       )}
 
       {/* Invoice-based reports (including bad debt) */}
-      {reportType && !isPLReport && !isPaymentSummary && !isCollectionsReport && !isResidentDataReport && (
+      {reportType && !isPLReport && !isPaymentSummary && !isResidentsByPayerType && !isCollectionsReport && !isResidentDataReport && (
         <Card>
           <CardHeader className="pb-2">
             <div className="flex items-center justify-between">
@@ -1012,6 +1014,19 @@ function FinanceReportsInner() {
           </CardHeader>
           <CardContent className="p-0 pb-2">
             <InsuranceReport residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={smartFilter?.facility_id || selectedFacilityId || null} residentId={smartFilter?.resident_id || null} facilities={facilities} />
+          </CardContent>
+        </Card>
+      )}
+
+      {/* AR / Billing — Residents by Payer Type */}
+      {isResidentsByPayerType && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">Residents by Payer Type</CardTitle>
+            <p className="text-xs text-muted-foreground mt-0.5">Billing profiles grouped by payer, with recuperative Day-90 and charity-setup worklists</p>
+          </CardHeader>
+          <CardContent className="p-0 pb-2">
+            <ResidentsByPayerType residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={smartFilter?.facility_id || selectedFacilityId || null} residentId={smartFilter?.resident_id || null} facilities={facilities} />
           </CardContent>
         </Card>
       )}
