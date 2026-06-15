@@ -52,7 +52,7 @@ export default function PendingActivations() {
     const roomMap = Object.fromEntries(rooms.map(r => [r.id, r]));
     const facilityMap = Object.fromEntries(facilities.map(f => [f.id, f]));
 
-    return getPendingActivationResidents(residents, assignments, billingProfiles)
+    return getPendingActivationResidents(residents, assignments, billingProfiles, facilities)
       .map(resident => {
         const activeAssignment = assignments.find(
           a => a.resident_id === resident.id && a.status === "active"

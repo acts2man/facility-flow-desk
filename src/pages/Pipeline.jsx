@@ -212,6 +212,12 @@ export default function Pipeline() {
         const bed = bedMap[activeAssignment.bed_id];
         const room = bed ? roomMap[bed.room_id] : null;
         const facility = room ? facilityMap[room.facility_id] : null;
+        // Bed-lease residents are never pending activation. Prefer the facility
+        // resolved via the assignment->bed->room chain, but fall back to the
+        // denormalized resident.assigned_facility_id so the exclusion still fires
+        // when that chain is incomplete.
+        const resolvedFacility = facility || facilityMap[resident.assigned_facility_id];
+        if (resolvedFacility?.facility_type === "bed_lease") return null;
         const activationScore = resident.activation_score ?? 0;
         return { resident, assignment: activeAssignment, bed, room, facility, activationScore };
       })
