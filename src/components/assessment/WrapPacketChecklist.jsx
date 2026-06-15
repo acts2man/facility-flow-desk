@@ -1,33 +1,33 @@
-import React from "react";
+import React, { useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
-import { CheckCircle2, Circle } from "lucide-react";
-import { format } from "date-fns";
+import { Button } from "@/components/ui/button";
+import { CheckCircle2, Circle, Upload, ExternalLink, X } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
 import { WRAP_PACKET_DOCS } from "@/lib/wrapPacket";
+import { useLeadDocuments } from "@/hooks/useLeadDocuments";
 
-// DOCS uses { key, label } where key === canonical document_type. Persisted on
-// WrapPacket as ${key}_completed / ${key}_completed_at.
-// NOTE: leadId here is treated as a resident_id by upstream callers — wrap
-// packet does not gate on payer here (assessment phase doesn't have a resolved
-// primary alias yet). Mirror the canonical 5-doc set from src/lib/wrapPacket.js.
-// TODO: when an active BillingProfile is reliably available at the assessment
-// stage, gate this with isMCWrapPacketResident.
+// DOCS uses { key, label } where key === canonical document_type. An item is
+// COMPLETE when a matching lead_document exists OR the manual WrapPacket boolean
+// (${key}_completed) is set — the checkbox is kept as a file-less fallback.
+// NOTE: leadId here is treated as a resident_id by the WrapPacket entity (the
+// assessment phase doesn't have a resolved primary alias yet).
 const DOCS = WRAP_PACKET_DOCS.map(d => ({ key: d.type, label: d.label }));
 
 export default function WrapPacketChecklist({ leadId }) {
   const qc = useQueryClient();
   const { toast } = useToast();
+  const { documents, uploadMutation, deleteMutation } = useLeadDocuments(leadId);
+  const fileInputs = useRef({});
 
   const { data: packets = [] } = useQuery({
     queryKey: ["wrap-packet", leadId],
     queryFn: () => base44.entities.WrapPacket.filter({ resident_id: leadId }),
     enabled: !!leadId,
   });
-
   const packet = packets[0];
 
   const createMutation = useMutation({
@@ -39,14 +39,21 @@ export default function WrapPacketChecklist({ leadId }) {
   });
 
   const toggleDoc = (key, currentVal) => {
-    const updates = {
+    createMutation.mutate({
       [`${key}_completed`]: !currentVal,
       [`${key}_completed_at`]: !currentVal ? new Date().toISOString() : null,
-    };
-    createMutation.mutate(updates);
+    });
   };
 
-  const completedCount = DOCS.filter(d => packet?.[`${d.key}_completed`]).length;
+  const docFor = (key) => documents.find(d => d.document_type === key);
+  const isComplete = (key) => !!docFor(key) || !!packet?.[`${key}_completed`];
+  const completedCount = DOCS.filter(d => isComplete(d.key)).length;
+
+  const handleFile = (key) => (e) => {
+    const file = e.target.files?.[0];
+    if (file) uploadMutation.mutate({ file, document_type: key, document_name: file.name });
+    e.target.value = ""; // allow re-selecting the same file
+  };
 
   return (
     <Card>
@@ -60,26 +67,64 @@ export default function WrapPacketChecklist({ leadId }) {
       </CardHeader>
       <CardContent className="space-y-3">
         {DOCS.map(doc => {
-          const completed = !!packet?.[`${doc.key}_completed`];
-          const completedAt = packet?.[`${doc.key}_completed_at`];
+          const file = docFor(doc.key);
+          const completed = isComplete(doc.key);
+          const manualChecked = !!packet?.[`${doc.key}_completed`];
           return (
-            <div key={doc.key} className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Checkbox
-                  id={doc.key}
-                  checked={completed}
-                  onCheckedChange={() => toggleDoc(doc.key, completed)}
-                />
-                <label htmlFor={doc.key} className={`text-sm cursor-pointer ${completed ? "line-through text-muted-foreground" : "text-foreground"}`}>
-                  {doc.label}
-                </label>
+            <div key={doc.key} className="space-y-1.5 pb-2 border-b last:border-0 border-border">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Checkbox
+                    id={doc.key}
+                    checked={manualChecked}
+                    onCheckedChange={() => toggleDoc(doc.key, manualChecked)}
+                  />
+                  <label htmlFor={doc.key} className={`text-sm cursor-pointer ${completed ? "text-foreground" : "text-foreground"}`}>
+                    {doc.label}
+                  </label>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <input
+                    type="file"
+                    className="hidden"
+                    ref={(el) => { fileInputs.current[doc.key] = el; }}
+                    onChange={handleFile(doc.key)}
+                  />
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 px-2 text-xs"
+                    disabled={uploadMutation.isPending}
+                    onClick={() => fileInputs.current[doc.key]?.click()}
+                  >
+                    <Upload className="w-3.5 h-3.5 mr-1" />Upload
+                  </Button>
+                  {completed
+                    ? <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                    : <Circle className="w-4 h-4 text-muted-foreground" />}
+                </div>
               </div>
-              {completedAt && (
-                <span className="text-xs text-muted-foreground shrink-0">
-                  {format(new Date(completedAt), "MM/dd/yy")}
-                </span>
+              {file && (
+                <div className="flex items-center justify-between gap-2 pl-6">
+                  <a
+                    href={file.file_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-xs text-primary hover:underline truncate inline-flex items-center gap-1 min-w-0"
+                  >
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                    <span className="truncate">{file.document_name}</span>
+                  </a>
+                  <button
+                    className="text-muted-foreground hover:text-destructive shrink-0"
+                    title="Remove document"
+                    onClick={() => deleteMutation.mutate(file.id)}
+                    disabled={deleteMutation.isPending}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               )}
-              {!completed ? <Circle className="w-4 h-4 text-muted-foreground shrink-0" /> : <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />}
             </div>
           );
         })}

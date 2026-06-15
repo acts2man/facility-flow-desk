@@ -14,6 +14,8 @@ import { supabase } from '@/lib/supabaseClient';
 // passing the old function name while the upload goes straight to Storage.
 const FN_BUCKET_MAP = {
   uploadResidentDocument: 'resident-documents',
+  // Lead (pre-resident) documents reuse the resident-documents bucket.
+  uploadLeadDocument: 'resident-documents',
   uploadDischargepaperwork: 'discharge-paperwork',
   uploadCareHomeActivity: 'care-home-activity',
   uploadFacilityImage: 'facility-images',
@@ -200,6 +202,7 @@ export async function uploadFileToSupabase(file, functionName, additionalParams 
 
     const bucket = FN_BUCKET_MAP[functionName] || 'resident-documents';
     const scope = additionalParams.resident_id
+      || additionalParams.lead_id
       || additionalParams.care_home_id
       || additionalParams.staffId
       || additionalParams.primary_entity_id
