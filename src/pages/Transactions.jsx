@@ -6,10 +6,11 @@ import PageHeader from "@/components/PageHeader";
 import ReportFilters from "@/components/transactions/ReportFilters";
 import ReportSummaryMetrics from "@/components/transactions/ReportSummaryMetrics";
 import ReportResultsTable from "@/components/transactions/ReportResultsTable";
+import { getPrimaryProfile, aliasForProfile } from "@/lib/payerCanonical";
 
 const DEFAULT_FILTERS = {
   resident_id: "all",
-  customer_id: "all",
+  payer_alias_id: "all",
   facility_id: "all",
   llc_id: "all",
   tx_type: "all",
@@ -61,6 +62,18 @@ export default function Transactions() {
     queryKey: ["accounting-customers"],
     queryFn: () => base44.entities.AccountingCustomer.list(),
   });
+  // Payer identity is NOT stored on invoices/payments — it is resolved through
+  // the resident → active billing profile → payer alias chain. We load both so
+  // the Payer dropdown, the Payer column, and the dropdown FILTER all use the
+  // exact same resolution (and therefore can never drift).
+  const { data: billingProfiles = [] } = useQuery({
+    queryKey: ["billing-profiles", "transactions-report"],
+    queryFn: () => base44.entities.BillingProfile.list("-created_date"),
+  });
+  const { data: payerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases"],
+    queryFn: () => base44.entities.PayerAlias.list(),
+  });
   const { data: facilities = [] } = useQuery({
     queryKey: ["facilities"],
     queryFn: () => base44.entities.Facility.list("name"),
@@ -82,6 +95,38 @@ export default function Transactions() {
     return m;
   }, [llcs]);
 
+  // Group billing profiles by resident so we can resolve each resident's payer.
+  const profilesByResident = useMemo(() => {
+    const m = {};
+    billingProfiles.forEach(p => {
+      if (!p.resident_id) return;
+      (m[p.resident_id] = m[p.resident_id] || []).push(p);
+    });
+    return m;
+  }, [billingProfiles]);
+
+  // SHARED resolver — the single source of truth for "who is the payer on this
+  // row". Both the Payer column display and the Payer dropdown filter call this,
+  // so the displayed value and the filtered value are guaranteed identical.
+  // Returns the PayerAlias.id (canonical key — same key the dropdown options
+  // use) and the human-readable alias name. Prefers the primary active profile,
+  // falling back to any active profile so a resident's-portion-only resident
+  // still resolves a payer for display.
+  const resolveResidentPayer = useCallback((residentId) => {
+    if (!residentId) return { payerAliasId: null, payerName: null };
+    const profs = profilesByResident[residentId] || [];
+    const chosen =
+      getPrimaryProfile(profs, payerAliases) ||
+      profs.find(p => p.status === "active") ||
+      null;
+    if (!chosen) return { payerAliasId: null, payerName: null };
+    const alias = aliasForProfile(chosen, payerAliases);
+    return {
+      payerAliasId: chosen.payer_alias_id || null,
+      payerName: alias?.alias || chosen.payer_name || null,
+    };
+  }, [profilesByResident, payerAliases]);
+
   // Normalize all source records into a unified row shape
   const allRows = useMemo(() => {
     const invoiceRows = invoices.map(inv => {
@@ -89,6 +134,7 @@ export default function Transactions() {
       const customer = customerMap[inv.customer_id];
       const facility = facilityMap[inv.facility_id];
       const llc = llcMap[inv.llc_id];
+      const payer = resolveResidentPayer(inv.resident_id);
       let displayType = "invoice";
       if (inv.status === "void") displayType = "void";
       else if (inv.invoice_type === "credit_memo") displayType = "credit_memo";
@@ -99,10 +145,11 @@ export default function Transactions() {
         date: inv.date,
         resident_id: inv.resident_id,
         customer_id: inv.customer_id,
+        payer_alias_id: payer.payerAliasId,
         facility_id: inv.facility_id,
         llc_id: inv.llc_id,
         residentName: resident ? `${resident.first_name} ${resident.last_name}` : null,
-        payerName: customer?.name || inv.payer_name || null,
+        payerName: payer.payerName || customer?.name || inv.payer_name || null,
         facilityName: facility?.name || null,
         llcName: llc?.name || null,
         reference: inv.number,
@@ -124,6 +171,7 @@ export default function Transactions() {
       const customer = customerMap[pmt.customer_id];
       const facility = facilityMap[pmt.facility_id];
       const llc = llcMap[pmt.llc_id];
+      const payer = resolveResidentPayer(pmt.resident_id);
       return {
         id: pmt.id,
         source: "payment",
@@ -131,10 +179,11 @@ export default function Transactions() {
         date: pmt.payment_date,
         resident_id: pmt.resident_id,
         customer_id: pmt.customer_id,
+        payer_alias_id: payer.payerAliasId,
         facility_id: pmt.facility_id,
         llc_id: pmt.llc_id,
         residentName: resident ? `${resident.first_name} ${resident.last_name}` : null,
-        payerName: customer?.name || null,
+        payerName: payer.payerName || customer?.name || null,
         facilityName: facility?.name || null,
         llcName: llc?.name || null,
         reference: pmt.transaction_id,
@@ -159,6 +208,7 @@ export default function Transactions() {
           date: l.performed_at?.slice(0, 10),
           resident_id: l.resident_id,
           customer_id: null,
+          payer_alias_id: null,
           facility_id: null,
           llc_id: null,
           residentName: resident ? `${resident.first_name} ${resident.last_name}` : null,
@@ -177,7 +227,7 @@ export default function Transactions() {
 
     return [...invoiceRows, ...paymentRows, ...deletionRows]
       .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
-  }, [invoices, payments, auditLogs, residentMap, customerMap, facilityMap, llcMap]);
+  }, [invoices, payments, auditLogs, residentMap, customerMap, facilityMap, llcMap, resolveResidentPayer]);
 
   // Apply filters only when Run Report is clicked
   const reportRows = useMemo(() => {
@@ -196,7 +246,11 @@ export default function Transactions() {
 
       // Scope / dimension filters
       if (f.resident_id !== "all" && row.resident_id !== f.resident_id) return false;
-      if (f.customer_id !== "all" && row.customer_id !== f.customer_id) return false;
+      // Payer filter — match on the resolved PayerAlias.id (resident → active
+      // billing profile → payer alias). This is the SAME key the dropdown
+      // options use and the SAME resolution that populates row.payerName, so
+      // the filter can never disagree with what the Payer column displays.
+      if (f.payer_alias_id !== "all" && row.payer_alias_id !== f.payer_alias_id) return false;
       if (f.facility_id !== "all" && row.facility_id !== f.facility_id) return false;
 
       // LLC filter — handle both id and llc_id format
@@ -264,7 +318,7 @@ export default function Transactions() {
         residents={residents}
         facilities={facilities}
         llcs={llcs}
-        customers={customers}
+        payerAliases={payerAliases}
         isLoading={isLoading}
       />
 
