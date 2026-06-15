@@ -71,6 +71,7 @@ export default function ResidentServicesCoordinatorDashboard() {
   const { data: residents = [] }       = useQuery({ queryKey: ["residents", "all"],         queryFn: () => base44.entities.Resident.list() });
   const { data: assignments = [] }     = useQuery({ queryKey: ["assignments"],              queryFn: () => base44.entities.Assignment.list() });
   const { data: billingProfiles = [] } = useQuery({ queryKey: ["all-billing-profiles"],     queryFn: () => base44.entities.BillingProfile.list() });
+  const { data: facilities = [] }      = useQuery({ queryKey: ["facilities"],               queryFn: () => base44.entities.Facility.list() });
   const { data: systemAlerts = [] }    = useQuery({ queryKey: ["system-alerts-rsc"],        queryFn: () => base44.entities.SystemAlert.filter({ resolved_at: null }) });
 
   // My follow-ups — SAME query MyFollowUpsWidget uses.
@@ -84,7 +85,7 @@ export default function ResidentServicesCoordinatorDashboard() {
 
   // Pending activations — shared predicate with the Pending Activations page so
   // the count matches exactly.
-  const pendingActivations = getPendingActivationResidents(residents, assignments, billingProfiles).length;
+  const pendingActivations = getPendingActivationResidents(residents, assignments, billingProfiles, facilities).length;
 
   // Unified compliance alerts feed: domain === "compliance" + role-visible.
   const complianceAlerts = useMemo(() =>
