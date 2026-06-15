@@ -290,6 +290,7 @@ export default function AuthenticatedRoutes() {
           element={<ResponsiveContainer mobileView={<MobileHome />} desktopView={<Dashboard />} />}
         />
         <Route path="/alerts" element={<AlertCenter />} />
+        <Route path="/account/security" element={<AccountSecurity />} />
         <Route path="/facilities" element={<Facilities />} />
         <Route
           path="/facilities/:id"
