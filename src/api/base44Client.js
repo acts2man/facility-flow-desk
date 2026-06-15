@@ -167,6 +167,17 @@ function today() {
 // through to the loud-throw below rather than silently no-opping.
 // ---------------------------------------------------------------------------
 const FUNCTION_ROUTES = {
+  // triggerCatchUpOnProfileCreate — Supabase Edge Function port of the Base44
+  // entity-hook (see supabase/functions/triggerCatchUpOnProfileCreate/index.ts).
+  // Invoked by the Activation Wizard right after the billing-setup-complete
+  // sentinel update, with the new BillingProfile id. The function loads the
+  // profile by id and generates any admission catch-up invoice(s), then stamps
+  // go_live_date. Returns the Edge Function's JSON body unchanged via { data }.
+  triggerCatchUpOnProfileCreate: {
+    edge: 'triggerCatchUpOnProfileCreate',
+    args: (p = {}) => ({ profile_id: p.profile_id }),
+  },
+
   // run_recurring_billing(p_run_date date, p_budget_seconds int default 240).
   // NOTE: no dry-run parameter — the UI dry_run / ignore_billing_date flags are
   // dropped, so a routed call always runs LIVE. See PR caveats.

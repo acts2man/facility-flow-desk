@@ -6,7 +6,7 @@ This document defines the LOCKED billing logic for the Sacramento Senior Care CR
 
 The following code paths are LOCKED. Modifying them requires explicit operator approval.
 
-- `base44/functions/triggerCatchUpOnProfileCreate`
+- `supabase/functions/triggerCatchUpOnProfileCreate` (ported from `base44/functions/` to a Supabase Edge Function on 2026-06-15 — Option B; invoked from the ActivationWizard sentinel via `FUNCTION_ROUTES`)
 - `base44/functions/recurringBillingRun`
 - `base44/functions/sweepMissedAdmissionInvoices`
 - `base44/functions/autoStopRecuperativeBilling`
@@ -105,6 +105,7 @@ Resident onboarded with `billing_start` = N months before today.
 | 2026-05-15 | #111  | Claude Code   | Troy Johnson    | Authorized modification to recurringBillingRun: batch-safe per-resident budget + SystemAlert on partial completion / fatal failure. Billing math, idempotency model, invoice fields, and external contract preserved. |
 | 2026-06-02 | fix/engine-next-invoice-date-atomicity | Claude Code | Troy Johnson | Authorized fix for engine-side duplicate-invoice bug. `recurringBillingRun`: `next_invoice_date` now advanced inline the instant a profile's FINAL invoice commits (gated on a per-profile remaining-invoice counter reaching 0), removing the deferred post-loop advance passes that allowed a rate-limit process kill to strand the date and re-bill the same period. Semantic: advance only when ALL of a profile's invoices commit. NO billing math, periods, prefixes, invoice fields, or external contract changed — only *when* `next_invoice_date` is written. `claimInvoiceNumber` and all other protected files untouched. |
 | 2026-05-15 | (audit rollup) | Claude Code | Troy Johnson | Authorized audit-attribution rollup. UI: strict `displayActor` (never falls back to email; falls through to "Unknown User (id)"). PROTECTED files (trigger, sweep, recurringBillingRun) replace `performed_by: 'system:<fn>'` with `backendActorLabel(currentUser, '<fn>')` so cron runs label "Automation: <fn>" and manual admin invocations record the operator's display name. NO billing math, periods, prefixes, or invoice fields changed. |
+| 2026-06-15 | feat/port-trigger-catch-up | Claude Code | PENDING (Nina sign-off + supervised test) | Ported `triggerCatchUpOnProfileCreate` from the deleted Base44 entity-hook (`base44/functions/.../entry.ts` @ git `9877260^`) to a Supabase Edge Function (`supabase/functions/triggerCatchUpOnProfileCreate/index.ts`), Option B. Entity-hook envelope `{event.entity_id}` → direct `{profile_id}`; `base44.asServiceRole.entities.*` → Supabase service-role shim; LOA delegation → `supabase.functions.invoke`. Wired via new `FUNCTION_ROUTES.triggerCatchUpOnProfileCreate` and an ActivationWizard invoke after the billing-setup-complete sentinel. Handler body diff-verified byte-identical to source (595 lines); NO billing math, periods, prefixes, invoice fields, or `go_live_date`/FIX1 semantics changed. DRAFT — DO NOT MERGE until Nina sign-off and a supervised test run. |
 
 ## Last validated
 

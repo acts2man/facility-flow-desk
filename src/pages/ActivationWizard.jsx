@@ -786,6 +786,20 @@ function ActivationWizardBody() {
         billing_setup_complete: true,
       });
 
+      // ─── Fire the catch-up automation (Supabase Edge Function) ────────────
+      // Replaces the Base44 entity-hook that used to fire on this sentinel
+      // UPDATE. The Edge Function loads the profile by id, generates any
+      // admission catch-up invoice(s), and stamps go_live_date. Wrapped so a
+      // failure here is non-fatal to activation — the sweepMissedAdmissionInvoices
+      // backstop (when ported) and a NULL go_live_date both surface the miss.
+      try {
+        await base44.functions.invoke('triggerCatchUpOnProfileCreate', {
+          profile_id: primaryProfile.id,
+        });
+      } catch (catchUpErr) {
+        console.warn("[ActivationWizard] triggerCatchUpOnProfileCreate invoke failed (non-fatal):", catchUpErr?.message);
+      }
+
       // ─── Audit log: record activation mode + dates for compliance/forensics ──
       // BillingAuditLog.action enum is constrained to:
       //   ["created","edited","voided","deleted","paid","credit_memo","status_change","resent"].
