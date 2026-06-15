@@ -202,8 +202,11 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
     if (total <= 0) return "Invoice total must be greater than 0.";
 
     if (status === "paid") {
-      if (Math.abs(paymentsTotal - total) > 0.005) {
-        return `For Paid status, payments must equal invoice total ($${total.toFixed(2)}).`;
+      // Payments may meet OR exceed the invoice total. Any overpayment is held
+      // as cash on account (an unapplied payment). Underpayment is not allowed
+      // for Paid status — use Partial for a leftover balance.
+      if (paymentsTotal < total - 0.005) {
+        return `For Paid status, payments must total at least the invoice total ($${total.toFixed(2)}).`;
       }
       for (const p of payments) {
         if (!p.payment_date) return "Each payment needs a payment date.";
@@ -362,7 +365,9 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
         invoiceStatus = "open";
         invoiceBalance = invoiceTotal;
       } else if (status === "paid") {
-        amountPaid = paymentsTotal;
+        // Only the invoice total is applied to the invoice; any overpayment
+        // remainder is held separately as an unapplied payment (see step 9).
+        amountPaid = invoiceTotal;
         invoiceStatus = "paid";
         invoiceBalance = 0;
       } else if (status === "partial") {
@@ -443,9 +448,20 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
         });
       }
 
-      // 9. Create payment rows (Paid or Partial)
+      // 9. Create payment rows (Paid or Partial).
+      // Apply entered payments to the invoice up to the invoice total. For Paid
+      // status, payments may exceed the total — only the invoice total is applied
+      // (invoice ends Paid) and the remainder is held as an UNAPPLIED PAYMENT
+      // (cash on account), mirroring PostPaymentSplitDialog's held-payment branch.
       if (status === "paid" || status === "partial") {
+        const cap = status === "paid" ? invoiceTotal : Infinity;
+        let appliedSoFar = 0;
         for (const pay of payments) {
+          const payAmt = parseFloat(pay.amount) || 0;
+          if (!(payAmt > 0)) continue;
+          const room = cap - appliedSoFar;
+          const applyAmt = Math.min(payAmt, room > 0 ? room : 0);
+          if (applyAmt <= 0.005) continue;
           await base44.entities.AccountingPayment.create({
             llc_id: llcId,
             facility_id: resident?.assigned_facility_id || undefined,
@@ -453,13 +469,42 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
             customer_id: customer.id,
             resident_id: residentId,
             payer_alias_id: selectedAlias.id,
-            amount: parseFloat(pay.amount) || 0,
+            amount: applyAmt,
             payment_date: pay.payment_date,
             method: pay.method || "other",
             reference_number: pay.reference_number || undefined,
             notes: pay.notes || undefined,
             status: "completed",
             posted_by_email: user?.email,
+            is_legacy_import: true,
+            legacy_imported_at: nowIso,
+            legacy_imported_by: user?.id || user?.email,
+          });
+          appliedSoFar += applyAmt;
+        }
+
+        // Overpayment remainder → held as an unapplied payment (cash on account).
+        // Same shape/stamping as the PostPaymentSplitDialog held-payment branch:
+        // invoice_id null, status completed, llc_id + facility_id + resident_id +
+        // customer_id + payer_alias_id stamped. Carries the overpaying (last)
+        // payment's reference_number, method, and date.
+        const heldRemainder = status === "paid" ? paymentsTotal - invoiceTotal : 0;
+        if (heldRemainder > 0.005) {
+          const last = payments[payments.length - 1] || {};
+          await base44.entities.AccountingPayment.create({
+            invoice_id: null,
+            status: "completed",
+            resident_id: residentId,
+            amount: heldRemainder,
+            payment_date: last.payment_date || invoiceDate,
+            method: last.method || "other",
+            reference_number: last.reference_number || undefined,
+            notes: `Unapplied payment (cash on account) — overpayment on legacy invoice #${qbInvoiceNumber.trim()}.`,
+            posted_by_email: user?.email,
+            customer_id: customer.id,
+            payer_alias_id: selectedAlias.id,
+            llc_id: llcId,
+            facility_id: resident?.assigned_facility_id || undefined,
             is_legacy_import: true,
             legacy_imported_at: nowIso,
             legacy_imported_by: user?.id || user?.email,
@@ -706,7 +751,7 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
               <Card>
                 <CardContent className="p-3 space-y-2">
                   <p className="text-xs text-muted-foreground">
-                    {status === "paid" ? "Enter payments totaling the invoice amount." : "Enter partial payments totaling less than the invoice amount."}
+                    {status === "paid" ? "Payments may exceed the invoice — any overpayment is held as cash on account." : "Enter partial payments totaling less than the invoice amount."}
                   </p>
                   {payments.map((p, idx) => (
                     <div key={idx} className="grid grid-cols-12 gap-2 items-end">
