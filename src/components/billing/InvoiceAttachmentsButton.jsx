@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/use-toast";
 import { supabase } from "@/lib/supabaseClient";
+import { BUCKETS } from "@/lib/supabaseStorageClient";
 
 export default function InvoiceAttachmentsButton({ invoice, residentId }) {
   const { toast } = useToast();
@@ -21,9 +22,9 @@ export default function InvoiceAttachmentsButton({ invoice, residentId }) {
       setUploading(true);
       const ext = file.name.split(".").pop();
       const path = `invoice-attachments/${invoice.id}/${Date.now()}.${ext}`;
-      const { error } = await supabase.storage.from("resident-files").upload(path, file, { upsert: false });
+      const { error } = await supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).upload(path, file, { upsert: false });
       if (error) throw new Error(error.message);
-      const { data: urlData } = supabase.storage.from("resident-files").getPublicUrl(path);
+      const { data: urlData } = supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).getPublicUrl(path);
       const newUrls = [...attachments, urlData.publicUrl];
       await base44.entities.AccountingInvoice.update(invoice.id, { attachment_urls: newUrls });
       return newUrls;
