@@ -1,6 +1,7 @@
 import React, { useEffect, useState, Suspense } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import Login from '@/pages/Login';
+import ResetPassword from '@/pages/ResetPassword';
 
 // Stage 1 boot. Loads ONLY supabase + Login so the Lovable preview can paint
 // the sign-in screen without compiling the entire CRM provider tree first.
@@ -36,6 +37,13 @@ const Spinner = () => (
 export default function PreAuthBoot() {
   // undefined = still checking, null = no session, object = signed in
   const [session, setSession] = useState(undefined);
+  // When Supabase fires PASSWORD_RECOVERY we must show the reset form even
+  // though a (recovery) session exists — otherwise the user gets dropped into
+  // the authenticated app without ever setting a new password.
+  const [recovery, setRecovery] = useState(() => {
+    const hash = typeof window !== 'undefined' ? window.location.hash || '' : '';
+    return hash.includes('type=recovery') || hash.includes('error');
+  });
 
   useEffect(() => {
     let mounted = true;
@@ -48,7 +56,8 @@ export default function PreAuthBoot() {
       setSession(null);
     });
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (event === 'PASSWORD_RECOVERY') setRecovery(true);
       setSession(nextSession ?? null);
     });
 
@@ -59,6 +68,7 @@ export default function PreAuthBoot() {
   }, []);
 
   if (session === undefined) return <Spinner />;
+  if (recovery) return <ResetPassword onDone={() => setRecovery(false)} />;
   if (!session) return <Login />;
 
   return (
