@@ -25,6 +25,7 @@ import WrapPacketChecklist from "@/components/assessment/WrapPacketChecklist";
 import LeadDocumentsSection from "@/components/assessment/LeadDocumentsSection";
 import SupplementalAssessments from "@/components/assessment/SupplementalAssessments";
 import { STAGE_MAP } from "@/lib/assessmentPipeline";
+import { canSkipToPlaced } from "@/lib/permissions";
 
 const CARE_COLORS = {
   low: "bg-emerald-50 text-emerald-700",
@@ -101,8 +102,7 @@ export default function LeadDetail() {
   });
   const functionalRole = functionalAssignments[0]?.assigned_role || null;
 
-  const SKIP_TO_PLACED_ROLES = new Set(["app_manager", "executive_director", "resident_services_coordinator", "accounting_manager"]);
-  const isAdminOrBuilder = currentUser?.role === "admin" || currentUser?.role === "app_builder" || SKIP_TO_PLACED_ROLES.has(functionalRole);
+  const isAdminOrBuilder = canSkipToPlaced(functionalRole, currentUser?.role);
 
   const skipToPlacedMutation = useMutation({
     mutationFn: async () => {

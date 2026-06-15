@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { User } from "lucide-react";
+import { User, Trash2 } from "lucide-react";
 import { differenceInHours } from "date-fns";
 
 const CARE_COLORS = {
@@ -14,7 +14,7 @@ const CARE_COLORS = {
   palliative: "bg-red-50 text-red-700",
 };
 
-export default function PlacedCard({ lead, decision, onConvert }) {
+export default function PlacedCard({ lead, decision, onConvert, canDelete, onDelete }) {
   const navigate = useNavigate();
   const slaHours = 4;
   const hoursSinceAccepted = decision?.created_date ? differenceInHours(new Date(), new Date(decision.created_date)) : 0;
@@ -43,6 +43,17 @@ export default function PlacedCard({ lead, decision, onConvert }) {
               <p className="text-xs text-muted-foreground mt-0.5">Agent: {lead.assigned_agent}</p>
             )}
           </div>
+          {canDelete && (
+            <button
+              type="button"
+              onClick={() => onDelete?.(lead)}
+              title="Remove from pipeline"
+              aria-label="Remove from pipeline"
+              className="shrink-0 -mr-1 -mt-1 p-1 rounded text-muted-foreground/50 hover:text-destructive hover:bg-destructive/10 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
         {isBreached && (
