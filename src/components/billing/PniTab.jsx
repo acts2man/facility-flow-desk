@@ -1,11 +1,15 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { useToast } from "@/components/ui/use-toast";
+import { useAuth } from "@/lib/AuthContext";
 import { format, parseISO } from "date-fns";
-import { Wallet, ArrowDownCircle, ArrowUpCircle, ExternalLink, Loader2 } from "lucide-react";
+import { Wallet, ArrowDownCircle, ArrowUpCircle, ExternalLink, Loader2, FileText, AlertCircle } from "lucide-react";
+import { isPrivatePay, aliasForProfile } from "@/lib/payerCanonical";
+import { computeOwedCycle, buildPniStatementPdf, uploadPniStatementPdf } from "@/lib/pniStatement";
 import PniTransactionDialog from "./PniTransactionDialog";
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
@@ -15,19 +19,59 @@ function fmtDate(d) {
   try { return format(parseISO(d), "MMM d, yyyy"); } catch { return d; }
 }
 
+const STATUS_BADGE = {
+  ready_to_send: { label: "Ready", cls: "bg-amber-50 text-amber-700 border-amber-200" },
+  sent: { label: "Sent", cls: "bg-blue-50 text-blue-700 border-blue-200" },
+  reimbursed: { label: "Reimbursed", cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
+};
+
 /**
  * PNI (personal-needs / resident trust) ledger tab. Per-resident account of
  * deposits (money in) and purchases (money out, with receipts). Completely
- * decoupled from invoices/payments/credits — reads/writes only PniTransaction.
+ * decoupled from invoices/payments/credits — reads/writes only PniTransaction
+ * and PniStatement.
  */
 export default function PniTab({ residentId, resident }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const { actualUser } = useAuth();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogMode, setDialogMode] = useState("deposit");
+  const [generating, setGenerating] = useState(false);
 
   const { data: transactions = [], isLoading } = useQuery({
     queryKey: ["pni-transactions", residentId],
     queryFn: () => base44.entities.PniTransaction.filter({ resident_id: residentId }, "-transaction_date"),
     enabled: !!residentId,
+  });
+
+  const { data: statements = [] } = useQuery({
+    queryKey: ["pni-statements", residentId],
+    queryFn: () => base44.entities.PniStatement.filter({ resident_id: residentId }, "-created_date"),
+    enabled: !!residentId,
+  });
+
+  // Billing profiles + payer aliases (to resolve the private-pay billing contact).
+  const { data: profiles = [] } = useQuery({
+    queryKey: ["billing-profiles", residentId],
+    queryFn: () => base44.entities.BillingProfile.filter({ resident_id: residentId }),
+    enabled: !!residentId,
+    staleTime: 30000,
+  });
+  const { data: payerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases"],
+    queryFn: () => base44.entities.PayerAlias.list("alias"),
+    staleTime: 60000,
+  });
+
+  // Facility (letterhead) — derived from the resident's assigned facility.
+  const { data: facility = null } = useQuery({
+    queryKey: ["facility", resident?.assigned_facility_id],
+    queryFn: () =>
+      resident?.assigned_facility_id
+        ? base44.entities.Facility.filter({ id: resident.assigned_facility_id }).then(r => r[0] || null)
+        : null,
+    enabled: !!resident?.assigned_facility_id,
   });
 
   const { totalDeposited, totalSpent, balance } = useMemo(() => {
@@ -40,7 +84,10 @@ export default function PniTab({ residentId, resident }) {
     return { totalDeposited: dep, totalSpent: spent, balance: dep - spent };
   }, [transactions]);
 
-  // Running balance: compute oldest→newest, then display newest-first.
+  // Authoritative amount owed = how far the account is negative.
+  const owed = Math.max(0, totalSpent - totalDeposited);
+
+  // Running balance per row, displayed newest-first.
   const rows = useMemo(() => {
     const oldestFirst = [...transactions].reverse();
     let run = 0;
@@ -53,11 +100,127 @@ export default function PniTab({ residentId, resident }) {
     return transactions.map(t => ({ ...t, runningBalance: balById[t.id] }));
   }, [transactions]);
 
+  // Private-pay billing contact (recipient of the reimbursement statement).
+  const recipient = useMemo(() => {
+    const active = (profiles || []).filter(p => p && p.status === "active");
+    const pp = active.find(p => isPrivatePay(aliasForProfile(p, payerAliases))) || null;
+    const email = pp?.billing_contact_email || pp?.payer_email || null;
+    const name = pp?.billing_contact_name || pp?.payer_name || null;
+    return { profile: pp, email, name };
+  }, [profiles, payerAliases]);
+
+  const readyStatement = useMemo(
+    () => statements.find(s => s.status === "ready_to_send") || null,
+    [statements]
+  );
+
+  // Generate + upload a statement PDF and create the pni_statement record.
+  const generateStatement = useCallback(async (txns, owedAmount, trigger) => {
+    const { cyclePurchases, cycleTransactionIds } = computeOwedCycle(txns);
+    const statementDate = format(new Date(), "yyyy-MM-dd");
+    const { blob } = await buildPniStatementPdf({
+      resident,
+      facility,
+      owed: owedAmount,
+      cyclePurchases,
+      statementDate,
+      recipientEmail: recipient.email,
+      recipientName: recipient.name,
+    });
+    const pdf_url = await uploadPniStatementPdf(blob, { residentId, resident });
+    await base44.entities.PniStatement.create({
+      resident_id: residentId,
+      owed_amount: owedAmount,
+      statement_date: statementDate,
+      recipient_email: recipient.email,
+      status: "ready_to_send",
+      trigger,
+      transaction_ids: cycleTransactionIds,
+      pdf_url,
+      created_by_email: actualUser?.email ?? null,
+      ...(recipient.email ? {} : { notes: "no payer email on file" }),
+    });
+    qc.invalidateQueries({ queryKey: ["pni-statements", residentId] });
+    return pdf_url;
+  }, [resident, facility, recipient, residentId, actualUser, qc]);
+
+  // Manual "Generate PNI Statement".
+  const handleGenerate = async () => {
+    setGenerating(true);
+    try {
+      const txns = await base44.entities.PniTransaction.filter({ resident_id: residentId }, "-transaction_date");
+      let dep = 0, spent = 0;
+      for (const t of txns) { const a = Number(t.amount) || 0; if (t.txn_type === "deposit") dep += a; else if (t.txn_type === "purchase") spent += a; }
+      const currentOwed = Math.max(0, spent - dep);
+      if (currentOwed <= 0) { toast({ title: "Nothing owed", description: "The PNI balance is not owing." }); return; }
+      const pdf_url = await generateStatement(txns, currentOwed, "manual");
+      window.open(pdf_url, "_blank", "noopener,noreferrer");
+      toast({ title: "PNI statement generated", description: `Resident owes ${USD.format(currentOwed)}.` });
+    } catch (e) {
+      toast({ title: "Error generating statement", description: e.message, variant: "destructive" });
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  // Fired by the dialog after a transaction is recorded — runs auto owed-increase
+  // detection (purchase) and reimbursement reset (deposit). Non-blocking.
+  const handleRecorded = useCallback(async (mode) => {
+    try {
+      const txns = await base44.entities.PniTransaction.filter({ resident_id: residentId }, "-transaction_date");
+      let dep = 0, spent = 0;
+      for (const t of txns) { const a = Number(t.amount) || 0; if (t.txn_type === "deposit") dep += a; else if (t.txn_type === "purchase") spent += a; }
+      const currentOwed = Math.max(0, spent - dep);
+      const existing = (await base44.entities.PniStatement.filter({ resident_id: residentId }, "-created_date")) || [];
+      const active = existing.filter(s => s.status === "ready_to_send" || s.status === "sent");
+
+      if (mode === "deposit") {
+        // Reimbursement reset: balance no longer owing → mark active statements reimbursed.
+        if (currentOwed <= 0 && active.length) {
+          for (const s of active) await base44.entities.PniStatement.update(s.id, { status: "reimbursed" });
+          qc.invalidateQueries({ queryKey: ["pni-statements", residentId] });
+          toast({ title: "PNI reimbursed", description: `${active.length} statement${active.length === 1 ? "" : "s"} marked reimbursed.` });
+        }
+        return;
+      }
+
+      // Purchase: auto-generate if owed increased beyond the most recent active baseline.
+      if (currentOwed <= 0) return;
+      const baseline = active.length ? (Number(active[0].owed_amount) || 0) : 0; // active is newest-first
+      if (!(currentOwed > baseline)) return;
+      await generateStatement(txns, currentOwed, "auto");
+      toast({ title: "PNI statement generated", description: `Owed increased to ${USD.format(currentOwed)} — statement ready to send.` });
+    } catch (e) {
+      console.warn("[PniTab] auto statement detection failed (non-blocking):", e?.message);
+    }
+  }, [residentId, generateStatement, qc, toast]);
+
   const openDeposit = () => { setDialogMode("deposit"); setDialogOpen(true); };
   const openPurchase = () => { setDialogMode("purchase"); setDialogOpen(true); };
 
   return (
     <div className="space-y-4">
+      {/* Ready-to-send banner */}
+      {owed > 0 && readyStatement && (
+        <div className="flex items-start gap-3 p-3 rounded-lg border border-amber-300 bg-amber-50">
+          <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+          <div className="flex-1">
+            <p className="text-sm font-semibold text-amber-800">
+              PNI statement ready to send — resident owes {USD.format(readyStatement.owed_amount ?? owed)} to{" "}
+              {readyStatement.recipient_email || recipient.email || "the private-pay contact (no payer email on file)"}
+            </p>
+            <p className="text-xs text-amber-700 mt-0.5">Email delivery is not enabled yet — review the statement and send manually.</p>
+          </div>
+          {readyStatement.pdf_url && (
+            <Button asChild size="sm" variant="outline" className="border-amber-300 text-amber-800 hover:bg-amber-100">
+              <a href={readyStatement.pdf_url} target="_blank" rel="noopener noreferrer">
+                <FileText className="w-3.5 h-3.5 mr-1.5" />View
+              </a>
+            </Button>
+          )}
+        </div>
+      )}
+
       {/* Balance card + actions */}
       <Card>
         <CardHeader>
@@ -72,15 +235,28 @@ export default function PniTab({ residentId, resident }) {
                 <span className="text-emerald-600 font-medium">Total deposited: {USD.format(totalDeposited)}</span>
                 <span className="mx-2">·</span>
                 <span className="text-rose-600 font-medium">Total spent: {USD.format(totalSpent)}</span>
+                {owed > 0 && (
+                  <>
+                    <span className="mx-2">·</span>
+                    <span className="text-amber-700 font-semibold">Owed: {USD.format(owed)}</span>
+                  </>
+                )}
               </p>
             </div>
-            <div className="flex gap-2">
+            <div className="flex gap-2 flex-wrap">
               <Button size="sm" onClick={openDeposit} className="bg-emerald-600 hover:bg-emerald-700 text-white">
                 <ArrowDownCircle className="w-3.5 h-3.5 mr-1.5" />Add Deposit
               </Button>
               <Button size="sm" onClick={openPurchase} className="bg-rose-600 hover:bg-rose-700 text-white">
                 <ArrowUpCircle className="w-3.5 h-3.5 mr-1.5" />Add Purchase
               </Button>
+              {owed > 0 && (
+                <Button size="sm" variant="outline" onClick={handleGenerate} disabled={generating} className="text-indigo-700 border-indigo-200 hover:bg-indigo-50">
+                  {generating
+                    ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Generating...</>
+                    : <><FileText className="w-3.5 h-3.5 mr-1.5" />Generate PNI Statement</>}
+                </Button>
+              )}
             </div>
           </div>
         </CardHeader>
@@ -157,11 +333,63 @@ export default function PniTab({ residentId, resident }) {
         </CardContent>
       </Card>
 
+      {/* Statements list */}
+      {statements.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <FileText className="w-4 h-4 text-indigo-600" />
+              PNI Reimbursement Statements
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left text-xs text-muted-foreground border-b">
+                    <th className="py-2 pr-3 font-medium">Date</th>
+                    <th className="py-2 pr-3 font-medium text-right">Owed</th>
+                    <th className="py-2 pr-3 font-medium">Status</th>
+                    <th className="py-2 pr-3 font-medium">Recipient</th>
+                    <th className="py-2 font-medium">PDF</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {statements.map(s => {
+                    const badge = STATUS_BADGE[s.status] || { label: s.status, cls: "bg-muted text-muted-foreground" };
+                    return (
+                      <tr key={s.id} className="border-b last:border-0">
+                        <td className="py-2 pr-3 whitespace-nowrap">{fmtDate(s.statement_date)}</td>
+                        <td className="py-2 pr-3 text-right whitespace-nowrap">{USD.format(s.owed_amount || 0)}</td>
+                        <td className="py-2 pr-3">
+                          <Badge variant="outline" className={`text-xs ${badge.cls}`}>{badge.label}</Badge>
+                        </td>
+                        <td className="py-2 pr-3 text-muted-foreground">{s.recipient_email || "—"}</td>
+                        <td className="py-2">
+                          {s.pdf_url ? (
+                            <a href={s.pdf_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline text-xs">
+                              <ExternalLink className="w-3 h-3" />Download
+                            </a>
+                          ) : (
+                            <span className="text-muted-foreground text-xs">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       <PniTransactionDialog
         open={dialogOpen}
         onOpenChange={setDialogOpen}
         mode={dialogMode}
         residentId={residentId}
+        onRecorded={handleRecorded}
       />
     </div>
   );
