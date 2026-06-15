@@ -47,7 +47,16 @@ const KIND_CONFIG = {
   },
 };
 
-export default function VerifyNewResidentBanner({ residentId, kind }) {
+export default function VerifyNewResidentBanner({
+  residentId,
+  kind,
+  // Billing-only props (ignored for kind="setup"): the real billing-checklist
+  // status + hard gate. Defaults keep the setup variant's behavior unchanged.
+  gateReady = false,
+  doneCount = 0,
+  applicableCount = 0,
+  openItems = [],
+}) {
   const cfg = KIND_CONFIG[kind];
   const { user, functionalRole } = useAuth();
   const { toast } = useToast();
@@ -78,10 +87,18 @@ export default function VerifyNewResidentBanner({ residentId, kind }) {
         resolved_at: new Date().toISOString(),
         resolved_by: user?.email || user?.full_name || "manual_verify",
       });
+      // Billing variant also records a durable verification stamp on the resident.
+      if (kind === "billing") {
+        await base44.entities.Resident.update(residentId, {
+          accounting_verified_at: new Date().toISOString(),
+          accounting_verified_by: user?.email || user?.full_name || "manual_verify",
+        });
+      }
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: [cfg.queryKey, residentId] });
       qc.invalidateQueries({ queryKey: ["system-alerts-full"] });
+      if (kind === "billing") qc.invalidateQueries({ queryKey: ["residents"] });
       toast({ title: "Marked as verified" });
     },
     onError: (err) => toast({ title: "Could not mark verified", description: err.message, variant: "destructive" }),
@@ -110,7 +127,31 @@ export default function VerifyNewResidentBanner({ residentId, kind }) {
                   {alert.severity}
                 </span>
               </div>
-              {cfg.checklist ? (
+              {kind === "billing" ? (
+                <div className="mt-2 text-xs text-foreground space-y-1">
+                  <p className="font-medium">Billing checklist: {doneCount} of {applicableCount} complete</p>
+                  {gateReady ? (
+                    <p className="flex items-start gap-2 text-emerald-700">
+                      <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                      <span>All billing items complete — ready to verify.</span>
+                    </p>
+                  ) : (
+                    <>
+                      <ul className="space-y-1">
+                        {openItems.map((item, i) => (
+                          <li key={i} className="flex items-start gap-2">
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 mt-0.5 shrink-0" />
+                            <span>{item}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      <p className="text-muted-foreground">
+                        Resolve the remaining item{openItems.length === 1 ? "" : "s"} in the Billing checklist on this tab before verifying.
+                      </p>
+                    </>
+                  )}
+                </div>
+              ) : cfg.checklist ? (
                 <ul className="mt-2 text-xs text-foreground space-y-1">
                   {cfg.checklist.map((item, i) => (
                     <li key={i} className="flex items-start gap-2">
@@ -127,7 +168,7 @@ export default function VerifyNewResidentBanner({ residentId, kind }) {
           <Button
             size="sm"
             className="shrink-0"
-            disabled={resolveMutation.isPending}
+            disabled={resolveMutation.isPending || (kind === "billing" && !gateReady)}
             onClick={() => resolveMutation.mutate()}
           >
             {resolveMutation.isPending ? "Saving…" : "Mark as Verified"}
