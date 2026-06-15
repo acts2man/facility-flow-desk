@@ -656,6 +656,35 @@ export function canEditPCP(functionalRole, platformRole) {
 }
 
 /**
+ * Scoped predicate for managing a resident's health flags (creating a new flag
+ * TYPE and removing a flag from a resident) on the resident profile.
+ *
+ * Mirrors canEditPCP's allow-list (incl. accounting_manager, which backs up the
+ * RSC). Kept SEPARATE from canManageSensitiveResidentData so granting accounting
+ * health-flag management does NOT also grant clinical alert/MAR edit/delete
+ * rights (those remain gated by canManageSensitiveResidentData). Assigning an
+ * existing flag is intentionally NOT gated by this — it stays open to everyone.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string|null|undefined} platformRole  "admin" | "user"
+ */
+export function canManageHealthFlags(functionalRole, platformRole) {
+  if (
+    functionalRole === "app_manager" ||
+    functionalRole === "it_department" ||
+    functionalRole === "executive_director" ||
+    functionalRole === "office_manager" ||
+    functionalRole === "compliance_manager" ||
+    functionalRole === "home_admin" ||
+    functionalRole === "home_director" ||
+    functionalRole === "resident_services_coordinator" ||
+    functionalRole === "accounting_manager"
+  ) return true;
+  if (!functionalRole && platformRole === "admin") return true;
+  return false;
+}
+
+/**
  * Check if a user can access a given path.
  * @param {string} functionalRole
  * @param {string} platformRole  "admin" | "user"
