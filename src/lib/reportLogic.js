@@ -86,6 +86,9 @@ export function computePTPStatus(ptp, paymentsForResident, asOf) {
 
   // Only mark kept if an actual payment exists (totalPaid > 0) AND it meets the threshold
   if (totalPaid > 0 && totalPaid >= promisedAmount) return "kept";
+  // Honor a collector's manual early "broken" mark. A stored 'kept' is intentionally
+  // NOT honored — "kept" must always be computed from a real qualifying payment above.
+  if (ptp.status === "broken") return "broken";
   // broken = promise date passed AND no qualifying payment
   if (ref > promiseDate) return "broken";
   return "pending";
