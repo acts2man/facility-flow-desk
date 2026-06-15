@@ -9,9 +9,19 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { AlertCircle, Download, Upload } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
+import {
+  findAlias,
+  CANONICAL_TO_BILLING_TYPE,
+  PAYER_TYPE_TO_CANONICAL,
+} from "@/lib/billingProfileDefaults";
+
+// Valid billing_type values — mirrors the DB CHECK constraint
+// billing_profile_billing_type_check. Used to validate any explicit CSV
+// override. A value outside this set rejects the row (no silent fallback).
+const VALID_BILLING_TYPES = ["recuperative", "long_term", "private_pay", "supplemental", "other"];
 
 const TEMPLATE_CSV = `resident_name,payer_name,payer_type,rate_type,rate_amount,start_date,billing_type,is_primary,llc_id,llc_license
-John Smith,MasterCare,MasterCare_NFT,daily,150,2026-03-26,recoup,true,llc_001,CA123456
+John Smith,MasterCare,MasterCare_Recuperative,daily,150,2026-03-26,recuperative,true,llc_001,CA123456
 John Smith,MediCal,MediCal,monthly,3000,2026-03-26,long_term,false,,
 Jane Doe,Kaiser,Kaiser,daily,175,2026-03-26,long_term,true,,`;
 
@@ -75,6 +85,11 @@ export default function BillingProfileImport() {
         return;
       }
 
+      // Fetch active payer aliases — billing_type is derived from the matched
+      // alias (same source of truth as ActivationWizard / BillingProfileSection /
+      // ChangePayerDialog), never silently defaulted.
+      const aliases = await base44.entities.PayerAlias.filter({ active: true });
+
       // Fetch all residents
       const residents = await base44.entities.Resident.list("", 1000);
       const residentMap = {};
@@ -112,6 +127,46 @@ export default function BillingProfileImport() {
           continue;
         }
 
+        // ─── billing_type DERIVATION (no silent fallback) ──────────────────
+        // Resolve the PayerAlias and derive billing_type from it. A blank cell
+        // bypassing Day-90 auto-stop (the Dennis Scollard production incident)
+        // is no longer possible: a row that cannot produce a valid, alias-backed
+        // billing_type is REJECTED rather than written as "other".
+        const alias = findAlias(row.payer_name, aliases, row.payer_type);
+        const derivedBillingType = alias ? CANONICAL_TO_BILLING_TYPE[alias.canonical] : undefined;
+        const csvBillingType = row.billing_type?.trim();
+
+        let billingType;
+        if (csvBillingType) {
+          // CSV value is override-only and must be valid.
+          if (!VALID_BILLING_TYPES.includes(csvBillingType)) {
+            results.errors.push({
+              row: i + 2,
+              error: `CSV billing_type "${csvBillingType}" is not valid (allowed: ${VALID_BILLING_TYPES.join(", ")}). Remove the billing_type column to auto-derive from the payer, or correct the value.`,
+            });
+            continue;
+          }
+          // Hard-reject when an explicit (valid) override conflicts with the
+          // alias-derived value — do NOT honor conflicting overrides.
+          if (derivedBillingType && csvBillingType !== derivedBillingType) {
+            results.errors.push({
+              row: i + 2,
+              error: `CSV billing_type "${csvBillingType}" conflicts with payer_alias-derived value "${derivedBillingType}" for payer "${row.payer_name || row.payer_type}". Remove the billing_type column to auto-derive from the payer, or correct the value.`,
+            });
+            continue;
+          }
+          billingType = csvBillingType;
+        } else if (derivedBillingType) {
+          billingType = derivedBillingType;
+        } else {
+          // No valid CSV override and no resolvable alias ⇒ cannot derive.
+          results.errors.push({
+            row: i + 2,
+            error: `Could not resolve a PayerAlias from payer_name="${row.payer_name || ""}"/payer_type="${row.payer_type || ""}", and no valid billing_type was provided. billing_type cannot be derived — add a matching active PayerAlias or supply a valid billing_type (${VALID_BILLING_TYPES.join(", ")}).`,
+          });
+          continue;
+        }
+
         try {
           const profileData = {
             resident_id: resident.id,
@@ -123,9 +178,12 @@ export default function BillingProfileImport() {
             rate_amount: parseFloat(row.rate_amount) || 0,
             start_date: row.start_date || new Date().toISOString().split('T')[0],
             status: "active",
-            billing_type: row.billing_type || "other",
+            billing_type: billingType,
           };
 
+          // Link the resolved alias so the profile is consistent with the other
+          // write paths and visible to auto-stop / hold automations.
+          if (alias) profileData.payer_alias_id = alias.id;
           if (row.is_primary?.toLowerCase() === "true") profileData.is_primary = true;
           if (row.llc_id) profileData.llc_id = row.llc_id;
           if (row.llc_license) profileData.llc_license = row.llc_license;
@@ -167,6 +225,37 @@ export default function BillingProfileImport() {
             <Download className="w-4 h-4 mr-2" />
             Download CSV Template
           </Button>
+
+          <Alert className="mt-4">
+            <AlertCircle className="w-4 h-4" />
+            <AlertDescription className="text-xs space-y-2">
+              <div>
+                <span className="font-semibold">billing_type</span> is normally{" "}
+                <span className="font-semibold">auto-derived from the payer</span>.
+                Leave the <code>billing_type</code> column blank and it will be
+                resolved from the matched PayerAlias. If you do supply a value it
+                must be one of:{" "}
+                {VALID_BILLING_TYPES.map((t, i) => (
+                  <span key={t}>
+                    <code>{t}</code>{i < VALID_BILLING_TYPES.length - 1 ? ", " : ""}
+                  </span>
+                ))}
+                . An invalid value, or a value that conflicts with the payer's
+                derived billing_type, will reject that row.
+              </div>
+              <div>
+                <span className="font-semibold">payer_type</span> values that
+                resolve directly to a payer:{" "}
+                {Object.keys(PAYER_TYPE_TO_CANONICAL).map((t, i, arr) => (
+                  <span key={t}>
+                    <code>{t}</code>{i < arr.length - 1 ? ", " : ""}
+                  </span>
+                ))}
+                . Other payers are matched by <code>payer_name</code>. A row whose
+                payer cannot be matched is rejected.
+              </div>
+            </AlertDescription>
+          </Alert>
         </CardContent>
       </Card>
 
