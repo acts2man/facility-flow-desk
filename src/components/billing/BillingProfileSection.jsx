@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Pencil, Plus, Star, AlertTriangle, RefreshCw, Trash2 } from "lucide-react";
@@ -87,12 +87,18 @@ const empty = {
   approver_name: "", purchase_order_number: "",
 };
 
-function AuthorizationSection({ profile, resident, payerAliases, onSaved }) {
+function AuthorizationSection({ profile, resident, payerAliases, onSaved, autoOpenEdit }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [editing, setEditing] = useState(false);
   const [startDate, setStartDate] = useState(profile.authorization_start_date || "");
   const [endDate, setEndDate] = useState(profile.authorization_exp_date || "");
+
+  // Parent (billing checklist click → focusTarget="authorization") can request
+  // the edit form open. Acts on the rising edge of autoOpenEdit.
+  useEffect(() => {
+    if (autoOpenEdit) setEditing(true);
+  }, [autoOpenEdit]);
   const [saving, setSaving] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
 
@@ -515,7 +521,7 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved }) {
   );
 }
 
-export default function BillingProfileSection({ residentId, resident }) {
+export default function BillingProfileSection({ residentId, resident, focusTarget, onFocusHandled }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
@@ -523,6 +529,13 @@ export default function BillingProfileSection({ residentId, resident }) {
   const [form, setForm] = useState(empty);
   const [showInactive, setShowInactive] = useState(false);
   const [changePayerProfile, setChangePayerProfile] = useState(null);
+  // Billing-checklist click target plumbing: scroll anchors + auto-open the
+  // primary profile's authorization editor.
+  const sectionRef = useRef(null);
+  const primaryCardRef = useRef(null);
+  // Nonce: bumping it re-opens the primary AuthorizationSection edit form even
+  // on a repeat click (a boolean would only fire once).
+  const [authOpenNonce, setAuthOpenNonce] = useState(0);
 
   const { data: profiles = [], isLoading } = useQuery({
     queryKey: ["billing-profiles", residentId],
@@ -542,6 +555,8 @@ export default function BillingProfileSection({ residentId, resident }) {
   const activeProfiles = profiles.filter(p => p.status === "active");
   const inactiveProfiles = profiles.filter(p => p.status !== "active");
   const inactiveCount = inactiveProfiles.length;
+  // The profile the billing-checklist focus targets (scroll anchor + auth auto-open).
+  const primaryProfileId = (activeProfiles.find(p => p.is_primary) || activeProfiles[0])?.id;
 
   const handlePayerNameChange = (name) => {
     const updated = applyAliasDefaults(name, { ...form, payer_name: name }, payerAliases);
@@ -866,6 +881,32 @@ export default function BillingProfileSection({ residentId, resident }) {
     setOpen(true);
   };
 
+  // React to a billing-checklist item click (focusTarget set by the Billing tab):
+  // open the matching editor and scroll the relevant card into view, then clear
+  // the target so it doesn't re-fire. Never dead-ends — falls back to a scroll.
+  useEffect(() => {
+    if (!focusTarget) return;
+    const primary = activeProfiles.find(p => p.is_primary) || activeProfiles[0] || null;
+
+    if (focusTarget === "authorization") {
+      setAuthOpenNonce(n => n + 1); // opens the primary profile's AuthorizationSection edit form
+    } else if (focusTarget === "secondary_profile") {
+      openNew(); // add a resident's-portion secondary profile
+    } else {
+      // rate_config | billing_contact | billing_profile_active
+      if (primary) openEdit(primary);
+      else openNew();
+    }
+
+    requestAnimationFrame(() => {
+      const el = primaryCardRef.current || sectionRef.current;
+      el?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+
+    onFocusHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusTarget]);
+
   // Resolve form alias: payer_alias_id is now primary (set directly from PayerAlias dropdown)
   // Fall back to findAlias for legacy profiles that predate this change
   const formAlias = payerAliases.find(a => a.id === form.payer_alias_id) || findAlias(form.payer_name, payerAliases, form.payer_type);
@@ -912,7 +953,7 @@ export default function BillingProfileSection({ residentId, resident }) {
 
   return (
     <>
-      <Card>
+      <Card ref={sectionRef}>
          <CardHeader className="pb-3 flex flex-row items-center justify-between">
            <div className="flex items-center gap-4">
              <CardTitle className="text-sm font-medium text-muted-foreground">Billing Profiles</CardTitle>
@@ -1020,6 +1061,7 @@ export default function BillingProfileSection({ residentId, resident }) {
                 return (
                   <div
                     key={profile.id}
+                    ref={profile.id === primaryProfileId ? primaryCardRef : undefined}
                     className="border-2 rounded-lg p-3 space-y-2"
                     style={missingPayer ? { borderColor: "#ef4444", backgroundColor: "#fef2f2" } : isMCRecuperative ? { borderColor: "#ff00ff", backgroundColor: "#fff0ff" } : {
                       borderColor: recuperativeStatus && recuperativeStatus !== "normal" ? "#fcd34d" : "hsl(var(--border))",
@@ -1158,6 +1200,7 @@ export default function BillingProfileSection({ residentId, resident }) {
                           profile={profile}
                           resident={resident}
                           payerAliases={payerAliases}
+                          autoOpenEdit={profile.id === primaryProfileId ? authOpenNonce : 0}
                         />
                       );
                     })()}
