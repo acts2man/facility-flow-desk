@@ -45,6 +45,9 @@ export default function PreAuthBoot() {
   // false = no forced enrollment (no verified factor but profile flag is off,
   // or profile read failed — fail-open).
   const [mfaEnrollRequired, setMfaEnrollRequired] = useState(undefined);
+  // Bump to force the AAL/profile gate to re-run (e.g. right after a forced
+  // enrollment completes, before onAuthStateChange has fired).
+  const [gateNonce, setGateNonce] = useState(0);
   // When Supabase fires PASSWORD_RECOVERY we must show the reset form even
   // though a (recovery) session exists — otherwise the user gets dropped into
   // the authenticated app without ever setting a new password.
@@ -148,7 +151,7 @@ export default function PreAuthBoot() {
       }
     })();
     return () => { cancelled = true; };
-  }, [session]);
+  }, [session, gateNonce]);
 
   if (session === undefined) return <Spinner />;
   if (recovery) return <ResetPassword onDone={() => setRecovery(false)} />;
@@ -167,10 +170,9 @@ export default function PreAuthBoot() {
     return (
       <ForceMfaEnroll
         onEnabled={() => {
-          // Re-run the gate so the new aal2 session is detected and the
-          // app renders normally.
           setMfaRequired(undefined);
           setMfaEnrollRequired(undefined);
+          setGateNonce((n) => n + 1);
         }}
       />
     );
