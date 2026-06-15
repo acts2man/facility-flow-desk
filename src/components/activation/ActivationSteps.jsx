@@ -715,8 +715,8 @@ export function Step5AMCNotification({ draft, onDraftChange, facility, resident,
   };
 
   const buildEmailBody = () => {
-    const facilityPhone = facility?.facility_phone || "N/A";
-    const facilityLicense = facility?.care_home_license_number || "N/A";
+    const facilityPhone = facility?.phone ?? facility?.facility_phone ?? "N/A";
+    const facilityLicense = facility?.care_home_license_number ?? facility?.license_number ?? "N/A";
     const residentName = resident ? `${resident.first_name || ""} ${resident.last_name || ""}`.trim() : "Resident";
     const facilityName = facility?.name?.replace(/\s*#\d+/, "") || "N/A";
     return `New Resident Move-In Notification\n\nResident Name: ${residentName}\nMedi-Cal / CIN Number: ${draft?.cin_number || "N/A"}\nDate of Birth: ${safeFormat(resident?.date_of_birth, "MMM d, yyyy", "N/A")}\nMove-In Date: ${safeFormat(moveInDate, "MMM d, yyyy", "N/A")}\nFacility: ${facilityName}\nAddress: ${facility?.address || "N/A"}\nPhone: ${facilityPhone}\nLicense Number: ${facilityLicense}\n\nRecuperative Program Resident: Please begin authorization for recuperative care program\n\nDischarge paperwork is attached to this email.\n\nPlease send all communications for this resident to: Billing@sacseniorcarecrm.com. Thank you`;
@@ -731,7 +731,9 @@ export function Step5AMCNotification({ draft, onDraftChange, facility, resident,
     if (!draft?.discharge_paperwork_url) return;
     setSending(true);
     try {
-      if (!facility?.facility_phone || !facility?.care_home_license_number) {
+      const resolvedPhone = facility?.phone ?? facility?.facility_phone;
+      const resolvedLicense = facility?.care_home_license_number ?? facility?.license_number;
+      if (!resolvedPhone || !resolvedLicense) {
         alert("Phone and license number required — update facility record in Facility Directory before sending");
         setSending(false);
         return;
