@@ -32,6 +32,23 @@ const STATUS_COLORS = {
 
 const PRIORITY_COLORS = { low: "bg-gray-100 text-gray-600", medium: "bg-blue-100 text-blue-700", high: "bg-orange-100 text-orange-700", urgent: "bg-red-100 text-red-700" };
 
+// Readable labels for outreach_status pills. active_lease shows as "Vendorized".
+const STATUS_LABEL = {
+  not_contacted: "Not Contacted",
+  attempted: "Attempted",
+  in_discussion: "In Discussion",
+  meeting_scheduled: "Meeting Scheduled",
+  site_assessment_scheduled: "Site Assessment Scheduled",
+  site_assessment_completed: "Site Assessment Completed",
+  vendor_meeting_scheduled: "Vendor Meeting Scheduled",
+  agreement_reached: "Agreement Reached",
+  active_lease: "Vendorized",
+  declined: "Declined",
+  rejected: "Rejected",
+  on_hold: "On Hold",
+};
+const statusLabel = (s) => STATUS_LABEL[s] || (s || "").replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+
 const LANGUAGES = ["English","Spanish","Tagalog","Vietnamese","Chinese","Korean","Armenian","Russian","Farsi","Arabic","Hindi","Punjabi","Other"];
 
 const IN_DISCUSSION_STATUSES = ["in_discussion","meeting_scheduled","site_assessment_scheduled","site_assessment_completed","vendor_meeting_scheduled","agreement_reached"];
@@ -202,7 +219,7 @@ function FacilityCard({ facility, onDelete }) {
 }
 
 export default function BedLease() {
-  const [activeTab, setActiveTab] = useState("pipeline");
+  const [statusTab, setStatusTab] = useState("all");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [priorityFilter, setPriorityFilter] = useState("all");
@@ -214,8 +231,37 @@ export default function BedLease() {
     queryFn: () => base44.entities.BedLeaseFacility.list("-created_date"),
   });
 
-  const pipeline = facilities.filter(f => f.outreach_status !== "active_lease");
   const vendorized = facilities.filter(f => f.outreach_status === "active_lease");
+
+  // Count records per outreach_status to build the status pills.
+  const statusCounts = useMemo(() => {
+    const m = {};
+    for (const f of facilities) {
+      const s = f.outreach_status || "unknown";
+      m[s] = (m[s] || 0) + 1;
+    }
+    return m;
+  }, [facilities]);
+
+  // Pills: "All" (no filter, default) → "Vendorized" → one per OTHER status that
+  // has at least one record. Zero-count statuses are hidden. Each shows its count.
+  const statusPills = useMemo(() => {
+    const pills = [{ key: "all", label: "All", count: facilities.length }];
+    if (statusCounts.active_lease > 0) {
+      pills.push({ key: "active_lease", label: "Vendorized", count: statusCounts.active_lease });
+    }
+    // Other statuses: known ones first (declaration order), then any unexpected values.
+    const ordered = [
+      ...Object.keys(STATUS_COLORS).filter(s => s !== "active_lease"),
+      ...Object.keys(statusCounts).filter(s => s !== "active_lease" && !(s in STATUS_COLORS)),
+    ];
+    for (const s of ordered) {
+      if ((statusCounts[s] || 0) > 0) {
+        pills.push({ key: s, label: statusLabel(s), count: statusCounts[s] });
+      }
+    }
+    return pills;
+  }, [facilities.length, statusCounts]);
 
   const statCards = [
     { label: "Total Facilities", value: facilities.length, color: "text-blue-600" },
@@ -225,7 +271,7 @@ export default function BedLease() {
     { label: "Available Beds", value: facilities.reduce((s, f) => s + (f.beds_available || 0), 0), color: "text-cyan-600" },
   ];
 
-  const source = activeTab === "pipeline" ? pipeline : vendorized;
+  const source = statusTab === "all" ? facilities : facilities.filter(f => f.outreach_status === statusTab);
   const filtered = useMemo(() => {
     return source.filter(f => {
       if (statusFilter !== "all" && f.outreach_status !== statusFilter) return false;
@@ -253,15 +299,17 @@ export default function BedLease() {
         ))}
       </div>
 
-      {/* Tabs */}
-      <div className="flex gap-1 mb-4">
-        <button onClick={() => setActiveTab("pipeline")} className={`px-3 py-1.5 rounded-md text-xs font-medium ${activeTab === "pipeline" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-accent"}`}>
-          All Facilities ({pipeline.length})
-        </button>
-        <button onClick={() => setActiveTab("vendorized")} className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 ${activeTab === "vendorized" ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-accent"}`}>
-          Vendorized Homes
-          {vendorized.length > 0 && <span className="bg-green-600 text-white text-xs rounded-full px-1.5 py-0.5 leading-none">{vendorized.length}</span>}
-        </button>
+      {/* Status pills: All (default) + one per status that has records */}
+      <div className="flex flex-wrap gap-1 mb-4">
+        {statusPills.map(pill => (
+          <button
+            key={pill.key}
+            onClick={() => setStatusTab(pill.key)}
+            className={`px-3 py-1.5 rounded-md text-xs font-medium ${statusTab === pill.key ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground hover:bg-accent"}`}
+          >
+            {pill.label} ({pill.count})
+          </button>
+        ))}
       </div>
 
       {/* Filters */}
