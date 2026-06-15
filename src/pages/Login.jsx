@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Lock, Eye, EyeOff } from "lucide-react";
-import sscLogo from "@/assets/ssc-logo.png.asset.json";
+import sscLogo from "@/assets/ssc-logo.png";
 
 // In-app login gate. Renders whenever there is no authenticated Supabase
 // session. On success we do nothing else — AuthContext's onAuthStateChange
@@ -76,7 +76,7 @@ export default function Login() {
         }}
       >
         <img
-          src={sscLogo.url}
+          src={sscLogo}
           alt="Sacramento Senior Care"
           className="w-[213px] md:w-[300px] h-auto"
           style={{ filter: "drop-shadow(0 12px 40px rgba(201,162,75,0.18))" }}
