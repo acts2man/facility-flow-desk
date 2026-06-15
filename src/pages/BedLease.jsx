@@ -15,6 +15,9 @@ import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import { format, isPast, isToday, parseISO } from "date-fns";
 
+// USD formatter for the amount-owed summary banner.
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+
 const STATUS_COLORS = {
   not_contacted:             "bg-gray-100 text-gray-600",
   attempted:                 "bg-yellow-100 text-yellow-700",
@@ -260,6 +263,26 @@ export default function BedLease() {
     return m;
   }, [allResidents]);
   const residentCountFor = (f) => activeCountByFacilityId[f.facility_id] || 0;
+
+  // System-wide owed-to-homes totals for the summary banner. One list query;
+  // sum `owed` over rows whose month matches the current / next calendar month.
+  const { data: monthlyOwedRows = [] } = useQuery({
+    queryKey: ["bed-lease-monthly-owed-all"],
+    queryFn: () => base44.entities.BedLeaseMonthlyOwed.list(),
+  });
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const _now = new Date();
+  const currentMonthStart = `${_now.getFullYear()}-${pad2(_now.getMonth() + 1)}-01`;
+  const _next = new Date(_now.getFullYear(), _now.getMonth() + 1, 1);
+  const nextMonthStart = `${_next.getFullYear()}-${pad2(_next.getMonth() + 1)}-01`;
+  const monthLabel = (ymd) => new Date(`${ymd}T00:00:00`).toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  const sumOwedForMonth = (monthStart) =>
+    monthlyOwedRows
+      .filter(r => String(r.month).slice(0, 10) === monthStart)
+      .reduce((s, r) => s + (Number(r.owed) || 0), 0);
+  const hasOwedData = monthlyOwedRows.length > 0;
+  const dueThisMonth = sumOwedForMonth(currentMonthStart);
+  const dueNextMonth = sumOwedForMonth(nextMonthStart);
   const homesWithResidents = useMemo(
     () => facilities.filter(f => residentCountFor(f) > 0),
     [facilities, activeCountByFacilityId],
@@ -335,6 +358,19 @@ export default function BedLease() {
       <PageHeader title="Bed Lease" description="Manage outreach pipeline with outside facilities offering bed leases">
         <Button size="sm" onClick={() => setAddOpen(true)}><Plus className="w-3.5 h-3.5 mr-1.5" />Add Facility</Button>
       </PageHeader>
+
+      {/* Owed-to-homes summary banner */}
+      <Card className="mb-4">
+        <CardContent className="p-4">
+          <p className="text-xs text-muted-foreground uppercase tracking-wide">Owed to bed-lease homes</p>
+          <p className="text-2xl font-bold mt-1">
+            Due this month — {monthLabel(currentMonthStart)}: {hasOwedData ? usd.format(dueThisMonth) : "—"}
+          </p>
+          <p className="text-sm text-muted-foreground mt-1">
+            Next month — {monthLabel(nextMonthStart)}: {hasOwedData ? usd.format(dueNextMonth) : "—"}
+          </p>
+        </CardContent>
+      </Card>
 
       {/* Stats */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-6">
