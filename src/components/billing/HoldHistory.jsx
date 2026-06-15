@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { AlertTriangle, CheckCircle, Upload } from "lucide-react";
 import { format } from "date-fns";
 import { HOLD_REASON_LABELS, isMasterCareRecuperative, isMasterCareLongTerm, computeDaysOut } from "@/lib/holdLogic";
+import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import HoldEventDialog from "./HoldEventDialog.jsx";
 
 function HoldStatusBadge({ event }) {
@@ -42,7 +43,9 @@ export default function HoldHistory({ residentId, resident, billingProfiles = []
     if (!file) return;
     setUploadingFor(holdId);
     try {
-      const { file_url } = await base44.integrations.Core.UploadFile({ file });
+      const res = await uploadFileToSupabase(file, 'uploadResidentDocument', { resident_id: residentId });
+      if (!res.success) throw new Error(res.error || 'Upload failed');
+      const file_url = res.file_url;
       const now = new Date().toISOString();
       await base44.entities.ResidentHoldEvent.update(holdId, {
         discharge_document_url: file_url,
