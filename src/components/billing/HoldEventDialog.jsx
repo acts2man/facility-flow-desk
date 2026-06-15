@@ -11,6 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
 import { Badge } from "@/components/ui/badge";
+import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import {
   HOLD_REASONS,
   computeHoldBillingImpact,
@@ -117,9 +118,15 @@ export default function HoldEventDialog({
     const file = e.target.files?.[0];
     if (!file) return;
     setUploading(true);
-    const { file_url } = await base44.integrations.Core.UploadFile({ file });
-    setDischargeUrl(file_url);
-    setUploading(false);
+    try {
+      const res = await uploadFileToSupabase(file, 'uploadResidentDocument', { resident_id: resident?.id });
+      if (!res.success) throw new Error(res.error || 'Upload failed');
+      setDischargeUrl(res.file_url);
+    } catch (err) {
+      toast({ title: "Upload failed", description: err.message, variant: "destructive" });
+    } finally {
+      setUploading(false);
+    }
   };
 
   // Check if this is an AWOL/self-discharge reason for a MasterCare payer

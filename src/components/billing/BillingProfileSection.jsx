@@ -29,6 +29,7 @@ import {
   computeNextInvoiceDateFromStart,
 } from "@/lib/billingProfileDefaults";
 import { rateTypeForAlias, isMCRecup } from "@/lib/payerCanonical";
+import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import ValidatedDateInput from "@/components/ui/ValidatedDateInput";
 
 const PAYER_TYPE_OPTIONS = [
@@ -185,8 +186,9 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved }) {
       setUploading(true);
       let document_url;
       try {
-        const { file_url } = await base44.integrations.Core.UploadFile({ file: renewForm.file });
-        document_url = file_url;
+        const res = await uploadFileToSupabase(renewForm.file, 'uploadResidentDocument', { resident_id: profile.resident_id });
+        if (!res.success) throw new Error(res.error || 'Upload failed');
+        document_url = res.file_url;
       } finally {
         setUploading(false);
       }
