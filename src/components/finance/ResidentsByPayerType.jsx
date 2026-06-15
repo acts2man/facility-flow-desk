@@ -198,9 +198,34 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
       else if (daysRemaining < 0) stage = "Overdue";
       else stage = "Approaching"; // 0..14
 
-      // Days Expired = days since recup expired (positive). Approaching rows are
-      // not yet expired → null (shown as "—").
-      const daysExpired = stage === "Approaching" ? null : Math.max(0, -daysRemaining);
+      const projectedDay90 = addDays(today, daysRemaining); // recoup_start + 90
+
+      // Recup end date + days expired:
+      //  - ENDED recups: use the profile's ACTUAL end_date (recups often end well
+      //    before Day 90). Fall back to the projected Day-90 when end_date is a
+      //    data gap.
+      //  - ACTIVE recups (Approaching/Overdue, no end_date yet): keep the
+      //    projected Day-90 timing.
+      let recupEndDate;
+      let daysExpired;
+      if (stage === "Ended") {
+        // Latest end_date among the resident's (non-active) recup profiles.
+        const endStr = recupProfiles.map(p => p.end_date).filter(Boolean).sort().pop();
+        if (endStr) {
+          recupEndDate = parseISO(endStr);
+          daysExpired = Math.max(0, differenceInDays(today, recupEndDate));
+        } else {
+          recupEndDate = projectedDay90; // data gap — fall back to projected Day-90
+          daysExpired = Math.max(0, -daysRemaining);
+        }
+      } else if (stage === "Overdue") {
+        recupEndDate = projectedDay90;
+        daysExpired = Math.max(0, -daysRemaining);
+      } else { // Approaching — not yet expired
+        recupEndDate = projectedDay90;
+        daysExpired = null;
+      }
+
       const resident = filteredResidentMap[rid];
 
       rows.push({
@@ -213,7 +238,7 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
         // only when the resident's CIN is empty.
         memberId: resident.medi_cal_cin || primaryPolicyNumberByResident[rid] || null,
         recupStartDate: addDays(today, -days),
-        day90Date: addDays(today, daysRemaining),
+        recupEndDate,
         stage,
       });
     }
@@ -270,7 +295,7 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
         dob: row.dob || "",
         member_medicaid_id: row.memberId || "",
         recup_start: format(row.recupStartDate, "yyyy-MM-dd"),
-        day90_date: format(row.day90Date, "yyyy-MM-dd"),
+        recup_end_date: format(row.recupEndDate, "yyyy-MM-dd"),
         days_expired: row.daysExpired == null ? "" : row.daysExpired,
         stage: row.stage,
       })), "recup_needs_conversion.csv");
@@ -333,7 +358,7 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
               <TableHead>DOB</TableHead>
               <TableHead>Member / Medi-Cal ID</TableHead>
               <TableHead>Recup Start</TableHead>
-              <TableHead>Day-90 Date</TableHead>
+              <TableHead>Recup End Date</TableHead>
               <TableHead className="text-right">Days Expired</TableHead>
               <TableHead>Stage</TableHead>
             </TableRow>
@@ -360,7 +385,7 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
                   <TableCell className="text-xs">{row.dob ? safeFormat(row.dob) : "—"}</TableCell>
                   <TableCell className="text-xs font-mono">{row.memberId || "—"}</TableCell>
                   <TableCell className="text-xs">{format(row.recupStartDate, "MMM d, yyyy")}</TableCell>
-                  <TableCell className="text-xs">{format(row.day90Date, "MMM d, yyyy")}</TableCell>
+                  <TableCell className="text-xs">{format(row.recupEndDate, "MMM d, yyyy")}</TableCell>
                   <TableCell className={`text-right text-xs font-mono ${row.daysExpired > 0 ? "text-red-600 font-semibold" : ""}`}>{row.daysExpired == null ? "—" : row.daysExpired}</TableCell>
                   <TableCell>
                     <Badge variant="outline" className={`text-xs ${stageClass}`}>{row.stage}</Badge>
