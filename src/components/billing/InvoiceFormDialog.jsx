@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/components/ui/use-toast";
 import { format, addDays, parseISO } from "date-fns";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
+import { getAvailableFunds, autoApplyFundsToInvoice } from "@/lib/autoApplyFunds";
 import { Plus, Trash2, Loader2, Paperclip, X, AlertTriangle, Send } from "lucide-react";
 import { payTermsStringFromDays } from "@/lib/billingProfileDefaults";
 import DeliveryStatusBadge from "@/components/invoice/DeliveryStatusBadge";
@@ -433,17 +434,27 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
           customer?.contact_email ||
           null;
 
-        // Determine delivery_status and scheduled_send_at
-        let deliveryStatus = "not_sent";
-        let scheduledSendAt = null;
+        // Auto-apply available funds (manual path). Read-only probe first — this
+        // ONLY changes behavior when the resident actually has funds; with no
+        // funds everything below is identical to before.
+        const funds = await getAvailableFunds({ base44, residentId });
+        const hasFunds = funds.total > 0.005;
 
-        if (alias?.requires_manual_portal_upload) {
-          deliveryStatus = "portal_required";
-        } else if (resolvedDeliveryEmail) {
-          deliveryStatus = "queued";
-          const delayMs = 15 * 60 * 1000;
-          scheduledSendAt = new Date(Date.now() + delayMs).toISOString();
-        }
+        // Determine delivery_status and scheduled_send_at. When funds exist we
+        // DEFER the decision (not_sent) and re-decide after auto-apply, so a
+        // fully-covered invoice is never queued for delivery.
+        const decideDelivery = () => {
+          if (alias?.requires_manual_portal_upload) {
+            return { deliveryStatus: "portal_required", scheduledSendAt: null };
+          }
+          if (resolvedDeliveryEmail) {
+            return { deliveryStatus: "queued", scheduledSendAt: new Date(Date.now() + 15 * 60 * 1000).toISOString() };
+          }
+          return { deliveryStatus: "not_sent", scheduledSendAt: null };
+        };
+        const { deliveryStatus, scheduledSendAt } = hasFunds
+          ? { deliveryStatus: "not_sent", scheduledSendAt: null }
+          : decideDelivery();
 
         // Promote draft to open with full details
         await base44.entities.AccountingInvoice.update(draft.id, {
@@ -483,6 +494,32 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
               period_start: form.period_start || undefined,
               period_end: form.period_end || undefined,
             });
+          }
+        }
+
+        // Auto-apply the resident's available funds to this freshly-generated
+        // invoice (credits first, then held cash). Fully covered → mark paid and
+        // keep it OUT of the send queue; partly covered → deliver with the
+        // reduced balance. Reuses the exact apply math from the Apply dialogs.
+        if (hasFunds) {
+          const created = (await base44.entities.AccountingInvoice.filter({ id: draft.id }))?.[0];
+          if (created) {
+            const { newBalance } = await autoApplyFundsToInvoice({ base44, invoice: created, residentId, user, funds });
+            if (newBalance <= 0.005) {
+              // Fully covered — paid and never queued.
+              await base44.entities.AccountingInvoice.update(draft.id, {
+                status: "paid",
+                delivery_status: "not_sent",
+                scheduled_send_at: null,
+              });
+            } else {
+              // Partly covered — run the normal delivery decision on the reduced balance.
+              const { deliveryStatus: ds, scheduledSendAt: ssa } = decideDelivery();
+              await base44.entities.AccountingInvoice.update(draft.id, {
+                delivery_status: ds,
+                scheduled_send_at: ssa,
+              });
+            }
           }
         }
 

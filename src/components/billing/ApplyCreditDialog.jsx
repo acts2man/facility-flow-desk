@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/use-toast";
 import { format, parseISO } from "date-fns";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
-import { deriveInvoiceStatus } from "@/lib/invoiceStatus";
+import { applyCreditsToInvoice } from "@/lib/autoApplyFunds";
 import { Loader2, ChevronDown, ChevronUp } from "lucide-react";
 
 export default function ApplyCreditDialog({ open, onOpenChange, invoice, unappliedCredits, residentId }) {
@@ -56,70 +56,13 @@ export default function ApplyCreditDialog({ open, onOpenChange, invoice, unappli
       if (exceedsBalance) throw new Error(`Total credit ($${totalApplying.toFixed(2)}) exceeds invoice balance ($${invoiceBalance.toFixed(2)})`);
 
       const user = await resolveCurrentActor(base44);
-      let remainingBalance = invoiceBalance;
-      let totalActuallyApplied = 0;
-      let splitCount = 0;
 
-      for (const credit of activeCredits) {
-        if (remainingBalance <= 0) break;
-        const creditAmount = Math.abs(credit.total || 0);
-
-        if (creditAmount <= remainingBalance) {
-          // Fully consumed — mark as applied, no split needed
-          await base44.entities.AccountingInvoice.update(credit.id, {
-            applied_to_invoice_id: invoice.id,
-          });
-          totalActuallyApplied += creditAmount;
-          remainingBalance -= creditAmount;
-        } else {
-          // Partially consumed — split required
-          const appliedPortion = remainingBalance;
-          const leftoverPortion = creditAmount - appliedPortion;
-
-          // Shrink original credit to applied portion only
-          await base44.entities.AccountingInvoice.update(credit.id, {
-            applied_to_invoice_id: invoice.id,
-            total: -appliedPortion,
-            subtotal: -appliedPortion,
-            balance: -appliedPortion,
-            notes: `Split from credit memo — applied $${appliedPortion.toFixed(2)} to invoice #${invoice.number}`,
-          });
-
-          // Create new unapplied credit for the remainder
-          await base44.entities.AccountingInvoice.create({
-            llc_id: credit.llc_id,
-            facility_id: credit.facility_id,
-            customer_id: credit.customer_id,
-            resident_id: credit.resident_id,
-            billing_profile_id: credit.billing_profile_id,
-            payer_alias_id: credit.payer_alias_id,
-            date: credit.date,
-            total: -leftoverPortion,
-            subtotal: -leftoverPortion,
-            balance: -leftoverPortion,
-            status: "credit_memo",
-            invoice_type: "credit_memo",
-            credit_reason: credit.credit_reason,
-            delivery_status: "not_sent",
-            applied_to_invoice_id: null,
-            notes: `Remainder from split credit memo #${credit.number} — $${leftoverPortion.toFixed(2)} unapplied`,
-            created_by_email: user?.email,
-          });
-
-          totalActuallyApplied += appliedPortion;
-          remainingBalance = 0;
-          splitCount++;
-        }
-      }
-
-      // Reduce invoice balance
-      const newCreditsApplied = (invoice.credits_applied || 0) + totalActuallyApplied;
-      const newBalance = Math.max(0, invoiceBalance - totalActuallyApplied);
-      const newStatus = deriveInvoiceStatus(newBalance, "credit_memo", null, invoice.status);
-      await base44.entities.AccountingInvoice.update(invoice.id, {
-        balance: newBalance,
-        credits_applied: newCreditsApplied,
-        status: newStatus,
+      // Shared apply math (identical to the auto-apply hook).
+      const { totalApplied: totalActuallyApplied, splitCount } = await applyCreditsToInvoice({
+        base44,
+        invoice,
+        credits: activeCredits,
+        user,
       });
 
       await logBillingAudit({
