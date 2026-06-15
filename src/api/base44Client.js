@@ -3,6 +3,7 @@ import { appParams } from '@/lib/app-params';
 import { supabase } from '@/lib/supabaseClient';
 import { makeSupabaseEntities, mapEntityRead, mapEntityWrite } from '@/api/supabaseEntities';
 import { buildInvoicePdfBase64 } from '@/lib/invoicePdfGenerator';
+import { generateStatementPdf } from '@/lib/statementPdfGenerator';
 
 const { appId, token, functionsVersion, appBaseUrl } = appParams;
 
@@ -670,6 +671,49 @@ const FUNCTION_ROUTES = {
         invoice_number: invoice.number,
         total: invoice.total,
         delivery_email: invoice.delivery_email,
+      };
+    },
+  },
+
+  // Statement PDF — generated CLIENT-SIDE with jsPDF (no SQL/edge function). Read-only.
+  // The callers (StatementsTab Generate PDF/Print, MobileResidentStatement) send a
+  // snake_case payload with PRE-COMPUTED totals + ledger_rows. We fetch only display
+  // data (resident name, clean facility name/address/contact) via the entities
+  // adapter, remap snake_case → the generator's camelCase params (numbers passed
+  // straight through — NO recomputation), build the PDF, and return { pdf_base64 }.
+  // Does NOT email, recompute balances, or touch any other billing function.
+  generateStatementDocument: {
+    fn: async (p) => {
+      const resident = p.resident_id
+        ? (await supabaseEntities.Resident.filter({ id: p.resident_id }))[0] || null
+        : null;
+      const facility = p.facility_id
+        ? (await supabaseEntities.Facility.filter({ id: p.facility_id }))[0] || null
+        : null;
+      // Statement PDF requires a clean facility name (strip the UI-only "#NN " prefix).
+      const facilityName = (facility?.name || "Care Facility").replace(/^#\d+\s*/, "").trim();
+      const facilityAddress = facility?.address || "";
+      const facilityEmail = facility?.administrator_contact || "";
+      // generateStatementPdf reads only selectedPayer?.label and never reads dateRange,
+      // so synthesize a minimal payer object from the label and pass dateRange null.
+      const selectedPayer = p.payer_filter_label ? { label: p.payer_filter_label } : null;
+      const doc = generateStatementPdf({
+        resident,
+        selectedPayer,
+        dateRange: null,
+        openingBalance: p.opening_balance,
+        totalCharges: p.total_charges,
+        totalPayments: p.total_payments,
+        totalAdjustments: p.total_adjustments,
+        endingBalance: p.ending_balance,
+        ledgerRows: p.ledger_rows,
+        facilityName,
+        facilityAddress,
+        facilityEmail,
+      });
+      return {
+        pdf_base64: doc.output('datauristring').split(',')[1],
+        statement_number: p.statement_number,
       };
     },
   },
