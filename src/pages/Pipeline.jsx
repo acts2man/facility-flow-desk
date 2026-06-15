@@ -21,6 +21,11 @@ import {
 } from "@/lib/assessmentPipeline";
 import { useActor } from "@/hooks/useActor";
 import { useToast } from "@/components/ui/use-toast";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { canSkipToPlaced } from "@/lib/permissions";
 
 export default function Pipeline() {
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -31,10 +36,13 @@ export default function Pipeline() {
   const [laneMove, setLaneMove] = useState(null);              // { lead, laneKey } pending reason
   const [draggingLead, setDraggingLead] = useState(null);
   const [dragOverKey, setDragOverKey] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);   // Placed lead pending delete-confirm
   const qc = useQueryClient();
   const { toast } = useToast();
   const navigate = useNavigate();
-  const { actorUserId, actorRole } = useActor();
+  const { actorUserId, actorRole, user } = useActor();
+  // Same role tier that gates the lead-detail "Skip to Placed" button.
+  const canDeletePlaced = canSkipToPlaced(actorRole, user?.role);
 
   const { data: leads = [], isLoading } = useQuery({
     queryKey: ["leads"],
@@ -153,6 +161,20 @@ export default function Pipeline() {
       toast({ title: `Moved to ${STAGE_MAP[laneKey]?.label}` });
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  // Delete a Placed lead straight from the board. A Placed lead holds no
+  // facility/room/bed/occupancy/billing (none of that exists until Convert to
+  // Resident runs), so this is a plain lead delete with no child cleanup — the
+  // same base44.entities.Lead.delete(id) path the lead-detail trash uses.
+  const deleteLeadMutation = useMutation({
+    mutationFn: (leadId) => base44.entities.Lead.delete(leadId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["leads"] });
+      setDeleteTarget(null);
+      toast({ title: "Lead removed from pipeline" });
+    },
+    onError: (err) => toast({ title: "Delete failed", description: err.message, variant: "destructive" }),
   });
 
   // ----- Move handlers (shared by drag-drop and the Move-to menu) ------------
@@ -277,6 +299,8 @@ export default function Pipeline() {
                         lead={lead}
                         decision={placementDecisions.find((d) => d.lead_id === lead.id)}
                         onConvert={(l) => { setConvertTarget(l); setConvertLeadOpen(true); }}
+                        canDelete={canDeletePlaced}
+                        onDelete={(l) => setDeleteTarget(l)}
                       />
                     ))}
                     {placedWithoutAssignment.length === 0 && emptyState}
@@ -368,6 +392,30 @@ export default function Pipeline() {
         onOpenChange={(v) => { setConvertLeadOpen(v); if (!v) setConvertTarget(null); }}
         lead={convertTarget}
       />
+
+      <AlertDialog
+        open={!!deleteTarget}
+        onOpenChange={(o) => { if (!o && !deleteLeadMutation.isPending) setDeleteTarget(null); }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove from pipeline?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently deletes {deleteTarget?.first_name} {deleteTarget?.last_name}&apos;s lead. This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteLeadMutation.isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => { e.preventDefault(); if (deleteTarget) deleteLeadMutation.mutate(deleteTarget.id); }}
+              disabled={deleteLeadMutation.isPending}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {deleteLeadMutation.isPending ? "Deleting…" : "Delete"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

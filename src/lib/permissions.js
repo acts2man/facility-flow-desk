@@ -597,6 +597,30 @@ export function canSwapBeds(functionalRole, platformRole) {
   return false;
 }
 
+// Functional roles permitted to fast-track a lead straight to "Placed" — and,
+// by the same tier, to delete a Placed lead from the pipeline board. Placement
+// agents are intentionally excluded.
+const SKIP_TO_PLACED_ROLES = new Set([
+  "app_manager",
+  "executive_director",
+  "resident_services_coordinator",
+  "accounting_manager",
+]);
+
+/**
+ * Source-of-truth predicate for the "Skip to Placed" admin tier (originally
+ * inlined on the lead detail page's Skip-to-Placed button). Platform admin /
+ * app_builder always qualify; otherwise the user's functional role must be in
+ * SKIP_TO_PLACED_ROLES.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string|null|undefined} platformRole  "admin" | "app_builder" | "user"
+ */
+export function canSkipToPlaced(functionalRole, platformRole) {
+  if (platformRole === "admin" || platformRole === "app_builder") return true;
+  return SKIP_TO_PLACED_ROLES.has(functionalRole);
+}
+
 /**
  * Source-of-truth predicate for editing/deleting sensitive resident data.
  * Management + admin roles may edit/delete existing sensitive records on the
