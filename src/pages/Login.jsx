@@ -85,7 +85,7 @@ export default function Login() {
           className="mt-[38px] text-center uppercase"
           style={{
             color: "#cfc6b3",
-            fontSize: "14px",
+            fontSize: "18px",
             letterSpacing: "0.32em",
           }}
         >
