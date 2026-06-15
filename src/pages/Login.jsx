@@ -17,6 +17,10 @@ export default function Login() {
   const [submitting, setSubmitting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(false);
+  // Toggles the right-hand panel between sign-in and forgot-password views.
+  const [mode, setMode] = useState("signin"); // "signin" | "forgot"
+  const [resetEmail, setResetEmail] = useState("");
+  const [resetSent, setResetSent] = useState(false);
 
   const handleSignIn = async () => {
     setError("");
@@ -44,22 +48,42 @@ export default function Login() {
     }
   };
 
-  const handleForgotPassword = async () => {
+  const openForgot = () => {
     setError("");
-    if (!email.trim()) {
-      setError("Enter your email above, then click Forgot password.");
+    setResetSent(false);
+    setResetEmail(email.trim());
+    setMode("forgot");
+  };
+
+  const backToSignIn = () => {
+    setError("");
+    setResetSent(false);
+    setMode("signin");
+  };
+
+  const handleSendReset = async () => {
+    setError("");
+    if (!resetEmail.trim()) {
+      setError("Please enter your email address.");
       return;
     }
+    setSubmitting(true);
     try {
       const { error: resetError } = await supabase.auth.resetPasswordForEmail(
-        email.trim(),
+        resetEmail.trim(),
         { redirectTo: window.location.origin }
       );
       if (resetError) setError(resetError.message);
-      else setError("Password reset email sent. Check your inbox.");
+      else setResetSent(true);
     } catch (err) {
       setError(err?.message || "Could not send reset email.");
+    } finally {
+      setSubmitting(false);
     }
+  };
+
+  const handleResetKeyDown = (e) => {
+    if (e.key === "Enter" && !submitting) handleSendReset();
   };
 
   return (
