@@ -21,8 +21,10 @@ import { Loader2, Paperclip, X, FileText } from "lucide-react";
  *   open, onOpenChange
  *   mode        — "deposit" | "purchase"
  *   residentId
+ *   onRecorded  — optional callback(mode) fired after a transaction is saved
+ *                 (used for PNI statement auto-generation / reimbursement reset)
  */
-export default function PniTransactionDialog({ open, onOpenChange, mode, residentId }) {
+export default function PniTransactionDialog({ open, onOpenChange, mode, residentId, onRecorded }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const { actualUser } = useAuth();
@@ -103,6 +105,9 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
       qc.invalidateQueries({ queryKey: ["pni-transactions", residentId] });
       toast({ title: isPurchase ? "Purchase recorded" : "Deposit recorded" });
       onOpenChange(false);
+      // Fire PNI statement auto-detection (owed increase / reimbursement reset).
+      // Best-effort and non-blocking — handled by the parent tab.
+      Promise.resolve(onRecorded?.(mode)).catch(() => {});
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
