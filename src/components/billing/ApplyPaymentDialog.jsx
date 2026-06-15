@@ -7,7 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/components/ui/use-toast";
 import { format, parseISO } from "date-fns";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
-import { deriveInvoiceStatus } from "@/lib/invoiceStatus";
+import { applyPaymentsToInvoice } from "@/lib/autoApplyFunds";
 import { Loader2, ChevronDown, ChevronUp } from "lucide-react";
 
 /**
@@ -87,73 +87,14 @@ export default function ApplyPaymentDialog({ open, onOpenChange, openInvoices = 
       if (invoiceBalance <= 0) throw new Error("This invoice has no open balance");
 
       const user = await resolveCurrentActor(base44);
-      let remainingBalance = invoiceBalance;
-      let totalApplied = 0;
-      let splitCount = 0;
 
-      for (const payment of activePayments) {
-        if (remainingBalance <= 0) break;
-        const amt = Math.abs(payment.amount || 0);
-
-        if (amt <= remainingBalance) {
-          // Fully applied — link to the invoice and stamp invoice attribution.
-          await base44.entities.AccountingPayment.update(payment.id, {
-            invoice_id: invoice.id,
-            facility_id: invoice.facility_id,
-            llc_id: invoice.llc_id,
-            customer_id: invoice.customer_id,
-            payer_alias_id: invoice.payer_alias_id || payment.payer_alias_id,
-            notes: `${payment.notes ? `${payment.notes} ` : ""}Applied to invoice #${invoice.number}.`,
-          });
-          totalApplied += amt;
-          remainingBalance -= amt;
-        } else {
-          // Partially applied — split: shrink this row to the applied portion,
-          // and create a new held payment for the leftover.
-          const appliedPortion = remainingBalance;
-          const leftoverPortion = amt - appliedPortion;
-
-          await base44.entities.AccountingPayment.update(payment.id, {
-            invoice_id: invoice.id,
-            facility_id: invoice.facility_id,
-            llc_id: invoice.llc_id,
-            customer_id: invoice.customer_id,
-            payer_alias_id: invoice.payer_alias_id || payment.payer_alias_id,
-            amount: appliedPortion,
-            notes: `Split from cash on account — applied $${appliedPortion.toFixed(2)} to invoice #${invoice.number}.`,
-          });
-
-          await base44.entities.AccountingPayment.create({
-            invoice_id: null,
-            status: "completed",
-            resident_id: payment.resident_id || residentId,
-            amount: leftoverPortion,
-            payment_date: payment.payment_date,
-            method: payment.method,
-            reference_number: payment.reference_number || undefined,
-            notes: `Remainder from split payment — $${leftoverPortion.toFixed(2)} held as cash on account.`,
-            posted_by_email: user?.email,
-            customer_id: payment.customer_id,
-            payer_alias_id: payment.payer_alias_id,
-            // Keep the held remainder attributed so it stays visible in
-            // facility-filtered statements / LLC-scoped reports.
-            llc_id: payment.llc_id,
-            facility_id: payment.facility_id,
-          });
-
-          totalApplied += appliedPortion;
-          remainingBalance = 0;
-          splitCount++;
-        }
-      }
-
-      // Update the target invoice with PAYMENT math (not credits_applied).
-      const newBalance = Math.max(0, invoiceBalance - totalApplied);
-      const newStatus = deriveInvoiceStatus(newBalance, "payment", null, invoice.status);
-      await base44.entities.AccountingInvoice.update(invoice.id, {
-        amount_paid: (invoice.amount_paid || 0) + totalApplied,
-        balance: newBalance,
-        status: newStatus,
+      // Shared apply math (identical to the auto-apply hook).
+      const { totalApplied, newBalance, splitCount } = await applyPaymentsToInvoice({
+        base44,
+        invoice,
+        payments: activePayments,
+        user,
+        residentId,
       });
 
       await logBillingAudit({
