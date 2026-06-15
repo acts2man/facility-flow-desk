@@ -7,9 +7,11 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Download } from "lucide-react";
-import { safeFormat, exportToCSV } from "@/lib/financeUtils";
+import { safeFormat } from "@/lib/financeUtils";
 import { calcRecuperativeDays } from "@/lib/recuperative";
+import { exportCSV, exportXLSX, exportPDF } from "@/lib/reportExporters";
 
 // Recuperative billing is capped at 90 days per resident. base + 89 days is the
 // last covered (Day 90) date; days remaining is measured against the as-of date.
@@ -55,9 +57,26 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
     queryKey: ["payer-aliases"],
     queryFn: () => base44.entities.PayerAlias.list(),
   });
+  // Insurance policies — only used to surface the primary policy_number
+  // (Member / Medi-Cal ID) on the recup needs-conversion hand-off list.
+  const { data: insurancePolicies = [] } = useQuery({
+    queryKey: ["insurance-policies"],
+    queryFn: () => base44.entities.InsurancePolicy.list(),
+  });
 
   const aliasMap    = useMemo(() => Object.fromEntries(payerAliases.map(a => [a.id, a])), [payerAliases]);
   const facilityMap = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f])), [facilities]);
+
+  // Per-resident primary insurance policy_number (Member / Medi-Cal ID).
+  const primaryPolicyNumberByResident = useMemo(() => {
+    const m = {};
+    for (const p of insurancePolicies) {
+      if (p.is_primary && p.policy_number && m[p.resident_id] == null) {
+        m[p.resident_id] = p.policy_number;
+      }
+    }
+    return m;
+  }, [insurancePolicies]);
 
   // Resolved payer alias display name (same value used for grouping).
   const aliasName = (p) => aliasMap[p.payer_alias_id]?.alias || p.payer_name || "Unknown Payer";
@@ -181,17 +200,28 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
       else if (daysRemaining < 0) stage = "Overdue";
       else stage = "Approaching"; // 0..14
 
+      // Days Expired = days since recup expired (positive). Approaching rows are
+      // not yet expired → null (shown as "—").
+      const daysExpired = stage === "Approaching" ? null : Math.max(0, -daysRemaining);
+      const resident = filteredResidentMap[rid];
+
       rows.push({
-        resident: filteredResidentMap[rid],
+        resident,
         daysRemaining,
+        daysExpired,
+        dob: resident.date_of_birth || null,
+        // Medi-Cal / CIN # — resident-level field is the single source of truth
+        // (ResidentOverviewCard). Fall back to the primary insurance policy_number
+        // only when the resident's CIN is empty.
+        memberId: resident.medi_cal_cin || primaryPolicyNumberByResident[rid] || null,
         recupStartDate: addDays(today, -days),
         day90Date: addDays(today, daysRemaining),
         stage,
       });
     }
-    // Most urgent first: smallest (most-negative) days first.
-    return rows.sort((a, b) => a.daysRemaining - b.daysRemaining);
-  }, [profiles, filteredResidentMap, aliasMap]);
+    // Most-expired first; Approaching (daysExpired null) sorts after the expired.
+    return rows.sort((a, b) => (b.daysExpired ?? -1) - (a.daysExpired ?? -1));
+  }, [profiles, filteredResidentMap, aliasMap, primaryPolicyNumberByResident]);
 
   // ── Charity worklist predicate ──
   const isCharityPending = (row) =>
@@ -234,30 +264,43 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
 
   const toggleWorklist = (key) => setWorklistFilter(prev => (prev === key ? null : key));
 
-  const handleExport = () => {
+  // Build the active view's export payload once; feed it to any exporter.
+  // Columns/labels mirror the prior CSV output exactly (per-view).
+  const buildExportPayload = () => {
     if (showConversion) {
-      exportToCSV(recupConversionRows.map(row => ({
-        resident: `${row.resident.first_name} ${row.resident.last_name}`,
-        facility: facilityMap[row.resident.assigned_facility_id]?.name || "—",
-        recup_start: format(row.recupStartDate, "yyyy-MM-dd"),
-        day90_date: format(row.day90Date, "yyyy-MM-dd"),
-        days_to_past_day90: row.daysRemaining,
-        stage: row.stage,
-      })), "recup_needs_conversion.csv");
-      return;
+      return {
+        filename: "recup_needs_conversion",
+        title: "Recup — needs conversion",
+        headers: ["resident", "facility", "dob", "member_medicaid_id", "recup_start", "day90_date", "days_expired", "stage"],
+        rows: recupConversionRows.map(row => [
+          `${row.resident.first_name} ${row.resident.last_name}`,
+          facilityMap[row.resident.assigned_facility_id]?.name || "—",
+          row.dob || "",
+          row.memberId || "",
+          format(row.recupStartDate, "yyyy-MM-dd"),
+          format(row.day90Date, "yyyy-MM-dd"),
+          row.daysExpired == null ? "" : row.daysExpired,
+          row.stage,
+        ]),
+      };
     }
-    exportToCSV(displayRows.map(row => ({
-      resident: `${row.resident.first_name} ${row.resident.last_name}`,
-      facility: facilityMap[row.resident.assigned_facility_id]?.name || "—",
-      payer: row.displayPayer,
-      payer_type: row.payerType || "—",
-      billing_type: row.billingType || "—",
-      status: row.status || "—",
-      start_date: clockStart(row.profile) || "—",
-      end_date: row.profile.end_date || "—",
-      days_remaining: row.recup && row.daysRemaining != null ? row.daysRemaining : "",
-      setup_complete: row.billingSetupComplete === true ? "Yes" : "No",
-    })), "residents_by_payer_type.csv");
+    return {
+      filename: "residents_by_payer_type",
+      title: worklistFilter === "charity_pending" ? "Charity — pending income setup" : "Residents by Payer Type",
+      headers: ["resident", "facility", "payer", "payer_type", "billing_type", "status", "start_date", "end_date", "days_remaining", "setup_complete"],
+      rows: displayRows.map(row => [
+        `${row.resident.first_name} ${row.resident.last_name}`,
+        facilityMap[row.resident.assigned_facility_id]?.name || "—",
+        row.displayPayer,
+        row.payerType || "—",
+        row.billingType || "—",
+        row.status || "—",
+        clockStart(row.profile) || "—",
+        row.profile.end_date || "—",
+        row.recup && row.daysRemaining != null ? row.daysRemaining : "",
+        row.billingSetupComplete === true ? "Yes" : "No",
+      ]),
+    };
   };
 
   const worklistChips = [
@@ -287,9 +330,18 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
             <Switch id="show-inactive-payer-type" checked={showInactive} onCheckedChange={setShowInactive} />
             <Label htmlFor="show-inactive-payer-type" className="text-xs text-muted-foreground cursor-pointer">Show inactive / ended</Label>
           </div>
-          <Button size="sm" variant="outline" onClick={handleExport}>
-            <Download className="w-3.5 h-3.5 mr-1" />CSV
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="sm" variant="outline">
+                <Download className="w-3.5 h-3.5 mr-1" />Export
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onClick={() => exportCSV(buildExportPayload())}>CSV</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => exportXLSX(buildExportPayload())}>Excel (.xlsx)</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => exportPDF(buildExportPayload())}>PDF</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
 
@@ -300,16 +352,18 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
             <TableRow>
               <TableHead>Resident</TableHead>
               <TableHead>Facility</TableHead>
+              <TableHead>DOB</TableHead>
+              <TableHead>Member / Medi-Cal ID</TableHead>
               <TableHead>Recup Start</TableHead>
               <TableHead>Day-90 Date</TableHead>
-              <TableHead className="text-right">Days to/Past Day 90</TableHead>
+              <TableHead className="text-right">Days Expired</TableHead>
               <TableHead>Stage</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {recupConversionRows.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={6} className="text-center text-sm text-muted-foreground py-8">
+                <TableCell colSpan={8} className="text-center text-sm text-muted-foreground py-8">
                   No residents need recuperative conversion.
                 </TableCell>
               </TableRow>
@@ -325,9 +379,11 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
                     <a href={`/residents/${r.id}`}>{r.first_name} {r.last_name}</a>
                   </TableCell>
                   <TableCell className="text-xs text-muted-foreground">{facilityMap[r.assigned_facility_id]?.name || "—"}</TableCell>
+                  <TableCell className="text-xs">{row.dob ? safeFormat(row.dob) : "—"}</TableCell>
+                  <TableCell className="text-xs font-mono">{row.memberId || "—"}</TableCell>
                   <TableCell className="text-xs">{format(row.recupStartDate, "MMM d, yyyy")}</TableCell>
                   <TableCell className="text-xs">{format(row.day90Date, "MMM d, yyyy")}</TableCell>
-                  <TableCell className={`text-right text-xs font-mono ${row.daysRemaining < 0 ? "text-red-600 font-semibold" : ""}`}>{row.daysRemaining}</TableCell>
+                  <TableCell className={`text-right text-xs font-mono ${row.daysExpired > 0 ? "text-red-600 font-semibold" : ""}`}>{row.daysExpired == null ? "—" : row.daysExpired}</TableCell>
                   <TableCell>
                     <Badge variant="outline" className={`text-xs ${stageClass}`}>{row.stage}</Badge>
                   </TableCell>

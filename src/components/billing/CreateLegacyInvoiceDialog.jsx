@@ -11,6 +11,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { useToast } from "@/components/ui/use-toast";
 import { format, addDays, parseISO } from "date-fns";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
+import { supabase } from "@/lib/supabaseClient";
+import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { Paperclip, X, Plus, Trash2, AlertTriangle, FileText, Info } from "lucide-react";
 
 const LINE_ITEM_TYPES = [
@@ -259,15 +261,22 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
   };
   const removeAttachment = (idx) => setAttachments(prev => prev.filter((_, i) => i !== idx));
 
-  const uploadAttachments = async () => {
+  // Upload each not-yet-uploaded attachment to the billing-documents bucket under
+  // the invoice id (matches InvoiceAttachmentsButton.jsx). Requires the invoice
+  // to exist first so the key can be invoice-attachments/<invoiceId>/...
+  const uploadAttachments = async (invoiceId) => {
     const urls = [];
     for (let i = 0; i < attachments.length; i++) {
       const att = attachments[i];
       if (att.url) { urls.push(att.url); continue; }
       setAttachments(prev => prev.map((a, idx) => idx === i ? { ...a, uploading: true } : a));
-      const { file_url } = await base44.integrations.Core.UploadFile({ file: att.file });
-      setAttachments(prev => prev.map((a, idx) => idx === i ? { ...a, uploading: false, url: file_url } : a));
-      urls.push(file_url);
+      const ext = (att.file?.name || att.name || "file").split(".").pop();
+      const path = `invoice-attachments/${invoiceId}/${Date.now()}-${i}.${ext}`;
+      const { error } = await supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).upload(path, att.file, { upsert: false });
+      if (error) throw new Error(error.message);
+      const fileUrl = supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).getPublicUrl(path).data.publicUrl;
+      setAttachments(prev => prev.map((a, idx) => idx === i ? { ...a, uploading: false, url: fileUrl } : a));
+      urls.push(fileUrl);
     }
     return urls;
   };
@@ -322,8 +331,8 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
       const user = await resolveCurrentActor(base44);
       const nowIso = new Date().toISOString();
 
-      // 4. Upload attachments
-      const attachmentUrls = attachments.length > 0 ? await uploadAttachments() : [];
+      // 4. Attachments are uploaded AFTER the invoice is created (see below) so
+      //    the storage key can be scoped to invoice-attachments/<invoiceId>/.
 
       // 5. Optionally create historical billing profile FIRST
       let billingProfileId = null;
@@ -415,7 +424,6 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
                        : undefined,
         delivery_status: "not_sent",
         delivery_email: emailOverride || undefined,
-        attachment_urls: attachmentUrls.length > 0 ? attachmentUrls : undefined,
         notes: importNotes || undefined,
         void_reason: status === "void" ? (importNotes || "Imported from QuickBooks as void") : undefined,
         is_legacy_import: true,
@@ -429,6 +437,15 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
       const createdInvoice = await base44.entities.AccountingInvoice.create(invoiceCreate);
       const invoiceId = createdInvoice?.id;
       if (!invoiceId) throw new Error("Invoice creation failed.");
+
+      // 7b. Now that the invoice exists, upload attachments under its id and
+      //     persist the resulting public URLs onto the invoice.
+      if (attachments.length > 0) {
+        const attachmentUrls = await uploadAttachments(invoiceId);
+        if (attachmentUrls.length > 0) {
+          await base44.entities.AccountingInvoice.update(invoiceId, { attachment_urls: attachmentUrls });
+        }
+      }
 
       // 8. Create InvoiceLineItem rows
       for (const li of lineItems) {
