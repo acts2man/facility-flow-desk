@@ -63,7 +63,10 @@ export default function Login() {
   };
 
   return (
-    <div className="fixed inset-0 grid grid-cols-1 md:grid-cols-2 overflow-auto">
+    <div
+      className="fixed inset-0 grid grid-cols-1 md:grid-cols-2 overflow-auto"
+      style={{ fontFamily: "'Source Sans 3', system-ui, -apple-system, sans-serif" }}
+    >
       {/* LEFT — brand */}
       <div
         className="relative flex flex-col items-center justify-center px-8 py-12 md:py-0"
@@ -104,12 +107,13 @@ export default function Login() {
         className="flex items-center justify-center px-6 py-12 md:p-12"
         style={{ background: "#f7f5f1" }}
       >
-        <div className="w-full" style={{ maxWidth: "380px" }}>
+        <div className="w-full" style={{ maxWidth: "440px" }}>
           <h1
             style={{
-              fontSize: "26px",
-              fontWeight: 600,
-              letterSpacing: "-0.01em",
+              fontSize: "38px",
+              fontWeight: 700,
+              letterSpacing: "-0.015em",
+              lineHeight: 1.1,
               color: "#1a1405",
             }}
           >
@@ -118,19 +122,19 @@ export default function Login() {
           <p
             style={{
               color: "#8a8377",
-              fontSize: "14.5px",
-              marginBottom: "34px",
-              marginTop: "6px",
+              fontSize: "16px",
+              marginBottom: "36px",
+              marginTop: "10px",
             }}
           >
             Sign in to access your dashboard.
           </p>
 
-          <div className="space-y-5">
+          <div className="space-y-6">
             <div>
               <Label
                 htmlFor="login-email"
-                style={{ fontSize: "13px", fontWeight: 600, color: "#3d3a33" }}
+                style={{ fontSize: "14px", fontWeight: 700, color: "#1a1405" }}
               >
                 Email address
               </Label>
@@ -142,12 +146,13 @@ export default function Login() {
                 onChange={(e) => setEmail(e.target.value)}
                 onKeyDown={handleKeyDown}
                 placeholder="you@sacseniorcare.com"
-                className="mt-2 bg-white focus-visible:ring-0"
+                className="mt-2.5 bg-white focus-visible:ring-0"
                 style={{
-                  height: "48px",
+                  height: "56px",
                   border: "1px solid #e3ddd2",
-                  borderRadius: "10px",
-                  fontSize: "15px",
+                  borderRadius: "14px",
+                  fontSize: "16px",
+                  padding: "0 18px",
                 }}
                 onFocus={(e) => {
                   e.target.style.border = "1px solid #C9A24B";
@@ -164,11 +169,11 @@ export default function Login() {
             <div>
               <Label
                 htmlFor="login-password"
-                style={{ fontSize: "13px", fontWeight: 600, color: "#3d3a33" }}
+                style={{ fontSize: "14px", fontWeight: 700, color: "#1a1405" }}
               >
                 Password
               </Label>
-              <div className="relative mt-2">
+              <div className="relative mt-2.5">
                 <Input
                   id="login-password"
                   type={showPassword ? "text" : "password"}
@@ -177,12 +182,13 @@ export default function Login() {
                   onChange={(e) => setPassword(e.target.value)}
                   onKeyDown={handleKeyDown}
                   placeholder="Enter your password"
-                  className="bg-white focus-visible:ring-0 pr-16"
+                  className="bg-white focus-visible:ring-0"
                   style={{
-                    height: "48px",
+                    height: "56px",
                     border: "1px solid #e3ddd2",
-                    borderRadius: "10px",
-                    fontSize: "15px",
+                    borderRadius: "14px",
+                    fontSize: "16px",
+                    padding: "0 70px 0 18px",
                   }}
                   onFocus={(e) => {
                     e.target.style.border = "1px solid #C9A24B";
@@ -197,42 +203,33 @@ export default function Login() {
                 <button
                   type="button"
                   onClick={() => setShowPassword((s) => !s)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 transition-colors"
+                  className="absolute right-4 top-1/2 -translate-y-1/2 transition-colors"
                   style={{
-                    fontSize: "12px",
-                    fontWeight: 600,
-                    color: "#8a8377",
-                    letterSpacing: "0.04em",
+                    fontSize: "14px",
+                    fontWeight: 700,
+                    color: "#1a1405",
                   }}
                   onMouseEnter={(e) => (e.currentTarget.style.color = "#A8842F")}
-                  onMouseLeave={(e) => (e.currentTarget.style.color = "#8a8377")}
+                  onMouseLeave={(e) => (e.currentTarget.style.color = "#1a1405")}
                   aria-label={showPassword ? "Hide password" : "Show password"}
                 >
-                  {showPassword ? (
-                    <span className="inline-flex items-center gap-1">
-                      <EyeOff className="w-3.5 h-3.5" /> HIDE
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1">
-                      <Eye className="w-3.5 h-3.5" /> SHOW
-                    </span>
-                  )}
+                  {showPassword ? "Hide" : "Show"}
                 </button>
               </div>
             </div>
 
             <div
               className="flex items-center justify-between"
-              style={{ marginBottom: "28px", marginTop: "18px" }}
+              style={{ marginBottom: "8px", marginTop: "4px" }}
             >
               <label className="flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={rememberMe}
                   onChange={(e) => setRememberMe(e.target.checked)}
-                  style={{ accentColor: "#A8842F", width: 15, height: 15 }}
+                  style={{ accentColor: "#A8842F", width: 16, height: 16 }}
                 />
-                <span style={{ fontSize: "13.5px", color: "#4a463d" }}>
+                <span style={{ fontSize: "14.5px", color: "#4a463d" }}>
                   Remember me
                 </span>
               </label>
@@ -241,8 +238,8 @@ export default function Login() {
                 onClick={handleForgotPassword}
                 className="hover:underline"
                 style={{
-                  fontSize: "13.5px",
-                  fontWeight: 600,
+                  fontSize: "14.5px",
+                  fontWeight: 700,
                   color: "#A8842F",
                   background: "none",
                   border: "none",
@@ -258,7 +255,7 @@ export default function Login() {
               <p
                 role="alert"
                 style={{
-                  fontSize: "13px",
+                  fontSize: "13.5px",
                   color: error.toLowerCase().includes("sent")
                     ? "#3d3a33"
                     : "#b91c1c",
@@ -275,13 +272,14 @@ export default function Login() {
               disabled={submitting}
               className="w-full transition-all"
               style={{
-                height: "50px",
-                borderRadius: "10px",
+                height: "58px",
+                borderRadius: "14px",
+                marginTop: "20px",
                 background:
                   "linear-gradient(180deg, #E3C57E 0%, #C9A24B 55%, #A8842F 100%)",
                 color: "#1a1405",
                 fontWeight: 700,
-                fontSize: "15.5px",
+                fontSize: "17px",
                 boxShadow: "0 6px 18px rgba(201,162,75,0.28)",
                 border: "none",
                 cursor: submitting ? "not-allowed" : "pointer",
