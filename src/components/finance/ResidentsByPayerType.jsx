@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
-import { addDays, differenceInDays, parseISO } from "date-fns";
+import { addDays, differenceInDays, parseISO, format } from "date-fns";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -9,6 +9,7 @@ import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import { Download } from "lucide-react";
 import { safeFormat, exportToCSV } from "@/lib/financeUtils";
+import { calcRecuperativeDays } from "@/lib/recuperative";
 
 // Recuperative billing is capped at 90 days per resident. base + 89 days is the
 // last covered (Day 90) date; days remaining is measured against the as-of date.
@@ -24,8 +25,10 @@ function getDaysRemaining(profile, asOfDate) {
 
 /**
  * Residents by Payer Type — groups billing profiles by payer alias and surfaces
- * three actionable worklist chips (recup expired / approaching Day 90 / charity
- * pending income setup). Read-only; pulls ALL profiles (not just active).
+ * two actionable worklist chips: "Recup — needs conversion" (per-resident recups
+ * that have ended or are within 14 days of Day 90 AND are NOT yet converted to an
+ * active paying payer) and "Charity — pending income setup". Read-only; pulls ALL
+ * profiles (not just active).
  *
  * @param {object[]} residents        - All resident records (from parent)
  * @param {string[]} scopeLLCIds      - LLCs in scope (from ScopeSelector)
@@ -37,7 +40,7 @@ function getDaysRemaining(profile, asOfDate) {
  * @param {object[]} facilities       - All facility records (for name display)
  */
 export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs = [], asOf, search, facilityId, residentId, facilities = [] }) {
-  const [worklistFilter, setWorklistFilter] = useState(null); // null | 'recup_expired' | 'recup_approaching' | 'charity_pending'
+  const [worklistFilter, setWorklistFilter] = useState(null); // null | 'recup_needs_conversion' | 'charity_pending'
   const [showInactive, setShowInactive] = useState(false); // default false = active only
 
   // A profile is "active" only when its status is exactly "active"; anything
@@ -65,6 +68,15 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
     /recup/i.test(aliasName(p)) ||
     /recup/i.test(p.payer_type || "") ||
     (p.billing_type || "").toLowerCase() === "recuperative";
+
+  // Charity detection by payer name / payer_type (case-insensitive).
+  const isCharity = (p) => /charity/i.test(aliasName(p)) || /charity/i.test(p.payer_type || "");
+
+  // A PLACEMENT profile = an active, paying payer the resident has been converted
+  // to: active AND not recup AND not charity (active LT, Private Pay, Kaiser,
+  // Sutter, ASC, CalAIM, ILS, Alta…). Active charity is a $0 placeholder and does
+  // NOT count as converted.
+  const isPlacement = (p) => p.status === "active" && !isRecup(p) && !isCharity(p);
 
   // The 90-day clock starts at recoup_start_date when present, else start_date.
   const clockStart = (p) => (isRecup(p) ? (p.recoup_start_date || p.start_date) : p.start_date);
@@ -126,13 +138,63 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
     return rows;
   }, [profiles, filteredResidentMap, aliasMap, asOfDate]);
 
-  // ── Worklist predicates ──
-  const isRecupExpired       = (row) => row.recup && row.status !== "active";
-  // Approaching Day 90: still within the window (>= 0 floor) AND <= 14 days out.
-  const isRecupApproaching   = (row) => row.recup && row.status === "active" && row.daysRemaining != null && row.daysRemaining >= 0 && row.daysRemaining <= 14;
-  // Past Day 90 but still active — these should already have been stopped.
-  const isRecupOverdueToStop = (row) => row.recup && row.status === "active" && row.daysRemaining != null && row.daysRemaining < 0;
-  const isCharityPending     = (row) =>
+  // ── Recup → needs-conversion list (ONE row per resident) ──
+  // The recup worklist's sole purpose: residents whose recup has ENDED or is
+  // about to end AND who have NOT yet been converted to a paying payer. Anyone
+  // with an active placement profile is converted and must NOT appear.
+  // Day-90 math comes from recuperative.js (canonical per-resident day count).
+  const recupConversionRows = useMemo(() => {
+    const today = new Date();
+    const byResident = {};
+    for (const p of profiles) {
+      if (!filteredResidentMap[p.resident_id]) continue; // out of scope
+      (byResident[p.resident_id] ||= []).push(p);
+    }
+
+    const rows = [];
+    for (const [rid, list] of Object.entries(byResident)) {
+      const recupProfiles = list.filter(isRecup);
+      if (recupProfiles.length === 0) continue;
+      // Converted → drop (active charity does NOT count as a placement).
+      if (list.some(isPlacement)) continue;
+
+      // Canonical per-resident day count (earliest recoup_start across the
+      // resident's recups). Fall back to the single-profile form for recups
+      // detected by payer name that lack billing_type === "recuperative".
+      let days = calcRecuperativeDays(recupProfiles[0], list);
+      if (days == null) {
+        const singles = recupProfiles.map(p => calcRecuperativeDays(p)).filter(v => v != null);
+        days = singles.length ? Math.max(...singles) : null;
+      }
+      if (days == null) continue; // no start date — can't place on the timeline
+
+      const daysRemaining = 90 - days;           // signed; negative = past Day 90
+      const hasActiveRecup = recupProfiles.some(p => p.status === "active");
+      const status = hasActiveRecup ? "active" : "inactive";
+
+      // Needs conversion: ended/inactive recups, OR active recups within 14 days
+      // of (or past) Day 90. Healthy active recups (> 14 days out) are excluded.
+      if (status === "active" && daysRemaining > 14) continue;
+
+      let stage;
+      if (status !== "active") stage = "Ended";
+      else if (daysRemaining < 0) stage = "Overdue";
+      else stage = "Approaching"; // 0..14
+
+      rows.push({
+        resident: filteredResidentMap[rid],
+        daysRemaining,
+        recupStartDate: addDays(today, -days),
+        day90Date: addDays(today, daysRemaining),
+        stage,
+      });
+    }
+    // Most urgent first: smallest (most-negative) days first.
+    return rows.sort((a, b) => a.daysRemaining - b.daysRemaining);
+  }, [profiles, filteredResidentMap, aliasMap]);
+
+  // ── Charity worklist predicate ──
+  const isCharityPending = (row) =>
     (row.payerType === "CharitySubsidy" || row.displayPayer.toLowerCase().includes("charity")) &&
     row.billingSetupComplete !== true;
 
@@ -144,22 +206,19 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
     [allRows, showInactive],
   );
 
-  // Recup chips: always from the full set (recup_expired must surface ended
-  // profiles even in active-only mode; recup_approaching rows are active by
-  // definition). Charity chip: from the toggle-filtered roster, so its count
-  // equals the rows it actually shows.
-  const recupExpiredCount     = useMemo(() => allRows.filter(isRecupExpired).length, [allRows]);
-  const recupApproachingCount = useMemo(() => allRows.filter(isRecupApproaching).length, [allRows]);
-  const recupOverdueCount     = useMemo(() => allRows.filter(isRecupOverdueToStop).length, [allRows]);
-  const charityPendingCount   = useMemo(() => rosterRows.filter(isCharityPending).length, [rosterRows]);
+  // Charity chip: from the toggle-filtered roster, so its count equals the rows
+  // it actually shows. (The recup chip count comes from recupConversionRows.)
+  const charityPendingCount = useMemo(() => rosterRows.filter(isCharityPending).length, [rosterRows]);
+
+  // When the recup-conversion chip is active we render a dedicated per-resident
+  // table (different columns), so the grouped/charity table gets no rows.
+  const showConversion = worklistFilter === "recup_needs_conversion";
 
   const displayRows = useMemo(() => {
-    if (worklistFilter === "recup_expired")     return allRows.filter(isRecupExpired);
-    if (worklistFilter === "recup_approaching") return allRows.filter(isRecupApproaching);
-    if (worklistFilter === "recup_overdue")     return allRows.filter(isRecupOverdueToStop);
-    if (worklistFilter === "charity_pending")   return rosterRows.filter(isCharityPending);
+    if (showConversion) return [];
+    if (worklistFilter === "charity_pending") return rosterRows.filter(isCharityPending);
     return rosterRows;
-  }, [allRows, rosterRows, worklistFilter]);
+  }, [rosterRows, worklistFilter, showConversion]);
 
   // Group displayed rows by payer alias name.
   const groups = useMemo(() => {
@@ -175,11 +234,35 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
 
   const toggleWorklist = (key) => setWorklistFilter(prev => (prev === key ? null : key));
 
+  const handleExport = () => {
+    if (showConversion) {
+      exportToCSV(recupConversionRows.map(row => ({
+        resident: `${row.resident.first_name} ${row.resident.last_name}`,
+        facility: facilityMap[row.resident.assigned_facility_id]?.name || "—",
+        recup_start: format(row.recupStartDate, "yyyy-MM-dd"),
+        day90_date: format(row.day90Date, "yyyy-MM-dd"),
+        days_to_past_day90: row.daysRemaining,
+        stage: row.stage,
+      })), "recup_needs_conversion.csv");
+      return;
+    }
+    exportToCSV(displayRows.map(row => ({
+      resident: `${row.resident.first_name} ${row.resident.last_name}`,
+      facility: facilityMap[row.resident.assigned_facility_id]?.name || "—",
+      payer: row.displayPayer,
+      payer_type: row.payerType || "—",
+      billing_type: row.billingType || "—",
+      status: row.status || "—",
+      start_date: clockStart(row.profile) || "—",
+      end_date: row.profile.end_date || "—",
+      days_remaining: row.recup && row.daysRemaining != null ? row.daysRemaining : "",
+      setup_complete: row.billingSetupComplete === true ? "Yes" : "No",
+    })), "residents_by_payer_type.csv");
+  };
+
   const worklistChips = [
-    { key: "recup_overdue",     label: "Recup — overdue to stop (past Day 90, still active)", count: recupOverdueCount,     className: "text-red-700", cardClass: "border-red-300 bg-red-50 hover:bg-red-100" },
-    { key: "recup_expired",     label: "Recup — expired (needs LT conversion)", count: recupExpiredCount,     className: "text-red-600" },
-    { key: "recup_approaching", label: "Recup — approaching Day 90",            count: recupApproachingCount, className: "text-orange-600" },
-    { key: "charity_pending",   label: "Charity — pending income setup",        count: charityPendingCount,   className: "text-amber-600" },
+    { key: "recup_needs_conversion", label: "Recup — needs conversion", count: recupConversionRows.length, className: "text-red-600", cardClass: "border-red-300 bg-red-50 hover:bg-red-100" },
+    { key: "charity_pending",        label: "Charity — pending income setup", count: charityPendingCount,   className: "text-amber-600" },
   ];
 
   return (
@@ -204,25 +287,59 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
             <Switch id="show-inactive-payer-type" checked={showInactive} onCheckedChange={setShowInactive} />
             <Label htmlFor="show-inactive-payer-type" className="text-xs text-muted-foreground cursor-pointer">Show inactive / ended</Label>
           </div>
-          <Button size="sm" variant="outline" onClick={() => exportToCSV(displayRows.map(row => ({
-            resident: `${row.resident.first_name} ${row.resident.last_name}`,
-            facility: facilityMap[row.resident.assigned_facility_id]?.name || "—",
-            payer: row.displayPayer,
-            payer_type: row.payerType || "—",
-            billing_type: row.billingType || "—",
-            status: row.status || "—",
-            start_date: clockStart(row.profile) || "—",
-            end_date: row.profile.end_date || "—",
-            days_remaining: row.recup && row.daysRemaining != null ? row.daysRemaining : "",
-            setup_complete: row.billingSetupComplete === true ? "Yes" : "No",
-          })), "residents_by_payer_type.csv")}>
+          <Button size="sm" variant="outline" onClick={handleExport}>
             <Download className="w-3.5 h-3.5 mr-1" />CSV
           </Button>
         </div>
       </div>
 
+      {/* Recup — needs conversion: dedicated per-resident table */}
+      {showConversion && (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Resident</TableHead>
+              <TableHead>Facility</TableHead>
+              <TableHead>Recup Start</TableHead>
+              <TableHead>Day-90 Date</TableHead>
+              <TableHead className="text-right">Days to/Past Day 90</TableHead>
+              <TableHead>Stage</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {recupConversionRows.length === 0 ? (
+              <TableRow>
+                <TableCell colSpan={6} className="text-center text-sm text-muted-foreground py-8">
+                  No residents need recuperative conversion.
+                </TableCell>
+              </TableRow>
+            ) : recupConversionRows.map((row) => {
+              const r = row.resident;
+              const stageClass =
+                row.stage === "Overdue" ? "bg-red-100 text-red-800 border-red-300" :
+                row.stage === "Ended"   ? "bg-gray-100 text-gray-600 border-gray-200" :
+                                          "bg-orange-50 text-orange-700 border-orange-200";
+              return (
+                <TableRow key={r.id}>
+                  <TableCell className="font-medium text-xs text-primary">
+                    <a href={`/residents/${r.id}`}>{r.first_name} {r.last_name}</a>
+                  </TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{facilityMap[r.assigned_facility_id]?.name || "—"}</TableCell>
+                  <TableCell className="text-xs">{format(row.recupStartDate, "MMM d, yyyy")}</TableCell>
+                  <TableCell className="text-xs">{format(row.day90Date, "MMM d, yyyy")}</TableCell>
+                  <TableCell className={`text-right text-xs font-mono ${row.daysRemaining < 0 ? "text-red-600 font-semibold" : ""}`}>{row.daysRemaining}</TableCell>
+                  <TableCell>
+                    <Badge variant="outline" className={`text-xs ${stageClass}`}>{row.stage}</Badge>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      )}
+
       {/* Per-group count chips */}
-      {groupOrder.length > 0 && (
+      {!showConversion && groupOrder.length > 0 && (
         <div className="flex flex-wrap gap-2 mb-4">
           {groupOrder.map(name => (
             <Badge key={name} variant="outline" className="text-xs bg-card">
@@ -232,6 +349,7 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
         </div>
       )}
 
+      {!showConversion && (
       <Table>
         <TableHeader>
           <TableRow>
@@ -291,6 +409,7 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
           ))}
         </TableBody>
       </Table>
+      )}
     </div>
   );
 }
