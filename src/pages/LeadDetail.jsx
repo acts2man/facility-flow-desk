@@ -22,6 +22,7 @@ import PreAssessmentForm from "@/components/assessment/PreAssessmentForm";
 import InPersonAssessmentForm from "@/components/assessment/InPersonAssessmentForm";
 import PlacementDecisionForm from "@/components/assessment/PlacementDecisionForm";
 import WrapPacketChecklist from "@/components/assessment/WrapPacketChecklist";
+import LeadDocumentsSection from "@/components/assessment/LeadDocumentsSection";
 import SupplementalAssessments from "@/components/assessment/SupplementalAssessments";
 import { STAGE_MAP } from "@/lib/assessmentPipeline";
 
@@ -485,6 +486,7 @@ export default function LeadDetail() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
           <SupplementalAssessments leadId={id} />
           <WrapPacketChecklist leadId={id} />
+          <LeadDocumentsSection leadId={id} />
         </div>
       )}
 
