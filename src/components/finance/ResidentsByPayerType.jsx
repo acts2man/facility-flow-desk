@@ -5,6 +5,8 @@ import { addDays, differenceInDays, parseISO } from "date-fns";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Switch } from "@/components/ui/switch";
+import { Label } from "@/components/ui/label";
 import { Download } from "lucide-react";
 import { safeFormat, exportToCSV } from "@/lib/financeUtils";
 
@@ -36,6 +38,11 @@ function getDaysRemaining(profile, asOfDate) {
  */
 export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs = [], asOf, search, facilityId, residentId, facilities = [] }) {
   const [worklistFilter, setWorklistFilter] = useState(null); // null | 'recup_expired' | 'recup_approaching' | 'charity_pending'
+  const [showInactive, setShowInactive] = useState(false); // default false = active only
+
+  // A profile is "active" only when its status is exactly "active"; anything
+  // else (inactive / ended / paused) counts as not active.
+  const isActiveProfile = (p) => p.status === "active";
 
   const { data: profiles = [] } = useQuery({
     queryKey: ["billing-profiles", "by-payer-type"],
@@ -112,16 +119,28 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
     (row.payerType === "CharitySubsidy" || row.displayPayer.toLowerCase().includes("charity")) &&
     row.billingSetupComplete !== true;
 
+  // Roster set for the alias groups + charity view honors the "Show inactive /
+  // ended" toggle. The two recup worklists are intentionally computed from the
+  // FULL row set (allRows) and always shown regardless of the toggle.
+  const rosterRows = useMemo(
+    () => (showInactive ? allRows : allRows.filter(row => isActiveProfile(row.profile))),
+    [allRows, showInactive],
+  );
+
+  // Recup chips: always from the full set (recup_expired must surface ended
+  // profiles even in active-only mode; recup_approaching rows are active by
+  // definition). Charity chip: from the toggle-filtered roster, so its count
+  // equals the rows it actually shows.
   const recupExpiredCount     = useMemo(() => allRows.filter(isRecupExpired).length, [allRows]);
   const recupApproachingCount = useMemo(() => allRows.filter(isRecupApproaching).length, [allRows]);
-  const charityPendingCount   = useMemo(() => allRows.filter(isCharityPending).length, [allRows]);
+  const charityPendingCount   = useMemo(() => rosterRows.filter(isCharityPending).length, [rosterRows]);
 
   const displayRows = useMemo(() => {
     if (worklistFilter === "recup_expired")     return allRows.filter(isRecupExpired);
     if (worklistFilter === "recup_approaching") return allRows.filter(isRecupApproaching);
-    if (worklistFilter === "charity_pending")   return allRows.filter(isCharityPending);
-    return allRows;
-  }, [allRows, worklistFilter]);
+    if (worklistFilter === "charity_pending")   return rosterRows.filter(isCharityPending);
+    return rosterRows;
+  }, [allRows, rosterRows, worklistFilter]);
 
   // Group displayed rows by payer alias name.
   const groups = useMemo(() => {
@@ -160,7 +179,11 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
             </button>
           );
         })}
-        <div className="ml-auto flex items-end">
+        <div className="ml-auto flex items-end gap-3">
+          <div className="flex items-center gap-2 pb-1">
+            <Switch id="show-inactive-payer-type" checked={showInactive} onCheckedChange={setShowInactive} />
+            <Label htmlFor="show-inactive-payer-type" className="text-xs text-muted-foreground cursor-pointer">Show inactive / ended</Label>
+          </div>
           <Button size="sm" variant="outline" onClick={() => exportToCSV(displayRows.map(row => ({
             resident: `${row.resident.first_name} ${row.resident.last_name}`,
             facility: facilityMap[row.resident.assigned_facility_id]?.name || "—",
