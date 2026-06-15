@@ -7,9 +7,11 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Download } from "lucide-react";
-import { safeFormat, exportToCSV } from "@/lib/financeUtils";
+import { safeFormat } from "@/lib/financeUtils";
 import { calcRecuperativeDays } from "@/lib/recuperative";
+import { exportCSV, exportXLSX, exportPDF } from "@/lib/reportExporters";
 
 // Recuperative billing is capped at 90 days per resident. base + 89 days is the
 // last covered (Day 90) date; days remaining is measured against the as-of date.
@@ -287,32 +289,43 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
 
   const toggleWorklist = (key) => setWorklistFilter(prev => (prev === key ? null : key));
 
-  const handleExport = () => {
+  // Build the active view's export payload once; feed it to any exporter.
+  // Columns/labels mirror the prior CSV output exactly (per-view).
+  const buildExportPayload = () => {
     if (showConversion) {
-      exportToCSV(recupConversionRows.map(row => ({
-        resident: `${row.resident.first_name} ${row.resident.last_name}`,
-        facility: facilityMap[row.resident.assigned_facility_id]?.name || "—",
-        dob: row.dob || "",
-        member_medicaid_id: row.memberId || "",
-        recup_start: format(row.recupStartDate, "yyyy-MM-dd"),
-        recup_end_date: format(row.recupEndDate, "yyyy-MM-dd"),
-        days_expired: row.daysExpired == null ? "" : row.daysExpired,
-        stage: row.stage,
-      })), "recup_needs_conversion.csv");
-      return;
+      return {
+        filename: "recup_needs_conversion",
+        title: "Recup — needs conversion",
+        headers: ["resident", "facility", "dob", "member_medicaid_id", "recup_start", "recup_end_date", "days_expired", "stage"],
+        rows: recupConversionRows.map(row => [
+          `${row.resident.first_name} ${row.resident.last_name}`,
+          facilityMap[row.resident.assigned_facility_id]?.name || "—",
+          row.dob || "",
+          row.memberId || "",
+          format(row.recupStartDate, "yyyy-MM-dd"),
+          format(row.recupEndDate, "yyyy-MM-dd"),
+          row.daysExpired == null ? "" : row.daysExpired,
+          row.stage,
+        ]),
+      };
     }
-    exportToCSV(displayRows.map(row => ({
-      resident: `${row.resident.first_name} ${row.resident.last_name}`,
-      facility: facilityMap[row.resident.assigned_facility_id]?.name || "—",
-      payer: row.displayPayer,
-      payer_type: row.payerType || "—",
-      billing_type: row.billingType || "—",
-      status: row.status || "—",
-      start_date: clockStart(row.profile) || "—",
-      end_date: row.profile.end_date || "—",
-      days_remaining: row.recup && row.daysRemaining != null ? row.daysRemaining : "",
-      setup_complete: row.billingSetupComplete === true ? "Yes" : "No",
-    })), "residents_by_payer_type.csv");
+    return {
+      filename: "residents_by_payer_type",
+      title: worklistFilter === "charity_pending" ? "Charity — pending income setup" : "Residents by Payer Type",
+      headers: ["resident", "facility", "payer", "payer_type", "billing_type", "status", "start_date", "end_date", "days_remaining", "setup_complete"],
+      rows: displayRows.map(row => [
+        `${row.resident.first_name} ${row.resident.last_name}`,
+        facilityMap[row.resident.assigned_facility_id]?.name || "—",
+        row.displayPayer,
+        row.payerType || "—",
+        row.billingType || "—",
+        row.status || "—",
+        clockStart(row.profile) || "—",
+        row.profile.end_date || "—",
+        row.recup && row.daysRemaining != null ? row.daysRemaining : "",
+        row.billingSetupComplete === true ? "Yes" : "No",
+      ]),
+    };
   };
 
   const worklistChips = [
@@ -342,9 +355,18 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
             <Switch id="show-inactive-payer-type" checked={showInactive} onCheckedChange={setShowInactive} />
             <Label htmlFor="show-inactive-payer-type" className="text-xs text-muted-foreground cursor-pointer">Show inactive / ended</Label>
           </div>
-          <Button size="sm" variant="outline" onClick={handleExport}>
-            <Download className="w-3.5 h-3.5 mr-1" />CSV
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="sm" variant="outline">
+                <Download className="w-3.5 h-3.5 mr-1" />Export
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onClick={() => exportCSV(buildExportPayload())}>CSV</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => exportXLSX(buildExportPayload())}>Excel (.xlsx)</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => exportPDF(buildExportPayload())}>PDF</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
 
