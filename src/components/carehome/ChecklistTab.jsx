@@ -1,6 +1,8 @@
 import React, { useState, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
+import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { format } from "date-fns";
 import { Camera, CheckCircle, Clock, AlertTriangle, Filter } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -69,7 +71,11 @@ export default function ChecklistTab({ careHome }) {
 
   const uploadMutation = useMutation({
     mutationFn: async ({ taskId, file }) => {
-      const res = await base44.integrations.Core.UploadFile({ file });
+      const ext = (file.name || "file").split(".").pop();
+      const path = `care-home/${taskId}/${Date.now()}-0.${ext}`;
+      const { error: uploadError } = await supabase.storage.from(BUCKETS.CARE_HOME_FILES).upload(path, file, { upsert: false });
+      if (uploadError) throw new Error(uploadError.message);
+      const res = { file_url: supabase.storage.from(BUCKETS.CARE_HOME_FILES).getPublicUrl(path).data.publicUrl };
       const task = tasks.find(t => t.id === taskId);
       await base44.entities.ComplianceTask.update(taskId, {
         completed_flag: true, status: "completed",

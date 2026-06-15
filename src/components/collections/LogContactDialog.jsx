@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
+import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -29,7 +31,7 @@ import { Paperclip, X, AlertTriangle } from "lucide-react";
  *   - "Partial payment received" → amount_collected, payment_method,
  *     payment_reference (case stays open since status != closed for partials).
  *
- * Attachments use the canonical Core.UploadFile → public Supabase URL pattern,
+ * Attachments upload directly to Supabase Storage (billing-documents) → public URL,
  * stored on attachment_urls and rendered later via direct <a href> (the
  * invoice-attachment / LOA-document pattern).
  */
@@ -141,7 +143,11 @@ export default function LogContactDialog({ open, onOpenChange, collectionCase, r
       const att = attachments[i];
       if (att.url) { urls.push(att.url); continue; }
       setAttachments(prev => prev.map((a, idx) => idx === i ? { ...a, uploading: true } : a));
-      const { file_url } = await base44.integrations.Core.UploadFile({ file: att.file });
+      const ext = (att.file?.name || att.name || "file").split(".").pop();
+      const path = `collections/${collectionCase.id}/${Date.now()}-${i}.${ext}`;
+      const { error } = await supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).upload(path, att.file, { upsert: false });
+      if (error) throw new Error(error.message);
+      const file_url = supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).getPublicUrl(path).data.publicUrl;
       setAttachments(prev => prev.map((a, idx) => idx === i ? { ...a, uploading: false, url: file_url } : a));
       urls.push(file_url);
     }

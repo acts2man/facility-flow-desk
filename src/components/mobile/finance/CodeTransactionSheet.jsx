@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera, X, Check } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
+import { BUCKETS } from "@/lib/supabaseStorageClient";
 import MobileBottomSheet from "@/components/mobile/MobileBottomSheet";
 import { useToast } from "@/components/ui/use-toast";
 import CameraCapture from "@/components/billing/CameraCapture";
@@ -14,7 +16,7 @@ import CameraCapture from "@/components/billing/CameraCapture";
 //
 // Receipt photo uses the existing `CameraCapture` from
 // `src/components/billing/CameraCapture.jsx` — no parallel component. Camera
-// returns a File; this component uploads via `base44.integrations.Core.UploadFile()`
+// returns a File; this component uploads to Supabase Storage (billing-documents)
 // and saves the URL to `BankTransaction.receipt_url`.
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
@@ -80,8 +82,11 @@ export default function CodeTransactionSheet({ open, onOpenChange, transaction }
       // 1. Upload receipt if a new photo was captured.
       let receiptUrl = transaction.receipt_url || null;
       if (receiptFile) {
-        const upload = await base44.integrations.Core.UploadFile({ file: receiptFile });
-        receiptUrl = upload?.file_url || null;
+        const ext = (receiptFile.name || "file").split(".").pop();
+        const path = `receipts/${transaction.id}/${Date.now()}-0.${ext}`;
+        const { error } = await supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).upload(path, receiptFile, { upsert: false });
+        if (error) throw new Error(error.message);
+        receiptUrl = supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).getPublicUrl(path).data.publicUrl;
       }
 
       // 2. Replace any prior allocations on this transaction with a single

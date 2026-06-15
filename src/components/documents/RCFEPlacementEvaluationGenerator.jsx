@@ -6,6 +6,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { ClipboardList, Camera } from "lucide-react";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
+import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { GeneratorHeader, PreviewDialog, PrintStyle, SectionCard, SummaryField, YesNoRadio, useGeneratorActions } from "./GeneratorShell";
 
 const ans = (v) => v === true ? "Yes" : v === false ? "No" : "[Not Answered]";
@@ -32,7 +34,11 @@ export default function RCFEPlacementEvaluationGenerator({ onBack, editingDocume
     const file = e.target.files[0];
     if (!file) return;
     setIsUploadingPhoto(true);
-    const { file_url } = await base44.integrations.Core.UploadFile({ file });
+    const ext = (file.name || "file").split(".").pop();
+    const path = `assessments/${Date.now()}-0.${ext}`;
+    const { error } = await supabase.storage.from(BUCKETS.RESIDENT_DOCUMENTS).upload(path, file, { upsert: false });
+    if (error) throw new Error(error.message);
+    const file_url = supabase.storage.from(BUCKETS.RESIDENT_DOCUMENTS).getPublicUrl(path).data.publicUrl;
     set("photo_url", file_url);
     setIsUploadingPhoto(false);
   };
