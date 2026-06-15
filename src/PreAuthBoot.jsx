@@ -3,6 +3,7 @@ import { supabase } from '@/lib/supabaseClient';
 import Login from '@/pages/Login';
 import ResetPassword from '@/pages/ResetPassword';
 import MfaVerify from '@/pages/MfaVerify';
+import ForceMfaEnroll from '@/pages/ForceMfaEnroll';
 
 // Stage 1 boot. Loads ONLY supabase + Login so the Lovable preview can paint
 // the sign-in screen without compiling the entire CRM provider tree first.
@@ -40,6 +41,10 @@ export default function PreAuthBoot() {
   const [session, setSession] = useState(undefined);
   // undefined = still checking, true = aal2 required, false = good to proceed
   const [mfaRequired, setMfaRequired] = useState(undefined);
+  // undefined = not yet checked, true = user must enroll TOTP before continuing,
+  // false = no forced enrollment (no verified factor but profile flag is off,
+  // or profile read failed — fail-open).
+  const [mfaEnrollRequired, setMfaEnrollRequired] = useState(undefined);
   // When Supabase fires PASSWORD_RECOVERY we must show the reset form even
   // though a (recovery) session exists — otherwise the user gets dropped into
   // the authenticated app without ever setting a new password.
@@ -66,6 +71,7 @@ export default function PreAuthBoot() {
       // token refresh, MFA verification). MFA verify upgrades the session to
       // aal2 and triggers a new event, which will flip mfaRequired to false.
       setMfaRequired(undefined);
+      setMfaEnrollRequired(undefined);
     });
 
     return () => {
@@ -84,6 +90,7 @@ export default function PreAuthBoot() {
     let cancelled = false;
     if (!session) {
       setMfaRequired(false);
+      setMfaEnrollRequired(false);
       return;
     }
     (async () => {
@@ -93,11 +100,51 @@ export default function PreAuthBoot() {
         if (error) {
           // Fail safe: don't block the app on a transient AAL probe error.
           setMfaRequired(false);
+          setMfaEnrollRequired(false);
           return;
         }
-        setMfaRequired(data?.currentLevel === 'aal1' && data?.nextLevel === 'aal2');
+        const current = data?.currentLevel;
+        const next = data?.nextLevel;
+        if (current === 'aal2') {
+          setMfaRequired(false);
+          setMfaEnrollRequired(false);
+          return;
+        }
+        if (current === 'aal1' && next === 'aal2') {
+          // Has a verified factor — needs to enter a code.
+          setMfaRequired(true);
+          setMfaEnrollRequired(false);
+          return;
+        }
+        // aal1 / aal1 — no verified factor. Check if the user's profile
+        // flags forced enrollment. Fail-open on any read error so a profile
+        // hiccup never traps a user out of the app.
+        setMfaRequired(false);
+        try {
+          const userId = session?.user?.id;
+          if (!userId) {
+            setMfaEnrollRequired(false);
+            return;
+          }
+          const { data: profile, error: profileErr } = await supabase
+            .from('user_profile')
+            .select('mfa_required')
+            .eq('id', userId)
+            .maybeSingle();
+          if (cancelled) return;
+          if (profileErr) {
+            setMfaEnrollRequired(false);
+            return;
+          }
+          setMfaEnrollRequired(profile?.mfa_required === true);
+        } catch {
+          if (!cancelled) setMfaEnrollRequired(false);
+        }
       } catch {
-        if (!cancelled) setMfaRequired(false);
+        if (!cancelled) {
+          setMfaRequired(false);
+          setMfaEnrollRequired(false);
+        }
       }
     })();
     return () => { cancelled = true; };
@@ -112,6 +159,19 @@ export default function PreAuthBoot() {
       <MfaVerify
         onVerified={() => setMfaRequired(false)}
         onCancel={() => { /* signOut already fired; onAuthStateChange will clear session */ }}
+      />
+    );
+  }
+  if (mfaEnrollRequired === undefined) return <Spinner />;
+  if (mfaEnrollRequired) {
+    return (
+      <ForceMfaEnroll
+        onEnabled={() => {
+          // Re-run the gate so the new aal2 session is detected and the
+          // app renders normally.
+          setMfaRequired(undefined);
+          setMfaEnrollRequired(undefined);
+        }}
       />
     );
   }
