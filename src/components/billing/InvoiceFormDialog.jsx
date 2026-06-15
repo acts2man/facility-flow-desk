@@ -9,6 +9,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/components/ui/use-toast";
 import { format, addDays, parseISO } from "date-fns";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
+import { supabase } from "@/lib/supabaseClient";
+import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { Plus, Trash2, Loader2, Paperclip, X, AlertTriangle, Send } from "lucide-react";
 import { payTermsStringFromDays } from "@/lib/billingProfileDefaults";
 import DeliveryStatusBadge from "@/components/invoice/DeliveryStatusBadge";
@@ -188,16 +190,36 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
   // Only auto-select if there's exactly one eligible profile; otherwise force the user to choose
   const primaryProfile = dedupedProfiles.length === 1 ? dedupedProfiles[0] : null;
 
-  async function handleAttachmentUpload(e) {
+  // Stash selected files; the actual upload happens at save time once the invoice
+  // id exists (see uploadInvoiceAttachments), so the storage key can be scoped to
+  // invoice-attachments/<invoiceId>/.
+  function handleAttachmentUpload(e) {
     const files = Array.from(e.target.files);
     if (!files.length) return;
-    setUploading(true);
-    for (const file of files) {
-      const { file_url } = await base44.integrations.Core.UploadFile({ file });
-      setAttachments(prev => [...prev, { name: file.name, url: file_url }]);
-    }
-    setUploading(false);
+    setAttachments(prev => [...prev, ...files.map(f => ({ name: f.name, file: f }))]);
     e.target.value = "";
+  }
+
+  // Upload any not-yet-uploaded attachment Files to the billing-documents bucket
+  // under the invoice id, returning the full URL list (existing URLs preserved).
+  // Matches the pattern in InvoiceAttachmentsButton.jsx.
+  async function uploadInvoiceAttachments(invoiceId) {
+    const urls = [];
+    setUploading(true);
+    try {
+      for (let i = 0; i < attachments.length; i++) {
+        const att = attachments[i];
+        if (att.url) { urls.push(att.url); continue; }
+        const ext = (att.file?.name || att.name || "file").split(".").pop();
+        const path = `invoice-attachments/${invoiceId}/${Date.now()}-${i}.${ext}`;
+        const { error } = await supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).upload(path, att.file, { upsert: false });
+        if (error) throw new Error(error.message);
+        urls.push(supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).getPublicUrl(path).data.publicUrl);
+      }
+    } finally {
+      setUploading(false);
+    }
+    return urls;
   }
 
   useEffect(() => {
@@ -385,7 +407,14 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
           }
         }
 
+        // Upload any newly-added attachments under the existing invoice id and
+        // append them to the invoice's attachment_urls (preserving existing).
+        const newAttachmentUrls = attachments.length ? await uploadInvoiceAttachments(editingInvoice.id) : [];
+
         const updated = await base44.entities.AccountingInvoice.update(editingInvoice.id, {
+          attachment_urls: newAttachmentUrls.length
+            ? [...(editingInvoice.attachment_urls || []), ...newAttachmentUrls]
+            : undefined,
           billing_profile_id: form.billing_profile_id,
           date: form.date,
           due_date: form.due_date || undefined,
@@ -445,9 +474,12 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
           scheduledSendAt = new Date(Date.now() + delayMs).toISOString();
         }
 
+        // Upload attachments now that the draft invoice id exists.
+        const createAttachmentUrls = attachments.length ? await uploadInvoiceAttachments(draft.id) : [];
+
         // Promote draft to open with full details
         await base44.entities.AccountingInvoice.update(draft.id, {
-          attachment_urls: attachments.map(a => a.url).length ? attachments.map(a => a.url) : undefined,
+          attachment_urls: createAttachmentUrls.length ? createAttachmentUrls : undefined,
           billing_profile_id: form.billing_profile_id || undefined,
           date: form.date,
           due_date: form.due_date || undefined,
@@ -854,7 +886,11 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
               {attachments.map((a, i) => (
                 <div key={i} className="flex items-center gap-2 text-xs bg-muted/50 rounded-md px-2 py-1.5">
                   <Paperclip className="w-3 h-3 text-muted-foreground shrink-0" />
-                  <a href={a.url} target="_blank" rel="noreferrer" className="flex-1 truncate text-primary hover:underline">{a.name}</a>
+                  {a.url ? (
+                    <a href={a.url} target="_blank" rel="noreferrer" className="flex-1 truncate text-primary hover:underline">{a.name}</a>
+                  ) : (
+                    <span className="flex-1 truncate text-foreground">{a.name}</span>
+                  )}
                   <button onClick={() => setAttachments(prev => prev.filter((_, j) => j !== i))} className="text-muted-foreground hover:text-destructive">
                     <X className="w-3 h-3" />
                   </button>
