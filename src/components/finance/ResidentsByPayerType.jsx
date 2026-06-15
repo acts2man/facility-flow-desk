@@ -208,7 +208,10 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
         daysRemaining,
         daysExpired,
         dob: resident.date_of_birth || null,
-        memberId: primaryPolicyNumberByResident[rid] || null,
+        // Medi-Cal / CIN # — resident-level field is the single source of truth
+        // (ResidentOverviewCard). Fall back to the primary insurance policy_number
+        // only when the resident's CIN is empty.
+        memberId: resident.medi_cal_cin || primaryPolicyNumberByResident[rid] || null,
         recupStartDate: addDays(today, -days),
         day90Date: addDays(today, daysRemaining),
         stage,
