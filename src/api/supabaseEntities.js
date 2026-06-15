@@ -103,6 +103,7 @@ const ENTITY_ALIASES = {
   // BedLeaseFacility above. Both tables are registered in KNOWN_TABLES.
   BedLeasePayoutRate: "bed_lease_payout_rate",
   BedLeasePayoutPayment: "bed_lease_payout_payment",
+  BedLeasePayoutObligation: "bed_lease_payout_obligation",
   // Read-only view: per-month amount owed to a leased home (derived from rates).
   BedLeaseMonthlyOwed: "bed_lease_monthly_owed",
 };
@@ -198,6 +199,7 @@ const KNOWN_TABLES = new Set([
   "bed_lease_facility",
   "bed_lease_payout_rate",
   "bed_lease_payout_payment",
+  "bed_lease_payout_obligation",
   "bed_lease_monthly_owed",
   "wrap_packet",
   "billing_audit_log",
