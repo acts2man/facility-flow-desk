@@ -8,7 +8,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAuth } from "@/lib/AuthContext";
-import { canManageSensitiveResidentData } from "@/lib/permissions";
+import { getFlagColorClass, flagSortIndex } from "@/lib/healthFlags";
+import { canManageHealthFlags } from "@/lib/permissions";
 
 export default function HealthFlagsSection({ residentId }) {
   const qc = useQueryClient();
@@ -17,7 +18,7 @@ export default function HealthFlagsSection({ residentId }) {
   // resident; assigning an existing flag stays open (e.g. caregivers flagging
   // an observation).
   const { actualUser, actualFunctionalRole } = useAuth();
-  const canManage = canManageSensitiveResidentData(actualFunctionalRole, actualUser?.role);
+  const canManage = canManageHealthFlags(actualFunctionalRole, actualUser?.role);
   const [addOpen, setAddOpen] = useState(false);
   const [newFlagName, setNewFlagName] = useState("");
 
@@ -67,7 +68,9 @@ export default function HealthFlagsSection({ residentId }) {
   });
 
   const activeIds = new Set(residentFlags.map(f => f.health_flag_id));
-  const availableFlags = allFlags.filter(f => !activeIds.has(f.id));
+  const availableFlags = allFlags
+    .filter(f => !activeIds.has(f.id))
+    .sort((a, b) => flagSortIndex(a.name) - flagSortIndex(b.name));
 
   return (
     <div>
@@ -76,10 +79,10 @@ export default function HealthFlagsSection({ residentId }) {
           <span className="text-xs text-muted-foreground italic">No health flags set.</span>
         )}
         {residentFlags.map(rf => (
-          <Badge key={rf.id} variant="outline" className="bg-red-50 text-red-700 border-red-200 gap-1 pr-1">
+          <Badge key={rf.id} className={`gap-1 pr-1 border-transparent ${getFlagColorClass(rf.health_flag_name || rf.health_flag_id)}`}>
             {rf.health_flag_name || rf.health_flag_id}
             {canManage && (
-              <button onClick={() => removeFlagMutation.mutate(rf.id)} className="ml-0.5 hover:text-red-900 rounded-full">
+              <button onClick={() => removeFlagMutation.mutate(rf.id)} className="ml-0.5 rounded-full hover:bg-black/20">
                 <X className="w-3 h-3" />
               </button>
             )}
@@ -99,7 +102,7 @@ export default function HealthFlagsSection({ residentId }) {
                 <Label className="mb-2 block">Existing flags</Label>
                 <div className="flex flex-wrap gap-2">
                   {availableFlags.map(f => (
-                    <Button key={f.id} size="sm" variant="outline" className="h-7 text-xs"
+                    <Button key={f.id} size="sm" className={`h-7 text-xs border-transparent ${getFlagColorClass(f.name)}`}
                       onClick={() => { addFlagMutation.mutate(f.id); setAddOpen(false); }}>
                       {f.name}
                     </Button>
@@ -109,7 +112,7 @@ export default function HealthFlagsSection({ residentId }) {
             )}
             {canManage && (
               <div>
-                <Label>Or create new flag</Label>
+                <Label>Other (type a name)</Label>
                 <div className="flex gap-2 mt-1">
                   <Input placeholder="e.g. Fall Risk" value={newFlagName} onChange={e => setNewFlagName(e.target.value)} />
                   <Button onClick={() => createAndAddFlagMutation.mutate()} disabled={!newFlagName.trim() || createAndAddFlagMutation.isPending}>

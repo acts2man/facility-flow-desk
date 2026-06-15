@@ -1,0 +1,40 @@
+// Shared health-flag catalog + color convention.
+//
+// Flag colors are NOT stored in the database. The app convention is a
+// name -> Tailwind-class lookup, unified here so HealthFlagsSection (resident
+// profile) and Occupancy (bed cards) render identical colors.
+//
+// IMPORTANT: the keys below MUST match the exact name stored in the
+// `health_flag` table, CASE-SENSITIVE. A casing mismatch falls through to the
+// gray default (this is exactly the bug the old Occupancy map had).
+
+// Ordered canonical set — the 7 standard flags, in display order.
+export const STANDARD_HEALTH_FLAGS = [
+  { name: "SPECIAL DIET",     bg: "bg-teal-500",   text: "text-white" },
+  { name: "FOOD/MED ALLERGY", bg: "bg-yellow-400", text: "text-gray-900" },
+  { name: "AWOL",             bg: "bg-orange-500", text: "text-white" },
+  { name: "BEHAVIOR",         bg: "bg-red-600",    text: "text-white" },
+  { name: "GUIDELINES ONLY",  bg: "bg-purple-600", text: "text-white" },
+  { name: "DEMENTIA",         bg: "bg-pink-500",   text: "text-white" },
+  { name: "FALL RISK",        bg: "bg-blue-500",   text: "text-white" },
+];
+
+export const STANDARD_HEALTH_FLAG_NAMES = STANDARD_HEALTH_FLAGS.map(f => f.name);
+
+const FLAG_BY_NAME = Object.fromEntries(STANDARD_HEALTH_FLAGS.map(f => [f.name, f]));
+
+const DEFAULT_FLAG_COLOR = "bg-gray-400 text-white";
+
+// Returns "<bg> <text>" for an exact (case-sensitive) standard name, else the
+// gray default for non-standard / free-text flags.
+export function getFlagColorClass(name) {
+  const f = FLAG_BY_NAME[name];
+  return f ? `${f.bg} ${f.text}` : DEFAULT_FLAG_COLOR;
+}
+
+// Sort key: index in the canonical order, or 999 for non-standard names so
+// they sort after the 7 standards.
+export function flagSortIndex(name) {
+  const i = STANDARD_HEALTH_FLAG_NAMES.indexOf(name);
+  return i === -1 ? 999 : i;
+}

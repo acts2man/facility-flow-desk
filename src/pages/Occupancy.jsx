@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import PageHeader from "@/components/PageHeader";
 import OccupancyBar from "@/components/facility/OccupancyBar";
+import { getFlagColorClass } from "@/lib/healthFlags";
 
 // Paginated fetch-all: a bare base44.entities.X.list() returns only the first
 // page (~100 rows), so a single call silently under-counts once active
@@ -26,23 +27,6 @@ async function fetchAllAssignments(pageSize = 100) {
   }
   return results;
 }
-
-const HEALTH_FLAG_COLORS = {
-  "Food/Med Allergy": "bg-green-500 text-white",
-  "Special Diet":    "bg-yellow-600 text-white",
-  "AWOL":            "bg-orange-400 text-white",
-  "Behavioral":      "bg-red-600 text-white",
-  "Behavior":        "bg-red-600 text-white",
-  "Dementia":        "bg-purple-600 text-white",
-  "Hospice":         "bg-gray-700 text-white",
-  "Diabetic":        "bg-blue-500 text-white",
-  "Oxygen":          "bg-sky-500 text-white",
-  "Fall Risk":       "bg-rose-500 text-white",
-  "DNR":             "bg-black text-white",
-  "Incontinence":    "bg-teal-500 text-white",
-  "Isolation":       "bg-amber-700 text-white",
-  "Wheelchair":      "bg-indigo-500 text-white",
-};
 
 const ROOM_TYPE_LABELS = {
   private:       "Private",
@@ -124,7 +108,7 @@ function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHol
             {healthFlags && healthFlags.length > 0 && (
               <div className="w-full mt-1 bg-black/30 rounded-md px-1.5 py-1 flex flex-wrap gap-1">
                 {healthFlags.map((flag, i) => {
-                  const colorClass = HEALTH_FLAG_COLORS[flag] || "bg-gray-500 text-white";
+                  const colorClass = getFlagColorClass(flag);
                   return (
                     <span key={i} className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full leading-tight ring-1 ring-white/70 ${colorClass}`}>
                       {flag}
