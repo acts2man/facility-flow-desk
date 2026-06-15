@@ -230,6 +230,11 @@ const KNOWN_TABLES = new Set([
   "pni_transaction",
   // Generated PNI reimbursement statements. PniStatement snake_cases to this.
   "pni_statement",
+  // ActivityLog audit trail. snakeCase('ActivityLog') -> 'activity_log' (splits
+  // at the y->L lower->upper boundary), so no ENTITY_ALIASES pin is needed.
+  // Backs base44.entities.ActivityLog.create()/list() — the logActivity()
+  // helper, the LeadDetail "Skip to Placed" flow, and the SecurityDashboard feed.
+  "activity_log",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
@@ -394,6 +399,23 @@ const ENTITY_FIELD_MAP = {
   pni_transaction: exposeCreatedDate,
   // PNI reimbursement statements: read/sorted by created_date; expose it.
   pni_statement: exposeCreatedDate,
+  // ActivityLog audit rows. The shared logActivity() helper writes only real
+  // columns, but the LeadDetail "Skip to Placed" call site writes performed_by /
+  // performed_at, which are NOT columns on public.activity_log — PostgREST would
+  // reject the whole insert ("Could not find the 'performed_by' column ... in the
+  // schema cache"). Fold the actor into user_email (when not already set) and drop
+  // performed_at so the created_at table default supplies the timestamp.
+  activity_log: {
+    mapWrite(data) {
+      const out = { ...(data || {}) };
+      if ("performed_by" in out) {
+        if (out.user_email == null || out.user_email === "") out.user_email = out.performed_by;
+        delete out.performed_by;
+      }
+      delete out.performed_at;
+      return out;
+    },
+  },
   user_profile: {
     mapWrite(data) {
       const out = { ...(data || {}) };
