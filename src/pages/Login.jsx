@@ -17,6 +17,10 @@ export default function Login() {
   const [submitting, setSubmitting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(false);
+  // Toggles the right-hand panel between sign-in and forgot-password views.
+  const [mode, setMode] = useState("signin"); // "signin" | "forgot"
+  const [resetEmail, setResetEmail] = useState("");
+  const [resetSent, setResetSent] = useState(false);
 
   const handleSignIn = async () => {
     setError("");
@@ -44,22 +48,42 @@ export default function Login() {
     }
   };
 
-  const handleForgotPassword = async () => {
+  const openForgot = () => {
     setError("");
-    if (!email.trim()) {
-      setError("Enter your email above, then click Forgot password.");
+    setResetSent(false);
+    setResetEmail(email.trim());
+    setMode("forgot");
+  };
+
+  const backToSignIn = () => {
+    setError("");
+    setResetSent(false);
+    setMode("signin");
+  };
+
+  const handleSendReset = async () => {
+    setError("");
+    if (!resetEmail.trim()) {
+      setError("Please enter your email address.");
       return;
     }
+    setSubmitting(true);
     try {
       const { error: resetError } = await supabase.auth.resetPasswordForEmail(
-        email.trim(),
+        resetEmail.trim(),
         { redirectTo: window.location.origin }
       );
       if (resetError) setError(resetError.message);
-      else setError("Password reset email sent. Check your inbox.");
+      else setResetSent(true);
     } catch (err) {
       setError(err?.message || "Could not send reset email.");
+    } finally {
+      setSubmitting(false);
     }
+  };
+
+  const handleResetKeyDown = (e) => {
+    if (e.key === "Enter" && !submitting) handleSendReset();
   };
 
   return (
@@ -108,6 +132,8 @@ export default function Login() {
         style={{ background: "#f7f5f1" }}
       >
         <div className="w-full" style={{ maxWidth: "440px" }}>
+        {mode === "signin" ? (
+        <>
           <h1
             style={{
               fontSize: "38px",
@@ -235,7 +261,7 @@ export default function Login() {
               </label>
               <button
                 type="button"
-                onClick={handleForgotPassword}
+              onClick={openForgot}
                 className="hover:underline"
                 style={{
                   fontSize: "14.5px",
@@ -312,6 +338,126 @@ export default function Login() {
               © 2026 Sacramento Senior Care
             </div>
           </div>
+        </>
+        ) : (
+          <>
+            <h1
+              style={{
+                fontSize: "38px",
+                fontWeight: 700,
+                letterSpacing: "-0.015em",
+                lineHeight: 1.1,
+                color: "#1a1405",
+              }}
+            >
+              {resetSent ? "Check your email" : "Reset your password"}
+            </h1>
+            <p
+              style={{
+                color: "#8a8377",
+                fontSize: "16px",
+                marginBottom: "36px",
+                marginTop: "10px",
+              }}
+            >
+              {resetSent
+                ? `We sent a password reset link to ${resetEmail}. Click the link in the email to set a new password.`
+                : "Enter the email address associated with your account and we'll send you a link to reset your password."}
+            </p>
+
+            {!resetSent && (
+              <div className="space-y-6">
+                <div>
+                  <Label
+                    htmlFor="reset-email"
+                    style={{ fontSize: "14px", fontWeight: 700, color: "#1a1405" }}
+                  >
+                    Email address
+                  </Label>
+                  <Input
+                    id="reset-email"
+                    type="email"
+                    autoComplete="email"
+                    value={resetEmail}
+                    onChange={(e) => setResetEmail(e.target.value)}
+                    onKeyDown={handleResetKeyDown}
+                    placeholder="you@sacseniorcare.com"
+                    className="mt-2.5 bg-white focus-visible:ring-0"
+                    style={{
+                      height: "56px",
+                      border: "1px solid #e3ddd2",
+                      borderRadius: "14px",
+                      fontSize: "16px",
+                      padding: "0 18px",
+                    }}
+                    onFocus={(e) => {
+                      e.target.style.border = "1px solid #C9A24B";
+                      e.target.style.boxShadow = "0 0 0 3px rgba(201,162,75,0.18)";
+                    }}
+                    onBlur={(e) => {
+                      e.target.style.border = "1px solid #e3ddd2";
+                      e.target.style.boxShadow = "none";
+                    }}
+                  />
+                </div>
+
+                {error ? (
+                  <p
+                    role="alert"
+                    style={{ fontSize: "13.5px", color: "#b91c1c", marginTop: "-12px" }}
+                  >
+                    {error}
+                  </p>
+                ) : null}
+
+                <button
+                  type="button"
+                  onClick={handleSendReset}
+                  disabled={submitting}
+                  className="w-full transition-all"
+                  style={{
+                    height: "58px",
+                    borderRadius: "14px",
+                    marginTop: "20px",
+                    background:
+                      "linear-gradient(180deg, #E3C57E 0%, #C9A24B 55%, #A8842F 100%)",
+                    color: "#1a1405",
+                    fontWeight: 700,
+                    fontSize: "17px",
+                    boxShadow: "0 6px 18px rgba(201,162,75,0.28)",
+                    border: "none",
+                    cursor: submitting ? "not-allowed" : "pointer",
+                    opacity: submitting ? 0.7 : 1,
+                  }}
+                >
+                  {submitting ? "Sending…" : "Send reset link"}
+                </button>
+              </div>
+            )}
+
+            <div className="text-center" style={{ marginTop: "34px" }}>
+              <button
+                type="button"
+                onClick={backToSignIn}
+                className="hover:underline"
+                style={{
+                  fontSize: "14.5px",
+                  fontWeight: 700,
+                  color: "#A8842F",
+                  background: "none",
+                  border: "none",
+                  cursor: "pointer",
+                  padding: 0,
+                }}
+              >
+                ← Back to sign in
+              </button>
+              <div style={{ color: "#a39b8c", fontSize: "12px", marginTop: "14px" }}>
+                © 2026 Sacramento Senior Care
+              </div>
+            </div>
+          </>
+        )}
         </div>
       </div>
     </div>
