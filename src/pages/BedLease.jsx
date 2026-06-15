@@ -2,7 +2,7 @@ import React, { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useNavigate } from "react-router-dom";
-import { Search, Plus, Trash2, ExternalLink } from "lucide-react";
+import { Search, Plus, Trash2, ExternalLink, Users } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -52,6 +52,14 @@ const statusLabel = (s) => STATUS_LABEL[s] || (s || "").replace(/_/g, " ").repla
 const LANGUAGES = ["English","Spanish","Tagalog","Vietnamese","Chinese","Korean","Armenian","Russian","Farsi","Arabic","Hindi","Punjabi","Other"];
 
 const IN_DISCUSSION_STATUSES = ["in_discussion","meeting_scheduled","site_assessment_scheduled","site_assessment_completed","vendor_meeting_scheduled","agreement_reached"];
+
+// Resident statuses that mean "no longer a current resident".
+const EXCLUDED_RESIDENT_STATUSES = ["discharged","deceased","voluntary_left","evicted","archived"];
+
+// Card sort tiers: active leases first, in-progress pipeline next, dead-end
+// statuses (on hold / declined / rejected) always last. Alphabetical within tier.
+const END_STATUSES = ["on_hold","declined","rejected"];
+const statusTier = (s) => (s === "active_lease" ? 0 : END_STATUSES.includes(s) ? 2 : 1);
 
 const EMPTY_FORM = { name:"", address:"", city:"", state:"CA", zip:"", phone:"", facility_number:"", licensee_name:"", contact_person:"", contact_email:"", capacity:"", priority:"medium", languages_spoken:[] };
 
@@ -172,7 +180,7 @@ function DeleteDialog({ facility, onClose }) {
   );
 }
 
-function FacilityCard({ facility, onDelete }) {
+function FacilityCard({ facility, onDelete, residentCount = 0 }) {
   const navigate = useNavigate();
   const followup = facility.next_followup_date;
   const followupColor = followup && isPast(parseISO(followup)) ? "text-red-600" : followup && isToday(parseISO(followup)) ? "text-orange-500" : "text-muted-foreground";
@@ -193,6 +201,10 @@ function FacilityCard({ facility, onDelete }) {
           {facility.outreach_status?.replace(/_/g," ")}
         </Badge>
         <div className="text-xs text-muted-foreground space-y-0.5 flex-1">
+          <p className="flex items-center gap-1 text-foreground font-medium">
+            <Users className="w-3 h-3 text-muted-foreground" />
+            {residentCount} resident{residentCount === 1 ? "" : "s"}
+          </p>
           {facility.phone && <p>{facility.phone}</p>}
           <p>Capacity: <span className="text-foreground font-medium">{facility.capacity || "—"}</span></p>
           {facility.beds_available > 0 && <p className="text-green-600 font-medium">{facility.beds_available} beds available</p>}
@@ -231,6 +243,28 @@ export default function BedLease() {
     queryFn: () => base44.entities.BedLeaseFacility.list("-created_date"),
   });
 
+  // One query for all residents → count active residents per assigned_facility_id,
+  // then map onto each card via its bed_lease_facility.facility_id (no per-card query).
+  const { data: allResidents = [] } = useQuery({
+    queryKey: ["bed-lease-resident-counts"],
+    queryFn: () => base44.entities.Resident.list(),
+  });
+  const activeCountByFacilityId = useMemo(() => {
+    const m = {};
+    for (const r of allResidents) {
+      if (EXCLUDED_RESIDENT_STATUSES.includes(r.status)) continue;
+      const fid = r.assigned_facility_id;
+      if (!fid) continue;
+      m[fid] = (m[fid] || 0) + 1;
+    }
+    return m;
+  }, [allResidents]);
+  const residentCountFor = (f) => activeCountByFacilityId[f.facility_id] || 0;
+  const homesWithResidents = useMemo(
+    () => facilities.filter(f => residentCountFor(f) > 0),
+    [facilities, activeCountByFacilityId],
+  );
+
   const vendorized = facilities.filter(f => f.outreach_status === "active_lease");
 
   // Count records per outreach_status to build the status pills.
@@ -247,6 +281,9 @@ export default function BedLease() {
   // has at least one record. Zero-count statuses are hidden. Each shows its count.
   const statusPills = useMemo(() => {
     const pills = [{ key: "all", label: "All", count: facilities.length }];
+    if (homesWithResidents.length > 0) {
+      pills.push({ key: "__with_residents", label: "With Residents", count: homesWithResidents.length });
+    }
     if (statusCounts.active_lease > 0) {
       pills.push({ key: "active_lease", label: "Vendorized", count: statusCounts.active_lease });
     }
@@ -261,7 +298,7 @@ export default function BedLease() {
       }
     }
     return pills;
-  }, [facilities.length, statusCounts]);
+  }, [facilities.length, statusCounts, homesWithResidents.length]);
 
   const statCards = [
     { label: "Total Facilities", value: facilities.length, color: "text-blue-600" },
@@ -271,15 +308,25 @@ export default function BedLease() {
     { label: "Available Beds", value: facilities.reduce((s, f) => s + (f.beds_available || 0), 0), color: "text-cyan-600" },
   ];
 
-  const source = statusTab === "all" ? facilities : facilities.filter(f => f.outreach_status === statusTab);
+  const source =
+    statusTab === "all" ? facilities :
+    statusTab === "__with_residents" ? homesWithResidents :
+    facilities.filter(f => f.outreach_status === statusTab);
   const filtered = useMemo(() => {
-    return source.filter(f => {
+    const matched = source.filter(f => {
       if (statusFilter !== "all" && f.outreach_status !== statusFilter) return false;
       if (priorityFilter !== "all" && f.priority !== priorityFilter) return false;
       if (!search) return true;
       const q = search.toLowerCase();
       const searchable = [f.name, f.address, f.city, f.state, f.zip, f.phone, f.facility_number, f.licensee_name, f.contact_person, f.contact_email, f.nurse_onsite === "yes" ? "nurse onsite" : "", ...(f.languages_spoken || [])].join(" ").toLowerCase();
       return searchable.includes(q);
+    });
+    // Tier order (active → in-progress → on_hold/declined/rejected), then A–Z by name.
+    return matched.sort((a, b) => {
+      const ta = statusTier(a.outreach_status);
+      const tb = statusTier(b.outreach_status);
+      if (ta !== tb) return ta - tb;
+      return (a.name || "").localeCompare(b.name || "");
     });
   }, [source, search, statusFilter, priorityFilter]);
 
@@ -341,7 +388,7 @@ export default function BedLease() {
         <EmptyState icon={Search} title="No facilities found" description="Try adjusting your filters or add a new facility." />
       ) : (
         <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filtered.map(f => <FacilityCard key={f.id} facility={f} onDelete={setDelFacility} />)}
+          {filtered.map(f => <FacilityCard key={f.id} facility={f} onDelete={setDelFacility} residentCount={residentCountFor(f)} />)}
         </div>
       )}
 

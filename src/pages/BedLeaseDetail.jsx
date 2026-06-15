@@ -53,19 +53,21 @@ export default function BedLeaseDetail() {
   });
 
   // Residents are placed at a `facility` row (facility_type='bed_lease') via
-  // resident.assigned_facility_id = facility.id. Resolve that facility for this
-  // home: the home id may already be the facility id, otherwise match by name.
+  // resident.assigned_facility_id = facility.id. PRIMARY link: the explicit
+  // `facility_id` column on the bed_lease_facility record. Only fall back to a
+  // name match when facility_id is null (so the extra Facility.list() is skipped
+  // whenever the link column is populated).
   const { data: facilities = [] } = useQuery({
     queryKey: ["facilities"],
     queryFn: () => base44.entities.Facility.list(),
-    enabled: !!facility,
+    enabled: !!facility && !facility.facility_id,
   });
   const residentFacilityId = useMemo(() => {
     if (!facility) return null;
-    if (facilities.some(f => f.id === id)) return id;
+    if (facility.facility_id) return facility.facility_id;
     const byName = facilities.find(f => f.facility_type === "bed_lease" && f.name === facility.name);
-    return byName?.id || id;
-  }, [facilities, facility, id]);
+    return byName?.id || null;
+  }, [facilities, facility]);
 
   const { data: residentsRaw = [], isLoading: loadingResidents } = useQuery({
     queryKey: ["bed-lease-residents", residentFacilityId],
