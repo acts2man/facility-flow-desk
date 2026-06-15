@@ -627,6 +627,35 @@ export function canManageSensitiveResidentData(functionalRole, platformRole) {
 }
 
 /**
+ * Scoped predicate for editing a resident's PCP (Primary Care Physician)
+ * status, appointments, and bypass on the PCP & Transportation tab.
+ *
+ * Mirrors canManageSensitiveResidentData's allow-list PLUS accounting_manager,
+ * because accounting backs up the Resident Services Coordinator for PCP/intake
+ * coordination. Kept SEPARATE from canManageSensitiveResidentData so granting
+ * accounting PCP-edit does NOT also grant clinical alert/health-flag/MAR
+ * edit/delete rights (those remain gated by canManageSensitiveResidentData).
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string|null|undefined} platformRole  "admin" | "user"
+ */
+export function canEditPCP(functionalRole, platformRole) {
+  if (
+    functionalRole === "app_manager" ||
+    functionalRole === "it_department" ||
+    functionalRole === "executive_director" ||
+    functionalRole === "office_manager" ||
+    functionalRole === "compliance_manager" ||
+    functionalRole === "home_admin" ||
+    functionalRole === "home_director" ||
+    functionalRole === "resident_services_coordinator" ||
+    functionalRole === "accounting_manager"
+  ) return true;
+  if (!functionalRole && platformRole === "admin") return true;
+  return false;
+}
+
+/**
  * Check if a user can access a given path.
  * @param {string} functionalRole
  * @param {string} platformRole  "admin" | "user"
