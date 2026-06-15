@@ -61,6 +61,7 @@ import AdminToggle from '@/pages/AdminToggle';
 import DisclaimerSettings from '@/pages/DisclaimerSettings';
 import Dashboard from '@/pages/Dashboard';
 import MobileHome from '@/pages/MobileHome';
+import AccountSecurity from '@/pages/AccountSecurity';
 import ResponsiveContainer from '@/components/layout/ResponsiveContainer';
 import SecurityDashboard from '@/pages/SecurityDashboard';
 import SecurityIncidents from '@/pages/SecurityIncidents';
