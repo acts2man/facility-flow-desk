@@ -1,8 +1,8 @@
-import React from "react";
+import React, { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
-import { useNavigate, useSearchParams } from "react-router-dom";
-import { ArrowLeft, Building2, MapPin, Phone, User, Mail, FileText, BadgeCheck } from "lucide-react";
+import { useNavigate, useSearchParams, Link } from "react-router-dom";
+import { ArrowLeft, Building2, MapPin, Phone, User, Mail, FileText, BadgeCheck, Users, Receipt } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -24,6 +24,10 @@ const STATUS_COLORS = {
 };
 
 const titleCase = (s) => (s ? s.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase()) : "");
+
+// Resident statuses that mean "no longer a current resident" — excluded from the
+// home's Residents list.
+const EXCLUDED_RESIDENT_STATUSES = ["discharged", "deceased", "voluntary_left", "evicted", "archived"];
 
 function DetailRow({ icon: Icon, label, children }) {
   return (
@@ -47,6 +51,52 @@ export default function BedLeaseDetail() {
     queryFn: () => base44.entities.BedLeaseFacility.filter({ id }).then(r => r[0]),
     enabled: !!id,
   });
+
+  // Residents are placed at a `facility` row (facility_type='bed_lease') via
+  // resident.assigned_facility_id = facility.id. Resolve that facility for this
+  // home: the home id may already be the facility id, otherwise match by name.
+  const { data: facilities = [] } = useQuery({
+    queryKey: ["facilities"],
+    queryFn: () => base44.entities.Facility.list(),
+    enabled: !!facility,
+  });
+  const residentFacilityId = useMemo(() => {
+    if (!facility) return null;
+    if (facilities.some(f => f.id === id)) return id;
+    const byName = facilities.find(f => f.facility_type === "bed_lease" && f.name === facility.name);
+    return byName?.id || id;
+  }, [facilities, facility, id]);
+
+  const { data: residentsRaw = [], isLoading: loadingResidents } = useQuery({
+    queryKey: ["bed-lease-residents", residentFacilityId],
+    queryFn: () => base44.entities.Resident.filter({ assigned_facility_id: residentFacilityId }),
+    enabled: !!residentFacilityId,
+  });
+  // Current residents only — discharged/deceased/etc. are not shown.
+  const residents = useMemo(
+    () => residentsRaw.filter(r => !EXCLUDED_RESIDENT_STATUSES.includes(r.status)),
+    [residentsRaw],
+  );
+  const residentIds = useMemo(() => residents.map(r => r.id), [residents]);
+
+  // Primary billing profile (is_primary=true) per resident → payer + rate.
+  const { data: primaryProfiles = [] } = useQuery({
+    queryKey: ["bed-lease-primary-profiles", residentIds],
+    queryFn: async () => {
+      const lists = await Promise.all(
+        residentIds.map(rid => base44.entities.BillingProfile.filter({ resident_id: rid, is_primary: true })),
+      );
+      return lists.flat();
+    },
+    enabled: residentIds.length > 0,
+  });
+  const primaryByResident = useMemo(() => {
+    const m = {};
+    for (const p of primaryProfiles) {
+      if (p.is_primary && !m[p.resident_id]) m[p.resident_id] = p;
+    }
+    return m;
+  }, [primaryProfiles]);
 
   const backButton = (
     <Button size="sm" variant="outline" onClick={() => navigate("/bed-lease")}>
@@ -129,6 +179,72 @@ export default function BedLeaseDetail() {
               ) : "—"}
             </DetailRow>
           </div>
+        </CardContent>
+      </Card>
+
+      {/* Residents placed at this home */}
+      <Card className="mt-4">
+        <CardContent className="p-6">
+          <div className="flex items-center gap-2 mb-3">
+            <Users className="w-4 h-4 text-muted-foreground" />
+            <p className="text-sm font-semibold">Residents ({residents.length})</p>
+          </div>
+          {loadingResidents ? (
+            <div className="flex justify-center py-6">
+              <div className="w-5 h-5 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+            </div>
+          ) : residents.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No current residents placed at this home.</p>
+          ) : (
+            <div className="divide-y">
+              {residents.map(r => {
+                const p = primaryByResident[r.id];
+                const residentActive = (r.status || "active") === "active";
+                const isRecup = p?.billing_type === "recuperative";
+                const isLongTerm = p?.billing_type === "long_term";
+                const rate = Number(p?.rate_amount);
+                const amountLabel = !p || Number.isNaN(rate)
+                  ? "—"
+                  : isRecup
+                    ? `$${rate.toFixed(2)}/day`
+                    : isLongTerm
+                      ? `$${rate.toLocaleString(undefined, { minimumFractionDigits: 0 })}/mo`
+                      : `$${rate.toLocaleString()}`;
+                const recupExpired = isRecup && p?.status === "inactive";
+                return (
+                  <div key={r.id} className="flex items-center justify-between gap-4 py-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <Link to={`/residents/${r.id}`} className="text-sm font-medium text-primary hover:underline">
+                          {r.first_name} {r.last_name}
+                        </Link>
+                        <Badge variant={residentActive ? "default" : "outline"} className="text-xs">
+                          {residentActive ? "Active" : "Inactive"}
+                        </Badge>
+                      </div>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        {p?.payer_name || "No primary payer set"}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-4 shrink-0">
+                      <div className="flex items-center gap-1.5 justify-end">
+                        <span className="text-sm font-medium">{amountLabel}</span>
+                        {recupExpired && (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-red-100 text-red-700">Expired</span>
+                        )}
+                      </div>
+                      <Link
+                        to={`/residents/${r.id}`}
+                        className="text-xs text-primary hover:underline flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <Receipt className="w-3.5 h-3.5" /> View billing profile
+                      </Link>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </CardContent>
       </Card>
 
