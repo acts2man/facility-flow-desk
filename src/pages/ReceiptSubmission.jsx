@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
+import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -73,8 +75,12 @@ export default function ReceiptSubmission() {
       if (!selectedGLCode) throw new Error("GL Code is required");
       if (!receipt) throw new Error("Receipt is required");
 
-      // Upload receipt
-      const uploadRes = await base44.integrations.Core.UploadFile({ file: receipt.file });
+      // Upload receipt to Supabase storage
+      const ext = (receipt.file?.name || "file").split(".").pop();
+      const receiptPath = `receipts/${receiptRecord.id}/${Date.now()}-0.${ext}`;
+      const { error: uploadError } = await supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).upload(receiptPath, receipt.file, { upsert: false });
+      if (uploadError) throw new Error(uploadError.message);
+      const uploadRes = { file_url: supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).getPublicUrl(receiptPath).data.publicUrl };
       
       // Update ReceiptPending record
       await base44.entities.ReceiptPending.update(receiptRecord.id, {

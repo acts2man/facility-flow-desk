@@ -1,5 +1,7 @@
 import React, { useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
+import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { differenceInDays, format, parseISO } from "date-fns";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -82,8 +84,12 @@ export default function W9StatusCard({ vendor, onUpdated, onDraftUpload }) {
       const isReplace = !!vendor?.w9_url;
       let file_url;
       try {
-        const res = await base44.integrations.Core.UploadFile({ file });
-        file_url = res.file_url;
+        const ext = (file.name || "file").split(".").pop();
+        const idSeg = vendor?.id ? `${vendor.id}/` : "";
+        const path = `vendor-w9/${idSeg}${Date.now()}-0.${ext}`;
+        const { error } = await supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).upload(path, file, { upsert: false });
+        if (error) throw new Error(error.message);
+        file_url = supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).getPublicUrl(path).data.publicUrl;
       } finally {
         setUploading(false);
       }

@@ -1,5 +1,7 @@
 import React, { useMemo, useState, useEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
+import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
 import { Plus, Minus, CheckCircle2, AlertTriangle, Upload, FileText, X } from "lucide-react";
@@ -174,8 +176,11 @@ export default function EditCodingModal({ transaction, categories, facilities, r
 
   const uploadReceiptMutation = useMutation({
     mutationFn: async (file) => {
-      const res = await base44.integrations.Core.UploadFile({ file });
-      return res.file_url;
+      const ext = (file.name || "file").split(".").pop();
+      const path = `receipts/${transaction.id}/${Date.now()}-0.${ext}`;
+      const { error } = await supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).upload(path, file, { upsert: false });
+      if (error) throw new Error(error.message);
+      return supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).getPublicUrl(path).data.publicUrl;
     },
     onSuccess: (url) => { setReceiptUrl(url); setUploadingReceipt(false); toast({ title: "Receipt uploaded" }); },
     onError: err => { setUploadingReceipt(false); toast({ title: "Upload failed", description: err.message, variant: "destructive" }); },

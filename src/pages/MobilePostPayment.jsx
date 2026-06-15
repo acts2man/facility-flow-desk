@@ -4,6 +4,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Camera, X, Search, User } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
+import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { useAuth } from "@/lib/AuthContext";
 import { useMobileTitle } from "@/contexts/MobileTitleContext";
 import { useToast } from "@/components/ui/use-toast";
@@ -119,8 +121,11 @@ export default function MobilePostPayment() {
       // Upload receipt if present.
       let attachmentUrls;
       if (receiptFile) {
-        const upload = await base44.integrations.Core.UploadFile({ file: receiptFile });
-        attachmentUrls = upload?.file_url ? [upload.file_url] : undefined;
+        const ext = (receiptFile.name || "file").split(".").pop();
+        const path = `payment-proofs/${invoice.id}/${Date.now()}-0.${ext}`;
+        const { error } = await supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).upload(path, receiptFile, { upsert: false });
+        if (error) throw new Error(error.message);
+        attachmentUrls = [supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).getPublicUrl(path).data.publicUrl];
       }
 
       const payment = await base44.entities.AccountingPayment.create({

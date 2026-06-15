@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
+import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { useMutation, useQueryClient, useQuery } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -228,8 +230,11 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     for (let i = 0; i < attachments.length; i++) {
       const item = attachments[i];
       if (item.url) { results.push(item.url); continue; }
-      const res = await base44.integrations.Core.UploadFile({ file: item.file });
-      results.push(res.file_url);
+      const ext = (item.file?.name || "file").split(".").pop();
+      const path = `payment-proofs/${residentId}/${Date.now()}-${i}.${ext}`;
+      const { error } = await supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).upload(path, item.file, { upsert: false });
+      if (error) throw new Error(error.message);
+      results.push(supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).getPublicUrl(path).data.publicUrl);
     }
     return results;
   };
