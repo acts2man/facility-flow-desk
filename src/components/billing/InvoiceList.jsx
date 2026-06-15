@@ -19,6 +19,7 @@ import CreateLegacyInvoiceDialog from "./CreateLegacyInvoiceDialog";
 import CreditMemoDialog from "./CreditMemoDialog";
 import PostPaymentDialog from "./PostPaymentDialog";
 import PostPaymentSplitDialog from "./PostPaymentSplitDialog";
+import ApplyPaymentDialog from "./ApplyPaymentDialog";
 import InvoiceAttachmentsButton from "./InvoiceAttachmentsButton";
 import AdjustInvoiceDialog from "./AdjustInvoiceDialog";
 import ApplyCreditDialog from "./ApplyCreditDialog";
@@ -102,6 +103,7 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
   const [pdfLoading, setPdfLoading] = useState(null);
   const [groupByFacility, setGroupByFacility] = useState(true);
   const [splitPaymentOpen, setSplitPaymentOpen] = useState(false);
+  const [applyPaymentOpen, setApplyPaymentOpen] = useState(false);
 
   const { data: payerAliases = [] } = useQuery({
     queryKey: ["payer-aliases"],
@@ -115,6 +117,29 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
     enabled: !!residentId,
     staleTime: 30000,
   });
+
+  // Payments for this resident — used to surface unapplied "cash on account".
+  const { data: payments = [] } = useQuery({
+    queryKey: ["accounting-payments", "by-resident", residentId],
+    queryFn: () => base44.entities.AccountingPayment.filter({ resident_id: residentId }, "-payment_date", 200),
+    enabled: !!residentId,
+    staleTime: 30000,
+  });
+
+  // Unapplied payments (invoice_id null) = cash on account, applicable later.
+  const heldPayments = useMemo(
+    () => payments.filter(p => !p.invoice_id && p.status !== "reversed"),
+    [payments]
+  );
+  const availablePayments = useMemo(
+    () => heldPayments.reduce((s, p) => s + Math.abs(p.amount || 0), 0),
+    [heldPayments]
+  );
+  // Open/overdue invoices with a positive balance — apply-payment targets.
+  const openInvoicesForApply = useMemo(
+    () => invoices.filter(i => (i.status === "open" || i.status === "overdue") && (i.balance || 0) > 0),
+    [invoices]
+  );
 
   // Unapplied credit memos = account-level available credit
   const availableCredit = useMemo(() => {
@@ -320,11 +345,22 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
                   <span className="ml-1 text-xs text-muted-foreground font-normal">(unapplied)</span>
                 </p>
               )}
+              {availablePayments > 0 && (
+                <p className="text-sm text-emerald-700 font-medium mt-0.5">
+                  Cash on account: ${availablePayments.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                  <span className="ml-1 text-xs text-muted-foreground font-normal">(unapplied)</span>
+                </p>
+              )}
             </div>
             <div className="flex gap-2">
               <Button size="sm" variant="outline" onClick={() => setSplitPaymentOpen(true)} className="text-emerald-700 border-emerald-200 hover:bg-emerald-50">
                 <DollarSign className="w-3.5 h-3.5 mr-1.5" />Post Payment
               </Button>
+              {availablePayments > 0 && (
+                <Button size="sm" variant="outline" onClick={() => setApplyPaymentOpen(true)} className="text-emerald-700 border-emerald-200 hover:bg-emerald-50">
+                  <DollarSign className="w-3.5 h-3.5 mr-1.5" />Apply Payment
+                </Button>
+              )}
               <Button size="sm" variant="outline" onClick={() => setIssueCreditOpen(true)} className="text-purple-700 border-purple-200 hover:bg-purple-50">
                 <CreditCard className="w-3.5 h-3.5 mr-1.5" />Issue Credit
               </Button>
@@ -462,6 +498,7 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
       {adjustInvoice && <AdjustInvoiceDialog open={adjustDialogOpen} onOpenChange={setAdjustDialogOpen} invoice={adjustInvoice} residentId={residentId} />}
       {applyCreditInvoice && <ApplyCreditDialog open={applyCreditOpen} onOpenChange={setApplyCreditOpen} invoice={applyCreditInvoice} unappliedCredits={invoices.filter(i => (i.invoice_type === "credit_memo" || i.status === "credit_memo") && !i.applied_to_invoice_id && i.invoice_type !== "write_off" && i.status !== "write_off")} residentId={residentId} />}
       <PostPaymentSplitDialog open={splitPaymentOpen} onOpenChange={setSplitPaymentOpen} residentId={residentId} resident={resident} invoices={invoices} facilityMap={facilityMap} payerAliases={payerAliases} />
+      <ApplyPaymentDialog open={applyPaymentOpen} onOpenChange={setApplyPaymentOpen} openInvoices={openInvoicesForApply} heldPayments={heldPayments} residentId={residentId} />
     </>
   );
 }

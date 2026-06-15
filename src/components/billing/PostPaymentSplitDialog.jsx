@@ -41,12 +41,12 @@ const GL_CODE_SUGGESTIONS = {
  * PostPaymentSplitDialog — Smart multi-invoice payment entry.
  *
  * Creates one AccountingPayment row per invoice allocation (same reference_number).
- * Handles overpayment by optionally creating a credit memo with required facility_id.
- *
- * Architecture constraints preserved:
- * - Every AccountingPayment has invoice_id
- * - Payment → Invoice → Facility chain intact
- * - No unapplied cash / floating payments
+ * Handles overpayment (or the no-open-invoices case) by holding the remainder as
+ * an UNAPPLIED PAYMENT (cash on account): an AccountingPayment with
+ * invoice_id = null, llc_id + facility_id stamped so it stays visible in
+ * facility-filtered statements and LLC-scoped reports. It can be applied to an
+ * invoice later via ApplyPaymentDialog. This replaces the old overpayment →
+ * credit-memo path; held cash is recorded as a payment, not a credit.
  */
 export default function PostPaymentSplitDialog({ open, onOpenChange, residentId, resident, invoices = [], facilityMap = {}, payerAliases = [] }) {
   const qc = useQueryClient();
@@ -153,7 +153,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   // Determine facility for credit memo:
   // If all allocations are to the same facility → use that facility
   // Otherwise → use resident's assigned_facility_id
-  const creditMemoFacilityId = useMemo(() => {
+  const remainderFacilityId = useMemo(() => {
     const allocatedInvoiceIds = Object.keys(allocations).filter(id => parseFloat(allocations[id]) > 0);
     const facilitiesUsed = [...new Set(
       allocatedInvoiceIds.map(id => {
@@ -238,21 +238,23 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     parsedTotal > 0 &&
     method &&
     paymentDate &&
-    hasAnyAllocation &&
     !hasAllocationErrors &&
-    !isUnderallocated;
+    !isUnderallocated &&
+    // Either some cash is allocated to invoices, OR there's a positive remainder
+    // we can hold as cash on account (covers the "no open invoices" case).
+    (hasAnyAllocation || isOverpayment);
 
   const handleSubmitClick = () => {
     if (!canSubmit) return;
     if (isOverpayment) {
       setStep("overpayment_prompt");
     } else {
-      submitMutation.mutate({ createCreditMemo: false });
+      submitMutation.mutate({ holdRemainder: false });
     }
   };
 
   const submitMutation = useMutation({
-    mutationFn: async ({ createCreditMemo }) => {
+    mutationFn: async ({ holdRemainder }) => {
       const user = await resolveCurrentActor(base44);
 
       // Upload attachments
@@ -322,37 +324,44 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
         });
       }
 
-      // Overpayment → create credit memo
-      if (createCreditMemo && remaining > 0.005) {
-        const facilityId = creditMemoFacilityId;
-        if (!facilityId) throw new Error("Cannot create credit memo: no facility context available.");
+      // Overpayment / no-allocation remainder → hold as an UNAPPLIED PAYMENT
+      // (cash on account). Recorded as a real AccountingPayment with
+      // invoice_id = null — NOT a credit memo. Can be applied to an invoice
+      // later via ApplyPaymentDialog.
+      if (holdRemainder && remaining > 0.005) {
+        const facilityId = remainderFacilityId;
+        if (!facilityId) throw new Error("Cannot hold cash on account: no facility context available.");
 
         const firstInvoice = activeAllocations[0]?.invoice;
-        await base44.entities.AccountingInvoice.create({
-          llc_id: firstInvoice?.llc_id,
-          facility_id: facilityId,
+        // CRITICAL: stamp llc_id + facility_id so the held payment stays visible
+        // in facility-filtered statements and LLC-scoped finance reports.
+        const heldLlcId = firstInvoice?.llc_id || llcId || facilityMap[facilityId]?.llc_id || null;
+
+        const heldPayment = await base44.entities.AccountingPayment.create({
+          invoice_id: null,
+          status: "completed",
           resident_id: residentId,
-          payer_alias_id: payerAliasId || firstInvoice?.payer_alias_id,
+          amount: Math.abs(remaining),
+          payment_date: paymentDate,
+          method,
+          reference_number: referenceNumber || undefined,
+          notes: `Unapplied payment (cash on account)${referenceNumber ? ` — Ref ${referenceNumber}` : ""}${
+            activeAllocations.length ? `. Remainder after applying $${totalAllocated.toFixed(2)} to invoice(s).` : "."
+          }${notes ? ` ${notes}` : ""}`,
+          posted_by_email: user?.email,
+          attachment_urls: attachmentUrls.length > 0 ? attachmentUrls : undefined,
           customer_id: firstInvoice?.customer_id,
-          date: paymentDate,
-          total: -Math.abs(remaining),
-          subtotal: -Math.abs(remaining),
-          balance: -Math.abs(remaining),
-          status: "credit_memo",
-          invoice_type: "credit_memo",
-          credit_reason: "overpayment",
-          delivery_status: "not_sent",
-          applied_to_invoice_id: null,
-          notes: `Overpayment credit from payment${referenceNumber ? ` ${referenceNumber}` : ""}. Remaining after split application: $${remaining.toFixed(2)}.`,
-          created_by_email: user?.email,
+          payer_alias_id: payerAliasId || firstInvoice?.payer_alias_id,
+          llc_id: heldLlcId,
+          facility_id: facilityId,
         });
 
         await logBillingAudit({
           resident_id: residentId,
-          entity_type: "Invoice",
-          entity_id: residentId,
-          action: "credit_memo_created",
-          notes: `Credit memo of $${remaining.toFixed(2)} created for overpayment from payment${referenceNumber ? ` ${referenceNumber}` : ""}. Facility: ${facilityMap[facilityId]?.name || facilityId}.`,
+          entity_type: "Payment",
+          entity_id: heldPayment.id,
+          action: "payment_unapplied",
+          notes: `Unapplied payment of $${Math.abs(remaining).toFixed(2)} held as cash on account${referenceNumber ? ` (Ref: ${referenceNumber})` : ""}. Facility: ${facilityMap[facilityId]?.name || facilityId}.`,
           performed_by: displayActor(user),
         });
       }
@@ -369,9 +378,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       } catch (syncErr) {
         console.warn("[PostPaymentSplitDialog] collection balance sync failed:", syncErr?.message);
       }
-      return { createCreditMemo, collectionSync };
+      return { holdRemainder, collectionSync };
     },
-    onSuccess: ({ createCreditMemo, collectionSync } = {}) => {
+    onSuccess: ({ holdRemainder, collectionSync } = {}) => {
       // Invoice + payment caches (existing — keep)
       qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
       qc.invalidateQueries({ queryKey: ["accounting-payments"] });
@@ -384,9 +393,10 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       const closedNote = collectionSync?.closedCount > 0
         ? ` · ${collectionSync.closedCount} collection case${collectionSync.closedCount === 1 ? "" : "s"} auto-closed`
         : "";
+      const allocCount = Object.values(allocations).filter(v => parseFloat(v) > 0).length;
       toast({
         title: "Payment posted",
-        description: `$${totalAllocated.toFixed(2)} applied across ${Object.values(allocations).filter(v => parseFloat(v) > 0).length} invoice(s).${isOverpayment && createCreditMemo ? ` Credit memo created for $${remaining.toFixed(2)}.` : ""}${closedNote}`,
+        description: `${allocCount > 0 ? `$${totalAllocated.toFixed(2)} applied across ${allocCount} invoice(s).` : ""}${isOverpayment && holdRemainder ? ` $${remaining.toFixed(2)} held as cash on account (unapplied).` : ""}${closedNote}`.trim() || "Payment recorded.",
       });
       onOpenChange(false);
     },
@@ -425,19 +435,21 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
               </div>
             </div>
 
-            <p className="text-sm text-foreground font-medium">Create a credit memo for the remaining <strong>${remaining.toFixed(2)}</strong>?</p>
+            <p className="text-sm text-foreground font-medium">
+              Hold the remaining <strong>${remaining.toFixed(2)}</strong> as an unapplied payment (cash on account) you can apply to an invoice later?
+            </p>
 
-            {creditMemoFacilityId && (
+            {remainderFacilityId && (
               <div className="flex items-center gap-2 text-xs text-muted-foreground bg-slate-50 border rounded px-3 py-2">
                 <Building2 className="w-3.5 h-3.5 shrink-0" />
-                <span>Credit memo will be attributed to: <strong>{facilityLabel(creditMemoFacilityId) || creditMemoFacilityId}</strong></span>
+                <span>Cash on account will be attributed to: <strong>{facilityLabel(remainderFacilityId) || remainderFacilityId}</strong></span>
               </div>
             )}
 
-            {!creditMemoFacilityId && (
+            {!remainderFacilityId && (
               <div className="flex items-start gap-2 p-3 bg-red-50 border border-red-200 rounded text-xs text-red-700">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>No facility context available for credit memo. Cannot proceed with credit memo creation — please go back and ensure invoices are attributed to a facility.</span>
+                <span>No facility context available. Cannot hold cash on account — please go back and ensure the resident has an assigned facility (or allocate to an invoice).</span>
               </div>
             )}
 
@@ -452,12 +464,12 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
               </Button>
               <Button
                 className="bg-emerald-600 hover:bg-emerald-700 text-white"
-                disabled={!creditMemoFacilityId || submitMutation.isPending}
-                onClick={() => submitMutation.mutate({ createCreditMemo: true })}
+                disabled={!remainderFacilityId || submitMutation.isPending}
+                onClick={() => submitMutation.mutate({ holdRemainder: true })}
               >
                 {submitMutation.isPending
                   ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Processing...</>
-                  : `Yes — Post Payment + Credit $${remaining.toFixed(2)}`}
+                  : `Post Payment + Hold $${remaining.toFixed(2)} as Cash`}
               </Button>
             </DialogFooter>
           </div>
@@ -727,7 +739,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
 
             {isOverpayment && (
               <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-1.5">
-                ⚠ You will be prompted to create a credit memo for the remaining ${remaining.toFixed(2)} on submit.
+                ⚠ The remaining ${remaining.toFixed(2)} will be held as an unapplied payment (cash on account) you can apply to an invoice later.
               </p>
             )}
 
