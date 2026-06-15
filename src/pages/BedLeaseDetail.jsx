@@ -2,7 +2,7 @@ import React, { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
-import { ArrowLeft, Building2, MapPin, Phone, User, Mail, FileText, BadgeCheck, Users, Receipt } from "lucide-react";
+import { ArrowLeft, Building2, MapPin, Phone, User, Mail, FileText, BadgeCheck, Users, Receipt, DollarSign } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -28,6 +28,24 @@ const titleCase = (s) => (s ? s.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpp
 // Resident statuses that mean "no longer a current resident" — excluded from the
 // home's Residents list.
 const EXCLUDED_RESIDENT_STATUSES = ["discharged", "deceased", "voluntary_left", "evicted", "archived"];
+
+// USD formatter for payout amounts (negatives render with a leading minus).
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+
+// Payout rate model → readable label.
+const PAYOUT_MODEL_LABEL = {
+  flat_recup: "Recup flat",
+  wrapped_loa: "Wrapped (LOA)",
+  wrapped_no_loa: "Wrapped",
+  room_board: "Room & Board",
+};
+
+// Payment status → badge color.
+const PAYMENT_STATUS_BADGE = {
+  paid: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  refund: "bg-amber-50 text-amber-700 border-amber-200",
+  canceled: "bg-gray-100 text-gray-600 border-gray-200",
+};
 
 function DetailRow({ icon: Icon, label, children }) {
   return (
@@ -99,6 +117,44 @@ export default function BedLeaseDetail() {
     }
     return m;
   }, [primaryProfiles]);
+
+  // Payouts: rates we owe this leased home + payments made to it. Guarded on
+  // residentFacilityId, mirroring the residents query above.
+  const { data: payoutRates = [] } = useQuery({
+    queryKey: ["bed-lease-payout-rates", residentFacilityId],
+    queryFn: () => base44.entities.BedLeasePayoutRate.filter({ facility_id: residentFacilityId }),
+    enabled: !!residentFacilityId,
+  });
+  const { data: payoutPayments = [] } = useQuery({
+    queryKey: ["bed-lease-payout-payments", residentFacilityId],
+    queryFn: () => base44.entities.BedLeasePayoutPayment.filter({ facility_id: residentFacilityId }),
+    enabled: !!residentFacilityId,
+  });
+
+  const activeRates = useMemo(() => payoutRates.filter(r => r.status === "active"), [payoutRates]);
+  const monthlyOwed = useMemo(
+    () => activeRates.reduce((s, r) => s + (Number(r.monthly_payout) || 0), 0),
+    [activeRates],
+  );
+  // Refunds are stored as negative amounts and net in automatically.
+  const paidToDate = useMemo(
+    () => payoutPayments.filter(p => p.counts === true).reduce((s, p) => s + (Number(p.amount) || 0), 0),
+    [payoutPayments],
+  );
+  const residentsById = useMemo(() => {
+    const m = {};
+    for (const r of residents) m[r.id] = `${r.first_name || ""} ${r.last_name || ""}`.trim();
+    return m;
+  }, [residents]);
+  // send_date descending; null/blank dates sort to the end.
+  const sortedPayments = useMemo(() => {
+    return [...payoutPayments].sort((a, b) => {
+      if (!a.send_date && !b.send_date) return 0;
+      if (!a.send_date) return 1;
+      if (!b.send_date) return -1;
+      return b.send_date.localeCompare(a.send_date);
+    });
+  }, [payoutPayments]);
 
   const backButton = (
     <Button size="sm" variant="outline" onClick={() => navigate("/bed-lease")}>
@@ -247,6 +303,82 @@ export default function BedLeaseDetail() {
               })}
             </div>
           )}
+        </CardContent>
+      </Card>
+
+      {/* Payouts to this home */}
+      <Card className="mt-4">
+        <CardContent className="p-6">
+          <div className="flex items-center gap-2 mb-4">
+            <DollarSign className="w-4 h-4 text-muted-foreground" />
+            <p className="text-sm font-semibold">Payouts to this home</p>
+          </div>
+
+          {/* Summary stats */}
+          <div className="grid grid-cols-2 gap-4 mb-5">
+            <div className="rounded-lg border p-3">
+              <p className="text-xs text-muted-foreground">Monthly owed (current)</p>
+              <p className="text-lg font-semibold">{usd.format(monthlyOwed)}</p>
+            </div>
+            <div className="rounded-lg border p-3">
+              <p className="text-xs text-muted-foreground">Paid to date</p>
+              <p className="text-lg font-semibold">{usd.format(paidToDate)}</p>
+            </div>
+          </div>
+
+          {/* Monthly rates */}
+          <div className="mb-5">
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Monthly rates</p>
+            {activeRates.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No active payout rates.</p>
+            ) : (
+              <div className="divide-y">
+                {activeRates.map(rate => (
+                  <div key={rate.id} className="flex items-center justify-between gap-4 py-2">
+                    <div className="flex items-center gap-2 flex-wrap min-w-0">
+                      <span className="text-sm font-medium">{residentsById[rate.resident_id] || "—"}</span>
+                      <Badge variant="outline" className="text-[10px]">
+                        {PAYOUT_MODEL_LABEL[rate.payout_model] || rate.payout_model || "—"}
+                      </Badge>
+                      {rate.loa === true && (
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700">LOA</span>
+                      )}
+                    </div>
+                    <span className="text-sm font-medium shrink-0">{usd.format(Number(rate.monthly_payout) || 0)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Payment history */}
+          <div>
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Payment history</p>
+            {sortedPayments.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No payments recorded.</p>
+            ) : (
+              <div className="divide-y">
+                {sortedPayments.map(p => {
+                  const muted = p.counts === false;
+                  return (
+                    <div key={p.id} className={`flex items-start justify-between gap-4 py-2 ${muted ? "opacity-50" : ""}`}>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs text-muted-foreground font-mono">{p.send_date || "—"}</span>
+                          <span className="text-sm">{p.memo || "—"}</span>
+                          <Badge variant="outline" className={`text-[10px] ${PAYMENT_STATUS_BADGE[p.status] || ""}`}>
+                            {p.status || "—"}
+                          </Badge>
+                        </div>
+                        {p.notes && <p className="text-xs text-muted-foreground mt-0.5">{p.notes}</p>}
+                      </div>
+                      <span className="text-sm font-medium shrink-0">{usd.format(Number(p.amount) || 0)}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </CardContent>
       </Card>
 
