@@ -2,6 +2,7 @@ import { createClient } from '@base44/sdk';
 import { appParams } from '@/lib/app-params';
 import { supabase } from '@/lib/supabaseClient';
 import { makeSupabaseEntities, mapEntityRead, mapEntityWrite } from '@/api/supabaseEntities';
+import { buildInvoicePdfBase64 } from '@/lib/invoicePdfGenerator';
 
 const { appId, token, functionsVersion, appBaseUrl } = appParams;
 
@@ -638,6 +639,40 @@ const FUNCTION_ROUTES = {
 
   // mark_thread_read(p_thread_id uuid) — per-user thread read-state upsert.
   markThreadRead: { rpc: 'mark_thread_read', args: (p = {}) => ({ p_thread_id: p.thread_id }) },
+
+  // Invoice PDF — generated CLIENT-SIDE with jsPDF (no SQL/edge function exists for
+  // it). Read-only: fetches the invoice + related rows through the entities adapter,
+  // then builds the base64 PDF in-browser. Returns { pdf_base64, ... } so the
+  // existing view (InvoiceList) and download (ManualDeliveryQueue) callers — which
+  // read res.data.pdf_base64 — keep working unchanged. Does NOT create, number, or
+  // send anything.
+  generateInvoiceDocument: {
+    fn: async ({ invoice_id }) => {
+      const invoice = (await supabaseEntities.AccountingInvoice.filter({ id: invoice_id }))[0];
+      if (!invoice) throw new Error(`Invoice ${invoice_id} not found`);
+      const facility = invoice.facility_id
+        ? (await supabaseEntities.Facility.filter({ id: invoice.facility_id }))[0] || null
+        : null;
+      const billingEntity = facility?.billing_entity_id
+        ? (await supabaseEntities.BillingEntity.filter({ id: facility.billing_entity_id }))[0] || null
+        : null;
+      const resident = invoice.resident_id
+        ? (await supabaseEntities.Resident.filter({ id: invoice.resident_id }))[0] || null
+        : null;
+      const lineItems = (await supabaseEntities.InvoiceLineItem.filter({ invoice_id })) || [];
+      const payerAlias = invoice.payer_alias_id
+        ? (await supabaseEntities.PayerAlias.filter({ id: invoice.payer_alias_id }))[0] || null
+        : null;
+      const pdf_base64 = buildInvoicePdfBase64({ invoice, facility, billingEntity, resident, lineItems, payerAlias });
+      return {
+        pdf_base64,
+        invoice_id,
+        invoice_number: invoice.number,
+        total: invoice.total,
+        delivery_email: invoice.delivery_email,
+      };
+    },
+  },
 };
 
 // Backend functions: route known names to a Supabase RPC; fail LOUD on the
@@ -660,6 +695,9 @@ const supabaseFunctions = {
       const { data, error } = await supabase.functions.invoke(route.edge, { body: args });
       if (error) throw error;
       return { data: route.mapResponse ? route.mapResponse(data) : data };
+    }
+    if (route.fn) {
+      return { data: await route.fn(args) };
     }
     const { data, error } = await supabase.rpc(route.rpc, args);
     if (error) throw error;
