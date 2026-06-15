@@ -22,6 +22,7 @@ import { format, parseISO } from "date-fns";
 import { Calendar, CreditCard, FileText, History, Activity } from "lucide-react";
 import { isMCWrapPacketResident } from "@/lib/wrapPacket";
 import { isMCRecup, getPrimaryProfile } from "@/lib/payerCanonical";
+import { computeIntakeChecklist } from "@/lib/computeIntakeChecklist";
 
 export default function ResidentBillingTab({ resident }) {
   const residentId = resident?.id;
@@ -134,6 +135,12 @@ export default function ResidentBillingTab({ resident }) {
   // above), NOT denormalized payer_name / canonical substring matching.
   const isMCRecuperative = isMCRecup(primaryAlias);
 
+  // Billing-checklist completion for this resident — same engine the
+  // IntakeChecklistSection on this tab uses. Gates the accounting verify action.
+  const billingTrack = computeIntakeChecklist({ resident, profiles, aliases: payerAliases, insurancePolicies: [] }).billing;
+  const allBillingDone = billingTrack.applicableCount > 0 && billingTrack.doneCount === billingTrack.applicableCount;
+  const openBillingItems = billingTrack.items.filter(i => i.applicable && !i.done).map(i => i.label);
+
   // Active hold = hold_start set and no hold_end (status === "active")
   const activeHold = holdEvents.find(h => h.status === "active");
 
@@ -182,7 +189,14 @@ export default function ResidentBillingTab({ resident }) {
   return (
     <div className="space-y-4">
       <DischargePendingBanner holdEvents={holdEvents} />
-      <VerifyNewResidentBanner residentId={residentId} kind="billing" />
+      <VerifyNewResidentBanner
+        residentId={resident.id}
+        kind="billing"
+        gateReady={allBillingDone}
+        doneCount={billingTrack.doneCount}
+        applicableCount={billingTrack.applicableCount}
+        openItems={openBillingItems}
+      />
       <IntakeChecklistSection residentId={resident.id} track="billing" />
       {/* Header summary row */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
