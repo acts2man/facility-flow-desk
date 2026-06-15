@@ -3,7 +3,8 @@ import { useNavigate } from "react-router-dom";
 import { supabase } from "@/lib/supabaseClient";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Loader2, ShieldCheck, Copy, ArrowLeft } from "lucide-react";
+import { Loader2, ShieldCheck, ArrowLeft } from "lucide-react";
+import MfaEnrollment from "@/components/MfaEnrollment";
 
 // Two-factor (TOTP) setup page. Reachable at /account/security.
 // Uses supabase.auth.mfa.* — no new client, no other screen changes.
@@ -14,13 +15,7 @@ export default function AccountSecurity() {
   const [view, setView] = useState("loading");
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
-
-  // Enrollment state
-  const [enrollment, setEnrollment] = useState(null); // { id, totp: { qr_code, secret } }
   const [verifiedFactor, setVerifiedFactor] = useState(null);
-  const [code, setCode] = useState("");
-  const [verifyError, setVerifyError] = useState("");
-  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     bootstrap();
@@ -40,57 +35,10 @@ export default function AccountSecurity() {
         setView("enabled");
         return;
       }
-
-      // Clean up any leftover unverified factors so re-enroll doesn't 422.
-      for (const f of data?.all || []) {
-        if (f.factor_type === "totp" && f.status !== "verified") {
-          await supabase.auth.mfa.unenroll({ factorId: f.id });
-        }
-      }
-      await startEnrollment();
+      setView("setup");
     } catch (e) {
       setError(e?.message || "Could not load your security settings.");
       setView("setup");
-    }
-  }
-
-  async function startEnrollment() {
-    setError("");
-    setWorking(true);
-    try {
-      const { data, error: enrollErr } = await supabase.auth.mfa.enroll({
-        factorType: "totp",
-        friendlyName: "SSC Authenticator",
-      });
-      if (enrollErr) throw enrollErr;
-      setEnrollment(data);
-      setView("setup");
-    } catch (e) {
-      setError(e?.message || "Could not start two-factor setup.");
-      setView("setup");
-    } finally {
-      setWorking(false);
-    }
-  }
-
-  async function handleVerify() {
-    if (!enrollment?.id || code.length !== 6) return;
-    setVerifyError("");
-    setWorking(true);
-    try {
-      const { error: verifyErr } = await supabase.auth.mfa.challengeAndVerify({
-        factorId: enrollment.id,
-        code,
-      });
-      if (verifyErr) {
-        setVerifyError("That code didn't match — check your app and try again.");
-        return;
-      }
-      setView("success");
-    } catch (e) {
-      setVerifyError("That code didn't match — check your app and try again.");
-    } finally {
-      setWorking(false);
     }
   }
 
@@ -105,22 +53,12 @@ export default function AccountSecurity() {
       });
       if (unErr) throw unErr;
       setVerifiedFactor(null);
-      setCode("");
-      setEnrollment(null);
       await bootstrap();
     } catch (e) {
       setError(e?.message || "Could not remove two-factor.");
     } finally {
       setWorking(false);
     }
-  }
-
-  function copySecret() {
-    if (!enrollment?.totp?.secret) return;
-    navigator.clipboard?.writeText(enrollment.totp.secret).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
   }
 
   // ---- Styling tokens (match login brand) ----
