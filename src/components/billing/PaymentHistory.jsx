@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { DollarSign, Trash2, Plus, Paperclip } from "lucide-react";
 import PayerFilterBar from "./PayerFilterBar";
-import { format } from "date-fns";
+import { format, parseISO } from "date-fns";
 import { useToast } from "@/components/ui/use-toast";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import PostPaymentDialog from "./PostPaymentDialog";
@@ -23,6 +23,20 @@ const STATUS_COLORS = {
   chargeback: "bg-red-100 text-red-700",
   refund: "bg-purple-100 text-purple-700",
 };
+
+// Format a stored payment_date WITHOUT any timezone shift. payment_date is a
+// plain calendar date (e.g. "2025-08-04"); `new Date("2025-08-04")` parses it as
+// UTC midnight, which renders as the previous day in any negative-offset zone
+// (Pacific), causing the classic off-by-one. parseISO parses a date-only string
+// at LOCAL midnight, so the calendar date is preserved — same approach the
+// invoice-date column uses. Falls back to the raw value if parsing fails.
+function safeFmtDate(dateStr, fmt) {
+  try {
+    return format(parseISO(dateStr), fmt);
+  } catch {
+    return dateStr;
+  }
+}
 
 export default function PaymentHistory({ residentId, payerFilter = "all", payerOptions = [], onPayerFilterChange }) {
   const qc = useQueryClient();
@@ -155,7 +169,7 @@ export default function PaymentHistory({ residentId, payerFilter = "all", payerO
                       <span className="text-xs text-muted-foreground">{METHOD_LABELS[p.method] || p.method}</span>
                     </div>
                     <div className="flex items-center gap-3 text-xs text-muted-foreground mt-0.5 flex-wrap">
-                      <span>{p.payment_date ? format(new Date(p.payment_date), "MMM d, yyyy") : "—"}</span>
+                      <span>{p.payment_date ? safeFmtDate(p.payment_date, "MMM d, yyyy") : "—"}</span>
                       {p.reference_number && <span>Ref: {p.reference_number}</span>}
                       {p.posted_by_email && <span>Posted by: {p.posted_by_email}</span>}
                     </div>
