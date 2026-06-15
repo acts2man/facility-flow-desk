@@ -112,6 +112,10 @@ export default function Transactions() {
         status: inv.status,
         invoice_type: inv.invoice_type,
         notes: inv.notes,
+        // Delivery fields drive the per-row "Send Now" action in
+        // ReportResultsTable (mirrors the resident-detail billing screen).
+        delivery_status: inv.delivery_status,
+        delivery_email: inv.delivery_email,
       };
     });
 
