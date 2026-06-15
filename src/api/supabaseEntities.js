@@ -226,6 +226,8 @@ const KNOWN_TABLES = new Set([
   // PNI / resident trust ledger — per-resident personal-needs transactions
   // (deposits in, purchases out). PniTransaction snake_cases to this name.
   "pni_transaction",
+  // Generated PNI reimbursement statements. PniStatement snake_cases to this.
+  "pni_statement",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
@@ -388,6 +390,8 @@ const ENTITY_FIELD_MAP = {
   // PNI ledger: the PNI tab sorts/reads by created_date; the column is
   // created_at. Expose created_date on read.
   pni_transaction: exposeCreatedDate,
+  // PNI reimbursement statements: read/sorted by created_date; expose it.
+  pni_statement: exposeCreatedDate,
   user_profile: {
     mapWrite(data) {
       const out = { ...(data || {}) };
