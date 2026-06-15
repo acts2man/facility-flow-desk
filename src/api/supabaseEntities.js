@@ -98,6 +98,11 @@ const ENTITY_ALIASES = {
   // and self-documenting. The bed_lease_facility table is registered in
   // KNOWN_TABLES.
   BedLeaseFacility: "bed_lease_facility",
+  // Bed-lease payout tables (rates we owe a leased home + the payments made).
+  // snakeCase already yields these names; pin them explicitly for clarity, like
+  // BedLeaseFacility above. Both tables are registered in KNOWN_TABLES.
+  BedLeasePayoutRate: "bed_lease_payout_rate",
+  BedLeasePayoutPayment: "bed_lease_payout_payment",
 };
 
 // Resolve a Base44 entity name to its Supabase table: alias first, else snake.
@@ -189,6 +194,8 @@ const KNOWN_TABLES = new Set([
   "rcfe_assessment",
   "partner_facility",
   "bed_lease_facility",
+  "bed_lease_payout_rate",
+  "bed_lease_payout_payment",
   "wrap_packet",
   "billing_audit_log",
   "lead_condition",
