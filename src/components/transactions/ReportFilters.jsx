@@ -6,8 +6,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Search, PlayCircle, RotateCcw } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 
-export default function ReportFilters({ filters, setFilters, onRun, onReset, residents, facilities, llcs, customers, isLoading }) {
+export default function ReportFilters({ filters, setFilters, onRun, onReset, residents, facilities, llcs, payerAliases = [], isLoading }) {
   const set = (k, v) => setFilters(f => ({ ...f, [k]: v }));
+
+  // Payer options come from PayerAlias records (the same entity the row payer is
+  // resolved to via resident → active billing profile → payer alias). Option
+  // value = PayerAlias.id, which is exactly the key the results filter compares
+  // against — no id-vs-name/code mismatch. Sorted by display name.
+  const payerOptions = [...payerAliases]
+    .filter(a => a && a.id)
+    .sort((a, b) => (a.alias || "").localeCompare(b.alias || ""));
 
   return (
     <Card className="mb-5">
@@ -28,15 +36,15 @@ export default function ReportFilters({ filters, setFilters, onRun, onReset, res
             </Select>
           </div>
 
-          {/* Payer / Customer */}
+          {/* Payer (resolved via resident → active billing profile → payer alias) */}
           <div>
             <Label className="text-xs mb-1 block">Payer</Label>
-            <Select value={filters.customer_id} onValueChange={v => set("customer_id", v)}>
+            <Select value={filters.payer_alias_id} onValueChange={v => set("payer_alias_id", v)}>
               <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="All Payers" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All Payers</SelectItem>
-                {customers.map(c => (
-                  <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
+                {payerOptions.map(a => (
+                  <SelectItem key={a.id} value={a.id}>{a.alias}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
