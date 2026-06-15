@@ -12,6 +12,7 @@ export const REPORT_TYPES = [
   { id: "bad_debt",             label: "Bad Debt Write-Offs",      group: "AR / Billing" },
   { id: "payment_summary",      label: "Payment Summary",          group: "AR / Billing" },
   { id: "residents_by_payer_type", label: "Residents by Payer Type", group: "AR / Billing" },
+  { id: "revenue_at_risk",      label: "Lost Income / Revenue at Risk", group: "AR / Billing" },
   // Collections
   { id: "collections_activity",          label: "Collections Activity",           group: "Collections" },
   { id: "followup_required",             label: "Follow-Up Required",             group: "Collections" },
