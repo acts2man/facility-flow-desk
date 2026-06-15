@@ -2,7 +2,8 @@
 # Troy must approve all changes to these files.
 # See BILLING_GUARDRAIL.md at repo root for context.
 
-base44/functions/triggerCatchUpOnProfileCreate/** @acts2man
+# Ported from base44/functions/ → supabase/functions/ (Option B, 2026-06-15)
+supabase/functions/triggerCatchUpOnProfileCreate/** @acts2man
 base44/functions/recurringBillingRun/** @acts2man
 base44/functions/sweepMissedAdmissionInvoices/** @acts2man
 base44/functions/autoStopRecuperativeBilling/** @acts2man
