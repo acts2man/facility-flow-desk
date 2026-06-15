@@ -28,6 +28,13 @@ export default function ResidentBillingTab({ resident }) {
   const residentId = resident?.id;
   const qc = useQueryClient();
   const [activeTab, setActiveTab] = useState("profiles");
+  // Billing-checklist item click → jump to the Billing Profiles sub-tab and tell
+  // BillingProfileSection which editor to open/scroll to.
+  const [focusTarget, setFocusTarget] = useState(null);
+  const handleBillingItemAction = (key) => () => {
+    setActiveTab("profiles");
+    setFocusTarget(key);
+  };
   const [pendingLogInvoice, setPendingLogInvoice] = useState(null);
   const [pendingPTPInvoice, setPendingPTPInvoice] = useState(null);
   // Global payer + facility filters — shared across Invoices, Activity, Collections tabs
@@ -197,7 +204,7 @@ export default function ResidentBillingTab({ resident }) {
         applicableCount={billingTrack.applicableCount}
         openItems={openBillingItems}
       />
-      <IntakeChecklistSection residentId={resident.id} track="billing" />
+      <IntakeChecklistSection residentId={resident.id} track="billing" onItemAction={handleBillingItemAction} />
       {/* Header summary row */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <div className="bg-card border rounded-lg p-3">
@@ -283,7 +290,12 @@ export default function ResidentBillingTab({ resident }) {
         </TabsList>
 
         <TabsContent value="profiles" className="mt-4">
-          <BillingProfileSection residentId={residentId} resident={resident} />
+          <BillingProfileSection
+            residentId={residentId}
+            resident={resident}
+            focusTarget={focusTarget}
+            onFocusHandled={() => setFocusTarget(null)}
+          />
         </TabsContent>
 
         <TabsContent value="invoices" className="mt-4">
