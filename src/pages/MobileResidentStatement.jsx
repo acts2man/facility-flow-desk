@@ -21,9 +21,6 @@ import MobileEmptyState from "@/components/mobile/MobileEmptyState";
 //   - facility for payments derives from payment.facility_id, then
 //     invoiceMap[payment.invoice_id]?.facility_id
 //   - facility names in PDFs strip the `#NN` prefix
-//
-// We never call `generateInvoiceDocument` or build the PDF in JS — that
-// stays a backend function call.
 
 const USD2 = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 
@@ -147,13 +144,15 @@ export default function MobileResidentStatement() {
           .padStart(4, "0"),
       };
       const res = await base44.functions.invoke("generateStatementDocument", payload);
-      const url = res?.data?.url || res?.data?.file_url;
-      if (url) {
-        window.open(url, "_blank");
-        toast({ title: "Statement generated", description: "Opening the PDF in a new tab." });
-      } else {
-        toast({ title: "Generated", description: "Statement is ready (no URL returned)." });
-      }
+      const pdfBase64 = res?.data?.pdf_base64;
+      if (!pdfBase64) throw new Error("No PDF generated");
+      // Decode base64 → blob → open in a new tab (mirrors StatementsTab.handlePrint).
+      const byteArray = new Uint8Array([...atob(pdfBase64)].map(c => c.charCodeAt(0)));
+      const blob = new Blob([byteArray], { type: "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      window.open(url, "_blank");
+      setTimeout(() => URL.revokeObjectURL(url), 100);
+      toast({ title: "Statement generated", description: "Opening the PDF in a new tab." });
     } catch (err) {
       toast({ title: "Could not generate PDF", description: err.message, variant: "destructive" });
     } finally {
