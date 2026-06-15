@@ -73,7 +73,7 @@ export default function Login() {
         }}
       >
         <img
-          src={sscLogo}
+          src={sscLogo.url}
           alt="Sacramento Senior Care"
           className="w-[170px] md:w-[240px] h-auto"
           style={{ filter: "drop-shadow(0 12px 40px rgba(201,162,75,0.18))" }}
