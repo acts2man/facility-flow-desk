@@ -5,13 +5,48 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { FileText, CreditCard, XCircle, RotateCcw, Trash2, ExternalLink } from "lucide-react";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { FileText, CreditCard, XCircle, RotateCcw, Trash2, ExternalLink, Send } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { format, parseISO } from "date-fns";
 import { useToast } from "@/components/ui/use-toast";
+import { friendlyDeliveryError, reportDeliveryFailure } from "@/lib/invoiceDeliveryErrors";
 
 function fmt(n) {
   return "$" + (n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+// A "Send Now" button appears on every OPEN invoice row. It is clickable only
+// when the invoice is queued with a resolved delivery email; otherwise it is
+// shown disabled with a reason. This mirrors the Send Now flow on the resident
+// detail billing screen (InvoiceDeliveryActions.handleSendNow).
+function canSendInvoice(row) {
+  return (
+    row.source === "invoice" &&
+    row.status === "open" &&
+    row.delivery_status === "queued" &&
+    !!row.delivery_email
+  );
+}
+
+// Specific reason shown in the tooltip when the button is not clickable.
+function sendDisabledReason(row) {
+  switch (row.delivery_status) {
+    case "manual_delivery_required":
+      return "No email on file — manual delivery required";
+    case "portal_required":
+      return "Portal upload required — cannot email";
+    case "sent":
+      return "Already sent";
+    case "failed":
+      return "Delivery failed — retry from the resident billing screen";
+    case "not_sent":
+      return "Not queued yet — open resident billing to schedule";
+    case "queued":
+      return "No resolved email — manual delivery required";
+    default:
+      return "Not ready to send";
+  }
 }
 
 const TYPE_MAP = {
@@ -72,6 +107,30 @@ export default function ReportResultsTable({ rows, isLoading, hasRun }) {
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
+
+  // Send Now — identical flow to InvoiceDeliveryActions.handleSendNow:
+  // resendInvoice with sendNow:true, same toast text and error helpers, and
+  // invalidates ["accounting-invoices"] so the row refreshes.
+  const sendNowMutation = useMutation({
+    mutationFn: (row) =>
+      base44.functions.invoke("resendInvoice", { invoice_id: row.id, sendNow: true }),
+    onSuccess: (res) => {
+      if (res.data?.success) {
+        toast({ title: "Invoice sent" });
+        qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
+      } else {
+        const friendly = friendlyDeliveryError(res.data?.error);
+        // eslint-disable-next-line no-console
+        console.error("[invoice send] failed:", res.data?.error);
+        toast({ title: "Send failed", description: friendly, variant: "destructive" });
+      }
+    },
+    onError: (err) => {
+      const friendly = reportDeliveryFailure(err, "invoice send");
+      toast({ title: "Send failed", description: friendly, variant: "destructive" });
+    },
+  });
+
   if (!hasRun) {
     return (
       <Card>
@@ -166,6 +225,34 @@ export default function ReportResultsTable({ rows, isLoading, hasRun }) {
                   </TableCell>
                   <TableCell className="text-right">
                     <div className="flex items-center justify-end gap-1">
+                      {row.source === "invoice" && row.status === "open" && (() => {
+                        const enabled = canSendInvoice(row);
+                        const tip = enabled ? "Send invoice now" : sendDisabledReason(row);
+                        return (
+                          <TooltipProvider>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span
+                                  role="button"
+                                  tabIndex={enabled ? 0 : -1}
+                                  aria-disabled={!enabled}
+                                  onClick={() => {
+                                    if (enabled && !sendNowMutation.isPending) sendNowMutation.mutate(row);
+                                  }}
+                                  className={`inline-flex h-7 w-7 items-center justify-center rounded-md ${
+                                    enabled
+                                      ? "text-primary hover:bg-primary/10 cursor-pointer"
+                                      : "text-muted-foreground/40 cursor-not-allowed"
+                                  }`}
+                                >
+                                  <Send className="w-3.5 h-3.5" />
+                                </span>
+                              </TooltipTrigger>
+                              <TooltipContent>{tip}</TooltipContent>
+                            </Tooltip>
+                          </TooltipProvider>
+                        );
+                      })()}
                       {row.resident_id && row.source !== "audit" && (
                         <Button
                           variant="ghost"
