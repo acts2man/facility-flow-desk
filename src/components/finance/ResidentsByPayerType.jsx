@@ -56,6 +56,19 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
   const aliasMap    = useMemo(() => Object.fromEntries(payerAliases.map(a => [a.id, a])), [payerAliases]);
   const facilityMap = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f])), [facilities]);
 
+  // Resolved payer alias display name (same value used for grouping).
+  const aliasName = (p) => aliasMap[p.payer_alias_id]?.alias || p.payer_name || "Unknown Payer";
+
+  // Unified recup detection by PAYER, not billing_type — catches profiles whose
+  // billing_type is blank/"other" but whose payer is clearly recuperative.
+  const isRecup = (p) =>
+    /recup/i.test(aliasName(p)) ||
+    /recup/i.test(p.payer_type || "") ||
+    (p.billing_type || "").toLowerCase() === "recuperative";
+
+  // The 90-day clock starts at recoup_start_date when present, else start_date.
+  const clockStart = (p) => (isRecup(p) ? (p.recoup_start_date || p.start_date) : p.start_date);
+
   // Residents store llc_id as the LLC code string ("LLC-0001"), but scopeLLCIds
   // contains database ObjectIDs. Build a set of LLC code strings for the scoped
   // LLCs. (Identical to InsuranceReport's scoping.)
@@ -95,27 +108,31 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
       const alias        = aliasMap[p.payer_alias_id];
       const displayPayer = alias?.alias || p.payer_name || "Unknown Payer";
       const payerType    = alias?.payer_type || p.payer_type || "";
-      const isRecup      = p.billing_type === "recuperative";
+      const recup        = isRecup(p);
       rows.push({
         profile: p,
         resident,
         alias,
         displayPayer,
         payerType,
-        isRecup,
+        recup,
         status: p.status,
         billingType: p.billing_type,
         billingSetupComplete: p.billing_setup_complete,
-        daysRemaining: isRecup ? getDaysRemaining(p, asOfDate) : null,
+        // Days remaining computed for EVERY recup row, regardless of billing_type.
+        daysRemaining: recup ? getDaysRemaining(p, asOfDate) : null,
       });
     }
     return rows;
   }, [profiles, filteredResidentMap, aliasMap, asOfDate]);
 
   // ── Worklist predicates ──
-  const isRecupExpired      = (row) => row.isRecup && row.status !== "active";
-  const isRecupApproaching  = (row) => row.isRecup && row.status === "active" && row.daysRemaining != null && row.daysRemaining <= 14;
-  const isCharityPending    = (row) =>
+  const isRecupExpired       = (row) => row.recup && row.status !== "active";
+  // Approaching Day 90: still within the window (>= 0 floor) AND <= 14 days out.
+  const isRecupApproaching   = (row) => row.recup && row.status === "active" && row.daysRemaining != null && row.daysRemaining >= 0 && row.daysRemaining <= 14;
+  // Past Day 90 but still active — these should already have been stopped.
+  const isRecupOverdueToStop = (row) => row.recup && row.status === "active" && row.daysRemaining != null && row.daysRemaining < 0;
+  const isCharityPending     = (row) =>
     (row.payerType === "CharitySubsidy" || row.displayPayer.toLowerCase().includes("charity")) &&
     row.billingSetupComplete !== true;
 
@@ -133,11 +150,13 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
   // equals the rows it actually shows.
   const recupExpiredCount     = useMemo(() => allRows.filter(isRecupExpired).length, [allRows]);
   const recupApproachingCount = useMemo(() => allRows.filter(isRecupApproaching).length, [allRows]);
+  const recupOverdueCount     = useMemo(() => allRows.filter(isRecupOverdueToStop).length, [allRows]);
   const charityPendingCount   = useMemo(() => rosterRows.filter(isCharityPending).length, [rosterRows]);
 
   const displayRows = useMemo(() => {
     if (worklistFilter === "recup_expired")     return allRows.filter(isRecupExpired);
     if (worklistFilter === "recup_approaching") return allRows.filter(isRecupApproaching);
+    if (worklistFilter === "recup_overdue")     return allRows.filter(isRecupOverdueToStop);
     if (worklistFilter === "charity_pending")   return rosterRows.filter(isCharityPending);
     return rosterRows;
   }, [allRows, rosterRows, worklistFilter]);
@@ -157,6 +176,7 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
   const toggleWorklist = (key) => setWorklistFilter(prev => (prev === key ? null : key));
 
   const worklistChips = [
+    { key: "recup_overdue",     label: "Recup — overdue to stop (past Day 90, still active)", count: recupOverdueCount,     className: "text-red-700", cardClass: "border-red-300 bg-red-50 hover:bg-red-100" },
     { key: "recup_expired",     label: "Recup — expired (needs LT conversion)", count: recupExpiredCount,     className: "text-red-600" },
     { key: "recup_approaching", label: "Recup — approaching Day 90",            count: recupApproachingCount, className: "text-orange-600" },
     { key: "charity_pending",   label: "Charity — pending income setup",        count: charityPendingCount,   className: "text-amber-600" },
@@ -172,7 +192,7 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
             <button
               key={chip.key}
               onClick={() => toggleWorklist(chip.key)}
-              className={`border rounded-lg px-4 py-2 text-left transition-all ${active ? "ring-2 ring-primary bg-primary/5" : "bg-card hover:bg-muted/40"}`}
+              className={`border rounded-lg px-4 py-2 text-left transition-all ${active ? "ring-2 ring-primary bg-primary/5" : (chip.cardClass || "bg-card hover:bg-muted/40")}`}
             >
               <p className="text-xs text-muted-foreground">{chip.label}</p>
               <p className={`text-xl font-bold ${chip.className}`}>{chip.count}</p>
@@ -191,9 +211,9 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
             payer_type: row.payerType || "—",
             billing_type: row.billingType || "—",
             status: row.status || "—",
-            start_date: row.profile.start_date || "—",
+            start_date: clockStart(row.profile) || "—",
             end_date: row.profile.end_date || "—",
-            days_remaining: row.isRecup && row.daysRemaining != null ? row.daysRemaining : "",
+            days_remaining: row.recup && row.daysRemaining != null ? row.daysRemaining : "",
             setup_complete: row.billingSetupComplete === true ? "Yes" : "No",
           })), "residents_by_payer_type.csv")}>
             <Download className="w-3.5 h-3.5 mr-1" />CSV
@@ -258,10 +278,10 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
                         {row.status || "—"}
                       </Badge>
                     </TableCell>
-                    <TableCell className="text-xs">{row.profile.start_date ? safeFormat(row.profile.start_date) : "—"}</TableCell>
+                    <TableCell className="text-xs">{clockStart(row.profile) ? safeFormat(clockStart(row.profile)) : "—"}</TableCell>
                     <TableCell className="text-xs">{row.profile.end_date ? safeFormat(row.profile.end_date) : "—"}</TableCell>
                     <TableCell className="text-right text-xs font-mono">
-                      {row.isRecup && row.daysRemaining != null ? row.daysRemaining : ""}
+                      {row.recup && row.daysRemaining != null ? row.daysRemaining : ""}
                     </TableCell>
                     <TableCell className="text-xs">{row.billingSetupComplete === true ? "Yes" : "No"}</TableCell>
                   </TableRow>
