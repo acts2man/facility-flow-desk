@@ -82,79 +82,28 @@ export default function TransferDialog({ open, onOpenChange, resident, activeAss
 
   const transferMutation = useMutation({
     mutationFn: async () => {
-      const startTs = new Date().toISOString();
-      console.log(`[Transfer] ============ STARTED ${startTs} resident=${resident.id} ============`);
-
-      // ── VALIDATIONS ──────────────────────────────────────────────────────
+      // ── VALIDATIONS (destination-bed picker) ─────────────────────────────
       if (!bedId) throw new Error("Please select a destination bed.");
       if (!activeAssignment) throw new Error("No active assignment found.");
       if (!transferDate) throw new Error("Please enter a transfer date.");
       if (!activeFacility?.id) throw new Error("Missing current facility context.");
 
-      const oldFacilityId = activeFacility.id;
       const transferDateStr = transferDate;
-      const yesterdayStr = yesterdayFromTransferDate;
 
-      console.log(`[Transfer] transfer_date=${transferDateStr} (new fac first day) | yesterday=${yesterdayStr} (old fac last day)`);
-
-      // ── STEP 1: Close old assignment + free old bed ──────────────────────
-      console.log(`[Transfer] Step 1: Closing old assignment ${activeAssignment.id} with end_date=${yesterdayStr}`);
-      await base44.entities.Assignment.update(activeAssignment.id, {
-        end_date: yesterdayStr,
-        status: "completed",
-      });
-      if (activeBed) {
-        await base44.entities.Bed.update(activeBed.id, { status: "vacant" });
-      }
-
-      // ── STEP 2: Open new assignment + mark new bed occupied ──────────────
-      console.log(`[Transfer] Step 2: Creating new assignment start_date=${transferDateStr} bed=${bedId}`);
-      const newAssignment = await base44.entities.Assignment.create({
+      // Single ATOMIC backend RPC. transfer_resident closes the old assignment,
+      // opens the new one at the chosen bed (with a server-side bed double-book
+      // guard), generates the final invoice at the old facility, syncs the
+      // resident's facility/llc, and writes the move_history row — all in one
+      // transaction. Replaces the previous non-atomic multi-step client flow.
+      const res = await base44.functions.invoke('transfer_resident', {
         resident_id: resident.id,
-        bed_id: bedId,
-        start_date: transferDateStr,
-        status: "active",
+        new_bed_id: bedId,
+        transfer_date: transferDateStr,
       });
-      await base44.entities.Bed.update(bedId, { status: "occupied" });
-
-      // ── STEP 3: Generate final invoices for arrears profiles at OLD facility ─
-      //
-      // This is NON-BLOCKING. If invoice generation fails, the transfer itself
-      // still completes. The user can retry invoicing manually from the resident
-      // profile. We do NOT let invoice problems prevent the location change.
-      let invoiceResult = null;
-      try {
-        console.log(`[Transfer] Step 3: Generating final invoices for old facility ${oldFacilityId}`);
-        const invoiceRes = await base44.functions.invoke('generateTransferFinalInvoice', {
-          resident_id: resident.id,
-          old_facility_id: oldFacilityId,
-          transfer_date: transferDateStr,
-        });
-        invoiceResult = invoiceRes?.data || invoiceRes;
-        console.log(`[Transfer] Step 3 result:`, JSON.stringify(invoiceResult));
-      } catch (err) {
-        console.warn(`[Transfer] Step 3 failed (non-blocking):`, err?.message || err);
-        invoiceResult = { error: err?.message || String(err) };
-      }
-
-      // ── STEP 4: Sync resident.assigned_facility_id + llc_id ──────────────
-      // This MUST run AFTER invoice generation because the invoice needs
-      // the OLD llc_id context (which lives on the resident record until we sync).
-      console.log(`[Transfer] Step 4: Syncing resident facility + llc_id from new assignment`);
-      await base44.functions.invoke('syncResidentFromAssignment', {
-        resident_id: resident.id,
-        bed_id: bedId,
-      });
-
-      const endTs = new Date().toISOString();
-      console.log(`[Transfer] ============ COMPLETED ${endTs} resident=${resident.id} ============`);
-
-      return {
-        newAssignmentId: newAssignment?.id,
-        oldFacilityId,
-        transferDate: transferDateStr,
-        invoiceResult,
-      };
+      const data = res?.data ?? res ?? {};
+      if (data.error) throw new Error(data.error);
+      if (data.success === false) throw new Error(data.message || "Transfer failed.");
+      return { ...data, transferDate: transferDateStr };
     },
     onSuccess: (data) => {
       qc.invalidateQueries({ queryKey: ["resident-assignments", resident.id] });
@@ -163,19 +112,10 @@ export default function TransferDialog({ open, onOpenChange, resident, activeAss
       qc.invalidateQueries({ queryKey: ["billing-profiles", resident.id] });
       qc.invalidateQueries({ queryKey: ["residents"] });
       qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
-      // Write to MoveHistory so the Transfers report page populates
-      try {
-        base44.entities.MoveHistory.create({
-          resident_id: resident.id,
-          from_facility_id: data?.oldFacilityId || activeFacility?.id || null,
-          to_facility_id: facilityId,
-          move_in_date: data?.transferDate || format(new Date(), "yyyy-MM-dd"),
-          transfer_type: "in_house_transfer",
-        }).catch(() => {}); // non-blocking, best-effort
-      } catch (_) { /* never block onSuccess */ }
       isSubmittingRef.current = false;
       setResult(data);
       setDone(true);
+      toast({ title: "Transfer complete", description: `Effective ${data.transferDate}.` });
     },
     onError: (err) => {
       isSubmittingRef.current = false;
@@ -206,20 +146,22 @@ export default function TransferDialog({ open, onOpenChange, resident, activeAss
             <p className="text-xs text-muted-foreground">
               Effective {result?.transferDate}
             </p>
-            {result?.invoiceResult && (
-              <div className="mt-2 text-xs text-left bg-muted p-3 rounded-md w-full">
-                <p className="font-medium mb-1">Final invoice summary:</p>
-                {result.invoiceResult.error ? (
-                  <p className="text-amber-700">
-                    ⚠ Invoice generation encountered an issue: {result.invoiceResult.error}
-                    <br />You can retry from the resident's billing page.
-                  </p>
-                ) : (
+            {(result?.transfer_type || result?.final_invoice || result?.move_history) && (
+              <div className="mt-2 text-xs text-left bg-muted p-3 rounded-md w-full space-y-1">
+                <p className="font-medium">Transfer summary:</p>
+                {result?.transfer_type && (
+                  <p className="text-muted-foreground">Type: {String(result.transfer_type).replace(/_/g, " ")}</p>
+                )}
+                {result?.final_invoice && (
                   <p className="text-muted-foreground">
-                    {result.invoiceResult.invoices_generated || 0} invoice(s) generated,{" "}
-                    {result.invoiceResult.invoices_skipped || 0} skipped
+                    {result.final_invoice.invoice_number
+                      ? `Final invoice #${result.final_invoice.invoice_number} created at the old facility.`
+                      : result.final_invoice.invoices_generated != null
+                        ? `${result.final_invoice.invoices_generated} final invoice(s) generated, ${result.final_invoice.invoices_skipped ?? 0} skipped.`
+                        : "Final invoice processed at the old facility."}
                   </p>
                 )}
+                {result?.move_history && <p className="text-muted-foreground">Move recorded in transfer history.</p>}
               </div>
             )}
             <Button onClick={handleClose}>Close</Button>

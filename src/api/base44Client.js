@@ -233,6 +233,22 @@ const FUNCTION_ROUTES = {
     }),
   },
 
+  // transfer_resident(p_resident_id uuid, p_new_bed_id uuid, p_transfer_date date)
+  // returns jsonb. Atomic server-side transfer: closes the old assignment, opens
+  // the new one at p_new_bed_id, frees/occupies beds (with a server-side
+  // double-book guard), generates the final invoice at the old facility, syncs
+  // resident facility/llc, and writes move_history — all in one transaction.
+  // Call site (TransferDialog) reads { success, transfer_type, final_invoice,
+  // move_history, error }.
+  transfer_resident: {
+    rpc: 'transfer_resident',
+    args: (p = {}) => ({
+      p_resident_id: p.resident_id,
+      p_new_bed_id: p.new_bed_id,
+      p_transfer_date: p.transfer_date,
+    }),
+  },
+
   // swap_resident_bed_assignments(p_pairs jsonb, p_dry_run boolean) returns jsonb
   // { results: [...], error }. Same-facility bed swap (NOT a transfer; no billing
   // effect). Call site (SwapBedsModal) sends { pairs:[{resident_a_id,resident_b_id}],
