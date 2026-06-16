@@ -416,6 +416,7 @@ const ENTITY_FIELD_MAP = {
   // schema cache"). Fold the actor into user_email (when not already set) and drop
   // performed_at so the created_at table default supplies the timestamp.
   activity_log: {
+    mapRead: exposeCreatedDate.mapRead,
     mapWrite(data) {
       const out = { ...(data || {}) };
       if ("performed_by" in out) {
