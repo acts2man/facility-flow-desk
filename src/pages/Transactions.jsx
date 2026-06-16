@@ -89,6 +89,7 @@ export default function Transactions() {
   const residentMap  = useMemo(() => Object.fromEntries(residents.map(r => [r.id, r])), [residents]);
   const customerMap  = useMemo(() => Object.fromEntries(customers.map(c => [c.id, c])), [customers]);
   const facilityMap  = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f])), [facilities]);
+  const aliasMap     = useMemo(() => Object.fromEntries(payerAliases.map(a => [a.id, a])), [payerAliases]);
   const llcMap       = useMemo(() => {
     const m = {};
     llcs.forEach(l => { m[l.llc_id || l.id] = l; m[l.id] = l; });
@@ -149,7 +150,13 @@ export default function Transactions() {
         facility_id: inv.facility_id,
         llc_id: inv.llc_id,
         residentName: resident ? `${resident.first_name} ${resident.last_name}` : null,
-        payerName: payer.payerName || customer?.name || inv.payer_name || null,
+        // Resolve payer DIRECTLY from the invoice's own payer_alias_id first, so
+        // invoices on residents with ended/inactive billing profiles still show
+        // their payer (e.g. Vickie Simmons / Deborah Jones MC Recup invoices) —
+        // the billing-profile chain (payer.payerName) returns nothing for ended
+        // profiles. Then fall back to the resident's active-profile payer, the
+        // AccountingCustomer name, the denormalized payer_name, then null.
+        payerName: aliasMap[inv.payer_alias_id]?.alias || payer.payerName || customer?.name || inv.payer_name || null,
         facilityName: facility?.name || null,
         llcName: llc?.name || null,
         reference: inv.number,
@@ -227,7 +234,7 @@ export default function Transactions() {
 
     return [...invoiceRows, ...paymentRows, ...deletionRows]
       .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
-  }, [invoices, payments, auditLogs, residentMap, customerMap, facilityMap, llcMap, resolveResidentPayer]);
+  }, [invoices, payments, auditLogs, residentMap, customerMap, facilityMap, llcMap, resolveResidentPayer, aliasMap]);
 
   // Apply filters only when Run Report is clicked
   const reportRows = useMemo(() => {
