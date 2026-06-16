@@ -25,7 +25,7 @@ const newGroupKey = () => `grp_${++_groupSeq}`;
 
 // Pay now lives per-role on StaffRoleAssignment, not on Staff. These fields
 // seed each role group; the staff-level copy is synced from the primary group.
-const EMPTY_PAY = { pay_rate: "", pay_rate_type: "", pay_frequency: "", pay_cycle_start_date: "" };
+const EMPTY_PAY = { pay_rate: "", pay_rate_type: "", pay_frequency: "", pay_cycle_start_date: "", pay_one_time_date: "" };
 
 const EMPTY = {
   first_name: "", last_name: "", role: "caregiver",
@@ -134,6 +134,7 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
           pay_rate_type: src?.pay_rate_type ?? "",
           pay_frequency: src?.pay_frequency ?? "",
           pay_cycle_start_date: src?.pay_cycle_start_date ?? "",
+          pay_one_time_date: src?.pay_one_time_date ?? "",
         };
       });
       if (!groups.some(g => g.is_primary) && groups[0]) groups[0].is_primary = true;
@@ -150,6 +151,7 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
         pay_rate_type: staff.pay_rate_type ?? "",
         pay_frequency: staff.pay_frequency ?? "",
         pay_cycle_start_date: staff.pay_cycle_start_date ?? "",
+        pay_one_time_date: "",
       }]);
       setLoadedRows([]);
     }
@@ -266,6 +268,7 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
             pay_rate_type: g.pay_rate_type || null,
             pay_frequency: g.pay_frequency || null,
             pay_cycle_start_date: g.pay_cycle_start_date || null,
+            pay_one_time_date: g.pay_one_time_date || null,
           });
         }
       }
@@ -477,7 +480,7 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
                         <Label className="text-xs">Pay Frequency</Label>
                         <Select
                           value={g.pay_frequency || ""}
-                          onValueChange={v => { setGroupPay(g.key, "pay_frequency", v); setGroupPay(g.key, "pay_cycle_start_date", ""); }}
+                          onValueChange={v => { setGroupPay(g.key, "pay_frequency", v); setGroupPay(g.key, "pay_cycle_start_date", ""); setGroupPay(g.key, "pay_one_time_date", ""); }}
                         >
                           <SelectTrigger><SelectValue placeholder="Select frequency..." /></SelectTrigger>
                           <SelectContent>
@@ -506,6 +509,21 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
                         <p className="text-xs text-muted-foreground bg-blue-50 border border-blue-100 rounded p-2">
                           Payments will be issued on the <strong>5th</strong> and <strong>20th</strong> of each month.
                         </p>
+                      )}
+                      {g.pay_frequency === "one_time" && (
+                        <div>
+                          <Label className="text-xs">Payout Date</Label>
+                          <Input
+                            type="date"
+                            value={g.pay_one_time_date || ""}
+                            onChange={e => setGroupPay(g.key, "pay_one_time_date", e.target.value)}
+                          />
+                          {g.pay_one_time_date && (
+                            <p className="text-xs text-muted-foreground mt-1">
+                              A single payment will be issued on this date.
+                            </p>
+                          )}
+                        </div>
                       )}
                     </div>
                   )}
