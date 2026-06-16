@@ -80,6 +80,27 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     enabled: !!residentId && open,
   });
 
+  // Active assignment → facility is the source of truth for placement/LLC
+  // (resident.assigned_facility_id is a denormalized copy that can be stale; CLAUDE.md §3).
+  const { data: activeAssignment } = useQuery({
+    queryKey: ["active-assignment", residentId],
+    queryFn: () => residentId
+      ? base44.entities.Assignment.filter({ resident_id: residentId, status: "active" }).then(a => a?.[0] || null)
+      : null,
+    enabled: !!residentId && open,
+  });
+  const { data: assignmentFacilityId = null } = useQuery({
+    queryKey: ["assignment-facility", activeAssignment?.bed_id],
+    queryFn: async () => {
+      const beds = await base44.entities.Bed.filter({ id: activeAssignment.bed_id });
+      const roomId = beds?.[0]?.room_id;
+      if (!roomId) return null;
+      const rooms = await base44.entities.Room.filter({ id: roomId });
+      return rooms?.[0]?.facility_id || null;
+    },
+    enabled: !!activeAssignment?.bed_id && open,
+  });
+
   // Fetch bank accounts for selected LLC
   const { data: bankAccounts = [] } = useQuery({
     queryKey: ["bank-accounts", llcId],
@@ -111,16 +132,25 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     }
   }, [open]);
 
-  // Auto-populate LLC from resident's assigned facility
+  // Auto-populate LLC from the resident's facility. Source priority:
+  //   active assignment → facility (source of truth)  →  assigned_facility_id (copy).
+  // Resolve LLC via facilityMap (already loaded) first, else a Facility fetch.
+  // Keyed on `open` so reopening repopulates after the reset effect clears it;
+  // `!llcId` guard preserves a value the user typed.
   useEffect(() => {
-    if (residentData?.assigned_facility_id && !llcId) {
-      base44.entities.Facility.filter({ id: residentData.assigned_facility_id }).then(facilities => {
-        if (facilities?.[0]?.llc_id) {
-          setLlcId(facilities[0].llc_id);
-        }
-      });
-    }
-  }, [residentData]);
+    if (!open || llcId) return;
+    const facilityId =
+      assignmentFacilityId ||
+      residentData?.assigned_facility_id ||
+      resident?.assigned_facility_id ||
+      null;
+    if (!facilityId) return;
+    const fromMap = facilityMap[facilityId]?.llc_id;
+    if (fromMap) { setLlcId(fromMap); return; }
+    base44.entities.Facility.filter({ id: facilityId }).then(facilities => {
+      if (facilities?.[0]?.llc_id) setLlcId(facilities[0].llc_id);
+    });
+  }, [open, assignmentFacilityId, residentData, resident, facilityMap, llcId]);
 
   // Auto-suggest GL Code based on selected payer alias
   useEffect(() => {
