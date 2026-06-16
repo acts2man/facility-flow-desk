@@ -58,6 +58,10 @@ export default function CardholdersManagement() {
     cardholders: allCardholders.filter(ch => ch.llc_id === (llc.llc_id || llc.id))
   }));
 
+  // Total cards across every LLC group — sums the same per-group lists shown
+  // below, so it stays accurate as cards are added or removed.
+  const totalCards = cardholdersByLlc.reduce((sum, g) => sum + g.cardholders.length, 0);
+
   // Card form state
   const [cardFormData, setCardFormData] = useState({
     card_last_four: "",
@@ -248,7 +252,7 @@ export default function CardholdersManagement() {
   return (
     <>
       <PageHeader
-        title="Card Holders"
+        title={`Card Holders · ${totalCards} total`}
         description="Manage corporate cards and their notification contacts"
       />
 
