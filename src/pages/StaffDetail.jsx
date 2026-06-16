@@ -62,7 +62,77 @@ export default function StaffDetail() {
     enabled: !!id,
   });
 
+  // 1099 / Payouts YTD — payroll-restricted. Find the staff member's linked
+  // Vendor, then sum this calendar year's payments to it (checks + coded/
+  // reconciled bank transactions), grouped by LLC.
+  const { data: payoutVendor = null } = useQuery({
+    queryKey: ["payout-vendor-for-staff", id],
+    queryFn: () => base44.entities.Vendor.filter({ staff_id: id }, "", 1).then(r => r[0] || null),
+    enabled: !!id && showPayroll,
+  });
+  const { data: payoutChecks = [] } = useQuery({
+    queryKey: ["payout-checks", payoutVendor?.id],
+    queryFn: () => base44.entities.CheckRegister.filter({ vendor_id: payoutVendor.id }),
+    enabled: !!payoutVendor?.id && showPayroll,
+  });
+  const { data: payoutBankTxns = [] } = useQuery({
+    queryKey: ["payout-bank-txns", payoutVendor?.id],
+    // payee_vendor_id may be unpopulated (or absent) until bank rec runs; never
+    // let that break the card — fall back to an empty list on any error.
+    queryFn: () =>
+      base44.entities.BankTransaction
+        .filter({ payee_vendor_id: payoutVendor.id })
+        .catch(() => []),
+    enabled: !!payoutVendor?.id && showPayroll,
+  });
+  const { data: llcs = [] } = useQuery({
+    queryKey: ["llcs"],
+    queryFn: () => base44.entities.LLC.list(),
+    enabled: showPayroll,
+  });
+
   const facility = facilities.find(f => f.id === staff?.assigned_facility_id);
+
+  // Per-LLC YTD payout totals for the linked vendor (current calendar year).
+  // Checks are positive; bank-transaction expense amounts may be negative, so
+  // sum magnitudes. One 1099-NEC is owed per vendor+LLC once YTD >= $600.
+  const currentYear = String(new Date().getFullYear());
+  const llcNameByKey = React.useMemo(() => {
+    const m = {};
+    for (const l of llcs) {
+      if (l.llc_id) m[l.llc_id] = l.name;
+      if (l.id) m[l.id] = l.name;
+    }
+    return m;
+  }, [llcs]);
+  const payoutSummary = React.useMemo(() => {
+    if (!payoutVendor) return { rows: [], grandTotal: 0 };
+    const totals = {}; // llc_id -> YTD paid
+    for (const c of payoutChecks) {
+      if ((c.status || "") === "void") continue;
+      if (!(c.check_date || "").startsWith(currentYear)) continue;
+      const key = c.llc_id || "—";
+      totals[key] = (totals[key] || 0) + Math.abs(Number(c.amount) || 0);
+    }
+    for (const t of payoutBankTxns) {
+      if (!["coded", "reconciled"].includes(t.status)) continue;
+      if (!(t.transaction_date || "").startsWith(currentYear)) continue;
+      const key = t.llc_id || "—";
+      totals[key] = (totals[key] || 0) + Math.abs(Number(t.amount) || 0);
+    }
+    const is1099 = payoutVendor.payee_type === "1099_contractor";
+    const rows = Object.entries(totals)
+      .map(([llcKey, ytd]) => ({
+        llcKey,
+        llcName: llcNameByKey[llcKey] || llcKey,
+        ytd,
+        needs1099: is1099 && ytd >= 600,
+      }))
+      .sort((a, b) => b.ytd - a.ytd);
+    const grandTotal = rows.reduce((sum, r) => sum + r.ytd, 0);
+    return { rows, grandTotal };
+  }, [payoutVendor, payoutChecks, payoutBankTxns, currentYear, llcNameByKey]);
+  const fmtUSD = (n) => `$${Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   // Check whether a Vendor record already exists for this staff member.
   React.useEffect(() => {
@@ -254,6 +324,60 @@ export default function StaffDetail() {
             {roleAssignments.length === 0 && staff.pay_rate && <Row label="Pay Rate" value={`$${staff.pay_rate.toLocaleString()} / ${staff.pay_rate_type || "—"}`} />}
             {roleAssignments.length === 0 && staff.pay_frequency && <Row label="Frequency" value={staff.pay_frequency.replace(/_/g, " ")} />}
             {roleAssignments.length === 0 && staff.pay_cycle_start_date && <Row label="Cycle Start" value={staff.pay_cycle_start_date} />}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* 1099 / Payouts YTD — payroll-restricted; only when a Vendor is linked */}
+      {showPayroll && payoutVendor && (
+        <Card className="mb-4">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-sm text-muted-foreground flex items-center justify-between gap-2">
+              <span>1099 / Payouts YTD ({currentYear})</span>
+              {payoutVendor.payee_type === "1099_contractor" && (
+                <Badge variant="outline" className="text-xs bg-amber-100 text-amber-700">1099 contractor</Badge>
+              )}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="p-0">
+            {payoutSummary.rows.length === 0 ? (
+              <p className="text-sm text-muted-foreground text-center py-6">No payments recorded this year.</p>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>LLC</TableHead>
+                    <TableHead className="text-right">YTD Paid</TableHead>
+                    <TableHead className="text-right">1099?</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {payoutSummary.rows.map(r => (
+                    <TableRow key={r.llcKey}>
+                      <TableCell className="text-sm">{r.llcName}</TableCell>
+                      <TableCell className="text-sm text-right tabular-nums">{fmtUSD(r.ytd)}</TableCell>
+                      <TableCell className="text-right">
+                        {r.needs1099 ? (
+                          <Badge variant="outline" className="text-xs bg-emerald-100 text-emerald-700">Yes</Badge>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                  <TableRow className="border-t-2">
+                    <TableCell className="text-sm font-semibold">Total</TableCell>
+                    <TableCell className="text-sm text-right font-semibold tabular-nums">{fmtUSD(payoutSummary.grandTotal)}</TableCell>
+                    <TableCell />
+                  </TableRow>
+                </TableBody>
+              </Table>
+            )}
+            {payoutVendor.payee_type === "1099_contractor" && (
+              <p className="text-xs text-muted-foreground px-4 py-3">
+                A 1099-NEC is owed per LLC once the vendor's YTD total reaches $600.
+              </p>
+            )}
           </CardContent>
         </Card>
       )}
