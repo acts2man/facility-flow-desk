@@ -106,6 +106,12 @@ const ENTITY_ALIASES = {
   BedLeasePayoutObligation: "bed_lease_payout_obligation",
   // Read-only view: per-month amount owed to a leased home (derived from rates).
   BedLeaseMonthlyOwed: "bed_lease_monthly_owed",
+  // Corporate-card holders + their notification contacts. snakeCase('CardHolder')
+  // yields card_holder correctly (pinned here for parity/self-documentation),
+  // but snakeCase('CardHolderContact') would yield card_holder_contact — the real
+  // table is cardholder_contact (no underscore between card+holder), so pin it.
+  CardHolder: "card_holder",
+  CardHolderContact: "cardholder_contact",
 };
 
 // Resolve a Base44 entity name to its Supabase table: alias first, else snake.
@@ -245,6 +251,15 @@ const KNOWN_TABLES = new Set([
   // list() returns rows instead of short-circuiting to [], and the Add Check /
   // Void buttons' create()/update() stop throwing "not yet migrated".
   "check_register",
+  // Corporate-card holders + their notification contacts (Card Holders page).
+  // Registering these flips isMigrated true so CardholdersManagement's list()
+  // returns rows instead of short-circuiting to [], and the Add Card / Add
+  // Contact create()/update()/delete() calls stop throwing "not yet migrated".
+  // card_holder.facility_ids is a jsonb array and round-trips as a JS array
+  // through the adapter (no mapWrite needed). NOTE: receipt_pending is NOT
+  // registered yet — that table doesn't exist; it's a later step.
+  "card_holder",
+  "cardholder_contact",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
