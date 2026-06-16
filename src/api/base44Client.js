@@ -162,7 +162,7 @@ function today() {
 // present, the invoke path applies it to the backend result BEFORE wrapping it
 // as { data }. Routes without one are wrapped unchanged.
 //
-// Functions intentionally NOT routed (claimInvoiceNumber, dischargeResidentBilling,
+// Functions intentionally NOT routed (claimInvoiceNumber,
 // matchInvoiceToTransaction, runPayeeAutoMatch, simulateRecurringBilling) fall
 // through to the loud-throw below rather than silently no-opping.
 // ---------------------------------------------------------------------------
@@ -246,6 +246,24 @@ const FUNCTION_ROUTES = {
       p_resident_id: p.resident_id,
       p_new_bed_id: p.new_bed_id,
       p_transfer_date: p.transfer_date,
+    }),
+  },
+
+  // discharge_resident(p_resident_id uuid, p_discharge_date date, p_discharge_type
+  // text, p_bill_through date default null, p_reason text default null) returns
+  // jsonb. Atomic discharge: final invoice per billable profile, close the active
+  // assignment, free the bed, deactivate billing profiles, set resident status.
+  // Routed under the legacy invoke name dischargeResidentBilling. Call sites send
+  // { resident_id, discharge_date, discharge_type|new_status, reason? }. Reads
+  // { success, invoices, skipped, beds_freed, profiles_deactivated, status_set, error }.
+  dischargeResidentBilling: {
+    rpc: 'discharge_resident',
+    args: (p = {}) => ({
+      p_resident_id: p.resident_id,
+      p_discharge_date: p.discharge_date,
+      p_discharge_type: p.discharge_type ?? p.discharge_status ?? p.new_status,
+      p_bill_through: p.bill_through ?? null,
+      p_reason: p.reason ?? p.notes ?? null,
     }),
   },
 

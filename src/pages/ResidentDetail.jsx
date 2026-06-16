@@ -125,26 +125,32 @@ export default function ResidentDetail() {
       const dischargeStatus = type || "discharged";
       const prev = resident.status;
 
-      // Deactivate billing first (atomic — throws on failure)
-      const billingRes = await base44.functions.invoke("dischargeResidentBilling", {
+      // Single ATOMIC backend RPC (discharge_resident). It generates the final
+      // invoice per billable profile, closes the active assignment, frees the
+      // bed, deactivates billing profiles, and sets the resident status — all in
+      // one transaction. Replaces the previous non-atomic multi-step client flow.
+      const res = await base44.functions.invoke("dischargeResidentBilling", {
         resident_id: id,
-        new_status: dischargeStatus,
         discharge_date: dischargeDate,
+        discharge_type: dischargeStatus,
+        reason: reason || null,
       });
-      if (!billingRes.data?.success) {
-        throw new Error(billingRes.data?.error || "Failed to deactivate billing profiles.");
-      }
+      const data = res?.data ?? res ?? {};
+      if (data.error) throw new Error(data.error);
+      if (data.success === false) throw new Error(data.message || "Discharge failed.");
 
-      await base44.entities.Resident.update(id, { status: dischargeStatus });
-      await base44.entities.ResidentStatusHistory.create({
-        resident_id: id,
-        previous_status: prev,
-        new_status: dischargeStatus,
-        notes: reason || "Discharged via quick action",
-      });
-      if (activeAssignment) {
-        await base44.entities.Assignment.update(activeAssignment.id, { status: "completed", end_date: dischargeDate });
-        if (activeBed) await base44.entities.Bed.update(activeBed.id, { status: "vacant" });
+      // App-side audit of the transition (the RPC sets status; this records the
+      // previous status + reason in ResidentStatusHistory). Non-blocking so an
+      // audit hiccup can't undo a completed discharge.
+      try {
+        await base44.entities.ResidentStatusHistory.create({
+          resident_id: id,
+          previous_status: prev,
+          new_status: dischargeStatus,
+          notes: reason || "Discharged via quick action",
+        });
+      } catch (histErr) {
+        console.warn("[ResidentDetail] Status-history write failed (non-blocking):", histErr);
       }
 
       // Resolve open verify-new-resident alerts on discharge quick-action.
@@ -165,15 +171,22 @@ export default function ResidentDetail() {
       } catch (resolveErr) {
         console.warn("[ResidentDetail] Verify alert auto-resolve failed (non-blocking):", resolveErr);
       }
+
+      return data;
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
       qc.invalidateQueries({ queryKey: ["residents"] });
       qc.invalidateQueries({ queryKey: ["resident-assignments", id] });
       qc.invalidateQueries({ queryKey: ["all-beds"] });
       qc.invalidateQueries({ queryKey: ["billing-profiles", id] });
       setDischargeOpen(false);
       setDischargeForm({ date: "", type: "discharged", reason: "" });
-      toast({ title: "Resident discharged" });
+      const parts = [];
+      if (Array.isArray(data?.invoices) && data.invoices.length) parts.push(`${data.invoices.length} final invoice(s)`);
+      if (Array.isArray(data?.skipped) && data.skipped.length) parts.push(`${data.skipped.length} skipped`);
+      if (data?.beds_freed) parts.push(`${data.beds_freed} bed(s) freed`);
+      if (data?.profiles_deactivated) parts.push(`${data.profiles_deactivated} profile(s) deactivated`);
+      toast({ title: "Resident discharged", description: parts.length ? parts.join(" · ") : undefined });
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
