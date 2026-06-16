@@ -256,10 +256,15 @@ const KNOWN_TABLES = new Set([
   // returns rows instead of short-circuiting to [], and the Add Card / Add
   // Contact create()/update()/delete() calls stop throwing "not yet migrated".
   // card_holder.facility_ids is a jsonb array and round-trips as a JS array
-  // through the adapter (no mapWrite needed). NOTE: receipt_pending is NOT
-  // registered yet — that table doesn't exist; it's a later step.
+  // through the adapter (no mapWrite needed).
   "card_holder",
   "cardholder_contact",
+  // Receipt requests generated when a card charge is imported (card-charge ->
+  // receipt-request loop). ReceiptPending snake_cases cleanly to receipt_pending,
+  // so no ENTITY_ALIASES entry is needed. Registering it flips isMigrated true so
+  // ReceiptSubmission (by token), the ReceiptsPendingWidget, and the new import
+  // matcher can read/create rows instead of short-circuiting to [] / throwing.
+  "receipt_pending",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to

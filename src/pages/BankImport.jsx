@@ -34,6 +34,7 @@ import {
   buildDedupMap,
   DATE_FORMAT_CHOICES,
 } from "@/lib/csvImport";
+import { handleImportedTransactionForReceipt } from "@/lib/cardReceiptMatch";
 import ManualBankTransactionDialog from "@/components/finance/ManualBankTransactionDialog";
 import { Plus } from "lucide-react";
 
@@ -217,6 +218,14 @@ export default function BankImportPage() {
           skipped.push({ rowIndex: idx, reason: "server_dedup" });
         } else {
           createdCount += 1;
+          // Card-charge -> receipt-request loop. Best-effort; never blocks import.
+          await handleImportedTransactionForReceipt({
+            bank_account_id: bankAccountId,
+            transaction_date: r.row.transaction_date,
+            amount: r.row.amount,
+            description: r.row.description,
+            external_id: r.row.external_id,
+          });
         }
       } catch (err) {
         errors.push({ rowIndex: idx, error: err?.message || "Network error" });
