@@ -146,7 +146,14 @@ export default function Transactions() {
         date: inv.date,
         resident_id: inv.resident_id,
         customer_id: inv.customer_id,
-        payer_alias_id: payer.payerAliasId,
+        // Filter key — prefer the invoice's OWN payer_alias_id so the Payer
+        // filter matches the same payer the column displays. The billing-profile
+        // chain (payer.payerAliasId) returns null for ended/inactive profiles,
+        // which made MC Recup invoices for ended residents (e.g. Vickie Simmons,
+        // Deborah Jones) invisible to the Payer filter even though they display
+        // correctly. Fall back to the profile chain for legacy invoices that
+        // have no payer_alias_id of their own.
+        payer_alias_id: inv.payer_alias_id || payer.payerAliasId,
         facility_id: inv.facility_id,
         llc_id: inv.llc_id,
         residentName: resident ? `${resident.first_name} ${resident.last_name}` : null,
