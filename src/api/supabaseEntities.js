@@ -594,6 +594,18 @@ function makeEntity(supabase, name) {
       return mapReadList(table, created);
     },
 
+    // Insert-or-update rows on a unique conflict target. `onConflict` is a
+    // comma-separated column list matching a unique constraint (e.g.
+    // "staff_id,facility_id,staff_role"). -> Array of upserted records.
+    async upsert(rows, { onConflict } = {}) {
+      if (!isMigrated) refuseWrite();
+      const mapped = (rows || []).map((r) => mapEntityWrite(table, r));
+      let q = supabase.from(table).upsert(mapped, onConflict ? { onConflict } : undefined);
+      const { data: saved, error } = await q.select();
+      if (error) throw error;
+      return mapReadList(table, saved);
+    },
+
     schema() {
       throw new Error("schema() not supported by Supabase adapter");
     },

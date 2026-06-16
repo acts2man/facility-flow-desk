@@ -213,20 +213,26 @@ export default function StaffDetail() {
 
       {roleAssignments.length > 0 && (
         <Card className="mb-4">
-          <CardHeader className="pb-3"><CardTitle className="text-sm text-muted-foreground">Roles by Facility</CardTitle></CardHeader>
+          <CardHeader className="pb-3"><CardTitle className="text-sm text-muted-foreground">Roles & Pay</CardTitle></CardHeader>
           <CardContent className="space-y-2">
             {roleAssignments.map(ra => {
               const fac = facilities.find(f => f.id === ra.facility_id);
               return (
                 <div key={ra.id} className="flex items-center justify-between gap-2 text-sm">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <Badge variant="outline" className={`text-xs ${STAFF_ROLE_COLORS[normalizeStaffRole(ra.staff_role)] || ""}`}>
                       {staffRoleLabel(ra.staff_role)}
                     </Badge>
                     {ra.is_primary && <span className="text-xs text-primary font-medium">(primary)</span>}
                     {ra.status === "inactive" && <span className="text-xs text-muted-foreground">(inactive)</span>}
+                    <span className="text-muted-foreground">@ {fac?.name || ra.facility_id}</span>
                   </div>
-                  <span className="text-muted-foreground">{fac?.name || ra.facility_id}</span>
+                  {showPayroll && (ra.pay_rate || ra.pay_frequency) && (
+                    <span className="text-foreground whitespace-nowrap">
+                      {ra.pay_rate != null && ra.pay_rate !== "" && `$${Number(ra.pay_rate).toLocaleString()} / ${ra.pay_rate_type || "—"}`}
+                      {ra.pay_frequency && <span className="text-muted-foreground"> · {ra.pay_frequency.replace(/_/g, " ")}</span>}
+                    </span>
+                  )}
                 </div>
               );
             })}
@@ -234,15 +240,20 @@ export default function StaffDetail() {
         </Card>
       )}
 
-      {showPayroll && (staff.pay_rate || staff.pay_frequency) && (
+      {/* Tax ID stays at the staff level. Pay moved to per-role rows above;
+          the legacy staff-level pay card only shows for pre-backfill staff
+          that have no role assignments carrying pay. */}
+      {showPayroll && (
+        staff.tax_id_last4 ||
+        (roleAssignments.length === 0 && (staff.pay_rate || staff.pay_frequency))
+      ) && (
         <Card className="mb-4">
-          <CardHeader className="pb-3"><CardTitle className="text-sm text-muted-foreground">Pay Information</CardTitle></CardHeader>
+          <CardHeader className="pb-3"><CardTitle className="text-sm text-muted-foreground">Tax & Pay</CardTitle></CardHeader>
           <CardContent className="space-y-2">
-            {staff.pay_rate && <Row label="Pay Rate" value={`$${staff.pay_rate.toLocaleString()} / ${staff.pay_rate_type || "—"}`} />}
-            {staff.pay_frequency && <Row label="Frequency" value={staff.pay_frequency.replace(/_/g, " ")} />}
-            {staff.pay_cycle_start_date && <Row label="Cycle Start" value={staff.pay_cycle_start_date} />}
-            {staff.pay_one_time_date && <Row label="Payout Date" value={staff.pay_one_time_date} />}
             {staff.tax_id_last4 && <Row label="Tax ID" value={`···-··-${staff.tax_id_last4} (${staff.tax_id_type?.toUpperCase() || "—"})`} />}
+            {roleAssignments.length === 0 && staff.pay_rate && <Row label="Pay Rate" value={`$${staff.pay_rate.toLocaleString()} / ${staff.pay_rate_type || "—"}`} />}
+            {roleAssignments.length === 0 && staff.pay_frequency && <Row label="Frequency" value={staff.pay_frequency.replace(/_/g, " ")} />}
+            {roleAssignments.length === 0 && staff.pay_cycle_start_date && <Row label="Cycle Start" value={staff.pay_cycle_start_date} />}
           </CardContent>
         </Card>
       )}
