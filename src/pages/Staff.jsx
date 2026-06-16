@@ -32,6 +32,28 @@ export default function Staff() {
 
   const { data: staffList = [], isLoading } = useQuery({ queryKey: ["staff"], queryFn: () => base44.entities.Staff.list() });
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
+  const { data: roleAssignments = [] } = useQuery({
+    queryKey: ["staff-role-assignments"],
+    queryFn: () => base44.entities.StaffRoleAssignment.list(),
+  });
+
+  // staff_id -> distinct roles (each flagged primary), so every card can show
+  // all of a person's role chips with the primary highlighted.
+  const rolesByStaff = useMemo(() => {
+    const map = {};
+    for (const ra of roleAssignments) {
+      const bucket = (map[ra.staff_id] ||= new Map());
+      const cur = bucket.get(ra.staff_role);
+      if (!cur || ra.is_primary) bucket.set(ra.staff_role, { staff_role: ra.staff_role, is_primary: cur?.is_primary || !!ra.is_primary });
+    }
+    return Object.fromEntries(
+      Object.entries(map).map(([sid, m]) => {
+        const roles = [...m.values()];
+        roles.sort((a, b) => (b.is_primary ? 1 : 0) - (a.is_primary ? 1 : 0));
+        return [sid, roles];
+      })
+    );
+  }, [roleAssignments]);
   const { data: unassignedContractors = [] } = useQuery({
     queryKey: ["contractors", "unassigned"],
     queryFn: () => base44.entities.Staff.filter({ needs_facility_assignment: true }, undefined, 500),
@@ -193,7 +215,21 @@ export default function Staff() {
                     </Link>
                   </TableCell>
                   <TableCell>
-                    <Badge variant="outline" className={`text-xs ${STAFF_ROLE_COLORS[normalizeStaffRole(s.role)] || ""}`}>{staffRoleLabel(s.role)}</Badge>
+                    {rolesByStaff[s.id]?.length ? (
+                      <div className="flex flex-wrap gap-1">
+                        {rolesByStaff[s.id].map(r => (
+                          <Badge
+                            key={r.staff_role}
+                            variant="outline"
+                            className={`text-xs ${STAFF_ROLE_COLORS[normalizeStaffRole(r.staff_role)] || ""} ${r.is_primary ? "ring-1 ring-primary ring-offset-1 font-semibold" : "opacity-80"}`}
+                          >
+                            {staffRoleLabel(r.staff_role)}
+                          </Badge>
+                        ))}
+                      </div>
+                    ) : (
+                      <Badge variant="outline" className={`text-xs ${STAFF_ROLE_COLORS[normalizeStaffRole(s.role)] || ""}`}>{staffRoleLabel(s.role)}</Badge>
+                    )}
                   </TableCell>
                   <TableCell className="text-sm text-muted-foreground">
                     {s.assigned_facility_ids?.length > 1 ? (

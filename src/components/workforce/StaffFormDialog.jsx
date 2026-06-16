@@ -23,14 +23,16 @@ const SSN_LIKE_TYPES = new Set(["ssn", "itin"]);
 let _groupSeq = 0;
 const newGroupKey = () => `grp_${++_groupSeq}`;
 
+// Pay now lives per-role on StaffRoleAssignment, not on Staff. These fields
+// seed each role group; the staff-level copy is synced from the primary group.
+const EMPTY_PAY = { pay_rate: "", pay_rate_type: "", pay_frequency: "", pay_cycle_start_date: "" };
+
 const EMPTY = {
   first_name: "", last_name: "", role: "caregiver",
   assigned_facility_id: "", assigned_facility_ids: [],
   phone: "", email: "",
   address_street: "", address_city: "", address_state: "", address_zip: "",
   status: "active",
-  pay_rate: "", pay_rate_type: "",
-  pay_frequency: "", pay_cycle_start_date: "", pay_one_time_date: "",
   tax_id_type: "", tax_id_last4: "", tax_id_encrypted: "",
 };
 
@@ -108,7 +110,7 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
   useEffect(() => {
     if (!open) return;
     if (!staff) {
-      setRoleGroups([{ key: newGroupKey(), staff_role: "caregiver", facility_ids: [], is_primary: true }]);
+      setRoleGroups([{ key: newGroupKey(), staff_role: "caregiver", facility_ids: [], is_primary: true, ...EMPTY_PAY }]);
       setLoadedRows([]);
       return;
     }
@@ -119,19 +121,36 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
         (byRole[r.staff_role] ||= []).push(r);
         if (r.is_primary) primaryRole = r.staff_role;
       }
-      const groups = Object.entries(byRole).map(([role, rows]) => ({
-        key: newGroupKey(),
-        staff_role: role,
-        facility_ids: rows.map(x => x.facility_id),
-        is_primary: role === primaryRole,
-      }));
+      const groups = Object.entries(byRole).map(([role, rows]) => {
+        // Pay lives per (staff, role): rows for the same role share one pay set.
+        // Prefer the primary row's values, else the first row's.
+        const src = rows.find(x => x.is_primary) || rows[0];
+        return {
+          key: newGroupKey(),
+          staff_role: role,
+          facility_ids: rows.map(x => x.facility_id),
+          is_primary: role === primaryRole,
+          pay_rate: src?.pay_rate ?? "",
+          pay_rate_type: src?.pay_rate_type ?? "",
+          pay_frequency: src?.pay_frequency ?? "",
+          pay_cycle_start_date: src?.pay_cycle_start_date ?? "",
+        };
+      });
       if (!groups.some(g => g.is_primary) && groups[0]) groups[0].is_primary = true;
       setRoleGroups(groups);
       setLoadedRows(existingRoleRows);
     } else {
+      // Pre-backfill staff: seed the single role from legacy Staff fields,
+      // including the legacy staff-level pay so it isn't lost on first save.
       const seededRole = normalizeStaffRole(staff.role) || "caregiver";
       const facIds = staff.assigned_facility_id ? [staff.assigned_facility_id] : [];
-      setRoleGroups([{ key: newGroupKey(), staff_role: seededRole, facility_ids: facIds, is_primary: true }]);
+      setRoleGroups([{
+        key: newGroupKey(), staff_role: seededRole, facility_ids: facIds, is_primary: true,
+        pay_rate: staff.pay_rate ?? "",
+        pay_rate_type: staff.pay_rate_type ?? "",
+        pay_frequency: staff.pay_frequency ?? "",
+        pay_cycle_start_date: staff.pay_cycle_start_date ?? "",
+      }]);
       setLoadedRows([]);
     }
   }, [open, staff, rowsKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -144,6 +163,9 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
 
   const setGroupRole = (key, role) =>
     setRoleGroups(gs => gs.map(g => (g.key === key ? { ...g, staff_role: role } : g)));
+
+  const setGroupPay = (key, field, value) =>
+    setRoleGroups(gs => gs.map(g => (g.key === key ? { ...g, [field]: value } : g)));
 
   const toggleGroupFacility = (key, facilityId) =>
     setRoleGroups(gs => gs.map(g => {
@@ -158,7 +180,7 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
   const addGroup = () => {
     const used = new Set(roleGroups.map(g => g.staff_role));
     const nextRole = (STAFF_ROLE_OPTIONS.find(o => !used.has(o.value)) || STAFF_ROLE_OPTIONS[0]).value;
-    setRoleGroups(gs => [...gs, { key: newGroupKey(), staff_role: nextRole, facility_ids: [], is_primary: gs.length === 0 }]);
+    setRoleGroups(gs => [...gs, { key: newGroupKey(), staff_role: nextRole, facility_ids: [], is_primary: gs.length === 0, ...EMPTY_PAY }]);
   };
 
   const removeGroup = (key) =>
@@ -203,6 +225,12 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
       payload.role = primaryGroup?.staff_role || payload.role;
       payload.assigned_facility_id = primaryFacilityId;
       payload.assigned_facility_ids = allFacilityIds;
+      // Pay lives per-role on StaffRoleAssignment now; keep the staff-level copy
+      // as a convenience mirror of the primary role (legacy readers/imports).
+      payload.pay_rate = primaryGroup?.pay_rate === "" ? null : (primaryGroup?.pay_rate ?? null);
+      payload.pay_rate_type = primaryGroup?.pay_rate_type || null;
+      payload.pay_frequency = primaryGroup?.pay_frequency || null;
+      payload.pay_cycle_start_date = primaryGroup?.pay_cycle_start_date || null;
 
       const saved = staff
         ? await base44.entities.Staff.update(staff.id, payload)
@@ -222,46 +250,46 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
         }
       }
 
-      // Diff role groups -> one StaffRoleAssignment row per (group, facility).
+      // Expand role groups -> one StaffRoleAssignment row per (group, facility).
+      // Each role's pay is written to every facility row for that role.
+      const ckey = (facility_id, staff_role) => `${facility_id}::${staff_role}`;
       const desired = [];
       for (const g of roleGroups) {
         for (const fid of g.facility_ids) {
           desired.push({
+            staff_id: staffId,
             facility_id: fid,
             staff_role: g.staff_role,
             is_primary: g === primaryGroup && fid === primaryFacilityId,
             status: "active",
+            pay_rate: g.pay_rate === "" ? null : (g.pay_rate ?? null),
+            pay_rate_type: g.pay_rate_type || null,
+            pay_frequency: g.pay_frequency || null,
+            pay_cycle_start_date: g.pay_cycle_start_date || null,
           });
         }
       }
-      const byFacility = new Map(loadedRows.map(r => [r.facility_id, r]));
-      const desiredFacilities = new Set(desired.map(d => d.facility_id));
+      const desiredKeys = new Set(desired.map(d => ckey(d.facility_id, d.staff_role)));
       const roleErrors = [];
 
-      for (const d of desired) {
-        const ex = byFacility.get(d.facility_id);
+      // Upsert on the unique (staff_id, facility_id, staff_role) constraint so
+      // existing rows are updated in place and no duplicates can be created.
+      if (desired.length) {
         try {
-          if (!ex) {
-            await base44.entities.StaffRoleAssignment.create({ staff_id: staffId, ...d });
-          } else if (
-            ex.staff_role !== d.staff_role ||
-            !!ex.is_primary !== d.is_primary ||
-            (ex.status || "active") !== d.status
-          ) {
-            await base44.entities.StaffRoleAssignment.update(ex.id, {
-              staff_role: d.staff_role, is_primary: d.is_primary, status: d.status,
-            });
-          }
+          await base44.entities.StaffRoleAssignment.upsert(desired, {
+            onConflict: "staff_id,facility_id,staff_role",
+          });
         } catch (err) {
-          roleErrors.push(`${d.facility_id}: ${err.message}`);
+          roleErrors.push(`upsert: ${err.message}`);
         }
       }
+      // Remove rows whose (facility, role) pair is no longer selected.
       for (const r of loadedRows) {
-        if (!desiredFacilities.has(r.facility_id)) {
+        if (!desiredKeys.has(ckey(r.facility_id, r.staff_role))) {
           try {
             await base44.entities.StaffRoleAssignment.delete(r.id);
           } catch (err) {
-            roleErrors.push(`delete ${r.facility_id}: ${err.message}`);
+            roleErrors.push(`delete ${r.facility_id}/${r.staff_role}: ${err.message}`);
           }
         }
       }
@@ -413,6 +441,74 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
                       })}
                     </div>
                   </div>
+
+                  {/* Pay Rate & Schedule — per role, payroll-restricted */}
+                  {showPayroll && (
+                    <div className="border-t pt-3 space-y-3">
+                      <p className="text-xs font-semibold text-muted-foreground">Pay Rate &amp; Schedule</p>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <Label className="text-xs">Rate Amount</Label>
+                          <div className="relative">
+                            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground text-sm">$</span>
+                            <Input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              className="pl-6"
+                              value={g.pay_rate ?? ""}
+                              onChange={e => setGroupPay(g.key, "pay_rate", e.target.value ? parseFloat(e.target.value) : "")}
+                              placeholder="0.00"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <Label className="text-xs">Rate Type</Label>
+                          <Select value={g.pay_rate_type || ""} onValueChange={v => setGroupPay(g.key, "pay_rate_type", v)}>
+                            <SelectTrigger><SelectValue placeholder="Select..." /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="daily">Daily</SelectItem>
+                              <SelectItem value="monthly">Monthly</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      </div>
+                      <div>
+                        <Label className="text-xs">Pay Frequency</Label>
+                        <Select
+                          value={g.pay_frequency || ""}
+                          onValueChange={v => { setGroupPay(g.key, "pay_frequency", v); setGroupPay(g.key, "pay_cycle_start_date", ""); }}
+                        >
+                          <SelectTrigger><SelectValue placeholder="Select frequency..." /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="biweekly">Bi-Weekly — every 2 weeks</SelectItem>
+                            <SelectItem value="semimonthly">Semi-Monthly — 5th &amp; 20th of each month</SelectItem>
+                            <SelectItem value="one_time">One-Time Payment — single disbursement</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      {g.pay_frequency === "biweekly" && (
+                        <div>
+                          <Label className="text-xs">First Pay Cycle Start Date</Label>
+                          <Input
+                            type="date"
+                            value={g.pay_cycle_start_date || ""}
+                            onChange={e => setGroupPay(g.key, "pay_cycle_start_date", e.target.value)}
+                          />
+                          {g.pay_cycle_start_date && (
+                            <p className="text-xs text-muted-foreground mt-1">
+                              Pay cycles will run every 2 weeks from this date.
+                            </p>
+                          )}
+                        </div>
+                      )}
+                      {g.pay_frequency === "semimonthly" && (
+                        <p className="text-xs text-muted-foreground bg-blue-50 border border-blue-100 rounded p-2">
+                          Payments will be issued on the <strong>5th</strong> and <strong>20th</strong> of each month.
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -452,79 +548,6 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
               </div>
             </div>
           </div>
-
-          {/* Pay Rate — payroll-restricted */}
-          {showPayroll && <div className="border rounded-lg p-4 space-y-3">
-            <p className="text-sm font-semibold">Pay Rate & Schedule</p>
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <Label>Rate Amount</Label>
-                <div className="relative">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground text-sm">$</span>
-                  <Input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    className="pl-6"
-                    value={form.pay_rate || ""}
-                    onChange={e => f("pay_rate")(e.target.value ? parseFloat(e.target.value) : "")}
-                    placeholder="0.00"
-                  />
-                </div>
-              </div>
-              <div>
-                <Label>Rate Type</Label>
-                <Select value={form.pay_rate_type || ""} onValueChange={f("pay_rate_type")}>
-                  <SelectTrigger><SelectValue placeholder="Select..." /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="daily">Daily</SelectItem>
-                    <SelectItem value="monthly">Monthly</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-            <div>
-              <Label>Pay Frequency</Label>
-              <Select value={form.pay_frequency || ""} onValueChange={v => { f("pay_frequency")(v); f("pay_cycle_start_date")(""); f("pay_one_time_date")(""); }}>
-                <SelectTrigger><SelectValue placeholder="Select frequency..." /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="biweekly">Bi-Weekly — every 2 weeks</SelectItem>
-                  <SelectItem value="semimonthly">Semi-Monthly — 5th &amp; 20th of each month</SelectItem>
-                  <SelectItem value="one_time">One-Time Payment — single disbursement</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            {form.pay_frequency === "biweekly" && (
-              <div>
-                <Label>First Pay Cycle Start Date</Label>
-                <Input
-                  type="date"
-                  value={form.pay_cycle_start_date || ""}
-                  onChange={e => f("pay_cycle_start_date")(e.target.value)}
-                />
-                {form.pay_cycle_start_date && (
-                  <p className="text-xs text-muted-foreground mt-1">
-                    Pay cycles will run every 2 weeks from this date.
-                  </p>
-                )}
-              </div>
-            )}
-            {form.pay_frequency === "semimonthly" && (
-              <p className="text-xs text-muted-foreground bg-blue-50 border border-blue-100 rounded p-2">
-                Payments will be issued on the <strong>5th</strong> and <strong>20th</strong> of each month.
-              </p>
-            )}
-            {form.pay_frequency === "one_time" && (
-              <div>
-                <Label>Scheduled Payout Date</Label>
-                <Input
-                  type="date"
-                  value={form.pay_one_time_date || ""}
-                  onChange={e => f("pay_one_time_date")(e.target.value)}
-                />
-              </div>
-            )}
-          </div>}
 
           {/* Tax ID Section — payroll-restricted */}
           {showPayroll && <div className="border rounded-lg p-4 space-y-3 bg-amber-50/50 border-amber-200">
