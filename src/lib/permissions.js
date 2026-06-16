@@ -215,6 +215,7 @@ export const ROLE_NAV_ACCESS = {
     "/bank-accounts",
     "/bank-connections",
     "/cardholders",
+    "/receipts-review",
     "/daily-operations",
     "/reports",
     "/collector-performance",
@@ -423,6 +424,7 @@ const TAB_ACCESS_PATHS = {
     "/bank-accounts",
     "/bank-connections",
     "/cardholders",
+    "/receipts-review",
   ],
   "Compliance": [
     "/compliance-reports",

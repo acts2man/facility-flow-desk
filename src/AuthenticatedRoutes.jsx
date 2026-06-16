@@ -89,6 +89,7 @@ import BackfillPlanning from '@/pages/BackfillPlanning';
 import ResidentTransfers from '@/pages/ResidentTransfers';
 import Transactions from '@/pages/Transactions';
 import ExpenseCoding from '@/pages/ExpenseCoding';
+import ReceiptsReview from '@/pages/ReceiptsReview';
 import MobileExpenseCoding from '@/pages/MobileExpenseCoding';
 import MobilePendingApprovals from '@/pages/MobilePendingApprovals';
 import MobilePostPayment from '@/pages/MobilePostPayment';
@@ -387,6 +388,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/post-payment" element={<MobilePostPayment />} />
         <Route path="/residents/:id/statement" element={<MobileResidentStatement />} />
         <Route path="/coded-transactions" element={<CodedTransactions />} />
+        <Route path="/receipts-review" element={<ReceiptsReview />} />
         <Route path="/expense-categories" element={<ExpenseCategoryManagement />} />
         <Route path="/vendor-rules" element={<VendorRulesPage />} />
         <Route path="/check-register" element={<CheckRegister />} />

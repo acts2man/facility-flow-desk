@@ -45,7 +45,7 @@ function NotesDialog({ isOpen, notes, onClose, onSave }) {
   );
 }
 
-function AllocationRow({ alloc, categories, facilities, residents, staff, onChange, onRemove }) {
+export function AllocationRow({ alloc, categories, facilities, residents, staff, onChange, onRemove }) {
   const [notesDialogOpen, setNotesDialogOpen] = useState(false);
   const selectedFacility = facilities.find(f => f.id === alloc.facility_id);
   const sortedFacilities = [...facilities].sort((a, b) => a.name.localeCompare(b.name));
