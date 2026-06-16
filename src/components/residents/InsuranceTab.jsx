@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
@@ -13,6 +13,7 @@ import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/use-toast";
 import { Plus, Pencil, Trash2, CheckCircle2, RefreshCw, Workflow, PlayCircle, ShieldOff, ShieldCheck } from "lucide-react";
 import CoverageLapseDialog from "@/components/insurance/CoverageLapseDialog";
+import { aliasForProfile, isMasterCare } from "@/lib/payerCanonical";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { format } from "date-fns";
 import SSNField from "@/components/security/SSNField";
@@ -81,7 +82,21 @@ export default function InsuranceTab({ residentId, resident }) {
     queryFn: () => base44.entities.CoverageLapseEvent.filter({ resident_id: residentId }, "-lapse_start_date"),
     enabled: !!residentId,
   });
+  const { data: payerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases"],
+    queryFn: () => base44.entities.PayerAlias.list(),
+  });
   const openLapse = lapseEvents.find(e => e.status === "open") || null;
+
+  // Coverage-lapse is a MasterCare mechanism: only offer "Mark Coverage Lapsed"
+  // when the resident has a MasterCare billing profile (alias canonical/name
+  // contains "mastercare"), active or not.
+  const isMCResident = useMemo(() => billingProfiles.some(p => {
+    const alias = aliasForProfile(p, payerAliases);
+    if (isMasterCare(alias)) return true;
+    const hay = `${alias?.alias || p.payer_name || ""} ${p.payer_type || ""}`.toLowerCase();
+    return hay.includes("mastercare");
+  }), [billingProfiles, payerAliases]);
   const [coverageDialogOpen, setCoverageDialogOpen] = useState(false);
   const [coverageMode, setCoverageMode] = useState("lapse"); // "lapse" | "reestablish"
 
@@ -292,12 +307,12 @@ export default function InsuranceTab({ residentId, resident }) {
                 onClick={() => { setCoverageMode("reestablish"); setCoverageDialogOpen(true); }}>
                 <ShieldCheck className="w-4 h-4 mr-1.5" />Mark Re-established
               </Button>
-            ) : (
+            ) : isMCResident ? (
               <Button size="sm" variant="outline" className="border-amber-400 text-amber-700 hover:bg-amber-50"
                 onClick={() => { setCoverageMode("lapse"); setCoverageDialogOpen(true); }}>
                 <ShieldOff className="w-4 h-4 mr-1.5" />Mark Coverage Lapsed
               </Button>
-            )}
+            ) : null}
           </div>
         )}
       </div>
