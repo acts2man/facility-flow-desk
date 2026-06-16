@@ -56,27 +56,37 @@ export async function findInsertedBankTransaction({ bank_account_id, transaction
   return rows[0];
 }
 
-function buildEmail({ contactName, amountStr, merchant, dateStr, link }) {
-  const greeting = contactName ? `Hi ${contactName},` : "Hi,";
+// Builds the subject + text/HTML bodies for the receipt-request ping. Each
+// email is sent in the voice of the card's own LLC (llcName) — the from-name
+// and sign-off — so it doesn't read as a generic SSC message.
+function buildEmail({ contactName, amount, merchant, dateStr, cardLast4, link, llcName }) {
+  const name = contactName || "there";
+  const subject = `Action needed: code your $${amount} charge at ${merchant}`;
   const text =
-    `${greeting}\n\n` +
-    `We need a receipt for a recent card charge:\n\n` +
-    `Amount: ${amountStr}\n` +
-    `Merchant: ${merchant}\n` +
-    (dateStr ? `Date: ${dateStr}\n` : "") +
-    `\nPlease upload your receipt and code the charge here:\n${link}\n\n` +
-    `Please submit within 24 hours. Thank you.`;
+    `Hi ${name},\n\n` +
+    `We've got a new charge to account for:\n\n` +
+    `  • Amount: $${amount}\n` +
+    `  • Where: ${merchant}\n` +
+    `  • Date: ${dateStr}\n` +
+    `  • Card: ending ${cardLast4}\n\n` +
+    `When you have a moment, tap below to upload the receipt and tell us which home and category it belongs to:\n` +
+    `${link}\n\n` +
+    `Please try to do this within 24 hours — it keeps everything reconciled and saves a follow-up. Appreciate you!\n\n` +
+    `— ${llcName}`;
   const body_html =
-    `<p>${greeting}</p>` +
-    `<p>We need a receipt for a recent card charge:</p>` +
+    `<p>Hi ${name},</p>` +
+    `<p>We've got a new charge to account for:</p>` +
     `<ul>` +
-    `<li><strong>Amount:</strong> ${amountStr}</li>` +
-    `<li><strong>Merchant:</strong> ${merchant}</li>` +
-    (dateStr ? `<li><strong>Date:</strong> ${dateStr}</li>` : "") +
+    `<li><strong>Amount:</strong> $${amount}</li>` +
+    `<li><strong>Where:</strong> ${merchant}</li>` +
+    `<li><strong>Date:</strong> ${dateStr}</li>` +
+    `<li><strong>Card:</strong> ending ${cardLast4}</li>` +
     `</ul>` +
+    `<p>When you have a moment, tap below to upload the receipt and tell us which home and category it belongs to:</p>` +
     `<p><a href="${link}">Upload your receipt &amp; code the charge</a></p>` +
-    `<p style="color:#64748b;font-size:12px">Please submit within 24 hours. Thank you.</p>`;
-  return { text, body_html };
+    `<p>Please try to do this within 24 hours — it keeps everything reconciled and saves a follow-up. Appreciate you!</p>` +
+    `<p>— ${llcName}</p>`;
+  return { subject, text, body_html };
 }
 
 /**
@@ -147,19 +157,35 @@ export async function maybeCreateReceiptRequest(txn) {
         : "https://sacseniorcarecrm.com";
       const link = `${origin}/submit-receipt/${token}`;
       const dept = DEPARTMENT_EMAIL_CONFIG.accounting;
-      const amountStr = `$${Math.abs(amount).toFixed(2)}`;
+      // Resolve the card's LLC display name (e.g. "Legacy Lane Senior Living LLC").
+      // llc_id is the canonical LLC code stored on the card/txn (matches LLC.llc_id);
+      // fall back to a uuid-id match. Used as both the from-name and the sign-off.
+      let llcName = "";
+      if (llc_id) {
+        const byCode = await base44.entities.LLC.filter({ llc_id }).catch(() => []);
+        const llcRow = byCode[0] || (await base44.entities.LLC.filter({ id: llc_id }).catch(() => []))[0];
+        llcName = llcRow?.name || "";
+      }
+      const fromDisplayName = llcName || dept.display_name;
+      const amountNum = Math.abs(amount).toFixed(2);
       const merchant = txn.vendor_name || txn.description || "a recent charge";
-      const subject = `Receipt needed: ${amountStr} at ${merchant}`;
+      const dateStr = txn.transaction_date || "—";
       for (const c of emailContacts) {
-        const { text, body_html } = buildEmail({
-          contactName: c.name, amountStr, merchant, dateStr: txn.transaction_date, link,
+        const { subject, text, body_html } = buildEmail({
+          contactName: c.name,
+          amount: amountNum,
+          merchant,
+          dateStr,
+          cardLast4: last4,
+          link,
+          llcName: fromDisplayName,
         });
         try {
           await base44.functions.invoke("crmSendMessage", {
             type: "email",
             to_email: c.email,
             from_email: dept.public_email,
-            from_display_name: dept.display_name,
+            from_display_name: fromDisplayName,
             reply_to_email: dept.reply_to_email,
             contact_name: c.name || undefined,
             subject,
