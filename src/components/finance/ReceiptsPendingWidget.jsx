@@ -85,7 +85,11 @@ export default function ReceiptsPendingWidget() {
               const cardholder = cardholderMap[r.cardholder_id];
               const isOverdue = new Date(r.due_date) < now;
               return (
-                <div key={r.id} className={`text-xs p-2 rounded border ${isOverdue ? "border-red-200 bg-red-50" : "border-amber-200 bg-amber-50"}`}>
+                <Link
+                  key={r.id}
+                  to="/receipts-review"
+                  className={`block text-xs p-2 rounded border hover:ring-1 hover:ring-primary/40 transition ${isOverdue ? "border-red-200 bg-red-50" : "border-amber-200 bg-amber-50"}`}
+                >
                   <div className="flex justify-between items-start">
                     <div>
                       <p className="font-medium">{cardholder?.name || "Unknown"}</p>
@@ -96,14 +100,14 @@ export default function ReceiptsPendingWidget() {
                   <p className={`text-xs mt-1 ${isOverdue ? "text-red-700" : "text-amber-700"}`}>
                     Due: {new Date(r.due_date).toLocaleDateString()}
                   </p>
-                </div>
+                </Link>
               );
             })}
           </div>
         )}
 
-        <Link 
-          to="/cardholders" 
+        <Link
+          to="/receipts-review"
           className="flex items-center justify-between text-xs text-primary hover:text-primary/80 pt-2"
         >
           View all receipts <ChevronRight className="w-3 h-3" />

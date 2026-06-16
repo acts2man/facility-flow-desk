@@ -93,6 +93,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Finance", label: "Reconciliation",     path: "/transaction-reconciliation", icon: Receipt },
   { group: "Finance", label: "GL Coding",          path: "/finance-gl",             icon: FileText },
   { group: "Finance", label: "Financial Reports",  path: "/finance-reports",        icon: BarChart2 },
+  { group: "Finance", label: "Receipts Review",    path: "/receipts-review",        icon: FileText },
   { group: "Finance", label: "Coded Transactions", path: "/coded-transactions",     icon: CheckCircle },
   { group: "Finance", label: "Expense Categories", path: "/expense-categories",     icon: DollarSign },
   { group: "Finance", label: "Vendor Rules",       path: "/vendor-rules",           icon: Zap },
