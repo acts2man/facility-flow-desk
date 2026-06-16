@@ -1,0 +1,201 @@
+/**
+ * Card-charge -> receipt-request loop.
+ *
+ * When a bank transaction is imported whose description carries a "CARD ####"
+ * tail, match the last-4 to a CardHolder, open a ReceiptPending request, and
+ * email the card's contacts a link to upload the receipt + pick a GL code.
+ *
+ * Why a re-fetch step: the import RPC (ingest_bank_transactions, wrapped as
+ * importBankTransaction) returns only counts ({ inserted, skipped_dupes,
+ * import_batch_id }) — NOT the inserted row's id. So callers locate the row by
+ * its dedup fingerprint (account + date + amount, disambiguated by external_id
+ * or description) before running the matcher.
+ *
+ * Pings go through crmSendMessage (the one outbound sender), so the server-side
+ * TEST_MODE sandbox applies automatically — never add a separate Resend call.
+ *
+ * Everything here is best-effort: a failure to match or ping must NEVER break
+ * the bank import. Call sites await it but it swallows its own errors.
+ */
+
+import { base44 } from "@/api/base44Client";
+import { DEPARTMENT_EMAIL_CONFIG } from "@/lib/departmentEmailConfig";
+
+const CARD_RE = /CARD\s+(\d{4})/i;
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+const normalizeDesc = (s) => (s || "").toString().toLowerCase().replace(/\s+/g, " ").trim();
+
+/** Extract the 4-digit card tail from a transaction description, or null. */
+export function parseCardLast4(description) {
+  const m = CARD_RE.exec(description || "");
+  return m ? m[1] : null;
+}
+
+/**
+ * Locate the row importBankTransaction just inserted. The RPC returns no id, so
+ * re-find by the same fingerprint the server dedups on: (bank_account_id,
+ * transaction_date, amount), then prefer an external_id or description match,
+ * newest first. Returns the row or null.
+ */
+export async function findInsertedBankTransaction({ bank_account_id, transaction_date, amount, external_id, description }) {
+  if (!bank_account_id || !transaction_date || amount == null) return null;
+  const rows = await base44.entities.BankTransaction
+    .filter({ bank_account_id, transaction_date, amount }, "-created_date", 50)
+    .catch(() => []);
+  if (!rows.length) return null;
+  if (external_id) {
+    const byExt = rows.find((r) => r.external_id && r.external_id === external_id);
+    if (byExt) return byExt;
+  }
+  if (description) {
+    const target = normalizeDesc(description);
+    const byDesc = rows.find((r) => normalizeDesc(r.description) === target);
+    if (byDesc) return byDesc;
+  }
+  return rows[0];
+}
+
+function buildEmail({ contactName, amountStr, merchant, dateStr, link }) {
+  const greeting = contactName ? `Hi ${contactName},` : "Hi,";
+  const text =
+    `${greeting}\n\n` +
+    `We need a receipt for a recent card charge:\n\n` +
+    `Amount: ${amountStr}\n` +
+    `Merchant: ${merchant}\n` +
+    (dateStr ? `Date: ${dateStr}\n` : "") +
+    `\nPlease upload your receipt and code the charge here:\n${link}\n\n` +
+    `Please submit within 24 hours. Thank you.`;
+  const body_html =
+    `<p>${greeting}</p>` +
+    `<p>We need a receipt for a recent card charge:</p>` +
+    `<ul>` +
+    `<li><strong>Amount:</strong> ${amountStr}</li>` +
+    `<li><strong>Merchant:</strong> ${merchant}</li>` +
+    (dateStr ? `<li><strong>Date:</strong> ${dateStr}</li>` : "") +
+    `</ul>` +
+    `<p><a href="${link}">Upload your receipt &amp; code the charge</a></p>` +
+    `<p style="color:#64748b;font-size:12px">Please submit within 24 hours. Thank you.</p>`;
+  return { text, body_html };
+}
+
+/**
+ * Given an inserted bank_transaction row, create a ReceiptPending + ping the
+ * card's contacts when the charge is an outflow on a known card.
+ * Returns a small result object; never throws.
+ */
+export async function maybeCreateReceiptRequest(txn) {
+  try {
+    if (!txn || !txn.id) return { matched: false, reason: "no_txn" };
+
+    // Only charges (outflows) need a receipt; deposits/refunds don't.
+    const amount = Number(txn.amount);
+    if (!(amount < 0)) return { matched: false, reason: "not_outflow" };
+
+    const last4 = parseCardLast4(txn.description);
+    if (!last4) return { matched: false, reason: "no_card_in_description" };
+
+    // Idempotency: never open a second request for the same charge.
+    const existing = await base44.entities.ReceiptPending
+      .filter({ bank_transaction_id: txn.id }, "", 1)
+      .catch(() => []);
+    if (existing.length) return { matched: false, reason: "already_exists" };
+
+    // Match a card holder by last-4; prefer one in the transaction's LLC.
+    const cards = await base44.entities.CardHolder.filter({ card_last_four: last4 }).catch(() => []);
+    const active = cards.filter((c) => c.active !== false);
+    const pool = active.length ? active : cards;
+    if (!pool.length) return { matched: false, reason: "no_card_holder", last4 };
+    const card = (txn.llc_id && pool.find((c) => c.llc_id === txn.llc_id)) || pool[0];
+
+    // Backfill card_last_four on the txn if the import path didn't persist it.
+    if (!txn.card_last_four) {
+      await base44.entities.BankTransaction.update(txn.id, { card_last_four: last4 }).catch(() => {});
+    }
+
+    const llc_id = txn.llc_id || card.llc_id || null;
+    const facility_id = txn.facility_id || (Array.isArray(card.facility_ids) ? card.facility_ids[0] : null) || null;
+    const token =
+      (typeof crypto !== "undefined" && crypto.randomUUID && crypto.randomUUID()) ||
+      `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+    // Email-enabled contacts on the card.
+    const contacts = await base44.entities.CardHolderContact.filter({ cardholder_id: card.id }).catch(() => []);
+    const emailContacts = contacts.filter((c) => c.active !== false && c.notification_email && c.email);
+    const primaryContact = emailContacts[0] || null;
+
+    const record = await base44.entities.ReceiptPending.create({
+      submission_token: token,
+      status: "pending",
+      bank_transaction_id: txn.id,
+      cardholder_id: card.id,
+      cardholder_contact_id: primaryContact?.id || null,
+      llc_id,
+      facility_id,
+      amount: Math.abs(amount),
+      vendor_name: txn.vendor_name || null,
+      transaction_date: txn.transaction_date || null,
+      due_date: new Date(Date.now() + ONE_DAY_MS).toISOString(),
+    });
+
+    // Ping each contact. crmSendMessage carries the TEST_MODE sandbox; a send
+    // failure must not undo the request we just created.
+    let notified = 0;
+    if (emailContacts.length) {
+      const origin = typeof window !== "undefined" && window.location?.origin
+        ? window.location.origin
+        : "https://sacseniorcarecrm.com";
+      const link = `${origin}/submit-receipt/${token}`;
+      const dept = DEPARTMENT_EMAIL_CONFIG.accounting;
+      const amountStr = `$${Math.abs(amount).toFixed(2)}`;
+      const merchant = txn.vendor_name || txn.description || "a recent charge";
+      const subject = `Receipt needed: ${amountStr} at ${merchant}`;
+      for (const c of emailContacts) {
+        const { text, body_html } = buildEmail({
+          contactName: c.name, amountStr, merchant, dateStr: txn.transaction_date, link,
+        });
+        try {
+          await base44.functions.invoke("crmSendMessage", {
+            type: "email",
+            to_email: c.email,
+            from_email: dept.public_email,
+            from_display_name: dept.display_name,
+            reply_to_email: dept.reply_to_email,
+            contact_name: c.name || undefined,
+            subject,
+            text,
+            body_html,
+          });
+          notified += 1;
+        } catch (err) {
+          console.warn("[cardReceiptMatch] ping failed", err?.message);
+        }
+      }
+    }
+
+    if (notified > 0) {
+      await base44.entities.ReceiptPending.update(record.id, { notified_at: new Date().toISOString() }).catch(() => {});
+    }
+
+    return { matched: true, receiptId: record.id, cardId: card.id, notified, last4 };
+  } catch (err) {
+    console.warn("[cardReceiptMatch] maybeCreateReceiptRequest error", err?.message);
+    return { matched: false, error: err?.message };
+  }
+}
+
+/**
+ * Convenience for import call sites: locate the freshly-inserted row from the
+ * payload that was sent to importBankTransaction, then run the matcher. Never
+ * throws — safe to await inside an import loop.
+ */
+export async function handleImportedTransactionForReceipt(payload) {
+  try {
+    const txn = await findInsertedBankTransaction(payload);
+    if (!txn) return { matched: false, reason: "row_not_found" };
+    return await maybeCreateReceiptRequest(txn);
+  } catch (err) {
+    console.warn("[cardReceiptMatch] handleImportedTransactionForReceipt error", err?.message);
+    return { matched: false, error: err?.message };
+  }
+}

@@ -30,6 +30,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { useToast } from "@/components/ui/use-toast";
 import { ArrowDownToLine, ArrowUpFromLine, AlertCircle, Loader2 } from "lucide-react";
+import { handleImportedTransactionForReceipt } from "@/lib/cardReceiptMatch";
 
 /**
  * Props:
@@ -111,6 +112,17 @@ export default function ManualBankTransactionDialog({
       const data = res?.data ?? res;
       if (!data?.success) {
         throw new Error(data?.error || "Could not create transaction");
+      }
+      // Card-charge -> receipt-request loop. Only for newly-created rows (not
+      // server-deduped). Best-effort; never blocks the create.
+      if (!data.duplicate) {
+        await handleImportedTransactionForReceipt({
+          bank_account_id: bankAccountId,
+          transaction_date: transactionDate,
+          amount: signedAmount,
+          description: description.trim(),
+          external_id: externalId.trim() || null,
+        });
       }
       return data;
     },
