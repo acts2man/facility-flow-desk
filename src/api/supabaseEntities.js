@@ -133,6 +133,10 @@ const KNOWN_TABLES = new Set([
   "payer_alias",
   "resident",
   "resident_hold_event",
+  // Coverage-lapse events (MasterCare coverage drop → re-establish). Entity name
+  // CoverageLapseEvent snake_cases cleanly to this, so no ENTITY_ALIAS is needed
+  // (same as resident_hold_event above).
+  "coverage_lapse_event",
   "room",
   "lead",
   "bank_account",

@@ -11,7 +11,8 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/use-toast";
-import { Plus, Pencil, Trash2, CheckCircle2, RefreshCw, Workflow, PlayCircle } from "lucide-react";
+import { Plus, Pencil, Trash2, CheckCircle2, RefreshCw, Workflow, PlayCircle, ShieldOff, ShieldCheck } from "lucide-react";
+import CoverageLapseDialog from "@/components/insurance/CoverageLapseDialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { format } from "date-fns";
 import SSNField from "@/components/security/SSNField";
@@ -67,6 +68,22 @@ export default function InsuranceTab({ residentId, resident }) {
     queryFn: () => base44.entities.InsuranceWorkflow.filter({ resident_id: residentId }),
     enabled: !!residentId,
   });
+
+  // Coverage-lapse events (MasterCare coverage drop → re-establish). Open one =
+  // status === "open"; drives the lapse banner + action button.
+  const { data: billingProfiles = [] } = useQuery({
+    queryKey: ["billing-profiles", residentId],
+    queryFn: () => base44.entities.BillingProfile.filter({ resident_id: residentId }),
+    enabled: !!residentId,
+  });
+  const { data: lapseEvents = [] } = useQuery({
+    queryKey: ["coverage-lapse", residentId],
+    queryFn: () => base44.entities.CoverageLapseEvent.filter({ resident_id: residentId }, "-lapse_start_date"),
+    enabled: !!residentId,
+  });
+  const openLapse = lapseEvents.find(e => e.status === "open") || null;
+  const [coverageDialogOpen, setCoverageDialogOpen] = useState(false);
+  const [coverageMode, setCoverageMode] = useState("lapse"); // "lapse" | "reestablish"
 
   // Map: policy_id → active (non-terminal) workflow for that policy
   const workflowByPolicy = {};
@@ -270,9 +287,38 @@ export default function InsuranceTab({ residentId, resident }) {
               <Workflow className="w-4 h-4 mr-1.5" />
               {residentLevelSetup ? "Setup In Progress" : "Begin Insurance Setup"}
             </Button>
+            {openLapse ? (
+              <Button size="sm" variant="outline" className="border-emerald-400 text-emerald-700 hover:bg-emerald-50"
+                onClick={() => { setCoverageMode("reestablish"); setCoverageDialogOpen(true); }}>
+                <ShieldCheck className="w-4 h-4 mr-1.5" />Mark Re-established
+              </Button>
+            ) : (
+              <Button size="sm" variant="outline" className="border-amber-400 text-amber-700 hover:bg-amber-50"
+                onClick={() => { setCoverageMode("lapse"); setCoverageDialogOpen(true); }}>
+                <ShieldOff className="w-4 h-4 mr-1.5" />Mark Coverage Lapsed
+              </Button>
+            )}
           </div>
         )}
       </div>
+
+      {/* Active coverage-lapse banner */}
+      {openLapse && (
+        <Card className="border-amber-300 bg-amber-50/50">
+          <CardContent className="pt-4 flex items-center justify-between">
+            <div>
+              <p className="font-medium text-sm text-amber-900">Coverage lapsed since {openLapse.lapse_start_date ? format(new Date(openLapse.lapse_start_date + "T12:00:00"), "MMM d, yyyy") : "—"} — MC billing paused.</p>
+              {openLapse.reason && <p className="text-xs text-muted-foreground">Reason: {openLapse.reason.replace(/_/g, " ")}</p>}
+            </div>
+            {canManageInsurance && (
+              <Button size="sm" variant="outline" className="border-emerald-400 text-emerald-700 hover:bg-emerald-50"
+                onClick={() => { setCoverageMode("reestablish"); setCoverageDialogOpen(true); }}>
+                Mark Re-established
+              </Button>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {/* Resident-level setup banner */}
       {residentLevelSetup && (
@@ -539,6 +585,15 @@ export default function InsuranceTab({ residentId, resident }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <CoverageLapseDialog
+        open={coverageDialogOpen}
+        onOpenChange={setCoverageDialogOpen}
+        mode={coverageMode}
+        resident={resident}
+        billingProfiles={billingProfiles}
+        activeLapseEvent={openLapse}
+      />
     </div>
   );
 }
