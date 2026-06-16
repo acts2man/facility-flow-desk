@@ -166,7 +166,7 @@ export default function PostPaymentDialog({ open, onOpenChange, invoice, residen
       const item = attachments[i];
       if (item.url) { results.push(item.url); continue; }
       const ext = (item.file?.name || "file").split(".").pop();
-      const path = `payment-proofs/${invoice.id}/${Date.now()}-${i}.${ext}`;
+      const path = `payment-proofs/${invoice?.id || residentId || "cash-on-account"}/${Date.now()}-${i}.${ext}`;
       const { error } = await supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).upload(path, item.file, { upsert: false });
       if (error) throw new Error(error.message);
       results.push(supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).getPublicUrl(path).data.publicUrl);
@@ -185,14 +185,20 @@ export default function PostPaymentDialog({ open, onOpenChange, invoice, residen
       // 1. Upload any attachments
       const attachmentUrls = attachments.length > 0 ? await uploadAttachments() : [];
 
+      // Null-safe LLC/facility so an overpayment / no-invoice payment posts as
+      // cash on account. `llcId` is the dialog-selected LLC (already derived from
+      // invoice → resident.assigned_facility_id → Facility.llc_id).
+      const resolvedLlcId = invoice?.llc_id || llcId || null;
+      const resolvedFacilityId = invoice?.facility_id || resident?.assigned_facility_id || null;
+
       // 2. Create the AccountingPayment record
       const payment = await base44.entities.AccountingPayment.create({
-        llc_id: invoice.llc_id,
-        facility_id: invoice.facility_id,
-        invoice_id: invoice.id,
+        llc_id: resolvedLlcId,
+        facility_id: resolvedFacilityId,
+        invoice_id: invoice?.id ?? null,
         resident_id: residentId,
-        customer_id: invoice.customer_id,
-        payer_alias_id: invoice.payer_alias_id,
+        customer_id: invoice?.customer_id,
+        payer_alias_id: invoice?.payer_alias_id,
         amount: paymentAmount,
         payment_date: date,
         method,
@@ -208,27 +214,30 @@ export default function PostPaymentDialog({ open, onOpenChange, invoice, residen
         try {
           await base44.functions.invoke("triggerUnpositedFundsAlert", {
             payment_id: payment.id,
-            llc_id: invoice.llc_id,
+            llc_id: resolvedLlcId,
             resident_id: residentId,
             amount: paymentAmount,
-            invoice_id: invoice.id,
-            facility_id: invoice.facility_id,
+            invoice_id: invoice?.id ?? null,
+            facility_id: resolvedFacilityId,
           });
         } catch (alertErr) {
           console.warn("[PostPaymentDialog] Undeposited funds alert failed (non-blocking):", alertErr.message);
         }
       }
 
-      // 2. Update invoice balance and status
-      const currentBalance = invoice.balance ?? invoice.total ?? 0;
-      const newBalance = Math.max(0, currentBalance - paymentAmount);
-      const newStatus = newBalance === 0 ? "paid" : "open";
+      // 2. Update invoice balance and status (only when applied to an invoice)
+      let newBalance = null;
+      if (invoice?.id) {
+        const currentBalance = invoice.balance ?? invoice.total ?? 0;
+        newBalance = Math.max(0, currentBalance - paymentAmount);
+        const newStatus = newBalance === 0 ? "paid" : "open";
 
-      await base44.entities.AccountingInvoice.update(invoice.id, {
-        balance: newBalance,
-        amount_paid: (invoice.amount_paid || 0) + paymentAmount,
-        status: newStatus,
-      });
+        await base44.entities.AccountingInvoice.update(invoice.id, {
+          balance: newBalance,
+          amount_paid: (invoice.amount_paid || 0) + paymentAmount,
+          status: newStatus,
+        });
+      }
 
       // 3. Log to audit trail
       await logBillingAudit({
@@ -236,7 +245,9 @@ export default function PostPaymentDialog({ open, onOpenChange, invoice, residen
         entity_type: "Payment",
         entity_id: payment.id,
         action: "payment_posted",
-        notes: `Payment of $${paymentAmount.toFixed(2)} via ${method}${referenceNumber ? ` (Ref: ${referenceNumber})` : ""} applied to invoice #${invoice.number}. New balance: $${newBalance.toFixed(2)}.`,
+        notes: invoice?.id
+          ? `Payment of $${paymentAmount.toFixed(2)} via ${method}${referenceNumber ? ` (Ref: ${referenceNumber})` : ""} applied to invoice #${invoice.number}. New balance: $${newBalance.toFixed(2)}.`
+          : `Payment of $${paymentAmount.toFixed(2)} via ${method}${referenceNumber ? ` (Ref: ${referenceNumber})` : ""} held as cash on account (no invoice).`,
         performed_by: displayActor(user),
       });
 
