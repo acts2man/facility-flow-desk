@@ -3,10 +3,10 @@ import { useNavigate } from "react-router-dom";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { User, Building2 } from "lucide-react";
+import { User, Building2, Trash2 } from "lucide-react";
 import { differenceInHours, parseISO, format } from "date-fns";
 
-export default function PendingActivationCard({ resident, assignment, room, facility, activationScore, onActivate }) {
+export default function PendingActivationCard({ resident, assignment, room, facility, activationScore, onActivate, canDelete, onDelete }) {
   const navigate = useNavigate();
   const slaHours = 24;
   const moveInDate = assignment?.start_date ? parseISO(assignment.start_date) : null;
@@ -32,6 +32,17 @@ export default function PendingActivationCard({ resident, assignment, room, faci
               </p>
             )}
           </div>
+          {canDelete && (
+            <button
+              type="button"
+              onClick={() => onDelete?.(resident)}
+              title="Remove from pipeline"
+              aria-label="Remove from pipeline"
+              className="shrink-0 -mr-1 -mt-1 p-1 rounded text-muted-foreground/50 hover:text-destructive hover:bg-destructive/10 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2">

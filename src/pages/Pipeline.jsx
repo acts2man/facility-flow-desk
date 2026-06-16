@@ -26,6 +26,7 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { canSkipToPlaced } from "@/lib/permissions";
+import { deletePendingActivationResident } from "@/lib/residentCleanup";
 
 export default function Pipeline() {
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -36,13 +37,14 @@ export default function Pipeline() {
   const [laneMove, setLaneMove] = useState(null);              // { lead, laneKey } pending reason
   const [draggingLead, setDraggingLead] = useState(null);
   const [dragOverKey, setDragOverKey] = useState(null);
-  const [deleteTarget, setDeleteTarget] = useState(null);   // Placed lead pending delete-confirm
+  const [deleteTarget, setDeleteTarget] = useState(null);   // { kind:"lead"|"resident", ... } pending delete-confirm
   const qc = useQueryClient();
   const { toast } = useToast();
   const navigate = useNavigate();
   const { actorUserId, actorRole, user } = useActor();
-  // Same role tier that gates the lead-detail "Skip to Placed" button.
-  const canDeletePlaced = canSkipToPlaced(actorRole, user?.role);
+  // Same role tier that gates the lead-detail "Skip to Placed" button. Gates the
+  // trash on every pipeline card (lead cards and Pending-Activation residents).
+  const canDeleteCards = canSkipToPlaced(actorRole, user?.role);
 
   const { data: leads = [], isLoading } = useQuery({
     queryKey: ["leads"],
@@ -163,10 +165,10 @@ export default function Pipeline() {
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
 
-  // Delete a Placed lead straight from the board. A Placed lead holds no
-  // facility/room/bed/occupancy/billing (none of that exists until Convert to
-  // Resident runs), so this is a plain lead delete with no child cleanup — the
-  // same base44.entities.Lead.delete(id) path the lead-detail trash uses.
+  // Lead cards (every column except Pending Activation) are bare leads — no
+  // facility/room/bed/occupancy/billing exists until Convert to Resident runs —
+  // so this is a plain Lead.delete with no child cleanup, the same path the
+  // lead-detail trash uses.
   const deleteLeadMutation = useMutation({
     mutationFn: (leadId) => base44.entities.Lead.delete(leadId),
     onSuccess: () => {
@@ -176,6 +178,26 @@ export default function Pipeline() {
     },
     onError: (err) => toast({ title: "Delete failed", description: err.message, variant: "destructive" }),
   });
+
+  // Pending Activation cards are RESIDENTS (post-Convert), so deleting one must
+  // unwind the bed → assignment → billing → resident → source-lead chain. The
+  // client-side cascade lives in src/lib/residentCleanup.js; on success refresh
+  // every affected column.
+  const deleteResidentMutation = useMutation({
+    mutationFn: ({ resident, assignment }) => deletePendingActivationResident({ resident, assignment }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["leads"] });
+      qc.invalidateQueries({ queryKey: ["residents"] });
+      qc.invalidateQueries({ queryKey: ["assignments"] });
+      qc.invalidateQueries({ queryKey: ["beds"] });
+      qc.invalidateQueries({ queryKey: ["billing-profiles"] });
+      setDeleteTarget(null);
+      toast({ title: "Resident removed from pipeline" });
+    },
+    onError: (err) => toast({ title: "Delete failed", description: err.message, variant: "destructive" }),
+  });
+
+  const isDeleting = deleteLeadMutation.isPending || deleteResidentMutation.isPending;
 
   // ----- Move handlers (shared by drag-drop and the Move-to menu) ------------
 
@@ -257,6 +279,8 @@ export default function Pipeline() {
       onMoveLane={handleMoveLane}
       onDragStart={setDraggingLead}
       onDragEnd={() => { setDraggingLead(null); setDragOverKey(null); }}
+      canDelete={canDeleteCards}
+      onDelete={(l) => setDeleteTarget({ kind: "lead", lead: l })}
     />
   );
 
@@ -305,8 +329,8 @@ export default function Pipeline() {
                         lead={lead}
                         decision={placementDecisions.find((d) => d.lead_id === lead.id)}
                         onConvert={(l) => { setConvertTarget(l); setConvertLeadOpen(true); }}
-                        canDelete={canDeletePlaced}
-                        onDelete={(l) => setDeleteTarget(l)}
+                        canDelete={canDeleteCards}
+                        onDelete={(l) => setDeleteTarget({ kind: "lead", lead: l })}
                       />
                     ))}
                     {placedWithoutAssignment.length === 0 && emptyState}
@@ -340,6 +364,8 @@ export default function Pipeline() {
                   room={item.room}
                   facility={item.facility}
                   activationScore={item.activationScore}
+                  canDelete={canDeleteCards}
+                  onDelete={(r) => setDeleteTarget({ kind: "resident", resident: r, assignment: item.assignment })}
                   onActivate={(residentId) => {
                     const hasSetup = billingProfiles.some(
                       (p) => p.resident_id === residentId && p.billing_setup_complete === true,
@@ -401,23 +427,34 @@ export default function Pipeline() {
 
       <AlertDialog
         open={!!deleteTarget}
-        onOpenChange={(o) => { if (!o && !deleteLeadMutation.isPending) setDeleteTarget(null); }}
+        onOpenChange={(o) => { if (!o && !isDeleting) setDeleteTarget(null); }}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Remove from pipeline?</AlertDialogTitle>
             <AlertDialogDescription>
-              This permanently deletes {deleteTarget?.first_name} {deleteTarget?.last_name}&apos;s lead. This cannot be undone.
+              {deleteTarget?.kind === "resident" ? (
+                <>This permanently deletes {deleteTarget.resident?.first_name} {deleteTarget.resident?.last_name}, releases their bed, removes any billing setup, and deletes the original lead. This cannot be undone.</>
+              ) : (
+                <>This permanently deletes {deleteTarget?.lead?.first_name} {deleteTarget?.lead?.last_name}&apos;s lead. This cannot be undone.</>
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleteLeadMutation.isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={isDeleting}>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              onClick={(e) => { e.preventDefault(); if (deleteTarget) deleteLeadMutation.mutate(deleteTarget.id); }}
-              disabled={deleteLeadMutation.isPending}
+              onClick={(e) => {
+                e.preventDefault();
+                if (deleteTarget?.kind === "resident") {
+                  deleteResidentMutation.mutate({ resident: deleteTarget.resident, assignment: deleteTarget.assignment });
+                } else if (deleteTarget?.lead) {
+                  deleteLeadMutation.mutate(deleteTarget.lead.id);
+                }
+              }}
+              disabled={isDeleting}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {deleteLeadMutation.isPending ? "Deleting…" : "Delete"}
+              {isDeleting ? "Deleting…" : "Delete"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

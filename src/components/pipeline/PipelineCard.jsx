@@ -1,7 +1,7 @@
 import React from "react";
 import { useNavigate } from "react-router-dom";
 import { useReturnTo } from "@/hooks/useReturnTo";
-import { User, MessageSquarePlus, GripVertical } from "lucide-react";
+import { User, MessageSquarePlus, GripVertical, Trash2 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,7 +23,7 @@ const CARE_COLORS = {
 //   - on a SIDE lane: the reason label instead
 //   - Working Update control + "Move to…" menu (phone) and HTML5 drag (desktop)
 export default function PipelineCard({
-  lead, latestUpdate, laneReason, onWorkingUpdate, onMoveStage, onMoveLane, onDragStart, onDragEnd,
+  lead, latestUpdate, laneReason, onWorkingUpdate, onMoveStage, onMoveLane, onDragStart, onDragEnd, canDelete, onDelete,
 }) {
   const navigate = useNavigate();
   const { buildReturnTo } = useReturnTo();
@@ -44,9 +44,20 @@ export default function PipelineCard({
           <div className="w-6 h-6 rounded-full bg-primary/10 flex items-center justify-center shrink-0">
             <User className="w-3 h-3 text-primary" />
           </div>
-          <p className="text-sm font-semibold text-foreground truncate">
+          <p className="text-sm font-semibold text-foreground truncate flex-1 min-w-0">
             {lead.first_name} {lead.last_name}
           </p>
+          {canDelete && (
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); onDelete?.(lead); }}
+              title="Remove from pipeline"
+              aria-label="Remove from pipeline"
+              className="shrink-0 -mr-1 p-1 rounded text-muted-foreground/50 hover:text-destructive hover:bg-destructive/10 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
         {/* Time in stage + SLA / snooze chip */}
