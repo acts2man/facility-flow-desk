@@ -16,6 +16,17 @@ function fmt(n) {
   return "$" + (n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+// Display-layer guard ONLY. A single non-invoice row with a null/empty or
+// unparseable date (payment/credit/adjustment) must never crash the whole
+// report. Returns a benign fallback instead of throwing "Invalid time value".
+// Does NOT repair or write back the source data — that is a separate
+// data-quality item.
+function safeDate(v) {
+  if (!v) return "—";
+  const d = parseISO(v);
+  return isNaN(d.getTime()) ? "—" : format(d, "MMM d, yyyy");
+}
+
 // A "Send Now" button appears on every OPEN invoice row. It is clickable only
 // when the invoice is queued with a resolved delivery email; otherwise it is
 // shown disabled with a reason. This mirrors the Send Now flow on the resident
@@ -190,7 +201,7 @@ export default function ReportResultsTable({ rows, isLoading, hasRun }) {
               {rows.map(row => (
                 <TableRow key={`${row.source}-${row.id}`} className="text-xs">
                   <TableCell className="text-muted-foreground whitespace-nowrap">
-                    {row.date ? format(parseISO(row.date), "MMM d, yyyy") : "—"}
+                    {safeDate(row.date)}
                   </TableCell>
                   <TableCell>
                     {row.residentName && row.resident_id
