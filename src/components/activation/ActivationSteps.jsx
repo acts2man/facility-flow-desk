@@ -3,7 +3,7 @@ import { base44 } from "@/api/base44Client";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { format, parseISO, endOfMonth, differenceInDays } from "date-fns";
 import { safeFormat } from "@/lib/dateValidation";
-import { AlertCircle, CheckCircle2, Upload, AlertTriangle } from "lucide-react";
+import { AlertCircle, CheckCircle2, Upload, AlertTriangle, Send } from "lucide-react";
 
 // Today in Pacific Time as YYYY-MM-DD. PT is the canonical timezone for date-only billing logic.
 const todayPT = () => new Intl.DateTimeFormat('en-CA', {
@@ -40,6 +40,14 @@ import {
   findAliasByPayerText,
   getCanonical,
 } from "@/lib/payerCanonical";
+import {
+  isMCWrapPacketResident,
+  allWrapDocsPresentInDraft,
+  wrapDocsFromDraft,
+  resolveWrapPacketRecipient,
+  WRAP_PACKET_TYPES,
+} from "@/lib/wrapPacket";
+import { persistResidentDocsIdempotent } from "@/lib/residentDocs";
 
 // ─── Step 1: Placement Details ────────────────────────────────────────────────
 export function Step1PlacementDetails({ resident, assignment, room, facility, bed, inPersonAssessment, onNeedConvert }) {
@@ -1359,6 +1367,138 @@ export function Step5BDocuments({ resident, draft, onDraftChange, selectedAlias,
   );
 }
 
+// ─── Wrap Packet send (Summary step, MasterCare only) ─────────────────────────
+// Convenience trigger so staff can email the wrap packet to MasterCare straight
+// from the wizard finalize step. Returns null for non-MasterCare residents.
+// Enabled only when all required wrap docs are present in the draft; otherwise
+// staff send it later from the resident's Billing tab (WrapPacketSection).
+// NOT auto-send — a button + recipient-confirm dialog, mirroring the
+// resident-detail flow and reusing the same recipient resolution + submit fn.
+function WizardWrapPacketSend({ resident, draft, selectedAlias }) {
+  const { toast } = useToast();
+  const [open, setOpen] = useState(false);
+  const [recipient, setRecipient] = useState("");
+  const [loadingRecipient, setLoadingRecipient] = useState(false);
+  const [recipientError, setRecipientError] = useState("");
+  const [sending, setSending] = useState(false);
+
+  const residentId = resident?.id;
+  const allUploaded = allWrapDocsPresentInDraft(draft);
+  const alreadySubmitted = !!resident?.wrap_packet_submitted;
+  const isValidEmail = (s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((s || "").trim());
+
+  // Hidden entirely for non-MasterCare residents.
+  if (!isMCWrapPacketResident(selectedAlias)) return null;
+
+  const openDialog = async () => {
+    setOpen(true);
+    setRecipient("");
+    setRecipientError("");
+    setLoadingRecipient(true);
+    try {
+      const email = await resolveWrapPacketRecipient(base44);
+      if (email) setRecipient(email);
+      else setRecipientError("No default recipient configured. Enter the MasterCare email before sending.");
+    } catch (err) {
+      setRecipientError(`Could not load default recipient: ${err.message}`);
+    } finally {
+      setLoadingRecipient(false);
+    }
+  };
+
+  const handleSend = async () => {
+    const to = (recipient || "").trim();
+    if (!isValidEmail(to)) {
+      toast({ title: "Invalid recipient", description: "Enter a valid email address.", variant: "destructive" });
+      return;
+    }
+    if (!residentId) {
+      toast({ title: "Cannot send", description: "Resident is not saved yet.", variant: "destructive" });
+      return;
+    }
+    setSending(true);
+    try {
+      // Persist the wrap docs from the draft so the edge function can enumerate
+      // them as ResidentDocument rows. Idempotent (by document_type + file_url),
+      // so the activation save won't duplicate these rows afterward.
+      await persistResidentDocsIdempotent(residentId, wrapDocsFromDraft(draft));
+      const resp = await base44.functions.invoke("submitWrapPacket", {
+        resident_id: residentId,
+        recipient_override: to,
+      });
+      if (resp.data?.success) {
+        const count = resp.data?.attachments_count ?? 0;
+        const sentTo = resp.data?.sent_to || to;
+        toast({ title: "Wrap packet sent", description: `Sent to ${sentTo} — ${count} document(s) attached.` });
+        setOpen(false);
+      } else {
+        throw new Error(resp.data?.error || "Submission failed");
+      }
+    } catch (err) {
+      toast({ title: "Submission failed", description: err.message, variant: "destructive" });
+      // Dialog stays open so the operator can retry without re-entering anything.
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <Card>
+      <CardContent className="p-6 space-y-3 text-sm">
+        <p className="font-semibold text-base mb-1">Wrap Packet</p>
+        {alreadySubmitted ? (
+          <div className="flex items-center gap-2 text-emerald-700">
+            <CheckCircle2 className="w-4 h-4" />
+            <span>Wrap packet already submitted{resident?.wrap_packet_submitted_at ? ` on ${safeFormat(resident.wrap_packet_submitted_at)}` : ""}.</span>
+          </div>
+        ) : (
+          <>
+            <p className="text-muted-foreground">
+              Email the {WRAP_PACKET_TYPES.length} required documents (plus any extras) to MasterCare. You can also do this later from the resident's Billing tab.
+            </p>
+            {!allUploaded && (
+              <p className="text-xs text-amber-700">
+                All {WRAP_PACKET_TYPES.length} required documents must be uploaded first. Otherwise, send it later from the resident's Billing tab.
+              </p>
+            )}
+            <Button size="sm" onClick={openDialog} disabled={!allUploaded || sending}>
+              <Send className="w-3.5 h-3.5 mr-1.5" /> Send Wrap Packet to MasterCare
+            </Button>
+          </>
+        )}
+      </CardContent>
+
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Send Wrap Packet to MasterCare</DialogTitle></DialogHeader>
+          <div className="space-y-3 text-sm">
+            <p className="text-muted-foreground">
+              Confirm the recipient. The {WRAP_PACKET_TYPES.length} required documents (plus any extras) will be attached and emailed.
+            </p>
+            <div>
+              <Label>Recipient email</Label>
+              <Input
+                type="email"
+                value={recipient}
+                onChange={(e) => setRecipient(e.target.value)}
+                placeholder={loadingRecipient ? "Loading…" : "name@mastercareplan.com"}
+                className="mt-1"
+              />
+              {recipientError && <p className="text-xs text-amber-700 mt-1">{recipientError}</p>}
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 mt-4">
+            <Button variant="outline" onClick={() => setOpen(false)} disabled={sending}>Cancel</Button>
+            <Button onClick={handleSend} disabled={sending || loadingRecipient}>
+              {sending ? "Sending…" : "Send"}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </Card>
+  );
+}
+
 // ─── Step 6: Summary ──────────────────────────────────────────────────────────
 export function Step6Summary({ resident, facility, selectedAlias, draft, moveInDate }) {
   const activationMode = draft?.activation_mode === 'existing_resident_import'
@@ -1443,6 +1583,7 @@ export function Step6Summary({ resident, facility, selectedAlias, draft, moveInD
           </CardContent>
         </Card>
       )}
+      <WizardWrapPacketSend resident={resident} draft={draft} selectedAlias={selectedAlias} />
     </div>
   );
 }

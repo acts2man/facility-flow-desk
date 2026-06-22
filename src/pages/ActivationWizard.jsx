@@ -7,6 +7,7 @@ import { computeNextInvoiceDate } from "@/lib/computeNextInvoiceDate";
 import { computeNextInvoiceDateFromStart, payTermsStringFromDays, CANONICAL_TO_BILLING_TYPE } from "@/lib/billingProfileDefaults";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { computeActivationScore } from "@/lib/computeActivationScore";
+import { persistResidentDocsIdempotent } from "@/lib/residentDocs";
 import ErrorBoundary from "@/components/ui/ErrorBoundary";
 import { allDatesPassValidation, validateYearInRange, currentYearPT } from "@/lib/dateValidation";
 import {
@@ -685,6 +686,9 @@ function ActivationWizardBody() {
       }
 
       // ─── Save uploaded documents ─────────────────────────────────────────
+      // Persisted idempotently (by document_type + file_url) so this save and the
+      // Summary-step "Send Wrap Packet" button — which may persist the wrap docs
+      // first — never create duplicate rows, in whichever order they run.
       const docMappings = [
         { key: 'loa_letter', label: 'LOA — Letter of Agreement from Provider', type: 'loa' },
         { key: 'lic602', label: "LIC 602 — Physician's Report", type: 'lic_602' },
@@ -697,37 +701,30 @@ function ActivationWizardBody() {
         { key: 'admissions_agreement', label: 'Admissions Agreement + Addendum + House Rules', type: 'form_604' },
         { key: 'payee_form', label: 'Payee / AutoPay Authorization Form', type: 'payee_form' },
       ];
-      await Promise.all(
-        docMappings
-          .filter(doc => !!draft?.[`${doc.key}_url`])
-          .map(doc => base44.entities.ResidentDocument.create({
-            resident_id: effectiveResidentId,
-            document_type: doc.type,
-            document_name: draft?.[`${doc.key}_filename`] || doc.label,
-            file_url: draft[`${doc.key}_url`],
-            uploaded_at: draft?.[`${doc.key}_uploaded_at`] || new Date().toISOString(),
-          }))
-      );
+      const standardDocsToSave = docMappings
+        .filter(doc => !!draft?.[`${doc.key}_url`])
+        .map(doc => ({
+          document_type: doc.type,
+          document_name: draft?.[`${doc.key}_filename`] || doc.label,
+          file_url: draft[`${doc.key}_url`],
+          uploaded_at: draft?.[`${doc.key}_uploaded_at`] || new Date().toISOString(),
+        }));
 
-      // ─── Save Additional Documents (wrap packet supplements) ────────────
-      // Each entry in draft.additional_documents must already have a
-      // file_url + uploaded_at (set by the picker on upload) and a
-      // user-entered description (document_name). They are saved as
-      // document_type:'wrap_packet_other' so submitWrapPacket can attach
-      // them alongside the 5 standard docs. Same enum value used by the
-      // post-activation "Add Other Document" dialog on the Wrap Packet card.
-      const additionalDocs = Array.isArray(draft?.additional_documents) ? draft.additional_documents : [];
-      await Promise.all(
-        additionalDocs
-          .filter(d => !!d?.file_url && !!d?.document_name?.trim())
-          .map(d => base44.entities.ResidentDocument.create({
-            resident_id: effectiveResidentId,
-            document_type: 'wrap_packet_other',
-            document_name: d.document_name.trim(),
-            file_url: d.file_url,
-            uploaded_at: d.uploaded_at || new Date().toISOString(),
-          }))
-      );
+      // Additional Documents (wrap packet supplements). Each entry already has a
+      // file_url + uploaded_at (set by the picker) and a user-entered description
+      // (document_name). Saved as document_type:'wrap_packet_other' so
+      // submitWrapPacket attaches them alongside the 5 standard docs — same enum
+      // the post-activation "Add Other Document" dialog uses.
+      const additionalDocsToSave = (Array.isArray(draft?.additional_documents) ? draft.additional_documents : [])
+        .filter(d => !!d?.file_url && !!d?.document_name?.trim())
+        .map(d => ({
+          document_type: 'wrap_packet_other',
+          document_name: d.document_name.trim(),
+          file_url: d.file_url,
+          uploaded_at: d.uploaded_at || new Date().toISOString(),
+        }));
+
+      await persistResidentDocsIdempotent(effectiveResidentId, [...standardDocsToSave, ...additionalDocsToSave]);
 
       localStorage.removeItem(`wizard_draft_${residentId}`);
 
