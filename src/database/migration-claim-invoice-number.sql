@@ -140,6 +140,11 @@ BEGIN
     RAISE EXCEPTION 'Facility "%" (id=%) has no llc_id assigned. Please set an LLC on this facility before creating invoices.', v_facility.name, p_facility_id;
   END IF;
 
+  -- NOTE on types: llc_id is TEXT (the human code, e.g. 'LLC-0007') on BOTH
+  -- facility and accounting_invoice. The lookup below matches on the llc table's
+  -- TEXT `llc_id` code column — NOT its uuid `id` primary key. Every llc_id
+  -- comparison, the advisory-lock key, and the INSERT below are text throughout;
+  -- only the row-id FKs (facility/customer/resident/profile/alias) are uuid.
   SELECT * INTO v_llc FROM llc WHERE llc_id = v_llc_code;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'LLC record not found for code: %', v_llc_code;
@@ -216,3 +221,58 @@ COMMENT ON FUNCTION public.claim_invoice_number(
   'status=draft accounting_invoice; returns jsonb {id, invoice_number, ...}. '
   'Replaces the deleted Base44 claimInvoiceNumber. Serialized by advisory lock and '
   'backstopped by the partial unique index accounting_invoice_llc_number_live_uq.';
+
+-- ── Draft cleanup: sweep abandoned invoice-number reservations ────────────────
+-- claim_invoice_number reserves a number by creating a status='draft', $0,
+-- line-item-less row, which the dialog then promotes to 'open'. The dialog's
+-- handleDiscard() already deletes the draft on a normal cancel/close, but it
+-- CANNOT catch a hard crash, tab-close, dropped connection between claim and
+-- promote/discard, or a failed discard — and CreditMemoDialog has no equivalent.
+-- This sweep is the durable backstop so abandoned reservations never accumulate.
+--
+-- Strictly scoped to provably-empty reservations: status='draft' AND all money
+-- fields zero AND NO line items AND NO payments AND older than the TTL. A real
+-- in-progress draft (within the TTL) or any draft that gained line items / a
+-- total is never touched. Promoted invoices are status='open', so excluded.
+--
+-- Schedule it (e.g. pg_cron every 15 min, or wire into the existing scheduler):
+--   select cron.schedule('sweep-abandoned-invoice-drafts', '*/15 * * * *',
+--                        $$select public.sweep_abandoned_invoice_drafts(60)$$);
+CREATE OR REPLACE FUNCTION public.sweep_abandoned_invoice_drafts(
+  p_older_than_minutes integer DEFAULT 60
+)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_deleted integer;
+BEGIN
+  WITH doomed AS (
+    SELECT ai.id
+    FROM accounting_invoice ai
+    WHERE ai.status = 'draft'
+      AND coalesce(ai.total, 0)    = 0
+      AND coalesce(ai.subtotal, 0) = 0
+      AND coalesce(ai.balance, 0)  = 0
+      AND ai.created_at < now() - make_interval(mins => greatest(p_older_than_minutes, 0))
+      AND NOT EXISTS (SELECT 1 FROM invoice_line_item li WHERE li.invoice_id = ai.id)
+      AND NOT EXISTS (SELECT 1 FROM accounting_payment ap WHERE ap.invoice_id = ai.id)
+  )
+  DELETE FROM accounting_invoice a
+  USING doomed d
+  WHERE a.id = d.id;
+
+  GET DIAGNOSTICS v_deleted = ROW_COUNT;
+  RETURN v_deleted;
+END $$;
+
+GRANT EXECUTE ON FUNCTION public.sweep_abandoned_invoice_drafts(integer)
+  TO authenticated, service_role;
+
+COMMENT ON FUNCTION public.sweep_abandoned_invoice_drafts(integer) IS
+  'Deletes abandoned invoice-number reservations: status=draft, $0, no line '
+  'items, no payments, older than p_older_than_minutes (default 60). Backstop '
+  'for claim_invoice_number drafts the dialog''s on-cancel cleanup cannot catch '
+  '(crash / tab-close / dropped connection). Returns the row count deleted.';
