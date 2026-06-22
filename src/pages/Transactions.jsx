@@ -170,6 +170,10 @@ export default function Transactions() {
         amount: inv.total || 0,
         total: inv.total || 0,
         balance: inv.balance || 0,
+        // Payments applied TO this invoice — used by the Summary Metrics
+        // collection rate so numerator and denominator stay on the same
+        // invoice cohort (never cross-referenced against window payment rows).
+        amount_paid: inv.amount_paid || 0,
         status: inv.status,
         invoice_type: inv.invoice_type,
         notes: inv.notes,
