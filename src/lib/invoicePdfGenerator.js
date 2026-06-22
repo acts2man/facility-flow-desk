@@ -117,6 +117,22 @@ export function buildInvoicePdfBase64({ invoice, facility, billingEntity, reside
   pdf.text(residentName, margin, yPos + 5);
   yPos += 14;
 
+  // ── Reason / notes (transfer & discharge final invoices) ──────────────────
+  // Renders the STORED invoice.notes verbatim (e.g. "Resident relocated to
+  // Golden Heritage Senior Care IV on 06/18/2026"). The backend already strips
+  // the "#NN " home-number prefix from this text, so we print it as-is — never
+  // pull facility.name raw here (that would reintroduce the home number).
+  if (invoice.notes && String(invoice.notes).trim()) {
+    pdf.setFont("helvetica", "italic");
+    pdf.setFontSize(9);
+    pdf.setTextColor(...GREY);
+    const noteLines = pdf.splitTextToSize(String(invoice.notes).trim(), pageWidth - margin * 2);
+    pdf.text(noteLines, margin, yPos);
+    yPos += noteLines.length * 4.5 + 4;
+    pdf.setTextColor(0, 0, 0);
+    pdf.setFont("helvetica", "normal");
+  }
+
   // ── ILS billing block ─────────────────────────────────────────────────────
   if (isILS) {
     const boxX = margin;
