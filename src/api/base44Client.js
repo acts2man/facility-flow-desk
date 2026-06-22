@@ -162,7 +162,7 @@ function today() {
 // present, the invoke path applies it to the backend result BEFORE wrapping it
 // as { data }. Routes without one are wrapped unchanged.
 //
-// Functions intentionally NOT routed (claimInvoiceNumber, dischargeResidentBilling,
+// Functions intentionally NOT routed (dischargeResidentBilling,
 // matchInvoiceToTransaction, runPayeeAutoMatch, simulateRecurringBilling) fall
 // through to the loud-throw below rather than silently no-opping.
 // ---------------------------------------------------------------------------
@@ -176,6 +176,31 @@ const FUNCTION_ROUTES = {
   triggerCatchUpOnProfileCreate: {
     edge: 'triggerCatchUpOnProfileCreate',
     args: (p = {}) => ({ profile_id: p.profile_id }),
+  },
+
+  // claim_invoice_number(p_facility_id uuid, p_customer_id uuid, p_date date,
+  //   p_resident_id uuid, p_billing_profile_id uuid, p_payer_alias_id uuid,
+  //   p_period_start date, p_period_end date, p_notes text) returns jsonb
+  //   { id, invoice_number, seq, llc_code, llc_id, facility_id, year, status }.
+  // SECURITY DEFINER RPC that claims the next per-LLC invoice number
+  // ({CODE}-INV-{YYYY}-{NNNN}) and creates a status='draft' accounting_invoice,
+  // replacing the deleted Base44 claimInvoiceNumber. The call site
+  // (InvoiceFormDialog.claimNumber) reads res.data.id / res.data.invoice_number
+  // unchanged. LLC is derived server-side from facility (NEVER resident.llc_id).
+  // See src/database/migration-claim-invoice-number.sql.
+  claimInvoiceNumber: {
+    rpc: 'claim_invoice_number',
+    args: (p = {}) => ({
+      p_facility_id: p.facility_id,
+      p_customer_id: p.customer_id,
+      p_date: p.date ?? today(),
+      p_resident_id: p.resident_id ?? null,
+      p_billing_profile_id: p.billing_profile_id ?? null,
+      p_payer_alias_id: p.payer_alias_id ?? null,
+      p_period_start: p.period_start ?? null,
+      p_period_end: p.period_end ?? null,
+      p_notes: p.notes ?? null,
+    }),
   },
 
   // run_recurring_billing(p_run_date date, p_budget_seconds int default 240).
