@@ -40,7 +40,18 @@ export default function ReportSummaryMetrics({ rows, scope, scopeLabel }) {
   const totalVoided    = rows.filter(r => r.status === "void").reduce((s, r) => s + (r.total || 0), 0);
   const totalCredited  = rows.filter(r => r.invoice_type === "credit_memo").reduce((s, r) => s + Math.abs(r.total || 0), 0);
   const outstanding    = rows.filter(r => r.source === "invoice" && (r.status === "open" || r.status === "overdue")).reduce((s, r) => s + (r.balance || 0), 0);
-  const collectionRate = totalInvoiced > 0 ? ((totalCollected / totalInvoiced) * 100).toFixed(1) : "0.0";
+
+  // Collection rate must be cohort-consistent: numerator and denominator both
+  // come from the SAME invoices in the result set. The numerator is each
+  // invoice's amount_paid (payments applied TO that invoice), NOT the separate
+  // payment/transaction rows in the date window — those may pay down invoices
+  // outside the set (or be dateless legacy payments), which produced the
+  // impossible >100% rate. Denominator is the invoiced total over that same
+  // cohort. Guarded against divide-by-zero; rounded to 1 decimal.
+  const collectedAgainstSet = rows
+    .filter(r => r.source === "invoice" && r.invoice_type !== "credit_memo" && r.status !== "void")
+    .reduce((s, r) => s + (r.amount_paid || 0), 0);
+  const collectionRate = totalInvoiced > 0 ? ((collectedAgainstSet / totalInvoiced) * 100).toFixed(1) : "0.0";
 
   const aging = computeAgingBuckets(rows);
 
