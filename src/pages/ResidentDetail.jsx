@@ -22,6 +22,7 @@ import ResidentContactsSection from "@/components/residents/ResidentContactsSect
 import ResidentEditDialog from "@/components/residents/ResidentEditDialog";
 import { logActivity } from "@/lib/activityLog";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import { supabase } from "@/lib/supabaseClient";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import ResidentNotesTab from "@/components/notes/ResidentNotesTab";
 import { useAuth } from "@/lib/AuthContext";
@@ -117,63 +118,36 @@ export default function ResidentDetail() {
 
   const activeHoldEvent = holdEvents.find(e => e.status === "active");
 
-  // Discharge resident
+  // Discharge resident — single atomic Supabase RPC. discharge_resident closes
+  // the active assignment, frees the bed, deactivates billing profiles, sets
+  // resident.status, and mints the final invoice — all server-side. The UI does
+  // NONE of that; it only calls the RPC and handles the jsonb result.
   const dischargeMutation = useMutation({
     mutationFn: async () => {
       const { date, type, reason } = dischargeForm;
       const dischargeDate = date || format(new Date(), "yyyy-MM-dd");
-      const dischargeStatus = type || "discharged";
-      const prev = resident.status;
 
-      // Deactivate billing first (atomic — throws on failure)
-      const billingRes = await base44.functions.invoke("dischargeResidentBilling", {
-        resident_id: id,
-        new_status: dischargeStatus,
-        discharge_date: dischargeDate,
+      const { data, error } = await supabase.rpc('discharge_resident', {
+        p_resident_id: id,
+        p_discharge_date: dischargeDate,
+        p_discharge_type: type,
+        p_bill_through: null, // function defaults bill-through to discharge_date
+        p_reason: reason || null,
       });
-      if (!billingRes.data?.success) {
-        throw new Error(billingRes.data?.error || "Failed to deactivate billing profiles.");
-      }
 
-      await base44.entities.Resident.update(id, { status: dischargeStatus });
-      await base44.entities.ResidentStatusHistory.create({
-        resident_id: id,
-        previous_status: prev,
-        new_status: dischargeStatus,
-        notes: reason || "Discharged via quick action",
-      });
-      if (activeAssignment) {
-        await base44.entities.Assignment.update(activeAssignment.id, { status: "completed", end_date: dischargeDate });
-        if (activeBed) await base44.entities.Bed.update(activeBed.id, { status: "vacant" });
-      }
-
-      // Resolve open verify-new-resident alerts on discharge quick-action.
-      // Wrapped so a resolve failure cannot affect the discharge result.
-      try {
-        const ckBilling = `verify_new_resident_billing_${id}`;
-        const ckSetup = `verify_new_resident_setup_${id}`;
-        const openAlerts = [
-          ...(await base44.entities.SystemAlert.filter({ context_key: ckBilling, resolved_at: null }).catch(() => [])),
-          ...(await base44.entities.SystemAlert.filter({ context_key: ckSetup, resolved_at: null }).catch(() => [])),
-        ];
-        for (const a of openAlerts) {
-          await base44.entities.SystemAlert.update(a.id, {
-            resolved_at: new Date().toISOString(),
-            resolved_by: 'discharge_inline',
-          });
-        }
-      } catch (resolveErr) {
-        console.warn("[ResidentDetail] Verify alert auto-resolve failed (non-blocking):", resolveErr);
-      }
+      // RPC returns a jsonb object; it does NOT throw on logical failure.
+      if (error) throw new Error(error.message);
+      if (!data?.success) throw new Error(data?.reason || "Discharge failed.");
+      return data;
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
       qc.invalidateQueries({ queryKey: ["residents"] });
       qc.invalidateQueries({ queryKey: ["resident-assignments", id] });
       qc.invalidateQueries({ queryKey: ["all-beds"] });
       qc.invalidateQueries({ queryKey: ["billing-profiles", id] });
       setDischargeOpen(false);
       setDischargeForm({ date: "", type: "discharged", reason: "" });
-      toast({ title: "Resident discharged" });
+      toast({ title: "Resident discharged", description: `Discharged (status: ${data.status_set})` });
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
