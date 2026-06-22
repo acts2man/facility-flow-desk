@@ -334,18 +334,16 @@ const FUNCTION_ROUTES = {
     }),
   },
 
-  // submit_wrap_packet(p_resident_id uuid, p_recipient_override text) returns
-  // jsonb. Call site (billing/WrapPacketSection) passes { resident_id,
-  // recipient_override }. The RPC gathers the resident's wrap docs, flips
-  // resident.wrap_packet_submitted (+ stamps _at/_by), and returns
-  // { success, attachments_count, sent_to }. No dry-run param.
-  submitWrapPacket: {
-    rpc: 'submit_wrap_packet',
-    args: (p = {}) => ({
-      p_resident_id: p.resident_id,
-      p_recipient_override: p.recipient_override,
-    }),
-  },
+  // Wrap-packet submission email. Routed to a Supabase EDGE function (not an
+  // RPC) because it assembles file attachments and sends over the network via
+  // Resend — SQL functions can't (same reason as crmSendMessage /
+  // sendMCNotificationEmail below). No args mapper: the edge function reads the
+  // raw call-site payload ({ resident_id, recipient_override }) directly and
+  // returns { success, attachments_count, sent_to, error } — the shape both call
+  // sites (billing/WrapPacketSection, activation Step6Summary) already read.
+  // (Was previously mis-routed to a submit_wrap_packet RPC, which cannot send
+  // mail — that was the staff-facing "Submission failed" error.)
+  submitWrapPacket: { edge: "submit-wrap-packet" },
 
   // fire_activation_incomplete_alert(p_resident_id uuid, p_resident_name text)
   //   returns jsonb. Call site (ActivationWizard) passes { resident_id,

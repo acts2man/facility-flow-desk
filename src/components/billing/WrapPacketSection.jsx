@@ -15,7 +15,7 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
-import { WRAP_PACKET_DOCS } from "@/lib/wrapPacket";
+import { WRAP_PACKET_DOCS, resolveWrapPacketRecipient } from "@/lib/wrapPacket";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 
 // Direct Supabase Storage upload via the shared helper (the old base64 ->
@@ -276,13 +276,7 @@ export default function WrapPacketSection({ resident, primaryAlias, primaryProfi
     setDefaultRecipientError("");
     setDefaultRecipientLoading(true);
     try {
-      const aliases = await base44.entities.PayerAlias.list();
-      const mcLongTermAlias = aliases.find(a =>
-        a.canonical?.toLowerCase().includes("long_term") ||
-        a.canonical?.toLowerCase().includes("long term") ||
-        (a.alias?.toLowerCase().includes("mastercare") && a.alias?.toLowerCase().includes("long"))
-      );
-      const email = mcLongTermAlias?.wrap_packet_submission_email || "";
+      const email = await resolveWrapPacketRecipient(base44);
       if (email) {
         setDefaultRecipient(email);
         setConfirmRecipient(email);
