@@ -69,7 +69,7 @@ function emptyPayment() {
   return { payment_date: "", amount: "", method: "", reference_number: "", notes: "" };
 }
 
-export default function CreateLegacyInvoiceDialog({ open, onOpenChange, residentId, resident, profiles }) {
+export default function CreateLegacyInvoiceDialog({ open, onOpenChange, residentId, resident, profiles, facilityMap = {} }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const fileInputRef = useRef(null);
@@ -80,6 +80,13 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
   const [dueDate, setDueDate] = useState("");
   const [periodStart, setPeriodStart] = useState("");
   const [periodEnd, setPeriodEnd] = useState("");
+
+  // ── Billing facility (source of truth for LLC; defaults to current, overridable) ──
+  // Diane Orr root cause: facility was hardcoded to the resident's CURRENT facility
+  // and llc_id was pulled independently from the resident, so moved-resident invoices
+  // landed at the wrong facility/LLC. We now let the user pick the correct historical
+  // facility per invoice and ALWAYS derive llc_id from that facility (never the resident).
+  const [facilityId, setFacilityId] = useState("");
 
   // ── Section 2: Payer & Profile ───────────────────────────────────────────
   const [payerAliasId, setPayerAliasId] = useState("");
@@ -120,6 +127,46 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
   });
 
   const selectedAlias = payerAliases.find(a => a.id === payerAliasId) || null;
+
+  // Facility options (all facilities, so a PRIOR facility can be chosen for a moved resident)
+  const facilityOptions = useMemo(
+    () => Object.values(facilityMap || {}).sort((a, b) =>
+      Number(a.home_number || 0) - Number(b.home_number || 0) ||
+      (a.name || "").localeCompare(b.name || "")
+    ),
+    [facilityMap]
+  );
+
+  // Selected facility is the SINGLE source of truth for llc_id — they can never drift apart.
+  const selectedFacility = facilityId ? (facilityMap?.[facilityId] || null) : null;
+  const llcId = selectedFacility?.llc_id || "";
+
+  // Default the facility selector to the resident's current facility (overridable).
+  useEffect(() => {
+    if (open) setFacilityId(resident?.assigned_facility_id || "");
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, resident?.assigned_facility_id]);
+
+  // Read-only: resolve the resident's active-assignment start (precise current-facility
+  // move-in) so we can warn when an invoice period predates it. Same pattern as
+  // InvoiceFormDialog.jsx:344. This ONLY reads — it never writes/creates assignment records.
+  const { data: activeAssignmentStart = null } = useQuery({
+    queryKey: ["legacy-invoice-active-assignment", residentId],
+    queryFn: async () => {
+      const assignments = await base44.entities.Assignment.filter({ resident_id: residentId, status: "active" });
+      if (!assignments || assignments.length === 0) return null;
+      // Most recent active assignment start = move into current facility.
+      const sorted = [...assignments].sort((a, b) => (b.start_date || "").localeCompare(a.start_date || ""));
+      return sorted[0]?.start_date || null;
+    },
+    enabled: open && !!residentId,
+  });
+
+  // Warn (read-only nudge) if the service period starts before the current-facility move-in.
+  const periodPredatesMoveIn = useMemo(() => {
+    if (!periodStart || !activeAssignmentStart) return false;
+    return periodStart < activeAssignmentStart;
+  }, [periodStart, activeAssignmentStart]);
 
   // Profiles under this resident matching the selected alias (active OR ended)
   const matchingProfiles = useMemo(() => {
@@ -192,6 +239,8 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
     if (!qbInvoiceNumber.trim()) return "QB Invoice Number is required.";
     if (!invoiceDate) return "Invoice Date is required.";
     if (!dueDate) return "Due Date is required.";
+    if (!facilityId) return "Billing Facility is required.";
+    if (!selectedFacility?.llc_id) return "The selected facility has no LLC assigned. Choose a facility with a valid LLC.";
     if (!payerAliasId) return "Payer Alias is required.";
     if (!profileChoice) return "Select a profile option.";
     if (profileChoice === "existing" && !existingProfileId) return "Pick a billing profile.";
@@ -238,7 +287,7 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
       if (!creditMemo.reason) return "Credit memo reason is required.";
     }
     return null;
-  }, [qbInvoiceNumber, invoiceDate, dueDate, payerAliasId, profileChoice, existingProfileId,
+  }, [qbInvoiceNumber, invoiceDate, dueDate, facilityId, selectedFacility, payerAliasId, profileChoice, existingProfileId,
       newProfileStart, lineItems, total, status, paymentsTotal, payments, writeOff, creditMemo]);
 
   // ── Helpers ──────────────────────────────────────────────────────────────
@@ -287,6 +336,7 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
     setDueDate("");
     setPeriodStart("");
     setPeriodEnd("");
+    setFacilityId(resident?.assigned_facility_id || "");
     setPayerAliasId("");
     setProfileChoice("");
     setExistingProfileId("");
@@ -324,9 +374,10 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
         throw new Error(`No AccountingCustomer found for payer "${selectedAlias.alias}". The customer mapping must exist before importing.`);
       }
 
-      // 3. Resolve LLC
-      const llcId = resident?.llc_id;
-      if (!llcId) throw new Error("Resident has no LLC assigned. Cannot import.");
+      // 3. Resolve LLC — ALWAYS from the SELECTED facility, never from the resident.
+      //    (CLAUDE.md Rule 3 — Diane Orr root cause: facility + llc must stay in lockstep.)
+      if (!facilityId) throw new Error("Select a billing facility before importing.");
+      if (!llcId) throw new Error("The selected facility has no LLC assigned. Cannot import.");
 
       const user = await resolveCurrentActor(base44);
       const nowIso = new Date().toISOString();
@@ -399,7 +450,7 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
       // 7. Create AccountingInvoice directly with QB number
       const invoiceCreate = {
         llc_id: llcId,
-        facility_id: resident?.assigned_facility_id || undefined,
+        facility_id: facilityId,
         customer_id: customer.id,
         resident_id: residentId,
         billing_profile_id: billingProfileId || undefined,
@@ -481,7 +532,7 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
           if (applyAmt <= 0.005) continue;
           await base44.entities.AccountingPayment.create({
             llc_id: llcId,
-            facility_id: resident?.assigned_facility_id || undefined,
+            facility_id: facilityId,
             invoice_id: invoiceId,
             customer_id: customer.id,
             resident_id: residentId,
@@ -521,7 +572,7 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
             customer_id: customer.id,
             payer_alias_id: selectedAlias.id,
             llc_id: llcId,
-            facility_id: resident?.assigned_facility_id || undefined,
+            facility_id: facilityId,
             is_legacy_import: true,
             legacy_imported_at: nowIso,
             legacy_imported_by: user?.id || user?.email,
@@ -606,6 +657,48 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
                 <Input type="date" className="mt-1" value={periodEnd} onChange={e => setPeriodEnd(e.target.value)} />
               </div>
             </div>
+
+            {/* Billing Facility — defaults to current, overridable. LLC auto-derives from it. */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <Label className="text-sm">Billing Facility <span className="text-red-500">*</span></Label>
+                <Select value={facilityId} onValueChange={setFacilityId}>
+                  <SelectTrigger className="mt-1"><SelectValue placeholder="Select facility…" /></SelectTrigger>
+                  <SelectContent>
+                    {facilityOptions.map(f => (
+                      <SelectItem key={f.id} value={f.id}>
+                        {f.home_number ? `#${f.home_number} ` : ""}{f.name}
+                        {f.id === resident?.assigned_facility_id ? " · current" : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground mt-1">
+                  Defaults to the resident's current facility. For a resident who moved mid-period,
+                  pick the PRIOR facility this invoice actually belongs to — the LLC follows the facility.
+                </p>
+              </div>
+              <div>
+                <Label className="text-sm">LLC (auto)</Label>
+                <div className="mt-1 h-9 flex items-center px-3 rounded-md border bg-muted/40 text-sm font-mono">
+                  {selectedFacility
+                    ? (selectedFacility.llc_id || <span className="text-red-600 font-sans not-italic">no LLC on facility</span>)
+                    : <span className="text-muted-foreground font-sans">—</span>}
+                </div>
+                <p className="text-xs text-muted-foreground mt-1">Derived from the selected facility.</p>
+              </div>
+            </div>
+
+            {periodPredatesMoveIn && (
+              <div className="flex items-start gap-2 p-3 bg-amber-50 border border-amber-200 rounded text-sm text-amber-800">
+                <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+                <span>
+                  This invoice's service period starts before the resident's move into their current
+                  facility ({format(parseISO(activeAssignmentStart), "MMM d, yyyy")}) — it may belong to a
+                  <strong> prior facility</strong>. Confirm the Billing Facility above is correct.
+                </span>
+              </div>
+            )}
           </section>
 
           {/* SECTION 2 — Payer & Profile */}
