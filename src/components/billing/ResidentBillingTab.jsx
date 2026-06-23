@@ -3,6 +3,9 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { Building2 } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Button } from "@/components/ui/button";
+import { ArrowLeftRight } from "lucide-react";
+import IntercompanyTransferDialog from "./IntercompanyTransferDialog";
 import BillingProfileSection from "./BillingProfileSection";
 import InvoiceList from "./InvoiceList";
 import PaymentHistory from "./PaymentHistory.jsx";
@@ -35,6 +38,7 @@ export default function ResidentBillingTab({ resident }) {
     setActiveTab("profiles");
     setFocusTarget(key);
   };
+  const [ictOpen, setIctOpen] = useState(false);
   const [pendingLogInvoice, setPendingLogInvoice] = useState(null);
   const [pendingPTPInvoice, setPendingPTPInvoice] = useState(null);
   // Global payer + facility filters — shared across Invoices, Activity, Collections tabs
@@ -274,6 +278,23 @@ export default function ResidentBillingTab({ resident }) {
           ))}
         </div>
       )}
+
+      {/* Cross-LLC actions — opens prefilled to this resident so the OM can
+          record a misrouted payment from the tab where they noticed it. */}
+      <div className="flex justify-end">
+        <Button variant="outline" size="sm" onClick={() => setIctOpen(true)}>
+          <ArrowLeftRight className="w-3.5 h-3.5 mr-1.5" /> New Intercompany Transfer
+        </Button>
+      </div>
+      <IntercompanyTransferDialog
+        open={ictOpen}
+        onOpenChange={setIctOpen}
+        resident={resident}
+        onCreated={() => {
+          qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
+          qc.invalidateQueries({ queryKey: ["intercompany-transfers"] });
+        }}
+      />
 
       {/* Main tabbed billing sections */}
       <Tabs value={activeTab} onValueChange={setActiveTab}>

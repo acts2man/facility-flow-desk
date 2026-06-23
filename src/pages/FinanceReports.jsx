@@ -14,6 +14,7 @@ import {
   PAYMENT_STATUS_COLORS, PAYMENT_STATUS_LABELS,
 } from "@/lib/reportLogic";
 import InvoiceDrawer from "@/components/finance/InvoiceDrawer";
+import { isCollectibleInvoice } from "@/lib/collectionsPredicate";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -176,14 +177,14 @@ function KPIBar({ allInvoices, payments, scopeLLCIds, startDate, endDate, asOf }
   // Source of truth: use invoice.balance only for open/overdue non-credit-memo invoices.
   // credit_memo invoice_type must be excluded — they are reductions already baked into invoice.balance.
   const totalAR = useMemo(() =>
-    allInvoices.filter(i => scopeLLCIds.includes(i.llc_id) && ["open","overdue"].includes(i.status) && (i.balance || 0) > 0 && i.invoice_type !== "credit_memo")
+    allInvoices.filter(i => scopeLLCIds.includes(i.llc_id) && isCollectibleInvoice(i))
       .reduce((s, i) => s + (i.balance || 0), 0),
     [allInvoices, scopeLLCIds]);
 
   const overdueAR = useMemo(() => {
     const aliasMap = {};
     // would need to pass aliasMap in, but KPIBar doesn't have it. Create minimal version here
-    return allInvoices.filter(i => scopeLLCIds.includes(i.llc_id) && ["open","overdue"].includes(i.status) && (i.balance || 0) > 0 && i.invoice_type !== "credit_memo")
+    return allInvoices.filter(i => scopeLLCIds.includes(i.llc_id) && isCollectibleInvoice(i))
       .filter(i => {
         const dueDate = calculateDueDate(i, null); // null alias uses defaults
         return dueDate && dueDate < new Date(asOf);
@@ -264,7 +265,7 @@ function PLSummary({ invoices, payments, startDate, endDate, scopeLLCIds }) {
   // Outstanding = SUM(invoice.balance) for open/overdue invoices in period — single source of truth.
   // Do NOT compute as revenue - collected: credit memos are already reflected in invoice.balance.
   const outstanding = useMemo(() =>
-    invoices.filter(i => scopeLLCIds.includes(i.llc_id) && ["open","overdue"].includes(i.status) && (i.balance || 0) > 0 && i.invoice_type !== "credit_memo" && (!startDate || i.date >= startDate) && (!endDate || i.date <= endDate))
+    invoices.filter(i => scopeLLCIds.includes(i.llc_id) && isCollectibleInvoice(i) && (!startDate || i.date >= startDate) && (!endDate || i.date <= endDate))
       .reduce((s, i) => s + (i.balance || 0), 0),
     [invoices, startDate, endDate, scopeLLCIds]);
 
@@ -733,11 +734,11 @@ function FinanceReportsInner() {
     if (reportType !== "bad_debt") {
       result = result.filter(i => scopeLLCIds.includes(i.llc_id));
     }
-    if (reportType === "open_invoices")             result = result.filter(i => ["open","overdue"].includes(i.status) && (i.balance || 0) > 0 && i.invoice_type !== "credit_memo");
-    else if (reportType === "outstanding_by_payer") result = result.filter(i => ["open","overdue"].includes(i.status) && (i.balance || 0) > 0 && i.invoice_type !== "credit_memo");
-    else if (reportType === "overdue_invoices")     result = result.filter(i => ["open","overdue"].includes(i.status) && (i.balance || 0) > 0 && i.invoice_type !== "credit_memo" && isOverdue(i, aliasMap[i.payer_alias_id], asOf));
-    else if (reportType === "ar_aging")             result = result.filter(i => ["open","overdue"].includes(i.status) && (i.balance || 0) > 0 && i.invoice_type !== "credit_memo");
-    else if (reportType === "ar_detail")            result = result.filter(i => ["open","overdue"].includes(i.status) && (i.balance || 0) > 0 && i.invoice_type !== "credit_memo");
+    if (reportType === "open_invoices")             result = result.filter(i => isCollectibleInvoice(i));
+    else if (reportType === "outstanding_by_payer") result = result.filter(i => isCollectibleInvoice(i));
+    else if (reportType === "overdue_invoices")     result = result.filter(i => isCollectibleInvoice(i) && isOverdue(i, aliasMap[i.payer_alias_id], asOf));
+    else if (reportType === "ar_aging")             result = result.filter(i => isCollectibleInvoice(i));
+    else if (reportType === "ar_detail")            result = result.filter(i => isCollectibleInvoice(i));
     else if (reportType === "bad_debt")             result = result.filter(i => {
       // Include BOTH new write_off type AND legacy credit memos used as bad debt
       const isNewWriteOff = i.invoice_type === "write_off" || i.status === "write_off";

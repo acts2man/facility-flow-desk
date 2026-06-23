@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { FileText } from "lucide-react";
 import { getPaymentStatus, PAYMENT_STATUS_COLORS, PAYMENT_STATUS_LABELS } from "@/lib/reportLogic";
+import { isCollectibleInvoice } from "@/lib/collectionsPredicate";
 
 /**
  * CollectionCaseInvoiceList
@@ -35,8 +36,8 @@ function classifyInvoice(inv) {
   // credit memo — the same predicate FinanceReports overdue_invoices uses.
   if (inv.invoice_type === "credit_memo") return "credit_memo";
   if (inv.status === "void") return "void";
-  if (["open", "overdue"].includes(inv.status) && (inv.balance || 0) > 0) return "open";
-  return "paid"; // paid + write_off + zero-balance fall through here
+  if (isCollectibleInvoice(inv)) return "open";
+  return "paid"; // paid + write_off + zero-balance + held fall through here
 }
 
 function daysOverdueOf(inv) {
