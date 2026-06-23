@@ -201,6 +201,90 @@ function BillingActivationSection({ moveInDate, draft, onDraftChange }) {
 }
 
 // ─── Step 2: Billing Setup ────────────────────────────────────────────────────
+// ─── Optional Secondary ("Resident's Portion") Profile Section ────────────────
+// Shown for ANY insurance-type primary (Kaiser/Sutter/ILS/CalAIM/MC/etc. —
+// everything except a standalone Private Pay or Charity primary). Fully
+// OPTIONAL: defaults to "none" so NO secondary profile is created unless the
+// operator actively picks Charity or Private Pay. Same controls the MC
+// Long-Term flow used previously, now generalized into one reusable block.
+// Creation + the full primary-grade flag treatment (billing_setup_complete,
+// go_live_date clear, catch-up trigger) live in ActivationWizard.handleActivate.
+function SecondaryProfileSection({ draft, onDraftChange }) {
+  const secondaryType = draft?.resident_portion_payer_type || "none";
+  return (
+    <div className="pt-3 border-t space-y-3">
+      <Label>
+        Secondary Profile (Resident's Portion){" "}
+        <span className="text-xs text-muted-foreground font-normal">(optional)</span>
+      </Label>
+      <p className="text-xs text-muted-foreground">
+        For split-payer arrangements where the insurance primary is paired with a
+        resident's-portion profile. Leave on “None” to skip — no secondary profile
+        will be created.
+      </p>
+      <RadioGroup
+        value={secondaryType}
+        onValueChange={(v) => onDraftChange({ resident_portion_payer_type: v })}
+        className="space-y-2"
+      >
+        <div className="flex items-start gap-2">
+          <RadioGroupItem value="none" id="rp-none" className="mt-1" />
+          <Label htmlFor="rp-none" className="cursor-pointer font-normal">
+            <span className="font-semibold">None</span> — no secondary profile (default)
+          </Label>
+        </div>
+        <div className="flex items-start gap-2">
+          <RadioGroupItem value="charity" id="rp-charity" className="mt-1" />
+          <Label htmlFor="rp-charity" className="cursor-pointer font-normal">
+            <span className="font-semibold">Charity / Subsidy</span> ($0/mo)
+            <span className="block text-xs text-muted-foreground font-normal">Use when income is not yet established. Convert to Private Pay later via the resident's billing tab.</span>
+          </Label>
+        </div>
+        <div className="flex items-start gap-2">
+          <RadioGroupItem value="private_pay" id="rp-private" className="mt-1" />
+          <Label htmlFor="rp-private" className="cursor-pointer font-normal">
+            <span className="font-semibold">Private Pay (Resident's Portion)</span>
+            <span className="block text-xs text-muted-foreground font-normal">Use when resident's monthly contribution is already documented at move-in.</span>
+          </Label>
+        </div>
+      </RadioGroup>
+      {secondaryType === "charity" && (
+        <div className="bg-blue-50 border border-blue-200 rounded p-2.5 text-xs text-blue-900">
+          Charity profile will be created at $0/mo. Convert to Private Pay later via the resident's billing tab once income is established (typically 30–120 days post-move-in).
+        </div>
+      )}
+      {secondaryType === "private_pay" && (
+        <div className="space-y-3">
+          <div>
+            <Label>Resident's Portion Amount (Monthly) *</Label>
+            <Input type="number" min="0" step="0.01" value={draft?.resident_portion_amount || ""} onChange={e => onDraftChange({ resident_portion_amount: parseFloat(e.target.value) || 0 })} onWheel={e => e.target.blur()} className="mt-1" placeholder="e.g. 1030" />
+            <p className="text-xs text-muted-foreground mt-1">Amount resident pays — will create a Private Pay (Resident's Portion) profile automatically on activation.</p>
+          </div>
+          {draft?.activation_mode === "existing_resident_import" && (
+            <div>
+              <Label>Resident's Portion Billing Start Date</Label>
+              <ValidatedDateInput
+                // Bind directly to the secondary draft key — no fallback merge
+                // with the primary date or today. A `||`-chain in the value prop
+                // turns this into a partially controlled input: when the native
+                // date input briefly emits "" mid edit, value snaps back to the
+                // primary and destroys the in-progress edit. Initial seeding from
+                // the primary is done one-shot in the useEffect in Step2BillingSetup.
+                value={draft?.resident_portion_billing_start_date ?? ""}
+                onChange={e => onDraftChange({ resident_portion_billing_start_date: e.target.value })}
+                className="mt-1 h-9 bg-white"
+              />
+              <p className="text-xs text-muted-foreground mt-1">
+                Defaults to the primary Billing Start Date. Edit if the resident's-portion profile should start billing on a different date than the primary. No invoices will be generated for the resident's portion prior to this date.
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Step2BillingSetup({ residentId, moveInDate, inPersonAssessment, draft, onDraftChange, payerAliases, resident }) {
   const [selectedPayer, setSelectedPayer] = useState(draft?.payer_alias_id || "");
   const selectedAlias = payerAliases.find(a => a.id === selectedPayer);
@@ -247,7 +331,7 @@ export function Step2BillingSetup({ residentId, moveInDate, inPersonAssessment, 
   // snap back to the primary date.
   useEffect(() => {
     if (hasSeededSecondaryStart.current) return;
-    const secondaryType = draft?.resident_portion_payer_type || "charity";
+    const secondaryType = draft?.resident_portion_payer_type || "none";
     const activationMode = draft?.activation_mode || "new_move_in";
     if (secondaryType !== "private_pay") return;
     if (activationMode !== "existing_resident_import") return;
@@ -327,10 +411,10 @@ export function Step2BillingSetup({ residentId, moveInDate, inPersonAssessment, 
     }
 
     if (isMCLongTerm(selectedAlias)) {
-      // Default to charity for backward compat with in-flight drafts that
-      // pre-date this field. Charity is the safer default (rate=$0) — operator
-      // explicitly opts into Private Pay only when income is documented.
-      const secondaryType = draft?.resident_portion_payer_type || "charity";
+      // Primary (MasterCare portion) fields only. The optional secondary
+      // "Resident's Portion" profile is now rendered once for ALL insurance
+      // primaries via <SecondaryProfileSection> in the main return below —
+      // no longer embedded here.
       return (
         <div className="space-y-4">
           <div>
@@ -349,64 +433,6 @@ export function Step2BillingSetup({ residentId, moveInDate, inPersonAssessment, 
           <div>
             <Label>Auth Exp Date <span className="text-xs text-muted-foreground font-normal">(auto: 12 months from start)</span></Label>
             <ValidatedDateInput value={draft?.auth_end_date || ""} onChange={e => onDraftChange({ auth_end_date: e.target.value })} className="mt-1" />
-          </div>
-          <div className="pt-3 border-t space-y-3">
-            <Label>Secondary Profile (Resident's Portion)</Label>
-            <RadioGroup
-              value={secondaryType}
-              onValueChange={(v) => onDraftChange({ resident_portion_payer_type: v })}
-              className="space-y-2"
-            >
-              <div className="flex items-start gap-2">
-                <RadioGroupItem value="charity" id="rp-charity" className="mt-1" />
-                <Label htmlFor="rp-charity" className="cursor-pointer font-normal">
-                  <span className="font-semibold">Charity / Subsidy</span> ($0/mo, default)
-                  <span className="block text-xs text-muted-foreground font-normal">Use when income is not yet established. Convert to Private Pay later via the resident's billing tab.</span>
-                </Label>
-              </div>
-              <div className="flex items-start gap-2">
-                <RadioGroupItem value="private_pay" id="rp-private" className="mt-1" />
-                <Label htmlFor="rp-private" className="cursor-pointer font-normal">
-                  <span className="font-semibold">Private Pay (Resident's Portion)</span>
-                  <span className="block text-xs text-muted-foreground font-normal">Use when resident's monthly contribution is already documented at move-in.</span>
-                </Label>
-              </div>
-            </RadioGroup>
-            {secondaryType === "charity" && (
-              <div className="bg-blue-50 border border-blue-200 rounded p-2.5 text-xs text-blue-900">
-                Charity profile will be created at $0/mo. Convert to Private Pay later via the resident's billing tab once income is established (typically 30–120 days post-move-in).
-              </div>
-            )}
-            {secondaryType === "private_pay" && (
-              <div className="space-y-3">
-                <div>
-                  <Label>Resident's Portion Amount (Monthly) *</Label>
-                  <Input type="number" min="0" step="0.01" value={draft?.resident_portion_amount || ""} onChange={e => onDraftChange({ resident_portion_amount: parseFloat(e.target.value) || 0 })} onWheel={e => e.target.blur()} className="mt-1" placeholder="e.g. 1030" />
-                  <p className="text-xs text-muted-foreground mt-1">Amount resident pays — will create a Private Pay (Resident's Portion) profile automatically on activation.</p>
-                </div>
-                {draft?.activation_mode === "existing_resident_import" && (
-                  <div>
-                    <Label>Resident's Portion Billing Start Date</Label>
-                    <ValidatedDateInput
-                      // Bind directly to the secondary draft key — no fallback
-                      // merge with the primary date or today. A `||`-chain in
-                      // the value prop turns this into a partially controlled
-                      // input: when the native date input briefly emits "" mid
-                      // edit (e.g. day field cleared to retype), value snaps
-                      // back to the primary and destroys the in-progress edit.
-                      // Initial seeding from the primary is done one-shot in
-                      // the useEffect above.
-                      value={draft?.resident_portion_billing_start_date ?? ""}
-                      onChange={e => onDraftChange({ resident_portion_billing_start_date: e.target.value })}
-                      className="mt-1 h-9 bg-white"
-                    />
-                    <p className="text-xs text-muted-foreground mt-1">
-                      Defaults to the primary Billing Start Date. Edit if the resident's-portion profile should start billing on a different date than MasterCare. No invoices will be generated for the resident's portion prior to this date.
-                    </p>
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         </div>
       );
@@ -624,6 +650,12 @@ export function Step2BillingSetup({ residentId, moveInDate, inPersonAssessment, 
             </div>
           )}
           {renderPayerFields()}
+          {/* Optional secondary ("Resident's Portion") profile — shown for any
+              insurance-type primary (everything except a standalone Private Pay
+              or Charity primary). Defaults to "none"; skipping creates nothing. */}
+          {selectedAlias && !isPrivatePay(selectedAlias) && !isCharity(selectedAlias) && (
+            <SecondaryProfileSection draft={draft} onDraftChange={onDraftChange} />
+          )}
         </>
       )}
     </div>

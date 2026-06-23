@@ -270,14 +270,21 @@ function ActivationWizardBody() {
         toast({ title: "Rate Required", description: "Please go back to Step 2 and enter a valid rate amount.", variant: "destructive" });
         return;
       }
-      // MC Long-Term Private-Pay secondary requires a portion amount.
-      // Charity secondary creates at $0/mo with no amount needed.
-      if (isMCLongTerm) {
-        const secondaryType = draft?.resident_portion_payer_type || "charity";
-        if (secondaryType === "private_pay" && (!draft?.resident_portion_amount || draft.resident_portion_amount <= 0)) {
-          toast({ title: "Resident's Portion Required", description: "Private Pay secondary selected. Enter the resident's portion amount in Step 2 or switch the secondary to Charity / Subsidy.", variant: "destructive" });
-          return;
-        }
+      // ─── Optional secondary ("Resident's Portion") profile ───────────────
+      // Offered for ANY insurance-type primary — everything EXCEPT a standalone
+      // Private Pay or Charity primary. Fully optional: when the operator leaves
+      // the Step 2 secondary selector on "none" (the default), no secondary
+      // profile is created and no error is raised. Previously this was gated on
+      // isMCLongTerm only and always created a (charity) secondary.
+      const isInsurancePrimary = !!selectedAlias && !aliasIsPrivatePay(selectedAlias) && !aliasIsCharity(selectedAlias);
+      const secondaryType = draft?.resident_portion_payer_type || "none";
+      const secondaryConfigured = isInsurancePrimary && (secondaryType === "charity" || secondaryType === "private_pay");
+
+      // Private-Pay secondary requires a portion amount. Charity secondary
+      // creates at $0/mo with no amount needed.
+      if (secondaryConfigured && secondaryType === "private_pay" && (!draft?.resident_portion_amount || draft.resident_portion_amount <= 0)) {
+        toast({ title: "Resident's Portion Required", description: "Private Pay secondary selected. Enter the resident's portion amount in Step 2 or switch the secondary to Charity / Subsidy (or None).", variant: "destructive" });
+        return;
       }
       if (!facility?.billing_entity_id) {
         toast({ title: "Facility Configuration Error", description: "This facility has no billing entity configured. Contact admin.", variant: "destructive" });
@@ -439,31 +446,34 @@ function ActivationWizardBody() {
         billingProfile = await base44.entities.BillingProfile.create(profileData);
       }
 
-      // ─── Secondary profile for MC Long Term ─────────────────────────────
-      // Resident's-portion profile inherits the same activation_mode as the primary —
-      // if the resident is being imported, neither the MC nor the resident-portion
+      // ─── Optional secondary ("Resident's Portion") profile ───────────────
+      // Created for ANY insurance-type primary when the operator picked a
+      // secondary in Step 2 (secondaryConfigured). The resident's-portion
+      // profile inherits the same activation_mode as the primary — if the
+      // resident is being imported, neither the primary nor the resident-portion
       // profile should generate backdated invoices.
       //
       // Operator picks the secondary type in Step 2:
-      //   - "charity" (default): Charity / Subsidy at $0/mo. Used when the
-      //     resident's income is not yet established — convert later via the
-      //     resident's billing tab.
+      //   - "none" (default): no secondary profile created.
+      //   - "charity": Charity / Subsidy at $0/mo. Used when the resident's
+      //     income is not yet established — convert later via the billing tab.
       //   - "private_pay": Private Pay (Resident's Portion) at the entered
       //     monthly amount. Used when income is documented at move-in.
       //
-      // Backward compat: legacy in-flight drafts without
-      // resident_portion_payer_type default to "charity" (safer than creating
-      // a $0 Private Pay record by accident).
+      // CRITICAL: the secondary gets the SAME full treatment as the primary
+      // below (billing_setup_complete=true + go_live_date cleared in one write,
+      // then the catch-up trigger). See the secondary sentinel block after the
+      // primary's catch-up fire — that is the Richard Shields fix.
       let secondaryProfile = null;
+      let secondaryAlias = null;
       let secondaryAuditPayload = null;
-      if (isMCLongTerm) {
-        const secondaryType = draft?.resident_portion_payer_type || "charity";
-
+      if (secondaryConfigured) {
         if (secondaryType === "charity") {
           const charityAlias = payerAliases.find(a => getCanonical(a) === PAYER_CANONICAL.CHARITY);
           if (!charityAlias) {
             console.warn("[ActivationWizard] No charity_subsidy PayerAlias found — secondary profile not created");
           } else {
+            secondaryAlias = charityAlias;
             const charityNextInvoiceDate = computeNextInvoiceDateFromStart(effectiveBillingStart, charityAlias)
               || computeNextInvoiceDate(effectiveBillingStart, charityAlias)
               || computeNextInvoiceDate(effectiveBillingStart, selectedAlias);
@@ -503,8 +513,9 @@ function ActivationWizardBody() {
           }
         } else if (secondaryType === "private_pay" && draft?.resident_portion_amount) {
           const privPayAlias = payerAliases.find(a => getCanonical(a) === PAYER_CANONICAL.PRIVATE_PAY_RESIDENT);
+          secondaryAlias = privPayAlias;
           // The Resident's Portion profile can start billing on a date independent
-          // of the MasterCare primary. The wizard only exposes the override field
+          // of the primary. The wizard only exposes the override field
           // for existing_resident_import; in new_move_in mode both anchor to move-in.
           // Defaults to the primary effectiveBillingStart so legacy callers (and
           // any in-flight drafts without the field set) preserve old behavior.
@@ -795,6 +806,71 @@ function ActivationWizardBody() {
         });
       } catch (catchUpErr) {
         console.warn("[ActivationWizard] triggerCatchUpOnProfileCreate invoke failed (non-fatal):", catchUpErr?.message);
+      }
+
+      // ─── Secondary profile: SAME full treatment as the primary ───────────
+      // (Richard Shields fix.) Previously the secondary was created with status/
+      // billing_active/recurring fields but NEVER got billing_setup_complete=true,
+      // its go_live_date cleared, or the catch-up trigger fired — so it didn't
+      // appear in the Generate Invoice dropdown and never produced catch-up
+      // invoices. Mirror the primary's sentinel + catch-up exactly. Done AFTER
+      // the primary's catch-up fires so the primary profile is fully live first
+      // (triggerCatchUpOnProfileCreate raises an alert if a Resident's-Portion
+      // profile is seen without a primary). Non-fatal: the primary is already
+      // activated, so secondary issues warn but never abort the flow.
+      if (secondaryProfile) {
+        try {
+          const verifiedSecondary = await base44.entities.BillingProfile.get(secondaryProfile.id);
+          if (!verifiedSecondary) {
+            console.warn("[ActivationWizard] Secondary profile not found post-create:", secondaryProfile.id);
+            await base44.functions.invoke('auditActivationFailure', {
+              resident_id: effectiveResidentId,
+              resident_name: `${resident?.first_name} ${resident?.last_name}`,
+              payer_alias: secondaryAuditPayload?.secondary_payer_alias,
+              error_type: 'no_secondary_billing_profile_created',
+            }).catch(err => console.error("Audit function failed:", err));
+          } else {
+            // Billable secondaries (Private Pay Resident's Portion) MUST have
+            // recurring_enabled + next_invoice_date. Non-billable Charity/Subsidy
+            // is skipped by recurringBillingRun and is exempt — same rule as the
+            // primary's post-create check.
+            if (isBillableAlias(secondaryAlias, verifiedSecondary) && (!verifiedSecondary.recurring_enabled || !verifiedSecondary.next_invoice_date)) {
+              const missingSecondary = [
+                !verifiedSecondary.recurring_enabled && "recurring_enabled",
+                !verifiedSecondary.next_invoice_date && "next_invoice_date",
+              ].filter(Boolean).join(", ");
+              await base44.functions.invoke('auditActivationFailure', {
+                resident_id: effectiveResidentId,
+                resident_name: `${resident?.first_name} ${resident?.last_name}`,
+                payer_alias: secondaryAuditPayload?.secondary_payer_alias,
+                error_type: 'incomplete_secondary_profile_config',
+                profile_id: secondaryProfile.id,
+              }).catch(err => console.error("Audit function failed:", err));
+              toast({
+                title: "⚠️ Secondary Profile Incomplete",
+                description: `Secondary profile (${secondaryAuditPayload?.secondary_payer_alias}) is missing required recurring fields: ${missingSecondary}. Primary was activated; review the secondary in the resident's billing tab.`,
+                variant: "destructive",
+              });
+            }
+            // Sentinel: clear go_live_date and set billing_setup_complete in the
+            // SAME write (matches the primary — avoids the lock-race that would
+            // let the catch-up see a stale go_live_date and skip generation).
+            await base44.entities.BillingProfile.update(secondaryProfile.id, {
+              go_live_date: null,
+              billing_setup_complete: true,
+            });
+            // Fire the catch-up trigger identically to the primary.
+            try {
+              await base44.functions.invoke('triggerCatchUpOnProfileCreate', {
+                profile_id: secondaryProfile.id,
+              });
+            } catch (secCatchUpErr) {
+              console.warn("[ActivationWizard] secondary triggerCatchUpOnProfileCreate invoke failed (non-fatal):", secCatchUpErr?.message);
+            }
+          }
+        } catch (secErr) {
+          console.warn("[ActivationWizard] Secondary profile finalization failed (non-fatal — primary already activated):", secErr?.message);
+        }
       }
 
       // ─── Audit log: record activation mode + dates for compliance/forensics ──
