@@ -162,9 +162,9 @@ function today() {
 // present, the invoke path applies it to the backend result BEFORE wrapping it
 // as { data }. Routes without one are wrapped unchanged.
 //
-// Functions intentionally NOT routed (dischargeResidentBilling,
-// matchInvoiceToTransaction, runPayeeAutoMatch, simulateRecurringBilling) fall
-// through to the loud-throw below rather than silently no-opping.
+// Functions intentionally NOT routed (matchInvoiceToTransaction,
+// runPayeeAutoMatch, simulateRecurringBilling) fall through to the loud-throw
+// below rather than silently no-opping.
 // ---------------------------------------------------------------------------
 const FUNCTION_ROUTES = {
   // triggerCatchUpOnProfileCreate — Supabase Edge Function port of the Base44
@@ -271,6 +271,27 @@ const FUNCTION_ROUTES = {
       p_resident_id: p.resident_id,
       p_new_bed_id: p.new_bed_id,
       p_transfer_date: p.transfer_date,
+    }),
+  },
+
+  // discharge_resident(p_resident_id uuid, p_discharge_date date,
+  //   p_discharge_type text DEFAULT 'discharged', p_bill_through date DEFAULT NULL,
+  //   p_reason text DEFAULT NULL) returns jsonb { success, status_set, reason, ... }.
+  // Atomic server-side discharge: closes the active assignment, frees the bed,
+  // deactivates billing profiles, sets resident.status, and mints the final
+  // invoice. The dedicated Discharge dialog (ResidentDetail) calls this RPC
+  // directly; this route covers the EDIT-DIALOG discharge-as-status-change path
+  // (ResidentEditDialog) whose legacy dischargeResidentBilling call site sends
+  // { resident_id, new_status, discharge_date }. The args mapper tolerates both
+  // call sites' key names (discharge_type / discharge_status / new_status).
+  dischargeResidentBilling: {
+    rpc: 'discharge_resident',
+    args: (p = {}) => ({
+      p_resident_id:    p.resident_id,
+      p_discharge_date: p.discharge_date,
+      p_discharge_type: p.discharge_type ?? p.discharge_status ?? p.new_status,
+      p_bill_through:   p.bill_through ?? null,
+      p_reason:         p.reason ?? p.notes ?? null,
     }),
   },
 
