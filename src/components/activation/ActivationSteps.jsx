@@ -260,25 +260,27 @@ function SecondaryProfileSection({ draft, onDraftChange }) {
             <Input type="number" min="0" step="0.01" value={draft?.resident_portion_amount || ""} onChange={e => onDraftChange({ resident_portion_amount: parseFloat(e.target.value) || 0 })} onWheel={e => e.target.blur()} className="mt-1" placeholder="e.g. 1030" />
             <p className="text-xs text-muted-foreground mt-1">Amount resident pays — will create a Private Pay (Resident's Portion) profile automatically on activation.</p>
           </div>
-          {draft?.activation_mode === "existing_resident_import" && (
-            <div>
-              <Label>Resident's Portion Billing Start Date</Label>
-              <ValidatedDateInput
-                // Bind directly to the secondary draft key — no fallback merge
-                // with the primary date or today. A `||`-chain in the value prop
-                // turns this into a partially controlled input: when the native
-                // date input briefly emits "" mid edit, value snaps back to the
-                // primary and destroys the in-progress edit. Initial seeding from
-                // the primary is done one-shot in the useEffect in Step2BillingSetup.
-                value={draft?.resident_portion_billing_start_date ?? ""}
-                onChange={e => onDraftChange({ resident_portion_billing_start_date: e.target.value })}
-                className="mt-1 h-9 bg-white"
-              />
-              <p className="text-xs text-muted-foreground mt-1">
-                Defaults to the primary Billing Start Date. Edit if the resident's-portion profile should start billing on a different date than the primary. No invoices will be generated for the resident's portion prior to this date.
-              </p>
-            </div>
-          )}
+          <div>
+            <Label>Resident's Portion Billing Start Date *</Label>
+            <ValidatedDateInput
+              // Always visible (both new_move_in and existing_resident_import):
+              // the resident's portion frequently starts on a DIFFERENT date
+              // than the program-funded primary (e.g. Kaiser starts 06/19 but
+              // the resident's portion has its own start). Bind directly to the
+              // secondary draft key — no fallback merge with the primary date or
+              // today. A `||`-chain in the value prop turns this into a partially
+              // controlled input: when the native date input briefly emits "" mid
+              // edit, value snaps back to the primary and destroys the in-progress
+              // edit. Initial seeding from the primary/move-in is done one-shot in
+              // the useEffect in Step2BillingSetup.
+              value={draft?.resident_portion_billing_start_date ?? ""}
+              onChange={e => onDraftChange({ resident_portion_billing_start_date: e.target.value })}
+              className="mt-1 h-9 bg-white"
+            />
+            <p className="text-xs text-muted-foreground mt-1">
+              Defaults to the primary billing start date. Edit if the resident's-portion profile should start billing on a different date than the primary. No invoices will be generated for the resident's portion prior to this date.
+            </p>
+          </div>
         </div>
       )}
     </div>
@@ -322,21 +324,21 @@ export function Step2BillingSetup({ residentId, moveInDate, inPersonAssessment, 
     }
   }, []);
 
-  // Seed the secondary "Resident's Portion Billing Start Date" with the
-  // primary billing start date the first time the section becomes relevant
-  // (existing-resident import + Private Pay secondary), and only if the
-  // operator hasn't touched it yet (undefined). After that one seed, the
-  // value is bound directly to its own draft key with no fallback merge —
-  // so a brief empty value from the native date input mid-edit doesn't
-  // snap back to the primary date.
+  // Seed the secondary "Resident's Portion Billing Start Date" with a sensible
+  // default the first time a Private Pay secondary is selected, and only if the
+  // operator hasn't touched it yet (undefined). The box is now ALWAYS visible
+  // (both new_move_in and existing_resident_import), so seed in BOTH modes:
+  //   - existing_resident_import → primary's billing_start_date
+  //   - new_move_in → moveInDate (billing_start_date is unset in this mode)
+  // falling back to today only if neither is available. After that one seed, the
+  // value is bound directly to its own draft key with no fallback merge — so a
+  // brief empty value from the native date input mid-edit doesn't snap back.
   useEffect(() => {
     if (hasSeededSecondaryStart.current) return;
     const secondaryType = draft?.resident_portion_payer_type || "none";
-    const activationMode = draft?.activation_mode || "new_move_in";
     if (secondaryType !== "private_pay") return;
-    if (activationMode !== "existing_resident_import") return;
     if (draft?.resident_portion_billing_start_date !== undefined) return;
-    const seed = draft?.billing_start_date || todayPT();
+    const seed = draft?.billing_start_date || moveInDate || todayPT();
     if (!seed) return;
     hasSeededSecondaryStart.current = true;
     onDraftChange({ resident_portion_billing_start_date: seed });
@@ -1539,11 +1541,14 @@ export function Step6Summary({ resident, facility, selectedAlias, draft, moveInD
   const billingStartDate = activationMode === 'existing_resident_import'
     ? (draft?.billing_start_date || moveInDate)
     : moveInDate;
-  // Secondary profile preview for MC Long-Term. Default to "charity" so legacy
-  // in-flight drafts (no resident_portion_payer_type) display the safer
-  // ($0/mo) outcome that the activation handler will actually create.
-  const showSecondary = isMCLongTerm(selectedAlias);
-  const secondaryType = draft?.resident_portion_payer_type || "charity";
+  // Secondary profile preview — shown for ANY insurance-type primary when a
+  // secondary was configured (matches the wizard's secondaryConfigured gate:
+  // insurance primary + a chosen Charity/Private Pay). Default "none" so the
+  // preview reflects exactly what the activation handler will create — nothing
+  // unless the operator actively picked a secondary.
+  const isInsurancePrimary = !!selectedAlias && !isPrivatePay(selectedAlias) && !isCharity(selectedAlias);
+  const secondaryType = draft?.resident_portion_payer_type || "none";
+  const showSecondary = isInsurancePrimary && (secondaryType === "charity" || secondaryType === "private_pay");
   const secondaryAmount = Number(draft?.resident_portion_amount || 0);
   return (
     <div className="space-y-6">
@@ -1591,7 +1596,7 @@ export function Step6Summary({ resident, facility, selectedAlias, draft, moveInD
                   <span className="font-semibold text-right">Private Pay (Resident's Portion) — ${secondaryAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/mo</span>
                 )}
               </div>
-              {secondaryType === "private_pay" && activationMode === "existing_resident_import" && draft?.resident_portion_billing_start_date && draft.resident_portion_billing_start_date !== billingStartDate && (
+              {secondaryType === "private_pay" && draft?.resident_portion_billing_start_date && draft.resident_portion_billing_start_date !== billingStartDate && (
                 <div className="flex justify-between mt-2 text-xs">
                   <span className="text-muted-foreground">Resident's Portion Billing Start</span>
                   <span className="font-semibold">{safeFormat(draft.resident_portion_billing_start_date)}</span>
