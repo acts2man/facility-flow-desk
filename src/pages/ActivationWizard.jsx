@@ -514,14 +514,14 @@ function ActivationWizardBody() {
         } else if (secondaryType === "private_pay" && draft?.resident_portion_amount) {
           const privPayAlias = payerAliases.find(a => getCanonical(a) === PAYER_CANONICAL.PRIVATE_PAY_RESIDENT);
           secondaryAlias = privPayAlias;
-          // The Resident's Portion profile can start billing on a date independent
-          // of the primary. The wizard only exposes the override field
-          // for existing_resident_import; in new_move_in mode both anchor to move-in.
-          // Defaults to the primary effectiveBillingStart so legacy callers (and
-          // any in-flight drafts without the field set) preserve old behavior.
-          const secondaryBillingStart = (isImported && draft?.resident_portion_billing_start_date)
-            ? draft.resident_portion_billing_start_date
-            : effectiveBillingStart;
+          // The Resident's Portion profile can start billing on a date INDEPENDENT
+          // of the program-funded primary (e.g. Kaiser starts 06/19 but the
+          // resident's portion has its own start). The wizard now exposes an
+          // always-visible start-date box for BOTH new_move_in and
+          // existing_resident_import, so honor the entered date whenever it is
+          // set, in either mode. Falls back to the primary effectiveBillingStart
+          // when the operator left it blank (and for legacy in-flight drafts).
+          const secondaryBillingStart = draft?.resident_portion_billing_start_date || effectiveBillingStart;
           let secondaryNextInvoiceDate = computeNextInvoiceDateFromStart(secondaryBillingStart, privPayAlias)
             || computeNextInvoiceDate(secondaryBillingStart, privPayAlias)
             || computeNextInvoiceDate(secondaryBillingStart, selectedAlias);
