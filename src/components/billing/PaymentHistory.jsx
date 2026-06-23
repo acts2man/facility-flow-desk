@@ -10,6 +10,7 @@ import { format, parseISO } from "date-fns";
 import { useToast } from "@/components/ui/use-toast";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import PostPaymentDialog from "./PostPaymentDialog";
+import PostPaymentSplitDialog from "./PostPaymentSplitDialog";
 
 const METHOD_LABELS = {
   check: "Check", ach: "ACH", wire: "Wire", credit_card: "Credit Card", cash: "Cash", other: "Other",
@@ -38,11 +39,14 @@ function safeFmtDate(dateStr, fmt) {
   }
 }
 
-export default function PaymentHistory({ residentId, payerFilter = "all", payerOptions = [], onPayerFilterChange }) {
+export default function PaymentHistory({ residentId, resident, invoices = [], facilityMap = {}, payerAliases = [], payerFilter = "all", payerOptions = [], onPayerFilterChange }) {
   const qc = useQueryClient();
   const { toast } = useToast();
+  // Single-invoice dialog (quick-select fast path) — kept as-is.
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState(null);
+  // Multi-invoice split dialog (header "Post Payment") — same as the Invoices tab.
+  const [splitPaymentOpen, setSplitPaymentOpen] = useState(false);
 
   const { data: payments = [], isLoading } = useQuery({
     queryKey: ["accounting-payments", "by-resident", residentId],
@@ -126,7 +130,7 @@ export default function PaymentHistory({ residentId, payerFilter = "all", payerO
                 </p>
               )}
             </div>
-            <Button size="sm" onClick={() => handlePostPayment()} className="bg-emerald-600 hover:bg-emerald-700 text-white">
+            <Button size="sm" onClick={() => setSplitPaymentOpen(true)} className="bg-emerald-600 hover:bg-emerald-700 text-white">
               <Plus className="w-3.5 h-3.5 mr-1.5" />Post Payment
             </Button>
           </div>
@@ -226,6 +230,17 @@ export default function PaymentHistory({ residentId, payerFilter = "all", payerO
           residentId={residentId}
         />
       )}
+
+      {/* Header "Post Payment" → multi-invoice split dialog (same as Invoices tab). */}
+      <PostPaymentSplitDialog
+        open={splitPaymentOpen}
+        onOpenChange={setSplitPaymentOpen}
+        residentId={residentId}
+        resident={resident}
+        invoices={invoices}
+        facilityMap={facilityMap}
+        payerAliases={payerAliases}
+      />
     </>
   );
 }
