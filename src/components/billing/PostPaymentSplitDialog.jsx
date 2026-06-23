@@ -364,13 +364,17 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       // invoice_id = null — NOT a credit memo. Can be applied to an invoice
       // later via ApplyPaymentDialog.
       if (holdRemainder && remaining > 0.005) {
-        const facilityId = remainderFacilityId;
-        if (!facilityId) throw new Error("Cannot hold cash on account: no facility context available.");
+        // Facility context is best-effort. When none is derivable (resident has
+        // no allocations to a facility-bearing invoice AND no assigned facility),
+        // fall back to a null facility rather than hard-erroring — matching the
+        // single PostPaymentDialog's permissive behavior. The cash-on-account
+        // row still posts; it just isn't facility-attributed (edge case only).
+        const facilityId = remainderFacilityId || null;
 
         const firstInvoice = activeAllocations[0]?.invoice;
         // CRITICAL: stamp llc_id + facility_id so the held payment stays visible
         // in facility-filtered statements and LLC-scoped finance reports.
-        const heldLlcId = firstInvoice?.llc_id || llcId || facilityMap[facilityId]?.llc_id || null;
+        const heldLlcId = firstInvoice?.llc_id || llcId || (facilityId ? facilityMap[facilityId]?.llc_id : null) || null;
 
         const heldPayment = await base44.entities.AccountingPayment.create({
           invoice_id: null,
@@ -482,9 +486,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
             )}
 
             {!remainderFacilityId && (
-              <div className="flex items-start gap-2 p-3 bg-red-50 border border-red-200 rounded text-xs text-red-700">
+              <div className="flex items-start gap-2 p-3 bg-amber-50 border border-amber-200 rounded text-xs text-amber-700">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>No facility context available. Cannot hold cash on account — please go back and ensure the resident has an assigned facility (or allocate to an invoice).</span>
+                <span>No facility context could be derived. The cash on account will be held without facility attribution. To attribute it, go back and allocate to an invoice or ensure the resident has an assigned facility.</span>
               </div>
             )}
 
@@ -499,7 +503,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
               </Button>
               <Button
                 className="bg-emerald-600 hover:bg-emerald-700 text-white"
-                disabled={!remainderFacilityId || submitMutation.isPending}
+                disabled={submitMutation.isPending}
                 onClick={() => submitMutation.mutate({ holdRemainder: true })}
               >
                 {submitMutation.isPending

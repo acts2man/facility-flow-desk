@@ -318,6 +318,10 @@ export default function ResidentBillingTab({ resident }) {
         <TabsContent value="payments" className="mt-4">
           <PaymentHistory
             residentId={residentId}
+            resident={resident}
+            invoices={invoicesForFacilityOptions}
+            facilityMap={facilityMap}
+            payerAliases={payerAliases}
             payerFilter={payerFilter}
             payerOptions={payerOptions}
             onPayerFilterChange={setPayerFilter}
