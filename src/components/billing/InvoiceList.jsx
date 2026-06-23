@@ -456,7 +456,7 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
 
       {/* ── Dialogs ─────────────────────────────────────────────────────────── */}
       <InvoiceFormDialog open={invoiceDialogOpen} onOpenChange={setInvoiceDialogOpen} residentId={residentId} resident={resident} profiles={profiles} editingInvoice={editingInvoice} />
-      <CreateLegacyInvoiceDialog open={legacyInvoiceOpen} onOpenChange={setLegacyInvoiceOpen} residentId={residentId} resident={resident} profiles={profiles} />
+      <CreateLegacyInvoiceDialog open={legacyInvoiceOpen} onOpenChange={setLegacyInvoiceOpen} residentId={residentId} resident={resident} profiles={profiles} facilityMap={facilityMap} />
       {creditMemoInvoice && <CreditMemoDialog open={creditMemoOpen} onOpenChange={setCreditMemoOpen} invoice={creditMemoInvoice} residentId={residentId} initialMode={creditMemoInitialMode} />}
       <CreditMemoDialog open={issueCreditOpen} onOpenChange={setIssueCreditOpen} invoice={null} residentId={residentId} resident={resident} profiles={profiles} payerAliases={payerAliases} />
       <Dialog open={!!voidTarget} onOpenChange={(isOpen) => { if (!isOpen) { setVoidTarget(null); setVoidReason(""); } }}>
