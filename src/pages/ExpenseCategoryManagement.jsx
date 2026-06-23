@@ -17,6 +17,22 @@ import { useToast } from "@/components/ui/use-toast";
 import { Search, Plus, Pencil, Archive, ArchiveRestore } from "lucide-react";
 
 const GROUPS = ["Operations", "Facility", "Labor", "Admin", "Fixed", "Non-Expense"];
+
+// The expense_category table has no `group` column. The group is a display-only
+// label derived from the leading digit of the numeric `code`.
+const GROUP_BY_LEADING_DIGIT = {
+  "1": "Operations",
+  "2": "Facility",
+  "3": "Labor",
+  "4": "Admin",
+  "5": "Fixed",
+  "9": "Non-Expense",
+};
+
+function groupFromCode(code) {
+  if (code === null || code === undefined || code === "") return "—";
+  return GROUP_BY_LEADING_DIGIT[String(code).trim().charAt(0)] || "—";
+}
 const STATUS_OPTIONS = [
   { value: "active", label: "Active", description: "Available for coding" },
   { value: "archived", label: "Archived", description: "Used in history, not for new coding" },
@@ -76,7 +92,7 @@ export default function ExpenseCategoryManagement() {
     return sorted.filter(c =>
       c.code?.toString().includes(q) ||
       c.name?.toLowerCase().includes(q) ||
-      c.group?.toLowerCase().includes(q)
+      groupFromCode(c.code).toLowerCase().includes(q)
     );
   }, [sorted, searchQuery]);
 
@@ -164,8 +180,8 @@ export default function ExpenseCategoryManagement() {
   });
 
   const statusMutation = useMutation({
-    mutationFn: async (id, newStatus) => {
-      await base44.entities.ExpenseCategory.update(id, { status: newStatus });
+    mutationFn: async ({ id, active }) => {
+      await base44.entities.ExpenseCategory.update(id, { active });
     },
     onSuccess: () => {
       toast({ title: "Category updated" });
@@ -286,19 +302,19 @@ export default function ExpenseCategoryManagement() {
                     {category.code}
                   </TableCell>
                   <TableCell className="font-medium">{category.name}</TableCell>
-                  <TableCell className="text-sm text-muted-foreground">{category.group}</TableCell>
+                  <TableCell className="text-sm text-muted-foreground">{groupFromCode(category.code)}</TableCell>
                   <TableCell className="text-sm text-muted-foreground max-w-xs truncate">
                     {category.notes || "—"}
                   </TableCell>
                   <TableCell>
                     <Badge
                       className={
-                        category.status === "active"
+                        category.active
                           ? "bg-green-100 text-green-800"
                           : "bg-gray-100 text-gray-800"
                       }
                     >
-                      {category.status === "active" ? "Active" : "Archived"}
+                      {category.active ? "Active" : "Archived"}
                     </Badge>
                   </TableCell>
                   <TableCell className="text-center text-sm">
@@ -318,20 +334,20 @@ export default function ExpenseCategoryManagement() {
                     >
                       <Pencil className="w-4 h-4" />
                     </Button>
-                    {usedCategoryIds.has(category.id) && category.status === "active" ? (
+                    {usedCategoryIds.has(category.id) && category.active ? (
                       <Button
                         variant="ghost"
                         size="icon"
-                        onClick={() => statusMutation.mutate(category.id, "archived")}
+                        onClick={() => statusMutation.mutate({ id: category.id, active: false })}
                         title="Archive (used in history)"
                       >
                         <Archive className="w-4 h-4 text-amber-600" />
                       </Button>
-                    ) : usedCategoryIds.has(category.id) && category.status !== "active" ? (
+                    ) : usedCategoryIds.has(category.id) && !category.active ? (
                       <Button
                         variant="ghost"
                         size="icon"
-                        onClick={() => statusMutation.mutate(category.id, "active")}
+                        onClick={() => statusMutation.mutate({ id: category.id, active: true })}
                         title="Restore to active"
                       >
                         <ArchiveRestore className="w-4 h-4 text-green-600" />
