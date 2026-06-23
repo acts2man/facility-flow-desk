@@ -1,4 +1,5 @@
 import { base44 } from "@/api/base44Client";
+import { isCollectibleInvoice } from "@/lib/collectionsPredicate";
 
 /**
  * syncCollectionBalanceFromInvoices(residentId)
@@ -43,11 +44,7 @@ export async function syncCollectionBalanceFromInvoices(residentId) {
     200,
   );
   const rawBalance = (invoices || [])
-    .filter(i =>
-      ["open", "overdue"].includes(i.status)
-      && (i.balance || 0) > 0
-      && i.invoice_type !== "credit_memo"
-    )
+    .filter(i => isCollectibleInvoice(i))
     .reduce((s, i) => s + (i.balance || 0), 0);
   const newBalance = Math.round(rawBalance * 100) / 100;
 

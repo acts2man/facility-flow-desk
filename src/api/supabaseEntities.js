@@ -265,6 +265,13 @@ const KNOWN_TABLES = new Set([
   // ReceiptSubmission (by token), the ReceiptsPendingWidget, and the new import
   // matcher can read/create rows instead of short-circuiting to [] / throwing.
   "receipt_pending",
+  // Intercompany Transfer (ICT) — records a cross-LLC payment applied to an
+  // existing invoice. IntercompanyTransfer snake_cases cleanly to this name, so
+  // no ENTITY_ALIASES pin is needed. Registering it flips isMigrated true so the
+  // /intercompany-transfers worklist's list()/filter() return rows and the
+  // create()/update() calls (create, confirm, cancel) stop throwing "not yet
+  // migrated".
+  "intercompany_transfer",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to

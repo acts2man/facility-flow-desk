@@ -1,0 +1,239 @@
+import { base44 } from "@/api/base44Client";
+import { format } from "date-fns";
+import { applyPaymentsToInvoice } from "@/lib/autoApplyFunds";
+import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
+import { syncCollectionBalanceFromInvoices } from "@/lib/syncCollectionBalanceFromInvoices";
+
+/**
+ * Intercompany Transfer (ICT) state machine + atomic actions.
+ *
+ *   pending → confirmed   (money landed, OM confirms)
+ *   pending → canceled    (transfer abandoned)
+ *
+ * An ICT applies a payment to an EXISTING invoice — it MINTS NO INVOICE and
+ * never calls claimInvoiceNumber / the billing engine. All balance recompute is
+ * delegated to applyPaymentsToInvoice() (the documented single source of truth);
+ * this module never writes balance / amount_paid / status itself.
+ *
+ * NOTE: confirming an ICT does NOT create bank transactions or category-900
+ * allocations. The two real bank rows (the sending LLC's outflow and the
+ * receiving LLC's inflow) are coded to category 900 LATER, at bank-import time.
+ * That step lives in the bank-import / reconciliation flow, not here.
+ */
+
+const HOLD_REASON = "funds_in_transit_intercompany";
+
+const fmtAmount = (n) => `$${Number(n || 0).toFixed(2)}`;
+
+async function fetchOne(entity, id) {
+  if (!id) return null;
+  const rows = await base44.entities[entity].filter({ id });
+  return rows?.[0] || null;
+}
+
+/**
+ * Create a pending ICT and place a collections hold on the target invoice.
+ *
+ * Sets collections_hold_until = expected_by and collections_hold_reason on the
+ * target invoice so the shared collections predicate suppresses it until
+ * expected_by. Once that date passes the predicate stops excluding it and the
+ * invoice reappears automatically (no scheduler needed).
+ *
+ * @returns {{ ict }}
+ */
+export async function createIntercompanyTransfer({
+  fromLlcId, toLlcId, residentId, invoice, amount, expectedBy, reference, reason,
+}) {
+  if (!invoice?.id) throw new Error("A target invoice is required.");
+  if (!toLlcId) throw new Error("A receiving (to) LLC is required.");
+
+  const user = await resolveCurrentActor(base44);
+  const actor = displayActor(user);
+
+  const ict = await base44.entities.IntercompanyTransfer.create({
+    from_llc_id: fromLlcId || null,
+    to_llc_id: toLlcId,
+    resident_id: residentId || null,
+    invoice_id: invoice.id,
+    amount: Number(amount),
+    expected_by: expectedBy || null,
+    reference: reference || null,
+    reason: reason || null,
+    status: "pending",
+    payment_method: "intercompany",
+    created_by_email: user?.email,
+  });
+
+  // Place the collections hold on the target invoice (per §3). Wrapped so the
+  // ICT row still exists if this fails — the hold is recoverable.
+  try {
+    await base44.entities.AccountingInvoice.update(invoice.id, {
+      collections_hold_until: expectedBy || null,
+      collections_hold_reason: HOLD_REASON,
+    });
+  } catch (err) {
+    console.warn("[ICT] Failed to set collections hold on invoice:", err?.message);
+  }
+
+  await logBillingAudit({
+    resident_id: residentId,
+    entity_type: "IntercompanyTransfer",
+    entity_id: ict.id,
+    action: "intercompany_transfer_created",
+    notes: `${fmtAmount(amount)} ${fromLlcId || "?"} → ${toLlcId}, ref ${reference || "—"}. Invoice #${invoice.number} held from collections until ${expectedBy || "—"}.`,
+    performed_by: actor,
+  });
+
+  return { ict };
+}
+
+/**
+ * CONFIRM — idempotent, safely ordered. The atomic core.
+ *
+ * Order is mandatory:
+ *   (0) GUARD: re-read; if already confirmed (or a payment is linked), no-op.
+ *   (1) Create ONE held AccountingPayment (invoice_id null).
+ *   (2) Apply it via applyPaymentsToInvoice() (the canonical helper).
+ *   (3) Clear the invoice's collections hold fields.
+ *   (4) Audit: ICT-confirmed row + the standard payment_posted row.
+ *   (5) LAST: flip the ICT to confirmed and stamp confirmed_payment_id.
+ *
+ * @returns {{ alreadyConfirmed?, ict, payment?, applyResult? }}
+ */
+export async function confirmIntercompanyTransfer({ ict }) {
+  // (0) GUARD — re-read fresh so double-clicks / retries can't pay twice.
+  const fresh = await fetchOne("IntercompanyTransfer", ict?.id);
+  if (!fresh) throw new Error("Intercompany transfer not found.");
+  if (fresh.status === "confirmed" || fresh.confirmed_payment_id) {
+    return { alreadyConfirmed: true, ict: fresh };
+  }
+
+  const user = await resolveCurrentActor(base44);
+  const actor = displayActor(user);
+  const today = format(new Date(), "yyyy-MM-dd");
+
+  // The target invoice is the source of truth for facility / customer / payer.
+  const invoice = await fetchOne("AccountingInvoice", fresh.invoice_id);
+  if (!invoice) throw new Error("Target invoice not found.");
+
+  // (1) Create ONE held payment (unapplied — invoice_id null). If this fails the
+  // invoice balance is untouched and still correct (recoverable held funds).
+  const heldPayment = await base44.entities.AccountingPayment.create({
+    invoice_id: null,
+    resident_id: fresh.resident_id,
+    llc_id: fresh.to_llc_id,
+    facility_id: invoice.facility_id,
+    customer_id: invoice.customer_id,
+    payer_alias_id: invoice.payer_alias_id,
+    amount: Number(fresh.amount),
+    payment_date: today,
+    method: "intercompany",
+    reference_number: fresh.reference || undefined,
+    status: "completed",
+    posted_by_email: user?.email,
+    notes: `Intercompany transfer ${fresh.from_llc_id || "?"} → ${fresh.to_llc_id}${fresh.reference ? ` (Ref: ${fresh.reference})` : ""}.`,
+  });
+
+  // (2) Apply via the canonical helper — it owns balance / amount_paid / status.
+  const applyResult = await applyPaymentsToInvoice({
+    base44,
+    invoice,
+    payments: [heldPayment],
+    user,
+    residentId: fresh.resident_id,
+  });
+
+  // (3) Clear the invoice's collections hold — funds have landed.
+  await base44.entities.AccountingInvoice.update(invoice.id, {
+    collections_hold_until: null,
+    collections_hold_reason: null,
+  });
+
+  // (4) Audit — ICT-specific row + the standard payment_posted row the other
+  //     payment dialogs write.
+  await logBillingAudit({
+    resident_id: fresh.resident_id,
+    entity_type: "IntercompanyTransfer",
+    entity_id: fresh.id,
+    action: "intercompany_transfer_confirmed",
+    notes: `${fmtAmount(fresh.amount)} ${fresh.from_llc_id || "?"} → ${fresh.to_llc_id}, ref ${fresh.reference || "—"}`,
+    performed_by: actor,
+  });
+  await logBillingAudit({
+    resident_id: fresh.resident_id,
+    entity_type: "Payment",
+    entity_id: heldPayment.id,
+    action: "payment_posted",
+    notes: `Payment of ${fmtAmount(fresh.amount)} via intercompany${fresh.reference ? ` (Ref: ${fresh.reference})` : ""} applied to invoice #${invoice.number}. New balance: ${fmtAmount(applyResult.newBalance)}.`,
+    performed_by: actor,
+  });
+
+  // (5) LAST — flip the ICT to confirmed. Stamped after the money has moved so a
+  //     failure before here leaves the ICT pending (retryable), not falsely done.
+  const updated = await base44.entities.IntercompanyTransfer.update(fresh.id, {
+    status: "confirmed",
+    confirmed_payment_id: heldPayment.id,
+    confirmed_at: new Date().toISOString(),
+    confirmed_by: actor,
+    matched_by: "manual",
+  });
+
+  // Refresh the denormalized CollectionCase.balance_due (same as the payment
+  // dialogs). Wrapped: a sync failure never rolls back the confirm.
+  try {
+    await syncCollectionBalanceFromInvoices(fresh.resident_id);
+  } catch (err) {
+    console.warn("[ICT] collection balance sync failed:", err?.message);
+  }
+
+  // Reminder: NO bank transaction / category-900 allocation is created here.
+  // The two real bank rows are coded to category 900 later at bank-import time.
+
+  return { ict: updated, payment: heldPayment, applyResult };
+}
+
+/**
+ * CANCEL — abandon a pending transfer. Clears the invoice hold (so it reappears
+ * in collections immediately); creates NO payment.
+ *
+ * @returns {{ noop?, ict }}
+ */
+export async function cancelIntercompanyTransfer({ ict, cancelReason }) {
+  const fresh = await fetchOne("IntercompanyTransfer", ict?.id);
+  if (!fresh) throw new Error("Intercompany transfer not found.");
+  if (fresh.status !== "pending") {
+    return { noop: true, ict: fresh };
+  }
+
+  const user = await resolveCurrentActor(base44);
+  const actor = displayActor(user);
+
+  // Clear the invoice hold so the invoice re-enters collections right away.
+  if (fresh.invoice_id) {
+    try {
+      await base44.entities.AccountingInvoice.update(fresh.invoice_id, {
+        collections_hold_until: null,
+        collections_hold_reason: null,
+      });
+    } catch (err) {
+      console.warn("[ICT] Failed to clear collections hold on cancel:", err?.message);
+    }
+  }
+
+  const updated = await base44.entities.IntercompanyTransfer.update(fresh.id, {
+    status: "canceled",
+    canceled_at: new Date().toISOString(),
+    cancel_reason: cancelReason || undefined,
+  });
+
+  await logBillingAudit({
+    resident_id: fresh.resident_id,
+    entity_type: "IntercompanyTransfer",
+    entity_id: fresh.id,
+    action: "intercompany_transfer_canceled",
+    notes: `Canceled ${fmtAmount(fresh.amount)} ${fresh.from_llc_id || "?"} → ${fresh.to_llc_id}${cancelReason ? ` — ${cancelReason}` : ""}`,
+    performed_by: actor,
+  });
+
+  return { ict: updated };
+}

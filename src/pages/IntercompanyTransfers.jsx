@@ -1,0 +1,315 @@
+import React, { useState, useMemo } from "react";
+import { base44 } from "@/api/base44Client";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { format, parseISO } from "date-fns";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription,
+} from "@/components/ui/dialog";
+import { Textarea } from "@/components/ui/textarea";
+import { Label } from "@/components/ui/label";
+import { useToast } from "@/components/ui/use-toast";
+import { ArrowLeftRight, Download, Loader2, CheckCircle2, XCircle, Plus } from "lucide-react";
+import { confirmIntercompanyTransfer, cancelIntercompanyTransfer } from "@/lib/intercompanyTransfer";
+import { exportCSV } from "@/lib/reportExporters";
+import IntercompanyTransferDialog from "@/components/billing/IntercompanyTransferDialog";
+
+const fmt = (n) => `$${Number(n || 0).toFixed(2)}`;
+const fmtDate = (d) => { try { return d ? format(parseISO(d), "MMM d, yyyy") : "—"; } catch { return d || "—"; } };
+const fmtDateTime = (d) => { try { return d ? format(parseISO(d), "MMM d, yyyy h:mm a") : "—"; } catch { return d || "—"; } };
+
+export default function IntercompanyTransfers() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [newOpen, setNewOpen] = useState(false);
+  const [cancelTarget, setCancelTarget] = useState(null);
+  const [cancelReason, setCancelReason] = useState("");
+
+  const { data: transfers = [], isLoading } = useQuery({
+    queryKey: ["intercompany-transfers"],
+    queryFn: () => base44.entities.IntercompanyTransfer.list("-created_at", 500),
+    staleTime: 15000,
+  });
+
+  const { data: llcs = [] } = useQuery({
+    queryKey: ["llcs", "all"],
+    queryFn: () => base44.entities.LLC.list("name", 200),
+    staleTime: 60000,
+  });
+  const { data: residents = [] } = useQuery({
+    queryKey: ["residents", "ict-names"],
+    queryFn: () => base44.entities.Resident.list("last_name", 1000),
+    staleTime: 60000,
+  });
+
+  const llcName = useMemo(() => {
+    const m = {};
+    for (const l of llcs) m[l.llc_id] = l.name || l.llc_id;
+    return (code) => m[code] || code || "—";
+  }, [llcs]);
+  const residentName = useMemo(() => {
+    const m = {};
+    for (const r of residents) m[r.id] = `${r.first_name || ""} ${r.last_name || ""}`.trim() || r.id;
+    return (id) => m[id] || "—";
+  }, [residents]);
+
+  const pending = useMemo(() => transfers.filter(t => t.status === "pending"), [transfers]);
+  const confirmed = useMemo(() => transfers.filter(t => t.status === "confirmed"), [transfers]);
+  const canceled = useMemo(() => transfers.filter(t => t.status === "canceled"), [transfers]);
+
+  const invalidateAll = (residentId) => {
+    qc.invalidateQueries({ queryKey: ["intercompany-transfers"] });
+    qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
+    qc.invalidateQueries({ queryKey: ["payment-history", residentId] });
+    qc.invalidateQueries({ queryKey: ["collection-cases", "all"] });
+    qc.invalidateQueries({ queryKey: ["collection-cases"] });
+  };
+
+  const confirmMutation = useMutation({
+    mutationFn: (ict) => confirmIntercompanyTransfer({ ict }),
+    onSuccess: (res, ict) => {
+      invalidateAll(ict.resident_id);
+      toast({
+        title: res?.alreadyConfirmed ? "Already confirmed" : "Transfer confirmed",
+        description: res?.alreadyConfirmed
+          ? "This transfer was already confirmed — no payment was posted."
+          : `${fmt(ict.amount)} applied to the target invoice; collections hold cleared.`,
+      });
+    },
+    onError: (err) => toast({ title: "Confirm failed", description: err.message, variant: "destructive" }),
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: ({ ict, reason }) => cancelIntercompanyTransfer({ ict, cancelReason: reason }),
+    onSuccess: (res, { ict }) => {
+      invalidateAll(ict.resident_id);
+      setCancelTarget(null);
+      setCancelReason("");
+      toast({
+        title: res?.noop ? "No change" : "Transfer canceled",
+        description: res?.noop ? "This transfer was not pending." : "Collections hold cleared; the invoice re-enters collections.",
+      });
+    },
+    onError: (err) => toast({ title: "Cancel failed", description: err.message, variant: "destructive" }),
+  });
+
+  const handleExport = () => {
+    exportCSV({
+      filename: `intercompany-transfers-confirmed-${format(new Date(), "yyyy-MM-dd")}`,
+      headers: ["Confirmed At", "From LLC", "To LLC", "Resident", "Amount", "Reference", "Reason", "Confirmed By", "Matched By", "Payment ID", "Transfer ID"],
+      rows: confirmed.map(t => [
+        fmtDateTime(t.confirmed_at), llcName(t.from_llc_id), llcName(t.to_llc_id),
+        residentName(t.resident_id), Number(t.amount || 0).toFixed(2), t.reference || "",
+        t.reason || "", t.confirmed_by || "", t.matched_by || "", t.confirmed_payment_id || "", t.id,
+      ]),
+    });
+  };
+
+  return (
+    <div className="p-6 space-y-6 max-w-6xl mx-auto">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold flex items-center gap-2">
+            <ArrowLeftRight className="w-6 h-6 text-indigo-600" /> Intercompany Transfers
+          </h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            Cross-LLC payments applied to an existing invoice. Confirmed transfers are the year-end intercompany audit trail.
+          </p>
+        </div>
+        <Button onClick={() => setNewOpen(true)} className="bg-indigo-600 hover:bg-indigo-700 text-white">
+          <Plus className="w-4 h-4 mr-1.5" /> New Intercompany Transfer
+        </Button>
+      </div>
+
+      <Tabs defaultValue="pending">
+        <TabsList>
+          <TabsTrigger value="pending">Pending ({pending.length})</TabsTrigger>
+          <TabsTrigger value="confirmed">Confirmed ({confirmed.length})</TabsTrigger>
+          <TabsTrigger value="canceled">Canceled ({canceled.length})</TabsTrigger>
+        </TabsList>
+
+        {/* PENDING — worklist with Confirm / Cancel */}
+        <TabsContent value="pending" className="mt-4">
+          <Card>
+            <CardHeader><CardTitle className="text-base">Pending Transfers</CardTitle></CardHeader>
+            <CardContent>
+              {isLoading ? (
+                <p className="text-sm text-muted-foreground py-6 text-center">Loading…</p>
+              ) : pending.length === 0 ? (
+                <p className="text-sm text-muted-foreground py-6 text-center">No pending transfers.</p>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>From → To</TableHead>
+                      <TableHead>Resident</TableHead>
+                      <TableHead>Amount</TableHead>
+                      <TableHead>Expected By</TableHead>
+                      <TableHead>Reference</TableHead>
+                      <TableHead className="text-right">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {pending.map(t => {
+                      const busy = (confirmMutation.isPending && confirmMutation.variables?.id === t.id) ||
+                        (cancelMutation.isPending && cancelMutation.variables?.ict?.id === t.id);
+                      return (
+                        <TableRow key={t.id}>
+                          <TableCell className="text-sm">
+                            <span className="font-medium">{llcName(t.from_llc_id)}</span>
+                            <span className="text-muted-foreground"> → </span>
+                            <span className="font-medium">{llcName(t.to_llc_id)}</span>
+                          </TableCell>
+                          <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
+                          <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
+                          <TableCell className="text-sm">{fmtDate(t.expected_by)}</TableCell>
+                          <TableCell className="text-xs text-muted-foreground">{t.reference || "—"}</TableCell>
+                          <TableCell className="text-right">
+                            <div className="flex items-center justify-end gap-2">
+                              <Button
+                                size="sm"
+                                className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                                disabled={busy}
+                                onClick={() => confirmMutation.mutate(t)}
+                              >
+                                {busy && confirmMutation.variables?.id === t.id
+                                  ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  : <><CheckCircle2 className="w-3.5 h-3.5 mr-1" />Confirm</>}
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="border-red-200 text-red-700 hover:bg-red-50"
+                                disabled={busy}
+                                onClick={() => { setCancelTarget(t); setCancelReason(""); }}
+                              >
+                                <XCircle className="w-3.5 h-3.5 mr-1" />Cancel
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        {/* CONFIRMED — exportable audit trail */}
+        <TabsContent value="confirmed" className="mt-4">
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between">
+              <CardTitle className="text-base">Confirmed Transfers</CardTitle>
+              <Button size="sm" variant="outline" onClick={handleExport} disabled={confirmed.length === 0}>
+                <Download className="w-3.5 h-3.5 mr-1.5" /> Export CSV
+              </Button>
+            </CardHeader>
+            <CardContent>
+              {confirmed.length === 0 ? (
+                <p className="text-sm text-muted-foreground py-6 text-center">No confirmed transfers yet.</p>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Confirmed</TableHead>
+                      <TableHead>From → To</TableHead>
+                      <TableHead>Resident</TableHead>
+                      <TableHead>Amount</TableHead>
+                      <TableHead>Reference</TableHead>
+                      <TableHead>Confirmed By</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {confirmed.map(t => (
+                      <TableRow key={t.id}>
+                        <TableCell className="text-sm">{fmtDateTime(t.confirmed_at)}</TableCell>
+                        <TableCell className="text-sm">
+                          <span className="font-medium">{llcName(t.from_llc_id)}</span>
+                          <span className="text-muted-foreground"> → </span>
+                          <span className="font-medium">{llcName(t.to_llc_id)}</span>
+                        </TableCell>
+                        <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
+                        <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
+                        <TableCell className="text-xs text-muted-foreground">{t.reference || "—"}</TableCell>
+                        <TableCell className="text-sm">{t.confirmed_by || "—"}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        {/* CANCELED */}
+        <TabsContent value="canceled" className="mt-4">
+          <Card>
+            <CardHeader><CardTitle className="text-base">Canceled Transfers</CardTitle></CardHeader>
+            <CardContent>
+              {canceled.length === 0 ? (
+                <p className="text-sm text-muted-foreground py-6 text-center">No canceled transfers.</p>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Canceled</TableHead>
+                      <TableHead>From → To</TableHead>
+                      <TableHead>Resident</TableHead>
+                      <TableHead>Amount</TableHead>
+                      <TableHead>Reason</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {canceled.map(t => (
+                      <TableRow key={t.id}>
+                        <TableCell className="text-sm">{fmtDateTime(t.canceled_at)}</TableCell>
+                        <TableCell className="text-sm">{llcName(t.from_llc_id)} → {llcName(t.to_llc_id)}</TableCell>
+                        <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
+                        <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
+                        <TableCell className="text-xs text-muted-foreground">{t.cancel_reason || "—"}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+      </Tabs>
+
+      <IntercompanyTransferDialog open={newOpen} onOpenChange={setNewOpen} />
+
+      {/* Cancel reason prompt */}
+      <Dialog open={!!cancelTarget} onOpenChange={(o) => { if (!o) { setCancelTarget(null); setCancelReason(""); } }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Cancel intercompany transfer</DialogTitle>
+            <DialogDescription>
+              This clears the collections hold so the invoice re-enters collections. No payment is created.
+            </DialogDescription>
+          </DialogHeader>
+          <div>
+            <Label>Reason (optional)</Label>
+            <Textarea value={cancelReason} onChange={e => setCancelReason(e.target.value)} className="mt-1.5 h-20" placeholder="Why is this transfer being abandoned?" />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => { setCancelTarget(null); setCancelReason(""); }}>Back</Button>
+            <Button
+              className="bg-red-600 hover:bg-red-700 text-white"
+              disabled={cancelMutation.isPending}
+              onClick={() => cancelMutation.mutate({ ict: cancelTarget, reason: cancelReason })}
+            >
+              {cancelMutation.isPending ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Canceling…</> : "Cancel Transfer"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
