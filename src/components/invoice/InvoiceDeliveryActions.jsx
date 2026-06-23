@@ -62,23 +62,28 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
     setIsProcessing(false);
   };
 
-  // Mark as Uploaded (portal)
+  // Mark as Uploaded (portal). Portal invoices have no delivery_email, so there
+  // is nothing to send — this just records that the invoice was manually
+  // uploaded to the payer's portal. Direct entity update mirroring the proven
+  // PortalSubmissionQueue.jsx pattern; the (now-removed) markInvoiceUploaded
+  // backend invoke had no strangler RPC route and threw a generic "Failed to
+  // send" error on every portal invoice.
   const handleMarkUploaded = async () => {
     setIsProcessing(true);
     try {
-      const res = await base44.functions.invoke("markInvoiceUploaded", {
-        invoice_id: invoice.id,
+      const user = await base44.auth.me();
+      const now = new Date().toISOString();
+      await base44.entities.AccountingInvoice.update(invoice.id, {
+        delivery_status: "portal_uploaded",
+        delivered_at: now,
+        delivered_by: user.email,
+        delivery_method: "portal_upload",
+        last_edited_by_email: user.email,
+        last_edited_at: now,
       });
-      if (res.data?.success) {
-        toast({ title: "Marked as uploaded" });
-        qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
-        onActionComplete?.();
-      } else {
-        const friendly = friendlyDeliveryError(res.data?.error);
-        // eslint-disable-next-line no-console
-        console.error("[invoice mark uploaded] failed:", res.data?.error);
-        toast({ title: "Update failed", description: friendly, variant: "destructive" });
-      }
+      toast({ title: "Marked as uploaded" });
+      qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
+      onActionComplete?.();
     } catch (err) {
       const friendly = reportDeliveryFailure(err, "invoice mark uploaded");
       toast({ title: "Update failed", description: friendly, variant: "destructive" });
