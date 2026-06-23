@@ -143,7 +143,10 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
           discharge_date: new Date().toISOString().split("T")[0],
         });
         if (!dischargeRes.data?.success) {
-          throw new Error(dischargeRes.data?.error || "Failed to deactivate billing profiles at discharge. Resident status was NOT changed.");
+          // discharge_resident returns its failure message in `reason`; older
+          // call sites used `error`. Surface whichever the RPC provides so a
+          // failed discharge shows the real reason instead of a generic message.
+          throw new Error(dischargeRes.data?.reason || dischargeRes.data?.error || "Failed to deactivate billing profiles at discharge. Resident status was NOT changed.");
         }
       }
 
