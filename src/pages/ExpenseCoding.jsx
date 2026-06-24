@@ -17,6 +17,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
+import { byResidentName } from "@/lib/codingSort";
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -49,11 +50,15 @@ export function AllocationRow({ alloc, categories, facilities, residents, staff,
   const [notesDialogOpen, setNotesDialogOpen] = useState(false);
   const selectedFacility = facilities.find(f => f.id === alloc.facility_id);
   const sortedFacilities = [...facilities].sort((a, b) => a.name.localeCompare(b.name));
+  const sortedResidents = [...residents].sort(byResidentName);
   const sortedStaff = [...staff].filter(s => s.status === "active").sort((a, b) => (a.full_name || `${a.first_name} ${a.last_name}`).localeCompare(b.full_name || `${b.first_name} ${b.last_name}`));
 
+  // expense_category is GLOBAL (no llc/status column — column is `active`); the
+  // fetch already returns active rows ordered by code. Dedupe by code+name and
+  // keep numeric code order.
   const dedupedCategories = useMemo(() => {
     const deduped = new Map();
-    categories.filter(c => c.status === "active").forEach(c => {
+    categories.forEach(c => {
       const key = `${c.code}-${c.name}`.toLowerCase();
       if (!deduped.has(key)) deduped.set(key, c);
     });
@@ -102,7 +107,7 @@ export function AllocationRow({ alloc, categories, facilities, residents, staff,
               <SelectTrigger className="h-9 text-sm"><SelectValue placeholder="None" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="none">None</SelectItem>
-                {residents.map(r => <SelectItem key={r.id} value={r.id}>{r.first_name} {r.last_name}</SelectItem>)}
+                {sortedResidents.map(r => <SelectItem key={r.id} value={r.id}>{r.first_name} {r.last_name}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
@@ -439,7 +444,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, on
                <AllocationRow
                  key={i}
                  alloc={a}
-                 categories={categories.filter(c => c.status === "active")}
+                 categories={categories}
                  facilities={facilities}
                  residents={residents}
                  staff={staff}
@@ -500,7 +505,7 @@ export default function ExpenseCoding() {
     queryFn: () => base44.entities.BankTransaction.filter({ status: "pending_coding" }, "-transaction_date"),
   });
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
-  const { data: categories = [] } = useQuery({ queryKey: ["expense-categories"], queryFn: () => base44.entities.ExpenseCategory.list() });
+  const { data: categories = [] } = useQuery({ queryKey: ["expense-categories"], queryFn: () => base44.entities.ExpenseCategory.filter({ active: true }, "code", 1000) });
   const { data: residents = [] } = useQuery({ queryKey: ["residents", "all"], queryFn: () => base44.entities.Resident.list() });
   const { data: staff = [] } = useQuery({ queryKey: ["staff"], queryFn: () => base44.entities.Staff.list() });
   const { data: cardholders = [] } = useQuery({ queryKey: ["cardholders"], queryFn: () => base44.entities.CardHolder.list() });
