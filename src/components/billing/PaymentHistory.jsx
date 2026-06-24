@@ -97,10 +97,34 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
       });
 
       await base44.entities.AccountingPayment.delete(payment.id);
+
+      // Deposit-match reversal — exact inverse of the reconcile-on-post in
+      // PostPaymentSplitDialog. A single bank deposit may have produced several
+      // AccountingPayment rows (one per invoice + a cash-on-account remainder),
+      // all sharing this bank_transaction_id. Only when the LAST of them is
+      // deleted does the deposit become unmatched again, so check for surviving
+      // siblings BEFORE un-reconciling. If any remain, leave the deposit
+      // reconciled (has_matched_payments stays true).
+      if (payment.bank_transaction_id) {
+        const siblings = await base44.entities.AccountingPayment.filter({
+          bank_transaction_id: payment.bank_transaction_id,
+        });
+        if (!siblings || siblings.length === 0) {
+          await base44.entities.BankTransaction.update(payment.bank_transaction_id, {
+            status: "pending_coding",
+            reconciled: false,
+            reconciled_at: null,
+            reconciled_by_user_id: null,
+            has_matched_payments: false,
+          });
+        }
+      }
     },
-    onSuccess: () => {
+    onSuccess: (_data, payment) => {
       qc.invalidateQueries({ queryKey: ["accounting-payments"] });
       qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
+      // Refresh bank-transaction queues if a deposit was (potentially) un-matched.
+      if (payment?.bank_transaction_id) qc.invalidateQueries({ queryKey: ["bank-transactions"] });
       toast({ title: "Payment deleted and balance reversed" });
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),

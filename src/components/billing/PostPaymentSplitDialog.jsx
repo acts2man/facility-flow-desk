@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/use-toast";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { syncCollectionBalanceFromInvoices } from "@/lib/syncCollectionBalanceFromInvoices";
+import { deriveInvoiceStatus } from "@/lib/invoiceStatus";
 import { Loader2, DollarSign, AlertTriangle, CheckCircle2, Building2, Paperclip, Camera, X, FileImage, AlertCircle } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
 import CameraCapture from "./CameraCapture";
@@ -50,7 +51,14 @@ const GL_CODE_SUGGESTIONS = {
  * invoice later via ApplyPaymentDialog. This replaces the old overpayment →
  * credit-memo path; held cash is recorded as a payment, not a credit.
  */
-export default function PostPaymentSplitDialog({ open, onOpenChange, residentId, resident, invoices = [], facilityMap = {}, payerAliases = [] }) {
+export default function PostPaymentSplitDialog({ open, onOpenChange, residentId, resident, invoices = [], facilityMap = {}, payerAliases = [], bankTransaction = null }) {
+  // When a bank deposit (credit) is passed, this dialog becomes the
+  // deposit↔invoice matching bridge: the whole deposit amount must be accounted
+  // for (allocated to invoices + remainder held as cash on account), every
+  // AccountingPayment row it creates is stamped with bank_transaction_id, and on
+  // success the deposit is flipped to reconciled. Reversal of the last linked
+  // payment un-reconciles the deposit (PaymentHistory.deleteMutation).
+  const isDepositMatch = !!bankTransaction;
   const qc = useQueryClient();
   const { toast } = useToast();
 
@@ -115,22 +123,30 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     enabled: !!llcId,
   });
 
-  // Reset on open
+  // Reset on open. When matching a bank deposit, prefill the header from the
+  // deposit so the amount/date/reference are locked to the transaction being
+  // reconciled (full-match policy).
   useEffect(() => {
     if (open) {
       setStep("entry");
       setPayerAliasId("");
-      setPaymentDate(format(new Date(), "yyyy-MM-dd"));
-      setMethod("");
-      setReferenceNumber("");
-      setTotalAmount("");
+      setPaymentDate(isDepositMatch && bankTransaction.transaction_date
+        ? bankTransaction.transaction_date
+        : format(new Date(), "yyyy-MM-dd"));
+      setMethod(isDepositMatch ? "ach" : "");
+      setReferenceNumber(isDepositMatch
+        ? (bankTransaction.check_number || bankTransaction.external_id || bankTransaction.description || "")
+        : "");
+      setTotalAmount(isDepositMatch
+        ? String(Math.abs(Number(bankTransaction.amount) || 0))
+        : "");
       setNotes("");
       setAllocations({});
       setGlCode("");
       setLlcId("");
       setBankAccountId("");
     }
-  }, [open]);
+  }, [open, isDepositMatch, bankTransaction]);
 
   // Auto-populate LLC from the resident's facility. Source priority:
   //   active assignment → facility (source of truth)  →  assigned_facility_id (copy).
@@ -312,6 +328,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
           resident_id: residentId,
           customer_id: invoice.customer_id,
           payer_alias_id: payerAliasId || invoice.payer_alias_id,
+          // Link to the originating bank deposit so the match is reversible and
+          // the deposit can be reconciled. Undefined for the manual flow.
+          bank_transaction_id: bankTransaction?.id || undefined,
           amount,
           payment_date: paymentDate,
           method,
@@ -340,9 +359,11 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
           }
         }
 
-        // Update invoice balance
+        // Update invoice balance. Use the shared deriveInvoiceStatus helper so
+        // this surface flips status identically to PostPaymentDialog /
+        // applyPaymentsToInvoice (keeps overdue/write_off/void handling consistent).
         const newBalance = Math.max(0, (invoice.balance || 0) - amount);
-        const newStatus = newBalance === 0 ? "paid" : "open";
+        const newStatus = deriveInvoiceStatus(newBalance, "payment", null, invoice.status);
         await base44.entities.AccountingInvoice.update(invoice.id, {
           balance: newBalance,
           amount_paid: (invoice.amount_paid || 0) + amount,
@@ -380,6 +401,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
           invoice_id: null,
           status: "completed",
           resident_id: residentId,
+          // Stamp the same deposit link on the cash-on-account remainder so the
+          // ENTIRE deposit (invoice rows + credit) is traceable and reversible.
+          bank_transaction_id: bankTransaction?.id || undefined,
           amount: Math.abs(remaining),
           payment_date: paymentDate,
           method,
@@ -405,6 +429,22 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
         });
       }
 
+      // Deposit match: now that every AccountingPayment row (invoice rows +
+      // cash-on-account remainder) is posted and stamped with bank_transaction_id,
+      // flip the originating deposit to reconciled. Field names mirror
+      // TransactionReconciliation.jsx exactly; status off 'pending_coding' removes
+      // it from the expense-coding queue (intended). has_matched_payments is the
+      // queue-filter flag the reverse path (PaymentHistory) clears on un-match.
+      if (isDepositMatch) {
+        await base44.entities.BankTransaction.update(bankTransaction.id, {
+          status: "reconciled",
+          reconciled: true,
+          reconciled_at: new Date().toISOString(),
+          reconciled_by_user_id: user?.id,
+          has_matched_payments: true,
+        });
+      }
+
       // Sync the denormalized CollectionCase.balance_due so the Collections
       // Workspace reflects the new state. collectionsAutomation does not refresh
       // balance_due on subsequent runs (only sets it on case creation), so
@@ -423,6 +463,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       // Invoice + payment caches (existing — keep)
       qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
       qc.invalidateQueries({ queryKey: ["accounting-payments"] });
+      // Deposit match: refresh bank-transaction queues so the now-reconciled
+      // deposit drops out of the coding/reconciliation lists.
+      if (isDepositMatch) qc.invalidateQueries({ queryKey: ["bank-transactions"] });
       // Collections caches — refresh worklist, may satisfy PTPs, may surface
       // a payment_received timeline entry.
       qc.invalidateQueries({ queryKey: ["collection-cases"] });
@@ -536,7 +579,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
 
               {/* Total amount */}
               <div>
-                <Label>Total Payment Amount *</Label>
+                <Label>{isDepositMatch ? "Deposit Amount (locked) *" : "Total Payment Amount *"}</Label>
                 <div className="flex items-center gap-2 mt-1.5">
                   <span className="text-sm text-muted-foreground">$</span>
                   <Input
@@ -546,8 +589,15 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                     value={totalAmount}
                     onChange={e => setTotalAmount(e.target.value)}
                     placeholder="0.00"
+                    readOnly={isDepositMatch}
+                    className={isDepositMatch ? "bg-muted/50 cursor-not-allowed" : ""}
                   />
                 </div>
+                {isDepositMatch && (
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Matched to bank deposit — full amount must be accounted for (invoices + cash on account).
+                  </p>
+                )}
               </div>
 
               {/* Payment date */}
