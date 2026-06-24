@@ -62,3 +62,24 @@ export function exportToCSV(data, filename) {
 export function generateUID() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
+
+// Classify an expense_category into 'income' | 'expense' | 'non_expense'.
+//
+// The canonical signal is the persisted `account_type` column. When that is
+// missing (legacy rows that predate the column), fall back to the leading digit
+// of the numeric `code`: 6xx = income (revenue), 9xx = non-expense (excluded
+// from all reporting), everything else = expense.
+//
+// This replaces the dead `category.group === "Non-Expense"` check — `group` is
+// never persisted (it is derived from the code prefix for display only), so
+// that comparison was always false and 9xx categories were never actually
+// excluded. accountTypeOf() makes the exclusion real and adds income support.
+export function accountTypeOf(category) {
+  const t = category?.account_type;
+  if (t === "income" || t === "expense" || t === "non_expense") return t;
+
+  const firstChar = String(category?.code ?? "").trim().charAt(0);
+  if (firstChar === "6") return "income";
+  if (firstChar === "9") return "non_expense";
+  return "expense";
+}

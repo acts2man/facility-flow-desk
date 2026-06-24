@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from "recharts";
 import PageHeader from "@/components/PageHeader";
+import { accountTypeOf } from "@/lib/financeUtils";
 
 const fmt = (n) => "$" + (n || 0).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
 
@@ -52,26 +53,48 @@ export default function ProfitabilityReport() {
     });
   }, [invoices, month]);
 
-  // Expenses: coded allocations from transactions in selected month (non-expense excluded)
-  const monthExpenses = useMemo(() => {
-    return allocations.filter(a => {
+  // Coded allocations from transactions in selected month, classified by
+  // account_type. Non-expense (9xx) allocations — e.g. AR-settlement deposits
+  // and inter-account transfers — are excluded entirely. The dead
+  // `cat.group === "Non-Expense"` check never excluded them; accountTypeOf does.
+  const codedByType = useMemo(() => {
+    const income = [];
+    const expense = [];
+    allocations.forEach(a => {
       const tx = txMap[a.bank_transaction_id];
-      if (!tx) return false;
-      if (!tx.transaction_date?.startsWith(month)) return false;
+      if (!tx) return;
+      if (!tx.transaction_date?.startsWith(month)) return;
       const cat = categories.find(c => c.id === a.expense_category_id);
-      if (cat?.group === "Non-Expense") return false;
-      return true;
+      const type = accountTypeOf(cat);
+      if (type === "income") income.push(a);
+      else if (type === "expense") expense.push(a);
+      // non_expense → dropped
     });
+    return { income, expense };
   }, [allocations, txMap, month, categories]);
+
+  const monthExpenses = codedByType.expense;
+  // "Other Income" = income-coded (6xx) allocations. Kept SEPARATE from the
+  // invoice/AR-derived revenue above so AR cash receipts (coded as non-expense
+  // transfers) are never double-counted against billed revenue.
+  const monthOtherIncome = codedByType.income;
 
   // Build per-facility data
   const facilityData = useMemo(() => {
     const map = {};
-    facilities.forEach(f => { map[f.id] = { id: f.id, name: f.name, llc_id: f.llc_id, revenue: 0, expenses: 0 }; });
+    facilities.forEach(f => { map[f.id] = { id: f.id, name: f.name, llc_id: f.llc_id, revenue: 0, otherIncome: 0, expenses: 0 }; });
 
     monthRevenue.forEach(inv => {
       if (inv.facility_id && map[inv.facility_id]) {
         map[inv.facility_id].revenue += inv.total || 0;
+      }
+    });
+
+    monthOtherIncome.forEach(a => {
+      const tx = txMap[a.bank_transaction_id];
+      const fid = a.facility_id || tx?.facility_id;
+      if (fid && map[fid]) {
+        map[fid].otherIncome += a.amount || 0;
       }
     });
 
@@ -84,18 +107,25 @@ export default function ProfitabilityReport() {
     });
 
     return Object.values(map)
-      .map(f => ({ ...f, profit: f.revenue - f.expenses }))
+      .map(f => ({ ...f, profit: f.revenue + f.otherIncome - f.expenses }))
       .sort((a, b) => b.profit - a.profit);
-  }, [facilities, monthRevenue, monthExpenses, txMap]);
+  }, [facilities, monthRevenue, monthOtherIncome, monthExpenses, txMap]);
 
   // Build per-LLC data
   const llcData = useMemo(() => {
     const map = {};
-    llcs.forEach(l => { map[l.id] = { id: l.id, name: l.name, llc_id: l.llc_id || l.id, revenue: 0, expenses: 0 }; });
+    llcs.forEach(l => { map[l.id] = { id: l.id, name: l.name, llc_id: l.llc_id || l.id, revenue: 0, otherIncome: 0, expenses: 0 }; });
 
     monthRevenue.forEach(inv => {
       const llcKey = Object.keys(map).find(k => map[k].llc_id === inv.llc_id || k === inv.llc_id);
       if (llcKey) map[llcKey].revenue += inv.total || 0;
+    });
+
+    monthOtherIncome.forEach(a => {
+      const tx = txMap[a.bank_transaction_id];
+      const llcId = tx?.llc_id;
+      const llcKey = Object.keys(map).find(k => map[k].llc_id === llcId || k === llcId);
+      if (llcKey) map[llcKey].otherIncome += a.amount || 0;
     });
 
     monthExpenses.forEach(a => {
@@ -106,19 +136,22 @@ export default function ProfitabilityReport() {
     });
 
     return Object.values(map)
-      .map(l => ({ ...l, profit: l.revenue - l.expenses }))
+      .map(l => ({ ...l, profit: l.revenue + l.otherIncome - l.expenses }))
       .sort((a, b) => b.profit - a.profit);
-  }, [llcs, monthRevenue, monthExpenses, txMap]);
+  }, [llcs, monthRevenue, monthOtherIncome, monthExpenses, txMap]);
 
   const rows = view === "facility" ? facilityData : llcData;
   const totalRevenue = rows.reduce((s, r) => s + r.revenue, 0);
+  const totalOtherIncome = rows.reduce((s, r) => s + r.otherIncome, 0);
   const totalExpenses = rows.reduce((s, r) => s + r.expenses, 0);
-  const totalProfit = totalRevenue - totalExpenses;
-  const margin = totalRevenue > 0 ? ((totalProfit / totalRevenue) * 100).toFixed(1) : "0.0";
+  const totalIncome = totalRevenue + totalOtherIncome;
+  const totalProfit = totalIncome - totalExpenses;
+  const margin = totalIncome > 0 ? ((totalProfit / totalIncome) * 100).toFixed(1) : "0.0";
 
-  const chartData = rows.filter(r => r.revenue > 0 || r.expenses > 0).map(r => ({
+  const chartData = rows.filter(r => r.revenue > 0 || r.otherIncome > 0 || r.expenses > 0).map(r => ({
     name: r.name.length > 18 ? r.name.slice(0, 16) + "…" : r.name,
     Revenue: Math.round(r.revenue),
+    "Other Income": Math.round(r.otherIncome),
     Expenses: Math.round(r.expenses),
     Profit: Math.round(r.profit),
   }));
@@ -127,7 +160,7 @@ export default function ProfitabilityReport() {
     <div>
       <PageHeader
         title="Profitability Report"
-        description="Revenue vs expenses — per facility and per LLC"
+        description="Canonical coded P&L — invoice revenue + coded other income vs coded expenses, per facility and per LLC"
       />
 
       {/* Controls */}
@@ -152,9 +185,10 @@ export default function ProfitabilityReport() {
       </div>
 
       {/* Summary Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 mb-6">
         {[
-          { label: "Total Revenue", value: fmt(totalRevenue), color: "text-emerald-600", icon: TrendingUp },
+          { label: "Invoice Revenue", value: fmt(totalRevenue), color: "text-emerald-600", icon: TrendingUp },
+          { label: "Other Income", value: fmt(totalOtherIncome), color: "text-emerald-600", icon: TrendingUp },
           { label: "Total Expenses", value: fmt(totalExpenses), color: "text-red-600", icon: TrendingDown },
           { label: "Net Profit", value: fmt(totalProfit), color: totalProfit >= 0 ? "text-emerald-600" : "text-red-600", icon: DollarSign },
           { label: "Profit Margin", value: `${margin}%`, color: parseFloat(margin) >= 0 ? "text-emerald-600" : "text-red-600", icon: BarChart3 },
@@ -186,6 +220,7 @@ export default function ProfitabilityReport() {
                 <Tooltip formatter={v => `$${v.toLocaleString()}`} />
                 <Legend />
                 <Bar dataKey="Revenue" fill="#10b981" />
+                <Bar dataKey="Other Income" fill="#34d399" />
                 <Bar dataKey="Expenses" fill="#ef4444" />
                 <Bar dataKey="Profit" fill="#3b82f6" />
               </BarChart>
@@ -208,7 +243,8 @@ export default function ProfitabilityReport() {
               <thead>
                 <tr className="border-b bg-muted/30">
                   <th className="text-left py-2.5 px-4 font-semibold text-muted-foreground">{view === "facility" ? "Facility" : "LLC"}</th>
-                  <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground">Revenue</th>
+                  <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground">Invoice Revenue</th>
+                  <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground">Other Income</th>
                   <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground">Expenses</th>
                   <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground">Net Profit</th>
                   <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground">Margin</th>
@@ -216,11 +252,13 @@ export default function ProfitabilityReport() {
               </thead>
               <tbody>
                 {rows.map(r => {
-                  const margin = r.revenue > 0 ? ((r.profit / r.revenue) * 100).toFixed(1) : "—";
+                  const rowIncome = r.revenue + r.otherIncome;
+                  const margin = rowIncome > 0 ? ((r.profit / rowIncome) * 100).toFixed(1) : "—";
                   return (
                     <tr key={r.id} className="border-b hover:bg-muted/20 transition-colors">
                       <td className="py-2.5 px-4 font-medium text-foreground">{r.name}</td>
                       <td className="text-right py-2.5 px-4 text-emerald-700 font-medium">{fmt(r.revenue)}</td>
+                      <td className="text-right py-2.5 px-4 text-emerald-600 font-medium">{fmt(r.otherIncome)}</td>
                       <td className="text-right py-2.5 px-4 text-red-600 font-medium">{fmt(r.expenses)}</td>
                       <td className="text-right py-2.5 px-4">
                         <ProfitBadge profit={r.profit} />
@@ -232,7 +270,7 @@ export default function ProfitabilityReport() {
                   );
                 })}
                 {rows.length === 0 && (
-                  <tr><td colSpan={5} className="py-8 text-center text-muted-foreground text-sm">No data for this period</td></tr>
+                  <tr><td colSpan={6} className="py-8 text-center text-muted-foreground text-sm">No data for this period</td></tr>
                 )}
               </tbody>
               {rows.length > 0 && (
@@ -240,6 +278,7 @@ export default function ProfitabilityReport() {
                   <tr className="border-t-2 bg-muted/30 font-semibold">
                     <td className="py-2.5 px-4">Total</td>
                     <td className="text-right py-2.5 px-4 text-emerald-700">{fmt(totalRevenue)}</td>
+                    <td className="text-right py-2.5 px-4 text-emerald-600">{fmt(totalOtherIncome)}</td>
                     <td className="text-right py-2.5 px-4 text-red-600">{fmt(totalExpenses)}</td>
                     <td className="text-right py-2.5 px-4"><ProfitBadge profit={totalProfit} /></td>
                     <td className="text-right py-2.5 px-4 text-xs text-muted-foreground">{margin}%</td>

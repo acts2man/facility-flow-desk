@@ -11,6 +11,7 @@ import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import DashboardCommunications from "@/components/communications/DashboardCommunications";
+import { accountTypeOf } from "@/lib/financeUtils";
 import {
   TrendingUp, TrendingDown, DollarSign, AlertTriangle,
   Code2, FileX, ArrowRight, CheckCircle, Clock, RefreshCw,
@@ -174,7 +175,10 @@ export default function DailyOperations() {
       if (txnMonth !== thisMonth) return sum;
       if (selectedLLC !== "all" && !llcFacilityIds.has(txn.facility_id)) return sum;
       const cat = categories.find(c => c.id === a.expense_category_id);
-      if (cat?.group === "Non-Expense") return sum;
+      // Expense only — exclude income (6xx) and non-expense (9xx) so they don't
+      // inflate the expense total. The old `group === "Non-Expense"` check was
+      // dead code (group is never persisted) and never excluded 9xx.
+      if (accountTypeOf(cat) !== "expense") return sum;
       return sum + (a.amount || 0);
     }, 0);
   }, [allocations, transactionMap, thisMonth, selectedLLC, llcFacilityIds, categories]);
@@ -240,7 +244,8 @@ export default function DailyOperations() {
       if (!txn) return;
       if ((txn.transaction_date || "").substring(0, 7) !== thisMonth) return;
       const cat = categories.find(c => c.id === a.expense_category_id);
-      if (cat?.group === "Non-Expense") return;
+      // Expense only — exclude income (6xx) and non-expense (9xx)
+      if (accountTypeOf(cat) !== "expense") return;
       const fid = txn.facility_id || "unknown";
       if (!map[fid]) map[fid] = { revenue: 0, expenses: 0 };
       map[fid].expenses += a.amount || 0;
