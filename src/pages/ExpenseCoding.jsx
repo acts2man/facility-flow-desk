@@ -172,9 +172,9 @@ function CreateRuleDialog({ vendorName, categoryId, isOpen, onClose, onCreated }
   const createRuleMutation = useMutation({
     mutationFn: async () => {
       await base44.entities.VendorRule.create({
-        vendor_name: vendorName,
-        expense_category_id: categoryId,
-        is_active: true,
+        match_pattern: vendorName,
+        category_id: categoryId,
+        active: true,
         default_allocation_percentage: 100,
       });
     },

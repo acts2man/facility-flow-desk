@@ -711,6 +711,19 @@ export function canManageHealthFlags(functionalRole, platformRole) {
 }
 
 /**
+ * Source-of-truth predicate for managing (add / edit / archive / restore)
+ * expense categories on /expense-categories. VIEW stays open to all finance
+ * roles that can reach the page; only this exec tier may mutate. Category
+ * SELECTION in coding modals is unaffected and intentionally not gated here.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @returns {boolean}
+ */
+export function canManageExpenseCategories(functionalRole) {
+  return ['executive_director', 'office_manager', 'app_manager'].includes(functionalRole);
+}
+
+/**
  * Check if a user can access a given path.
  * @param {string} functionalRole
  * @param {string} platformRole  "admin" | "user"
