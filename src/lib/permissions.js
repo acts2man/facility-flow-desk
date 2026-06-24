@@ -194,6 +194,7 @@ export const ROLE_NAV_ACCESS = {
     "/transaction-reconciliation",
     "/expense-coding",
     "/coded-transactions",
+    "/deposit-matching",
     "/expense-categories",
     "/vendor-rules",
     "/check-register",
@@ -291,6 +292,7 @@ export const ROLE_NAV_ACCESS = {
     "/profitability",
     "/bank-accounts",
     "/bank-connections",
+    "/deposit-matching",
     "/daily-operations",
     "/reports",
     "/collector-performance",
@@ -428,6 +430,7 @@ const TAB_ACCESS_PATHS = {
     "/bank-connections",
     "/cardholders",
     "/receipts-review",
+    "/deposit-matching",
   ],
   "Compliance": [
     "/compliance-reports",

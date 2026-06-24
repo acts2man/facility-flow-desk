@@ -89,6 +89,7 @@ export const SEARCHABLE_PAGES = [
   { label: "Recurring Expenses", path: "/finance/recurring", section: "Finance", keywords: ["recurring", "subscriptions"] },
   { label: "Export Wizard", path: "/finance-export", section: "Finance", keywords: ["export", "download"] },
   { label: "Transaction Reconciliation", path: "/transaction-reconciliation", section: "Finance", keywords: ["transaction reconciliation"] },
+  { label: "Deposit Matching", path: "/deposit-matching", section: "Finance", keywords: ["deposit", "deposits", "match deposit", "receipts", "incoming payment", "apply deposit", "cash receipt"] },
 
   // ── Documents ──────────────────────────────────────────────────────────────
   { label: "Document Generators", path: "/documents", section: "Documents", keywords: ["documents", "generators"] },

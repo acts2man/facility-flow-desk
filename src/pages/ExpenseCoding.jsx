@@ -19,6 +19,7 @@ import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import { byResidentName } from "@/lib/codingSort";
 import { llcDisplayName } from "@/lib/llcDisplayNames";
+import { isDepositTransaction } from "@/lib/financeUtils";
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -519,7 +520,14 @@ export default function ExpenseCoding() {
 
   const { data: transactions = [], isLoading } = useQuery({
     queryKey: ["bank-transactions", "coding-queue"],
-    queryFn: () => base44.entities.BankTransaction.filter({ status: "pending_coding" }, "-transaction_date"),
+    // Expense coding handles DEBITS (money out) only. Incoming deposits (credits)
+    // are matched to AR invoices on the Deposit Matching page, not coded here, so
+    // exclude them from this queue. Sign-of-amount is the authoritative signal
+    // (see isDepositTransaction).
+    queryFn: async () => {
+      const rows = await base44.entities.BankTransaction.filter({ status: "pending_coding" }, "-transaction_date");
+      return rows.filter(t => !isDepositTransaction(t));
+    },
   });
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
   const { data: categories = [] } = useQuery({ queryKey: ["expense-categories"], queryFn: () => base44.entities.ExpenseCategory.filter({ active: true }, "code", 1000) });
