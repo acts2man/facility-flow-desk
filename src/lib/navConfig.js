@@ -18,7 +18,7 @@ import {
   CalendarDays, Clock, LayoutDashboard, ShieldCheck, DatabaseZap,
   ClipboardList, ClipboardCheck, FileText, BarChart2,
   MapPin, Bed, Briefcase, AlertTriangle, AlertOctagon, Receipt, TrendingUp, Settings,
-  UserCheck, Home, ArrowLeftRight, Shield, LinkIcon, Zap,
+  UserCheck, Home, ArrowLeftRight, ArrowDownToLine, Shield, LinkIcon, Zap,
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen,
 } from "lucide-react";
@@ -91,6 +91,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Finance", label: "Revenue Ledger",     path: "/finance-revenue",        icon: DollarSign },
   { group: "Finance", label: "Collections",        path: "/finance-collections",    icon: AlertTriangle },
   { group: "Finance", label: "Reconciliation",     path: "/transaction-reconciliation", icon: Receipt },
+  { group: "Finance", label: "Deposit Matching",   path: "/deposit-matching",       icon: ArrowDownToLine },
   { group: "Finance", label: "GL Coding",          path: "/finance-gl",             icon: FileText },
   { group: "Finance", label: "Financial Reports",  path: "/finance-reports",        icon: BarChart2 },
   { group: "Finance", label: "Receipts Review",    path: "/receipts-review",        icon: FileText },

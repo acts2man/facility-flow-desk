@@ -83,3 +83,19 @@ export function accountTypeOf(category) {
   if (firstChar === "9") return "non_expense";
   return "expense";
 }
+
+// Is this bank_transaction an incoming DEPOSIT (credit / money in) vs an
+// outgoing payment (debit / money out)?
+//
+// The authoritative signal in this codebase is the SIGNED amount: importers and
+// ManualBankTransactionDialog store inflow as +Math.abs and outflow as -Math.abs
+// (no code path reads a `direction` column). We still honor an explicit
+// `direction` of 'credit'/'debit' when one is present, falling back to the sign
+// of the amount otherwise. Used to route deposits to Deposit Matching and keep
+// them OUT of the expense-coding (debit) queue.
+export function isDepositTransaction(t) {
+  const dir = t?.direction;
+  if (dir === "credit") return true;
+  if (dir === "debit") return false;
+  return Number(t?.amount ?? 0) > 0;
+}

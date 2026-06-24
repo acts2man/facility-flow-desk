@@ -95,6 +95,7 @@ import MobilePendingApprovals from '@/pages/MobilePendingApprovals';
 import MobilePostPayment from '@/pages/MobilePostPayment';
 import MobileResidentStatement from '@/pages/MobileResidentStatement';
 import CodedTransactions from '@/pages/CodedTransactions';
+import DepositMatching from '@/pages/DepositMatching';
 import BillingProfiles from '@/pages/BillingProfiles';
 import CareHomeDetail from '@/pages/CareHomeDetail';
 import BedLease from '@/pages/BedLease';
@@ -389,6 +390,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/post-payment" element={<MobilePostPayment />} />
         <Route path="/residents/:id/statement" element={<MobileResidentStatement />} />
         <Route path="/coded-transactions" element={<CodedTransactions />} />
+        <Route path="/deposit-matching" element={<DepositMatching />} />
         <Route path="/receipts-review" element={<ReceiptsReview />} />
         <Route path="/expense-categories" element={<ExpenseCategoryManagement />} />
         <Route path="/vendor-rules" element={<VendorRulesPage />} />
