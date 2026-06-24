@@ -82,6 +82,7 @@ export const SEARCHABLE_PAGES = [
   { label: "Expense Categories", path: "/expense-categories", section: "Finance", keywords: ["categories", "expense categories"] },
   { label: "Vendor Rules", path: "/vendor-rules", section: "Finance", keywords: ["vendors", "rules"] },
   { label: "Check Register", path: "/check-register", section: "Finance", keywords: ["check", "register", "checks", "deborah"] },
+  { label: "Intercompany Transfers", path: "/intercompany-transfers", section: "Finance", keywords: ["intercompany", "inter-company", "llc transfer", "cross-llc", "money movement"] },
   { label: "Payee Matching", path: "/payee-matching", section: "Finance", keywords: ["payee", "auto-match", "vendor matching", "ach"] },
   { label: "Vendors", path: "/vendors", section: "Finance", keywords: ["vendor", "payee", "1099", "contractor"] },
   { label: "Bulk Vendor Setup", path: "/bulk-vendor-setup", section: "Finance", keywords: ["bulk vendor", "vendor setup", "1099"] },

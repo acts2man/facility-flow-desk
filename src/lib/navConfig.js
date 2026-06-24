@@ -98,6 +98,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Finance", label: "Expense Categories", path: "/expense-categories",     icon: DollarSign },
   { group: "Finance", label: "Vendor Rules",       path: "/vendor-rules",           icon: Zap },
   { group: "Finance", label: "Check Register",     path: "/check-register",         icon: Receipt },
+  { group: "Finance", label: "Intercompany Transfers", path: "/intercompany-transfers", icon: ArrowLeftRight },
   { group: "Finance", label: "Payee Matching",     path: "/payee-matching",         icon: Zap },
   { group: "Finance", label: "Vendors",            path: "/vendors",                icon: Users },
   { group: "Finance", label: "Bulk Vendor Setup",  path: "/bulk-vendor-setup",      icon: Users },
