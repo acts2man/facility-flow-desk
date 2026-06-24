@@ -18,6 +18,7 @@ import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import { byResidentName } from "@/lib/codingSort";
+import { llcDisplayName } from "@/lib/llcDisplayNames";
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -565,7 +566,8 @@ export default function ExpenseCoding() {
     if (!key) return { label: "—", code: null };
     const match = llcs.find(l => l.llc_id === key || l.id === key);
     return {
-      label: match?.name || match?.llc_id || key,
+      // Display-only friendly relabel for certain LLCs (legal name unchanged).
+      label: llcDisplayName(match || key),
       code: match?.llc_id || (match?.id ? `(no canonical code; entity id ${match.id})` : key),
     };
   };
@@ -601,7 +603,7 @@ export default function ExpenseCoding() {
             <SelectItem value="all">All LLCs</SelectItem>
             {/* Emit canonical custom llc_id (CLAUDE.md §3 rule 3); the filter logic above also accepts entity-id format defensively. */}
             {[...llcs].sort((a, b) => (a.name || "").localeCompare(b.name || "")).map(l => (
-              <SelectItem key={l.id} value={l.llc_id || l.id}>{l.llc_id || l.id} — {l.name}</SelectItem>
+              <SelectItem key={l.id} value={l.llc_id || l.id}>{l.llc_id || l.id} — {llcDisplayName(l)}</SelectItem>
             ))}
           </SelectContent>
         </Select>
