@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
 import { Plus, Pencil, Trash2, AlertCircle, ChevronDown, ChevronUp } from "lucide-react";
+import { llcDisplayName } from "@/lib/llcDisplayNames";
 
 export default function CardholdersManagement() {
   const { toast } = useToast();
@@ -267,7 +268,7 @@ export default function CardholdersManagement() {
         {cardholdersByLlc.map(group => (
           <Card key={group.llc.id}>
             <CardHeader className="flex flex-row items-center justify-between">
-              <CardTitle>{group.llc.name} ({group.cardholders.length})</CardTitle>
+              <CardTitle>{llcDisplayName(group.llc)} ({group.cardholders.length})</CardTitle>
               <Button
                 onClick={() => handleAddCard(group.llc.llc_id || group.llc.id)}
                 size="sm"
