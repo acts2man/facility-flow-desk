@@ -22,8 +22,9 @@ import { Switch } from "@/components/ui/switch";
 import { Search, Plus, Pencil, Archive, ArchiveRestore } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { canManageExpenseCategories } from "@/lib/permissions";
+import { accountTypeOf } from "@/lib/financeUtils";
 
-const GROUPS = ["Operations", "Facility", "Labor", "Admin", "Fixed", "Non-Expense"];
+const GROUPS = ["Operations", "Facility", "Labor", "Admin", "Fixed", "Revenue", "Non-Expense"];
 
 // The expense_category table has no `group` column. The group is a display-only
 // label derived from the leading digit of the numeric `code`.
@@ -33,6 +34,7 @@ const GROUP_BY_LEADING_DIGIT = {
   "3": "Labor",
   "4": "Admin",
   "5": "Fixed",
+  "6": "Revenue",
   "9": "Non-Expense",
 };
 
@@ -40,6 +42,13 @@ function groupFromCode(code) {
   if (code === null || code === undefined || code === "") return "—";
   return GROUP_BY_LEADING_DIGIT[String(code).trim().charAt(0)] || "—";
 }
+
+// account_type IS a persisted column. These are the selectable values.
+const ACCOUNT_TYPE_OPTIONS = [
+  { value: "expense", label: "Expense" },
+  { value: "income", label: "Income (Revenue)" },
+  { value: "non_expense", label: "Non-Expense (excluded from reporting)" },
+];
 const STATUS_OPTIONS = [
   { value: "active", label: "Active", description: "Available for coding" },
   { value: "archived", label: "Archived", description: "Used in history, not for new coding" },
@@ -74,7 +83,7 @@ export default function ExpenseCategoryManagement() {
   const [showArchived, setShowArchived] = useState(false);
   const [showFormModal, setShowFormModal] = useState(false);
   const [editingCategory, setEditingCategory] = useState(null);
-  const [formData, setFormData] = useState({ code: "", name: "", group: "", active: true, notes: "" });
+  const [formData, setFormData] = useState({ code: "", name: "", group: "", account_type: "", active: true, notes: "" });
   const [validationError, setValidationError] = useState("");
   const [archiveTarget, setArchiveTarget] = useState(null);
   const [archiveUsageCount, setArchiveUsageCount] = useState(null);
@@ -163,6 +172,10 @@ export default function ExpenseCategoryManagement() {
       const data = {
         code: parseInt(formData.code),
         name: formData.name.trim(),
+        // account_type is a real persisted column and the canonical classifier
+        // signal (see accountTypeOf). Fall back to the code-prefix default if
+        // the user left it blank so 6xx → income / 9xx → non_expense.
+        account_type: formData.account_type || accountTypeOf({ code: formData.code }),
         active: formData.active,
         notes: formData.notes.trim(),
       };
@@ -211,7 +224,7 @@ export default function ExpenseCategoryManagement() {
 
   const resetForm = () => {
     setEditingCategory(null);
-    setFormData({ code: "", name: "", group: "", active: true, notes: "" });
+    setFormData({ code: "", name: "", group: "", account_type: "", active: true, notes: "" });
     setValidationError("");
   };
 
@@ -222,6 +235,7 @@ export default function ExpenseCategoryManagement() {
         code: category.code || "",
         name: category.name || "",
         group: category.group || "",
+        account_type: category.account_type || "",
         active: category.active !== false,
         notes: category.notes || "",
       });
@@ -331,6 +345,7 @@ export default function ExpenseCategoryManagement() {
                 <TableHead>Code</TableHead>
                 <TableHead>Name</TableHead>
                 <TableHead>Group</TableHead>
+                <TableHead>Type</TableHead>
                 <TableHead>Notes</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead className="text-center">Used</TableHead>
@@ -345,6 +360,14 @@ export default function ExpenseCategoryManagement() {
                   </TableCell>
                   <TableCell className="font-medium">{category.name}</TableCell>
                   <TableCell className="text-sm text-muted-foreground">{groupFromCode(category.code)}</TableCell>
+                  <TableCell className="text-sm">
+                    {(() => {
+                      const t = accountTypeOf(category);
+                      if (t === "income") return <Badge className="bg-emerald-100 text-emerald-700 text-xs">Income</Badge>;
+                      if (t === "non_expense") return <Badge className="bg-gray-100 text-gray-600 text-xs">Non-Expense</Badge>;
+                      return <Badge variant="outline" className="text-xs text-muted-foreground">Expense</Badge>;
+                    })()}
+                  </TableCell>
                   <TableCell className="text-sm text-muted-foreground max-w-xs truncate">
                     {category.notes || "—"}
                   </TableCell>
@@ -466,6 +489,24 @@ export default function ExpenseCategoryManagement() {
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div>
+              <label className="text-sm font-medium">Account Type *</label>
+              <select
+                value={formData.account_type || accountTypeOf({ code: formData.code })}
+                onChange={e => setFormData({ ...formData, account_type: e.target.value })}
+                className="w-full border rounded-md p-2 text-sm mt-1"
+              >
+                {ACCOUNT_TYPE_OPTIONS.map(opt => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <p className="text-xs text-muted-foreground mt-1">
+                Drives all finance reporting. <strong>Income</strong> sums as revenue, <strong>Expense</strong> as cost, <strong>Non-Expense</strong> is excluded from every total. Defaults from the code prefix (6xx → Income, 9xx → Non-Expense) but you can override.
+              </p>
             </div>
 
             <div>

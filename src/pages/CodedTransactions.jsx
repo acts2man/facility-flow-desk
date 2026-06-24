@@ -16,6 +16,7 @@ import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import EditCodingModal from "@/components/transactions/EditCodingModal";
+import { accountTypeOf } from "@/lib/financeUtils";
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -161,6 +162,33 @@ export default function CodedTransactions() {
     return labels;
   }, [allocations, facilityById]);
 
+  // Account-type per transaction, derived from its allocation categories. Lets
+  // coded income (6xx) read as positive revenue rather than masquerading as an
+  // expense. Display only — does not change any stored amount. Amounts on this
+  // page are always shown as absolute magnitude.
+  const categoryById = useMemo(() => {
+    const map = new Map();
+    categories.forEach(c => map.set(c.id, c));
+    return map;
+  }, [categories]);
+
+  const accountTypeByTx = useMemo(() => {
+    const allocsByTx = new Map();
+    allocations.forEach(a => {
+      if (!a.bank_transaction_id) return;
+      if (!allocsByTx.has(a.bank_transaction_id)) allocsByTx.set(a.bank_transaction_id, []);
+      allocsByTx.get(a.bank_transaction_id).push(a);
+    });
+
+    const types = new Map();
+    allocsByTx.forEach((allocs, txId) => {
+      const set = new Set(allocs.map(a => accountTypeOf(categoryById.get(a.expense_category_id))));
+      if (set.size === 1) types.set(txId, [...set][0]);
+      else if (set.size > 1) types.set(txId, "mixed");
+    });
+    return types;
+  }, [allocations, categoryById]);
+
   return (
     <div>
       <PageHeader
@@ -216,6 +244,7 @@ export default function CodedTransactions() {
                   <TableHead>Description</TableHead>
                   <TableHead>Vendor</TableHead>
                   <TableHead className="text-right">Amount</TableHead>
+                  <TableHead>Type</TableHead>
                   <TableHead>Facility</TableHead>
                   <TableHead className="w-28">Actions</TableHead>
                 </TableRow>
@@ -223,6 +252,8 @@ export default function CodedTransactions() {
               <TableBody>
                 {filtered.map(t => {
                   const facilityLabel = facilityLabelByTx.get(t.id) || null;
+                  const acctType = accountTypeByTx.get(t.id) || null;
+                  const isIncome = acctType === "income";
                   return (
                     <TableRow key={t.id}>
                       <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
@@ -235,7 +266,22 @@ export default function CodedTransactions() {
                           : <span className="text-xs text-muted-foreground italic">Not set</span>
                         }
                       </TableCell>
-                      <TableCell className="text-right font-semibold text-sm">{fmt(t.amount)}</TableCell>
+                      <TableCell className={`text-right font-semibold text-sm ${isIncome ? "text-emerald-600" : ""}`}>
+                        {isIncome ? "+" : ""}{fmt(t.amount)}
+                      </TableCell>
+                      <TableCell>
+                        {acctType === "income" ? (
+                          <Badge className="bg-emerald-100 text-emerald-700 text-xs">Income</Badge>
+                        ) : acctType === "non_expense" ? (
+                          <Badge className="bg-gray-100 text-gray-600 text-xs">Non-Expense</Badge>
+                        ) : acctType === "mixed" ? (
+                          <Badge className="bg-blue-100 text-blue-700 text-xs">Mixed</Badge>
+                        ) : acctType === "expense" ? (
+                          <Badge variant="outline" className="text-xs text-muted-foreground">Expense</Badge>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
+                      </TableCell>
                       <TableCell className="text-sm">{facilityLabel || "—"}</TableCell>
                       <TableCell>
                         <div className="flex items-center gap-1">

@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import BudgetAlertsList from "@/components/budget/BudgetAlertsList";
+import { accountTypeOf } from "@/lib/financeUtils";
 import { TrendingDown, TrendingUp, DollarSign, AlertTriangle, Calendar, Code2, ArrowRight, FileX } from "lucide-react";
 
 const COLORS = ["#3b82f6", "#ef4444", "#10b981", "#f59e0b", "#8b5cf6", "#06b6d4", "#ec4899", "#14b8a6"];
@@ -90,9 +91,12 @@ export default function FinanceDashboard() {
 
       if (selectedFacility !== "all" && txn.facility_id !== selectedFacility) return false;
 
-      // Exclude non-expense categories from reporting
+      // This is an expense dashboard: only expense-coded allocations count.
+      // Income (6xx) and non-expense (9xx) categories are excluded via
+      // accountTypeOf(). The old `group === "Non-Expense"` check was dead code
+      // (group is never persisted), so 9xx was never actually excluded.
       const category = categories.find(c => c.id === a.expense_category_id);
-      if (category?.group === "Non-Expense") return false;
+      if (accountTypeOf(category) !== "expense") return false;
 
       return true;
     });
@@ -108,8 +112,8 @@ export default function FinanceDashboard() {
       const txn = transactionMap.get(a.bank_transaction_id);
       const fid = txn.facility_id || "unknown";
       const category = categories.find(c => c.id === a.expense_category_id);
-      // Skip non-expense categories
-      if (category?.group === "Non-Expense") return;
+      // Expense only — skip income (6xx) and non-expense (9xx)
+      if (accountTypeOf(category) !== "expense") return;
 
       if (!facilityMap[fid]) {
         facilityMap[fid] = 0;
@@ -132,8 +136,8 @@ export default function FinanceDashboard() {
     filteredAllocations.forEach(a => {
       const cid = a.expense_category_id || "uncategorized";
       const category = categories.find(c => c.id === cid);
-      // Skip non-expense categories
-      if (category?.group === "Non-Expense") return;
+      // Expense only — skip income (6xx) and non-expense (9xx)
+      if (accountTypeOf(category) !== "expense") return;
 
       if (!categoryMap[cid]) {
         categoryMap[cid] = 0;
@@ -195,8 +199,8 @@ export default function FinanceDashboard() {
     filteredAllocations.forEach(a => {
       const cid = a.expense_category_id || "uncategorized";
       const category = categories.find(c => c.id === cid);
-      // Skip non-expense categories
-      if (category?.group === "Non-Expense") return;
+      // Budgets are an expense concept only — skip income (6xx) and non-expense (9xx)
+      if (accountTypeOf(category) !== "expense") return;
 
       if (!categoryMap[cid]) {
         categoryMap[cid] = { actual: 0, budget: 0 };
@@ -206,8 +210,8 @@ export default function FinanceDashboard() {
 
     budgets.forEach(b => {
       const budgetCategory = categories.find(c => c.id === b.expense_category_id);
-      // Skip non-expense categories from budget calculations
-      if (budgetCategory?.group === "Non-Expense") return;
+      // Budgets are an expense concept only — skip income (6xx) and non-expense (9xx)
+      if (accountTypeOf(budgetCategory) !== "expense") return;
 
       if (!categoryMap[b.expense_category_id]) {
         categoryMap[b.expense_category_id] = { actual: 0, budget: 0 };
@@ -239,8 +243,8 @@ export default function FinanceDashboard() {
       const txn = transactionMap.get(a.bank_transaction_id);
       const fid = txn?.facility_id || "unknown";
       const category = categories.find(c => c.id === a.expense_category_id);
-      // Skip non-expense categories
-      if (category?.group === "Non-Expense") return;
+      // Expense only — skip income (6xx) and non-expense (9xx)
+      if (accountTypeOf(category) !== "expense") return;
 
       if (!metricsMap[fid]) {
         metricsMap[fid] = {

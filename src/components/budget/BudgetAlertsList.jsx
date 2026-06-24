@@ -6,9 +6,10 @@ import { AlertTriangle } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import EmptyState from "@/components/EmptyState";
+import { accountTypeOf } from "@/lib/financeUtils";
 
 export default function BudgetAlertsList({ facilityId, month }) {
-  const { data: alerts = [], isLoading } = useQuery({
+  const { data: rawAlerts = [], isLoading } = useQuery({
     queryKey: ["budget-alerts", facilityId, month],
     queryFn: () =>
       base44.entities.BudgetAlert.filter({
@@ -23,6 +24,13 @@ export default function BudgetAlertsList({ facilityId, month }) {
     queryKey: ["expense-categories"],
     queryFn: () => base44.entities.ExpenseCategory.list(),
   });
+
+  // Budgets are an expense concept only. Drop alerts whose category is income
+  // (6xx) or non-expense (9xx) — they should never have been budgeted.
+  const alerts = useMemo(() => {
+    const catById = new Map(categories.map(c => [c.id, c]));
+    return rawAlerts.filter(a => accountTypeOf(catById.get(a.expense_category_id)) === "expense");
+  }, [rawAlerts, categories]);
 
   const stats = useMemo(() => {
     const byThreshold = { 80: 0, 90: 0, 100: 0 };
