@@ -14,7 +14,14 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow
 } from "@/components/ui/table";
 import { useToast } from "@/components/ui/use-toast";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Switch } from "@/components/ui/switch";
 import { Search, Plus, Pencil, Archive, ArchiveRestore } from "lucide-react";
+import { useAuth } from "@/lib/AuthContext";
+import { canManageExpenseCategories } from "@/lib/permissions";
 
 const GROUPS = ["Operations", "Facility", "Labor", "Admin", "Fixed", "Non-Expense"];
 
@@ -61,11 +68,16 @@ function NameSimilarityWarning({ name, existingCategories, editingId }) {
 export default function ExpenseCategoryManagement() {
   const { toast } = useToast();
   const qc = useQueryClient();
+  const { functionalRole } = useAuth();
+  const canManage = canManageExpenseCategories(functionalRole);
   const [searchQuery, setSearchQuery] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
   const [showFormModal, setShowFormModal] = useState(false);
   const [editingCategory, setEditingCategory] = useState(null);
-  const [formData, setFormData] = useState({ code: "", name: "", group: "", status: "active", notes: "" });
+  const [formData, setFormData] = useState({ code: "", name: "", group: "", active: true, notes: "" });
   const [validationError, setValidationError] = useState("");
+  const [archiveTarget, setArchiveTarget] = useState(null);
+  const [archiveUsageCount, setArchiveUsageCount] = useState(null);
 
   const { data: categories = [], isLoading } = useQuery({
     queryKey: ["expense-categories-admin"],
@@ -87,14 +99,15 @@ export default function ExpenseCategoryManagement() {
   }, [categories]);
 
   const filtered = useMemo(() => {
-    if (!searchQuery) return sorted;
+    const visible = sorted.filter(c => showArchived || c.active !== false);
+    if (!searchQuery) return visible;
     const q = searchQuery.toLowerCase();
-    return sorted.filter(c =>
+    return visible.filter(c =>
       c.code?.toString().includes(q) ||
       c.name?.toLowerCase().includes(q) ||
       groupFromCode(c.code).toLowerCase().includes(q)
     );
-  }, [sorted, searchQuery]);
+  }, [sorted, searchQuery, showArchived]);
 
   const validateForm = () => {
     setValidationError("");
@@ -151,7 +164,7 @@ export default function ExpenseCategoryManagement() {
         code: parseInt(formData.code),
         name: formData.name.trim(),
         group: formData.group,
-        status: formData.status,
+        active: formData.active,
         notes: formData.notes.trim(),
       };
 
@@ -199,7 +212,7 @@ export default function ExpenseCategoryManagement() {
 
   const resetForm = () => {
     setEditingCategory(null);
-    setFormData({ code: "", name: "", group: "", status: "active", notes: "" });
+    setFormData({ code: "", name: "", group: "", active: true, notes: "" });
     setValidationError("");
   };
 
@@ -210,7 +223,7 @@ export default function ExpenseCategoryManagement() {
         code: category.code || "",
         name: category.name || "",
         group: category.group || "",
-        status: category.status || "active",
+        active: category.active !== false,
         notes: category.notes || "",
       });
     } else {
@@ -222,6 +235,24 @@ export default function ExpenseCategoryManagement() {
   const handleOpenFormNew = () => {
     resetForm();
     setShowFormModal(true);
+  };
+
+  const handleRequestArchive = async (category) => {
+    setArchiveTarget(category);
+    setArchiveUsageCount(null);
+    try {
+      const rows = await base44.entities.TransactionAllocation.filter({ expense_category_id: category.id });
+      setArchiveUsageCount(rows.length);
+    } catch {
+      setArchiveUsageCount(0);
+    }
+  };
+
+  const handleConfirmArchive = () => {
+    if (!archiveTarget) return;
+    statusMutation.mutate({ id: archiveTarget.id, active: false });
+    setArchiveTarget(null);
+    setArchiveUsageCount(null);
   };
 
   if (isLoading) {
@@ -238,10 +269,12 @@ export default function ExpenseCategoryManagement() {
         title="Expense Categories"
         description="Manage categories for transaction coding"
       >
-        <Button onClick={handleOpenFormNew} className="gap-2">
-          <Plus className="w-4 h-4" />
-          Add Category
-        </Button>
+        {canManage && (
+          <Button onClick={handleOpenFormNew} className="gap-2">
+            <Plus className="w-4 h-4" />
+            Add Category
+          </Button>
+        )}
       </PageHeader>
 
       <div className="grid gap-4 mb-6">
@@ -259,7 +292,7 @@ export default function ExpenseCategoryManagement() {
 
       <Card className="mb-6">
         <CardContent className="pt-6">
-          <div className="flex gap-4">
+          <div className="flex gap-4 items-center">
             <div className="flex-1 relative">
               <Search className="w-4 h-4 absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground" />
               <Input
@@ -269,9 +302,19 @@ export default function ExpenseCategoryManagement() {
                 className="pl-10"
               />
             </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <Switch
+                id="show-archived"
+                checked={showArchived}
+                onCheckedChange={setShowArchived}
+              />
+              <label htmlFor="show-archived" className="text-sm text-muted-foreground cursor-pointer whitespace-nowrap">
+                Show archived
+              </label>
+            </div>
           </div>
           <p className="text-sm text-muted-foreground mt-3">
-            Showing {filtered.length} of {categories.length} categories
+            Showing {filtered.length} of {sorted.filter(c => showArchived || c.active !== false).length} categories
           </p>
         </CardContent>
       </Card>
@@ -279,7 +322,7 @@ export default function ExpenseCategoryManagement() {
       {filtered.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-16">
           <p className="text-lg font-semibold text-foreground mb-2">No Categories</p>
-          <Button onClick={handleOpenFormNew}>Create First Category</Button>
+          {canManage && <Button onClick={handleOpenFormNew}>Create First Category</Button>}
         </div>
       ) : (
         <Card>
@@ -327,32 +370,38 @@ export default function ExpenseCategoryManagement() {
                     )}
                   </TableCell>
                   <TableCell className="space-x-2">
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      onClick={() => handleOpenForm(category)}
-                    >
-                      <Pencil className="w-4 h-4" />
-                    </Button>
-                    {usedCategoryIds.has(category.id) && category.active ? (
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        onClick={() => statusMutation.mutate({ id: category.id, active: false })}
-                        title="Archive (used in history)"
-                      >
-                        <Archive className="w-4 h-4 text-amber-600" />
-                      </Button>
-                    ) : usedCategoryIds.has(category.id) && !category.active ? (
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        onClick={() => statusMutation.mutate({ id: category.id, active: true })}
-                        title="Restore to active"
-                      >
-                        <ArchiveRestore className="w-4 h-4 text-green-600" />
-                      </Button>
-                    ) : null}
+                    {canManage ? (
+                      <>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => handleOpenForm(category)}
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </Button>
+                        {category.active !== false ? (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => handleRequestArchive(category)}
+                            title="Archive"
+                          >
+                            <Archive className="w-4 h-4 text-amber-600" />
+                          </Button>
+                        ) : (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => statusMutation.mutate({ id: category.id, active: true })}
+                            title="Restore to active"
+                          >
+                            <ArchiveRestore className="w-4 h-4 text-green-600" />
+                          </Button>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-muted-foreground text-xs">—</span>
+                    )}
                   </TableCell>
                 </TableRow>
               ))}
@@ -423,8 +472,8 @@ export default function ExpenseCategoryManagement() {
             <div>
               <label className="text-sm font-medium">Status *</label>
               <select
-                value={formData.status}
-                onChange={e => setFormData({ ...formData, status: e.target.value })}
+                value={formData.active ? "active" : "archived"}
+                onChange={e => setFormData({ ...formData, active: e.target.value === "active" })}
                 className="w-full border rounded-md p-2 text-sm mt-1"
               >
                 {STATUS_OPTIONS.map(opt => (
@@ -470,6 +519,33 @@ export default function ExpenseCategoryManagement() {
           </div>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog
+        open={!!archiveTarget}
+        onOpenChange={open => { if (!open) { setArchiveTarget(null); setArchiveUsageCount(null); } }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Archive "{archiveTarget?.name}"?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {archiveUsageCount === null
+                ? "Checking usage…"
+                : `${archiveUsageCount} transaction(s) use this category. Archiving keeps history intact but removes it from coding dropdowns.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={handleConfirmArchive}
+              disabled={archiveUsageCount === null || statusMutation.isPending}
+            >
+              Archive
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 }
