@@ -91,12 +91,13 @@ export default function VendorRulesPage() {
   const { data: rules = [] } = useQuery({
     queryKey: ["vendor-rules", selectedLlc, filterGlobal],
     queryFn: async () => {
-      if (filterGlobal) {
-        return await base44.entities.VendorRule.filter({ llc_id: { $exists: false } });
-      }
-      return selectedLlc
-        ? await base44.entities.VendorRule.filter({ llc_id: selectedLlc })
-        : [];
+      // Fetch all rules and partition client-side. We deliberately avoid the
+      // $exists operator: a "global" rule may store llc_id as SQL NULL *or* an
+      // empty string, and treating both as global is the only reliable way to
+      // surface them. `!r.llc_id` covers null, undefined, and "".
+      const all = await base44.entities.VendorRule.list("-created_date", 10000);
+      if (filterGlobal) return all.filter(r => !r.llc_id);
+      return selectedLlc ? all.filter(r => r.llc_id === selectedLlc) : [];
     },
     enabled: !!selectedLlc || filterGlobal,
   });
