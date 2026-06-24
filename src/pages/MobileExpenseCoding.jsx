@@ -8,6 +8,7 @@ import MobileEmptyState from "@/components/mobile/MobileEmptyState";
 import MobileListSkeleton from "@/components/mobile/MobileListSkeleton";
 import PullToRefresh from "@/components/mobile/PullToRefresh";
 import CodeTransactionSheet from "@/components/mobile/finance/CodeTransactionSheet";
+import { isDepositTransaction } from "@/lib/financeUtils";
 
 // Mobile expense coding — "My Charges".
 //
@@ -38,8 +39,11 @@ export default function MobileExpenseCoding() {
   );
 
   // Pending + recently coded (so users see "what I just did") — split into two sections.
+  // Expense coding handles DEBITS (money out) only; incoming deposits (credits) are
+  // matched to AR invoices on /deposit-matching, not coded here. Mirror the desktop
+  // ExpenseCoding fix and exclude deposits via the shared isDepositTransaction helper.
   const pending = useMemo(
-    () => transactions.filter(t => t.status === "pending_coding"),
+    () => transactions.filter(t => t.status === "pending_coding" && !isDepositTransaction(t)),
     [transactions],
   );
   const codedMissingReceipt = useMemo(
