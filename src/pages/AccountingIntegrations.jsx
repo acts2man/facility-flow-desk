@@ -24,7 +24,7 @@ export default function AccountingIntegrations() {
   useEffect(() => {
     const loadData = async () => {
       try {
-        const llcData = await base44.entities.LLC?.filter({ active: true }) || [];
+        const llcData = await base44.entities.LLC?.filter({ status: "active" }) || [];
         setLlcs(llcData);
         if (llcData.length > 0) setSelectedLLC(llcData[0].id);
       } catch (error) {
