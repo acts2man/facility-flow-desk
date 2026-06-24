@@ -280,7 +280,7 @@ export default function BankImportPage() {
               <AlertCircle className="w-10 h-10 text-destructive mb-4" />
               <h2 className="text-base font-semibold mb-1">Access Denied</h2>
               <p className="text-sm text-muted-foreground">
-                Only App Manager or Accounting Manager roles can import bank transactions.
+                Only App Manager or Accountant roles can import bank transactions.
               </p>
             </div>
           </CardContent>

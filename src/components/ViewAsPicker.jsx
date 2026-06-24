@@ -4,6 +4,7 @@ import { UserCog, Check, ChevronRight, Search, Loader2 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
+import { roleDisplayName } from "@/lib/permissions";
 
 function Avatar({ user, size = 28 }) {
   const initial = (user?.first_name?.[0] || user?.email?.[0] || "?").toUpperCase();
@@ -239,7 +240,7 @@ export default function ViewAsPicker() {
             candidates.map(u => {
               const isCurrent = isImpersonating && viewAsUser?.id === u.id;
               const role = roleByEmail.get(u.email);
-              const subtitle = [role?.replace(/_/g, " "), u.department].filter(Boolean).join(" · ");
+              const subtitle = [roleDisplayName(role), u.department].filter(Boolean).join(" · ");
               return (
                 <button
                   key={u.id}

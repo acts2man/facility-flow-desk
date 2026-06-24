@@ -13,6 +13,7 @@ import {
   buildNavGroups,
   isItemActive,
 } from "@/lib/navConfig";
+import { roleDisplayName } from "@/lib/permissions";
 import { useMobileDrawer } from "@/contexts/MobileDrawerContext";
 import { usePWAInstall } from "@/contexts/PWAInstallContext";
 
@@ -123,8 +124,8 @@ export default function MobileDrawer() {
           <div className="min-w-0 flex-1">
             <p className="text-sm font-semibold text-foreground truncate">{fullName}</p>
             {functionalRole ? (
-              <p className="text-xs text-muted-foreground capitalize truncate">
-                {functionalRole.replace(/_/g, " ")}
+              <p className="text-xs text-muted-foreground truncate">
+                {roleDisplayName(functionalRole)}
               </p>
             ) : null}
             {(allowedFacilityIds ?? []).length > 1 ? (

@@ -851,3 +851,33 @@ export function canAccessNoteType(role, noteType, action = "read") {
 
 /** Roles that MUST be scoped to their assigned facilities */
 export const FACILITY_SCOPED_ROLES = new Set(["caregiver", "care_home_staff", "care_home_admin", "care_home_director", "home_admin", "home_director"]);
+
+/**
+ * Human-readable DISPLAY labels for functional roles.
+ *
+ * IMPORTANT: the keys are the literal, canonical role strings used everywhere
+ * for permissions, gating, SSN access, and role-assignment writes. NEVER rename
+ * a key — this map only controls the visible text shown to users. e.g.
+ * `accounting_manager` stays `accounting_manager` in code but renders as
+ * "Accountant" in dropdowns, profile/header, badges, etc.
+ *
+ * Only roles whose display text differs from a plain Title-Case humanization of
+ * the role string need an entry here; `roleDisplayName()` falls back to
+ * Title-Case for anything not listed.
+ */
+export const ROLE_LABELS = {
+  accounting_manager: "Accountant",
+  it_department: "IT Department",
+};
+
+/**
+ * Returns the human-readable label for a functional role string.
+ * Use this anywhere a role is shown to a user instead of formatting inline.
+ *
+ * @param {string|null|undefined} role  canonical functional role string
+ * @returns {string} display label (Title-Case fallback for unmapped roles)
+ */
+export function roleDisplayName(role) {
+  if (!role) return "";
+  return ROLE_LABELS[role] || role.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+}
