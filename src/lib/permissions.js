@@ -866,6 +866,11 @@ export const FACILITY_SCOPED_ROLES = new Set(["caregiver", "care_home_staff", "c
  * Title-Case for anything not listed.
  */
 export const ROLE_LABELS = {
+  // ⚠️ DISPLAY-ONLY LABEL OVERRIDE — added June 2026.
+  // The functional role string is STILL "accounting_manager" everywhere that matters
+  // (permissions.js, canAccessSSN allow-list + backend RPC copies, functional_assignment, AdminUsers dropdown VALUE).
+  // We ONLY relabel the visible text to "Accountant" because that seat is an accountant, not a manager.
+  // If you're confused why the UI says "Accountant" but the role is accounting_manager — this is why. Nothing functional changed.
   accounting_manager: "Accountant",
   it_department: "IT Department",
 };
