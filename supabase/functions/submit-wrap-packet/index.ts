@@ -50,8 +50,10 @@
  *     for all DB + Storage access (read documents, mint signed URLs, stamp
  *     resident, write the alert).
  *   RESEND_API_KEY — the Resend send key (same key the other senders use).
- *   WRAP_PACKET_FROM_EMAIL (optional) — overrides the From header; the domain must
- *     be a Resend-verified sending domain (sacseniorcarecrm.com already is).
+ *   WRAP_PACKET_FROM_EMAIL (optional) — overrides the From header entirely. When
+ *     unset, the From is facility-branded: display name = the resident's care_home
+ *     name, sending address = billing@sacseniorcarecrm.com (verified domain). The
+ *     override domain must also be a Resend-verified sending domain.
  *   WRAP_PACKET_REPLY_TO (optional) — overrides the Reply-To.
  */
 
@@ -76,8 +78,46 @@ const OTHER_TYPE = "wrap_packet_other";
 
 // Billing always gets a copy, mirroring the MasterCare move-in notification.
 const BCC = "Billing@sacseniorcarecrm.com";
-const DEFAULT_FROM = "Sacramento Senior Care Billing <billing@sacseniorcarecrm.com>";
+// The verified sending address. The display name is set per-facility at send
+// time (care_home.name); this is the fallback when no facility name resolves.
+const SENDER_EMAIL = "billing@sacseniorcarecrm.com";
+const DEFAULT_FROM = `Sacramento Senior Care Billing <${SENDER_EMAIL}>`;
 const DEFAULT_REPLY_TO = "billing@inbox.sacseniorcarecrm.com";
+
+// Build a facility-branded RFC 5322 From header: `Display Name <email>` with the
+// verified sending domain unchanged. The display name is quoted when it contains
+// characters that would break the header (commas, quotes, angle brackets, etc.).
+function facilityFrom(displayName: string): string {
+  const name = (displayName || "").replace(/[\r\n]+/g, " ").trim();
+  if (!name) return DEFAULT_FROM;
+  const needsQuote = /[",<>@()\[\]:;\\]/.test(name);
+  const safe = needsQuote ? `"${name.replace(/(["\\])/g, "\\$1")}"` : name;
+  return `${safe} <${SENDER_EMAIL}>`;
+}
+
+// Format an ISO/Y-M-D date string as "Month D, YYYY". Parses the calendar parts
+// directly (no Date timezone math) so a stored "1940-05-03" never drifts a day.
+function formatLongDate(value: unknown): string | null {
+  const s = String(value || "").trim();
+  if (!s) return null;
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
+  const [, y, mo, d] = m;
+  const MONTHS = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+  ];
+  const monthIdx = Number(mo) - 1;
+  if (monthIdx < 0 || monthIdx > 11) return null;
+  return `${MONTHS[monthIdx]} ${Number(d)}, ${y}`;
+}
+
+// Emit "- Label: value" only when value is a non-empty string; otherwise nothing.
+// (Never print a label with no value.)
+function detailLine(label: string, value: unknown): string | null {
+  const v = String(value ?? "").trim();
+  return v ? `- ${label}: ${v}` : null;
+}
 
 // Always answer 200 + JSON so the caller reads { success, error } instead of a
 // generic non-2xx FunctionsHttpError.
@@ -202,6 +242,37 @@ Deno.serve(async (req) => {
     if (rErr) throw rErr;
     if (!resident) return json({ success: false, error: "Resident not found." });
 
+    // ── Facility details: resident → care_home (name, address) → facility ───────
+    // resident.assigned_facility_id keys both lookups: it matches care_home.facility_id
+    // and facility.id (care_home.facility_id === facility.id). All via service role.
+    // A missing care_home/facility is non-fatal: those detail lines are simply omitted.
+    let careHome: Record<string, unknown> | null = null;
+    let facility: Record<string, unknown> | null = null;
+    const facilityKey = resident.assigned_facility_id;
+    if (facilityKey) {
+      const { data: ch, error: chErr } = await supabase
+        .from("care_home")
+        .select("*")
+        .eq("facility_id", facilityKey)
+        .maybeSingle();
+      if (chErr) {
+        console.warn(`[submit-wrap-packet] care_home lookup failed (non-blocking): ${chErr.message}`);
+      } else {
+        careHome = ch;
+      }
+      const facilityId = (careHome?.facility_id as string) || facilityKey;
+      const { data: fac, error: facErr } = await supabase
+        .from("facility")
+        .select("*")
+        .eq("id", facilityId)
+        .maybeSingle();
+      if (facErr) {
+        console.warn(`[submit-wrap-packet] facility lookup failed (non-blocking): ${facErr.message}`);
+      } else {
+        facility = fac;
+      }
+    }
+
     // ── Recipient: override else MasterCare Long-Term alias submission email ────
     let recipient = recipientOverride;
     if (!recipient) {
@@ -285,25 +356,65 @@ Deno.serve(async (req) => {
     // provably over Resend's cap, email the signed links in the body instead.
     const residentName =
       `${resident.first_name || ""} ${resident.last_name || ""}`.trim() || "Resident";
-    const cin = resident.medi_cal_cin ? `\nMedi-Cal / CIN: ${resident.medi_cal_cin}` : "";
+    const facilityName = String(careHome?.name || "").trim();
     const subject = `Wrap Packet — ${residentName}`;
 
     const attachments = tooLargeToAttach
       ? undefined
       : docRefs.map((ref) => ({ filename: ref.filename, path: ref.url }));
 
-    const bodyDelivery = tooLargeToAttach
-      ? `${docRefs.length} document(s) are too large to attach. Download them here ` +
-        `(links expire in 7 days):\n` +
-        docRefs.map((ref) => `• ${ref.filename}: ${ref.url}`).join("\n")
-      : `${docRefs.length} document(s) attached.`;
+    // Resident + facility detail block. Each line is omitted when its value is
+    // empty — never a label with no value.
+    const detailLines = [
+      detailLine("Medi-Cal / CIN Number", resident.medi_cal_cin),
+      detailLine("Date of Birth", formatLongDate(resident.date_of_birth)),
+      detailLine("Move-In Date", formatLongDate(resident.move_in_date)),
+      detailLine("Facility", facilityName),
+      detailLine("Address", careHome?.address),
+      detailLine("Phone", facility?.facility_phone ?? facility?.phone),
+      detailLine(
+        "Facility License Number",
+        facility?.care_home_license_number ?? facility?.license_number,
+      ),
+    ].filter(Boolean);
 
-    const text =
-      `Wrap packet for ${residentName}.${cin}\n\n` +
-      `${bodyDelivery}\n\n` +
-      `Please send all communications for this resident to: ${BCC}. Thank you.`;
+    // The wrap_packet_other supplements, listed by their document name.
+    const otherNames = others
+      .map((d) => String(d.document_name || d.document_type || "").trim())
+      .filter(Boolean);
+    const otherSection = otherNames.length
+      ? ["", "Other Documents Attached:", ...otherNames.map((n) => `- ${n}`)]
+      : [];
 
-    const from = Deno.env.get("WRAP_PACKET_FROM_EMAIL") || DEFAULT_FROM;
+    // Body-links fallback (packet provably over Resend's cap): same wording, with
+    // the signed download links appended so every document is still delivered.
+    const linksSection = tooLargeToAttach
+      ? [
+          "",
+          `The document(s) are too large to attach. Download them here ` +
+            `(links expire in 7 days):`,
+          ...docRefs.map((ref) => `- ${ref.filename}: ${ref.url}`),
+        ]
+      : [];
+
+    const signature = facilityName || "Sacramento Senior Care Billing";
+
+    const text = [
+      "Hello,",
+      "",
+      `The wrap packet for ${residentName} is attached.`,
+      "",
+      ...detailLines,
+      ...otherSection,
+      ...linksSection,
+      "",
+      `Please send all communications for this resident to: ${BCC}`,
+      "",
+      "Thank you,",
+      signature,
+    ].join("\n");
+
+    const from = Deno.env.get("WRAP_PACKET_FROM_EMAIL") || facilityFrom(facilityName);
     const replyTo = Deno.env.get("WRAP_PACKET_REPLY_TO") || DEFAULT_REPLY_TO;
 
     const sendResp = await fetch("https://api.resend.com/emails", {
