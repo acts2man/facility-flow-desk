@@ -32,7 +32,7 @@ const ESCALATION_TARGETS = [
   { value: "home_director",          label: "Home Director" },
   { value: "executive_director",     label: "Executive Director" },
   { value: "owner",                  label: "Owner" },
-  { value: "accounting_manager",     label: "Accounting Manager" },
+  { value: "accounting_manager",     label: "Accountant" },
   { value: "payee_service",          label: "Payee Service" },
   { value: "family_responsible_party", label: "Family / Responsible Party" },
   { value: "payer_rep",              label: "Payer Representative" },

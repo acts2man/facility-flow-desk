@@ -16,6 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { AlertTriangle, Loader2, Building2, ChevronDown, ChevronUp, Pencil, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { roleDisplayName } from "@/lib/permissions";
 
 // Roles that require facility assignment
 const FACILITY_SCOPED_ROLES = new Set(["caregiver", "home_admin", "home_director", "care_home_admin", "care_home_director"]);
@@ -398,7 +399,7 @@ export default function AdminUsers() {
                             <SelectContent>
                               {FUNCTIONAL_ROLES.map(role => (
                                 <SelectItem key={role} value={role}>
-                                  {role === "it_department" ? "IT Department" : role.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}
+                                  {roleDisplayName(role)}
                                 </SelectItem>
                               ))}
                             </SelectContent>
@@ -413,7 +414,7 @@ export default function AdminUsers() {
                           <div className="flex items-center gap-1 flex-wrap">
                             {additionalRoles.map(r => (
                               <span key={r} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 text-xs">
-                                {r.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}
+                                {roleDisplayName(r)}
                                 <button
                                   onClick={() => handleAdditionalRolesChange(u.email, additionalRoles.filter(x => x !== r))}
                                   className="hover:text-blue-900"
@@ -435,7 +436,7 @@ export default function AdminUsers() {
                                     onClick={() => handleAdditionalRolesChange(u.email, [...additionalRoles, role])}
                                     className="w-full text-left px-2 py-1.5 rounded hover:bg-muted text-sm"
                                   >
-                                    {role === "it_department" ? "IT Department" : role.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}
+                                    {roleDisplayName(role)}
                                   </button>
                                 ))}
                               </PopoverContent>

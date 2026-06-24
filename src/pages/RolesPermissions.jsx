@@ -14,7 +14,7 @@ const ROLE_DEFINITIONS = [
   { value: "care_home_director", label: "Home Director", color: "bg-cyan-100 text-cyan-800", description: "Full access to assigned homes" },
   { value: "executive_director", label: "Executive Director", color: "bg-indigo-100 text-indigo-800", description: "Cross-home visibility and system access" },
   { value: "office_manager", label: "Office Manager", color: "bg-violet-100 text-violet-800", description: "Full operational access — same as Executive Director except no Security tab and no View As User." },
-  { value: "accounting_manager", label: "Accounting Manager", color: "bg-yellow-100 text-yellow-800", description: "Full billing, invoices, payments, collections, GL. Default view: Billing Dashboard." },
+  { value: "accounting_manager", label: "Accountant", color: "bg-yellow-100 text-yellow-800", description: "Full billing, invoices, payments, collections, GL. Default view: Billing Dashboard." },
   { value: "resident_services_coordinator", label: "Resident Services Coordinator (RSC)", color: "bg-rose-100 text-rose-800", description: "Manages resident onboarding, activation, move-in compliance, and serves as backup accountant. Default view: Pending Activations." },
   { value: "compliance_manager", label: "Compliance Manager", color: "bg-orange-100 text-orange-800", description: "Cross-cutting compliance and audit" },
   { value: "app_manager", label: "App Manager", color: "bg-purple-100 text-purple-800", description: "System-wide admin access" },
