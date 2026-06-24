@@ -13,6 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
+import { byResidentName } from "@/lib/codingSort";
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -39,12 +40,15 @@ function AllocationRow({ alloc, categories, facilities, residents, staff, onChan
   const [notesDialogOpen, setNotesDialogOpen] = useState(false);
   const selectedFacility = facilities.find(f => f.id === alloc.facility_id);
   const sortedFacilities = [...facilities].sort((a, b) => a.name.localeCompare(b.name));
+  const sortedResidents = [...residents].sort(byResidentName);
   const sortedStaff = [...staff].filter(s => s.status === "active").sort((a, b) =>
     (a.full_name || `${a.first_name} ${a.last_name}`).localeCompare(b.full_name || `${b.first_name} ${b.last_name}`)
   );
+  // expense_category is GLOBAL (column is `active`, not `status`); the fetch
+  // already returns active rows ordered by code. Dedupe + keep numeric order.
   const dedupedCategories = useMemo(() => {
     const deduped = new Map();
-    categories.filter(c => c.status === "active").forEach(c => {
+    categories.forEach(c => {
       const key = `${c.code}-${c.name}`.toLowerCase();
       if (!deduped.has(key)) deduped.set(key, c);
     });
@@ -91,7 +95,7 @@ function AllocationRow({ alloc, categories, facilities, residents, staff, onChan
               <SelectTrigger className="h-9 text-sm"><SelectValue placeholder="None" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="none">None</SelectItem>
-                {residents.map(r => <SelectItem key={r.id} value={r.id}>{r.first_name} {r.last_name}</SelectItem>)}
+                {sortedResidents.map(r => <SelectItem key={r.id} value={r.id}>{r.first_name} {r.last_name}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>

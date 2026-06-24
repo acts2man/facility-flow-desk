@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera, X, Check } from "lucide-react";
 import { format, parseISO } from "date-fns";
@@ -53,13 +53,24 @@ export default function CodeTransactionSheet({ open, onOpenChange, transaction }
     queryKey: ["expense-categories"],
     queryFn: async () => {
       try {
-        return await base44.entities.ExpenseCategory.list();
+        // expense_category is GLOBAL (shared across LLCs); column is `active`.
+        return await base44.entities.ExpenseCategory.filter({ active: true }, "code", 1000);
       } catch {
         return [];
       }
     },
     enabled: open,
   });
+
+  // Numbered GL codes — list in account-number order.
+  const sortedCategories = useMemo(
+    () => [...expenseCategories].sort((a, b) => (a.code || 0) - (b.code || 0)),
+    [expenseCategories],
+  );
+  const sortedFacilities = useMemo(
+    () => [...facilities].sort((a, b) => (a.name || "").localeCompare(b.name || "")),
+    [facilities],
+  );
 
   const close = () => {
     if (receiptPreview && receiptFile) URL.revokeObjectURL(receiptPreview);
@@ -198,7 +209,7 @@ export default function CodeTransactionSheet({ open, onOpenChange, transaction }
                     className="w-full h-11 rounded-md border border-input bg-transparent px-3 text-sm shadow-sm"
                   >
                     <option value="">— pick a facility —</option>
-                    {facilities.map(f => (
+                    {sortedFacilities.map(f => (
                       <option key={f.id} value={f.id}>
                         {f.name.replace(/^#\d+\s*/, "")}
                       </option>
@@ -215,9 +226,9 @@ export default function CodeTransactionSheet({ open, onOpenChange, transaction }
                     className="w-full h-11 rounded-md border border-input bg-transparent px-3 text-sm shadow-sm"
                   >
                     <option value="">— pick a category —</option>
-                    {expenseCategories.map(c => (
+                    {sortedCategories.map(c => (
                       <option key={c.id} value={c.id}>
-                        {c.name || c.label || c.code || c.id}
+                        {c.code ? `${c.code} - ${c.name || c.label || c.id}` : (c.name || c.label || c.id)}
                       </option>
                     ))}
                   </select>

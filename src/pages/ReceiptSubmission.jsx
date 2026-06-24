@@ -49,11 +49,12 @@ export default function ReceiptSubmission() {
     enabled: !!receiptRecord?.llc_id,
   });
 
-  // Fetch COA codes
+  // Fetch COA codes. expense_category is GLOBAL (shared across all LLCs — no
+  // llc_id column); load all active codes in account-number order.
   const { data: coaCodes = [] } = useQuery({
-    queryKey: ["coa-codes", receiptRecord?.llc_id],
-    queryFn: () => receiptRecord ? base44.entities.ChartOfAccounts.filter({ llc_id: receiptRecord.llc_id, active: true }) : Promise.resolve([]),
-    enabled: !!receiptRecord?.llc_id,
+    queryKey: ["coa-codes", "all-active"],
+    queryFn: () => base44.entities.ChartOfAccounts.filter({ active: true }, "code", 1000),
+    enabled: !!receiptRecord,
   });
 
   // Auto-populate facility if only one available
@@ -218,12 +219,12 @@ export default function ReceiptSubmission() {
                     <SelectValue placeholder="Select..." />
                   </SelectTrigger>
                   <SelectContent>
-                    {cardholder.facility_ids.map(fid => {
-                      const fac = facilities.find(f => f.id === fid);
-                      return (
-                        <SelectItem key={fid} value={fid}>{fac?.name || fid}</SelectItem>
-                      );
-                    })}
+                    {[...cardholder.facility_ids]
+                      .map(fid => ({ fid, name: facilities.find(f => f.id === fid)?.name || fid }))
+                      .sort((a, b) => a.name.localeCompare(b.name))
+                      .map(({ fid, name }) => (
+                        <SelectItem key={fid} value={fid}>{name}</SelectItem>
+                      ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -237,7 +238,7 @@ export default function ReceiptSubmission() {
                   <SelectValue placeholder="Select GL code..." />
                 </SelectTrigger>
                 <SelectContent>
-                  {coaCodes.map(coa => (
+                  {[...coaCodes].sort((a, b) => (a.code || 0) - (b.code || 0)).map(coa => (
                     <SelectItem key={coa.id} value={coa.code}>
                       {coa.code} — {coa.name}
                     </SelectItem>
