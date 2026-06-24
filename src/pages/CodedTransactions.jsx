@@ -129,6 +129,38 @@ export default function CodedTransactions() {
     [filtered]
   );
 
+  // Coded transactions carry their facility on their TransactionAllocation rows,
+  // not on the BankTransaction itself (bank_transaction.facility_id is null once
+  // coded). Build a per-transaction lookup so the Facility column reflects the
+  // allocation(s). A transaction may be split across multiple homes.
+  const facilityById = useMemo(() => {
+    const map = new Map();
+    facilities.forEach(f => map.set(f.id, f));
+    return map;
+  }, [facilities]);
+
+  const facilityLabelByTx = useMemo(() => {
+    const allocsByTx = new Map();
+    allocations.forEach(a => {
+      if (!a.bank_transaction_id) return;
+      if (!allocsByTx.has(a.bank_transaction_id)) allocsByTx.set(a.bank_transaction_id, []);
+      allocsByTx.get(a.bank_transaction_id).push(a);
+    });
+
+    const labels = new Map();
+    allocsByTx.forEach((allocs, txId) => {
+      const names = new Set();
+      allocs.forEach(a => {
+        const f = facilityById.get(a.facility_id);
+        if (f?.name) names.add(f.name);
+      });
+      if (names.size === 0) labels.set(txId, null);
+      else if (names.size === 1) labels.set(txId, [...names][0]);
+      else labels.set(txId, "Multiple");
+    });
+    return labels;
+  }, [allocations, facilityById]);
+
   return (
     <div>
       <PageHeader
@@ -190,7 +222,7 @@ export default function CodedTransactions() {
               </TableHeader>
               <TableBody>
                 {filtered.map(t => {
-                  const facility = facilities.find(f => f.id === t.facility_id);
+                  const facilityLabel = facilityLabelByTx.get(t.id) || null;
                   return (
                     <TableRow key={t.id}>
                       <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
@@ -204,7 +236,7 @@ export default function CodedTransactions() {
                         }
                       </TableCell>
                       <TableCell className="text-right font-semibold text-sm">{fmt(t.amount)}</TableCell>
-                      <TableCell className="text-sm">{facility?.name || "—"}</TableCell>
+                      <TableCell className="text-sm">{facilityLabel || "—"}</TableCell>
                       <TableCell>
                         <div className="flex items-center gap-1">
                           <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setDetailsTransaction(t)}>
