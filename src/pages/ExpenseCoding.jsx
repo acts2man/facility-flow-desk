@@ -237,24 +237,40 @@ function CodingModal({ transaction, categories, facilities, residents, staff, on
 
   const { data: vendorRules = [] } = useQuery({ queryKey: ["vendor-rules"], queryFn: () => base44.entities.VendorRule.list() });
 
-  // Auto-suggest from vendor rules (preserves default facility)
+  // Auto-suggest from vendor rules (preserves default facility).
+  // Reads the real vendor_rule schema: match_pattern / match_type / category_id /
+  // facility_id / active — consistent with what the "Create Rule?" popup writes.
   useEffect(() => {
     if (!vendorRules.length) return;
-    const name = (transaction.vendor_name || transaction.description || "").toLowerCase();
-    // Whole-word substring match using \b word boundaries.
-    // rule "PG" does NOT match "PGANDE" but "CITY OF SAC WATER" matches "CITY OF SAC WATER UTIL PYMT".
+    const text = (transaction.vendor_name || transaction.description || "").toLowerCase();
     const match = vendorRules.find(r => {
-      if (!r.is_active || !r.vendor_name) return false;
-      const escaped = r.vendor_name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      return new RegExp(`\\b${escaped}\\b`).test(name);
+      if (!r.active || !r.match_pattern) return false;
+      const pattern = String(r.match_pattern).toLowerCase();
+      switch (r.match_type) {
+        case "exact":
+          return text === pattern;
+        case "regex":
+          try {
+            return new RegExp(r.match_pattern, "i").test(text);
+          } catch {
+            return false;
+          }
+        case "substring":
+        default: {
+          // Whole-word substring match using \b word boundaries.
+          // rule "PG" does NOT match "PGANDE" but "CITY OF SAC WATER" matches "CITY OF SAC WATER UTIL PYMT".
+          const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          return new RegExp(`\\b${escaped}\\b`).test(text);
+        }
+      }
     });
     if (match) {
       setAllocations([{
         facility_id: match.facility_id || defaultFacilityId,
-        expense_category_id: match.expense_category_id,
+        expense_category_id: match.category_id,
         resident_id: null,
         staff_id: null,
-        amount: txAmount * ((match.default_allocation_percentage || 100) / 100),
+        amount: txAmount,
         notes: "",
       }]);
     }

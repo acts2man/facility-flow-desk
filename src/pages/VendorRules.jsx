@@ -1,11 +1,13 @@
-// Rewritten during Phase 0 A.2 schema-drift cleanup. The previous version of
-// this page used the legacy declared schema (vendor_name_pattern,
-// suggested_gl_code, suggested_facility_id, confidence) that nothing else in
-// the runtime read. The autoCodeTransaction function and the inline
-// "Save as Vendor Rule" flow in ExpenseCoding.jsx use the runtime shape:
-// { vendor_name, expense_category_id, default_allocation_percentage,
-//   is_active, allocation_rules }.
-// Aligning the admin form to that shape unblocks Phase 4.1 auto-coding wiring.
+// Rewritten during the vendor_rule schema reconciliation (follows PR #240).
+// The live vendor_rule table's REAL columns are:
+//   id, match_pattern, match_type, vendor_id, category_id, facility_id,
+//   llc_id, priority, active, notes, created_at, updated_at.
+// The previous version of this page wrote a dead legacy shape
+//   (vendor_name, expense_category_id, default_allocation_percentage,
+//    is_active, allocation_rules, times_used)
+// that no live column backs. This page now reads/writes the real schema and is
+// consistent with both the inline "Create Rule?" popup and the auto-suggest
+// reader in ExpenseCoding.jsx.
 // CLAUDE.md §3 rule 3 — llc_id stored here is the canonical custom code.
 import React, { useState } from "react";
 import { base44 } from "@/api/base44Client";
@@ -21,17 +23,41 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from "@/components/ui/select";
+import {
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow
+} from "@/components/ui/table";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/use-toast";
 import { Plus, Pencil, Trash2, AlertCircle } from "lucide-react";
 import VendorRuleCleanupTool from "@/components/admin/VendorRuleCleanupTool";
+import { llcDisplayName } from "@/lib/llcDisplayNames";
+
+// match_type drives how match_pattern is tested against the bank-transaction
+// text. The backend autoCodeTransaction fn lives on the Base44 platform (not in
+// this repo) so the exact enum isn't verifiable from source — we default new
+// rules to "substring" and offer the three behaviors the reader honors.
+const MATCH_TYPES = [
+  { value: "substring", label: "Substring (word boundary)" },
+  { value: "exact", label: "Exact" },
+  { value: "regex", label: "Regex" },
+];
+
+const ANY = "__any__";
 
 const EMPTY_FORM = {
-  vendor_name: "",
-  expense_category_id: "",
-  default_allocation_percentage: 100,
-  is_active: true,
+  match_pattern: "",
+  match_type: "substring",
+  category_id: "",
+  vendor_id: "",
+  facility_id: "",
+  priority: 0,
+  active: true,
   notes: "",
 };
 
@@ -42,6 +68,7 @@ export default function VendorRulesPage() {
   const [showModal, setShowModal] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [filterGlobal, setFilterGlobal] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
 
   const { data: llcs = [] } = useQuery({
     queryKey: ["llcs"],
@@ -76,13 +103,50 @@ export default function VendorRulesPage() {
 
   const { data: categories = [] } = useQuery({
     queryKey: ["expense-categories"],
-    queryFn: () => base44.entities.ExpenseCategory.list("name", 1000),
+    queryFn: () => base44.entities.ExpenseCategory.list("code", 1000),
+  });
+
+  const { data: vendors = [] } = useQuery({
+    queryKey: ["vendors"],
+    queryFn: () => base44.entities.Vendor.list("-created_date", 5000),
+  });
+
+  const { data: facilities = [] } = useQuery({
+    queryKey: ["facilities"],
+    queryFn: () => base44.entities.Facility.list(),
   });
 
   const categoryById = React.useMemo(
     () => Object.fromEntries(categories.map(c => [c.id, c])),
     [categories]
   );
+  const vendorById = React.useMemo(
+    () => Object.fromEntries(vendors.map(v => [v.id, v])),
+    [vendors]
+  );
+  const facilityById = React.useMemo(
+    () => Object.fromEntries(facilities.map(f => [f.id, f])),
+    [facilities]
+  );
+  const llcByCode = React.useMemo(
+    () => Object.fromEntries(llcs.map(l => [l.llc_id || l.id, l])),
+    [llcs]
+  );
+
+  // Active categories only, sorted by numeric code — for the form Select.
+  const activeCategories = React.useMemo(
+    () =>
+      categories
+        .filter(c => c.active !== false)
+        .sort((a, b) => (a.code || 0) - (b.code || 0)),
+    [categories]
+  );
+
+  const categoryLabel = (id) => {
+    const c = categoryById[id];
+    if (!c) return id || "—";
+    return `${c.code} - ${c.name}`;
+  };
 
   const [formData, setFormData] = useState(EMPTY_FORM);
 
@@ -93,18 +157,26 @@ export default function VendorRulesPage() {
 
   const saveMutation = useMutation({
     mutationFn: async () => {
-      const pct = Number(formData.default_allocation_percentage);
-      if (!Number.isFinite(pct) || pct <= 0 || pct > 100) {
-        throw new Error("Default allocation percentage must be between 1 and 100.");
+      if (!formData.match_pattern.trim()) throw new Error("Match pattern is required.");
+      if (!formData.category_id) throw new Error("Expense category is required.");
+      if (formData.match_type === "regex") {
+        try {
+          new RegExp(formData.match_pattern);
+        } catch {
+          throw new Error("Match pattern is not a valid regular expression.");
+        }
       }
-      if (!formData.vendor_name.trim()) throw new Error("Vendor name is required.");
-      if (!formData.expense_category_id) throw new Error("Expense category is required.");
+      const priorityNum = Number(formData.priority);
+      if (!Number.isFinite(priorityNum)) throw new Error("Priority must be a number.");
 
       const payload = {
-        vendor_name: formData.vendor_name.trim(),
-        expense_category_id: formData.expense_category_id,
-        default_allocation_percentage: pct,
-        is_active: formData.is_active,
+        match_pattern: formData.match_pattern.trim(),
+        match_type: formData.match_type || "substring",
+        category_id: formData.category_id,
+        vendor_id: formData.vendor_id || null,
+        facility_id: formData.facility_id || null,
+        priority: priorityNum,
+        active: formData.active,
         notes: formData.notes || null,
       };
 
@@ -134,41 +206,31 @@ export default function VendorRulesPage() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["vendor-rules"] });
       toast({ title: "Deleted" });
+      setDeleteTarget(null);
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
 
   const handleEdit = (rule) => {
     setFormData({
-      vendor_name: rule.vendor_name || "",
-      expense_category_id: rule.expense_category_id || "",
-      default_allocation_percentage:
-        rule.default_allocation_percentage == null ? 100 : rule.default_allocation_percentage,
-      is_active: rule.is_active !== false,
+      match_pattern: rule.match_pattern || "",
+      match_type: rule.match_type || "substring",
+      category_id: rule.category_id || "",
+      vendor_id: rule.vendor_id || "",
+      facility_id: rule.facility_id || "",
+      priority: rule.priority ?? 0,
+      active: rule.active !== false,
       notes: rule.notes || "",
     });
     setEditingId(rule.id);
     setShowModal(true);
   };
 
-  const renderAllocationLabel = (rule) => {
-    if (rule.allocation_rules && rule.allocation_rules.length > 0) {
-      const parts = rule.allocation_rules.map(a => {
-        const cat = categoryById[a.category_id];
-        return `${cat ? cat.name : a.category_id} (${a.percentage}%)`;
-      });
-      return parts.join(" + ");
-    }
-    const cat = categoryById[rule.expense_category_id];
-    const pct = rule.default_allocation_percentage == null ? 100 : rule.default_allocation_percentage;
-    return cat ? `${cat.name} (${pct}%)` : `${rule.expense_category_id} (${pct}%)`;
-  };
-
   return (
     <>
       <PageHeader
         title="Vendor Rules"
-        description="Auto-suggest expense category allocations for matching vendors"
+        description="Auto-suggest an expense category when a bank transaction matches a vendor pattern"
       >
         <Button
           onClick={() => {
@@ -185,7 +247,7 @@ export default function VendorRulesPage() {
 
       <Alert className="mb-6 bg-blue-50 border-blue-200">
         <AlertDescription className="text-blue-800">
-          Vendor rules auto-populate the expense category and allocation percentage when a bank transaction's vendor name (or description) matches the rule's vendor name (case-insensitive substring).
+          Vendor rules auto-populate the expense category when a bank transaction's vendor name (or description) matches the rule's <strong>match pattern</strong>. The same rule fires on the manual coding screen and the backend importer.
         </AlertDescription>
       </Alert>
 
@@ -211,7 +273,7 @@ export default function VendorRulesPage() {
                   <SelectItem value="global">Global Rules (all LLCs)</SelectItem>
                   {llcs.map(llc => (
                     <SelectItem key={llc.id} value={llc.llc_id || llc.id}>
-                      {llc.name} — LLC Rules
+                      {llcDisplayName(llc)} — LLC Rules
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -236,58 +298,68 @@ export default function VendorRulesPage() {
                 <p>No vendor rules yet.</p>
               </div>
             ) : (
-              <div className="space-y-3">
-                {rules.map(rule => (
-                  <div key={rule.id} className={`p-4 border rounded-lg ${rule.is_active === false ? "opacity-50 bg-muted/20" : ""}`}>
-                    <div className="flex items-start justify-between mb-2">
-                      <div>
-                        <h4 className="font-semibold">{rule.vendor_name}</h4>
-                        <div className="flex gap-2 flex-wrap mt-1">
-                          <Badge variant="outline" className="text-xs">
-                            {renderAllocationLabel(rule)}
-                          </Badge>
-                          {rule.allocation_rules && rule.allocation_rules.length > 0 && (
-                            <Badge className="text-xs bg-purple-100 text-purple-800">multi-split</Badge>
-                          )}
-                          {rule.is_active === false && (
-                            <Badge className="text-xs bg-gray-100 text-gray-800">Inactive</Badge>
-                          )}
-                        </div>
-                        {rule.times_used > 0 && (
-                          <p className="text-xs text-muted-foreground mt-1">Used {rule.times_used} times</p>
-                        )}
-                      </div>
-                    </div>
-
-                    {rule.notes && (
-                      <p className="text-sm text-muted-foreground mb-3">{rule.notes}</p>
-                    )}
-
-                    <div className="flex gap-2">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => handleEdit(rule)}
-                        className="gap-1.5 flex-1"
-                        disabled={rule.allocation_rules && rule.allocation_rules.length > 0}
-                        title={rule.allocation_rules && rule.allocation_rules.length > 0
-                          ? "Multi-split rules can only be edited via API for now"
-                          : ""}
-                      >
-                        <Pencil className="w-3.5 h-3.5" />Edit
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => deleteMutation.mutate(rule.id)}
-                        className="text-red-600 hover:text-red-700"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-              </div>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Match Pattern</TableHead>
+                    <TableHead>Type</TableHead>
+                    <TableHead>Category</TableHead>
+                    <TableHead>Vendor</TableHead>
+                    <TableHead>Facility</TableHead>
+                    <TableHead>LLC</TableHead>
+                    <TableHead className="text-center">Priority</TableHead>
+                    <TableHead>Active</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {rules.map(rule => (
+                    <TableRow key={rule.id} className={rule.active === false ? "opacity-60" : ""}>
+                      <TableCell className="font-medium">{rule.match_pattern}</TableCell>
+                      <TableCell>
+                        <Badge variant="outline" className="text-xs">
+                          {rule.match_type || "substring"}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-sm">{categoryLabel(rule.category_id)}</TableCell>
+                      <TableCell className="text-sm text-muted-foreground">
+                        {rule.vendor_id ? (vendorById[rule.vendor_id]?.display_name || "—") : "Any"}
+                      </TableCell>
+                      <TableCell className="text-sm text-muted-foreground">
+                        {rule.facility_id ? (facilityById[rule.facility_id]?.name || "—") : "Any"}
+                      </TableCell>
+                      <TableCell className="text-sm text-muted-foreground">
+                        {rule.llc_id ? llcDisplayName(llcByCode[rule.llc_id] || rule.llc_id) : "Global"}
+                      </TableCell>
+                      <TableCell className="text-center text-sm">{rule.priority ?? 0}</TableCell>
+                      <TableCell>
+                        <Badge className={rule.active === false ? "bg-gray-100 text-gray-800" : "bg-green-100 text-green-800"}>
+                          {rule.active === false ? "Inactive" : "Active"}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-right space-x-1 whitespace-nowrap">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => handleEdit(rule)}
+                          title="Edit"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => setDeleteTarget(rule)}
+                          className="text-red-600 hover:text-red-700"
+                          title="Delete"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
             )}
           </CardContent>
         </Card>
@@ -302,31 +374,48 @@ export default function VendorRulesPage() {
 
           <div className="space-y-4">
             <div>
-              <Label>Vendor Name *</Label>
+              <Label>Match Pattern *</Label>
               <Input
-                value={formData.vendor_name}
-                onChange={e => setFormData({ ...formData, vendor_name: e.target.value })}
-                placeholder="e.g. PG&E, COSTCO, Wells Fargo"
+                value={formData.match_pattern}
+                onChange={e => setFormData({ ...formData, match_pattern: e.target.value })}
+                placeholder="e.g. PG&E, COSTCO, CITY OF SAC WATER"
                 className="mt-1"
               />
               <p className="text-xs text-muted-foreground mt-1">
-                Matched as a case-insensitive substring of the transaction's vendor name or description. Use a <strong>distinctive phrase</strong> from the bank description (e.g. <code>CITY OF SAC WATER</code>, not just <code>WATER</code>) — short or generic patterns can match other vendors by accident. The same rule fires on both the manual coding screen and the backend importer.
+                Tested against the transaction's vendor name or description. For <strong>Substring</strong>, use a <strong>distinctive phrase</strong> (e.g. <code>CITY OF SAC WATER</code>, not just <code>WATER</code>) — short or generic patterns can match other vendors by accident.
               </p>
+            </div>
+
+            <div>
+              <Label>Match Type</Label>
+              <Select
+                value={formData.match_type}
+                onValueChange={v => setFormData({ ...formData, match_type: v })}
+              >
+                <SelectTrigger className="mt-1">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {MATCH_TYPES.map(t => (
+                    <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
 
             <div>
               <Label>Expense Category *</Label>
               <Select
-                value={formData.expense_category_id}
-                onValueChange={id => setFormData({ ...formData, expense_category_id: id })}
+                value={formData.category_id}
+                onValueChange={id => setFormData({ ...formData, category_id: id })}
               >
                 <SelectTrigger className="mt-1">
                   <SelectValue placeholder="Select..." />
                 </SelectTrigger>
                 <SelectContent>
-                  {categories.map(c => (
+                  {activeCategories.map(c => (
                     <SelectItem key={c.id} value={c.id}>
-                      {c.name}
+                      {c.code} - {c.name}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -334,31 +423,65 @@ export default function VendorRulesPage() {
             </div>
 
             <div>
-              <Label>Default Allocation Percentage</Label>
-              <Input
-                type="number"
-                min={1}
-                max={100}
-                step={1}
-                value={formData.default_allocation_percentage}
-                onChange={e => setFormData({ ...formData, default_allocation_percentage: e.target.value })}
-                className="mt-1"
-              />
-              <p className="text-xs text-muted-foreground mt-1">
-                Percentage of the transaction to allocate to this category (1–100). Use 100 for the typical single-category case.
-              </p>
+              <Label>Vendor (optional)</Label>
+              <Select
+                value={formData.vendor_id || ANY}
+                onValueChange={v => setFormData({ ...formData, vendor_id: v === ANY ? "" : v })}
+              >
+                <SelectTrigger className="mt-1">
+                  <SelectValue placeholder="Any" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ANY}>Any</SelectItem>
+                  {vendors.map(v => (
+                    <SelectItem key={v.id} value={v.id}>
+                      {v.display_name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
 
             <div>
-              <Label>Active</Label>
-              <select
-                value={formData.is_active ? "yes" : "no"}
-                onChange={e => setFormData({ ...formData, is_active: e.target.value === "yes" })}
-                className="w-full border rounded-md p-2 text-sm mt-1"
+              <Label>Facility (optional)</Label>
+              <Select
+                value={formData.facility_id || ANY}
+                onValueChange={v => setFormData({ ...formData, facility_id: v === ANY ? "" : v })}
               >
-                <option value="yes">Active</option>
-                <option value="no">Inactive</option>
-              </select>
+                <SelectTrigger className="mt-1">
+                  <SelectValue placeholder="Any" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ANY}>Any</SelectItem>
+                  {facilities.map(f => (
+                    <SelectItem key={f.id} value={f.id}>
+                      {f.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div>
+              <Label>Priority</Label>
+              <Input
+                type="number"
+                step={1}
+                value={formData.priority}
+                onChange={e => setFormData({ ...formData, priority: e.target.value })}
+                className="mt-1"
+              />
+              <p className="text-xs text-muted-foreground mt-1">
+                Higher-priority rules win when more than one pattern matches. Default 0.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-between">
+              <Label>Active</Label>
+              <Switch
+                checked={formData.active}
+                onCheckedChange={v => setFormData({ ...formData, active: v })}
+              />
             </div>
 
             <div>
@@ -380,6 +503,33 @@ export default function VendorRulesPage() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* Delete confirm */}
+      <AlertDialog
+        open={!!deleteTarget}
+        onOpenChange={open => { if (!open) setDeleteTarget(null); }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete vendor rule?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {deleteTarget && (
+                <>This permanently deletes the rule <strong>{deleteTarget.match_pattern}</strong> → <strong>{categoryLabel(deleteTarget.category_id)}</strong>. This cannot be undone.</>
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => deleteTarget && deleteMutation.mutate(deleteTarget.id)}
+              disabled={deleteMutation.isPending}
+              className="bg-red-600 hover:bg-red-700"
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {isAppManager && <VendorRuleCleanupTool />}
     </>
