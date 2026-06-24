@@ -28,10 +28,10 @@ export default function PTOBalances() {
     const loadData = async () => {
       try {
         const [contractorData, balanceData, policyData, llcData] = await Promise.all([
-          base44.entities.Contractor.filter({ active: true, pto_eligible: true }),
+          base44.entities.Contractor.filter({ status: "active", pto_eligible: true }),
           base44.entities.ContractorPTOBalance.list(),
           base44.entities.PTOPolicy.filter({ active: true }),
-          base44.entities.LLC.filter({ active: true })
+          base44.entities.LLC.filter({ status: "active" })
         ]);
         setContractors(contractorData || []);
         setBalances(balanceData || []);

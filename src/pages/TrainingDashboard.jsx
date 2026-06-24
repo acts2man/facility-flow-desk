@@ -24,7 +24,7 @@ export default function TrainingDashboard() {
   useEffect(() => {
     const loadData = async () => {
       try {
-        const llcData = await base44.entities.LLC.filter({ active: true });
+        const llcData = await base44.entities.LLC.filter({ status: "active" });
         setLLCs(llcData || []);
 
         const now = new Date();
@@ -49,7 +49,7 @@ export default function TrainingDashboard() {
         }
 
         const [contractorData, trainingData, courseData] = await Promise.all([
-          base44.entities.Contractor.filter({ active: true }),
+          base44.entities.Contractor.filter({ status: "active" }),
           base44.entities.ContractorTrainingRecord.list(),
           base44.entities.TrainingCourse.filter({ active: true })
         ]);

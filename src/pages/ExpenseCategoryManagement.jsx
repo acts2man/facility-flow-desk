@@ -163,7 +163,6 @@ export default function ExpenseCategoryManagement() {
       const data = {
         code: parseInt(formData.code),
         name: formData.name.trim(),
-        group: formData.group,
         active: formData.active,
         notes: formData.notes.trim(),
       };

@@ -21,7 +21,7 @@ export default function ContractorPortal() {
         const currentUser = await base44.auth.me();
         setUser(currentUser);
 
-        const contractors = await base44.entities.Contractor.filter({ user_id: currentUser.id, active: true });
+        const contractors = await base44.entities.Contractor.filter({ user_id: currentUser.id, status: "active" });
         if (contractors && contractors.length > 0) {
           const c = contractors[0];
           setContractor(c);
