@@ -1456,9 +1456,18 @@ function WizardWrapPacketSend({ resident, draft, selectedAlias }) {
       // them as ResidentDocument rows. Idempotent (by document_type + file_url),
       // so the activation save won't duplicate these rows afterward.
       await persistResidentDocsIdempotent(residentId, wrapDocsFromDraft(draft));
+      // Current user, so the edge function audit-stamps the real submitter
+      // (matches WrapPacketSection's resolveActorName convention). Falls back
+      // to "Unknown" rather than aborting the send on an auth.me() failure.
+      let submittedBy = "Unknown";
+      try {
+        const me = await base44.auth.me();
+        submittedBy = me?.full_name || me?.display_name || me?.email || "Unknown";
+      } catch { /* non-blocking — the send is the canonical action */ }
       const resp = await base44.functions.invoke("submitWrapPacket", {
         resident_id: residentId,
         recipient_override: to,
+        submitted_by: submittedBy,
       });
       if (resp.data?.success) {
         const count = resp.data?.attachments_count ?? 0;

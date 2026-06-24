@@ -375,10 +375,13 @@ export default function WrapPacketSection({ resident, primaryAlias, primaryProfi
       // submitWrapPacket auto-fetches the documents itself: the 5 standard
       // wrap-packet types plus every document_type='wrap_packet_other'
       // record. We pass resident_id and an explicit recipient_override that
-      // captures whatever the operator confirmed in the dialog.
+      // captures whatever the operator confirmed in the dialog, plus the
+      // current user so the edge function audit-stamps the real submitter.
+      const submittedBy = await resolveActorName();
       const resp = await base44.functions.invoke("submitWrapPacket", {
         resident_id: residentId,
         recipient_override: recipient,
+        submitted_by: submittedBy,
       });
 
       if (resp.data?.success) {
