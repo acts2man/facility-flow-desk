@@ -32,6 +32,8 @@ export default function Residents() {
   const [sortDirection, setSortDirection] = useState("asc");
   // Category filter: "all" | "main" (care homes) | "bed_lease". Default "all".
   const [categoryFilter, setCategoryFilter] = useState("all");
+  // "Show inactive" toggle. OFF by default → discharged/deceased residents hidden.
+  const [showInactive, setShowInactive] = useState(false);
   const qc = useQueryClient();
   const { toast } = useToast();
 
@@ -128,23 +130,49 @@ export default function Residents() {
     return f?.facility_type || null;
   }, [getResidentFacility]);
 
-  // Summary counts always reflect the FULL directory, regardless of the active filter.
+  // A resident is CURRENT when status is 'active' or 'placed';
+  // INACTIVE when status is 'discharged' or 'deceased'.
+  const isInactiveResident = React.useCallback(
+    (r) => r.status === "discharged" || r.status === "deceased",
+    []
+  );
+  const isCurrentResident = React.useCallback(
+    (r) => r.status === "active" || r.status === "placed",
+    []
+  );
+
+  // Summary counts.
+  // Care Home / Bed Lease always reflect the FULL directory (unchanged).
+  // Total Residents reflects CURRENT residents only by default, and the full
+  // count (current + inactive) when "Show inactive" is ON.
   const summaryCounts = useMemo(() => {
     let careHome = 0;
     let bedLease = 0;
+    let inactive = 0;
+    let current = 0;
     for (const r of residents) {
       const cat = getResidentCategory(r.id);
       if (cat === "main") careHome += 1;
       else if (cat === "bed_lease") bedLease += 1;
+      if (isInactiveResident(r)) inactive += 1;
+      if (isCurrentResident(r)) current += 1;
     }
-    return { total: residents.length, careHome, bedLease };
-  }, [residents, getResidentCategory]);
+    return {
+      total: showInactive ? residents.length : current,
+      inactiveHidden: inactive,
+      careHome,
+      bedLease,
+    };
+  }, [residents, getResidentCategory, isInactiveResident, isCurrentResident, showInactive]);
 
-  // Apply the category filter to the sorted rows shown in the table.
+  // Apply the "Show inactive" toggle, then the category filter, to the rows
+  // shown in the table. The two filters combine.
   const visibleResidents = useMemo(() => {
-    if (categoryFilter === "all") return sortedResidents;
-    return sortedResidents.filter((r) => getResidentCategory(r.id) === categoryFilter);
-  }, [sortedResidents, categoryFilter, getResidentCategory]);
+    let rows = sortedResidents;
+    if (!showInactive) rows = rows.filter((r) => !isInactiveResident(r));
+    if (categoryFilter !== "all") rows = rows.filter((r) => getResidentCategory(r.id) === categoryFilter);
+    return rows;
+  }, [sortedResidents, showInactive, isInactiveResident, categoryFilter, getResidentCategory]);
 
   const ResidentPhoto = ({ resident }) => {
     return (
@@ -239,13 +267,15 @@ export default function Residents() {
 
       <p className="text-sm text-muted-foreground -mt-4 mb-6">Tip: click a column header to sort — click again to reverse.</p>
 
-      {/* Summary bar — counts always reflect the full directory, regardless of the active filter */}
+      {/* Summary bar — Total reflects current residents (or full count when "Show inactive" is on);
+          Care Home / Bed Lease always reflect the full directory. */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
         {[
-          { key: "total", icon: Users, label: "Total Residents", value: summaryCounts.total },
+          { key: "total", icon: Users, label: "Total Residents", value: summaryCounts.total,
+            hint: !showInactive && summaryCounts.inactiveHidden > 0 ? `${summaryCounts.inactiveHidden} inactive hidden` : null },
           { key: "main", icon: Home, label: "Care Home Residents", value: summaryCounts.careHome },
           { key: "bed_lease", icon: BedDouble, label: "Bed Lease Residents", value: summaryCounts.bedLease },
-        ].map(({ key, icon: Icon, label, value }) => (
+        ].map(({ key, icon: Icon, label, value, hint }) => (
           <Card key={key}>
             <CardContent className="flex items-center gap-3 p-3">
               <div className="w-9 h-9 rounded-md bg-muted flex items-center justify-center flex-shrink-0">
@@ -254,32 +284,46 @@ export default function Residents() {
               <div className="min-w-0">
                 <div className="text-xs text-muted-foreground truncate">{label}</div>
                 <div className="text-xl font-semibold leading-tight">{value}</div>
+                {hint ? <div className="text-[11px] text-muted-foreground/80 leading-tight mt-0.5">{hint}</div> : null}
               </div>
             </CardContent>
           </Card>
         ))}
       </div>
 
-      {/* Category filter — narrows the table only; summary counts stay fixed */}
-      <div className="inline-flex rounded-md border bg-muted/40 p-0.5 mb-4">
-        {[
-          { value: "all", label: "All" },
-          { value: "main", label: "Care Homes" },
-          { value: "bed_lease", label: "Bed Lease" },
-        ].map(({ value, label }) => (
-          <button
-            key={value}
-            type="button"
-            onClick={() => setCategoryFilter(value)}
-            className={`px-3 py-1.5 text-sm rounded-[5px] transition-colors ${
-              categoryFilter === value
-                ? "bg-background shadow-sm font-medium text-foreground"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
+      {/* Category filter + "Show inactive" toggle — both narrow the table and combine */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mb-4">
+        <div className="inline-flex rounded-md border bg-muted/40 p-0.5">
+          {[
+            { value: "all", label: "All" },
+            { value: "main", label: "Care Homes" },
+            { value: "bed_lease", label: "Bed Lease" },
+          ].map(({ value, label }) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => setCategoryFilter(value)}
+              className={`px-3 py-1.5 text-sm rounded-[5px] transition-colors ${
+                categoryFilter === value
+                  ? "bg-background shadow-sm font-medium text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <label className="inline-flex items-center gap-2 text-sm cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={showInactive}
+            onChange={(e) => setShowInactive(e.target.checked)}
+            className="h-4 w-4 rounded border-input accent-primary cursor-pointer"
+          />
+          <span className="text-foreground">Show inactive</span>
+          <span className="text-xs text-muted-foreground">(discharged / deceased)</span>
+        </label>
       </div>
 
       <Card>
