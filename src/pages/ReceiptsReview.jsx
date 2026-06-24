@@ -22,13 +22,12 @@ function fmt(n) {
 
 // Maps the cardholder-selected GL code string to an expense_category id.
 // ChartOfAccounts and ExpenseCategory are the SAME `expense_category` table,
-// so we match on `.code` within the receipt's llc_id. Only a single unambiguous
-// active match is auto-applied; 0 or >1 leaves it blank so the accountant picks.
-function mapGlCodeToCategoryId(categories, glCode, llcId) {
+// which is GLOBAL (no llc_id column; active rows only — the column is `active`).
+// We match on `.code`; the fetch already scopes to active rows. Only a single
+// unambiguous match is auto-applied; 0 or >1 leaves it blank so the accountant picks.
+function mapGlCodeToCategoryId(categories, glCode) {
   if (!glCode) return "";
-  const matches = categories.filter(
-    c => c.code === glCode && c.llc_id === llcId && c.status === "active",
-  );
+  const matches = categories.filter(c => c.code === glCode);
   return matches.length === 1 ? matches[0].id : "";
 }
 
@@ -41,8 +40,8 @@ function ApproveReceiptModal({ receipt, transaction, cardholder, categories, fac
   const alreadyCoded = transaction.status === "coded";
 
   const mappedCategoryId = useMemo(
-    () => mapGlCodeToCategoryId(categories, receipt.gl_code_selected, receipt.llc_id),
-    [categories, receipt.gl_code_selected, receipt.llc_id],
+    () => mapGlCodeToCategoryId(categories, receipt.gl_code_selected),
+    [categories, receipt.gl_code_selected],
   );
 
   const [vendorName, setVendorName] = useState(transaction.vendor_name || receipt.vendor_name || "");
@@ -208,7 +207,7 @@ function ApproveReceiptModal({ receipt, transaction, cardholder, categories, fac
                 <AllocationRow
                   key={i}
                   alloc={a}
-                  categories={categories.filter(c => c.status === "active")}
+                  categories={categories}
                   facilities={facilities}
                   residents={residents}
                   staff={staff}
@@ -252,7 +251,7 @@ export default function ReceiptsReview() {
   });
   const { data: cardholders = [] } = useQuery({ queryKey: ["cardholders"], queryFn: () => base44.entities.CardHolder.list() });
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
-  const { data: categories = [] } = useQuery({ queryKey: ["expense-categories"], queryFn: () => base44.entities.ExpenseCategory.list() });
+  const { data: categories = [] } = useQuery({ queryKey: ["expense-categories"], queryFn: () => base44.entities.ExpenseCategory.filter({ active: true }, "code", 1000) });
   const { data: residents = [] } = useQuery({ queryKey: ["residents", "all"], queryFn: () => base44.entities.Resident.list() });
   const { data: staff = [] } = useQuery({ queryKey: ["staff"], queryFn: () => base44.entities.Staff.list() });
 
