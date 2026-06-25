@@ -60,6 +60,7 @@ export default function ManualBankTransactionDialog({
   const [description, setDescription] = useState("");
   const [vendorName, setVendorName] = useState("");
   const [externalId, setExternalId] = useState("");
+  const [checkNumber, setCheckNumber] = useState("");
   const [serverError, setServerError] = useState(null);
 
   // Reset state every time the dialog opens — avoids stale fields from a prior open.
@@ -72,6 +73,7 @@ export default function ManualBankTransactionDialog({
       setDescription("");
       setVendorName("");
       setExternalId("");
+      setCheckNumber("");
       setServerError(null);
     }
   }, [open, bankAccountIdLock]);
@@ -108,6 +110,7 @@ export default function ManualBankTransactionDialog({
         description: description.trim(),
         vendor_name: vendorName.trim() || null,
         external_id: externalId.trim() || null,
+        check_number: checkNumber.trim() || null,
       });
       const data = res?.data ?? res;
       if (!data?.success) {
@@ -256,12 +259,25 @@ export default function ManualBankTransactionDialog({
                 className="mt-1"
                 value={externalId}
                 onChange={e => setExternalId(e.target.value)}
-                placeholder="bank reference, check #, etc."
+                placeholder="bank reference, ACH trace, etc."
               />
               <p className="text-xs text-muted-foreground mt-1">
                 Improves dedup vs future CSV/Plaid imports.
               </p>
             </div>
+          </div>
+
+          <div>
+            <Label>Check # (optional)</Label>
+            <Input
+              className="mt-1"
+              value={checkNumber}
+              onChange={e => setCheckNumber(e.target.value)}
+              placeholder="e.g. 1016"
+            />
+            <p className="text-xs text-muted-foreground mt-1">
+              Distinguishes same-amount checks during dedup (part of the server dedup key).
+            </p>
           </div>
 
           {serverError && (
