@@ -112,7 +112,6 @@ import FinanceCollections from '@/pages/FinanceCollections';
 import FinanceReconciliation from '@/pages/FinanceReconciliation';
 import FinanceGL from '@/pages/FinanceGL';
 import FinanceReports from '@/pages/FinanceReports';
-import FinancePLReport from '@/pages/FinancePLReport';
 import FinanceExport from '@/pages/FinanceExport';
 import FinanceDashboard from '@/pages/FinanceDashboard';
 import TransactionReconciliation from '@/pages/TransactionReconciliation';
@@ -411,7 +410,6 @@ export default function AuthenticatedRoutes() {
         <Route path="/finance-reconciliation" element={<FinanceReconciliation />} />
         <Route path="/finance-gl" element={<FinanceGL />} />
         <Route path="/finance-reports" element={<FinanceReports />} />
-        <Route path="/finance/pl-report" element={<FinancePLReport />} />
         <Route path="/finance-export" element={<FinanceExport />} />
         <Route path="/finance-dashboard" element={<FinanceDashboard />} />
         <Route path="/transaction-reconciliation" element={<TransactionReconciliation />} />
