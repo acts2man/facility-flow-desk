@@ -8,6 +8,7 @@ import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { CheckCircle, Info } from "lucide-react";
 import AgentManagement from "@/pages/AgentManagement";
+import BackfillCardReceiptsButton from "@/components/admin/BackfillCardReceiptsButton";
 
 const DEFAULT_SETTINGS = {
   AUTO_FILL_LLC_ID_FROM_LICENSE: { enabled: true },
@@ -75,6 +76,7 @@ export default function AdminSettings() {
           <TabsTrigger value="agents">Agents</TabsTrigger>
           <TabsTrigger value="sla">SLA Settings</TabsTrigger>
           <TabsTrigger value="notifications">Notifications</TabsTrigger>
+          <TabsTrigger value="maintenance">Maintenance</TabsTrigger>
         </TabsList>
 
         <TabsContent value="imports">
@@ -157,6 +159,17 @@ export default function AdminSettings() {
           <Card>
             <CardContent className="pt-6">
               <p className="text-muted-foreground">Notification settings coming soon...</p>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="maintenance">
+          <Card className="border-amber-200 bg-amber-50/30">
+            <CardHeader>
+              <CardTitle>One-time: Backfill card receipts</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <BackfillCardReceiptsButton />
             </CardContent>
           </Card>
         </TabsContent>
