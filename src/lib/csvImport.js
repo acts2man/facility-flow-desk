@@ -212,11 +212,56 @@ function parseAmount(raw) {
 }
 
 /**
+ * Identity fingerprint used to group rows that share the same dedup key. Uses
+ * the SAME fields buildDedupMap matches on — (date + amount) plus external_id,
+ * falling back to normalized description — so an incoming row's occurrence
+ * ordinal lines up with the dup count buildDedupMap derives. Signed amount
+ * encodes direction, so no separate direction field is needed here.
+ */
+function occurrenceFingerprint(row) {
+  const base = `${row.transaction_date}|${row.amount}`;
+  return row.external_id
+    ? `${base}|ext:${row.external_id}`
+    : `${base}|desc:${normalizeDescriptionLocal(row.description)}`;
+}
+
+/**
+ * Walk the normalized rows in file order and assign each a 0-based occurrence
+ * ordinal WITHIN its fingerprint group (import_seq). MasterCare frequently pays
+ * several residents the same rate, same day, with an identical description —
+ * those rows are legitimately distinct, so the first gets seq 0, the second
+ * seq 1, and so on. The ordinal is global-within-fingerprint and stable across
+ * files (it only depends on the rows present and their order), which is what
+ * lets the server's import_seq-in-key dedup catch accidental re-imports without
+ * dropping genuine same-day duplicates.
+ *
+ * Returns a Map: rowIndex -> import_seq. Skipped/invalid rows are omitted.
+ */
+export function assignOccurrenceOrdinals(normalizedRows) {
+  const out = new Map();
+  if (!normalizedRows?.length) return out;
+  const counters = new Map();
+  normalizedRows.forEach((r, i) => {
+    if (!r?.ok) return;
+    const fp = occurrenceFingerprint(r.row);
+    const seq = counters.get(fp) || 0;
+    out.set(i, seq);
+    counters.set(fp, seq + 1);
+  });
+  return out;
+}
+
+/**
  * Quick client-side dedup pre-check for the preview screen. Loads existing
  * BankTransactions for the bank account in the date range covered by the
  * normalized rows, then matches each row by (date, amount, normalized
  * description) — same fingerprint shape as the server-side dedup in
  * importBankTransaction. Returns a Map: rowIndex -> existing transaction id.
+ *
+ * Count-aware: each existing CRM row is "claimed" by at most one incoming row,
+ * so N identical incoming rows against M existing copies pre-drop only the
+ * first M and let the remaining N-M import. Without this, all N were wrongly
+ * flagged as already-in-CRM whenever a single match existed.
  *
  * This is a UX hint only. The server is the authority.
  */
@@ -232,19 +277,28 @@ export function buildDedupMap(existingTxns, normalizedRows) {
     byKey.set(key, list);
   }
 
+  // Existing rows already matched to an earlier incoming occurrence. Ensures a
+  // single CRM row can't dedup more than one incoming row of the same shape.
+  const claimed = new Set();
+
   normalizedRows.forEach((r, i) => {
     if (!r.ok) return;
     const key = `${r.row.transaction_date}|${r.row.amount}`;
     const candidates = byKey.get(key) || [];
     if (!candidates.length) return;
     const inputDesc = normalizeDescriptionLocal(r.row.description);
-    // External-id-first match
+    // External-id-first match (unclaimed), then normalized-description match.
+    let match = null;
     if (r.row.external_id) {
-      const byExt = candidates.find(c => c.external_id && c.external_id === r.row.external_id);
-      if (byExt) { out.set(i, byExt.id); return; }
+      match = candidates.find(c => !claimed.has(c.id) && c.external_id && c.external_id === r.row.external_id);
     }
-    const byDesc = candidates.find(c => normalizeDescriptionLocal(c.description || "") === inputDesc);
-    if (byDesc) out.set(i, byDesc.id);
+    if (!match) {
+      match = candidates.find(c => !claimed.has(c.id) && normalizeDescriptionLocal(c.description || "") === inputDesc);
+    }
+    if (match) {
+      claimed.add(match.id);
+      out.set(i, match.id);
+    }
   });
 
   return out;

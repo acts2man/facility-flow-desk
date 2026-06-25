@@ -111,6 +111,9 @@ export default function ManualBankTransactionDialog({
         vendor_name: vendorName.trim() || null,
         external_id: externalId.trim() || null,
         check_number: checkNumber.trim() || null,
+        // Standalone single row: occurrence ordinal is always 0. An accidental
+        // re-submit of the identical charge then dedups server-side, as intended.
+        import_seq: 0,
       });
       const data = res?.data ?? res;
       if (!data?.success) {
