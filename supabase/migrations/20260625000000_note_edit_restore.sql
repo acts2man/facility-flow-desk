@@ -1,9 +1,12 @@
 -- Note edit + undo/restore (PR A — backend only).
 --
 -- Adds two capabilities to the resident notes system:
---   (1) note_edit       — body-only edit of an existing (non-deleted) note,
---                          gated by the same RBAC as delete, with the prior
---                          body appended to an append-only edit_history.
+--   (1) note_edit       — body-only edit of an existing (non-deleted) note.
+--                          The author may edit their own note for 24 hours
+--                          after creation (managers/admins anytime), with the
+--                          prior body appended to an append-only edit_history.
+--                          NOTE: delete keeps its 1-hour author window; only
+--                          edit uses the wider 24-hour window.
 --   (3) note_restore    — undo a soft-delete: nulls deleted_at and reopens
 --                          ONLY the follow-ups that THIS delete cancelled.
 --
@@ -51,7 +54,7 @@ begin
   if n.id is null then return jsonb_build_object('error','note_not_found'); end if;
   if n.deleted_at is not null then return jsonb_build_object('error','note_deleted'); end if;
   select role into v_role from user_profile where id = v_uid;
-  if n.author_user_id = v_uid and now() - n.created_at <= interval '1 hour' then v_ok := true; end if;
+  if n.author_user_id = v_uid and now() - n.created_at <= interval '24 hours' then v_ok := true; end if;
   if v_role in ('app_manager','executive_director','admin') then v_ok := true; end if;
   if not v_ok then return jsonb_build_object('error','not_authorized'); end if;
   if p_body is null or length(btrim(p_body)) = 0 then return jsonb_build_object('error','empty_body'); end if;
