@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from "recharts";
 import PageHeader from "@/components/PageHeader";
-import { accountTypeOf } from "@/lib/financeUtils";
+import { accountTypeOf, isDepositTransaction } from "@/lib/financeUtils";
 
 const fmt = (n) => "$" + (n || 0).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
 
@@ -102,7 +102,10 @@ export default function ProfitabilityReport() {
       const tx = txMap[a.bank_transaction_id];
       const fid = a.facility_id || tx?.facility_id;
       if (fid && map[fid]) {
-        map[fid].expenses += a.amount || 0;
+        // A refund is a deposit (credit) coded to an EXPENSE category; it nets
+        // the expense DOWN rather than adding to it. allocation.amount is always
+        // positive, so flip its sign when the parent txn is a deposit.
+        map[fid].expenses += isDepositTransaction(tx) ? -(a.amount || 0) : (a.amount || 0);
       }
     });
 
@@ -132,7 +135,8 @@ export default function ProfitabilityReport() {
       const tx = txMap[a.bank_transaction_id];
       const llcId = tx?.llc_id;
       const llcKey = Object.keys(map).find(k => map[k].llc_id === llcId || k === llcId);
-      if (llcKey) map[llcKey].expenses += a.amount || 0;
+      // Refund (credit-expense) nets the expense down — see facilityData above.
+      if (llcKey) map[llcKey].expenses += isDepositTransaction(tx) ? -(a.amount || 0) : (a.amount || 0);
     });
 
     return Object.values(map)

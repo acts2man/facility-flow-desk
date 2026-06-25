@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import BudgetAlertsList from "@/components/budget/BudgetAlertsList";
-import { accountTypeOf } from "@/lib/financeUtils";
+import { accountTypeOf, isDepositTransaction } from "@/lib/financeUtils";
 import { TrendingDown, TrendingUp, DollarSign, AlertTriangle, Calendar, Code2, ArrowRight, FileX } from "lucide-react";
 
 const COLORS = ["#3b82f6", "#ef4444", "#10b981", "#f59e0b", "#8b5cf6", "#06b6d4", "#ec4899", "#14b8a6"];
@@ -82,24 +82,34 @@ export default function FinanceDashboard() {
 
   // Filter allocations based on selected facility, month, and expense status
   const filteredAllocations = useMemo(() => {
-    return allocations.filter(a => {
-      const txn = transactionMap.get(a.bank_transaction_id);
-      if (!txn) return false;
+    return allocations
+      .filter(a => {
+        const txn = transactionMap.get(a.bank_transaction_id);
+        if (!txn) return false;
 
-      const txnMonth = txn.transaction_date?.substring(0, 7);
-      if (txnMonth !== month) return false;
+        const txnMonth = txn.transaction_date?.substring(0, 7);
+        if (txnMonth !== month) return false;
 
-      if (selectedFacility !== "all" && txn.facility_id !== selectedFacility) return false;
+        if (selectedFacility !== "all" && txn.facility_id !== selectedFacility) return false;
 
-      // This is an expense dashboard: only expense-coded allocations count.
-      // Income (6xx) and non-expense (9xx) categories are excluded via
-      // accountTypeOf(). The old `group === "Non-Expense"` check was dead code
-      // (group is never persisted), so 9xx was never actually excluded.
-      const category = categories.find(c => c.id === a.expense_category_id);
-      if (accountTypeOf(category) !== "expense") return false;
+        // This is an expense dashboard: only expense-coded allocations count.
+        // Income (6xx) and non-expense (9xx) categories are excluded via
+        // accountTypeOf(). The old `group === "Non-Expense"` check was dead code
+        // (group is never persisted), so 9xx was never actually excluded.
+        const category = categories.find(c => c.id === a.expense_category_id);
+        if (accountTypeOf(category) !== "expense") return false;
 
-      return true;
-    });
+        return true;
+      })
+      // Precompute the SIGNED expense contribution. A refund is a deposit
+      // (credit) coded to an expense category and must net the expense DOWN;
+      // allocation.amount is always positive, so flip its sign for deposits.
+      // Every downstream expense sum uses `expenseAmount`, not `amount`.
+      .map(a => {
+        const txn = transactionMap.get(a.bank_transaction_id);
+        const expenseAmount = isDepositTransaction(txn) ? -(a.amount || 0) : (a.amount || 0);
+        return { ...a, expenseAmount };
+      });
   }, [allocations, transactionMap, month, selectedFacility, categories]);
 
   const navigate = useNavigate();
@@ -118,7 +128,7 @@ export default function FinanceDashboard() {
       if (!facilityMap[fid]) {
         facilityMap[fid] = 0;
       }
-      facilityMap[fid] += a.amount || 0;
+      facilityMap[fid] += a.expenseAmount;
     });
 
     return Object.entries(facilityMap)
@@ -142,7 +152,7 @@ export default function FinanceDashboard() {
       if (!categoryMap[cid]) {
         categoryMap[cid] = 0;
       }
-      categoryMap[cid] += a.amount || 0;
+      categoryMap[cid] += a.expenseAmount;
     });
 
     return Object.entries(categoryMap)
@@ -166,7 +176,7 @@ export default function FinanceDashboard() {
       if (!vendorMap[vendor]) {
         vendorMap[vendor] = 0;
       }
-      vendorMap[vendor] += a.amount || 0;
+      vendorMap[vendor] += a.expenseAmount;
     });
 
     return Object.entries(vendorMap)
@@ -205,7 +215,7 @@ export default function FinanceDashboard() {
       if (!categoryMap[cid]) {
         categoryMap[cid] = { actual: 0, budget: 0 };
       }
-      categoryMap[cid].actual += a.amount || 0;
+      categoryMap[cid].actual += a.expenseAmount;
     });
 
     budgets.forEach(b => {
@@ -257,16 +267,16 @@ export default function FinanceDashboard() {
         };
       }
 
-      metricsMap[fid].total_expenses += a.amount || 0;
+      metricsMap[fid].total_expenses += a.expenseAmount;
       metricsMap[fid].total_transactions.add(a.bank_transaction_id);
 
       // Track by category
       const cid = a.expense_category_id || "uncategorized";
-      metricsMap[fid].category_totals[cid] = (metricsMap[fid].category_totals[cid] || 0) + (a.amount || 0);
+      metricsMap[fid].category_totals[cid] = (metricsMap[fid].category_totals[cid] || 0) + a.expenseAmount;
 
       // Track by vendor
       const vendor = txn?.vendor_name || "unknown";
-      metricsMap[fid].vendor_totals[vendor] = (metricsMap[fid].vendor_totals[vendor] || 0) + (a.amount || 0);
+      metricsMap[fid].vendor_totals[vendor] = (metricsMap[fid].vendor_totals[vendor] || 0) + a.expenseAmount;
     });
 
     // Calculate derived metrics
