@@ -1,13 +1,16 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useState, useRef } from "react";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
+import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
-import { CheckCircle2, AlertTriangle, FileText, Plus } from "lucide-react";
+import { CheckCircle2, AlertTriangle, FileText, Plus, Upload, Loader2 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/components/ui/use-toast";
@@ -49,6 +52,15 @@ function mapGlCodeToCategoryId(categories, glCode) {
   return matches.length === 1 ? matches[0].id : "";
 }
 
+// Suggest a distinctive merchant keyword for a "remember this category" rule.
+// Pulls the first alphanumeric token of length >= 3 from the vendor/description
+// (e.g. "CCLD*CHILD SUPPORT" -> "CCLD"). The accountant can edit it before save;
+// the rule matches as a whole-word substring, so a short token is fine.
+function defaultRuleKeyword(name) {
+  const tokens = (name || "").toUpperCase().match(/[A-Z0-9]{3,}/g) || [];
+  return tokens[0] || (name || "").trim();
+}
+
 function ApproveReceiptModal({ receipt, transaction, cardholder, categories, facilities, residents, staff, onClose, onApproved }) {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -74,11 +86,46 @@ function ApproveReceiptModal({ receipt, transaction, cardholder, categories, fac
     },
   ]);
 
+  // (B) Replace-receipt: the live primary attachment URL, editable via re-upload.
+  const fileRef = useRef(null);
+  const [receiptUrl, setReceiptUrl] = useState(receipt.receipt_url || "");
+  const [uploadingReceipt, setUploadingReceipt] = useState(false);
+
+  // (A) Remember-this-category: optionally create/update a vendor_rule on approve.
+  const [rememberRule, setRememberRule] = useState(false);
+  const [ruleKeyword, setRuleKeyword] = useState(
+    () => defaultRuleKeyword(transaction.vendor_name || transaction.description || receipt.vendor_name || ""),
+  );
+
   const txAmount = Math.abs(transaction.amount || 0);
   const totalAllocated = allocations.reduce((s, a) => s + (a.amount || 0), 0);
   const remaining = Math.round((txAmount - totalAllocated) * 100) / 100;
   const balanced = Math.abs(remaining) <= 0.01;
   const allCategorized = allocations.every(a => a.expense_category_id && a.facility_id);
+
+  // The rule remembers ONE category, so only offer it for a single categorized row.
+  const ruleEligible = allocations.length === 1 && !!allocations[0].expense_category_id;
+
+  const uploadReplacementMutation = useMutation({
+    mutationFn: async (file) => {
+      const ext = (file.name || "file").split(".").pop();
+      // Same bucket + path convention as ReceiptSubmission / CodingModal.
+      const path = `receipts/${receipt.id}/${Date.now()}-replace.${ext}`;
+      const { error } = await supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).upload(path, file, { upsert: false });
+      if (error) throw new Error(error.message);
+      return supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).getPublicUrl(path).data.publicUrl;
+    },
+    onMutate: () => setUploadingReceipt(true),
+    onSuccess: (url) => {
+      setReceiptUrl(url);
+      setUploadingReceipt(false);
+      toast({ title: "Receipt replaced" });
+    },
+    onError: (err) => {
+      setUploadingReceipt(false);
+      toast({ title: "Upload failed", description: err.message, variant: "destructive" });
+    },
+  });
 
   const approveMutation = useMutation({
     mutationFn: async () => {
@@ -92,9 +139,9 @@ function ApproveReceiptModal({ receipt, transaction, cardholder, categories, fac
       }
 
       // (a) Copy the receipt onto the bank transaction. Status flip is reserved
-      // for validateAndCodeTransaction.
+      // for validateAndCodeTransaction. Uses the (possibly replaced) receiptUrl.
       await base44.entities.BankTransaction.update(transaction.id, {
-        receipt_url: receipt.receipt_url || null,
+        receipt_url: receiptUrl || null,
         vendor_name: vendorName,
       });
 
@@ -131,20 +178,58 @@ function ApproveReceiptModal({ receipt, transaction, cardholder, categories, fac
         throw new Error([data?.error || "Could not code transaction", details].filter(Boolean).join(" — "));
       }
 
-      // (e) Only on success: mark the receipt approved.
+      // (e) Only on success: mark the receipt approved (persist any replaced URL).
       await base44.entities.ReceiptPending.update(receipt.id, {
         status: "approved",
         approved_at: new Date().toISOString(),
         approved_by: user?.id || null,
+        receipt_url: receiptUrl || receipt.receipt_url || null,
       });
+
+      // (f) Optional: remember this category for future charges from this merchant.
+      // Reuses the existing vendor_rule machinery (match_pattern/match_type/
+      // category_id) that CodingModal + the importer already auto-suggest from.
+      // Category-only (no facility_id) and substring match — suggests, never codes.
+      if (rememberRule && ruleEligible) {
+        const keyword = (ruleKeyword || "").trim();
+        const categoryId = allocations[0].expense_category_id;
+        if (keyword && categoryId) {
+          try {
+            const llc_id = transaction.llc_id || receipt.llc_id || null;
+            const existing = await base44.entities.VendorRule.list("-created_date", 10000);
+            const dupe = existing.find(r =>
+              (r.match_pattern || "").trim().toLowerCase() === keyword.toLowerCase() &&
+              (r.llc_id || null) === llc_id,
+            );
+            if (dupe) {
+              await base44.entities.VendorRule.update(dupe.id, { category_id: categoryId, active: true });
+            } else {
+              await base44.entities.VendorRule.create({
+                match_pattern: keyword,
+                match_type: "substring",
+                category_id: categoryId,
+                facility_id: null,
+                llc_id,
+                priority: 0,
+                active: true,
+                notes: "Created from Receipts Review approval",
+              });
+            }
+          } catch (err) {
+            // Non-fatal: the receipt is already approved; surface but don't roll back.
+            console.warn("[ReceiptsReview] vendor rule save failed", err?.message);
+          }
+        }
+      }
     },
     onSuccess: () => {
-      // (f) Refresh every affected surface.
+      // (g) Refresh every affected surface.
       qc.invalidateQueries({ queryKey: ["bank-transactions"] });
       qc.invalidateQueries({ queryKey: ["transaction-allocations"] });
       qc.invalidateQueries({ queryKey: ["finance-alerts"] });
       qc.invalidateQueries({ queryKey: ["receipts-pending"] });
       qc.invalidateQueries({ queryKey: ["receipts-review"] });
+      qc.invalidateQueries({ queryKey: ["vendor-rules"] });
       toast({ title: "Receipt approved & transaction coded" });
       onApproved();
     },
@@ -186,14 +271,38 @@ function ApproveReceiptModal({ receipt, transaction, cardholder, categories, fac
             </div>
             <div>
               <Label className="text-xs mb-1 block">Receipt</Label>
-              {receipt.receipt_url ? (
-                <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 text-xs gap-1 justify-start h-8 px-2">
-                  <FileText className="w-3 h-3" />
-                  <a href={receipt.receipt_url} target="_blank" rel="noopener noreferrer" className="underline truncate">View Receipt</a>
-                </Badge>
-              ) : (
-                <p className="text-xs text-muted-foreground h-8 flex items-center">No receipt file attached</p>
-              )}
+              <div className="flex items-center gap-2">
+                {receiptUrl ? (
+                  <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 text-xs gap-1 justify-start h-8 px-2">
+                    <FileText className="w-3 h-3" />
+                    <a href={receiptUrl} target="_blank" rel="noopener noreferrer" className="underline truncate">View Receipt</a>
+                  </Badge>
+                ) : (
+                  <p className="text-xs text-muted-foreground h-8 flex items-center">No receipt file attached</p>
+                )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 text-xs gap-1"
+                  disabled={uploadingReceipt}
+                  onClick={() => fileRef.current?.click()}
+                >
+                  {uploadingReceipt ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
+                  {receiptUrl ? "Replace" : "Upload"}
+                </Button>
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept="image/*,.pdf"
+                  className="hidden"
+                  onChange={e => {
+                    const f = e.target.files?.[0];
+                    if (f) uploadReplacementMutation.mutate(f);
+                    e.target.value = "";
+                  }}
+                />
+              </div>
             </div>
           </div>
 
@@ -235,6 +344,35 @@ function ApproveReceiptModal({ receipt, transaction, cardholder, categories, fac
               ))}
             </div>
           </div>
+
+          {/* (A) Remember-this-category: create/update a vendor rule on approve. */}
+          {ruleEligible && (
+            <div className="rounded-md border bg-muted/20 p-3 space-y-2">
+              <div className="flex items-start gap-2">
+                <Checkbox id="remember-rule" checked={rememberRule} onCheckedChange={v => setRememberRule(!!v)} className="mt-0.5" />
+                <div className="space-y-2 flex-1">
+                  <Label htmlFor="remember-rule" className="text-xs font-medium leading-snug cursor-pointer">
+                    Remember: always suggest this category for{" "}
+                    <span className="font-mono">{ruleKeyword || "this vendor"}</span> charges
+                  </Label>
+                  {rememberRule && (
+                    <div>
+                      <Label className="text-[11px] text-muted-foreground mb-1 block">Match keyword (substring)</Label>
+                      <Input
+                        className="h-8 text-sm font-mono"
+                        value={ruleKeyword}
+                        onChange={e => setRuleKeyword(e.target.value)}
+                        placeholder="e.g. CCLD"
+                      />
+                      <p className="text-[11px] text-muted-foreground mt-1">
+                        Future charges whose description contains this keyword will pre-fill this category for review (it suggests, never auto-codes). Facility is not remembered.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className={`flex items-center justify-between p-3 rounded-md text-sm font-medium ${balanced ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
             {balanced ? (
