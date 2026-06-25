@@ -90,11 +90,23 @@ function buildEmail({ contactName, amount, merchant, dateStr, cardLast4, link, l
 }
 
 /**
- * Given an inserted bank_transaction row, create a ReceiptPending + ping the
- * card's contacts when the charge is an outflow on a known card.
- * Returns a small result object; never throws.
+ * Given a bank_transaction row, create a ReceiptPending + ping the card's
+ * contacts when the charge is an outflow on a known card. Idempotent: skips if
+ * a ReceiptPending already exists for the row. Returns a small result object;
+ * never throws.
+ *
+ * This is the SINGLE source of truth for the receipt loop — both live import
+ * paths (CSV wizard + manual dialog) and the backfill script call THIS, so the
+ * behavior is identical everywhere.
+ *
+ * Card last-4 resolution: `ingest_bank_transactions` now parses "CARD ####" and
+ * persists `card_last_four` on every inserted row, so we READ the column first.
+ * Parsing the description is only a safety net for rows that predate that change
+ * (or any path that didn't set it). The last-4 write is NOT gated behind a
+ * cardholder match: a charge on an unknown card still gets tagged so a later
+ * backfill (once the card is registered) can find it.
  */
-export async function maybeCreateReceiptRequest(txn) {
+export async function createReceiptRequestForTransaction(txn) {
   try {
     if (!txn || !txn.id) return { matched: false, reason: "no_txn" };
 
@@ -102,14 +114,21 @@ export async function maybeCreateReceiptRequest(txn) {
     const amount = Number(txn.amount);
     if (!(amount < 0)) return { matched: false, reason: "not_outflow" };
 
-    const last4 = parseCardLast4(txn.description);
-    if (!last4) return { matched: false, reason: "no_card_in_description" };
+    // Prefer the server-set value; fall back to parsing the description.
+    const last4 = txn.card_last_four || parseCardLast4(txn.description);
+    if (!last4) return { matched: false, reason: "no_card" };
+
+    // Persist the parsed last-4 if the row doesn't already carry it. Done BEFORE
+    // any cardholder lookup so it lands even when no card holder matches.
+    if (!txn.card_last_four) {
+      await base44.entities.BankTransaction.update(txn.id, { card_last_four: last4 }).catch(() => {});
+    }
 
     // Idempotency: never open a second request for the same charge.
     const existing = await base44.entities.ReceiptPending
       .filter({ bank_transaction_id: txn.id }, "", 1)
       .catch(() => []);
-    if (existing.length) return { matched: false, reason: "already_exists" };
+    if (existing.length) return { matched: false, reason: "already_exists", last4 };
 
     // Match a card holder by last-4; prefer one in the transaction's LLC.
     const cards = await base44.entities.CardHolder.filter({ card_last_four: last4 }).catch(() => []);
@@ -117,11 +136,6 @@ export async function maybeCreateReceiptRequest(txn) {
     const pool = active.length ? active : cards;
     if (!pool.length) return { matched: false, reason: "no_card_holder", last4 };
     const card = (txn.llc_id && pool.find((c) => c.llc_id === txn.llc_id)) || pool[0];
-
-    // Backfill card_last_four on the txn if the import path didn't persist it.
-    if (!txn.card_last_four) {
-      await base44.entities.BankTransaction.update(txn.id, { card_last_four: last4 }).catch(() => {});
-    }
 
     const llc_id = txn.llc_id || card.llc_id || null;
     const facility_id = txn.facility_id || (Array.isArray(card.facility_ids) ? card.facility_ids[0] : null) || null;
@@ -219,7 +233,7 @@ export async function handleImportedTransactionForReceipt(payload) {
   try {
     const txn = await findInsertedBankTransaction(payload);
     if (!txn) return { matched: false, reason: "row_not_found" };
-    return await maybeCreateReceiptRequest(txn);
+    return await createReceiptRequestForTransaction(txn);
   } catch (err) {
     console.warn("[cardReceiptMatch] handleImportedTransactionForReceipt error", err?.message);
     return { matched: false, error: err?.message };
