@@ -26,7 +26,8 @@ export default function TransactionPairingDialog({ isOpen, transaction, allTrans
 
   // Find potential pairs: opposite sign, similar amount, ±30 days
   const candidates = useMemo(() => {
-    return allTransactions.filter(t => {
+    if (!transaction) return [];
+    return (allTransactions || []).filter(t => {
       if (t.id === transaction.id) return false;
       if (t.llc_id === transaction.llc_id) return false; // Different LLC
       if (t.paired_transaction_id) return false; // Already paired
