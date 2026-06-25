@@ -517,6 +517,25 @@ const FUNCTION_ROUTES = {
     }),
   },
 
+  // ── Deposit reconciliation (money-in: link a bank deposit to an
+  // ALREADY-POSTED payment, e.g. a check posted on arrival or a legacy QB
+  // payment). Both RPCs return jsonb; the invoke wrapper returns { data: <jsonb> }
+  // so call sites read res.data.ok / res.data.error / res.data.payments_unlinked.
+  // A business { ok:false, error } comes back INSIDE data and is NOT thrown.
+  //   reconcile_deposit_to_payment(p_deposit_id, p_payment_id) — guards server
+  //     side (deposit open, payment unlinked + not soft-deleted); creates no
+  //     payment/allocation, touches no invoice.
+  //   unreconcile_deposit(p_deposit_id) — clears the link (NEVER deletes the
+  //     payment), returns the deposit to status='pending_coding'.
+  reconcileDepositToPayment: {
+    rpc: 'reconcile_deposit_to_payment',
+    args: (p = {}) => ({ p_deposit_id: p.deposit_id, p_payment_id: p.payment_id }),
+  },
+  unreconcileDeposit: {
+    rpc: 'unreconcile_deposit',
+    args: (p = {}) => ({ p_deposit_id: p.deposit_id }),
+  },
+
   // mark_invoice_delivered — signature inferred from the two call-site payloads
   // ({ invoice_id, home_admin_email?, notes? }).
   markInvoiceManualDelivered: {
