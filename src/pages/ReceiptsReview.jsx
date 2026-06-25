@@ -18,6 +18,7 @@ import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import { useActor } from "@/hooks/useActor";
 import { AllocationRow } from "@/pages/ExpenseCoding";
+import { allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -74,17 +75,36 @@ function ApproveReceiptModal({ receipt, transaction, cardholder, categories, fac
     [categories, receipt.gl_code_selected],
   );
 
+  // The cardholder may have split the charge across homes/GL codes at submission
+  // (receipt.cardholder_splits: [{ facility_id, gl_code, amount }]). When present,
+  // seed one allocation row per split (GL code mapped to a category) so the
+  // accountant starts from the cardholder's intent — still fully editable below.
+  const initialAllocations = useMemo(() => {
+    const splits = Array.isArray(receipt.cardholder_splits) ? receipt.cardholder_splits : [];
+    if (splits.length > 0) {
+      return splits.map(s => ({
+        facility_id: s.facility_id || receipt.facility_id || transaction.facility_id || "",
+        expense_category_id: mapGlCodeToCategoryId(categories, s.gl_code),
+        resident_id: null,
+        staff_id: null,
+        amount: Math.abs(Number(s.amount) || 0),
+        notes: receipt.notes_from_cardholder || "",
+      }));
+    }
+    return [
+      {
+        facility_id: receipt.facility_id || transaction.facility_id || "",
+        expense_category_id: mappedCategoryId,
+        resident_id: null,
+        staff_id: null,
+        amount: Math.abs(transaction.amount || 0),
+        notes: receipt.notes_from_cardholder || "",
+      },
+    ];
+  }, [receipt, transaction, categories, mappedCategoryId]);
+
   const [vendorName, setVendorName] = useState(transaction.vendor_name || receipt.vendor_name || "");
-  const [allocations, setAllocations] = useState([
-    {
-      facility_id: receipt.facility_id || transaction.facility_id || "",
-      expense_category_id: mappedCategoryId,
-      resident_id: null,
-      staff_id: null,
-      amount: Math.abs(transaction.amount || 0),
-      notes: receipt.notes_from_cardholder || "",
-    },
-  ]);
+  const [allocations, setAllocations] = useState(initialAllocations);
 
   // (B) Replace-receipt: the live primary attachment URL, editable via re-upload.
   const fileRef = useRef(null);
@@ -102,6 +122,7 @@ function ApproveReceiptModal({ receipt, transaction, cardholder, categories, fac
   const remaining = Math.round((txAmount - totalAllocated) * 100) / 100;
   const balanced = Math.abs(remaining) <= 0.01;
   const allCategorized = allocations.every(a => a.expense_category_id && a.facility_id);
+  const giftCardWorkerGap = allocationsHaveGiftCardWorkerGap(categories, allocations);
 
   // The rule remembers ONE category, so only offer it for a single categorized row.
   const ruleEligible = allocations.length === 1 && !!allocations[0].expense_category_id;
@@ -136,6 +157,9 @@ function ApproveReceiptModal({ receipt, transaction, cardholder, categories, fac
       }
       if (allocations.some(a => a.resident_id && a.staff_id)) {
         throw new Error("Cannot allocate to both resident and staff in the same row.");
+      }
+      if (allocationsHaveGiftCardWorkerGap(categories, allocations)) {
+        throw new Error("Gift card/cash (1099) allocations require a worker. Select the staff member each gift-card row was for.");
       }
 
       // (a) Copy the receipt onto the bank transaction. Status flip is reserved
@@ -382,12 +406,19 @@ function ApproveReceiptModal({ receipt, transaction, cardholder, categories, fac
             )}
             <span>Total: {fmt(txAmount)}</span>
           </div>
+
+          {giftCardWorkerGap && (
+            <div className="flex items-center gap-2 p-3 rounded-md bg-red-50 text-red-700 text-sm">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              A gift-card/cash (1099) allocation needs the worker it was for. Select a staff member on each flagged row.
+            </div>
+          )}
         </div>
 
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
           <Button
-            disabled={reconciled || !balanced || !allCategorized || approveMutation.isPending}
+            disabled={reconciled || !balanced || !allCategorized || giftCardWorkerGap || approveMutation.isPending}
             onClick={() => approveMutation.mutate()}
           >
             {approveMutation.isPending ? "Approving..." : "Approve & Code"}
