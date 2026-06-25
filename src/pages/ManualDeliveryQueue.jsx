@@ -4,7 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO, differenceInDays } from "date-fns";
 import {
   AlertTriangle, CheckCircle2, Clock, Filter, FileDown,
-  Building2, RefreshCw, UserCheck
+  Building2, RefreshCw, UserCheck, ArrowUp, ArrowDown
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -36,6 +36,17 @@ export default function ManualDeliveryQueue() {
   const [homeAdminEmail, setHomeAdminEmail] = useState("");
   const [deliveryNotes, setDeliveryNotes] = useState("");
   const [downloadingId, setDownloadingId] = useState(null);
+  const [sortKey, setSortKey] = useState(null);
+  const [sortDir, setSortDir] = useState("asc");
+
+  const handleSort = (key) => {
+    if (sortKey === key) {
+      setSortDir(prev => (prev === "asc" ? "desc" : "asc"));
+    } else {
+      setSortKey(key);
+      setSortDir("asc");
+    }
+  };
 
   const { data: invoices = [], isLoading, refetch } = useQuery({
     queryKey: ["accounting-invoices", "queue", "manual_delivery_required"],
@@ -113,6 +124,42 @@ export default function ManualDeliveryQueue() {
 
   const criticalCount = filtered.filter(r => r.ageBucket === "critical").length;
 
+  const sortedRows = useMemo(() => {
+    if (!sortKey) return filtered;
+    const dir = sortDir === "asc" ? 1 : -1;
+    const toAmount = (v) => {
+      if (typeof v === "number") return v;
+      const n = parseFloat(String(v ?? "").replace(/[$,]/g, ""));
+      return Number.isNaN(n) ? 0 : n;
+    };
+    const toTime = (v) => {
+      if (!v) return 0;
+      const t = new Date(v).getTime();
+      return Number.isNaN(t) ? 0 : t;
+    };
+    const cmp = (a, b) => {
+      switch (sortKey) {
+        case "amount":
+          return (toAmount(a.total) - toAmount(b.total)) * dir;
+        case "due_date":
+          return (toTime(a.due_date) - toTime(b.due_date)) * dir;
+        case "ageDays":
+          return ((a.ageDays || 0) - (b.ageDays || 0)) * dir;
+        case "status":
+          return String(a.ageBucket || "").localeCompare(String(b.ageBucket || ""), undefined, { sensitivity: "base" }) * dir;
+        case "resident":
+          return String(a.residentName || "").localeCompare(String(b.residentName || ""), undefined, { sensitivity: "base" }) * dir;
+        case "home":
+          return String(a.facilityName || "").localeCompare(String(b.facilityName || ""), undefined, { sensitivity: "base" }) * dir;
+        case "number":
+          return String(a.number || "").localeCompare(String(b.number || ""), undefined, { sensitivity: "base", numeric: true }) * dir;
+        default:
+          return 0;
+      }
+    };
+    return [...filtered].sort(cmp);
+  }, [filtered, sortKey, sortDir]);
+
   // Generate PDF and trigger browser download
   const handleGeneratePdf = async (inv) => {
     setDownloadingId(inv.id);
@@ -174,6 +221,24 @@ export default function ManualDeliveryQueue() {
     setDeliverDialog(inv);
     setHomeAdminEmail("");
     setDeliveryNotes("");
+  };
+
+  const SortableHead = ({ sortKey: key, label, className = "", justify = "start" }) => {
+    const active = sortKey === key;
+    const justifyClass = justify === "end" ? "justify-end" : justify === "center" ? "justify-center" : "justify-start";
+    return (
+      <TableHead
+        className={`cursor-pointer select-none hover:bg-muted/50 transition-colors ${className}`}
+        onClick={() => handleSort(key)}
+      >
+        <span className={`inline-flex items-center gap-1 w-full ${justifyClass}`}>
+          {label}
+          {active && (sortDir === "asc"
+            ? <ArrowUp className="w-3 h-3" />
+            : <ArrowDown className="w-3 h-3" />)}
+        </span>
+      </TableHead>
+    );
   };
 
   return (
@@ -264,18 +329,18 @@ export default function ManualDeliveryQueue() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Status</TableHead>
-                <TableHead>Resident</TableHead>
-                <TableHead>Home</TableHead>
-                <TableHead>Invoice #</TableHead>
-                <TableHead className="text-right">Amount</TableHead>
-                <TableHead>Due Date</TableHead>
-                <TableHead className="text-center">Days Since Created</TableHead>
+                <SortableHead sortKey="status" label="Status" />
+                <SortableHead sortKey="resident" label="Resident" />
+                <SortableHead sortKey="home" label="Home" />
+                <SortableHead sortKey="number" label="Invoice #" />
+                <SortableHead sortKey="amount" label="Amount" className="text-right" justify="end" />
+                <SortableHead sortKey="due_date" label="Due Date" />
+                <SortableHead sortKey="ageDays" label="Days Since Created" className="text-center" justify="center" />
                 <TableHead className="text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filtered.map(inv => (
+              {sortedRows.map(inv => (
                 <TableRow
                   key={inv.id}
                   className={inv.ageBucket === "critical" ? "bg-red-50 hover:bg-red-100" : inv.ageBucket === "warn" ? "bg-amber-50 hover:bg-amber-100" : ""}
