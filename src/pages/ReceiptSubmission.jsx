@@ -27,8 +27,9 @@ export default function ReceiptSubmission() {
   // Lines must sum to the charge total. The accountant can still adjust on approval.
   const [splits, setSplits] = useState([{ facility_id: "", gl_code: "", amount: 0 }]);
   const [notes, setNotes] = useState("");
-  const [receipt, setReceipt] = useState(null);
-  const [submitting, setSubmitting] = useState(false);
+  // One receipt can have multiple attachments (e.g. a multi-page receipt, or a
+  // photo + an itemized PDF). Each entry is { file, preview, key }.
+  const [receipts, setReceipts] = useState([]);
 
   // Fetch receipt pending record by token
   const { data: receiptRecord, isLoading, error } = useQuery({
@@ -38,14 +39,11 @@ export default function ReceiptSubmission() {
     retry: false,
   });
 
-  // Fetch cardholder details
-  const { data: cardholder } = useQuery({
-    queryKey: ["cardholder", receiptRecord?.cardholder_id],
-    queryFn: () => receiptRecord ? base44.entities.CardHolder.filter({ id: receiptRecord.cardholder_id }).then(r => r[0]) : null,
-    enabled: !!receiptRecord?.cardholder_id,
-  });
-
-  // Fetch facilities for dropdown
+  // Fetch facilities for the per-line home picker. Filtered to the CARD'S LLC:
+  // receipt_pending carries llc_id (set when the card charge was imported), so a
+  // public, unauthenticated page can still list exactly the homes that belong to
+  // this card's LLC — and nothing from any other LLC. This mirrors the same-LLC
+  // rule the accountant side enforces; here we simply never offer out-of-LLC homes.
   const { data: facilities = [] } = useQuery({
     queryKey: ["facilities", receiptRecord?.llc_id],
     queryFn: () => receiptRecord ? base44.entities.Facility.filter({ llc_id: receiptRecord.llc_id }) : Promise.resolve([]),
@@ -62,17 +60,14 @@ export default function ReceiptSubmission() {
 
   const chargeTotal = receiptRecord ? Math.abs(Number(receiptRecord.amount) || 0) : 0;
 
-  // Homes this card can spend for, within its LLC. Prefer the cardholder's
-  // assigned facilities; fall back to all LLC facilities. Already LLC-scoped
-  // (the facilities query filters by receiptRecord.llc_id), so any split stays
-  // same-LLC by construction.
-  const facilityOptions = useMemo(() => {
-    const ids = cardholder?.facility_ids;
-    const pool = (Array.isArray(ids) && ids.length > 0)
-      ? facilities.filter(f => ids.includes(f.id))
-      : facilities;
-    return [...pool].sort((a, b) => (a.name || "").localeCompare(b.name || ""));
-  }, [facilities, cardholder]);
+  // Homes the cardholder can assign each line to: every facility in the card's
+  // LLC (the facilities query is already llc_id-scoped). A receipt can cover any
+  // home in the LLC, so we don't narrow to a single assigned facility — the
+  // caregiver picks the home each portion was for, which drives per-facility P&L.
+  const facilityOptions = useMemo(
+    () => [...facilities].sort((a, b) => (a.name || "").localeCompare(b.name || "")),
+    [facilities],
+  );
 
   // Seed the first line with the full charge once the record loads.
   const seededRef = useRef(false);
@@ -107,25 +102,41 @@ export default function ReceiptSubmission() {
   ]);
   const removeRow = (i) => setSplits(prev => (prev.length > 1 ? prev.filter((_, j) => j !== i) : prev));
 
-  const addReceipt = (files) => {
+  // Append every selected file (the inputs allow multiple). Repeated taps of
+  // Take Photo / Upload keep adding to the list rather than replacing.
+  const addReceipts = (files) => {
     if (!files || files.length === 0) return;
-    const file = files[0];
-    const preview = file.type.startsWith("image/") ? URL.createObjectURL(file) : null;
-    setReceipt({ file, preview });
+    const incoming = Array.from(files).map((file, i) => ({
+      file,
+      preview: file.type.startsWith("image/") ? URL.createObjectURL(file) : null,
+      key: `${Date.now()}-${i}-${file.name || "file"}`,
+    }));
+    setReceipts(prev => [...prev, ...incoming]);
   };
+  const removeReceiptAt = (idx) => setReceipts(prev => {
+    const target = prev[idx];
+    if (target?.preview) URL.revokeObjectURL(target.preview);
+    return prev.filter((_, j) => j !== idx);
+  });
 
   const submitMutation = useMutation({
     mutationFn: async () => {
-      if (!receipt) throw new Error("Receipt is required");
+      if (receipts.length === 0) throw new Error("At least one receipt is required");
       if (!allRowsValid) throw new Error("Each line needs a facility, a GL code, and an amount.");
       if (!balanced) throw new Error(`Line amounts must add up to the charge total of $${chargeTotal.toFixed(2)}.`);
 
-      // Upload receipt to Supabase storage
-      const ext = (receipt.file?.name || "file").split(".").pop();
-      const receiptPath = `receipts/${receiptRecord.id}/${Date.now()}-0.${ext}`;
-      const { error: uploadError } = await supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).upload(receiptPath, receipt.file, { upsert: false });
-      if (uploadError) throw new Error(uploadError.message);
-      const uploadRes = { file_url: supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).getPublicUrl(receiptPath).data.publicUrl };
+      // Upload every attachment to Supabase storage. Path is unique per file
+      // (timestamp + index). Collect all public URLs; the first is the primary.
+      const ts = Date.now();
+      const receiptUrls = [];
+      for (let i = 0; i < receipts.length; i++) {
+        const r = receipts[i];
+        const ext = (r.file?.name || "file").split(".").pop();
+        const path = `receipts/${receiptRecord.id}/${ts}-${i}.${ext}`;
+        const { error: uploadError } = await supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).upload(path, r.file, { upsert: false });
+        if (uploadError) throw new Error(uploadError.message);
+        receiptUrls.push(supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).getPublicUrl(path).data.publicUrl);
+      }
 
       // The first line stays in the legacy gl_code_selected / facility_id fields
       // so existing review/list code keeps working. A true multi-line split is
@@ -133,7 +144,10 @@ export default function ReceiptSubmission() {
       // there is more than one line, so single-line submissions never depend on
       // the new column (see the SQL in the PR summary).
       const payload = {
-        receipt_url: uploadRes.file_url,
+        // receipt_url stays = the FIRST attachment for back-compat with the many
+        // readers of the single field; receipt_urls (jsonb) holds the full set.
+        receipt_url: receiptUrls[0],
+        receipt_urls: receiptUrls,
         gl_code_selected: splits[0].gl_code,
         facility_id: splits[0].facility_id || receiptRecord.facility_id,
         notes_from_cardholder: notes || null,
@@ -218,52 +232,58 @@ export default function ReceiptSubmission() {
               </div>
             </div>
 
-            {/* Receipt Upload */}
+            {/* Receipt Upload — one or more photos / PDFs */}
             <div>
-              <Label className="mb-3 block">Receipt Photo/Document *</Label>
+              <Label className="mb-3 block">Receipt Photo(s)/Document(s) *</Label>
               <div className="space-y-3">
-                {!receipt ? (
-                  <div className="space-y-2">
-                    <Button
-                      variant="outline"
-                      className="w-full h-24 border-2 border-dashed flex flex-col items-center justify-center gap-2"
-                      onClick={() => cameraInputRef.current?.click()}
-                    >
-                      <Camera className="w-6 h-6 text-primary" />
-                      <span className="text-sm font-medium">Take Photo</span>
-                    </Button>
-                    <Button
-                      variant="outline"
-                      className="w-full h-12"
-                      onClick={() => fileInputRef.current?.click()}
-                    >
-                      <FileImage className="w-4 h-4 mr-2" />
-                      Upload Image/PDF
-                    </Button>
-                  </div>
-                ) : (
-                  <div className="relative">
-                    {receipt.preview ? (
-                      <img src={receipt.preview} alt="receipt" className="w-full h-48 object-cover rounded-lg border" />
-                    ) : (
-                      <div className="w-full h-48 bg-muted rounded-lg border flex items-center justify-center">
-                        <FileImage className="w-8 h-8 text-muted-foreground" />
+                {/* Thumbnails of everything attached so far */}
+                {receipts.length > 0 && (
+                  <div className="grid grid-cols-3 gap-2">
+                    {receipts.map((r, i) => (
+                      <div key={r.key} className="relative">
+                        {r.preview ? (
+                          <img src={r.preview} alt={r.file.name} className="w-full h-24 object-cover rounded-lg border" />
+                        ) : (
+                          <div className="w-full h-24 bg-muted rounded-lg border flex items-center justify-center">
+                            <FileImage className="w-6 h-6 text-muted-foreground" />
+                          </div>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="absolute top-1 right-1 h-6 w-6 bg-red-500 hover:bg-red-600 text-white rounded-full"
+                          onClick={() => removeReceiptAt(i)}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </Button>
+                        <p className="text-[10px] text-muted-foreground mt-1 truncate">{r.file.name}</p>
                       </div>
-                    )}
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="absolute top-2 right-2 bg-red-500 hover:bg-red-600 text-white rounded-full"
-                      onClick={() => setReceipt(null)}
-                    >
-                      <X className="w-4 h-4" />
-                    </Button>
-                    <p className="text-xs text-muted-foreground mt-2">{receipt.file.name}</p>
+                    ))}
                   </div>
                 )}
+
+                {/* Add controls stay available so more can be attached */}
+                <div className="space-y-2">
+                  <Button
+                    variant="outline"
+                    className="w-full h-24 border-2 border-dashed flex flex-col items-center justify-center gap-2"
+                    onClick={() => cameraInputRef.current?.click()}
+                  >
+                    <Camera className="w-6 h-6 text-primary" />
+                    <span className="text-sm font-medium">{receipts.length > 0 ? "Take Another Photo" : "Take Photo"}</span>
+                  </Button>
+                  <Button
+                    variant="outline"
+                    className="w-full h-12"
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <FileImage className="w-4 h-4 mr-2" />
+                    {receipts.length > 0 ? "Add Image(s)/PDF(s)" : "Upload Image/PDF"}
+                  </Button>
+                </div>
               </div>
-              <input ref={cameraInputRef} type="file" accept="image/*" capture onChange={e => addReceipt(e.target.files)} className="hidden" />
-              <input ref={fileInputRef} type="file" accept="image/*,.pdf" onChange={e => addReceipt(e.target.files)} className="hidden" />
+              <input ref={cameraInputRef} type="file" accept="image/*" capture onChange={e => { addReceipts(e.target.files); e.target.value = ""; }} className="hidden" />
+              <input ref={fileInputRef} type="file" accept="image/*,.pdf" multiple onChange={e => { addReceipts(e.target.files); e.target.value = ""; }} className="hidden" />
             </div>
 
             {/* Coding — one line per home if the receipt covers more than one */}
@@ -290,21 +310,19 @@ export default function ReceiptSubmission() {
                       </div>
                     )}
 
-                    {facilityOptions.length > 1 && (
-                      <div>
-                        <Label className="text-xs">Facility *</Label>
-                        <Select value={row.facility_id} onValueChange={v => updateRow(i, { facility_id: v })}>
-                          <SelectTrigger className="mt-1">
-                            <SelectValue placeholder="Select home..." />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {facilityOptions.map(f => (
-                              <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-                    )}
+                    <div>
+                      <Label className="text-xs">Home / Facility *</Label>
+                      <Select value={row.facility_id} onValueChange={v => updateRow(i, { facility_id: v })}>
+                        <SelectTrigger className="mt-1">
+                          <SelectValue placeholder="Which home was this for?" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {facilityOptions.map(f => (
+                            <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
 
                     <div className="grid grid-cols-2 gap-3">
                       <div>
@@ -366,7 +384,7 @@ export default function ReceiptSubmission() {
             {/* Submit Button */}
             <Button
               onClick={() => submitMutation.mutate()}
-              disabled={!receipt || !allRowsValid || !balanced || submitting || submitMutation.isPending}
+              disabled={receipts.length === 0 || !allRowsValid || !balanced || submitMutation.isPending}
               className="w-full h-12 text-base font-semibold bg-green-600 hover:bg-green-700"
             >
               {submitMutation.isPending ? (
