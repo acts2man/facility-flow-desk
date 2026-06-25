@@ -67,7 +67,7 @@ export const SEARCHABLE_PAGES = [
   // ── Finance ────────────────────────────────────────────────────────────────
   { label: "Daily Operations", path: "/daily-operations", section: "Finance", keywords: ["daily ops", "operations"] },
   { label: "Finance Dashboard", path: "/finance-dashboard", section: "Finance", keywords: ["finance", "dashboard"] },
-  { label: "Profitability", path: "/profitability", section: "Finance", keywords: ["profit", "margin", "p&l"] },
+  { label: "Profitability", path: "/profitability", section: "Finance", keywords: ["profit", "margin", "p&l", "p & l", "pl", "pnl", "profit and loss", "income statement"] },
   { label: "Bank Accounts", path: "/bank-accounts", section: "Finance", keywords: ["banks", "accounts"] },
   { label: "Bank Connections", path: "/bank-connections", section: "Finance", keywords: ["plaid", "connections"] },
   { label: "Import Bank CSV", path: "/bank-import", section: "Finance", keywords: ["bank import", "csv import"] },
@@ -77,7 +77,6 @@ export const SEARCHABLE_PAGES = [
   { label: "Bank Reconciliation", path: "/finance-reconciliation", section: "Finance", keywords: ["reconciliation", "bank rec", "reconcile"] },
   { label: "GL Coding", path: "/finance-gl", section: "Finance", keywords: ["gl", "general ledger"] },
   { label: "Financial Reports", path: "/finance-reports", section: "Finance", keywords: ["financial reports", "reports"] },
-  { label: "P&L Report", path: "/finance/pl-report", section: "Finance", keywords: ["profit and loss", "p&l", "pl"] },
   { label: "Coded Transactions", path: "/coded-transactions", section: "Finance", keywords: ["coded transactions"] },
   { label: "Expense Categories", path: "/expense-categories", section: "Finance", keywords: ["categories", "expense categories"] },
   { label: "Vendor Rules", path: "/vendor-rules", section: "Finance", keywords: ["vendors", "rules"] },

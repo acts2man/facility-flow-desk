@@ -862,20 +862,6 @@ function FinanceReportsInner() {
         </CardContent>
       </Card>
 
-      {/* P&L Alert */}
-      {!reportType && (
-        <Card className="mb-4 border-blue-200 bg-blue-50">
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <p className="text-sm text-blue-900">
-                This page shows invoice-based revenue only. For a full P&L with GL expenses, use the <strong>P&L Report</strong> page.
-              </p>
-              <a href="/finance/pl-report" className="text-sm font-semibold text-blue-700 hover:text-blue-800">View P&L Report →</a>
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
       {/* P&L — summary only, no table */}
       {isPLReport && (
         <Card>
