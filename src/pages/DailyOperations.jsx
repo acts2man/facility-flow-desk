@@ -11,7 +11,7 @@ import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import DashboardCommunications from "@/components/communications/DashboardCommunications";
-import { accountTypeOf } from "@/lib/financeUtils";
+import { accountTypeOf, isDepositTransaction } from "@/lib/financeUtils";
 import {
   TrendingUp, TrendingDown, DollarSign, AlertTriangle,
   Code2, FileX, ArrowRight, CheckCircle, Clock, RefreshCw,
@@ -179,7 +179,8 @@ export default function DailyOperations() {
       // inflate the expense total. The old `group === "Non-Expense"` check was
       // dead code (group is never persisted) and never excluded 9xx.
       if (accountTypeOf(cat) !== "expense") return sum;
-      return sum + (a.amount || 0);
+      // Refund (credit-expense deposit) nets the expense down; amount is positive.
+      return sum + (isDepositTransaction(txn) ? -(a.amount || 0) : (a.amount || 0));
     }, 0);
   }, [allocations, transactionMap, thisMonth, selectedLLC, llcFacilityIds, categories]);
 
@@ -248,7 +249,8 @@ export default function DailyOperations() {
       if (accountTypeOf(cat) !== "expense") return;
       const fid = txn.facility_id || "unknown";
       if (!map[fid]) map[fid] = { revenue: 0, expenses: 0 };
-      map[fid].expenses += a.amount || 0;
+      // Refund (credit-expense deposit) nets the expense down; amount is positive.
+      map[fid].expenses += isDepositTransaction(txn) ? -(a.amount || 0) : (a.amount || 0);
     });
 
     return Object.entries(map)

@@ -1,20 +1,22 @@
 import React, { useMemo, useState } from "react";
 import { base44 } from "@/api/base44Client";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
-import { Search, ArrowDownToLine, Building2, Loader2 } from "lucide-react";
+import { Search, ArrowDownToLine, Building2, Loader2, Plus, X, Tag } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import PostPaymentSplitDialog from "@/components/billing/PostPaymentSplitDialog";
-import { isDepositTransaction } from "@/lib/financeUtils";
+import { isDepositTransaction, accountTypeOf } from "@/lib/financeUtils";
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -26,24 +28,227 @@ function depositReference(t) {
   return t.check_number || t.external_id || t.description || "—";
 }
 
+// Resolved-state of a deposit, used to drive the mutually-exclusive actions.
+// AR-matched (payments posted) and income/refund-coded (allocations posted) are
+// DB-guarded to be mutually exclusive; this mirrors that block in the UI.
+function depositState(t, codedTxIds) {
+  if (t.has_matched_payments || t.status === "reconciled") return "ar_matched";
+  if (t.status === "coded" || codedTxIds.has(t.id)) return "coded";
+  return "open";
+}
+
+// ── Code Deposit dialog ──────────────────────────────────────────────────────
+// Code an incoming deposit to income (real other-income: placement/consulting)
+// OR to an expense category (a REFUND, which nets that expense down in the
+// reports). Mirrors the expense-coding write path: wipe prior allocations →
+// create new → validateAndCodeTransaction. On RPC rejection the just-created
+// allocations are deleted so a rejected coding leaves NO phantom rows polluting
+// the Profitability nets.
+function CodeDepositDialog({ deposit, facilities, categories, onClose, onSuccess }) {
+  const { toast } = useToast();
+  const depositAmount = useMemo(() => Math.abs(Number(deposit?.amount) || 0), [deposit]);
+
+  const [lines, setLines] = useState([
+    { facility_id: deposit?.facility_id || "", category_id: "", amount: depositAmount.toFixed(2), notes: "" },
+  ]);
+
+  const setLine = (i, patch) => setLines(prev => prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
+  const addLine = () => setLines(prev => [...prev, { facility_id: "", category_id: "", amount: "", notes: "" }]);
+  const removeLine = (i) => setLines(prev => prev.filter((_, idx) => idx !== i));
+
+  const totalAllocated = useMemo(
+    () => lines.reduce((s, l) => s + (parseFloat(l.amount) || 0), 0),
+    [lines]
+  );
+  const remaining = depositAmount - totalAllocated;
+  const balanced = Math.abs(remaining) < 0.005;
+  const allLinesComplete = lines.every(l => l.facility_id && l.category_id && parseFloat(l.amount) > 0);
+  const canSubmit = balanced && allLinesComplete && lines.length > 0;
+
+  const facilityById = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f])), [facilities]);
+
+  const mutation = useMutation({
+    mutationFn: async () => {
+      // 1. Idempotent wipe of any prior allocations for this txn.
+      const prior = await base44.entities.TransactionAllocation.filter({ bank_transaction_id: deposit.id });
+      if (prior.length > 0) {
+        await Promise.all(prior.map(p => base44.entities.TransactionAllocation.delete(p.id)));
+      }
+
+      // 2. Create the new allocation rows (amount stored POSITIVE, like expenses).
+      const created = [];
+      for (const l of lines) {
+        const row = await base44.entities.TransactionAllocation.create({
+          bank_transaction_id: deposit.id,
+          facility_id: l.facility_id,
+          expense_category_id: l.category_id,
+          amount: parseFloat(l.amount),
+          notes: l.notes || undefined,
+        });
+        created.push(row);
+      }
+
+      // 3. Validate + commit on the server (flips status to 'coded'). If the RPC
+      // rejects (e.g. mixed account-types, sum mismatch, or the deposit is
+      // already AR-matched), roll back the rows we just created so nothing
+      // lingers to pollute Other Income / expense nets.
+      let data;
+      try {
+        const res = await base44.functions.invoke("validateAndCodeTransaction", { bank_transaction_id: deposit.id });
+        data = res?.data ?? res;
+      } catch (e) {
+        data = { success: false, error: e?.message };
+      }
+      if (!data?.success) {
+        await Promise.all(created.map(c => base44.entities.TransactionAllocation.delete(c.id).catch(() => {})));
+        throw new Error(data?.error || data?.details || "Coding was rejected — no changes saved.");
+      }
+      return data;
+    },
+    onSuccess: () => {
+      toast({ title: "Deposit coded", description: `${fmt(depositAmount)} coded across ${lines.length} line${lines.length === 1 ? "" : "s"}.` });
+      onSuccess();
+    },
+    onError: (err) => {
+      toast({ title: "Could not code deposit", description: err.message, variant: "destructive" });
+    },
+  });
+
+  return (
+    <Dialog open={!!deposit} onOpenChange={(o) => { if (!o) onClose(); }}>
+      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <Tag className="w-4 h-4 text-emerald-600" />
+            Code Deposit — Income or Refund
+          </DialogTitle>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          <div className="flex items-center gap-2 text-xs text-muted-foreground bg-slate-50 border rounded px-3 py-2">
+            <Building2 className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              <strong className="text-emerald-700">{fmt(deposit?.amount)}</strong>
+              {" · "}{deposit?.transaction_date ? format(parseISO(deposit.transaction_date), "MMM d, yyyy") : "—"}
+              {" · "}{depositReference(deposit || {})}
+            </span>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Pick an <strong>income</strong> category for real income (placement / consulting / etc.), or the matching{" "}
+            <strong>expense</strong> category for a refund — a refund nets that expense down in the reports.
+          </p>
+
+          <div className="space-y-3">
+            {lines.map((l, i) => (
+              <div key={i} className="border rounded-md p-3 space-y-2 relative">
+                {lines.length > 1 && (
+                  <Button
+                    type="button" variant="ghost" size="icon"
+                    className="h-6 w-6 absolute top-2 right-2 text-muted-foreground"
+                    onClick={() => removeLine(i)}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </Button>
+                )}
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <Label className="text-xs">Facility *</Label>
+                    <Select value={l.facility_id} onValueChange={v => setLine(i, { facility_id: v })}>
+                      <SelectTrigger className="mt-1 h-8 text-xs"><SelectValue placeholder="Select facility..." /></SelectTrigger>
+                      <SelectContent>
+                        {[...facilities].sort((a, b) => (a.name || "").localeCompare(b.name || "")).map(f => (
+                          <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <Label className="text-xs">Category *</Label>
+                    <Select value={l.category_id} onValueChange={v => setLine(i, { category_id: v })}>
+                      <SelectTrigger className="mt-1 h-8 text-xs"><SelectValue placeholder="Income or expense..." /></SelectTrigger>
+                      <SelectContent>
+                        {categories.map(c => (
+                          <SelectItem key={c.id} value={c.id}>
+                            {c.code} — {c.name}
+                            <span className={`ml-1 text-[10px] ${accountTypeOf(c) === "income" ? "text-emerald-600" : "text-muted-foreground"}`}>
+                              · {accountTypeOf(c) === "income" ? "income" : "refund/expense"}
+                            </span>
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <Label className="text-xs">Amount *</Label>
+                    <Input
+                      type="number" step="0.01" min="0"
+                      value={l.amount}
+                      onChange={e => setLine(i, { amount: e.target.value })}
+                      className="mt-1 h-8 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs">Note</Label>
+                    <Input
+                      value={l.notes}
+                      onChange={e => setLine(i, { notes: e.target.value })}
+                      placeholder="Optional..."
+                      className="mt-1 h-8 text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex items-center justify-between">
+            <Button type="button" variant="outline" size="sm" className="h-7 text-xs" onClick={addLine}>
+              <Plus className="w-3.5 h-3.5 mr-1" />Split line
+            </Button>
+            <div className={`text-xs font-medium ${balanced ? "text-emerald-700" : "text-amber-700"}`}>
+              Allocated {fmt(totalAllocated)} / {fmt(depositAmount)}
+              {!balanced && ` · ${remaining > 0 ? "under" : "over"} by ${fmt(remaining)}`}
+            </div>
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button
+            className="bg-emerald-600 hover:bg-emerald-700 text-white"
+            disabled={!canSubmit || mutation.isPending}
+            onClick={() => mutation.mutate()}
+          >
+            {mutation.isPending
+              ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Coding...</>
+              : `Code ${fmt(depositAmount)}`}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export default function DepositMatching() {
   const qc = useQueryClient();
+  const { toast } = useToast();
 
   const [search, setSearch] = useState("");
-  // Two-step match flow: pick a deposit → pick the resident/payer → post via the
-  // shared PostPaymentSplitDialog engine (#252) which does the actual matching.
+  // AR-match flow: deposit → resident → PostPaymentSplitDialog (#252).
   const [matchDeposit, setMatchDeposit] = useState(null);
   const [residentId, setResidentId] = useState("");
+  // Income/refund coding flow.
+  const [codeDeposit, setCodeDeposit] = useState(null);
 
-  // Unmatched incoming deposits. The list is the still-uncoded queue
-  // (status='pending_coding'); once a deposit is matched, #252 flips it to
-  // 'reconciled' + has_matched_payments=true, so both guards drop it from here.
+  // Credit deposits in any of the three relevant states so resolved deposits stay
+  // visible with their state (the hard-block affordance), not just the open ones.
   const { data: pending = [], isLoading } = useQuery({
-    // Distinct subkey from ExpenseCoding's "coding-queue" (which now returns
-    // debits only) so the two filtered caches never collide. Prefix
-    // invalidation on ["bank-transactions"] still refreshes both.
     queryKey: ["bank-transactions", "deposit-queue"],
-    queryFn: () => base44.entities.BankTransaction.filter({ status: "pending_coding" }, "-transaction_date"),
+    queryFn: () => base44.entities.BankTransaction.filter(
+      { status: { $in: ["pending_coding", "coded", "reconciled"] } },
+      "-transaction_date",
+      2000,
+    ),
   });
 
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
@@ -51,9 +256,17 @@ export default function DepositMatching() {
   const { data: payerAliases = [] } = useQuery({ queryKey: ["payer-aliases"], queryFn: () => base44.entities.PayerAlias.list() });
   const { data: bankAccounts = [] } = useQuery({ queryKey: ["bank-accounts", "all"], queryFn: () => base44.entities.BankAccount.list() });
   const { data: llcs = [] } = useQuery({ queryKey: ["llcs"], queryFn: () => base44.entities.LLC.list() });
+  const { data: allCategories = [] } = useQuery({
+    queryKey: ["expense-categories"],
+    queryFn: () => base44.entities.ExpenseCategory.filter({ active: true }, "code", 1000),
+  });
+  // All allocations → which deposits are already coded (have allocation rows).
+  const { data: allocations = [] } = useQuery({
+    queryKey: ["transaction-allocations", "all"],
+    queryFn: () => base44.entities.TransactionAllocation.list("", 10000),
+  });
 
-  // Open invoices for the resident chosen in the match flow. Enabled only once a
-  // resident is selected; PostPaymentSplitDialog filters these to open/overdue.
+  // Open invoices for the resident chosen in the match flow.
   const { data: residentInvoices = [] } = useQuery({
     queryKey: ["accounting-invoices", "by-resident", residentId],
     queryFn: () => base44.entities.AccountingInvoice.filter({ resident_id: residentId }, "-date", 200),
@@ -62,8 +275,17 @@ export default function DepositMatching() {
 
   const facilityMap = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f])), [facilities]);
   const bankAccountById = useMemo(() => Object.fromEntries(bankAccounts.map(b => [b.id, b])), [bankAccounts]);
-  // bank_transaction.llc_id is the canonical custom code (LLC-NNNN); match on
-  // that first, fall back to entity id, so the column shows a readable name.
+  const codedTxIds = useMemo(() => new Set(allocations.map(a => a.bank_transaction_id)), [allocations]);
+  // Categories codeable for a deposit: income (real income) + expense (refunds).
+  // non_expense (9xx) is excluded — those are transfers/AR-settlement, not coding targets.
+  const codeableCategories = useMemo(() => {
+    const seen = new Map();
+    allCategories
+      .filter(c => { const t = accountTypeOf(c); return t === "income" || t === "expense"; })
+      .forEach(c => { const k = `${c.code}-${c.name}`.toLowerCase(); if (!seen.has(k)) seen.set(k, c); });
+    return [...seen.values()].sort((a, b) => (a.code || 0) - (b.code || 0));
+  }, [allCategories]);
+
   const llcLabel = useMemo(() => {
     const byCode = new Map();
     llcs.forEach(l => { byCode.set(l.llc_id, l); byCode.set(l.id, l); });
@@ -77,18 +299,22 @@ export default function DepositMatching() {
     [residents]
   );
 
-  // Deposits only (credits / money-in), still unmatched, optionally text-filtered.
+  // Credit deposits, optionally text-filtered. Resolved ones are kept (badged).
   const deposits = useMemo(() => {
     const q = search.trim().toLowerCase();
     return pending
-      .filter(t => isDepositTransaction(t) && !t.has_matched_payments)
+      .filter(t => isDepositTransaction(t))
       .filter(t => !q
         || (t.description || "").toLowerCase().includes(q)
         || (t.vendor_name || "").toLowerCase().includes(q)
         || (t.check_number || "").toLowerCase().includes(q));
   }, [pending, search]);
 
-  const totalPending = useMemo(() => deposits.reduce((s, t) => s + Math.abs(t.amount || 0), 0), [deposits]);
+  const openDeposits = useMemo(
+    () => deposits.filter(t => depositState(t, codedTxIds) === "open"),
+    [deposits, codedTxIds]
+  );
+  const totalOpen = useMemo(() => openDeposits.reduce((s, t) => s + Math.abs(t.amount || 0), 0), [openDeposits]);
 
   const selectedResident = useMemo(
     () => residents.find(r => r.id === residentId) || null,
@@ -96,6 +322,16 @@ export default function DepositMatching() {
   );
 
   const startMatch = (deposit) => {
+    // Friendly pre-check mirroring the DB guard: an already-coded deposit cannot
+    // be AR-matched. Surface a clean message instead of a raw DB error.
+    if (depositState(deposit, codedTxIds) === "coded") {
+      toast({
+        title: "Already coded",
+        description: "This deposit is coded to income/expense. Reverse the coding before matching it to invoices.",
+        variant: "destructive",
+      });
+      return;
+    }
     setMatchDeposit(deposit);
     setResidentId("");
   };
@@ -103,15 +339,21 @@ export default function DepositMatching() {
   const closeMatch = () => {
     setMatchDeposit(null);
     setResidentId("");
-    // Refresh so a just-matched (now reconciled) deposit leaves the list.
     qc.invalidateQueries({ queryKey: ["bank-transactions"] });
+  };
+
+  const closeCode = () => setCodeDeposit(null);
+  const onCodeSuccess = () => {
+    setCodeDeposit(null);
+    qc.invalidateQueries({ queryKey: ["bank-transactions"] });
+    qc.invalidateQueries({ queryKey: ["transaction-allocations"] });
   };
 
   return (
     <div>
       <PageHeader
         title="Deposit Matching"
-        description={`${deposits.length} unmatched deposit${deposits.length === 1 ? "" : "s"} · ${fmt(totalPending)} incoming`}
+        description={`${openDeposits.length} unresolved deposit${openDeposits.length === 1 ? "" : "s"} · ${fmt(totalOpen)} incoming`}
       />
 
       <div className="flex flex-wrap gap-3 mb-4">
@@ -135,8 +377,8 @@ export default function DepositMatching() {
           ) : deposits.length === 0 ? (
             <EmptyState
               icon={ArrowDownToLine}
-              title="No deposits to match"
-              description="Incoming deposits that need to be matched to resident invoices will appear here."
+              title="No deposits"
+              description="Incoming deposits to match to invoices or code as income/refunds will appear here."
             />
           ) : (
             <Table>
@@ -147,12 +389,13 @@ export default function DepositMatching() {
                   <TableHead>Description / Reference</TableHead>
                   <TableHead>Source Account</TableHead>
                   <TableHead>LLC</TableHead>
-                  <TableHead className="w-36">Action</TableHead>
+                  <TableHead className="w-64">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {deposits.map(t => {
                   const ba = bankAccountById[t.bank_account_id];
+                  const state = depositState(t, codedTxIds);
                   return (
                     <TableRow key={t.id}>
                       <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
@@ -174,13 +417,35 @@ export default function DepositMatching() {
                       </TableCell>
                       <TableCell className="text-sm">{llcLabel(t.llc_id)}</TableCell>
                       <TableCell>
-                        <Button
-                          size="sm"
-                          className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
-                          onClick={() => startMatch(t)}
-                        >
-                          Match to Invoice
-                        </Button>
+                        {state === "ar_matched" ? (
+                          <div className="flex items-center gap-2">
+                            <Badge className="bg-emerald-100 text-emerald-700 text-xs">Matched to invoices</Badge>
+                            <Button size="sm" variant="outline" className="h-7 text-xs" disabled>Code</Button>
+                          </div>
+                        ) : state === "coded" ? (
+                          <div className="flex items-center gap-2">
+                            <Badge className="bg-blue-100 text-blue-700 text-xs">Coded</Badge>
+                            <Button size="sm" variant="outline" className="h-7 text-xs" disabled>Match</Button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                              onClick={() => startMatch(t)}
+                            >
+                              Match to Invoice
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-xs"
+                              onClick={() => setCodeDeposit(t)}
+                            >
+                              Code
+                            </Button>
+                          </div>
+                        )}
                       </TableCell>
                     </TableRow>
                   );
@@ -191,8 +456,7 @@ export default function DepositMatching() {
         </CardContent>
       </Card>
 
-      {/* Step 1 — choose the resident/payer this deposit belongs to. A
-          bank_transaction carries no resident link, so selection is manual. */}
+      {/* AR-match — Step 1: choose the resident this deposit belongs to. */}
       <Dialog open={!!matchDeposit && !residentId} onOpenChange={(o) => { if (!o) closeMatch(); }}>
         <DialogContent className="max-w-md">
           <DialogHeader>
@@ -237,9 +501,7 @@ export default function DepositMatching() {
         </DialogContent>
       </Dialog>
 
-      {/* Step 2 — the shared posting engine. Passing bankTransaction makes #252
-          prefill+lock the amount, stamp bank_transaction_id on every payment row
-          (incl. the cash-on-account remainder), and reconcile the deposit. */}
+      {/* AR-match — Step 2: the shared posting engine (#252). */}
       {matchDeposit && residentId && (
         <PostPaymentSplitDialog
           open={!!matchDeposit && !!residentId}
@@ -250,6 +512,17 @@ export default function DepositMatching() {
           facilityMap={facilityMap}
           payerAliases={payerAliases}
           bankTransaction={matchDeposit}
+        />
+      )}
+
+      {/* Income / refund coding. */}
+      {codeDeposit && (
+        <CodeDepositDialog
+          deposit={codeDeposit}
+          facilities={facilities}
+          categories={codeableCategories}
+          onClose={closeCode}
+          onSuccess={onCodeSuccess}
         />
       )}
     </div>
