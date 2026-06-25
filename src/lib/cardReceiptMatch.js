@@ -24,6 +24,14 @@ import { DEPARTMENT_EMAIL_CONFIG } from "@/lib/departmentEmailConfig";
 const CARD_RE = /CARD\s+(\d{4})/i;
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
+// EMAIL DISPLAY NAME ONLY — does NOT change llc.name or any tax/legal data.
+// Friendly recipient-facing labels so cardholders aren't confused by the legal
+// entity name on receipt-request emails. Keyed by llc_id (the canonical LLC code).
+const LLC_EMAIL_DISPLAY_NAME = {
+  "LLC-0002": "Abundant Peace", // real name: 1 North American Investment Company LLC
+  "LLC-0004": "Golden Legacy", // real name: Diana Garcia ... (Sole Proprietor)
+};
+
 const normalizeDesc = (s) => (s || "").toString().toLowerCase().replace(/\s+/g, " ").trim();
 
 /** Extract the 4-digit card tail from a transaction description, or null. */
@@ -184,7 +192,10 @@ export async function createReceiptRequestForTransaction(txn) {
         const llcRow = byCode[0] || (await base44.entities.LLC.filter({ id: llc_id }).catch(() => []))[0];
         llcName = llcRow?.name || "";
       }
-      const fromDisplayName = llcName || dept.display_name;
+      // Recipient-facing display override (email only). Falls back to the real
+      // llc.name when no override exists. Does NOT touch the LLC record.
+      const displayName = (llc_id && LLC_EMAIL_DISPLAY_NAME[llc_id]) || llcName;
+      const fromDisplayName = displayName || dept.display_name;
       const amountNum = Math.abs(amount).toFixed(2);
       const merchant = txn.vendor_name || txn.description || "a recent charge";
       const dateStr = txn.transaction_date || "—";
