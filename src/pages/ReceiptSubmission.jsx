@@ -39,6 +39,19 @@ export default function ReceiptSubmission() {
     retry: false,
   });
 
+  // Fetch the linked bank transaction so the Charge Details card can show what
+  // the charge actually was. ReceiptPending only carries amount/vendor/date —
+  // the human-readable bank description and the card last-4 live on the
+  // BankTransaction row. Pull them so the cardholder can tell WHICH purchase
+  // this is. Only safe-to-expose fields are read out of the row below
+  // (description, vendor_name, card_last_four); no full card number / no PII.
+  const { data: bankTxn } = useQuery({
+    queryKey: ["receipt-bank-txn", receiptRecord?.bank_transaction_id],
+    queryFn: () => base44.entities.BankTransaction.filter({ id: receiptRecord.bank_transaction_id }).then(r => r[0] || null),
+    enabled: !!receiptRecord?.bank_transaction_id,
+    retry: false,
+  });
+
   // Fetch facilities for the per-line home picker. Filtered to the CARD'S LLC:
   // receipt_pending carries llc_id (set when the card charge was imported), so a
   // public, unauthenticated page can still list exactly the homes that belong to
@@ -59,6 +72,15 @@ export default function ReceiptSubmission() {
   });
 
   const chargeTotal = receiptRecord ? Math.abs(Number(receiptRecord.amount) || 0) : 0;
+
+  // Display-only derivations for the Charge Details card. The raw bank
+  // description often has long runs of whitespace ("...WA S306006853150375
+  // CARD 0317"); collapse multiple spaces to one for LEGIBILITY ONLY — the
+  // stored value is never mutated. Vendor falls back from the receipt's
+  // vendor_name (usually blank) to the bank row's vendor_name.
+  const chargeDescription = (bankTxn?.description || "").replace(/\s+/g, " ").trim();
+  const chargeVendor = receiptRecord?.vendor_name || bankTxn?.vendor_name || "";
+  const cardLast4 = bankTxn?.card_last_four || receiptRecord?.card_last_four || "";
 
   // Homes the cardholder can assign each line to: every facility in the card's
   // LLC (the facilities query is already llc_id-scoped). A receipt can cover any
@@ -215,10 +237,24 @@ export default function ReceiptSubmission() {
                   <span className="text-muted-foreground">Amount:</span>
                   <span className="font-semibold">${receiptRecord.amount.toFixed(2)}</span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Vendor:</span>
-                  <span className="font-semibold">{receiptRecord.vendor_name}</span>
-                </div>
+                {chargeVendor && (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Vendor:</span>
+                    <span className="font-semibold">{chargeVendor}</span>
+                  </div>
+                )}
+                {chargeDescription && (
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-muted-foreground">Charge:</span>
+                    <span className="font-medium break-words leading-snug">{chargeDescription}</span>
+                  </div>
+                )}
+                {cardLast4 && (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Card:</span>
+                    <span className="font-semibold">Card ••••{cardLast4}</span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Date:</span>
                   <span className="font-semibold">{format(new Date(receiptRecord.transaction_date), "MMM d, yyyy")}</span>
