@@ -163,7 +163,7 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
           <InfoRow icon={Tag} label="LLC ID" value={resident.llc_id || null} />
           <InfoRow icon={Calendar} label="Date of Birth" value={resident.date_of_birth ? format(parseISO(resident.date_of_birth), "MMM d, yyyy") : null} />
           {activeAssignment?.start_date && (
-            <InfoRow icon={Calendar} label="Assigned Since" value={format(parseISO(activeAssignment.start_date), "MMM d, yyyy")} />
+            <InfoRow icon={Calendar} label="At This Home Since" value={format(parseISO(activeAssignment.start_date), "MMM d, yyyy")} />
           )}
           {resident.primary_diagnosis && (
             <div className="sm:col-span-2">
