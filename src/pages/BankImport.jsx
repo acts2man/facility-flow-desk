@@ -32,6 +32,7 @@ import {
   autoDetectTemplate,
   normalizeRow,
   buildDedupMap,
+  assignOccurrenceOrdinals,
   DATE_FORMAT_CHOICES,
 } from "@/lib/csvImport";
 import { handleImportedTransactionForReceipt } from "@/lib/cardReceiptMatch";
@@ -141,6 +142,15 @@ export default function BankImportPage() {
     [existingForDedup, normalized]
   );
 
+  // Per-fingerprint occurrence ordinal (import_seq), computed across the whole
+  // file so legitimate same-date/same-amount/same-description rows each carry a
+  // distinct seq. Sent per row so the server's import_seq-in-key dedup keeps
+  // them while still catching accidental (overlapping) re-imports.
+  const ordinalMap = useMemo(
+    () => assignOccurrenceOrdinals(normalized),
+    [normalized]
+  );
+
   // ── Step transitions ───────────────────────────────────────────────────
   function reset() {
     setStep(1);
@@ -209,6 +219,7 @@ export default function BankImportPage() {
           vendor_name: r.row.vendor_name,
           external_id: r.row.external_id,
           check_number: r.row.check_number,
+          import_seq: ordinalMap.get(idx) ?? 0,
         });
         const data = res?.data ?? res;
         if (!data?.success) {
