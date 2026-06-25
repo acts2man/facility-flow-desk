@@ -212,14 +212,26 @@ function parseAmount(raw) {
 }
 
 /**
+ * Absolute, cents-rounded amount used in every dedup/ordinal key. Stored
+ * BankTransaction rows keep amount POSITIVE with a separate direction, and the
+ * server RPC dedups on abs(amount). The CSV-normalized amount is SIGNED
+ * (debits negative). Keying on the signed value meant incoming debits (e.g.
+ * -170.75) never matched their stored positive counterpart (170.75) — so every
+ * debit looked new on re-import. Normalizing to abs here aligns the client
+ * fingerprint with both the stored rows and the server's abs-based dedup.
+ */
+function amountKey(amount) {
+  return Math.abs(Number(amount) || 0).toFixed(2);
+}
+
+/**
  * Identity fingerprint used to group rows that share the same dedup key. Uses
- * the SAME fields buildDedupMap matches on — (date + amount) plus external_id,
- * falling back to normalized description — so an incoming row's occurrence
- * ordinal lines up with the dup count buildDedupMap derives. Signed amount
- * encodes direction, so no separate direction field is needed here.
+ * the SAME fields buildDedupMap matches on — (date + absolute amount) plus
+ * external_id, falling back to normalized description — so an incoming row's
+ * occurrence ordinal lines up with the dup count buildDedupMap derives.
  */
 function occurrenceFingerprint(row) {
-  const base = `${row.transaction_date}|${row.amount}`;
+  const base = `${row.transaction_date}|${amountKey(row.amount)}`;
   return row.external_id
     ? `${base}|ext:${row.external_id}`
     : `${base}|desc:${normalizeDescriptionLocal(row.description)}`;
@@ -271,7 +283,7 @@ export function buildDedupMap(existingTxns, normalizedRows) {
 
   const byKey = new Map();
   for (const t of existingTxns) {
-    const key = `${t.transaction_date}|${t.amount}`;
+    const key = `${t.transaction_date}|${amountKey(t.amount)}`;
     const list = byKey.get(key) || [];
     list.push(t);
     byKey.set(key, list);
@@ -283,7 +295,7 @@ export function buildDedupMap(existingTxns, normalizedRows) {
 
   normalizedRows.forEach((r, i) => {
     if (!r.ok) return;
-    const key = `${r.row.transaction_date}|${r.row.amount}`;
+    const key = `${r.row.transaction_date}|${amountKey(r.row.amount)}`;
     const candidates = byKey.get(key) || [];
     if (!candidates.length) return;
     const inputDesc = normalizeDescriptionLocal(r.row.description);
