@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
@@ -11,7 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
-import { Camera, FileImage, X, Loader2, CheckCircle2, AlertCircle } from "lucide-react";
+import { Camera, FileImage, X, Loader2, CheckCircle2, AlertCircle, Plus, Trash2 } from "lucide-react";
 import { format } from "date-fns";
 
 export default function ReceiptSubmission() {
@@ -21,8 +21,11 @@ export default function ReceiptSubmission() {
   const fileInputRef = useRef(null);
   const cameraInputRef = useRef(null);
 
-  const [selectedFacility, setSelectedFacility] = useState("");
-  const [selectedGLCode, setSelectedGLCode] = useState("");
+  // Split allocation: one or more rows of { facility_id, gl_code, amount }. The
+  // cardholder is the only one who knows if a receipt covers more than one home,
+  // so they can split it here (same LLC only — facilityOptions is LLC-scoped).
+  // Lines must sum to the charge total. The accountant can still adjust on approval.
+  const [splits, setSplits] = useState([{ facility_id: "", gl_code: "", amount: 0 }]);
   const [notes, setNotes] = useState("");
   const [receipt, setReceipt] = useState(null);
   const [submitting, setSubmitting] = useState(false);
@@ -57,12 +60,52 @@ export default function ReceiptSubmission() {
     enabled: !!receiptRecord,
   });
 
-  // Auto-populate facility if only one available
+  const chargeTotal = receiptRecord ? Math.abs(Number(receiptRecord.amount) || 0) : 0;
+
+  // Homes this card can spend for, within its LLC. Prefer the cardholder's
+  // assigned facilities; fall back to all LLC facilities. Already LLC-scoped
+  // (the facilities query filters by receiptRecord.llc_id), so any split stays
+  // same-LLC by construction.
+  const facilityOptions = useMemo(() => {
+    const ids = cardholder?.facility_ids;
+    const pool = (Array.isArray(ids) && ids.length > 0)
+      ? facilities.filter(f => ids.includes(f.id))
+      : facilities;
+    return [...pool].sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+  }, [facilities, cardholder]);
+
+  // Seed the first line with the full charge once the record loads.
+  const seededRef = useRef(false);
   useEffect(() => {
-    if (cardholder?.facility_ids?.length === 1 && !selectedFacility) {
-      setSelectedFacility(cardholder.facility_ids[0]);
-    }
-  }, [cardholder]);
+    if (seededRef.current || !receiptRecord) return;
+    setSplits([{ facility_id: receiptRecord.facility_id || "", gl_code: "", amount: chargeTotal }]);
+    seededRef.current = true;
+  }, [receiptRecord, chargeTotal]);
+
+  // When only one facility is possible, fill it into any blank line.
+  useEffect(() => {
+    if (facilityOptions.length !== 1) return;
+    const only = facilityOptions[0].id;
+    setSplits(prev => prev.some(s => !s.facility_id)
+      ? prev.map(s => (s.facility_id ? s : { ...s, facility_id: only }))
+      : prev);
+  }, [facilityOptions]);
+
+  const totalAllocated = splits.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  const remaining = Math.round((chargeTotal - totalAllocated) * 100) / 100;
+  const balanced = Math.abs(remaining) <= 0.01;
+  const allRowsValid = splits.every(r => r.facility_id && r.gl_code && Number(r.amount) > 0);
+
+  const updateRow = (i, patch) => setSplits(prev => prev.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const addRow = () => setSplits(prev => [
+    ...prev,
+    {
+      facility_id: facilityOptions.length === 1 ? facilityOptions[0].id : "",
+      gl_code: "",
+      amount: remaining > 0 ? remaining : 0,
+    },
+  ]);
+  const removeRow = (i) => setSplits(prev => (prev.length > 1 ? prev.filter((_, j) => j !== i) : prev));
 
   const addReceipt = (files) => {
     if (!files || files.length === 0) return;
@@ -73,8 +116,9 @@ export default function ReceiptSubmission() {
 
   const submitMutation = useMutation({
     mutationFn: async () => {
-      if (!selectedGLCode) throw new Error("GL Code is required");
       if (!receipt) throw new Error("Receipt is required");
+      if (!allRowsValid) throw new Error("Each line needs a facility, a GL code, and an amount.");
+      if (!balanced) throw new Error(`Line amounts must add up to the charge total of $${chargeTotal.toFixed(2)}.`);
 
       // Upload receipt to Supabase storage
       const ext = (receipt.file?.name || "file").split(".").pop();
@@ -82,16 +126,28 @@ export default function ReceiptSubmission() {
       const { error: uploadError } = await supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).upload(receiptPath, receipt.file, { upsert: false });
       if (uploadError) throw new Error(uploadError.message);
       const uploadRes = { file_url: supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).getPublicUrl(receiptPath).data.publicUrl };
-      
-      // Update ReceiptPending record
-      await base44.entities.ReceiptPending.update(receiptRecord.id, {
+
+      // The first line stays in the legacy gl_code_selected / facility_id fields
+      // so existing review/list code keeps working. A true multi-line split is
+      // additionally persisted in cardholder_splits (jsonb) — only written when
+      // there is more than one line, so single-line submissions never depend on
+      // the new column (see the SQL in the PR summary).
+      const payload = {
         receipt_url: uploadRes.file_url,
-        gl_code_selected: selectedGLCode,
-        facility_id: selectedFacility || receiptRecord.facility_id,
+        gl_code_selected: splits[0].gl_code,
+        facility_id: splits[0].facility_id || receiptRecord.facility_id,
         notes_from_cardholder: notes || null,
         status: "submitted",
         submitted_at: new Date().toISOString(),
-      });
+      };
+      if (splits.length > 1) {
+        payload.cardholder_splits = splits.map(s => ({
+          facility_id: s.facility_id,
+          gl_code: s.gl_code,
+          amount: Math.round((Number(s.amount) || 0) * 100) / 100,
+        }));
+      }
+      await base44.entities.ReceiptPending.update(receiptRecord.id, payload);
 
       return true;
     },
@@ -210,41 +266,90 @@ export default function ReceiptSubmission() {
               <input ref={fileInputRef} type="file" accept="image/*,.pdf" onChange={e => addReceipt(e.target.files)} className="hidden" />
             </div>
 
-            {/* Facility Selection */}
-            {cardholder?.facility_ids?.length > 1 && (
-              <div>
-                <Label>Which Facility? *</Label>
-                <Select value={selectedFacility} onValueChange={setSelectedFacility}>
-                  <SelectTrigger className="mt-2">
-                    <SelectValue placeholder="Select..." />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {[...cardholder.facility_ids]
-                      .map(fid => ({ fid, name: facilities.find(f => f.id === fid)?.name || fid }))
-                      .sort((a, b) => a.name.localeCompare(b.name))
-                      .map(({ fid, name }) => (
-                        <SelectItem key={fid} value={fid}>{name}</SelectItem>
-                      ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
-
-            {/* GL Code Selection */}
+            {/* Coding — one line per home if the receipt covers more than one */}
             <div>
-              <Label>GL Code *</Label>
-              <Select value={selectedGLCode} onValueChange={setSelectedGLCode}>
-                <SelectTrigger className="mt-2">
-                  <SelectValue placeholder="Select GL code..." />
-                </SelectTrigger>
-                <SelectContent>
-                  {[...coaCodes].sort((a, b) => (a.code || 0) - (b.code || 0)).map(coa => (
-                    <SelectItem key={coa.id} value={coa.code}>
-                      {coa.code} — {coa.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <div className="flex items-center justify-between mb-1">
+                <Label>{splits.length > 1 ? "Split Coding *" : "Coding *"}</Label>
+                <Button type="button" variant="outline" size="sm" className="h-7 text-xs gap-1" onClick={addRow}>
+                  <Plus className="w-3 h-3" /> Add home/line
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground mb-3">
+                If this receipt covers more than one home, add a line for each. Lines must add up to ${chargeTotal.toFixed(2)}.
+              </p>
+
+              <div className="space-y-3">
+                {splits.map((row, i) => (
+                  <div key={i} className="border rounded-lg p-3 space-y-3 bg-muted/20">
+                    {splits.length > 1 && (
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-muted-foreground">Line {i + 1}</span>
+                        <Button type="button" variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => removeRow(i)}>
+                          <Trash2 className="w-4 h-4" />
+                        </Button>
+                      </div>
+                    )}
+
+                    {facilityOptions.length > 1 && (
+                      <div>
+                        <Label className="text-xs">Facility *</Label>
+                        <Select value={row.facility_id} onValueChange={v => updateRow(i, { facility_id: v })}>
+                          <SelectTrigger className="mt-1">
+                            <SelectValue placeholder="Select home..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {facilityOptions.map(f => (
+                              <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <Label className="text-xs">GL Code *</Label>
+                        <Select value={row.gl_code} onValueChange={v => updateRow(i, { gl_code: v })}>
+                          <SelectTrigger className="mt-1">
+                            <SelectValue placeholder="Select GL code..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {[...coaCodes].sort((a, b) => (a.code || 0) - (b.code || 0)).map(coa => (
+                              <SelectItem key={coa.id} value={coa.code}>
+                                {coa.code} — {coa.name}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div>
+                        <Label className="text-xs">Amount *</Label>
+                        <Input
+                          type="number"
+                          step="any"
+                          min="0"
+                          inputMode="decimal"
+                          placeholder="0.00"
+                          className="mt-1"
+                          value={row.amount === 0 ? "" : row.amount}
+                          onChange={e => updateRow(i, { amount: e.target.value === "" ? 0 : parseFloat(e.target.value) || 0 })}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {splits.length > 1 && (
+                <div className={`flex items-center justify-between p-2 mt-3 rounded-md text-xs font-medium ${balanced ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
+                  <span className="flex items-center gap-1">
+                    {balanced
+                      ? <><CheckCircle2 className="w-3.5 h-3.5" />Lines balanced</>
+                      : <><AlertCircle className="w-3.5 h-3.5" />Remaining: ${remaining.toFixed(2)}</>}
+                  </span>
+                  <span>Charge total: ${chargeTotal.toFixed(2)}</span>
+                </div>
+              )}
             </div>
 
             {/* Notes */}
@@ -253,7 +358,7 @@ export default function ReceiptSubmission() {
               <Textarea
                 value={notes}
                 onChange={e => setNotes(e.target.value)}
-                placeholder="Add any notes about this expense..."
+                placeholder="Who / what / why? For meals, list who it was for and the business reason."
                 className="mt-2 h-20"
               />
             </div>
@@ -261,7 +366,7 @@ export default function ReceiptSubmission() {
             {/* Submit Button */}
             <Button
               onClick={() => submitMutation.mutate()}
-              disabled={!selectedGLCode || !receipt || submitting || submitMutation.isPending}
+              disabled={!receipt || !allRowsValid || !balanced || submitting || submitMutation.isPending}
               className="w-full h-12 text-base font-semibold bg-green-600 hover:bg-green-700"
             >
               {submitMutation.isPending ? (

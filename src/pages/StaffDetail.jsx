@@ -5,6 +5,7 @@ import { useParams, Link, useNavigate } from "react-router-dom";
 import { useAuth } from "@/lib/AuthContext";
 import { canAccessPayroll, canAccess } from "@/lib/permissions";
 import { provisionVendorFromStaff } from "@/lib/provisionVendorFromStaff";
+import { CONTRACTOR_WELFARE_GIFT_CARD_CODE } from "@/lib/contractorWelfare";
 import { STAFF_ROLE_COLORS, normalizeStaffRole, staffRoleLabel } from "@/lib/staffRoles";
 import { useToast } from "@/components/ui/use-toast";
 import { ArrowLeft, Clock, Camera, Loader2, UserPlus } from "lucide-react";
@@ -91,6 +92,35 @@ export default function StaffDetail() {
     enabled: showPayroll,
   });
 
+  // Gift-card / cash (1099-reportable) allocations coded to this worker also feed
+  // their 1099 total. Resolve the category by its fixed code, then pull this
+  // worker's allocations and the linked bank transactions (for the date + LLC).
+  // If the category doesn't exist yet (SQL not run), these resolve empty and the
+  // rollup simply contributes $0.
+  const { data: giftCardCategory = null } = useQuery({
+    queryKey: ["gift-card-1099-category"],
+    queryFn: () =>
+      base44.entities.ExpenseCategory.filter({ code: CONTRACTOR_WELFARE_GIFT_CARD_CODE }, "", 1).then(r => r[0] || null),
+    enabled: showPayroll,
+  });
+  const { data: giftCardAllocs = [] } = useQuery({
+    queryKey: ["gift-card-allocs", id, giftCardCategory?.id],
+    queryFn: () =>
+      base44.entities.TransactionAllocation.filter({ staff_id: id, expense_category_id: giftCardCategory.id }),
+    enabled: !!id && !!giftCardCategory?.id && showPayroll,
+  });
+  const giftCardTxnIds = React.useMemo(
+    () => [...new Set(giftCardAllocs.map(a => a.bank_transaction_id).filter(Boolean))],
+    [giftCardAllocs],
+  );
+  const { data: giftCardTxns = [] } = useQuery({
+    queryKey: ["gift-card-txns", giftCardTxnIds],
+    // Need transaction_date (current-year filter) + llc_id (grouping) per alloc.
+    queryFn: () =>
+      base44.entities.BankTransaction.filter({ id: { $in: giftCardTxnIds } }).catch(() => []),
+    enabled: giftCardTxnIds.length > 0 && showPayroll,
+  });
+
   const facility = facilities.find(f => f.id === staff?.assigned_facility_id);
 
   // Per-LLC YTD payout totals for the linked vendor (current calendar year).
@@ -120,6 +150,22 @@ export default function StaffDetail() {
       const key = t.llc_id || "—";
       totals[key] = (totals[key] || 0) + Math.abs(Number(t.amount) || 0);
     }
+    // Gift-card / cash (1099-reportable) allocations coded to this worker. Date
+    // comes from the linked bank transaction; LLC from the allocation's facility
+    // (same-LLC is enforced at coding time), falling back to the transaction's LLC.
+    const facById = {};
+    for (const f of facilities) facById[f.id] = f;
+    const txById = {};
+    for (const t of giftCardTxns) txById[t.id] = t;
+    let giftCardTotal = 0;
+    for (const a of giftCardAllocs) {
+      const tx = txById[a.bank_transaction_id];
+      if (!(tx?.transaction_date || "").startsWith(currentYear)) continue;
+      const key = facById[a.facility_id]?.llc_id || tx?.llc_id || "—";
+      const amt = Math.abs(Number(a.amount) || 0);
+      totals[key] = (totals[key] || 0) + amt;
+      giftCardTotal += amt;
+    }
     const is1099 = payoutVendor.payee_type === "1099_contractor";
     const rows = Object.entries(totals)
       .map(([llcKey, ytd]) => ({
@@ -130,8 +176,8 @@ export default function StaffDetail() {
       }))
       .sort((a, b) => b.ytd - a.ytd);
     const grandTotal = rows.reduce((sum, r) => sum + r.ytd, 0);
-    return { rows, grandTotal };
-  }, [payoutVendor, payoutChecks, payoutBankTxns, currentYear, llcNameByKey]);
+    return { rows, grandTotal, giftCardTotal };
+  }, [payoutVendor, payoutChecks, payoutBankTxns, giftCardAllocs, giftCardTxns, facilities, currentYear, llcNameByKey]);
   const fmtUSD = (n) => `$${Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   // Check whether a Vendor record already exists for this staff member.
@@ -372,6 +418,11 @@ export default function StaffDetail() {
                   </TableRow>
                 </TableBody>
               </Table>
+            )}
+            {payoutSummary.giftCardTotal > 0 && (
+              <p className="text-xs text-muted-foreground px-4 pt-3">
+                Includes {fmtUSD(payoutSummary.giftCardTotal)} in gift-card/cash allocations coded to this worker.
+              </p>
             )}
             {payoutVendor.payee_type === "1099_contractor" && (
               <p className="text-xs text-muted-foreground px-4 py-3">

@@ -14,6 +14,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
 import { byResidentName } from "@/lib/codingSort";
+import { isGiftCard1099Category, giftCardRowMissingWorker, allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -26,7 +27,7 @@ function NotesDialog({ isOpen, notes, onClose, onSave }) {
     <Dialog open={isOpen} onOpenChange={onClose}>
       <DialogContent className="max-w-md">
         <DialogHeader><DialogTitle>Edit Notes</DialogTitle></DialogHeader>
-        <Textarea value={value} onChange={e => setValue(e.target.value)} placeholder="Enter notes..." className="min-h-24" />
+        <Textarea value={value} onChange={e => setValue(e.target.value)} placeholder="Who / what / why? For meals, list who it was for and the business reason." className="min-h-24" />
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
           <Button onClick={() => { onSave(value); onClose(); }}>Save</Button>
@@ -39,6 +40,10 @@ function NotesDialog({ isOpen, notes, onClose, onSave }) {
 function AllocationRow({ alloc, categories, facilities, residents, staff, onChange, onRemove }) {
   const [notesDialogOpen, setNotesDialogOpen] = useState(false);
   const selectedFacility = facilities.find(f => f.id === alloc.facility_id);
+  // Gift-card / cash (1099-reportable) allocations MUST name the worker.
+  const selectedCategory = categories.find(c => c.id === alloc.expense_category_id);
+  const needsWorker = isGiftCard1099Category(selectedCategory);
+  const workerMissing = giftCardRowMissingWorker(categories, alloc);
   const sortedFacilities = [...facilities].sort((a, b) => a.name.localeCompare(b.name));
   const sortedResidents = [...residents].sort(byResidentName);
   const sortedStaff = [...staff].filter(s => s.status === "active").sort((a, b) =>
@@ -100,12 +105,14 @@ function AllocationRow({ alloc, categories, facilities, residents, staff, onChan
             </Select>
           </div>
           <div>
-            <Label className="text-xs mb-2 block font-semibold">Staff / Contractor (Optional)</Label>
+            <Label className={`text-xs mb-2 block font-semibold ${needsWorker ? (workerMissing ? "text-red-600" : "text-foreground") : ""}`}>
+              Staff / Contractor {needsWorker ? "(Required for 1099)" : "(Optional)"}
+            </Label>
             <Select
               value={alloc.staff_id || "none"}
               onValueChange={v => onChange({ ...alloc, staff_id: v === "none" ? null : v, resident_id: v !== "none" ? null : alloc.resident_id })}
             >
-              <SelectTrigger className="h-9 text-sm"><SelectValue placeholder="None" /></SelectTrigger>
+              <SelectTrigger className={`h-9 text-sm ${workerMissing ? "border-red-400 ring-1 ring-red-300" : ""}`}><SelectValue placeholder="None" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="none">None</SelectItem>
                 {sortedStaff.map(s => (
@@ -113,6 +120,11 @@ function AllocationRow({ alloc, categories, facilities, residents, staff, onChan
                 ))}
               </SelectContent>
             </Select>
+            {workerMissing && (
+              <p className="text-[11px] text-red-600 mt-1">
+                Gift card/cash is 1099-reportable — select the worker it was for.
+              </p>
+            )}
           </div>
         </div>
 
@@ -177,6 +189,7 @@ export default function EditCodingModal({ transaction, categories, facilities, r
   const totalAllocated = allocations.reduce((s, a) => s + (a.amount || 0), 0);
   const remaining = Math.round((txAmount - totalAllocated) * 100) / 100;
   const balanced = Math.abs(remaining) <= 0.01;
+  const giftCardWorkerGap = allocationsHaveGiftCardWorkerGap(categories, allocations);
 
   const uploadReceiptMutation = useMutation({
     mutationFn: async (file) => {
@@ -195,6 +208,9 @@ export default function EditCodingModal({ transaction, categories, facilities, r
       if (transaction.reconciled) throw new Error("Reconciled transactions cannot be modified");
       const hasConflict = allocations.some(a => a.resident_id && a.staff_id);
       if (hasConflict) throw new Error("Cannot allocate to both resident and staff in the same row");
+      if (allocationsHaveGiftCardWorkerGap(categories, allocations)) {
+        throw new Error("Gift card/cash (1099) allocations require a worker. Select the staff member each gift-card row was for.");
+      }
 
       // Sync vendor + receipt. Status is the function's job (cross-LLC + sum guards).
       await base44.entities.BankTransaction.update(transaction.id, {
@@ -314,11 +330,18 @@ export default function EditCodingModal({ transaction, categories, facilities, r
             }
             <span>Total: {fmt(txAmount)}</span>
           </div>
+
+          {giftCardWorkerGap && (
+            <div className="flex items-center gap-2 p-3 rounded-md bg-red-50 text-red-700 text-sm">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              A gift-card/cash (1099) allocation needs the worker it was for. Select a staff member on each flagged row.
+            </div>
+          )}
         </div>
 
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button disabled={!balanced || saveMutation.isPending} onClick={() => saveMutation.mutate()}>
+          <Button disabled={!balanced || giftCardWorkerGap || saveMutation.isPending} onClick={() => saveMutation.mutate()}>
             {saveMutation.isPending ? "Saving..." : "Save Changes"}
           </Button>
         </DialogFooter>
