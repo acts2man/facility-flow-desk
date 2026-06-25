@@ -111,8 +111,12 @@ export async function createReceiptRequestForTransaction(txn) {
     if (!txn || !txn.id) return { matched: false, reason: "no_txn" };
 
     // Only charges (outflows) need a receipt; deposits/refunds don't.
+    // bank_transaction stores outflows as POSITIVE amounts with direction='debit',
+    // so a sign-only test wrongly skips every real card charge. Mirror the
+    // backfill candidate filter: direction-aware, with the sign check as fallback.
     const amount = Number(txn.amount);
-    if (!(amount < 0)) return { matched: false, reason: "not_outflow" };
+    const isOutflow = txn.direction === 'debit' || Number(txn.amount) < 0;
+    if (!isOutflow) return { matched: false, reason: "not_outflow" };
 
     // Prefer the server-set value; fall back to parsing the description.
     const last4 = txn.card_last_four || parseCardLast4(txn.description);
