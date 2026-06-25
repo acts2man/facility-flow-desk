@@ -181,7 +181,12 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     }
   }, [payerAliasId, payerAliases, coaCodes]);
 
-  // Eligible invoices: open/overdue, balance > 0, filtered by selected payer
+  // SELECTABLE invoices: open/overdue with a positive balance, filtered by the
+  // selected payer. This is the only set a payment can be allocated against —
+  // paid (balance 0), void, credit-memo and write-off invoices are NOT here, so
+  // a settled invoice can never be picked and can never trip the overpayment
+  // backstop. (Most relevant to the Deposit Matching "Match to Invoice" flow,
+  // which passes the resident's FULL invoice history in unfiltered.)
   const eligibleInvoices = useMemo(() => {
     return invoices.filter(inv =>
       (inv.status === "open" || inv.status === "overdue") &&
@@ -189,6 +194,26 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       (!payerAliasId || inv.payer_alias_id === payerAliasId)
     ).sort((a, b) => new Date(a.date) - new Date(b.date));
   }, [invoices, payerAliasId]);
+
+  // SETTLED invoices: fully-paid (zero balance) real receivables, shown DISABLED
+  // behind a "Show paid" toggle so a user hunting for a specific invoice can see
+  // it's already settled instead of it silently vanishing. Never selectable.
+  // Void / credit-memo / write-off are excluded entirely — they are not payable
+  // receivables and showing them would only confuse.
+  const settledInvoices = useMemo(() => {
+    return invoices.filter(inv =>
+      inv.status !== "void" &&
+      inv.invoice_type !== "credit_memo" && inv.status !== "credit_memo" &&
+      inv.invoice_type !== "write_off" && inv.status !== "write_off" &&
+      (inv.balance || 0) <= 0 &&
+      (inv.status === "paid" || inv.status === "open" || inv.status === "overdue") &&
+      (!payerAliasId || inv.payer_alias_id === payerAliasId)
+    ).sort((a, b) => new Date(a.date) - new Date(b.date));
+  }, [invoices, payerAliasId]);
+
+  // "Show paid" toggle — default off so the picker stays focused on actionable
+  // (open) invoices; a resident can accumulate dozens of paid months.
+  const [showPaid, setShowPaid] = useState(false);
 
   const parsedTotal = parseFloat(totalAmount) || 0;
 
@@ -740,21 +765,40 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
             <div>
               <div className="flex items-center justify-between mb-2">
                 <Label className="text-sm font-semibold">Allocate to Invoices</Label>
-                {parsedTotal > 0 && eligibleInvoices.length > 0 && (
-                  <Button variant="outline" size="sm" className="text-xs h-7" onClick={handleAutoFill}>
-                    Auto-fill (oldest first)
-                  </Button>
-                )}
+                <div className="flex items-center gap-2">
+                  {settledInvoices.length > 0 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="text-xs h-7 text-muted-foreground"
+                      onClick={() => setShowPaid(v => !v)}
+                    >
+                      {showPaid ? "Hide paid" : `Show paid (${settledInvoices.length})`}
+                    </Button>
+                  )}
+                  {parsedTotal > 0 && eligibleInvoices.length > 0 && (
+                    <Button variant="outline" size="sm" className="text-xs h-7" onClick={handleAutoFill}>
+                      Auto-fill (oldest first)
+                    </Button>
+                  )}
+                </div>
               </div>
 
-              {eligibleInvoices.length === 0 ? (
+              {eligibleInvoices.length === 0 && !showPaid ? (
                 <div className="text-sm text-muted-foreground text-center py-6 border rounded-md bg-muted/20">
                   {payerAliasId
                     ? "No open invoices for selected payer."
                     : "No open invoices for this resident."}
+                  {settledInvoices.length > 0 && " Use “Show paid” to view settled invoices."}
                 </div>
               ) : (
                 <div className="border rounded-md divide-y">
+                  {eligibleInvoices.length === 0 && (
+                    <div className="px-3 py-2.5 text-xs text-muted-foreground bg-muted/20">
+                      {payerAliasId ? "No open invoices for selected payer." : "No open invoices for this resident."}
+                    </div>
+                  )}
                   {eligibleInvoices.map(inv => {
                     const facLabel = facilityLabel(inv.facility_id);
                     const allocated = parseFloat(allocations[inv.id]) || 0;
@@ -794,6 +838,41 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                           </div>
                         </div>
                         {error && <p className="text-xs text-red-600 mt-1">{error}</p>}
+                      </div>
+                    );
+                  })}
+
+                  {/* Settled invoices — shown only when "Show paid" is on.
+                      DISABLED (no amount input): a paid invoice cannot receive a
+                      payment, so it is never selectable. Purely informational so
+                      a user can confirm a specific invoice is already settled. */}
+                  {showPaid && settledInvoices.map(inv => {
+                    const facLabel = facilityLabel(inv.facility_id);
+                    return (
+                      <div key={inv.id} className="px-3 py-2.5 bg-muted/30 opacity-70">
+                        <div className="flex items-center gap-3">
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-sm font-medium text-muted-foreground line-through">{inv.number || "—"}</span>
+                              <Badge variant="outline" className="text-xs bg-emerald-50 text-emerald-700 border-emerald-200">
+                                <CheckCircle2 className="w-3 h-3 mr-1" />Paid — $0 balance
+                              </Badge>
+                              {facLabel && (
+                                <span className="inline-flex items-center gap-1 text-xs text-muted-foreground bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded">
+                                  <Building2 className="w-3 h-3 shrink-0" />{facLabel}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-muted-foreground mt-0.5">
+                              {inv.date ? format(new Date(inv.date), "MMM d, yyyy") : "—"}
+                              {inv.period_start && inv.period_end && ` · Period: ${format(new Date(inv.period_start), "MMM d")} – ${format(new Date(inv.period_end), "MMM d")}`}
+                              {` · Total $${(inv.total || 0).toFixed(2)}`}
+                            </p>
+                          </div>
+                          <div className="shrink-0">
+                            <span className="text-xs text-muted-foreground italic">Settled</span>
+                          </div>
+                        </div>
                       </div>
                     );
                   })}
