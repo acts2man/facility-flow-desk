@@ -20,6 +20,24 @@ function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+// Resolve a human label for a receipt's card. CardHolder has no `name` column —
+// it carries `card_nickname` + `card_last_four`. Prefer the nickname, then the
+// holder's last-4, then the last-4 captured on the linked bank transaction.
+function cardholderLabel(cardholder, transaction) {
+  if (cardholder?.card_nickname) return cardholder.card_nickname;
+  const last4 = cardholder?.card_last_four || transaction?.card_last_four;
+  if (last4) return `Card ending in ${last4}`;
+  return "Unknown";
+}
+
+// Render a GL code as "<code> — <category name>" by matching expense_category.code.
+// Unmatched codes show the raw code with a subtle hint so the accountant notices.
+function glCodeLabel(glCode, categoryByCode) {
+  if (!glCode) return { code: "—", name: null, unrecognized: false };
+  const cat = categoryByCode[glCode];
+  return { code: glCode, name: cat?.name || null, unrecognized: !cat };
+}
+
 // Maps the cardholder-selected GL code string to an expense_category id.
 // ChartOfAccounts and ExpenseCategory are the SAME `expense_category` table,
 // which is GLOBAL (no llc_id column; active rows only — the column is `active`).
@@ -144,7 +162,7 @@ function ApproveReceiptModal({ receipt, transaction, cardholder, categories, fac
           <div className="p-3 bg-muted/30 rounded-md text-sm">
             <p className="font-medium">{transaction.description || receipt.vendor_name}</p>
             <p className="text-muted-foreground text-xs mt-1">
-              {transaction.transaction_date ? format(parseISO(transaction.transaction_date), "MMM d, yyyy") : ""} · {fmt(transaction.amount)} · {cardholder?.name || "Unknown card"}
+              {transaction.transaction_date ? format(parseISO(transaction.transaction_date), "MMM d, yyyy") : ""} · {fmt(transaction.amount)} · {cardholderLabel(cardholder, transaction)}
             </p>
           </div>
 
@@ -267,6 +285,8 @@ export default function ReceiptsReview() {
 
   const cardholderMap = useMemo(() => Object.fromEntries(cardholders.map(c => [c.id, c])), [cardholders]);
   const txMap = useMemo(() => Object.fromEntries(transactions.map(t => [t.id, t])), [transactions]);
+  // Last code wins on collisions, mirroring mapGlCodeToCategoryId's single-match intent.
+  const categoryByCode = useMemo(() => Object.fromEntries(categories.map(c => [c.code, c])), [categories]);
 
   return (
     <div className="p-4 md:p-6 space-y-4">
@@ -298,14 +318,22 @@ export default function ReceiptsReview() {
                 {receipts.map(r => {
                   const transaction = txMap[r.bank_transaction_id];
                   const cardholder = cardholderMap[r.cardholder_id];
+                  const gl = glCodeLabel(r.gl_code_selected, categoryByCode);
                   return (
                     <TableRow key={r.id}>
                       <TableCell className="text-xs text-muted-foreground">
                         {r.submitted_at ? format(parseISO(r.submitted_at), "MMM d, yyyy p") : "—"}
                       </TableCell>
-                      <TableCell>{cardholder?.name || "Unknown"}</TableCell>
+                      <TableCell>{cardholderLabel(cardholder, transaction)}</TableCell>
                       <TableCell>{r.vendor_name || transaction?.description || "—"}</TableCell>
-                      <TableCell className="font-mono text-xs">{r.gl_code_selected || "—"}</TableCell>
+                      <TableCell className="text-xs">
+                        <span className="font-mono">{gl.code}</span>
+                        {gl.name ? (
+                          <span className="text-muted-foreground"> — {gl.name}</span>
+                        ) : gl.code !== "—" ? (
+                          <span className="text-amber-600"> (unrecognized)</span>
+                        ) : null}
+                      </TableCell>
                       <TableCell className="text-right font-semibold">{fmt(r.amount)}</TableCell>
                       <TableCell>
                         {r.receipt_url ? (
@@ -317,7 +345,7 @@ export default function ReceiptsReview() {
                       <TableCell className="text-right">
                         {transaction ? (
                           <Button size="sm" onClick={() => setApproving({ receipt: r, transaction, cardholder })}>
-                            Approve
+                            Review &amp; code
                           </Button>
                         ) : (
                           <span className="text-xs text-amber-600">No linked transaction</span>
