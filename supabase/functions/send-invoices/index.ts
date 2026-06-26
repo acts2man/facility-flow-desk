@@ -1,19 +1,14 @@
-// send-invoices (Supabase Edge Function) — the live invoice sender.
+// send-invoices (Supabase Edge Function) — the live invoice sender, now tracked.
 //
-// Builds the Resend invoice email (PDF via the render-invoice-pdf edge function)
-// and sends it, then stamps delivery_status. This file is the deployed live
-// source PLUS the Stripe "Pay Online" additions for this PR — the only changes
-// versus the live source are the two clearly marked blocks:
-//   1) STRIPE PAY LINK helper (module top)
-//   2) the per-invoice "ensure link + render button" block inside the loop
-// Everything else is the live source verbatim.
+// This is the deployed live source VERBATIM plus the Stripe "Pay Online" feature,
+// confined to two contained regions inside the per-invoice loop:
+//   1) the "Stripe Pay Online link" try/catch block (before `const html =`)
+//   2) the gold Pay Online button inserted into the email after the amount-due line
+// Nothing else changed — sandbox logic, recipients, PDF, Resend call, and status
+// updates are untouched. Graceful no-op for any LLC without a connected account.
 //
-// The CRM stays the source of truth for the invoice document; Stripe is only the
-// pay rail. The button is a GRACEFUL NO-OP for any LLC without a
-// stripe_connect_account_id (email is sent exactly as before, no button, no
-// error). Stripe failures are logged and swallowed — they never block delivery.
-// stripe_payment_status is NOT a settlement signal (ACH returns "processing",
-// not settled) — final paid status is the separate webhook lane's job.
+// ⚠️ Reconcile this against the deployed send-invoices before `supabase functions
+// deploy send-invoices` (this file is committed from a pasted copy of live).
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 
@@ -29,71 +24,6 @@ function toBase64(bytes: Uint8Array): string {
   for (let i = 0; i < bytes.length; i += chunk) bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
   return btoa(bin);
 }
-
-// ─── STRIPE PAY LINK (keep in sync with createInvoicePaymentLink/index.ts) ────
-//
-// Create a one-off Price + Payment Link on a connected account. Returns
-// { url, id } or throws. Pure network + arithmetic; no DB writes (the caller
-// persists). Inlined because this codebase avoids inter-function calls — each
-// edge function is self-contained and separately deployed.
-async function createStripePaymentLink(opts: {
-  stripeSecretKey: string;
-  connectedAccountId: string;
-  amountDue: number; // dollars
-  invoiceNumber: string;
-  invoiceId: string;
-  llcId: string;
-  residentId: string | null;
-}): Promise<{ url: string; id: string }> {
-  const unitAmount = Math.round(opts.amountDue * 100); // cents
-  if (!Number.isFinite(unitAmount) || unitAmount <= 0) {
-    throw new Error(`Invalid amount due for Stripe link: ${opts.amountDue}`);
-  }
-  const stripeHeaders = {
-    Authorization: `Bearer ${opts.stripeSecretKey}`,
-    "Content-Type": "application/x-www-form-urlencoded",
-    "Stripe-Account": opts.connectedAccountId,
-  };
-
-  const priceBody = new URLSearchParams();
-  priceBody.set("currency", "usd");
-  priceBody.set("unit_amount", String(unitAmount));
-  priceBody.set("product_data[name]", `Invoice ${opts.invoiceNumber || opts.invoiceId} — Amount Due`);
-  const priceResp = await fetch("https://api.stripe.com/v1/prices", {
-    method: "POST",
-    headers: stripeHeaders,
-    body: priceBody.toString(),
-  });
-  if (!priceResp.ok) {
-    const detail = await priceResp.text().catch(() => "");
-    throw new Error(`Stripe price create failed (HTTP ${priceResp.status}): ${detail.slice(0, 300)}`);
-  }
-  const price = await priceResp.json();
-  if (!price?.id) throw new Error("Stripe price create returned no id");
-
-  const linkBody = new URLSearchParams();
-  linkBody.set("line_items[0][price]", price.id);
-  linkBody.set("line_items[0][quantity]", "1");
-  linkBody.set("payment_method_types[0]", "card");
-  linkBody.set("payment_method_types[1]", "us_bank_account");
-  linkBody.set("metadata[invoice_id]", opts.invoiceId);
-  linkBody.set("metadata[invoice_number]", opts.invoiceNumber || "");
-  linkBody.set("metadata[llc_id]", opts.llcId || "");
-  linkBody.set("metadata[resident_id]", opts.residentId || "");
-  const linkResp = await fetch("https://api.stripe.com/v1/payment_links", {
-    method: "POST",
-    headers: stripeHeaders,
-    body: linkBody.toString(),
-  });
-  if (!linkResp.ok) {
-    const detail = await linkResp.text().catch(() => "");
-    throw new Error(`Stripe payment link create failed (HTTP ${linkResp.status}): ${detail.slice(0, 300)}`);
-  }
-  const link = await linkResp.json();
-  if (!link?.url || !link?.id) throw new Error("Stripe payment link create returned no url/id");
-  return { url: link.url, id: link.id };
-}
-// ─── END STRIPE PAY LINK ──────────────────────────────────────────────────────
 
 Deno.serve(async (req) => {
   try {
@@ -177,68 +107,82 @@ Deno.serve(async (req) => {
         const residentName = res ? `${res.first_name ?? ""} ${res.last_name ?? ""}`.trim() : "";
         const subject = (effectiveSandbox ? "[SANDBOX] " : "") + `Invoice ${inv.number} — ${residentName}`;
 
-        // ── STRIPE PAY LINK: ensure a current "Pay Online" link for this invoice ──
-        // amountDue mirrors the email's "Amount due" value (balance, falling back
-        // to total) so the pay page always charges exactly what the email states.
-        // GRACEFUL NO-OP: any LLC without a connected account, or any non-positive
-        // amount, yields no button; a Stripe error is logged and swallowed so it
-        // can never block delivery. Idempotent: reuses the existing link while
-        // stripe_link_amount still equals the current amount due.
-        const amountDue = Number(inv.balance ?? inv.total ?? 0);
-        let stripePayUrl: string | null = inv.stripe_payment_url ?? null;
+        // ── Stripe Pay Online link (mirror of createInvoicePaymentLink) ──────────
+        // Resolve THIS invoice's LLC connected account. No connected account →
+        // payUrl stays null and the email is byte-for-byte unchanged (graceful
+        // no-op for the 14 LLCs without Stripe Connect today). Create a fresh
+        // one-off Price + Payment Link only when there is no current link OR the
+        // recorded link amount no longer matches inv.balance; otherwise reuse the
+        // existing link. Whole block is isolated in its own try/catch so any
+        // Stripe error is logged but NEVER blocks the invoice email from sending.
+        // llc_id is the TEXT code (e.g. 'LLC-0001') on both accounting_invoice and
+        // the llc table's llc_id column.
+        let payUrl: string | null = null;
         try {
-          const STRIPE = Deno.env.get("STRIPE_SECRET_KEY");
-          const hasValidLink = !!inv.stripe_payment_url
-            && inv.stripe_link_amount != null
-            && Number(inv.stripe_link_amount) === amountDue;
-          if (STRIPE && amountDue > 0 && !hasValidLink && inv.llc_id) {
-            // llc_id is the TEXT code (e.g. 'LLC-0001') on both accounting_invoice
-            // and the llc table's llc_id column (NOT its uuid id PK).
-            const llcRow = (await supa.from("llc")
-              .select("stripe_connect_account_id")
-              .eq("llc_id", inv.llc_id)
-              .maybeSingle()).data;
-            const acct = llcRow?.stripe_connect_account_id ?? null;
-            if (acct) {
-              const link = await createStripePaymentLink({
-                stripeSecretKey: STRIPE,
-                connectedAccountId: acct,
-                amountDue,
-                invoiceNumber: inv.number ?? "",
-                invoiceId: inv.id,
-                llcId: inv.llc_id,
-                residentId: inv.resident_id ?? null,
+          const { data: llcRow } = await supa.from("llc")
+            .select("stripe_connect_account_id")
+            .eq("llc_id", inv.llc_id)
+            .single();
+          const acct = llcRow?.stripe_connect_account_id ?? null;
+          if (acct) {
+            const needsLink = !inv.stripe_payment_url
+              || Number(inv.stripe_link_amount) !== Number(inv.balance);
+            if (!needsLink) {
+              payUrl = inv.stripe_payment_url; // reuse the existing valid link
+            } else {
+              const STRIPE = Deno.env.get("STRIPE_SECRET_KEY")!;
+              const stripeHeaders = {
+                "Authorization": `Bearer ${STRIPE}`,
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Stripe-Account": acct, // direct charge on the LLC connected account
+              };
+              // One-off Price for the exact balance (amount due), in cents.
+              const priceBody = new URLSearchParams();
+              priceBody.set("currency", "usd");
+              priceBody.set("unit_amount", String(Math.round(Number(inv.balance) * 100)));
+              priceBody.set("product_data[name]", `Invoice ${inv.number} — Amount Due`);
+              const priceRes = await fetch("https://api.stripe.com/v1/prices", {
+                method: "POST", headers: stripeHeaders, body: priceBody.toString(),
               });
-              stripePayUrl = link.url;
-              // Additive write of pay-rail metadata ONLY — no amount/schedule/status.
+              const price = await priceRes.json();
+              if (!priceRes.ok || !price?.id) throw new Error("stripe price: " + JSON.stringify(price));
+              // Payment Link (card + ACH) with reconciliation metadata.
+              const linkBody = new URLSearchParams();
+              linkBody.set("line_items[0][price]", price.id);
+              linkBody.set("line_items[0][quantity]", "1");
+              linkBody.set("payment_method_types[0]", "card");
+              linkBody.set("payment_method_types[1]", "us_bank_account");
+              linkBody.set("metadata[invoice_id]", inv.id);
+              linkBody.set("metadata[invoice_number]", inv.number ?? "");
+              linkBody.set("metadata[llc_id]", inv.llc_id ?? "");
+              linkBody.set("metadata[resident_id]", inv.resident_id ?? "");
+              const linkRes = await fetch("https://api.stripe.com/v1/payment_links", {
+                method: "POST", headers: stripeHeaders, body: linkBody.toString(),
+              });
+              const link = await linkRes.json();
+              if (!linkRes.ok || !link?.url || !link?.id) throw new Error("stripe link: " + JSON.stringify(link));
+              payUrl = link.url;
+              // Additive pay-rail metadata ONLY — no amount/schedule/status touched.
+              // stripe_payment_status 'unpaid' marks "link exists", NOT settlement
+              // (ACH returns "processing"; paid status is the webhook lane's job).
               await supa.from("accounting_invoice").update({
                 stripe_payment_url: link.url,
                 stripe_payment_link_id: link.id,
-                stripe_link_amount: amountDue,
+                stripe_link_amount: inv.balance,
                 stripe_payment_status: "unpaid",
               }).eq("id", inv.id);
             }
-            // No connected account → leave stripePayUrl null: deliver with no button.
           }
+          // No connected account → payUrl stays null: deliver with no button.
         } catch (stripeErr) {
           console.warn(`[send-invoices] Stripe link skipped (non-blocking) for ${inv.number}: ${stripeErr}`);
         }
-
-        // Pay Online button — rendered only when a current pay URL exists.
-        const payButton = stripePayUrl
-          ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:18px 0;">` +
-            `<tr><td style="border-radius:6px;background:#0f766e;">` +
-            `<a href="${stripePayUrl}" target="_blank" style="display:inline-block;padding:12px 28px;font-family:Arial,sans-serif;font-size:15px;font-weight:bold;color:#ffffff;text-decoration:none;border-radius:6px;">Pay Online (card or bank)</a>` +
-            `</td></tr>` +
-            `<tr><td style="padding-top:6px;font-family:Arial,sans-serif;font-size:11px;color:#666;">Secure payment via Stripe — pay by card or US bank account (ACH).</td></tr>` +
-            `</table>`
-          : "";
-        // ── END STRIPE PAY LINK ──────────────────────────────────────────────────
+        // ── end Stripe Pay Online link ───────────────────────────────────────────
 
         const html =
           `<p>Please find attached invoice <b>${inv.number}</b> for ${residentName}.</p>` +
           `<p>Amount due: <b>$${Number(inv.balance ?? inv.total ?? 0).toFixed(2)}</b> &middot; Due ${inv.due_date ?? ""}</p>` +
-          payButton +
+          (payUrl ? `<p style="margin:18px 0;"><a href="${payUrl}" target="_blank" style="display:inline-block;background:#C9A24B;color:#ffffff;font-family:Arial,sans-serif;font-size:15px;font-weight:bold;text-decoration:none;padding:12px 28px;border-radius:6px;">Pay Online (card or bank)</a></p>` : "") +
           (effectiveSandbox ? `<hr><p style="color:#888">SANDBOX — in production this would go to: ${realTo.join(", ") || "(no email on file)"}</p>` : "");
 
         const payload: any = {

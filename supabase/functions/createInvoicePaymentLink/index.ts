@@ -18,7 +18,7 @@
  * "send-invoices" edge function) which renders the "Pay Online" button — this
  * codebase deliberately avoids inter-function calls (each edge function is
  * self-contained and separately deployed). If you change the Stripe calls here,
- * mirror them into send-invoices (search "STRIPE PAY LINK").
+ * mirror them into send-invoices (search "Stripe Pay Online link").
  *
  * GRACEFUL NO-OP: an LLC with no stripe_connect_account_id (14 of 15 today)
  * returns { skipped: true, reason: 'no_connect_account' } and writes nothing.
