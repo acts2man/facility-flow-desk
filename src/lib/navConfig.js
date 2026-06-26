@@ -67,43 +67,51 @@ export const ALL_NAV_ITEMS = [
 
   { group: "Compliance", label: "Compliance Queue", path: "/intake-queue/compliance", icon: ClipboardCheck },
 
+  // ── Billing (Money In) ──────────────────────────────────────────────────────
+  // Portal Queue + Manual Delivery Queue intentionally kept as separate pages,
+  // ordered immediately after Billing Queue (Phase 1A nav restructure).
   { group: "Billing", label: "Billing Queue",          path: "/intake-queue/billing",    icon: ClipboardCheck },
-  { group: "Billing", label: "Transactions",           path: "/transactions",            icon: Receipt },
-  { group: "Billing", label: "Expense Coding",       path: "/expense-coding",          icon: DollarSign },
-  { group: "Billing", label: "Billing Profiles",     path: "/billing-profiles",        icon: Users },
-  { group: "Billing", label: "Billing Contacts",     path: "/billing-contacts",        icon: Users },
-  { group: "Billing", label: "Rates & Fees",         path: "/rates-and-fees",          icon: TrendingUp },
-  { group: "Billing", label: "Payer Aliases",        path: "/payer-aliases",           icon: LinkIcon },
-  { group: "Billing", label: "Billing Entity Audit", path: "/billing-entity-audit",    icon: ShieldCheck },
-  { group: "Billing", label: "Invoice Automation",   path: "/invoice-automation",      icon: Zap },
-  { group: "Billing", label: "Portal Queue",         path: "/billing-portal-queue",    icon: Upload, deliveryBadge: "portal_required" },
-  { group: "Billing", label: "Manual Delivery Queue", path: "/manual-delivery-queue",  icon: FileText, deliveryBadge: "manual_delivery_required" },
-  { group: "Billing", label: "Test Billing Run",     path: "/test-billing-run",        icon: BarChart2 },
+  { group: "Billing", label: "Portal Queue",           path: "/billing-portal-queue",    icon: Upload, deliveryBadge: "portal_required" },
+  { group: "Billing", label: "Manual Delivery Queue",  path: "/manual-delivery-queue",   icon: FileText, deliveryBadge: "manual_delivery_required" },
+  { group: "Billing", label: "Invoice Automation",     path: "/invoice-automation",      icon: Zap },
+  { group: "Billing", label: "Collections",            path: "/finance-collections",     icon: AlertTriangle },
+  { group: "Billing", label: "Billing Profiles",       path: "/billing-profiles",        icon: Users },
+  { group: "Billing", label: "Billing Contacts",       path: "/billing-contacts",        icon: Users },
+  { group: "Billing", label: "Rates & Fees",           path: "/rates-and-fees",          icon: TrendingUp },
+  { group: "Billing", label: "Payer Aliases",          path: "/payer-aliases",           icon: LinkIcon },
+  { group: "Billing", label: "Billing Entity Audit",   path: "/billing-entity-audit",    icon: ShieldCheck },
+  { group: "Billing", label: "Test Billing Run",       path: "/test-billing-run",        icon: BarChart2 },
+  // Renamed from "Transactions" (label only; route /transactions unchanged).
+  { group: "Billing", label: "Invoices & Payments",    path: "/transactions",            icon: Receipt },
 
-  { group: "Finance", label: "Daily Operations",   path: "/daily-operations",       icon: Zap },
-  { group: "Finance", label: "Finance Dashboard",  path: "/finance-dashboard",      icon: LayoutDashboard },
-  { group: "Finance", label: "Profitability",      path: "/profitability",          icon: TrendingUp },
-  { group: "Finance", label: "Finance Alerts",     path: "/finance-alerts",         icon: AlertTriangle },
-  { group: "Finance", label: "Bank Accounts",      path: "/bank-accounts",          icon: CreditCard },
-  { group: "Finance", label: "Bank Connections",   path: "/bank-connections",       icon: LinkIcon },
-  { group: "Finance", label: "Import Bank CSV",    path: "/bank-import",            icon: Upload },
-  { group: "Finance", label: "Card Holders",       path: "/cardholders",            icon: CreditCard },
-  { group: "Finance", label: "Revenue Ledger",     path: "/finance-revenue",        icon: DollarSign },
-  { group: "Finance", label: "Collections",        path: "/finance-collections",    icon: AlertTriangle },
-  { group: "Finance", label: "Reconciliation",     path: "/transaction-reconciliation", icon: Receipt },
-  { group: "Finance", label: "Deposit Matching",   path: "/deposit-matching",       icon: ArrowDownToLine },
-  { group: "Finance", label: "GL Coding",          path: "/finance-gl",             icon: FileText },
-  { group: "Finance", label: "Financial Reports",  path: "/finance-reports",        icon: BarChart2 },
-  { group: "Finance", label: "Receipts Review",    path: "/receipts-review",        icon: FileText },
-  { group: "Finance", label: "Coded Transactions", path: "/coded-transactions",     icon: CheckCircle },
-  { group: "Finance", label: "Expense Categories", path: "/expense-categories",     icon: DollarSign },
-  { group: "Finance", label: "Vendor Rules",       path: "/vendor-rules",           icon: Zap },
-  { group: "Finance", label: "Check Register",     path: "/check-register",         icon: Receipt },
-  { group: "Finance", label: "Intercompany Transfers", path: "/intercompany-transfers", icon: ArrowLeftRight },
-  { group: "Finance", label: "Payee Matching",     path: "/payee-matching",         icon: Zap },
-  { group: "Finance", label: "Vendors",            path: "/vendors",                icon: Users },
-  { group: "Finance", label: "Bulk Vendor Setup",  path: "/bulk-vendor-setup",      icon: Users },
-  { group: "Finance", label: "Export Wizard",      path: "/finance-export",         icon: DatabaseZap },
+  // ── Bank Activity (Money Out + Reconciliation) ──────────────────────────────
+  // Phase 1B: a Bank Activity "Overview" hub page will slot in at the top here.
+  { group: "Bank Activity", label: "Import Bank CSV",        path: "/bank-import",                icon: Upload },
+  { group: "Bank Activity", label: "Expense Coding",         path: "/expense-coding",             icon: DollarSign },
+  { group: "Bank Activity", label: "Deposit Matching",       path: "/deposit-matching",           icon: ArrowDownToLine },
+  { group: "Bank Activity", label: "Receipts Review",        path: "/receipts-review",            icon: FileText },
+  { group: "Bank Activity", label: "Reconciliation",         path: "/transaction-reconciliation", icon: Receipt },
+  { group: "Bank Activity", label: "Check Register",         path: "/check-register",             icon: Receipt },
+  { group: "Bank Activity", label: "Payee Matching",         path: "/payee-matching",             icon: Zap },
+  { group: "Bank Activity", label: "Intercompany Transfers", path: "/intercompany-transfers",     icon: ArrowLeftRight },
+  { group: "Bank Activity", label: "Coded Transactions",     path: "/coded-transactions",         icon: CheckCircle },
+  // Renamed from "GL Coding" (label only; route /finance-gl unchanged).
+  { group: "Bank Activity", label: "Journal Entries",        path: "/finance-gl",                 icon: FileText },
+
+  // ── Setup ───────────────────────────────────────────────────────────────────
+  { group: "Setup", label: "Bank Accounts",      path: "/bank-accounts",      icon: CreditCard },
+  { group: "Setup", label: "Bank Connections",   path: "/bank-connections",   icon: LinkIcon },
+  { group: "Setup", label: "Card Holders",       path: "/cardholders",        icon: CreditCard },
+  { group: "Setup", label: "Expense Categories", path: "/expense-categories", icon: DollarSign },
+  { group: "Setup", label: "Vendor Rules",       path: "/vendor-rules",       icon: Zap },
+  { group: "Setup", label: "Vendors",            path: "/vendors",            icon: Users },
+  { group: "Setup", label: "Bulk Vendor Setup",  path: "/bulk-vendor-setup",  icon: Users },
+  // NOTE (Phase 1A retire — nav + search only; routes + .jsx files KEPT alive):
+  //   • Daily Operations (/daily-operations) — still wired to A/R cards / dashboards
+  //   • Revenue Ledger   (/finance-revenue)  — still wired to A/R cards / dashboards
+  //   • Finance Alerts   (/finance-alerts)   — folded into the existing Alerts group
+  //     ("Finance Alerts" → /alerts?category=finance); standalone item dropped to
+  //     avoid a duplicate nav label.
 
   { group: "Documents", label: "Document Generators",  path: "/documents",                              icon: FileText },
   { group: "Documents", label: "Medical Documents",    path: "/documents?category=medical_document",    icon: Stethoscope },
@@ -112,13 +120,19 @@ export const ALL_NAV_ITEMS = [
   { group: "Documents", label: "Facility Documents",   path: "/documents?category=facility_document",   icon: Building2 },
   { group: "Documents", label: "Staff Documents",      path: "/documents?category=staff_document",      icon: UserCog },
 
+  // Renamed: "Finance Dashboard" → "Budget & Spending" (label only; route kept).
+  { group: "Reports", label: "Profitability",         path: "/profitability",         icon: TrendingUp },
+  { group: "Reports", label: "Financial Reports",     path: "/finance-reports",       icon: BarChart2 },
+  { group: "Reports", label: "Budget & Spending",     path: "/finance-dashboard",     icon: LayoutDashboard },
   { group: "Reports", label: "Report Center",         path: "/reports",               icon: BarChart2 },
-  { group: "Reports", label: "Placement Reports",     path: "/agent-metrics",         icon: BarChart2 },
   { group: "Reports", label: "Executive Overview",    path: "/executive-overview",    icon: LayoutDashboard },
+  { group: "Reports", label: "Placement Reports",     path: "/agent-metrics",         icon: BarChart2 },
   { group: "Reports", label: "Compliance Reports",    path: "/compliance-reports",    icon: Shield },
   { group: "Reports", label: "Custom Reports",        path: "/custom-reports",        icon: FileText },
   { group: "Reports", label: "Transfer Report",       path: "/transfers-report",      icon: TrendingUp },
-  { group: "Reports", label: "Collector Performance", path: "/collector-performance", icon: BarChart2 },
+  { group: "Reports", label: "Export Wizard",         path: "/finance-export",        icon: DatabaseZap },
+  // Collector Performance merged into Collections as a "Performance" tab
+  // (/finance-collections?tab=performance); route /collector-performance kept alive.
 
   { group: "Communications", label: "Conversations",  path: "/communications?tab=conversations", icon: MessageSquare },
   { group: "Communications", label: "Contacts",       path: "/communications?tab=contacts",      icon: Users },
@@ -225,10 +239,13 @@ export const GROUP_ORDER = [
   "Facilities",
   "Workforce",
   "Compliance",
+  // Finance cluster (Phase 1A nav restructure): the old "Finance" group was
+  // dismantled and split into Bank Activity + Setup; Reports pulled adjacent.
   "Billing",
-  "Finance",
-  "Documents",
+  "Bank Activity",
   "Reports",
+  "Setup",
+  "Documents",
   "Communications",
   "System",
   "System Settings",

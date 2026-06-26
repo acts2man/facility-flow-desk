@@ -1,12 +1,15 @@
 import React, { useState, useMemo } from "react";
+import { useSearchParams } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
 import { format } from "date-fns";
 import { Card, CardContent } from "@/components/ui/card";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import PageHeader from "@/components/PageHeader";
 import { ClipboardList, DollarSign, AlertTriangle, Clock } from "lucide-react";
 import CollectionCaseList from "@/components/collections/CollectionCaseList";
 import CollectionCaseDetail from "@/components/collections/CollectionCaseDetail";
+import CollectorPerformance from "@/pages/CollectorPerformance";
 
 /**
  * Collections Workspace
@@ -23,6 +26,17 @@ import CollectionCaseDetail from "@/components/collections/CollectionCaseDetail"
  */
 export default function FinanceCollections() {
   const today = format(new Date(), "yyyy-MM-dd");
+
+  // Tab state synced to the ?tab= query param so search can deep-link straight
+  // to the merged Collector Performance view (/finance-collections?tab=performance).
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = searchParams.get("tab") === "performance" ? "performance" : "worklist";
+  const setActiveTab = (val) => {
+    const next = new URLSearchParams(searchParams);
+    if (val === "worklist") next.delete("tab");
+    else next.set("tab", val);
+    setSearchParams(next, { replace: true });
+  };
 
   // ── Core data ────────────────────────────────────────────────────────────
   const { data: allCases = [], isLoading: casesLoading } = useQuery({
@@ -103,11 +117,23 @@ export default function FinanceCollections() {
     <div className="flex flex-col h-[calc(100vh-4rem)]">
       <div className="px-4 pt-4 pb-2 shrink-0">
         <PageHeader
-          title="Collections Workspace"
+          title="Collections"
           description="Daily worklist for managing collection cases — log contacts, record promises to pay, and track follow-ups."
         />
+        <Tabs value={activeTab} onValueChange={setActiveTab} className="mt-3">
+          <TabsList>
+            <TabsTrigger value="worklist">Worklist</TabsTrigger>
+            <TabsTrigger value="performance">Performance</TabsTrigger>
+          </TabsList>
+        </Tabs>
       </div>
 
+      {activeTab === "performance" ? (
+        <div className="flex-1 min-h-0 overflow-auto px-4 pb-6">
+          <CollectorPerformance />
+        </div>
+      ) : (
+      <>
       {/* KPI Row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 px-4 mb-4 shrink-0">
         <Card>
@@ -190,6 +216,8 @@ export default function FinanceCollections() {
           )}
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 }

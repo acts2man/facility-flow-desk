@@ -628,12 +628,12 @@ export function useQuickLinks() {
   const platformRole = authUser?.role;
 
   const candidates = [
-    { label: "Operations Command Center", path: "/daily-operations", section: "Finance" },
+    { label: "Billing Queue", path: "/intake-queue/billing", section: "Billing" },
     { label: "Resident Directory", path: "/residents", section: "Residents" },
     { label: "Occupancy", path: "/occupancy", section: "Placement" },
     { label: "Backfill Planning", path: "/backfill", section: "Placement" },
     { label: "Pipeline", path: "/pipeline", section: "Placement" },
-    { label: "Finance Dashboard", path: "/finance-dashboard", section: "Finance" },
+    { label: "Budget & Spending", path: "/finance-dashboard", section: "Reports" },
     { label: "Communications", path: "/communications", section: "Communications" },
   ];
 
