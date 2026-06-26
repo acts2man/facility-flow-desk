@@ -391,6 +391,29 @@ const FUNCTION_ROUTES = {
   // mail — that was the staff-facing "Submission failed" error.)
   submitWrapPacket: { edge: "submit-wrap-packet" },
 
+  // ── Stripe "Pay Online" payment links ─────────────────────────────────────
+  // createInvoicePaymentLink — creates a one-off Stripe Payment Link for an
+  // invoice's exact BALANCE (amount due), on that invoice's LLC connected
+  // account (public.llc.stripe_connect_account_id, keyed by the TEXT llc_id
+  // code), and stashes link.url / link.id / balance / 'unpaid' on the invoice.
+  // Routed to a Supabase EDGE function (not an RPC) because it hits the Stripe
+  // API over the network — SQL functions can't. No args mapper: the edge
+  // function reads { invoice_id } directly. Graceful no-op for any LLC with no
+  // connected account (returns { skipped:true, reason:'no_connect_account' });
+  // idempotent (reuses the link while stripe_link_amount still equals balance).
+  // The CRM stays the source of truth — this only creates the pay rail; it does
+  // NOT send mail and does NOT mark anything paid (that's the webhook lane).
+  createInvoicePaymentLink: { edge: "createInvoicePaymentLink" },
+
+  // processInvoiceDelivery — generates the invoice PDF, ensures a current Stripe
+  // pay link exists (inline, graceful no-op without a connected account), and
+  // emails the invoice via Resend with a "Pay Online" button near the amount
+  // due. Routed to a Supabase EDGE function (network: Stripe + Resend). Reads
+  // { invoice_id, delivery_email? } directly. NOTE: this file's edge source is a
+  // reconstruction from git history and must be reconciled with the live
+  // deployed function before deploy — see supabase/functions/processInvoiceDelivery/index.ts.
+  processInvoiceDelivery: { edge: "processInvoiceDelivery" },
+
   // fire_activation_incomplete_alert(p_resident_id uuid, p_resident_name text)
   //   returns jsonb. Call site (ActivationWizard) passes { resident_id,
   //   resident_name }. No dry-run param — this only inserts an alert row, so it
