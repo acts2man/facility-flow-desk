@@ -403,11 +403,12 @@ const FUNCTION_ROUTES = {
   // idempotent (reuses the link while stripe_link_amount still equals balance).
   // The CRM stays the source of truth — this only creates the pay rail; it does
   // NOT send mail and does NOT mark anything paid (that's the webhook lane).
-  // The "Pay Online" email-button edit lives in processInvoiceDelivery, whose
-  // live source is deployed-only (not tracked in this repo). It is intentionally
-  // NOT routed/edited here yet — the same inlined Stripe call + button will be
-  // added directly to the real deployed source once it is provided, so nothing
-  // risks clobbering live invoice delivery on a future edge deploy.
+  // The "Pay Online" email button lives in the live invoice sender, the
+  // "send-invoices" edge function (it builds + sends the Resend email;
+  // "render-invoice-pdf" builds the PDF). send-invoices is invoked directly /
+  // on a schedule, not through this dispatcher, so it needs no FUNCTION_ROUTES
+  // entry. createInvoicePaymentLink (below) is the on-demand single-invoice
+  // link creator that the app can call through this dispatcher.
   createInvoicePaymentLink: { edge: "createInvoicePaymentLink" },
 
   // fire_activation_incomplete_alert(p_resident_id uuid, p_resident_name text)
