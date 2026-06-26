@@ -388,18 +388,51 @@ const TAB_ACCESS_PATHS = {
     "/training-dashboard",
     "/attendance-exceptions",
   ],
+  // Phase 1A nav restructure: the old "Finance" tab group was dismantled into
+  // Bank Activity + Setup, with some pages pulled into Billing / Reports. The
+  // legacy "Finance" key below is RETAINED (union of all moved paths) so users
+  // with a stored tab_access=["Finance"] grant keep route access; the new group
+  // keys drive the regrouped nav lighting.
   "Billing": [
+    "/intake-queue/billing",
+    "/billing-portal-queue",
+    "/manual-delivery-queue",
+    "/invoice-automation",
+    "/finance-collections",
     "/billing-profiles",
     "/billing-profile-audit",
     "/billing-hierarchy-audit",
     "/billing-contacts",
     "/rates-and-fees",
     "/payer-aliases",
-    "/invoice-automation",
     "/billing-entity-audit",
-    "/billing-portal-queue",
-    "/manual-delivery-queue",
+    "/test-billing-run",
+    "/transactions",
   ],
+  "Bank Activity": [
+    "/bank-import",
+    "/expense-coding",
+    "/deposit-matching",
+    "/receipts-review",
+    "/transaction-reconciliation",
+    "/finance-reconciliation",
+    "/check-register",
+    "/payee-matching",
+    "/intercompany-transfers",
+    "/coded-transactions",
+    "/finance-gl",
+    "/finance/recurring",
+  ],
+  "Setup": [
+    "/bank-accounts",
+    "/bank-connections",
+    "/cardholders",
+    "/expense-categories",
+    "/vendor-rules",
+    "/vendors",
+    "/bulk-vendor-setup",
+  ],
+  // Legacy alias — kept for backward compatibility with stored tab_access grants.
   "Finance": [
     "/transactions",
     "/transaction-reconciliation",
@@ -446,6 +479,11 @@ const TAB_ACCESS_PATHS = {
     "/pcp-override-report",
     "/transfers-report",
     "/custom-reports",
+    // Pulled into Reports group in Phase 1A nav restructure:
+    "/profitability",
+    "/finance-reports",
+    "/finance-dashboard",
+    "/finance-export",
   ],
   "Documents": [
     "/documents",
