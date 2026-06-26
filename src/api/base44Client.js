@@ -444,6 +444,22 @@ const FUNCTION_ROUTES = {
     }),
   },
 
+  // run_collections_automation() — daily overdue->collection_case sweep. Restores
+  // the deleted Base44 `collectionsAutomation`
+  // (base44/functions/collectionsAutomation/entry.ts, removed in 9877260). Postgres
+  // SECURITY DEFINER RPC; see src/database/migration-collections-automation.sql.
+  // Takes no args. Creates one active case per resident with overdue invoices
+  // (resident-summed balance, oldest computed due date, worst aging bucket, ported
+  // priority) and refreshes ONLY rollup fields on an existing active case without
+  // touching human-worked fields. No dry-run param — the run is non-destructive
+  // (no deletes, no auto-close, never overwrites collector/follow-up/attempt data).
+  // Returns jsonb { success, as_of_date, residents_evaluated, invoices_considered,
+  // cases_created, cases_updated, ran_at } unchanged via { data }. NOT scheduled yet.
+  collectionsAutomation: {
+    rpc: 'run_collections_automation',
+    args: () => ({}),
+  },
+
   // ingest_bank_transactions(p_bank_account_id uuid, p_rows jsonb,
   //   p_statement_month text, p_dry_run boolean). Call sites import ONE row per
   //   invocation, so the single transaction is wrapped into a 1-element array.

@@ -9,15 +9,13 @@ import { isCollectibleInvoice } from "@/lib/collectionsPredicate";
  * sum is 0, also close the case (CollectionCase.status → "closed" +
  * last_activity_at = now).
  *
- * Why this is needed: CollectionCase.balance_due is denormalized and set
- * ONLY at case creation by collectionsAutomation/entry.ts:143. Subsequent
- * runs of that function update priority but never refresh balance_due
- * (see lines 158–177 of collectionsAutomation). So without this sync, a
- * posted payment leaves the case-list showing yesterday's number forever.
- * Equally important, collectionsAutomation does NOT auto-close zero-
- * balance cases — line 119 skips them when CREATING new cases for a
- * resident, but existing cases sit open until manually closed. This
- * helper handles both.
+ * Why this is needed: CollectionCase.balance_due is denormalized. The
+ * run_collections_automation() RPC (the restored collections sweep) refreshes
+ * it, but only on its own daily/on-demand run — so between runs a freshly
+ * posted payment would leave the case-list showing the old number until the
+ * next sweep. This helper updates it instantly. Equally important, the sweep
+ * deliberately does NOT auto-close zero-balance cases; this helper does, so a
+ * fully-paid resident's case closes the moment the payment posts.
  *
  * Source of truth (matches CollectionCaseInvoiceList.jsx and the
  * FinanceReports overdue-invoices filter): AccountingInvoice rows where

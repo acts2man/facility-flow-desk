@@ -471,11 +471,11 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       }
 
       // Sync the denormalized CollectionCase.balance_due so the Collections
-      // Workspace reflects the new state. collectionsAutomation does not refresh
-      // balance_due on subsequent runs (only sets it on case creation), so
-      // without this call the worklist would stay stale until the operator
-      // manually edited the case. Auto-closes the case when balance hits zero.
-      // Wrapped: a sync failure never rolls back the payment.
+      // Workspace reflects the new state instantly. The run_collections_automation
+      // RPC refreshes balance_due, but only on its daily/on-demand run — so without
+      // this call the worklist would stay stale until the next sweep. Auto-closes
+      // the case when balance hits zero (the sweep does not). Wrapped: a sync
+      // failure never rolls back the payment.
       let collectionSync = null;
       try {
         collectionSync = await syncCollectionBalanceFromInvoices(residentId);
