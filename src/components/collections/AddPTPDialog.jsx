@@ -29,8 +29,9 @@ import { AlertTriangle, CheckCircle2 } from "lucide-react";
  *     confirm dialog gates the write.
  *   - Save creates one PromiseToPay row per checked invoice, all sharing
  *     one promise_group_id (UUID). The PTPs tab groups by that field.
- *     collectionsAutomation continues to operate per-row (kept/broken/partial
- *     status flips happen independently on each row).
+ *     Per-row kept/broken/partial status is derived in report logic; the old
+ *     collectionsAutomation backend status flip was not ported into the
+ *     restored run_collections_automation RPC (case creation/rollup only).
  *
  * No edit mode — clicking "Add PTP" always opens a fresh create flow. Edit /
  * void of existing promises is a separate future PR (tracked).

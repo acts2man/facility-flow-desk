@@ -13,11 +13,12 @@ import { ChevronDown, ChevronRight, DollarSign } from "lucide-react";
  * row promises that pre-date the group_id schema render as their own one-
  * element groups so the display doesn't regress.
  *
- * collectionsAutomation continues to flip kept/broken/partial status PER
- * ROW (see base44/functions/collectionsAutomation/entry.ts:207, 215 — the
- * per-PTP updates are unchanged by this PR). When some rows in a group are
- * kept while others are broken, the group header surfaces "X of N kept"
- * instead of a single status badge.
+ * PromiseToPay kept/broken/partial status is derived for display in report
+ * logic; the backend job that PERSISTED per-row status (part of the deleted
+ * collectionsAutomation) was not carried into the restored
+ * run_collections_automation RPC, which is scoped to collection_case creation
+ * and rollup only. When some rows in a group are kept while others are broken,
+ * the group header surfaces "X of N kept" instead of a single status badge.
  *
  * Invoice numbers in the expanded view come from the shared
  * ["accounting-invoices", "by-resident", residentId, "for-collections"]

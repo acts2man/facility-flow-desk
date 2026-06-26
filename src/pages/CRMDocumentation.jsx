@@ -474,10 +474,15 @@ Collections Workflow
 1. Overdue invoices surface in Finance Reports
 2. Staff creates a CollectionCase for a resident
 3. CollectionEffort records are logged (phone call, email, letter, etc.)
-4. PromiseToPay records commitments. System auto-computes if promise was kept or broken.
+4. PromiseToPay records commitments. Kept/broken status is computed in report
+   logic at read time; the backend job that persisted that status (part of the
+   deleted collectionsAutomation) has not yet been re-ported.
 5. Follow-up dates tracked. Overdue follow-ups flagged in red.
-6. collectionsAutomation and collectionsFollowUpReminder are scheduled automations
-7. brokenPTPAlert fires when a promise date passes without payment
+6. run_collections_automation() (Postgres RPC, routed as collectionsAutomation)
+   scans overdue invoices and creates/updates one collection_case per resident.
+   Restored from the deleted Base44 function; currently run on demand, NOT yet
+   scheduled. collectionsFollowUpReminder has not yet been re-ported.
+7. brokenPTPAlert (broken-promise alerts) has not yet been re-ported to Supabase.
 
 PTP Status Computation Logic
 ------------------------------
@@ -888,7 +893,8 @@ Document Generation:
   generateInvoiceDocument, generateStatementDocument, emailStatement, logStatementEmail
 
 Collections / Finance:
-  collectionsAutomation, collectionsFollowUpReminder, brokenPTPAlert,
+  collectionsAutomation (restored as Postgres RPC run_collections_automation),
+  collectionsFollowUpReminder, brokenPTPAlert,
   getAccountsReceivableReport, getRevenueByFacilityReport, getRevenueByPayerReport,
   getRevenueByPeriodReport, reconcileInvoiceStatuses, matchInvoiceToTransaction,
   calculateBudgetVariance, checkBudgetAlerts, migrateBillingCredits
