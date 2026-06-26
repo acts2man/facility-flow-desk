@@ -89,6 +89,7 @@ import BackfillPlanning from '@/pages/BackfillPlanning';
 import ResidentTransfers from '@/pages/ResidentTransfers';
 import Transactions from '@/pages/Transactions';
 import ExpenseCoding from '@/pages/ExpenseCoding';
+import BankActivityHub from '@/pages/BankActivityHub';
 import ReceiptsReview from '@/pages/ReceiptsReview';
 import MobileExpenseCoding from '@/pages/MobileExpenseCoding';
 import MobilePendingApprovals from '@/pages/MobilePendingApprovals';
@@ -382,6 +383,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/backfill" element={<BackfillPlanning />} />
         <Route path="/transfers" element={<ResidentTransfers />} />
         <Route path="/transactions" element={<Transactions />} />
+        <Route path="/bank-activity" element={<BankActivityHub />} />
         <Route
           path="/expense-coding"
           element={<ResponsiveContainer mobileView={<MobileExpenseCoding />} desktopView={<ExpenseCoding />} />}

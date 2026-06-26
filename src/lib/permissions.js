@@ -191,6 +191,7 @@ export const ROLE_NAV_ACCESS = {
     "/payer-aliases",
     "/invoice-automation",
     "/transactions",
+    "/bank-activity",
     "/transaction-reconciliation",
     "/expense-coding",
     "/coded-transactions",
@@ -290,6 +291,7 @@ export const ROLE_NAV_ACCESS = {
     "/profitability",
     "/bank-accounts",
     "/bank-connections",
+    "/bank-activity",
     "/deposit-matching",
     "/daily-operations",
     "/reports",
@@ -410,6 +412,7 @@ const TAB_ACCESS_PATHS = {
     "/transactions",
   ],
   "Bank Activity": [
+    "/bank-activity",
     "/bank-import",
     "/expense-coding",
     "/deposit-matching",

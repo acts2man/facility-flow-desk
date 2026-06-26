@@ -67,6 +67,7 @@ export const SEARCHABLE_PAGES = [
   { label: "Invoices & Payments", path: "/transactions", section: "Billing", keywords: ["invoices", "payments", "transactions", "bank transactions"] },
 
   // ── Bank Activity (Money Out + Reconciliation) ─────────────────────────────
+  { label: "Bank Activity Overview", path: "/bank-activity", section: "Bank Activity", keywords: ["bank activity", "overview", "command center", "hub", "bank dashboard"] },
   { label: "Import Bank CSV", path: "/bank-import", section: "Bank Activity", keywords: ["bank import", "csv import"] },
   { label: "Expense Coding", path: "/expense-coding", section: "Bank Activity", keywords: ["coding", "expenses"] },
   { label: "Deposit Matching", path: "/deposit-matching", section: "Bank Activity", keywords: ["deposit", "deposits", "match deposit", "receipts", "incoming payment", "apply deposit", "cash receipt"] },

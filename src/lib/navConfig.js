@@ -20,7 +20,7 @@ import {
   MapPin, Bed, Briefcase, AlertTriangle, AlertOctagon, Receipt, TrendingUp, Settings,
   UserCheck, Home, ArrowLeftRight, ArrowDownToLine, Shield, LinkIcon, Zap,
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
-  Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen,
+  Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
 } from "lucide-react";
 import { canAccess, canAccessSecurity } from "@/lib/permissions";
 
@@ -85,7 +85,9 @@ export const ALL_NAV_ITEMS = [
   { group: "Billing", label: "Invoices & Payments",    path: "/transactions",            icon: Receipt },
 
   // ── Bank Activity (Money Out + Reconciliation) ──────────────────────────────
-  // Phase 1B: a Bank Activity "Overview" hub page will slot in at the top here.
+  // Overview is the command-center hub (Phase 1B): a normal nav item (NOT a
+  // clickable group header), pinned first in the group.
+  { group: "Bank Activity", label: "Overview",              path: "/bank-activity",              icon: LayoutGrid },
   { group: "Bank Activity", label: "Import Bank CSV",        path: "/bank-import",                icon: Upload },
   { group: "Bank Activity", label: "Expense Coding",         path: "/expense-coding",             icon: DollarSign },
   { group: "Bank Activity", label: "Deposit Matching",       path: "/deposit-matching",           icon: ArrowDownToLine },
