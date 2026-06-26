@@ -14,11 +14,11 @@
  *     -> FUNCTION_ROUTES.createInvoicePaymentLink = { edge: "createInvoicePaymentLink" }
  *     -> supabase.functions.invoke("createInvoicePaymentLink", { body: { invoice_id } })
  *
- * The SAME Stripe-link logic is also INLINED in the processInvoiceDelivery edge
- * function (this codebase deliberately avoids inter-function calls — each edge
+ * The SAME Stripe-link logic will also be INLINED into the live
+ * processInvoiceDelivery email builder when its real (deployed-only) source is
+ * provided — this codebase deliberately avoids inter-function calls (each edge
  * function is self-contained and separately deployed). If you change the Stripe
- * calls here, mirror the change in
- * supabase/functions/processInvoiceDelivery/index.ts (search "STRIPE PAY LINK").
+ * calls here, mirror them into that function's "Pay Online" button block.
  *
  * GRACEFUL NO-OP: an LLC with no stripe_connect_account_id (14 of 15 today)
  * returns { skipped: true, reason: 'no_connect_account' } and writes nothing.

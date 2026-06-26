@@ -403,16 +403,12 @@ const FUNCTION_ROUTES = {
   // idempotent (reuses the link while stripe_link_amount still equals balance).
   // The CRM stays the source of truth — this only creates the pay rail; it does
   // NOT send mail and does NOT mark anything paid (that's the webhook lane).
+  // The "Pay Online" email-button edit lives in processInvoiceDelivery, whose
+  // live source is deployed-only (not tracked in this repo). It is intentionally
+  // NOT routed/edited here yet — the same inlined Stripe call + button will be
+  // added directly to the real deployed source once it is provided, so nothing
+  // risks clobbering live invoice delivery on a future edge deploy.
   createInvoicePaymentLink: { edge: "createInvoicePaymentLink" },
-
-  // processInvoiceDelivery — generates the invoice PDF, ensures a current Stripe
-  // pay link exists (inline, graceful no-op without a connected account), and
-  // emails the invoice via Resend with a "Pay Online" button near the amount
-  // due. Routed to a Supabase EDGE function (network: Stripe + Resend). Reads
-  // { invoice_id, delivery_email? } directly. NOTE: this file's edge source is a
-  // reconstruction from git history and must be reconciled with the live
-  // deployed function before deploy — see supabase/functions/processInvoiceDelivery/index.ts.
-  processInvoiceDelivery: { edge: "processInvoiceDelivery" },
 
   // fire_activation_incomplete_alert(p_resident_id uuid, p_resident_name text)
   //   returns jsonb. Call site (ActivationWizard) passes { resident_id,
