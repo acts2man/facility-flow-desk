@@ -18,7 +18,9 @@ import {
 import { useToast } from "@/components/ui/use-toast";
 import {
   Plus, RefreshCw, Search, ShieldAlert, AlertCircle, Ban, ChevronDown,
+  Link2, CheckCircle2, AlertTriangle, ArrowRight,
 } from "lucide-react";
+import { findCheckClearingMatches, clearCheck } from "@/lib/checkClearingMatch";
 
 const STATUS_LABEL = {
   outstanding: "Outstanding",
@@ -137,6 +139,7 @@ export default function CheckRegister() {
   const { user, functionalRole } = useAuth();
   const allowed = canAccess(functionalRole, user?.role, "/check-register");
 
+  const [view, setView] = useState("register"); // "register" | "suggested"
   const [statusFilter, setStatusFilter] = useState("outstanding");
   const [bankAccountFilter, setBankAccountFilter] = useState("all");
   const [vendorSearch, setVendorSearch] = useState("");
@@ -238,6 +241,34 @@ export default function CheckRegister() {
         </div>
       </div>
 
+      <div className="flex gap-1 mb-4 border-b">
+        <button
+          onClick={() => setView("register")}
+          className={`px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
+            view === "register"
+              ? "border-primary text-foreground"
+              : "border-transparent text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          Register
+        </button>
+        <button
+          onClick={() => setView("suggested")}
+          className={`px-3 py-2 text-sm font-medium border-b-2 -mb-px transition-colors inline-flex items-center gap-1.5 ${
+            view === "suggested"
+              ? "border-primary text-foreground"
+              : "border-transparent text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <Link2 className="w-3.5 h-3.5" /> Suggested clears
+        </button>
+      </div>
+
+      {view === "suggested" && (
+        <SuggestedClearsPanel vendorById={vendorById} bankAccountById={bankAccountById} />
+      )}
+
+      {view === "register" && (<>
       <Card className="mb-4">
         <CardContent className="pt-6">
           <div className="flex flex-wrap items-center gap-3">
@@ -351,6 +382,7 @@ export default function CheckRegister() {
           )}
         </CardContent>
       </Card>
+      </>)}
 
       {addOpen && (
         <AddCheckDialog
@@ -372,6 +404,182 @@ export default function CheckRegister() {
         />
       )}
     </div>
+  );
+}
+
+/**
+ * Suggested clears — matches outstanding checks to cleared bank debits and lets
+ * the user confirm each (or bulk-confirm the unambiguous ones). Suggest-then-
+ * confirm only: NEVER auto-clears. Clearing is status-only (see
+ * src/lib/checkClearingMatch.js) — no allocation, no reconcile, no coding.
+ */
+function SuggestedClearsPanel({ vendorById, bankAccountById }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [clearingId, setClearingId] = useState(null);
+  const [bulkRunning, setBulkRunning] = useState(false);
+
+  const { data: matches = [], isLoading, refetch } = useQuery({
+    queryKey: ["check-clearing-matches"],
+    queryFn: findCheckClearingMatches,
+  });
+
+  const exactMatches = useMemo(() => matches.filter(m => m.confidence === "exact"), [matches]);
+
+  const invalidate = () => {
+    qc.invalidateQueries({ queryKey: ["check-clearing-matches"] });
+    qc.invalidateQueries({ queryKey: ["check-register-all"] });
+  };
+
+  const handleClear = async (entryId, txId) => {
+    setClearingId(entryId);
+    try {
+      const res = await clearCheck(entryId, txId);
+      if (res.ok) {
+        toast({ title: "Check cleared" });
+      } else if (res.error === "already_cleared") {
+        toast({ title: "Already cleared elsewhere", description: "Refreshing suggestions.", variant: "destructive" });
+      } else {
+        toast({ title: "Clear failed", description: res.error, variant: "destructive" });
+      }
+    } catch (err) {
+      toast({ title: "Clear failed", description: err.message, variant: "destructive" });
+    } finally {
+      setClearingId(null);
+      invalidate();
+    }
+  };
+
+  const handleClearAllExact = async () => {
+    if (exactMatches.length === 0) return;
+    setBulkRunning(true);
+    let cleared = 0;
+    try {
+      // Sequential — keeps the race guard in clearCheck meaningful and avoids
+      // hammering the adapter. Each is best-effort; a single failure doesn't
+      // abort the batch.
+      for (const m of exactMatches) {
+        const res = await clearCheck(m.check_register_entry.id, m.bank_transaction.id).catch(() => ({ ok: false }));
+        if (res.ok) cleared += 1;
+      }
+      toast({ title: `Cleared ${cleared} check${cleared === 1 ? "" : "es"}` });
+    } finally {
+      setBulkRunning(false);
+      invalidate();
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between">
+        <div>
+          <CardTitle className="text-base flex items-center gap-2">
+            <Link2 className="w-4 h-4" /> Suggested clears
+          </CardTitle>
+          <p className="text-xs text-muted-foreground mt-1">
+            Outstanding checks matched to a cleared bank debit by account + check # + amount. Clearing is status-only — it never codes or reconciles the bank row.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => refetch()} className="gap-1.5">
+            <RefreshCw className="w-3.5 h-3.5" /> Rescan
+          </Button>
+          <Button
+            size="sm"
+            onClick={handleClearAllExact}
+            disabled={exactMatches.length === 0 || bulkRunning}
+            className="gap-1.5"
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            {bulkRunning ? "Clearing…" : `Clear all exact (${exactMatches.length})`}
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent className="p-0">
+        {matches.length === 0 ? (
+          <div className="text-center py-12 text-sm text-muted-foreground">
+            <AlertCircle className="w-6 h-6 mx-auto mb-2 opacity-50" />
+            {isLoading ? "Scanning…" : "No outstanding checks match a cleared bank debit right now."}
+          </div>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>#</TableHead>
+                <TableHead>Payee</TableHead>
+                <TableHead className="text-right">Amount</TableHead>
+                <TableHead>Check date</TableHead>
+                <TableHead>Bank Account</TableHead>
+                <TableHead>Matched bank debit</TableHead>
+                <TableHead>Match</TableHead>
+                <TableHead className="w-28" />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {matches.map(({ check_register_entry: e, bank_transaction: bt, confidence }) => {
+                const v = vendorById[e.vendor_id];
+                const b = bankAccountById[e.bank_account_id];
+                const busy = clearingId === e.id;
+                return (
+                  <TableRow key={`${e.id}-${bt.id}`}>
+                    <TableCell className="font-mono text-xs">{e.check_number}</TableCell>
+                    <TableCell>
+                      <div className="font-medium text-sm">{v?.display_name || "—"}</div>
+                      {e.memo && <div className="text-xs text-muted-foreground">{e.memo}</div>}
+                    </TableCell>
+                    <TableCell className="text-right text-sm">{fmtMoney(e.amount)}</TableCell>
+                    <TableCell className="text-sm">
+                      {e.check_date ? format(parseISO(e.check_date), "MMM d, yyyy") : "—"}
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      {b ? <>{b.account_name} {b.last_four ? <span className="font-mono text-muted-foreground">••{b.last_four}</span> : null}</> : "—"}
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      <div className="flex items-center gap-1.5 text-muted-foreground">
+                        <ArrowRight className="w-3 h-3 shrink-0" />
+                        <div>
+                          <div className="text-foreground">
+                            {bt.transaction_date ? format(parseISO(bt.transaction_date), "MMM d, yyyy") : "—"} · {fmtMoney(Math.abs(bt.amount))}
+                          </div>
+                          {bt.description && <div className="max-w-xs truncate">{bt.description}</div>}
+                        </div>
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      {confidence === "exact" ? (
+                        <Badge variant="outline" className="text-[10px] bg-emerald-50 text-emerald-700 border-emerald-200 gap-1">
+                          <CheckCircle2 className="w-3 h-3" /> Exact
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" className="text-[10px] bg-amber-50 text-amber-700 border-amber-200 gap-1">
+                          <AlertTriangle className="w-3 h-3" /> Needs review
+                        </Badge>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <Button
+                        variant={confidence === "exact" ? "default" : "outline"}
+                        size="sm"
+                        disabled={busy || bulkRunning}
+                        onClick={() => handleClear(e.id, bt.id)}
+                      >
+                        {busy ? "Clearing…" : "Confirm clear"}
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        )}
+        {matches.some(m => m.confidence === "ambiguous") && (
+          <div className="px-4 py-3 text-xs text-amber-700 border-t bg-amber-50/50 flex items-center gap-1.5">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            Some debits match more than one outstanding check (same account, number, and amount). Confirm those individually — they're excluded from "Clear all exact".
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
