@@ -203,7 +203,9 @@ export function exportMasterCareCSV(model) {
 }
 
 // ── Excel — two sheets, bold subtotal/total rows, tinted past-due rows ──────
-export function exportMasterCareXLSX(model) {
+// Builds the workbook object (shared by the download path and the email/base64
+// path) so the masked content is identical no matter how the file is delivered.
+export function buildMasterCareWorkbook(model) {
   const wb = XLSX.utils.book_new();
 
   // Sheet 1 — Summary (no LLC/owner/number anywhere).
@@ -292,13 +294,25 @@ export function exportMasterCareXLSX(model) {
   }
   XLSX.utils.book_append_sheet(wb, ws, "Outstanding Detail");
 
-  XLSX.writeFile(wb, `${baseFilename(model)}.xlsx`);
+  return wb;
+}
+
+export function exportMasterCareXLSX(model) {
+  XLSX.writeFile(buildMasterCareWorkbook(model), `${baseFilename(model)}.xlsx`);
+}
+
+// Base64 of the masked Excel workbook — for the email send path (edge function
+// attaches it). Same workbook the download produces.
+export function masterCareXLSXBase64(model) {
+  return XLSX.write(buildMasterCareWorkbook(model), { type: "base64", bookType: "xlsx" });
 }
 
 // ── PDF — header, KPI line, per-home sections, grand total, monthly table ───
 const PAST_DUE_FILL = [255, 241, 240]; // matches the on-screen / xlsx tint
 
-export function exportMasterCarePDF(model) {
+// Builds the jsPDF document (shared by the download path and the email/base64
+// path) so the masked content is identical no matter how the file is delivered.
+export function buildMasterCarePDFDoc(model) {
   const doc = new jsPDF({ orientation: "landscape" });
   const pageW = doc.internal.pageSize.getWidth();
   let y = 14;
@@ -415,5 +429,23 @@ export function exportMasterCarePDF(model) {
     tableWidth: pageW / 2,
   });
 
-  doc.save(`${baseFilename(model)}.pdf`);
+  return doc;
+}
+
+export function exportMasterCarePDF(model) {
+  buildMasterCarePDFDoc(model).save(`${baseFilename(model)}.pdf`);
+}
+
+// Base64 of the masked report PDF — for the email send path (edge function
+// attaches it). Same document the download produces; strip the data: URI prefix.
+export function masterCarePDFBase64(model) {
+  return buildMasterCarePDFDoc(model).output("datauristring").split(",")[1];
+}
+
+// Stable, dated filenames reused by both the download buttons and the email send.
+export function masterCarePDFFilename(model) {
+  return `${baseFilename(model)}.pdf`;
+}
+export function masterCareXLSXFilename(model) {
+  return `${baseFilename(model)}.xlsx`;
 }
