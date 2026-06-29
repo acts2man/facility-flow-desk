@@ -11,6 +11,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { useToast } from "@/components/ui/use-toast";
 import { format, addDays, parseISO } from "date-fns";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
+import { CANONICAL_TO_BILLING_TYPE } from "@/lib/billingProfileDefaults";
 import { supabase } from "@/lib/supabaseClient";
 import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { Paperclip, X, Plus, Trash2, AlertTriangle, FileText, Info } from "lucide-react";
@@ -397,6 +398,12 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
           payer_alias_id: selectedAlias.id,
           payer_type: "Other",
           rate_type: "monthly",
+          // Derive billing_type from the payer alias canonical, same mapping every
+          // other profile-creation path uses (mirrors the activate_resident SQL).
+          // Omitting it let it default to NULL, which the enforce_mc_recup_billing_type
+          // trigger rejects for MasterCare Recuperative and left other payers
+          // semantically wrong (NULL). Fallback mirrors the SQL `else` branch.
+          billing_type: CANONICAL_TO_BILLING_TYPE[selectedAlias.canonical] || "private_pay",
           rate_amount: Number.isFinite(rateAmount) && rateAmount > 0 ? rateAmount : 0,
           start_date: newProfileStart,
           end_date: newProfileEnd || undefined,
