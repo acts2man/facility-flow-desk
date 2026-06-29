@@ -2,7 +2,7 @@ import React, { useMemo, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { format, parseISO, differenceInCalendarDays } from "date-fns";
-import { Search, ArrowDownToLine, Building2, Loader2, Plus, X, Tag, Link2, Unlink, CheckCircle2 } from "lucide-react";
+import { Search, ArrowDownToLine, Building2, Loader2, Plus, X, Tag, Link2, Unlink, CheckCircle2, Layers } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,7 @@ import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import PostPaymentSplitDialog from "@/components/billing/PostPaymentSplitDialog";
+import MasterCareBatchDialog from "@/components/billing/MasterCareBatchDialog";
 import { isDepositTransaction, accountTypeOf } from "@/lib/financeUtils";
 
 function fmt(n) {
@@ -508,6 +509,8 @@ export default function DepositMatching() {
   const [codeDeposit, setCodeDeposit] = useState(null);
   // Reconcile flow: link a deposit to an ALREADY-POSTED payment.
   const [reconcileDeposit, setReconcileDeposit] = useState(null);
+  // MasterCare batch flow: apply one lump deposit across many payer invoices.
+  const [batchDeposit, setBatchDeposit] = useState(null);
 
   // Credit deposits in any of the three relevant states so resolved deposits stay
   // visible with their state (the hard-block affordance), not just the open ones.
@@ -623,6 +626,21 @@ export default function DepositMatching() {
   const onReconcileSuccess = () => {
     setReconcileDeposit(null);
     qc.invalidateQueries({ queryKey: ["bank-transactions"] });
+    qc.invalidateQueries({ queryKey: ["accounting-payments"] });
+  };
+
+  // MasterCare lump: skip the single-resident picker and open the batch dialog.
+  const startBatch = () => {
+    if (!matchDeposit) return;
+    setBatchDeposit(matchDeposit);
+    setMatchDeposit(null);
+    setResidentId("");
+  };
+  const closeBatch = () => setBatchDeposit(null);
+  const onBatchSuccess = () => {
+    setBatchDeposit(null);
+    qc.invalidateQueries({ queryKey: ["bank-transactions"] });
+    qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
     qc.invalidateQueries({ queryKey: ["accounting-payments"] });
   };
 
@@ -813,6 +831,16 @@ export default function DepositMatching() {
                   Next, allocate the full deposit across this resident's open invoices.
                 </p>
               </div>
+
+              <div className="border-t pt-3">
+                <p className="text-xs text-muted-foreground mb-2">
+                  Or, for a payer lump (e.g. one MasterCare ACH covering many residents):
+                </p>
+                <Button variant="outline" className="w-full justify-start gap-2" onClick={startBatch}>
+                  <Layers className="w-4 h-4 text-emerald-600" />
+                  Match across payer (MasterCare lump)
+                </Button>
+              </div>
             </div>
           )}
           <DialogFooter>
@@ -855,6 +883,20 @@ export default function DepositMatching() {
           llcLabel={llcLabel}
           onClose={closeReconcile}
           onSuccess={onReconcileSuccess}
+        />
+      )}
+
+      {/* MasterCare lump — apply one deposit across many payer invoices. */}
+      {batchDeposit && (
+        <MasterCareBatchDialog
+          open={!!batchDeposit}
+          onOpenChange={(o) => { if (!o) closeBatch(); }}
+          deposit={batchDeposit}
+          payerAliases={payerAliases}
+          facilityMap={facilityMap}
+          residentById={residentById}
+          llcLabel={llcLabel}
+          onSuccess={onBatchSuccess}
         />
       )}
     </div>
