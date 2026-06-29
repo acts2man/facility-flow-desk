@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
 import { Button } from "@/components/ui/button";
@@ -19,7 +20,7 @@ import { format } from "date-fns";
 import SSNField from "@/components/security/SSNField";
 import InsuranceWorkflowPanel from "@/components/insurance/InsuranceWorkflowPanel";
 import { statusLabel, relativeDays, TERMINAL_STATUSES } from "@/components/insurance/insuranceWorkflowConstants";
-import { canAccessSSN, hasPermission } from "@/lib/permissions";
+import { canAccessSSN, hasPermission, canVerifyInsuranceAddress } from "@/lib/permissions";
 
 const POLICY_OPTIONS = [
   "Anthem Blue Cross (Medi-Cal)",
@@ -48,6 +49,10 @@ export default function InsuranceTab({ residentId, resident }) {
   // app_manager, and platform admin). SSN reveal/edit is a separate gate below.
   const canManageInsurance = hasPermission(functionalRole, user?.role, "manage_insurance");
   const canViewSSN = canAccessSSN(functionalRole, user?.role);
+  // "Verify Mailing Address" is a narrower gate than manage_insurance: it also
+  // includes home_admin (who lacks manage_insurance), so it must be checked
+  // independently of canManageInsurance for the button to appear for that role.
+  const canVerifyAddress = canVerifyInsuranceAddress(functionalRole, user?.role);
   const qc = useQueryClient();
   const { toast } = useToast();
 
@@ -169,6 +174,26 @@ export default function InsuranceTab({ residentId, resident }) {
       setRenewDialog(null);
       setNewExpiryDate("");
       toast({ title: "Policy marked as renewed" });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
+  // Verify Mailing Address (Medi-Cal only). Single server-side RPC stamps
+  // address_verified_at / address_verified_by; the UI does NOT optimistically
+  // mark verified — it waits for { ok: true }, then refetches the policy.
+  const verifyAddressMutation = useMutation({
+    mutationFn: async (policy) => {
+      const { data, error } = await supabase.rpc("verify_insurance_address", {
+        p_policy_id: policy.id,
+        p_verified_by: user?.full_name || user?.email || "Unknown user",
+      });
+      if (error) throw new Error(error.message);
+      if (!data?.ok) throw new Error(data?.error || "Address verification failed.");
+      return data;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["insurance-policies", residentId] });
+      toast({ title: "Mailing address verified" });
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
@@ -362,6 +387,8 @@ export default function InsuranceTab({ residentId, resident }) {
       <div className="grid gap-4">
         {policies.map((policy) => {
           const wf = workflowByPolicy[policy.id];
+          // Verify Mailing Address + the verification status line are Medi-Cal-only.
+          const isMediCal = (policy.policy_name || "").includes("Medi-Cal");
           return (
             <Card key={policy.id} className="border">
               <CardHeader className="pb-2 flex flex-row items-start justify-between">
@@ -396,33 +423,52 @@ export default function InsuranceTab({ residentId, resident }) {
                     return null;
                   })()}
                 </div>
-                {canManageInsurance && (
+                {(canManageInsurance || (isMediCal && canVerifyAddress)) && (
                   <div className="flex gap-1 items-center">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-7 text-xs"
-                      onClick={() => handleOpenWorkflow(policy)}
-                      title={wf ? "Open workflow" : "Start workflow"}
-                    >
-                      <Workflow className="w-3 h-3 mr-1" />Workflow
-                    </Button>
-                    {policy.status !== "renewed" && (
+                    {canManageInsurance && (
+                      <>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-7 text-xs"
+                          onClick={() => handleOpenWorkflow(policy)}
+                          title={wf ? "Open workflow" : "Start workflow"}
+                        >
+                          <Workflow className="w-3 h-3 mr-1" />Workflow
+                        </Button>
+                        {policy.status !== "renewed" && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-7 text-xs text-emerald-700 border-emerald-300 hover:bg-emerald-50"
+                            onClick={() => { setRenewDialog(policy); setNewExpiryDate(""); }}
+                          >
+                            <RefreshCw className="w-3 h-3 mr-1" />Renew
+                          </Button>
+                        )}
+                      </>
+                    )}
+                    {isMediCal && canVerifyAddress && (
                       <Button
                         variant="outline"
                         size="sm"
-                        className="h-7 text-xs text-emerald-700 border-emerald-300 hover:bg-emerald-50"
-                        onClick={() => { setRenewDialog(policy); setNewExpiryDate(""); }}
+                        className="h-7 text-xs text-blue-700 border-blue-300 hover:bg-blue-50"
+                        onClick={() => verifyAddressMutation.mutate(policy)}
+                        disabled={verifyAddressMutation.isPending}
                       >
-                        <RefreshCw className="w-3 h-3 mr-1" />Renew
+                        <ShieldCheck className="w-3 h-3 mr-1" />Verify Mailing Address
                       </Button>
                     )}
-                    <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => handleEdit(policy)}>
-                      <Pencil className="w-3.5 h-3.5" />
-                    </Button>
-                    <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => deleteMutation.mutate(policy.id)}>
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </Button>
+                    {canManageInsurance && (
+                      <>
+                        <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => handleEdit(policy)}>
+                          <Pencil className="w-3.5 h-3.5" />
+                        </Button>
+                        <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => deleteMutation.mutate(policy.id)}>
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      </>
+                    )}
                   </div>
                 )}
               </CardHeader>
@@ -453,6 +499,22 @@ export default function InsuranceTab({ residentId, resident }) {
                     </div>
                   )}
                 </div>
+
+                {/* Mailing-address verification status — Medi-Cal only, read-only,
+                    visible to anyone who can see the card (not role-gated). */}
+                {isMediCal && (
+                  <div className="text-xs">
+                    {policy.address_verified_at ? (
+                      <p className="text-emerald-700 flex items-center gap-1">
+                        <ShieldCheck className="w-3 h-3" />
+                        Mailing address verified {format(new Date(policy.address_verified_at), "MMM d, yyyy")}
+                        {policy.address_verified_by ? ` by ${policy.address_verified_by}` : ""}
+                      </p>
+                    ) : (
+                      <p className="text-muted-foreground">Mailing address not yet verified</p>
+                    )}
+                  </div>
+                )}
 
                 {/* SSN row — RSC/Executive only, via shared SSNField */}
                 {canViewSSN && (
