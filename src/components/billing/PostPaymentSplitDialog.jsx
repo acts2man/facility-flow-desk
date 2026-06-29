@@ -12,7 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/use-toast";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { syncCollectionBalanceFromInvoices } from "@/lib/syncCollectionBalanceFromInvoices";
-import { deriveInvoiceStatus } from "@/lib/invoiceStatus";
+import { applyDepositAcrossInvoices, markDepositReconciled } from "@/lib/applyDepositAcrossInvoices";
 import { Loader2, DollarSign, AlertTriangle, CheckCircle2, Building2, Paperclip, Camera, X, FileImage, AlertCircle } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
 import CameraCapture from "./CameraCapture";
@@ -340,69 +340,39 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
         .filter(inv => parseFloat(allocations[inv.id]) > 0)
         .map(inv => ({ invoice: inv, amount: parseFloat(allocations[inv.id]) }));
 
-      const total = activeAllocations.length;
+      // Post one AccountingPayment per allocation via the shared helper — same
+      // writes as before (bank_transaction_id + shared reference on every row,
+      // invoice balance/status flip, billing audit). reconcileDeposit:false: this
+      // dialog owns the final flip below, AFTER any cash-on-account remainder, so
+      // the "all remainder, no invoice lines" case still reconciles the deposit.
+      const { payments: createdRows } = await applyDepositAcrossInvoices({
+        deposit: bankTransaction,
+        lines: activeAllocations,
+        method,
+        reference: referenceNumber,
+        paymentDate,
+        user,
+        notes,
+        attachmentUrls,
+        reconcileDeposit: false,
+      });
 
-      // Create one AccountingPayment per allocation
-      for (let i = 0; i < activeAllocations.length; i++) {
-        const { invoice, amount } = activeAllocations[i];
-
-        const payment = await base44.entities.AccountingPayment.create({
-          llc_id: invoice.llc_id,
-          facility_id: invoice.facility_id,
-          invoice_id: invoice.id,
-          resident_id: residentId,
-          customer_id: invoice.customer_id,
-          payer_alias_id: payerAliasId || invoice.payer_alias_id,
-          // Link to the originating bank deposit so the match is reversible and
-          // the deposit can be reconciled. Undefined for the manual flow.
-          bank_transaction_id: bankTransaction?.id || undefined,
-          amount,
-          payment_date: paymentDate,
-          method,
-          reference_number: referenceNumber || undefined,
-          status: "completed",
-          notes: total > 1
-            ? `Split payment ${i + 1} of ${total}${notes ? ` — ${notes}` : ""}${referenceNumber ? ` (Ref: ${referenceNumber})` : ""}`
-            : notes || undefined,
-          posted_by_email: user?.email,
-          attachment_urls: attachmentUrls.length > 0 ? attachmentUrls : undefined,
-        });
-
-        // Trigger undeposited funds alert for cash/check undeposited payments
-        if (method === "cash_check_undeposited") {
+      // Trigger undeposited funds alert for cash/check undeposited payments.
+      if (method === "cash_check_undeposited") {
+        for (const r of createdRows) {
           try {
             await base44.functions.invoke("triggerUnpositedFundsAlert", {
-              payment_id: payment.id,
-              llc_id: invoice.llc_id,
-              resident_id: residentId,
-              amount,
-              invoice_id: invoice.id,
-              facility_id: invoice.facility_id,
+              payment_id: r.id,
+              llc_id: r.invoice.llc_id,
+              resident_id: r.resident_id,
+              amount: r.amount,
+              invoice_id: r.invoice.id,
+              facility_id: r.invoice.facility_id,
             });
           } catch (alertErr) {
             console.warn("[PostPaymentSplitDialog] Undeposited funds alert failed (non-blocking):", alertErr.message);
           }
         }
-
-        // Update invoice balance. Use the shared deriveInvoiceStatus helper so
-        // this surface flips status identically to PostPaymentDialog /
-        // applyPaymentsToInvoice (keeps overdue/write_off/void handling consistent).
-        const newBalance = Math.max(0, (invoice.balance || 0) - amount);
-        const newStatus = deriveInvoiceStatus(newBalance, "payment", null, invoice.status);
-        await base44.entities.AccountingInvoice.update(invoice.id, {
-          balance: newBalance,
-          amount_paid: (invoice.amount_paid || 0) + amount,
-          status: newStatus,
-        });
-
-        await logBillingAudit({
-          resident_id: residentId,
-          entity_type: "Payment",
-          entity_id: invoice.id,
-          action: "payment_posted",
-          notes: `Payment of $${amount.toFixed(2)} via ${method}${referenceNumber ? ` (Ref: ${referenceNumber})` : ""} applied to invoice #${invoice.number} (split ${i + 1}/${total}). New balance: $${newBalance.toFixed(2)}.`,
-          performed_by: displayActor(user),
-        });
       }
 
       // Overpayment / no-allocation remainder → hold as an UNAPPLIED PAYMENT
@@ -461,13 +431,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       // it from the expense-coding queue (intended). has_matched_payments is the
       // queue-filter flag the reverse path (PaymentHistory) clears on un-match.
       if (isDepositMatch) {
-        await base44.entities.BankTransaction.update(bankTransaction.id, {
-          status: "reconciled",
-          reconciled: true,
-          reconciled_at: new Date().toISOString(),
-          reconciled_by_user_id: user?.id,
-          has_matched_payments: true,
-        });
+        await markDepositReconciled(bankTransaction.id, user);
       }
 
       // Sync the denormalized CollectionCase.balance_due so the Collections
