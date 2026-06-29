@@ -1,0 +1,3 @@
+# Raw dump is the splitter's input, not a committed artifact.
+# Paste it here, run `node _split.mjs`, then commit the per-function .sql files.
+_dump.sql
