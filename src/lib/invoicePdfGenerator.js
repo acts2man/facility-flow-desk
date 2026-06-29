@@ -189,7 +189,8 @@ export function buildInvoicePdfBase64({ invoice, facility, billingEntity, reside
     const periodDetail = parts.slice(1).join(" | ");
 
     const wrapped = pdf.splitTextToSize(mainLabel, descMaxWidth);
-    const rowH = Math.max(8, wrapped.length * 4.5 + (periodDetail ? 4 : 0) + 3);
+    const wrappedPeriod = periodDetail ? pdf.splitTextToSize(periodDetail, descMaxWidth) : [];
+    const rowH = Math.max(8, wrapped.length * 4.5 + wrappedPeriod.length * 4 + 3);
 
     // Alternating shading on even rows
     if (idx % 2 === 0) {
@@ -206,7 +207,7 @@ export function buildInvoicePdfBase64({ invoice, facility, billingEntity, reside
     if (periodDetail) {
       pdf.setFontSize(8);
       pdf.setTextColor(...LIGHT_GREY);
-      pdf.text(periodDetail, col1 + 2, textY + wrapped.length * 4.5);
+      pdf.text(wrappedPeriod, col1 + 2, textY + wrapped.length * 4.5);
       pdf.setTextColor(0, 0, 0);
       pdf.setFontSize(9);
     }
