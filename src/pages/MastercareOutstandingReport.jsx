@@ -3,12 +3,18 @@ import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/components/ui/use-toast";
 import {
   Download, Play, ChevronDown, ChevronRight, AlertTriangle, Inbox, Loader2,
+  Send, CheckCircle2,
 } from "lucide-react";
+import { format } from "date-fns";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
+} from "@/components/ui/dialog";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
@@ -22,7 +28,36 @@ import {
   exportMasterCareCSV,
   exportMasterCareXLSX,
   exportMasterCarePDF,
+  masterCarePDFBase64,
+  masterCareXLSXBase64,
+  masterCarePDFFilename,
+  masterCareXLSXFilename,
 } from "@/lib/mastercareExportModel";
+
+const MASTERCARE_DEFAULT_RECIPIENT = "billing@mastercareplan.com";
+
+// "MMM d, yyyy" from a 'YYYY-MM-DD' string without timezone drift (parse the
+// calendar parts directly — new Date('2026-06-29') is UTC midnight and can shift
+// a day in Pacific time).
+function formatDateOnly(value) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value || ""));
+  if (!m) return "";
+  return format(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])), "MMM d, yyyy");
+}
+
+// Friendly timestamp for the "Sent by … · <when>" banner.
+function formatSentAt(value) {
+  if (!value) return "";
+  const ts = String(value).endsWith("Z") || String(value).includes("+") ? value : `${value}Z`;
+  try {
+    return new Date(ts).toLocaleString("en-US", {
+      timeZone: "America/Los_Angeles",
+      month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit",
+    });
+  } catch {
+    return String(value);
+  }
+}
 
 // ── Filter option definitions (label + RPC value) ────────────────────────────
 const SOURCE_OPTIONS = [
@@ -151,6 +186,14 @@ export default function MastercareOutstandingReport() {
   const [hasRun, setHasRun] = useState(false);
   const [collapsed, setCollapsed] = useState({}); // group key -> true when collapsed
 
+  // ── Dispatch banner + send-to-MasterCare state ─────────────────────────────
+  const [latestDispatch, setLatestDispatch] = useState(null);  // newest row (drives banner)
+  const [readyDispatch, setReadyDispatch] = useState(null);    // latest 'ready' row (drives dispatch_id)
+  const [sendOpen, setSendOpen] = useState(false);
+  const [sendRecipient, setSendRecipient] = useState(MASTERCARE_DEFAULT_RECIPIENT);
+  const [sendTestToSelf, setSendTestToSelf] = useState(false);
+  const [sending, setSending] = useState(false);
+
   const reportYear = new Date().getFullYear();
 
   const runReport = useCallback(async () => {
@@ -237,6 +280,113 @@ export default function MastercareOutstandingReport() {
     }
   };
 
+  // ── Dispatch banner / accountability ────────────────────────────────────────
+  // Latest row drives the banner; latest 'ready' row supplies dispatch_id for the
+  // send. Failure here is non-fatal — the report itself still renders.
+  const loadDispatch = useCallback(async () => {
+    try {
+      const [latestRes, readyRes] = await Promise.all([
+        supabase
+          .from("mastercare_report_dispatch")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(1),
+        supabase
+          .from("mastercare_report_dispatch")
+          .select("*")
+          .eq("status", "ready")
+          .order("week_of", { ascending: false, nullsFirst: false })
+          .order("created_at", { ascending: false })
+          .limit(1),
+      ]);
+      setLatestDispatch(Array.isArray(latestRes.data) ? latestRes.data[0] || null : null);
+      setReadyDispatch(Array.isArray(readyRes.data) ? readyRes.data[0] || null : null);
+    } catch (err) {
+      // Table may not exist yet (pre-migration) — keep the banner hidden quietly.
+      console.warn("[MastercareOutstandingReport] dispatch load failed:", err?.message || err);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadDispatch();
+  }, [loadDispatch]);
+
+  // ── Send to MasterCare ──────────────────────────────────────────────────────
+  // Generates the masked PDF + Excel client-side (same model the download buttons
+  // use), base64-encodes both, and hands them to the send-mastercare-report edge
+  // function. The edge function owns sandbox/test routing and the dispatch stamp.
+  const buildHtmlBody = useCallback(() => {
+    const collectedThisWeek = num(latestDispatch?.collected_this_week);
+    const collectedRow = latestDispatch?.collected_this_week != null
+      ? `<li>Collected this week: <b>${formatCurrency(collectedThisWeek)}</b></li>`
+      : "";
+    return (
+      `<p>Attached is the Sacramento Senior Care MasterCare Outstanding Report (PDF + Excel).</p>` +
+      `<ul>` +
+      `<li>Report date: <b>${formatDateOnly(exportModel.reportDate)}</b></li>` +
+      `<li>Total Owing: <b>${formatCurrency(totalOwing)}</b></li>` +
+      `<li>Total Past Due: <b>${formatCurrency(totalPastDue)}</b></li>` +
+      `<li>YTD Billed: <b>${formatCurrency(exportModel.ytd.billed)}</b></li>` +
+      `<li>YTD Collected: <b>${formatCurrency(exportModel.ytd.collected)}</b></li>` +
+      `<li>YTD Net: <b>${formatCurrency(exportModel.ytd.net)}</b></li>` +
+      collectedRow +
+      `</ul>` +
+      `<p>Figures exclude internal LLC/owner detail; invoices are grouped by home.</p>`
+    );
+  }, [exportModel, totalOwing, totalPastDue, latestDispatch]);
+
+  const handleSend = async () => {
+    const recipient = (sendRecipient || "").trim();
+    if (!sendTestToSelf && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
+      toast({ title: "Invalid recipient", description: "Please enter a valid email address.", variant: "destructive" });
+      return;
+    }
+    setSending(true);
+    try {
+      const pdf_base64 = masterCarePDFBase64(exportModel);
+      const xlsx_base64 = masterCareXLSXBase64(exportModel);
+      const subject = `Sacramento Senior Care — MasterCare Outstanding Report — ${formatDateOnly(exportModel.reportDate)}`;
+
+      const { data, error } = await supabase.functions.invoke("send-mastercare-report", {
+        body: {
+          recipient_email: recipient,
+          subject,
+          html_body: buildHtmlBody(),
+          pdf_base64,
+          pdf_filename: masterCarePDFFilename(exportModel),
+          xlsx_base64,
+          xlsx_filename: masterCareXLSXFilename(exportModel),
+          is_test_send: sendTestToSelf,
+          dispatch_id: readyDispatch?.id || null,
+        },
+      });
+      if (error) throw error;
+      if (!data?.ok) throw new Error(data?.error || "Send failed");
+
+      if (data.was_sandboxed) {
+        toast({
+          title: "Sandbox send",
+          description: `Redirected to ${data.redirected_to} (intended ${data.intended_recipient || recipient})`,
+        });
+      } else if (data.was_test) {
+        toast({ title: "Test sent to you", description: `Sent to ${data.redirected_to}` });
+      } else {
+        toast({ title: "Report sent", description: `Sent to ${data.intended_recipient || recipient}` });
+      }
+      setSendOpen(false);
+      setSendTestToSelf(false);
+      await loadDispatch();
+    } catch (err) {
+      toast({
+        title: "Send failed",
+        description: err?.message || "Could not send the MasterCare report.",
+        variant: "destructive",
+      });
+    } finally {
+      setSending(false);
+    }
+  };
+
   const showEmpty = hasRun && !loading && rows.length === 0;
   const isExternal = viewMode === "mastercare";
 
@@ -263,19 +413,61 @@ export default function MastercareOutstandingReport() {
         title="MasterCare Outstanding Report"
         description="Open MasterCare invoices with YTD billed-vs-collected pacing. Downloads always use the masked MasterCare (external) version."
       >
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="outline" className="gap-2" disabled={loading || rows.length === 0}>
-              <Download className="w-4 h-4" /> Download
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onClick={() => runExport(exportMasterCareCSV, "CSV")}>CSV</DropdownMenuItem>
-            <DropdownMenuItem onClick={() => runExport(exportMasterCareXLSX, "Excel")}>Excel (.xlsx)</DropdownMenuItem>
-            <DropdownMenuItem onClick={() => runExport(exportMasterCarePDF, "PDF")}>PDF</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <div className="flex items-center gap-2">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" className="gap-2" disabled={loading || rows.length === 0}>
+                <Download className="w-4 h-4" /> Download
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onClick={() => runExport(exportMasterCareCSV, "CSV")}>CSV</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => runExport(exportMasterCareXLSX, "Excel")}>Excel (.xlsx)</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => runExport(exportMasterCarePDF, "PDF")}>PDF</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Button
+            className="gap-2"
+            disabled={loading || rows.length === 0}
+            onClick={() => { setSendRecipient(MASTERCARE_DEFAULT_RECIPIENT); setSendTestToSelf(false); setSendOpen(true); }}
+          >
+            <Send className="w-4 h-4" /> Send to MasterCare
+          </Button>
+        </div>
       </PageHeader>
+
+      {/* Ready-to-send / sent accountability banner */}
+      {latestDispatch?.status === "ready" && (
+        <div className="flex items-start gap-2 rounded-md border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm text-blue-900">
+          <Send className="w-4 h-4 mt-0.5 shrink-0" />
+          <span>
+            <b>This week's MasterCare report is ready to send</b>
+            {latestDispatch.week_of ? <> (week of {formatDateOnly(latestDispatch.week_of)})</> : null}.
+            {latestDispatch.total_owing != null && (
+              <span className="text-blue-800">
+                {" "}Snapshot — Owing {formatCurrency(num(latestDispatch.total_owing))}
+                {latestDispatch.total_past_due != null && <> · Past Due {formatCurrency(num(latestDispatch.total_past_due))}</>}.
+              </span>
+            )}
+          </span>
+        </div>
+      )}
+      {latestDispatch?.status === "sent" && (
+        <div className="flex items-start gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-900">
+          <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
+          <span>
+            <b>Sent by {latestDispatch.sent_by_name || latestDispatch.sent_by_email || "—"}</b>
+            {latestDispatch.sent_at ? <> · {formatSentAt(latestDispatch.sent_at)}</> : null}
+            {latestDispatch.recipient_email ? <> · to {latestDispatch.recipient_email}</> : null}
+            {latestDispatch.total_owing != null && (
+              <span className="text-emerald-800">
+                {" "}Snapshot — Owing {formatCurrency(num(latestDispatch.total_owing))}
+                {latestDispatch.total_past_due != null && <> · Past Due {formatCurrency(num(latestDispatch.total_past_due))}</>}.
+              </span>
+            )}
+          </span>
+        </div>
+      )}
 
       {/* Controls */}
       <Card>
@@ -593,6 +785,51 @@ export default function MastercareOutstandingReport() {
           )}
         </CardContent>
       </Card>
+
+      {/* Send to MasterCare confirmation dialog */}
+      <Dialog open={sendOpen} onOpenChange={(v) => { if (!sending) setSendOpen(v); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Send MasterCare Outstanding Report</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 text-sm">
+            <p>Send this report to <strong>{MASTERCARE_DEFAULT_RECIPIENT}</strong>?</p>
+            <div>
+              <Label className="text-xs text-muted-foreground" htmlFor="mc-recipient">Recipient</Label>
+              <Input
+                id="mc-recipient"
+                type="email"
+                value={sendRecipient}
+                onChange={(e) => setSendRecipient(e.target.value)}
+                disabled={sendTestToSelf || sending}
+                className="mt-1"
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id="mc-test"
+                checked={sendTestToSelf}
+                onCheckedChange={(v) => setSendTestToSelf(v === true)}
+                disabled={sending}
+              />
+              <Label htmlFor="mc-test" className="text-sm font-normal cursor-pointer">
+                Send a test to myself first
+              </Label>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              The masked PDF and Excel (homes only — no LLC/owner detail or home numbers) are attached.
+              {sendTestToSelf && " A test goes only to you and does not mark this week's report as sent."}
+            </p>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSendOpen(false)} disabled={sending}>Cancel</Button>
+            <Button onClick={handleSend} disabled={sending} className="gap-2">
+              {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+              {sending ? "Sending…" : "Send Now"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
