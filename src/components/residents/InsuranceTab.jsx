@@ -62,6 +62,10 @@ export default function InsuranceTab({ residentId, resident }) {
   const [renewDialog, setRenewDialog] = useState(null);
   const [newExpiryDate, setNewExpiryDate] = useState("");
   const [activeWorkflow, setActiveWorkflow] = useState(null);  // { workflow, policy }
+  // Medi-Cal mailing-address confirmation dialog.
+  const [mailingDialog, setMailingDialog] = useState(null);    // the policy being confirmed (or null)
+  const [mailingSource, setMailingSource] = useState("home");  // "home" | "other"
+  const [mailingOther, setMailingOther] = useState("");
 
   const { data: policies = [], isLoading } = useQuery({
     queryKey: ["insurance-policies", residentId],
@@ -74,6 +78,17 @@ export default function InsuranceTab({ residentId, resident }) {
     queryFn: () => base44.entities.InsuranceWorkflow.filter({ resident_id: residentId }),
     enabled: !!residentId,
   });
+
+  // Resident's current home address, used to pre-fill the Medi-Cal mailing address
+  // ("Same as current home address"). Derived from the denormalized
+  // resident.assigned_facility_id → Facility.address (single full-address text field).
+  const facilityId = resident?.assigned_facility_id;
+  const { data: facility } = useQuery({
+    queryKey: ["facility", facilityId],
+    queryFn: () => base44.entities.Facility.filter({ id: facilityId }).then(r => r[0] || null),
+    enabled: !!facilityId,
+  });
+  const facilityAddress = facility?.address || "";
 
   // Coverage-lapse events (MasterCare coverage drop → re-establish). Open one =
   // status === "open"; drives the lapse banner + action button.
@@ -178,22 +193,32 @@ export default function InsuranceTab({ residentId, resident }) {
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
 
-  // Verify Mailing Address (Medi-Cal only). Single server-side RPC stamps
-  // address_verified_at / address_verified_by; the UI does NOT optimistically
-  // mark verified — it waits for { ok: true }, then refetches the policy.
-  const verifyAddressMutation = useMutation({
-    mutationFn: async (policy) => {
-      const { data, error } = await supabase.rpc("verify_insurance_address", {
+  // Save Medi-Cal Mailing Address (Medi-Cal only). The RSC confirms the home
+  // address or enters another one; the server-side RPC persists it and stamps
+  // address_verified_at / address_verified_by, which is what resolves the alert.
+  // The UI does NOT optimistically mark confirmed — only { ok: true } closes the
+  // dialog and refetches. { ok: false } (e.g. blank address) keeps it open and
+  // does NOT mark confirmed.
+  const saveMailingMutation = useMutation({
+    mutationFn: async ({ policy, source, address }) => {
+      const { data, error } = await supabase.rpc("save_insurance_mailing_address", {
         p_policy_id: policy.id,
-        p_verified_by: user?.full_name || user?.email || "Unknown user",
+        p_mailing_address: address,
+        p_source: source,
+        p_saved_by: user?.full_name || user?.email || "Unknown user",
       });
       if (error) throw new Error(error.message);
-      if (!data?.ok) throw new Error(data?.error || "Address verification failed.");
       return data;
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
+      if (!data?.ok) {
+        // Server rejected (e.g. blank address) — keep the dialog open, stay unconfirmed.
+        toast({ title: "Error", description: data?.error || "Could not save mailing address.", variant: "destructive" });
+        return;
+      }
       qc.invalidateQueries({ queryKey: ["insurance-policies", residentId] });
-      toast({ title: "Mailing address verified" });
+      setMailingDialog(null);
+      toast({ title: "Mailing address saved" });
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
@@ -274,6 +299,15 @@ export default function InsuranceTab({ residentId, resident }) {
       policy_id: policy.id,
       initialStatus: "renewal_not_started",
     });
+  };
+
+  const handleOpenMailing = (policy) => {
+    // Pre-seed from whatever was last saved: keep an explicit "other" address, else
+    // default to "Same as current home address".
+    const isOther = policy.mailing_address_source === "other";
+    setMailingSource(isOther ? "other" : "home");
+    setMailingOther(isOther ? (policy.mailing_address || "") : "");
+    setMailingDialog(policy);
   };
 
   if (isLoading) {
@@ -453,8 +487,7 @@ export default function InsuranceTab({ residentId, resident }) {
                         variant="outline"
                         size="sm"
                         className="h-7 text-xs text-blue-700 border-blue-300 hover:bg-blue-50"
-                        onClick={() => verifyAddressMutation.mutate(policy)}
-                        disabled={verifyAddressMutation.isPending}
+                        onClick={() => handleOpenMailing(policy)}
                       >
                         <ShieldCheck className="w-3 h-3 mr-1" />Verify Mailing Address
                       </Button>
@@ -500,18 +533,18 @@ export default function InsuranceTab({ residentId, resident }) {
                   )}
                 </div>
 
-                {/* Mailing-address verification status — Medi-Cal only, read-only,
+                {/* Medi-Cal mailing-address status — Medi-Cal only, read-only,
                     visible to anyone who can see the card (not role-gated). */}
                 {isMediCal && (
                   <div className="text-xs">
                     {policy.address_verified_at ? (
                       <p className="text-emerald-700 flex items-center gap-1">
                         <ShieldCheck className="w-3 h-3" />
-                        Mailing address verified {format(new Date(policy.address_verified_at), "MMM d, yyyy")}
+                        Medi-Cal mail sent to: {policy.mailing_address || "—"} — confirmed {format(new Date(policy.address_verified_at), "MMM d, yyyy")}
                         {policy.address_verified_by ? ` by ${policy.address_verified_by}` : ""}
                       </p>
                     ) : (
-                      <p className="text-muted-foreground">Mailing address not yet verified</p>
+                      <p className="text-muted-foreground">Mailing address not yet confirmed</p>
                     )}
                   </div>
                 )}
@@ -570,6 +603,64 @@ export default function InsuranceTab({ residentId, resident }) {
               disabled={!newExpiryDate || renewMutation.isPending}
             >
               {renewMutation.isPending ? "Saving..." : "Confirm Renewal"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Medi-Cal Mailing Address Dialog — confirm/enter where Medi-Cal mail goes.
+          Saving (not opening) is what stamps verification and resolves the alert. */}
+      <Dialog open={!!mailingDialog} onOpenChange={(v) => { if (!v) setMailingDialog(null); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Medi-Cal Mailing Address</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            <p className="text-sm text-muted-foreground">
+              Confirm where Medi-Cal mail should be sent for{" "}
+              <span className="font-medium text-foreground">{mailingDialog?.policy_name}</span>.
+            </p>
+            <div className="flex items-center gap-2">
+              <Switch
+                id="mailing-same-home"
+                checked={mailingSource === "home"}
+                onCheckedChange={(v) => setMailingSource(v ? "home" : "other")}
+              />
+              <Label htmlFor="mailing-same-home">Same as current home address</Label>
+            </div>
+            {mailingSource === "home" ? (
+              <div>
+                <Label className="text-xs text-muted-foreground">Current home address</Label>
+                <p className="mt-1 text-sm bg-muted/30 rounded p-2 min-h-[40px] whitespace-pre-wrap">
+                  {facilityAddress || "No facility address on file."}
+                </p>
+              </div>
+            ) : (
+              <div>
+                <Label>Mailing address *</Label>
+                <Textarea
+                  className="mt-1 min-h-[80px]"
+                  placeholder="Enter mailing address..."
+                  value={mailingOther}
+                  onChange={(e) => setMailingOther(e.target.value)}
+                />
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setMailingDialog(null)}>Cancel</Button>
+            <Button
+              onClick={() => saveMailingMutation.mutate({
+                policy: mailingDialog,
+                source: mailingSource,
+                address: mailingSource === "home" ? facilityAddress : mailingOther,
+              })}
+              disabled={
+                saveMailingMutation.isPending ||
+                (mailingSource === "home" ? !facilityAddress.trim() : !mailingOther.trim())
+              }
+            >
+              {saveMailingMutation.isPending ? "Saving..." : "Save Address"}
             </Button>
           </DialogFooter>
         </DialogContent>

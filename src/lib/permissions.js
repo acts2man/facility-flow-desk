@@ -650,10 +650,10 @@ export function canSwapBeds(functionalRole, platformRole) {
 /**
  * Source-of-truth predicate for the "Verify Mailing Address" action on Medi-Cal
  * insurance policy cards (resident Insurance tab). Only the roles that own
- * mailing-address verification may see the button and call the
- * verify_insurance_address RPC: resident_services_coordinator, accounting_manager,
+ * mailing-address confirmation may see the button and call the
+ * save_insurance_mailing_address RPC: resident_services_coordinator, accounting_manager,
  * and home_admin. Platform `admin` is a fallback for users not yet assigned a
- * functional role. The read-only verification status line is NOT gated by this —
+ * functional role. The read-only mailing-address status line is NOT gated by this —
  * it is visible to anyone who can see the card.
  *
  * @param {string|null|undefined} functionalRole
