@@ -30,6 +30,31 @@ export function cleanHomeName(name) {
   return String(name || "").replace(/^#\d+\s*/, "").trim() || "Unknown Home";
 }
 
+// Format a 'YYYY-MM-DD' date-only string as 'MM/DD/YYYY' by splitting the parts
+// directly. Do NOT route through `new Date(...)` — that interprets date-only
+// values as UTC midnight and shifts them by the local timezone (e.g. 2026-03-01
+// would render as 02/28). Returns "" for anything that isn't a YYYY-MM-DD string.
+function fmtPeriod(d) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d || ""));
+  return m ? `${m[2]}/${m[3]}/${m[1]}` : "";
+}
+
+// External/MasterCare memo normalization (DISPLAY ONLY — never written back).
+// - Blank or auto-generated boilerplate -> a clean "Billing for <start>-<end>"
+//   string (or "" when either period bound is missing — never print
+//   "Auto-generated").
+// - Any human-written note is preserved verbatim.
+export function normalizeExternalMemo(rawMemo, periodStart, periodEnd) {
+  const raw = String(rawMemo || "").trim();
+  if (raw === "" || raw.toLowerCase().startsWith("auto-generated")) {
+    const start = fmtPeriod(periodStart);
+    const end = fmtPeriod(periodEnd);
+    if (!start || !end) return "";
+    return `Billing for ${start}-${end}`;
+  }
+  return raw;
+}
+
 // Status label — mirrors the on-screen internal status, masking-safe (no entity
 // info). Single source of truth shared by preview + all exporters.
 export function maskedStatus(r) {
@@ -87,7 +112,7 @@ export function buildMasterCareExportModel(rows = [], ytd = null, monthly = [], 
       resident_name: res.resident_name,
       invoice_number: r.invoice_number || "",
       invoice_date: r.invoice_date || null,
-      memo: r.memo || "",
+      memo: normalizeExternalMemo(r.memo, r.period_start, r.period_end),
       total: num(r.total),
       paid: num(r.amount_paid),
       balance: bal,
