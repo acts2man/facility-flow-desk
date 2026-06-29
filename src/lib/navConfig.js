@@ -125,6 +125,7 @@ export const ALL_NAV_ITEMS = [
   // Renamed: "Finance Dashboard" → "Budget & Spending" (label only; route kept).
   { group: "Reports", label: "Profitability",         path: "/profitability",         icon: TrendingUp },
   { group: "Reports", label: "Financial Reports",     path: "/finance-reports",       icon: BarChart2 },
+  { group: "Reports", label: "MasterCare Outstanding Report", path: "/mastercare-outstanding", icon: BarChart2 },
   { group: "Reports", label: "Budget & Spending",     path: "/finance-dashboard",     icon: LayoutDashboard },
   { group: "Reports", label: "Report Center",         path: "/reports",               icon: BarChart2 },
   { group: "Reports", label: "Executive Overview",    path: "/executive-overview",    icon: LayoutDashboard },

@@ -164,6 +164,7 @@ import LLCFacilityExport from '@/pages/LLCFacilityExport';
 import PurgeTestResident from '@/pages/PurgeTestResident';
 import ExportDownload from '@/pages/ExportDownload';
 import IntercompanyTransfers from '@/pages/IntercompanyTransfers';
+import MastercareOutstandingReport from '@/pages/MastercareOutstandingReport';
 
 const AuthLoadErrorScreen = ({ message, onRetry }) => (
   <div className="fixed inset-0 flex items-center justify-center bg-background">
@@ -460,6 +461,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/purge-test-resident" element={<PurgeTestResident />} />
         <Route path="/export-download" element={<ExportDownload />} />
         <Route path="/intercompany-transfers" element={<IntercompanyTransfers />} />
+        <Route path="/mastercare-outstanding" element={<MastercareOutstandingReport />} />
       </Route>
       <Route path="*" element={<PageNotFound />} />
     </Routes>
