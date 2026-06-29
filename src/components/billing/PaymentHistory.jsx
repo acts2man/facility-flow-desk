@@ -4,13 +4,15 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { DollarSign, Trash2, Plus, Paperclip } from "lucide-react";
+import { DollarSign, Trash2, Plus, Paperclip, Pencil } from "lucide-react";
 import PayerFilterBar from "./PayerFilterBar";
 import { format, parseISO } from "date-fns";
 import { useToast } from "@/components/ui/use-toast";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import PostPaymentDialog from "./PostPaymentDialog";
 import PostPaymentSplitDialog from "./PostPaymentSplitDialog";
+import EditPaymentDialog from "./EditPaymentDialog";
+import VoidPaymentDialog from "./VoidPaymentDialog";
 
 const METHOD_LABELS = {
   check: "Check", ach: "ACH", wire: "Wire", credit_card: "Credit Card", cash: "Cash", other: "Other",
@@ -47,6 +49,9 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
   const [selectedInvoice, setSelectedInvoice] = useState(null);
   // Multi-invoice split dialog (header "Post Payment") — same as the Invoices tab.
   const [splitPaymentOpen, setSplitPaymentOpen] = useState(false);
+  // Slice 1: per-row edit (non-amount fields) and soft-void dialogs.
+  const [editPayment, setEditPayment] = useState(null);
+  const [voidPayment, setVoidPayment] = useState(null);
 
   const { data: payments = [], isLoading } = useQuery({
     queryKey: ["accounting-payments", "by-resident", residentId],
@@ -63,11 +68,30 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
     enabled: !!residentId,
   });
 
-  const deleteMutation = useMutation({
-    mutationFn: async (payment) => {
+  // Soft-void (Slice 1, Part B). This REPLACES the old hard-delete: instead of
+  // DELETEing the row we flip is_soft_deleted = true. Everything downstream —
+  // the invoice balance reversal AND the bank-deposit sibling handling — is the
+  // SAME logic the hard-delete used; the row is just retained for audit.
+  const voidMutation = useMutation({
+    mutationFn: async ({ payment, reason }) => {
       const user = await resolveCurrentActor(base44);
 
-      // Reverse the balance on the invoice if linked
+      // ── Bank-matched guard (NEW for the void path) ──────────────────────────
+      // If this payment is linked to a bank deposit that is still reconciled,
+      // REFUSE the void — do NOT auto-unreconcile. The operator must un-reconcile
+      // the deposit first (which clears bank_transaction_id on the payment), then
+      // void. A deposit is "reconciled" per reconcile_deposit_to_payment:
+      // status === 'reconciled' OR has_matched_payments === true.
+      if (payment.bank_transaction_id) {
+        const txns = await base44.entities.BankTransaction.filter({ id: payment.bank_transaction_id });
+        const txn = txns?.[0];
+        if (txn && (txn.has_matched_payments === true || txn.status === "reconciled")) {
+          throw new Error("This payment is matched to a bank deposit. Un-reconcile the deposit first, then void this payment.");
+        }
+      }
+
+      // Reverse the balance on the invoice if linked (UNCHANGED from the
+      // hard-delete path — do not alter this math).
       if (payment.invoice_id) {
         const inv = await base44.entities.AccountingInvoice.filter({ id: payment.invoice_id });
         if (inv && inv.length > 0) {
@@ -91,25 +115,37 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
         resident_id: residentId,
         entity_type: "Payment",
         entity_id: payment.id,
-        action: "payment_deleted",
-        notes: `Payment of $${payment.amount?.toFixed(2)} (${payment.method}) deleted. Balance reversed.`,
+        action: "payment_voided",
+        notes: `Payment of $${payment.amount?.toFixed(2)} (${payment.method}) voided. Balance reversed.${reason ? ` Reason: ${reason}` : ""}`,
         performed_by: displayActor(user),
       });
 
-      await base44.entities.AccountingPayment.delete(payment.id);
+      // Soft-void instead of hard delete. Only is_soft_deleted exists as a
+      // column on accounting_payment today (soft_deleted_at/by/reason do NOT
+      // exist — they appear nowhere in the schema/migrations/code), so the void
+      // metadata (timestamp, actor, reason) is appended into `notes` for audit.
+      const stamp = new Date().toISOString();
+      const voidNote = `[VOIDED ${stamp} by ${displayActor(user)}${reason ? `: ${reason}` : ""}]`;
+      const newNotes = payment.notes ? `${payment.notes}\n${voidNote}` : voidNote;
+      await base44.entities.AccountingPayment.update(payment.id, {
+        is_soft_deleted: true,
+        notes: newNotes,
+      });
 
       // Deposit-match reversal — exact inverse of the reconcile-on-post in
       // PostPaymentSplitDialog. A single bank deposit may have produced several
       // AccountingPayment rows (one per invoice + a cash-on-account remainder),
-      // all sharing this bank_transaction_id. Only when the LAST of them is
-      // deleted does the deposit become unmatched again, so check for surviving
-      // siblings BEFORE un-reconciling. If any remain, leave the deposit
-      // reconciled (has_matched_payments stays true).
+      // all sharing this bank_transaction_id. Only when the LAST live one is
+      // voided does the deposit become unmatched again, so check for surviving
+      // (non-voided) siblings BEFORE un-reconciling. Under soft-void the row is
+      // retained, so "surviving" means a sibling that is NOT this payment and is
+      // NOT itself soft-deleted — same intent as the hard-delete's row check.
       if (payment.bank_transaction_id) {
         const siblings = await base44.entities.AccountingPayment.filter({
           bank_transaction_id: payment.bank_transaction_id,
         });
-        if (!siblings || siblings.length === 0) {
+        const liveSiblings = (siblings || []).filter(s => s.id !== payment.id && !s.is_soft_deleted);
+        if (liveSiblings.length === 0) {
           await base44.entities.BankTransaction.update(payment.bank_transaction_id, {
             status: "pending_coding",
             reconciled: false,
@@ -120,19 +156,25 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
         }
       }
     },
-    onSuccess: (_data, payment) => {
+    onSuccess: (_data, { payment }) => {
       qc.invalidateQueries({ queryKey: ["accounting-payments"] });
       qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
       // Refresh bank-transaction queues if a deposit was (potentially) un-matched.
       if (payment?.bank_transaction_id) qc.invalidateQueries({ queryKey: ["bank-transactions"] });
-      toast({ title: "Payment deleted and balance reversed" });
+      setVoidPayment(null);
+      toast({ title: "Payment voided and balance reversed" });
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
 
+  // Soft-voided payments are retained in the DB for audit but must NOT show in
+  // the normal list. The entity adapter's filter() does NOT auto-exclude them
+  // (other reads filter client-side too — DepositMatching, useGlobalSearch), so
+  // drop them here before the payer filter.
+  const visiblePayments = payments.filter(p => !p.is_soft_deleted);
   const filteredPayments = payerFilter === "all"
-    ? payments
-    : payments.filter(p => p.payer_alias_id === payerFilter);
+    ? visiblePayments
+    : visiblePayments.filter(p => p.payer_alias_id === payerFilter);
 
   const totalPaid = filteredPayments.filter(p => p.status === "completed").reduce((s, p) => s + (p.amount || 0), 0);
 
@@ -224,18 +266,26 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                       </div>
                     )}
                   </div>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                    onClick={() => {
-                      if (window.confirm("Delete this payment? The invoice balance will be reversed.")) {
-                        deleteMutation.mutate(p);
-                      }
-                    }}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </Button>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                      title="Edit payment details"
+                      onClick={() => setEditPayment(p)}
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                      title="Void payment"
+                      onClick={() => setVoidPayment(p)}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </Button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -265,6 +315,27 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
         facilityMap={facilityMap}
         payerAliases={payerAliases}
       />
+
+      {/* Slice 1, Part A — edit non-amount fields. */}
+      {editPayment && (
+        <EditPaymentDialog
+          open={!!editPayment}
+          onOpenChange={(open) => { if (!open) setEditPayment(null); }}
+          payment={editPayment}
+          residentId={residentId}
+        />
+      )}
+
+      {/* Slice 1, Part B — soft-void with optional reason. */}
+      {voidPayment && (
+        <VoidPaymentDialog
+          open={!!voidPayment}
+          onOpenChange={(open) => { if (!open) setVoidPayment(null); }}
+          payment={voidPayment}
+          isPending={voidMutation.isPending}
+          onConfirm={(reason) => voidMutation.mutate({ payment: voidPayment, reason })}
+        />
+      )}
     </>
   );
 }
