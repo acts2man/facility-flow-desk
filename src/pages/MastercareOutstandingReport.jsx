@@ -1,8 +1,6 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import { useToast } from "@/components/ui/use-toast";
-import { format } from "date-fns";
-import * as XLSX from "xlsx";
 import {
   Download, Play, ChevronDown, ChevronRight, AlertTriangle, Inbox, Loader2,
 } from "lucide-react";
@@ -14,8 +12,17 @@ import { Badge } from "@/components/ui/badge";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import PageHeader from "@/components/PageHeader";
 import { formatCurrency, safeFormat } from "@/lib/financeUtils";
+import {
+  buildMasterCareExportModel,
+  exportMasterCareCSV,
+  exportMasterCareXLSX,
+  exportMasterCarePDF,
+} from "@/lib/mastercareExportModel";
 
 // ── Filter option definitions (label + RPC value) ────────────────────────────
 const SOURCE_OPTIONS = [
@@ -28,11 +35,26 @@ const PAYER_OPTIONS = [
   { value: "recuperative", label: "Recuperative" },
   { value: "long_term", label: "Long-Term" },
 ];
+const VIEW_OPTIONS = [
+  { value: "internal", label: "Internal" },
+  { value: "mastercare", label: "MasterCare (external)" },
+];
 
 const SOURCE_LABELS = Object.fromEntries(SOURCE_OPTIONS.map((o) => [o.value, o.label]));
 const PAYER_LABELS = Object.fromEntries(PAYER_OPTIONS.map((o) => [o.value, o.label]));
 
 const num = (v) => (typeof v === "number" ? v : Number(v) || 0);
+
+// Status pill styling — keyed by the human label (shared by internal + masked).
+const STATUS_CLASS = {
+  "Past Due": "bg-red-100 text-red-800 border-red-200",
+  "Due Soon": "bg-amber-100 text-amber-800 border-amber-200",
+  "No Due Date": "bg-gray-100 text-gray-600 border-gray-200",
+  "Current": "bg-green-100 text-green-800 border-green-200",
+};
+function StatusPill({ label }) {
+  return <Badge variant="outline" className={STATUS_CLASS[label] || ""}>{label}</Badge>;
+}
 
 // Segmented control built from plain buttons (matches the app's shadcn button look).
 function Segmented({ options, value, onChange, disabled }) {
@@ -57,7 +79,7 @@ function Segmented({ options, value, onChange, disabled }) {
   );
 }
 
-// Row status derivation — single source of truth shared by the table + export.
+// Internal-view row status (label + tint key). Internal view shows raw entity info.
 function rowStatus(r) {
   if (r.is_past_due) return { key: "past_due", label: "Past Due" };
   if (r.is_due_soon) return { key: "due_soon", label: "Due Soon" };
@@ -65,18 +87,7 @@ function rowStatus(r) {
   return { key: "current", label: "Current" };
 }
 
-function StatusBadge({ row }) {
-  const s = rowStatus(row);
-  const cls = {
-    past_due: "bg-red-100 text-red-800 border-red-200",
-    due_soon: "bg-amber-100 text-amber-800 border-amber-200",
-    no_due_date: "bg-gray-100 text-gray-600 border-gray-200",
-    current: "bg-green-100 text-green-800 border-green-200",
-  }[s.key];
-  return <Badge variant="outline" className={cls}>{s.label}</Badge>;
-}
-
-// Build the LLC -> Home -> Resident nested structure, preserving incoming order.
+// Internal grouping: LLC -> Home -> Resident, preserving incoming order.
 function groupRows(rows) {
   const llcs = [];
   const llcIndex = new Map();
@@ -131,13 +142,14 @@ export default function MastercareOutstandingReport() {
   const [source, setSource] = useState("all");
   const [payer, setPayer] = useState("all");
   const [dueSoonDays, setDueSoonDays] = useState(7);
+  const [viewMode, setViewMode] = useState("internal");
 
   const [loading, setLoading] = useState(false);
   const [rows, setRows] = useState([]);
   const [ytd, setYtd] = useState(null);
   const [monthly, setMonthly] = useState([]);
   const [hasRun, setHasRun] = useState(false);
-  const [collapsed, setCollapsed] = useState({}); // llc.key -> true when collapsed
+  const [collapsed, setCollapsed] = useState({}); // group key -> true when collapsed
 
   const reportYear = new Date().getFullYear();
 
@@ -199,136 +211,79 @@ export default function MastercareOutstandingReport() {
     return t;
   }, [monthly]);
 
-  const toggleLLC = (key) => setCollapsed((c) => ({ ...c, [key]: !c[key] }));
+  // Masked MasterCare model — drives BOTH the external preview and every export,
+  // so masking (no LLC/owner name, no home number, home-grouped) can't be bypassed.
+  const exportModel = useMemo(
+    () =>
+      buildMasterCareExportModel(rows, ytd, monthly, {
+        sourceLabel: SOURCE_LABELS[source],
+        payerLabel: PAYER_LABELS[payer],
+        dueSoonDays: Number(dueSoonDays) || 7,
+      }),
+    [rows, ytd, monthly, source, payer, dueSoonDays]
+  );
 
-  // ── Excel export ───────────────────────────────────────────────────────────
-  const handleExport = () => {
+  const toggleGroup = (key) => setCollapsed((c) => ({ ...c, [key]: !c[key] }));
+
+  const runExport = (fn, label) => {
     try {
-      const today = format(new Date(), "yyyy-MM-dd");
-      const wb = XLSX.utils.book_new();
-
-      // Sheet 1 — Summary
-      const summaryAoa = [
-        ["MasterCare Outstanding Report"],
-        ["Report Date", today],
-        ["Source Filter", SOURCE_LABELS[source]],
-        ["Payer Filter", PAYER_LABELS[payer]],
-        ["Due-Soon Window (days)", Number(dueSoonDays) || 7],
-        [],
-        ["Grand Total Owing", num(totalOwing)],
-        ["Grand Total Past Due", num(totalPastDue)],
-        [],
-        ["YTD Billed", num(ytd?.ytd_billed_total)],
-        ["YTD Collected", num(ytd?.ytd_collected_total)],
-        ["YTD Net", num(ytd?.ytd_net)],
-        [],
-        [`Monthly Billed vs Collected — ${reportYear}`],
-        ["Month", "Billed", "Collected", "Net"],
-        ...monthly.map((m) => [
-          m.month_label,
-          num(m.billed_total),
-          num(m.collected_total),
-          num(m.net_total),
-        ]),
-        ["Total", num(monthlyTotals.billed_total), num(monthlyTotals.collected_total), num(monthlyTotals.net_total)],
-      ];
-      const summaryWs = XLSX.utils.aoa_to_sheet(summaryAoa);
-      summaryWs["!cols"] = [{ wch: 30 }, { wch: 16 }, { wch: 16 }, { wch: 16 }];
-      XLSX.utils.book_append_sheet(wb, summaryWs, "Summary");
-
-      // Sheet 2 — Outstanding Detail
-      const header = [
-        "Date", "Invoice #", "Resident", "Home", "Memo",
-        "Total", "Paid", "Balance", "Due Date", "Days Past Due", "Status",
-      ];
-      const detailAoa = [header];
-      const pastDueRowIdx = []; // 0-based data rows to tint
-      const boldRowIdx = [];
-
-      const pushBlank = () => detailAoa.push([]);
-
-      for (const llc of grouped) {
-        boldRowIdx.push(detailAoa.length);
-        detailAoa.push([`LLC: ${llc.llc_name}`, "", "", "", "", "", "", num(llc.owing), "", "", `Past Due: ${formatCurrency(llc.pastDue)}`]);
-        for (const home of llc.homes) {
-          boldRowIdx.push(detailAoa.length);
-          detailAoa.push([`  Home: ${home.home_name}`, "", "", "", "", "", "", num(home.owing), "", "", ""]);
-          for (const res of home.residents) {
-            for (const r of res.invoices) {
-              if (r.is_past_due) pastDueRowIdx.push(detailAoa.length);
-              detailAoa.push([
-                safeFormat(r.invoice_date),
-                r.invoice_number || "",
-                r.resident_name || "",
-                r.home_name || "",
-                r.memo || "",
-                num(r.total),
-                num(r.amount_paid),
-                num(r.balance),
-                r.due_date ? safeFormat(r.due_date) : "",
-                r.days_past_due ?? "",
-                rowStatus(r).label,
-              ]);
-            }
-            boldRowIdx.push(detailAoa.length);
-            detailAoa.push([`    Total owing — ${res.resident_name}`, "", "", "", "", "", "", num(res.owing), "", "", ""]);
-          }
-        }
-        pushBlank();
-      }
-      boldRowIdx.push(detailAoa.length);
-      detailAoa.push(["GRAND TOTAL OWING", "", "", "", "", "", "", num(totalOwing), "", "", `Past Due: ${formatCurrency(totalPastDue)}`]);
-
-      const detailWs = XLSX.utils.aoa_to_sheet(detailAoa);
-      detailWs["!cols"] = [
-        { wch: 12 }, { wch: 18 }, { wch: 22 }, { wch: 22 }, { wch: 30 },
-        { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 12 },
-      ];
-      // Bold subtotal/total rows + tint past-due rows.
-      const range = XLSX.utils.decode_range(detailWs["!ref"]);
-      const boldSet = new Set(boldRowIdx);
-      const tintSet = new Set(pastDueRowIdx);
-      for (let R = range.s.r; R <= range.e.r; R++) {
-        const isBold = boldSet.has(R);
-        const isTint = tintSet.has(R);
-        if (!isBold && !isTint) continue;
-        for (let C = range.s.c; C <= range.e.c; C++) {
-          const addr = XLSX.utils.encode_cell({ r: R, c: C });
-          const cell = detailWs[addr];
-          if (!cell) continue;
-          cell.s = cell.s || {};
-          if (isBold) cell.s.font = { bold: true };
-          if (isTint) cell.s.fill = { patternType: "solid", fgColor: { rgb: "FFF1F0" } };
-        }
-      }
-      XLSX.utils.book_append_sheet(wb, detailWs, "Outstanding Detail");
-
-      XLSX.writeFile(wb, `MasterCare_Outstanding_${today}.xlsx`);
+      fn(exportModel);
     } catch (err) {
       toast({
         title: "Export failed",
-        description: err?.message || "Could not generate the Excel file.",
+        description: err?.message || `Could not generate the ${label} file.`,
         variant: "destructive",
       });
     }
   };
 
   const showEmpty = hasRun && !loading && rows.length === 0;
+  const isExternal = viewMode === "mastercare";
+
+  // Shared invoice-table header (Invoice Date … Status). Used by both views.
+  const InvoiceTableHead = (
+    <TableHeader>
+      <TableRow>
+        <TableHead className="w-[110px]">Invoice Date</TableHead>
+        <TableHead>Invoice #</TableHead>
+        <TableHead>Memo</TableHead>
+        <TableHead className="text-right">Total</TableHead>
+        <TableHead className="text-right">Paid</TableHead>
+        <TableHead className="text-right">Balance</TableHead>
+        <TableHead className="w-[110px]">Due Date</TableHead>
+        <TableHead className="text-right">Days Past Due</TableHead>
+        <TableHead>Status</TableHead>
+      </TableRow>
+    </TableHeader>
+  );
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="MasterCare Outstanding Report"
-        description="Open MasterCare invoices grouped by LLC, home, and resident, with YTD billed-vs-collected pacing."
+        description="Open MasterCare invoices with YTD billed-vs-collected pacing. Downloads always use the masked MasterCare (external) version."
       >
-        <Button onClick={handleExport} variant="outline" className="gap-2" disabled={loading || rows.length === 0}>
-          <Download className="w-4 h-4" /> Export to Excel
-        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="outline" className="gap-2" disabled={loading || rows.length === 0}>
+              <Download className="w-4 h-4" /> Download
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onClick={() => runExport(exportMasterCareCSV, "CSV")}>CSV</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => runExport(exportMasterCareXLSX, "Excel")}>Excel (.xlsx)</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => runExport(exportMasterCarePDF, "PDF")}>PDF</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </PageHeader>
 
       {/* Controls */}
       <Card>
         <CardContent className="p-4 flex flex-wrap items-end gap-6">
+          <div className="space-y-1.5">
+            <Label className="text-xs text-muted-foreground">View</Label>
+            <Segmented options={VIEW_OPTIONS} value={viewMode} onChange={setViewMode} disabled={loading} />
+          </div>
           <div className="space-y-1.5">
             <Label className="text-xs text-muted-foreground">Source</Label>
             <Segmented options={SOURCE_OPTIONS} value={source} onChange={setSource} disabled={loading} />
@@ -357,6 +312,16 @@ export default function MastercareOutstandingReport() {
         </CardContent>
       </Card>
 
+      {isExternal && (
+        <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-800">
+          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+          <span>
+            <b>MasterCare (external) preview.</b> LLC/owner names and home numbers are removed and invoices are grouped
+            by home. This is exactly what every download (CSV, Excel, PDF) will contain.
+          </span>
+        </div>
+      )}
+
       {/* KPI strip */}
       <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4">
         {[
@@ -375,13 +340,13 @@ export default function MastercareOutstandingReport() {
         ))}
       </div>
 
-      {/* Detail table */}
+      {/* Detail */}
       <Card>
         <CardHeader>
           <CardTitle className="text-base">
             Outstanding Detail
             <span className="ml-2 text-sm font-normal text-muted-foreground">
-              {SOURCE_LABELS[source]} · {PAYER_LABELS[payer]}
+              {isExternal ? "MasterCare (external) · " : "Internal · "}{SOURCE_LABELS[source]} · {PAYER_LABELS[payer]}
             </span>
           </CardTitle>
         </CardHeader>
@@ -396,7 +361,88 @@ export default function MastercareOutstandingReport() {
               <p className="font-medium text-foreground">No outstanding invoices</p>
               <p className="text-sm mt-1">No open MasterCare invoices match this filter combination.</p>
             </div>
+          ) : isExternal ? (
+            /* ── MasterCare (external) — masked, grouped by HOME only ────────── */
+            <div className="space-y-4">
+              {exportModel.homes.map((home) => {
+                const isCollapsed = !!collapsed[home.key];
+                return (
+                  <div key={home.key} className="border rounded-lg overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => toggleGroup(home.key)}
+                      className="w-full flex items-center justify-between px-4 py-2.5 bg-muted/60 hover:bg-muted text-left"
+                    >
+                      <span className="flex items-center gap-2 font-semibold text-foreground">
+                        {isCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                        {home.home_name}
+                      </span>
+                      <span className="flex items-center gap-4 text-sm">
+                        <span className="text-muted-foreground">
+                          Owing <span className="font-semibold text-foreground">{formatCurrency(home.owing)}</span>
+                        </span>
+                        <span className="text-muted-foreground">
+                          Past Due <span className="font-semibold text-red-600">{formatCurrency(home.pastDue)}</span>
+                        </span>
+                      </span>
+                    </button>
+
+                    {!isCollapsed && (
+                      <div className="divide-y">
+                        {home.residents.map((res) => (
+                          <div key={res.key} className="px-2 py-2">
+                            <p className="px-2 pb-1 text-sm font-medium text-foreground">{res.resident_name}</p>
+                            <Table>
+                              {InvoiceTableHead}
+                              <TableBody>
+                                {res.invoices.map((inv, i) => {
+                                  const rowCls =
+                                    inv.status === "Past Due" ? "bg-red-50"
+                                      : inv.status === "Due Soon" ? "bg-amber-50" : "";
+                                  return (
+                                    <TableRow key={`${inv.invoice_number}-${i}`} className={rowCls}>
+                                      <TableCell>{safeFormat(inv.invoice_date)}</TableCell>
+                                      <TableCell className="font-mono text-xs">{inv.invoice_number}</TableCell>
+                                      <TableCell className="max-w-[260px] truncate" title={inv.memo}>{inv.memo}</TableCell>
+                                      <TableCell className="text-right">{formatCurrency(inv.total)}</TableCell>
+                                      <TableCell className="text-right">{formatCurrency(inv.paid)}</TableCell>
+                                      <TableCell className="text-right font-medium">{formatCurrency(inv.balance)}</TableCell>
+                                      <TableCell>{inv.due_date ? safeFormat(inv.due_date) : "—"}</TableCell>
+                                      <TableCell className="text-right">{inv.days_past_due === "" ? "—" : inv.days_past_due}</TableCell>
+                                      <TableCell><StatusPill label={inv.status} /></TableCell>
+                                    </TableRow>
+                                  );
+                                })}
+                                <TableRow className="bg-muted/20">
+                                  <TableCell colSpan={5} className="font-medium text-right">
+                                    Total owing — {res.resident_name}:
+                                  </TableCell>
+                                  <TableCell className="text-right font-semibold">{formatCurrency(res.owing)}</TableCell>
+                                  <TableCell colSpan={3} />
+                                </TableRow>
+                              </TableBody>
+                            </Table>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {exportModel.homes.length > 0 && (
+                <div className="flex items-center justify-end gap-8 px-4 py-3 border-t-2 border-foreground/20 bg-muted/40 rounded-b">
+                  <span className="text-sm font-bold">
+                    Total Owing (all homes): <span className="text-foreground">{formatCurrency(exportModel.totalOwing)}</span>
+                  </span>
+                  <span className="text-sm font-bold">
+                    Total Past Due (all homes): <span className="text-red-600">{formatCurrency(exportModel.totalPastDue)}</span>
+                  </span>
+                </div>
+              )}
+            </div>
           ) : (
+            /* ── Internal — full view: LLC -> Home -> Resident ──────────────── */
             <div className="space-y-4">
               {grouped.map((llc) => {
                 const isCollapsed = !!collapsed[llc.key];
@@ -405,7 +451,7 @@ export default function MastercareOutstandingReport() {
                     {/* LLC header */}
                     <button
                       type="button"
-                      onClick={() => toggleLLC(llc.key)}
+                      onClick={() => toggleGroup(llc.key)}
                       className="w-full flex items-center justify-between px-4 py-2.5 bg-muted/60 hover:bg-muted text-left"
                     >
                       <span className="flex items-center gap-2 font-semibold text-foreground">
@@ -437,19 +483,7 @@ export default function MastercareOutstandingReport() {
                             {home.residents.map((res) => (
                               <div key={res.key} className="px-2 py-2">
                                 <Table>
-                                  <TableHeader>
-                                    <TableRow>
-                                      <TableHead className="w-[110px]">Invoice Date</TableHead>
-                                      <TableHead>Invoice #</TableHead>
-                                      <TableHead>Memo</TableHead>
-                                      <TableHead className="text-right">Total</TableHead>
-                                      <TableHead className="text-right">Paid</TableHead>
-                                      <TableHead className="text-right">Balance</TableHead>
-                                      <TableHead className="w-[110px]">Due Date</TableHead>
-                                      <TableHead className="text-right">Days Past Due</TableHead>
-                                      <TableHead>Status</TableHead>
-                                    </TableRow>
-                                  </TableHeader>
+                                  {InvoiceTableHead}
                                   <TableBody>
                                     {res.invoices.map((r) => {
                                       const s = rowStatus(r);
@@ -469,7 +503,7 @@ export default function MastercareOutstandingReport() {
                                           <TableCell className="text-right font-medium">{formatCurrency(num(r.balance))}</TableCell>
                                           <TableCell>{r.due_date ? safeFormat(r.due_date) : "—"}</TableCell>
                                           <TableCell className="text-right">{r.is_past_due ? r.days_past_due : "—"}</TableCell>
-                                          <TableCell><StatusBadge row={r} /></TableCell>
+                                          <TableCell><StatusPill label={s.label} /></TableCell>
                                         </TableRow>
                                       );
                                     })}
