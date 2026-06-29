@@ -54,6 +54,26 @@ function splitBlocks(text) {
   return blocks;
 }
 
+/**
+ * Trim a block to end exactly at its closing dollar-quote delimiter.
+ *
+ * The dump may arrive as a psql table export, in which case each block carries
+ * trailing chrome after the function body (whitespace padding, the row's `|`
+ * border, and the next row's `| name | args |` cell prefix that sits before the
+ * next CREATE boundary). The function body is delimited by a balanced pair of
+ * dollar-quote tags (`$function$ ... $function$`); pg_get_functiondef guarantees
+ * the body never contains its own delimiter, so the SECOND occurrence of the tag
+ * is the true end of the statement. Everything after it is chrome — drop it.
+ */
+function trimToFunctionBody(block) {
+  const open = block.match(/\$([A-Za-z0-9_]*)\$/);
+  if (!open) return block; // no dollar-quote body — leave as-is
+  const tag = open[0];
+  const closeIdx = block.indexOf(tag, open.index + tag.length);
+  if (closeIdx === -1) return block; // unbalanced — leave as-is rather than guess
+  return block.slice(0, closeIdx + tag.length);
+}
+
 /** Pull the function name from `... FUNCTION public.<name>(`. */
 function extractName(block) {
   const m = block.match(/CREATE OR REPLACE FUNCTION\s+(?:public\.)?("?)([A-Za-z0-9_]+)\1\s*\(/);
@@ -113,7 +133,8 @@ function main() {
   let normalizedCount = 0;
   let written = 0;
 
-  for (const raw of blocks) {
+  for (const rawBlock of blocks) {
+    const raw = trimToFunctionBody(rawBlock);
     const name = extractName(raw);
     if (!name) {
       console.warn("Skipped a block — could not extract function name:");

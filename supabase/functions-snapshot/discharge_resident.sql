@@ -1,0 +1,64 @@
+CREATE OR REPLACE FUNCTION public.discharge_resident(p_resident_id uuid, p_discharge_date date, p_discharge_type text DEFAULT 'discharged'::text, p_bill_through date DEFAULT NULL::date, p_reason text DEFAULT NULL::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+AS $function$
+declare
+  res resident%rowtype; prof billing_profile%rowtype; v_al payer_alias%rowtype;
+  v_bill_through date; v_status text; v_last_billed date; v_period_start date;
+  v_month date; v_slice_start date; v_slice_end date; v_inv jsonb;
+  v_invoices jsonb := '[]'::jsonb; v_skipped jsonb := '[]'::jsonb;
+  v_profiles_off int := 0; v_assign_closed int := 0; v_beds_freed int := 0;
+begin
+  if p_resident_id is null or p_discharge_date is null then
+    return jsonb_build_object('success',false,'reason','resident_id and discharge_date required'); end if;
+  select * into res from resident where id = p_resident_id;
+  if not found then return jsonb_build_object('success',false,'reason','resident not found'); end if;
+  v_bill_through := coalesce(p_bill_through, p_discharge_date);
+  v_status := case when lower(coalesce(p_discharge_type,'')) like '%deceas%' then 'deceased' else 'discharged' end;
+
+  for prof in select * from billing_profile where resident_id = p_resident_id and status='active' loop
+    select * into v_al from payer_alias where id = prof.payer_alias_id;
+    if coalesce(prof.rate_amount,0) <= 0 then
+      v_skipped := v_skipped || jsonb_build_object('payer',prof.payer_name,'reason','zero-rate (Charity/Subsidy)');
+    elsif coalesce(v_al.manual_only,false) then
+      v_skipped := v_skipped || jsonb_build_object('payer',prof.payer_name,'reason','manual_only payer');
+    elsif coalesce(v_al.billing_type,'')='calendar_based' or coalesce(v_al.prepaid,false) then
+      v_skipped := v_skipped || jsonb_build_object('payer',prof.payer_name,'reason','calendar_based/prepaid — billed in advance');
+    else
+      select max(period_end) into v_last_billed from accounting_invoice
+        where billing_profile_id=prof.id and status<>'void' and period_end is not null;
+      v_period_start := coalesce(v_last_billed + 1, prof.start_date);
+      if prof.start_date is not null and v_period_start < prof.start_date then v_period_start := prof.start_date; end if;
+      if v_period_start is not null and v_period_start <= v_bill_through then
+        v_month := date_trunc('month',v_period_start)::date;
+        while v_month <= v_bill_through loop
+          v_slice_start := greatest(v_period_start, v_month);
+          v_slice_end   := least(v_bill_through, (v_month + interval '1 month - 1 day')::date);
+          if v_slice_start <= v_slice_end then
+            v_inv := generate_discharge_final_invoice(prof.id, v_slice_start, v_slice_end, p_discharge_type, current_date, p_discharge_date);
+            v_invoices := v_invoices || jsonb_build_object('payer',prof.payer_name,'result',v_inv);
+          end if;
+          v_month := (v_month + interval '1 month')::date;
+        end loop;
+      else
+        v_skipped := v_skipped || jsonb_build_object('payer',prof.payer_name,'reason','nothing unbilled through bill_through');
+      end if;
+    end if;
+  end loop;
+
+  update bed set status='vacant', updated_at=now()
+   where id in (select bed_id from assignment where resident_id=p_resident_id and status='active');
+  get diagnostics v_beds_freed = row_count;
+  update assignment set end_date=p_discharge_date, status='completed', updated_at=now()
+   where resident_id=p_resident_id and status='active';
+  get diagnostics v_assign_closed = row_count;
+  update billing_profile set billing_active=false, status='inactive', end_date=p_discharge_date
+   where resident_id=p_resident_id and status='active';
+  get diagnostics v_profiles_off = row_count;
+  update resident set status=v_status where id=p_resident_id;
+
+  return jsonb_build_object('success',true,'resident_id',p_resident_id,
+    'discharge_date',to_char(p_discharge_date,'YYYY-MM-DD'),'bill_through',to_char(v_bill_through,'YYYY-MM-DD'),
+    'status_set',v_status,'reason',p_reason,'assignments_closed',v_assign_closed,
+    'beds_freed',v_beds_freed,'profiles_deactivated',v_profiles_off,'invoices',v_invoices,'skipped',v_skipped);
+end; $function$
