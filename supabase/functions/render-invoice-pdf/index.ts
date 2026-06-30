@@ -78,6 +78,10 @@ Deno.serve(async (req) => {
       return [be.address_street, cityState, be.address_zip].filter(Boolean).join(" ").trim();
     };
     const letterheadName = isBedLease ? "Sacramento Senior Care — Bed Lease" : fromName;
+    // Grey-strip FACILITY field: masked for bed-lease (umbrella label), home name
+    // for main. The line-item descriptions are NOT touched — the real physical
+    // home still prints there.
+    const stripFacilityName = isBedLease ? "Sacramento Senior Care — Bed Lease" : facilityName;
     const remitName      = isBedLease
       ? (entity?.display_name || entity?.legal_name || llc?.name || "Sacramento Senior Care LLC")
       : fromName;
@@ -145,7 +149,7 @@ Deno.serve(async (req) => {
     const stripH = 38;
     page.drawRectangle({ x: M, y: stripTop - stripH, width: W - 2 * M, height: stripH, color: LIGHT });
     t("RESIDENT", M + 10, stripTop - 14, 8, bold, GRAY);  t(residentName, M + 10, stripTop - 28, 10, font);
-    t("FACILITY", M + 200, stripTop - 14, 8, bold, GRAY); t(facilityName, M + 200, stripTop - 28, 10, font);
+    t("FACILITY", M + 200, stripTop - 14, 8, bold, GRAY); t(stripFacilityName, M + 200, stripTop - 28, 10, font);
     t("PERIOD", M + 380, stripTop - 14, 8, bold, GRAY);
     t(`${inv.period_start ?? "—"} to ${inv.period_end ?? "—"}`, M + 380, stripTop - 28, 9, font);
     y = stripTop - stripH - 22;
