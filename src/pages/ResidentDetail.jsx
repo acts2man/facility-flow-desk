@@ -36,6 +36,7 @@ import ResidentAlertsTab from "@/components/residents/ResidentAlertsTab";
 import ResidentBillingAlertBanner from "@/components/residents/ResidentBillingAlertBanner";
 import DischargedResidentBanner from "@/components/residents/DischargedResidentBanner";
 import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicationsTab";
+import { isInactiveResident } from "@/lib/residentStatus";
 
 export default function ResidentDetail() {
   const { id } = useParams();
@@ -254,7 +255,7 @@ export default function ResidentDetail() {
         <Button size="sm" variant="outline" onClick={() => setEditOpen(true)}>
           <Pencil className="w-3.5 h-3.5 mr-1.5" />Edit
         </Button>
-        {activeAssignment && (
+        {activeAssignment && !isInactiveResident(resident.status) && (
           <Button size="sm" variant="outline" onClick={() => setTransferOpen(true)}>
             <ArrowRightLeft className="w-3.5 h-3.5 mr-1.5" />Transfer
           </Button>
@@ -273,18 +274,20 @@ export default function ResidentDetail() {
             </Button>
           </>
         ) : (
-          <Button size="sm" variant="outline"
-            className={isOnHold ? "border-amber-400 text-amber-700 hover:bg-amber-50" : ""}
-            onClick={() => { setHoldDialogMode("place"); setHoldDialogOpen(true); }}>
-            <PauseCircle className="w-3.5 h-3.5 mr-1.5" />Place on Hold
-          </Button>
+          !isInactiveResident(resident.status) && (
+            <Button size="sm" variant="outline"
+              className={isOnHold ? "border-amber-400 text-amber-700 hover:bg-amber-50" : ""}
+              onClick={() => { setHoldDialogMode("place"); setHoldDialogOpen(true); }}>
+              <PauseCircle className="w-3.5 h-3.5 mr-1.5" />Place on Hold
+            </Button>
+          )
         )}
-        {activeAssignment && (
+        {activeAssignment && !isInactiveResident(resident.status) && (
           <Button size="sm" variant="outline" onClick={() => setVacatingOpen(true)}>
             <CalendarOff className="w-3.5 h-3.5 mr-1.5" />Mark Vacating
           </Button>
         )}
-        {resident.status !== "discharged" && (
+        {!isInactiveResident(resident.status) && (
           <Button size="sm" variant="outline" className="border-orange-300 text-orange-700 hover:bg-orange-50" onClick={() => setDischargeOpen(true)}>
             <LogOut className="w-3.5 h-3.5 mr-1.5" />Discharge
           </Button>

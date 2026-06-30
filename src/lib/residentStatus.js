@@ -12,17 +12,22 @@ export const RESIDENT_STATUSES = [
   { value: "hospitalized",         label: "Hospitalized",          color: "bg-orange-100 text-orange-700" },
   { value: "er",                   label: "ER",                    color: "bg-red-200 text-red-800" },
   { value: "pending_vacancy",      label: "Pending Vacancy",       color: "bg-yellow-100 text-yellow-700" },
-  { value: "discharged",           label: "Discharged",            color: "bg-slate-100 text-slate-600" },
-  { value: "voluntary_left",       label: "Voluntary Left",        color: "bg-slate-100 text-slate-600" },
-  { value: "evicted",              label: "Evicted",               color: "bg-red-100 text-red-600" },
-  { value: "deceased",             label: "Deceased",              color: "bg-gray-200 text-gray-700" },
-  { value: "archived",             label: "Archived",              color: "bg-gray-100 text-gray-400" },
+  { value: "discharged",           label: "Discharged",            color: "bg-slate-100 text-slate-600", terminal: true },
+  { value: "voluntary_left",       label: "Voluntary Left",        color: "bg-slate-100 text-slate-600", terminal: true },
+  { value: "evicted",              label: "Evicted",               color: "bg-red-100 text-red-600", terminal: true },
+  { value: "deceased",             label: "Deceased",              color: "bg-gray-200 text-gray-700", terminal: true },
+  { value: "archived",             label: "Archived",              color: "bg-gray-100 text-gray-400", terminal: true },
 ];
 
 const statusMap = Object.fromEntries(RESIDENT_STATUSES.map(s => [s.value, s]));
 
 export function getResidentStatus(value) {
   return statusMap[value] || { value, label: value, color: "bg-gray-100 text-gray-600" };
+}
+
+export function isInactiveResident(status) {
+  const e = RESIDENT_STATUSES.find(s => s.value === status);
+  return !!(e && e.terminal);
 }
 
 export function calcAge(dob) {
