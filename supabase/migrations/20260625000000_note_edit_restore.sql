@@ -37,7 +37,7 @@ begin
   if n.id is null then return jsonb_build_object('error','note_not_found'); end if;
   select role into v_role from user_profile where id = v_uid;
   if n.author_user_id = v_uid and now() - n.created_at <= interval '1 hour' then v_ok := true; end if;
-  if v_role in ('app_manager','executive_director','admin') then v_ok := true; end if;
+  if v_role in ('app_manager','executive_director','admin','accounting_manager') then v_ok := true; end if;
   if not v_ok then return jsonb_build_object('error','not_authorized'); end if;
   update resident_note set deleted_at = now(), updated_at = now() where id = p_note_id;
   update note_follow_up set status = 'cancelled', cancelled_reason = 'note_deleted', updated_at = now()
@@ -55,7 +55,7 @@ begin
   if n.deleted_at is not null then return jsonb_build_object('error','note_deleted'); end if;
   select role into v_role from user_profile where id = v_uid;
   if n.author_user_id = v_uid and now() - n.created_at <= interval '24 hours' then v_ok := true; end if;
-  if v_role in ('app_manager','executive_director','admin') then v_ok := true; end if;
+  if v_role in ('app_manager','executive_director','admin','accounting_manager') then v_ok := true; end if;
   if not v_ok then return jsonb_build_object('error','not_authorized'); end if;
   if p_body is null or length(btrim(p_body)) = 0 then return jsonb_build_object('error','empty_body'); end if;
   if p_body = n.body then return jsonb_build_object('success', true, 'unchanged', true); end if;
@@ -79,7 +79,7 @@ begin
   if n.deleted_at is null then return jsonb_build_object('success', true, 'already_active', true); end if;
   select role into v_role from user_profile where id = v_uid;
   if n.author_user_id = v_uid then v_ok := true; end if;
-  if v_role in ('app_manager','executive_director','admin') then v_ok := true; end if;
+  if v_role in ('app_manager','executive_director','admin','accounting_manager') then v_ok := true; end if;
   if not v_ok then return jsonb_build_object('error','not_authorized'); end if;
   update resident_note set deleted_at = null, updated_at = now() where id = p_note_id;
   update note_follow_up set status = 'open', cancelled_reason = null, updated_at = now()

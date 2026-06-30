@@ -72,7 +72,7 @@ export function canSoftDeleteNote(role, note, userId, nowMs = Date.now()) {
   const createdMs = note.created_date ? new Date(note.created_date).getTime() : 0;
   const withinWindow = createdMs > 0 && nowMs - createdMs <= ONE_HOUR_MS;
   if (isAuthor && withinWindow) return true;
-  if (role === "app_manager" || role === "executive_director") return true;
+  if (role === "app_manager" || role === "executive_director" || role === "accounting_manager") return true;
   return false;
 }
 
@@ -99,6 +99,6 @@ export function canEditNote(role, note, userId, nowMs = Date.now()) {
   const createdMs = note.created_date ? new Date(note.created_date).getTime() : 0;
   const withinWindow = createdMs > 0 && nowMs - createdMs <= TWENTY_FOUR_HOURS_MS;
   if (isAuthor && withinWindow) return true;
-  if (role === "app_manager" || role === "executive_director" || role === "admin") return true;
+  if (role === "app_manager" || role === "executive_director" || role === "admin" || role === "accounting_manager") return true;
   return false;
 }

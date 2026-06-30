@@ -88,8 +88,8 @@ export default function NoteCard({
                 {onAddFollowUp && !hasOpenFollowUp && (
                   <Popover open={addOpen} onOpenChange={setAddOpen}>
                     <PopoverTrigger asChild>
-                      <Button variant="ghost" size="icon" className="h-6 w-6 text-muted-foreground" title="Add follow-up">
-                        <CalendarPlus className="w-3.5 h-3.5" />
+                      <Button variant="ghost" size="sm" className="h-6 px-2 text-xs text-muted-foreground" title="Add follow-up reminder">
+                        <CalendarPlus className="w-3.5 h-3.5 mr-1" />Follow-up
                       </Button>
                     </PopoverTrigger>
                     <PopoverContent align="end" className="w-60 space-y-3">
@@ -119,12 +119,12 @@ export default function NoteCard({
                   </Popover>
                 )}
                 {canEdit && (
-                  <Button variant="ghost" size="icon" className="h-6 w-6 text-muted-foreground" onClick={() => onStartEdit(note)}>
+                  <Button variant="ghost" size="icon" className="h-6 w-6 text-muted-foreground" title="Edit note" onClick={() => onStartEdit(note)}>
                     <Pencil className="w-3.5 h-3.5" />
                   </Button>
                 )}
                 {canDelete && (
-                  <Button variant="ghost" size="icon" className="h-6 w-6 text-destructive" onClick={() => onDelete(note)}>
+                  <Button variant="ghost" size="icon" className="h-6 w-6 text-destructive" title="Delete note" onClick={() => onDelete(note)}>
                     <Trash2 className="w-3.5 h-3.5" />
                   </Button>
                 )}
