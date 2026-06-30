@@ -55,7 +55,9 @@ begin
   update billing_profile set billing_active=false, status='inactive', end_date=p_discharge_date
    where resident_id=p_resident_id and status='active';
   get diagnostics v_profiles_off = row_count;
-  update resident set status=v_status where id=p_resident_id;
+  update resident set status=v_status, discharge_date=p_discharge_date,
+    discharge_type=p_discharge_type, discharge_reason=p_reason
+   where id=p_resident_id;
 
   return jsonb_build_object('success',true,'resident_id',p_resident_id,
     'discharge_date',to_char(p_discharge_date,'YYYY-MM-DD'),'bill_through',to_char(v_bill_through,'YYYY-MM-DD'),

@@ -34,6 +34,7 @@ import InsuranceTab from "@/components/residents/InsuranceTab";
 import TransportationTab from "@/components/residents/TransportationTab";
 import ResidentAlertsTab from "@/components/residents/ResidentAlertsTab";
 import ResidentBillingAlertBanner from "@/components/residents/ResidentBillingAlertBanner";
+import DischargedResidentBanner from "@/components/residents/DischargedResidentBanner";
 import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicationsTab";
 
 export default function ResidentDetail() {
@@ -235,6 +236,8 @@ export default function ResidentDetail() {
       <button onClick={() => navigate(backPath)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4">
         <ArrowLeft className="w-4 h-4" /> {backLabel}
       </button>
+
+      <DischargedResidentBanner resident={resident} />
 
       {/* Quick Actions Bar */}
       <div className="flex flex-wrap items-center gap-2 mb-5">
