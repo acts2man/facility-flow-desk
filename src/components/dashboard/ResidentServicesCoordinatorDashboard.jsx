@@ -11,6 +11,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import PageHeader from "@/components/PageHeader";
 import MyFollowUpsWidget from "@/components/dashboard/MyFollowUpsWidget";
+import MasterCareReportReadyCard from "@/components/finance/MasterCareReportReadyCard";
 import { useIntakeQueue } from "@/hooks/useIntakeQueue";
 import { getPendingActivationResidents } from "@/lib/pendingActivations";
 
@@ -116,6 +117,8 @@ export default function ResidentServicesCoordinatorDashboard() {
         title="Compliance Hub"
         description="Intake compliance, alerts, and your worklist in one place"
       />
+
+      <MasterCareReportReadyCard className="mb-8" />
 
       {/* Workload metrics */}
       <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">Workload</h2>
