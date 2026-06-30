@@ -24,6 +24,14 @@ import { exportCSV } from "@/lib/reportExporters";
 
 const num = (v) => (typeof v === "number" ? v : Number(v) || 0);
 
+// All bed-lease homes (is_bed_lease = true) belong to ONE billing entity
+// (Sacramento Senior Care LLC, LLC-0013) even though they are physically located
+// in differently-named homes. For MasterCare they collapse into a single group;
+// each resident's physical home is appended to their display line instead of
+// becoming its own group. The external header carries NO LLC code / owner name.
+const BED_LEASE_KEY = "__bed_lease__";
+const BED_LEASE_EXTERNAL_HEADER = "Sacramento Senior Care — Bed Lease";
+
 // Strip a leading "#<digits>" home-number prefix, e.g.
 // "#15 Abounding Peace Elderly Care" -> "Abounding Peace Elderly Care".
 export function cleanHomeName(name) {
@@ -82,13 +90,17 @@ export function buildMasterCareExportModel(rows = [], ytd = null, monthly = [], 
   let totalPastDue = 0;
 
   for (const r of rows) {
-    const homeKey = String(r.facility_id ?? r.home_name ?? "—");
+    const bedLease = !!r.is_bed_lease;
+    // All bed-lease rows share one synthetic group key so they collapse under a
+    // single header regardless of their physical facility_id.
+    const homeKey = bedLease ? BED_LEASE_KEY : String(r.facility_id ?? r.home_name ?? "—");
     let home = homeIndex.get(homeKey);
     if (!home) {
       home = {
         key: homeKey,
-        facility_id: r.facility_id ?? null,
-        home_name: cleanHomeName(r.home_name),
+        facility_id: bedLease ? null : (r.facility_id ?? null),
+        home_name: bedLease ? BED_LEASE_EXTERNAL_HEADER : cleanHomeName(r.home_name),
+        isBedLease: bedLease,
         residents: [],
         owing: 0,
         pastDue: 0,
@@ -97,10 +109,24 @@ export function buildMasterCareExportModel(rows = [], ytd = null, monthly = [], 
       homes.push(home);
     }
 
-    const resKey = `${homeKey}|${r.resident_id ?? r.resident_name ?? "—"}`;
+    // For bed-lease, residents stay separated by physical home and carry the
+    // (masked) home appended to their display name. Non-bed-lease is unchanged.
+    const physicalHome = cleanHomeName(r.home_name);
+    const resKey = bedLease
+      ? `${homeKey}|${r.facility_id ?? physicalHome}|${r.resident_id ?? r.resident_name ?? "—"}`
+      : `${homeKey}|${r.resident_id ?? r.resident_name ?? "—"}`;
     let res = resIndex.get(resKey);
     if (!res) {
-      res = { key: resKey, resident_name: r.resident_name || "Unknown Resident", invoices: [], owing: 0, pastDue: 0 };
+      const baseName = r.resident_name || "Unknown Resident";
+      res = {
+        key: resKey,
+        resident_name: bedLease ? `${baseName} — ${physicalHome}` : baseName,
+        _sortHome: physicalHome,
+        _sortName: baseName,
+        invoices: [],
+        owing: 0,
+        pastDue: 0,
+      };
       resIndex.set(resKey, res);
       home.residents.push(res);
     }
@@ -130,6 +156,17 @@ export function buildMasterCareExportModel(rows = [], ytd = null, monthly = [], 
       res.pastDue += bal;
       home.pastDue += bal;
       totalPastDue += bal;
+    }
+  }
+
+  // Within the single bed-lease group, sort residents by physical home, then
+  // resident name. (Invoice order stays as incoming/chronological, like other
+  // groups; the RPC already orders the bed-lease group last among all groups.)
+  for (const home of homes) {
+    if (home.isBedLease) {
+      home.residents.sort(
+        (a, b) => a._sortHome.localeCompare(b._sortHome) || a._sortName.localeCompare(b._sortName)
+      );
     }
   }
 

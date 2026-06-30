@@ -122,7 +122,16 @@ function rowStatus(r) {
   return { key: "current", label: "Current" };
 }
 
-// Internal grouping: LLC -> Home -> Resident, preserving incoming order.
+// All bed-lease homes belong to ONE billing entity (Sacramento Senior Care LLC,
+// LLC-0013) even though they sit in differently-named physical homes. Internally
+// they collapse into a single group; the physical home is appended to each
+// resident line instead of becoming its own Home sub-group.
+const BED_LEASE_KEY = "__bed_lease__";
+const BED_LEASE_INTERNAL_HEADER = "Sacramento Senior Care — Bed Lease (LLC-0013)";
+
+// Internal grouping: LLC -> Home -> Resident, preserving incoming order. The
+// single bed-lease group is the exception — it has residents directly (no Home
+// sub-layer) and is flagged isBedLease. The RPC already orders it last.
 function groupRows(rows) {
   const llcs = [];
   const llcIndex = new Map();
@@ -130,12 +139,53 @@ function groupRows(rows) {
   const resIndex = new Map();
 
   for (const r of rows) {
-    const llcKey = r.llc_id ?? r.llc_name ?? "—";
+    const bedLease = !!r.is_bed_lease;
+    const bal = num(r.balance);
+
+    const llcKey = bedLease ? BED_LEASE_KEY : (r.llc_id ?? r.llc_name ?? "—");
     let llc = llcIndex.get(llcKey);
     if (!llc) {
-      llc = { key: llcKey, llc_name: r.llc_name || "Unknown LLC", homes: [], owing: 0, pastDue: 0 };
+      llc = {
+        key: llcKey,
+        llc_name: bedLease ? BED_LEASE_INTERNAL_HEADER : (r.llc_name || "Unknown LLC"),
+        isBedLease: bedLease,
+        homes: [],
+        residents: [], // populated only for the bed-lease group
+        owing: 0,
+        pastDue: 0,
+      };
       llcIndex.set(llcKey, llc);
       llcs.push(llc);
+    }
+
+    // Bed-lease: residents hang directly off the group, separated by physical
+    // home, with the home (as-is — "#" prefix kept for internal) appended.
+    if (bedLease) {
+      const homeName = r.home_name || "Unknown Home";
+      const resKey = `${llcKey}|${r.facility_id ?? homeName}|${r.resident_id ?? r.resident_name ?? "—"}`;
+      let res = resIndex.get(resKey);
+      if (!res) {
+        const baseName = r.resident_name || "Unknown Resident";
+        res = {
+          key: resKey,
+          resident_name: `${baseName} — ${homeName}`,
+          _sortHome: homeName,
+          _sortName: baseName,
+          invoices: [],
+          owing: 0,
+          pastDue: 0,
+        };
+        resIndex.set(resKey, res);
+        llc.residents.push(res);
+      }
+      res.invoices.push(r);
+      res.owing += bal;
+      llc.owing += bal;
+      if (r.is_past_due) {
+        res.pastDue += bal;
+        llc.pastDue += bal;
+      }
+      continue;
     }
 
     const homeKey = `${llcKey}|${r.facility_id ?? r.home_name ?? "—"}`;
@@ -154,7 +204,6 @@ function groupRows(rows) {
       home.residents.push(res);
     }
 
-    const bal = num(r.balance);
     res.invoices.push(r);
     res.owing += bal;
     home.owing += bal;
@@ -163,6 +212,15 @@ function groupRows(rows) {
       res.pastDue += bal;
       home.pastDue += bal;
       llc.pastDue += bal;
+    }
+  }
+
+  // Sort residents within the bed-lease group by physical home, then name.
+  for (const llc of llcs) {
+    if (llc.isBedLease) {
+      llc.residents.sort(
+        (a, b) => a._sortHome.localeCompare(b._sortHome) || a._sortName.localeCompare(b._sortName)
+      );
     }
   }
 
@@ -405,6 +463,43 @@ export default function MastercareOutstandingReport() {
         <TableHead>Status</TableHead>
       </TableRow>
     </TableHeader>
+  );
+
+  // Internal resident invoice table (raw entity rows). Shared by the normal
+  // Home->Resident path and the bed-lease group's direct-resident path.
+  const renderInternalResidentTable = (res) => (
+    <div key={res.key} className="px-2 py-2">
+      <Table>
+        {InvoiceTableHead}
+        <TableBody>
+          {res.invoices.map((r) => {
+            const s = rowStatus(r);
+            const rowCls =
+              s.key === "past_due" ? "bg-red-50" : s.key === "due_soon" ? "bg-amber-50" : "";
+            return (
+              <TableRow key={r.invoice_id} className={rowCls}>
+                <TableCell>{safeFormat(r.invoice_date)}</TableCell>
+                <TableCell className="font-mono text-xs">{r.invoice_number}</TableCell>
+                <TableCell className="max-w-[260px] truncate" title={r.memo || ""}>{r.memo}</TableCell>
+                <TableCell className="text-right">{formatCurrency(num(r.total))}</TableCell>
+                <TableCell className="text-right">{formatCurrency(num(r.amount_paid))}</TableCell>
+                <TableCell className="text-right font-medium">{formatCurrency(num(r.balance))}</TableCell>
+                <TableCell>{r.due_date ? safeFormat(r.due_date) : "—"}</TableCell>
+                <TableCell className="text-right">{r.is_past_due ? r.days_past_due : "—"}</TableCell>
+                <TableCell><StatusPill label={s.label} /></TableCell>
+              </TableRow>
+            );
+          })}
+          <TableRow className="bg-muted/20">
+            <TableCell colSpan={5} className="font-medium text-right">
+              Total owing — {res.resident_name}:
+            </TableCell>
+            <TableCell className="text-right font-semibold">{formatCurrency(res.owing)}</TableCell>
+            <TableCell colSpan={3} />
+          </TableRow>
+        </TableBody>
+      </Table>
+    </div>
   );
 
   return (
@@ -662,56 +757,22 @@ export default function MastercareOutstandingReport() {
 
                     {!isCollapsed && (
                       <div className="divide-y">
-                        {llc.homes.map((home) => (
-                          <div key={home.key}>
-                            {/* Home subheader */}
-                            <div className="flex items-center justify-between px-4 py-2 bg-muted/30">
-                              <span className="font-medium text-sm text-foreground">{home.home_name}</span>
-                              <span className="text-sm text-muted-foreground">
-                                Subtotal <span className="font-semibold text-foreground">{formatCurrency(home.owing)}</span>
-                              </span>
-                            </div>
+                        {llc.isBedLease
+                          ? /* Bed-lease: residents directly under the group, no Home sub-layer. */
+                            llc.residents.map((res) => renderInternalResidentTable(res))
+                          : llc.homes.map((home) => (
+                              <div key={home.key}>
+                                {/* Home subheader */}
+                                <div className="flex items-center justify-between px-4 py-2 bg-muted/30">
+                                  <span className="font-medium text-sm text-foreground">{home.home_name}</span>
+                                  <span className="text-sm text-muted-foreground">
+                                    Subtotal <span className="font-semibold text-foreground">{formatCurrency(home.owing)}</span>
+                                  </span>
+                                </div>
 
-                            {home.residents.map((res) => (
-                              <div key={res.key} className="px-2 py-2">
-                                <Table>
-                                  {InvoiceTableHead}
-                                  <TableBody>
-                                    {res.invoices.map((r) => {
-                                      const s = rowStatus(r);
-                                      const rowCls =
-                                        s.key === "past_due"
-                                          ? "bg-red-50"
-                                          : s.key === "due_soon"
-                                          ? "bg-amber-50"
-                                          : "";
-                                      return (
-                                        <TableRow key={r.invoice_id} className={rowCls}>
-                                          <TableCell>{safeFormat(r.invoice_date)}</TableCell>
-                                          <TableCell className="font-mono text-xs">{r.invoice_number}</TableCell>
-                                          <TableCell className="max-w-[260px] truncate" title={r.memo || ""}>{r.memo}</TableCell>
-                                          <TableCell className="text-right">{formatCurrency(num(r.total))}</TableCell>
-                                          <TableCell className="text-right">{formatCurrency(num(r.amount_paid))}</TableCell>
-                                          <TableCell className="text-right font-medium">{formatCurrency(num(r.balance))}</TableCell>
-                                          <TableCell>{r.due_date ? safeFormat(r.due_date) : "—"}</TableCell>
-                                          <TableCell className="text-right">{r.is_past_due ? r.days_past_due : "—"}</TableCell>
-                                          <TableCell><StatusPill label={s.label} /></TableCell>
-                                        </TableRow>
-                                      );
-                                    })}
-                                    <TableRow className="bg-muted/20">
-                                      <TableCell colSpan={5} className="font-medium text-right">
-                                        Total owing — {res.resident_name}:
-                                      </TableCell>
-                                      <TableCell className="text-right font-semibold">{formatCurrency(res.owing)}</TableCell>
-                                      <TableCell colSpan={3} />
-                                    </TableRow>
-                                  </TableBody>
-                                </Table>
+                                {home.residents.map((res) => renderInternalResidentTable(res))}
                               </div>
                             ))}
-                          </div>
-                        ))}
                       </div>
                     )}
                   </div>
