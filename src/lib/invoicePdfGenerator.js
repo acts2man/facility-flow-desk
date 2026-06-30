@@ -25,12 +25,39 @@ function cleanNameForPayable(raw) {
 
 const money = (n) => `$${Number(n || 0).toFixed(2)}`;
 
+// Bed-lease billing entity (LLC-0013) mailing address, if one is recorded on the
+// BillingEntity record. BillingEntity is primarily an invoice display-name entity,
+// so an address may not exist — in that case return "" and the caller omits the
+// line entirely (never falling back to the physical home's street).
+function billingEntityMailingAddress(be) {
+  if (!be) return "";
+  const single = be.mailing_address || be.remit_address || be.address;
+  if (single) return String(single).trim();
+  const cityState = [be.address_city, be.address_state].filter(Boolean).join(", ");
+  return [be.address_street, cityState, be.address_zip].filter(Boolean).join(" ").trim();
+}
+
 export function buildInvoicePdfBase64({ invoice, facility, billingEntity, resident, lineItems, payerAlias }) {
   const facilityName = facility?.name || "";
   const facilityAddress = facility?.address || "";
   const facilityContact = facility?.administrator_contact || "";
   const billingEntityDisplayName = billingEntity?.display_name || "";
   const cleanDisplayFacilityName = formatFacilityDisplayName(facilityName);
+
+  // Bed-lease detection uses facility_type from the facility record (the clean
+  // detector) — never inferred from the facility name. Bed-lease homes (LLC-0013)
+  // bill under the Sacramento Senior Care umbrella, so the letterhead shows the
+  // billing entity, not the physical home. The physical home still appears on the
+  // line-item description, so the home stays identifiable on the detail line.
+  const isBedLease = facility?.facility_type === "bed_lease";
+  const headerName = isBedLease
+    ? "Sacramento Senior Care — Bed Lease"
+    : (cleanDisplayFacilityName || "Invoice");
+  // For bed-lease, suppress the physical home's street address. Use the billing
+  // entity's mailing address only if one exists; otherwise omit the line entirely.
+  const headerAddress = isBedLease
+    ? billingEntityMailingAddress(billingEntity)
+    : facilityAddress;
   const residentName = resident
     ? `${resident.first_name || ""} ${resident.last_name || ""}`.trim() || "Resident"
     : "Resident";
@@ -58,14 +85,14 @@ export function buildInvoicePdfBase64({ invoice, facility, billingEntity, reside
   pdf.setFont("helvetica", "bold");
   pdf.setFontSize(20);
   pdf.setTextColor(...NAVY);
-  pdf.text(cleanDisplayFacilityName || "Invoice", margin, yPos + 4);
+  pdf.text(headerName, margin, yPos + 4);
   yPos += 10;
 
   pdf.setFont("helvetica", "normal");
   pdf.setFontSize(10);
   pdf.setTextColor(...GREY);
-  if (facilityAddress) {
-    pdf.text(facilityAddress, margin, yPos);
+  if (headerAddress) {
+    pdf.text(headerAddress, margin, yPos);
     yPos += 5;
   }
   if (facilityContact) {
