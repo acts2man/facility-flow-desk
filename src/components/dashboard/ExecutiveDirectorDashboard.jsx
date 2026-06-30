@@ -10,6 +10,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import PageHeader from "@/components/PageHeader";
 import MyFollowUpsWidget from "@/components/dashboard/MyFollowUpsWidget";
+import MasterCareReportReadyCard from "@/components/finance/MasterCareReportReadyCard";
 
 function StatCard({ icon: Icon, label, value, sub, accent }) {
   return (
@@ -78,6 +79,8 @@ export default function ExecutiveDirectorDashboard({ user }) {
   return (
     <div>
       <PageHeader title="Executive Dashboard" description="Company-wide operations overview — full visibility" />
+
+      <MasterCareReportReadyCard className="mb-8" />
 
       <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">My Follow-ups</h2>
       <div className="mb-8 grid grid-cols-1 lg:grid-cols-2 gap-4">

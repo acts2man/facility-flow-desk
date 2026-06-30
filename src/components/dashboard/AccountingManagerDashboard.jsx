@@ -13,6 +13,7 @@ import PageHeader from "@/components/PageHeader";
 import ReceiptsPendingWidget from "@/components/finance/ReceiptsPendingWidget";
 import ReconciliationStatusWidget from "@/components/finance/ReconciliationStatusWidget";
 import DeliveryQueuesWidget from "@/components/finance/DeliveryQueuesWidget";
+import MasterCareReportReadyCard from "@/components/finance/MasterCareReportReadyCard";
 import MyFollowUpsWidget from "@/components/dashboard/MyFollowUpsWidget";
 import { useIntakeQueue } from "@/hooks/useIntakeQueue";
 import { useFinanceAlerts } from "@/hooks/useFinanceAlerts";
@@ -242,9 +243,10 @@ export default function AccountingManagerDashboard() {
         )}
       </div>
 
-      {/* Delivery Queues — unchanged */}
+      {/* Delivery Queues */}
       <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">Delivery Queues</h2>
       <div className="mb-8">
+        <MasterCareReportReadyCard className="mb-3" />
         <DeliveryQueuesWidget />
       </div>
 
