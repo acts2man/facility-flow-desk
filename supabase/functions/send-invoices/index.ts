@@ -5,12 +5,13 @@
 //   1) the "Stripe Pay Online link" try/catch block (before `const html =`)
 //   2) the gold Pay Online button inserted into the email after the amount-due line
 // Nothing else changed — sandbox logic, recipients, PDF, Resend call, and status
-// updates are untouched. Graceful no-op for any LLC without a connected account.
+// updates are untouched. Graceful no-op for any LLC without a Stripe key set.
 //
 // ⚠️ Reconcile this against the deployed send-invoices before `supabase functions
 // deploy send-invoices` (this file is committed from a pasted copy of live).
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { resolveStripeKey } from "../_shared/resolveStripeKey.ts";
 
 const json = (b: unknown, status = 200) =>
   new Response(JSON.stringify(b), { status, headers: { "Content-Type": "application/json" } });
@@ -108,33 +109,28 @@ Deno.serve(async (req) => {
         const subject = (effectiveSandbox ? "[SANDBOX] " : "") + `Invoice ${inv.number} — ${residentName}`;
 
         // ── Stripe Pay Online link (mirror of createInvoicePaymentLink) ──────────
-        // Resolve THIS invoice's LLC connected account. No connected account →
-        // payUrl stays null and the email is byte-for-byte unchanged (graceful
-        // no-op for the 14 LLCs without Stripe Connect today). Create a fresh
-        // one-off Price + Payment Link only when there is no current link OR the
-        // recorded link amount no longer matches inv.balance; otherwise reuse the
-        // existing link. Whole block is isolated in its own try/catch so any
-        // Stripe error is logged but NEVER blocks the invoice email from sending.
-        // llc_id is the TEXT code (e.g. 'LLC-0001') on both accounting_invoice and
-        // the llc table's llc_id column.
+        // Resolve THIS invoice's LLC's own standalone Stripe secret key. No key
+        // configured for the LLC → payUrl stays null and the email is
+        // byte-for-byte unchanged (graceful no-op for any LLC without Stripe set
+        // up). Create a fresh one-off Price + Payment Link only when there is no
+        // current link OR the recorded link amount no longer matches inv.balance;
+        // otherwise reuse the existing link. Whole block is isolated in its own
+        // try/catch so any Stripe error is logged but NEVER blocks the invoice
+        // email from sending. llc_id is the TEXT code (e.g. 'LLC-0001') on
+        // accounting_invoice — the same code the per-LLC secret name derives from.
         let payUrl: string | null = null;
         try {
-          const { data: llcRow } = await supa.from("llc")
-            .select("stripe_connect_account_id")
-            .eq("llc_id", inv.llc_id)
-            .single();
-          const acct = llcRow?.stripe_connect_account_id ?? null;
-          if (acct) {
+          const STRIPE = resolveStripeKey(inv.llc_id);
+          if (STRIPE) {
             const needsLink = !inv.stripe_payment_url
               || Number(inv.stripe_link_amount) !== Number(inv.balance);
             if (!needsLink) {
               payUrl = inv.stripe_payment_url; // reuse the existing valid link
             } else {
-              const STRIPE = Deno.env.get("STRIPE_SECRET_KEY")!;
               const stripeHeaders = {
                 "Authorization": `Bearer ${STRIPE}`,
                 "Content-Type": "application/x-www-form-urlencoded",
-                "Stripe-Account": acct, // direct charge on the LLC connected account
+                // Standalone account: authenticated by its own key, no header.
               };
               // One-off Price for the exact balance (amount due), in cents.
               const priceBody = new URLSearchParams();
@@ -173,7 +169,7 @@ Deno.serve(async (req) => {
               }).eq("id", inv.id);
             }
           }
-          // No connected account → payUrl stays null: deliver with no button.
+          // No per-LLC Stripe key → payUrl stays null: deliver with no button.
         } catch (stripeErr) {
           console.warn(`[send-invoices] Stripe link skipped (non-blocking) for ${inv.number}: ${stripeErr}`);
         }

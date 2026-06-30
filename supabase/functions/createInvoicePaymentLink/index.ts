@@ -2,10 +2,16 @@
  * createInvoicePaymentLink (Supabase Edge Function)
  *
  * Creates a one-off Stripe Payment Link for a single invoice's exact amount due,
- * on that invoice's LLC's connected account, and stashes the link on the invoice
- * row. The CRM stays the source of truth for the invoice document — Stripe is
- * ONLY the pay rail. This function creates and records the link; it does NOT send
- * any email and does NOT mark anything paid.
+ * on that invoice's LLC's OWN standalone Stripe account, and stashes the link on
+ * the invoice row. The CRM stays the source of truth for the invoice document —
+ * Stripe is ONLY the pay rail. This function creates and records the link; it
+ * does NOT send any email and does NOT mark anything paid.
+ *
+ * STANDALONE per-LLC model: each LLC has its own standalone Stripe account with
+ * its own secret key (sk_live_…), stored as a Supabase secret keyed by the LLC
+ * code (see _shared/resolveStripeKey.ts). There is NO Stripe Connect, NO single
+ * global platform key, and NO "Stripe-Account" impersonation header — each LLC
+ * authenticates with its own key directly.
  *
  * Invoked from the React app through the strangler dispatcher
  * (src/api/base44Client.js):
@@ -20,9 +26,9 @@
  * self-contained and separately deployed). If you change the Stripe calls here,
  * mirror them into send-invoices (search "Stripe Pay Online link").
  *
- * GRACEFUL NO-OP: an LLC with no stripe_connect_account_id (14 of 15 today)
- * returns { skipped: true, reason: 'no_connect_account' } and writes nothing.
- * Only LLC-0001 (acct_…) produces a link right now.
+ * GRACEFUL NO-OP: an LLC with no configured Stripe secret returns
+ * { skipped: true, reason: 'no_stripe_key' } and writes nothing. The presence
+ * of the per-LLC secret is what enables Stripe for that LLC.
  *
  * IDEMPOTENT: if the invoice already has a stripe_payment_url AND its recorded
  * stripe_link_amount still equals the current balance, the existing link is
@@ -38,20 +44,22 @@
  *
  * Auth/secrets (Supabase Edge env):
  *   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY — auto-injected; service role reads
- *     the invoice + llc and writes the link fields back.
- *   STRIPE_SECRET_KEY — the platform secret key. Per-LLC connected account is
- *     selected with the "Stripe-Account" header (Stripe Connect direct charges).
+ *     the invoice and writes the link fields back.
+ *   STRIPE_SECRET_KEY_<LLC_CODE> — the LLC's own standalone Stripe secret key,
+ *     resolved per-invoice from its llc_id via _shared/resolveStripeKey.ts. No
+ *     global key and no "Stripe-Account" header.
  *
  * CONTRACT:
  *   Request  body : { invoice_id: uuid }
  *   Response body (HTTP 200):
  *     created : { created: true, url, payment_link_id, amount, invoice_id }
  *     reused  : { reused: true,  url, payment_link_id, amount, invoice_id }
- *     skipped : { skipped: true, reason: 'no_connect_account' | 'no_balance_due', invoice_id }
+ *     skipped : { skipped: true, reason: 'no_stripe_key' | 'no_balance_due', invoice_id }
  *     error   : { error: string, invoice_id? }
  */
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { resolveStripeKey } from "../_shared/resolveStripeKey.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -69,12 +77,12 @@ function json(body: Record<string, unknown>) {
 
 // ─── STRIPE PAY LINK (mirror into the live send-invoices email builder) ───────
 //
-// Create a one-off Price + Payment Link on a connected account. Returns
-// { url, id } on success or throws with a descriptive message. Pure network +
-// arithmetic; performs no DB writes (the caller persists the result).
+// Create a one-off Price + Payment Link on the LLC's own standalone Stripe
+// account (authenticated by that LLC's own secret key — no Connect header).
+// Returns { url, id } on success or throws with a descriptive message. Pure
+// network + arithmetic; performs no DB writes (the caller persists the result).
 export async function createStripePaymentLink(opts: {
   stripeSecretKey: string;
-  connectedAccountId: string;
   amountDue: number; // dollars
   invoiceNumber: string;
   invoiceId: string;
@@ -83,7 +91,6 @@ export async function createStripePaymentLink(opts: {
 }): Promise<{ url: string; id: string }> {
   const {
     stripeSecretKey,
-    connectedAccountId,
     amountDue,
     invoiceNumber,
     invoiceId,
@@ -99,8 +106,7 @@ export async function createStripePaymentLink(opts: {
   const stripeHeaders = {
     Authorization: `Bearer ${stripeSecretKey}`,
     "Content-Type": "application/x-www-form-urlencoded",
-    // Direct charge on the LLC's connected account.
-    "Stripe-Account": connectedAccountId,
+    // Standalone account: authenticated by its own key, no impersonation header.
   };
 
   // 1) One-off Price with an inline product. unit_amount is the exact balance.
@@ -163,12 +169,8 @@ Deno.serve(async (req) => {
 
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
     const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-    const stripeSecretKey = Deno.env.get("STRIPE_SECRET_KEY");
     if (!supabaseUrl || !serviceKey) {
       return json({ error: "Server misconfigured: missing Supabase service-role env.", invoice_id: invoiceId });
-    }
-    if (!stripeSecretKey) {
-      return json({ error: "Server misconfigured: missing STRIPE_SECRET_KEY.", invoice_id: invoiceId });
     }
 
     const supabase = createClient(supabaseUrl, serviceKey);
@@ -204,32 +206,20 @@ Deno.serve(async (req) => {
       return json({ skipped: true, reason: "no_balance_due", invoice_id: invoiceId });
     }
 
-    // ── Resolve the LLC connected account. llc_id is the TEXT code (e.g.
-    //    'LLC-0001') on BOTH accounting_invoice and the llc table's llc_id column
-    //    (NOT its uuid id PK) — same lookup claim_invoice_number uses. ───────────
+    // ── Resolve the LLC's own standalone Stripe secret key. llc_id is the TEXT
+    //    code (e.g. 'LLC-0001') on accounting_invoice — the same code the
+    //    per-LLC secret name is derived from (STRIPE_SECRET_KEY_LLC_0001). ───────
     const llcCode = invoice.llc_id;
-    if (!llcCode) {
-      // No LLC code on the invoice → cannot resolve a connected account. Treat as
-      // a graceful no-op rather than an error (delivery proceeds without a button).
-      return json({ skipped: true, reason: "no_connect_account", invoice_id: invoiceId });
-    }
-    const { data: llc, error: llcErr } = await supabase
-      .from("llc")
-      .select("stripe_connect_account_id")
-      .eq("llc_id", llcCode)
-      .maybeSingle();
-    if (llcErr) throw llcErr;
-
-    const connectedAccountId = llc?.stripe_connect_account_id || null;
-    if (!connectedAccountId) {
-      // 14 of 15 LLCs today — deliver the invoice exactly as before, no button.
-      return json({ skipped: true, reason: "no_connect_account", invoice_id: invoiceId });
+    const stripeKey = resolveStripeKey(llcCode);
+    if (!stripeKey) {
+      // No (or malformed) LLC code, or no secret configured for this LLC →
+      // graceful no-op rather than an error (delivery proceeds without a button).
+      return json({ skipped: true, reason: "no_stripe_key", llc_id: llcCode ?? null, invoice_id: invoiceId });
     }
 
-    // ── Create the Stripe Price + Payment Link on the connected account ─────────
+    // ── Create the Stripe Price + Payment Link on the LLC's standalone account ──
     const { url, id } = await createStripePaymentLink({
-      stripeSecretKey,
-      connectedAccountId,
+      stripeSecretKey: stripeKey,
       amountDue: balance,
       invoiceNumber: invoice.number || "",
       invoiceId,
