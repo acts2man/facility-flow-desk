@@ -32,21 +32,25 @@ export default function DischargedResidentBanner({ resident }) {
     ? format(parseISO(resident.discharge_date), "MMM d, yyyy")
     : null;
 
-  // Deceased gets a more somber gray; routine discharges use slate.
+  // Bold, impossible-to-miss status header. Discharge/voluntary/evicted read as
+  // a high-visibility RED alert; deceased uses a somber, dignified dark zinc
+  // (red would be the wrong tone) — equally prominent. Both use a thick left
+  // accent, heavy padding, a bold title, and clearly readable body text.
   const toneClass = isDeceased
-    ? "border-gray-400 bg-gray-100 text-gray-800"
-    : "border-slate-300 bg-slate-50 text-slate-800";
-  const iconToneClass = isDeceased ? "!text-gray-500" : "!text-slate-500";
-  const descToneClass = isDeceased ? "text-gray-700" : "text-slate-700";
+    ? "border-l-4 border-zinc-700 bg-zinc-100"
+    : "border-l-4 border-red-600 bg-red-50";
+  const iconToneClass = isDeceased ? "!text-zinc-700" : "!text-red-600";
+  const titleToneClass = isDeceased ? "text-zinc-900" : "text-red-800";
+  const descToneClass = isDeceased ? "text-zinc-800" : "text-red-900";
 
   return (
-    <Alert className={`mb-4 ${toneClass}`}>
-      <LogOut className={`h-4 w-4 ${iconToneClass}`} />
-      <AlertTitle>
+    <Alert className={`mb-4 w-full px-5 py-4 ${toneClass}`}>
+      <LogOut className={`h-5 w-5 ${iconToneClass}`} />
+      <AlertTitle className={`text-base font-bold ${titleToneClass}`}>
         {statusLabel}
         {dateStr ? ` · ${dateStr}` : ""}
       </AlertTitle>
-      <AlertDescription className={descToneClass}>
+      <AlertDescription className={`text-sm font-medium ${descToneClass}`}>
         {typeLabel && typeLabel !== statusLabel && <span>Type: {typeLabel}. </span>}
         {resident.discharge_reason
           ? resident.discharge_reason
