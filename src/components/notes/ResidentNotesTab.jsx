@@ -131,6 +131,31 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
     createMutation.mutate(payload);
   };
 
+  // ── Add follow-up to an EXISTING note ────────────────────────────────────────
+  // Standalone path (not the composer): attaches a fresh open follow-up to a note
+  // after creation, independent of the note's edit window. Mirrors the composer's
+  // NoteFollowUp.create shape exactly; assignee + setter are the current user.
+  const addFollowUpMutation = useMutation({
+    mutationFn: ({ note, due_date }) =>
+      base44.entities.NoteFollowUp.create({
+        note_id: note.id,
+        resident_id: note.resident_id,
+        llc_id: note.llc_id ?? null,
+        assigned_to_user_id: currentUserId,
+        assigned_by_user_id: currentUserId,
+        due_date,
+        status: "open",
+        snooze_count: 0,
+        snooze_history: [],
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["resident-notes", residentId] });
+      qc.invalidateQueries({ queryKey: ["resident-note-followups", residentId] });
+      toast({ title: "Follow-up added" });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
   // ── Follow-up actions ────────────────────────────────────────────────────────
   const completeMutation = useMutation({
     mutationFn: ({ follow_up_id, completion_reply }) =>
@@ -276,6 +301,8 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
           onStartEditNote={(note) => setEditingNoteId(note.id)}
           onCancelEditNote={() => setEditingNoteId(null)}
           onSaveEditNote={(note, body) => editMutation.mutate({ note_id: note.id, body })}
+          onAddFollowUp={(note, due_date) => addFollowUpMutation.mutate({ note, due_date })}
+          addingFollowUp={addFollowUpMutation.isPending}
         />
       )}
 

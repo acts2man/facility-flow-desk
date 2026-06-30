@@ -1,9 +1,12 @@
 import React from "react";
-import { format } from "date-fns";
-import { Paperclip, Pin, Bell, Clock, RotateCcw, Pencil, Trash2, CheckCircle2 } from "lucide-react";
+import { format, addDays } from "date-fns";
+import { Paperclip, Pin, Bell, Clock, RotateCcw, Pencil, Trash2, CheckCircle2, CalendarPlus } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { NOTE_TYPE_CONFIG } from "./noteTypeConfig";
 
 function userLabel(userMap, id, fallbackRole) {
@@ -28,12 +31,22 @@ function fmtDate(d) {
  */
 export default function NoteCard({
   note, followUp, userMap, canDelete, canEdit, isEditing, savingEdit,
-  onOpenFollowUp, onDelete, onStartEdit, onCancelEdit, onSaveEdit, highlighted, scrollRef,
+  onOpenFollowUp, onDelete, onStartEdit, onCancelEdit, onSaveEdit,
+  onAddFollowUp, addingFollowUp, highlighted, scrollRef,
 }) {
   const cfg = NOTE_TYPE_CONFIG[note.note_type] || NOTE_TYPE_CONFIG.care;
   const Icon = cfg.icon;
   const snoozeEvents = (followUp?.snooze_history || []);
   const snoozeCount = followUp?.snooze_count || 0;
+
+  // A note may carry at most one OPEN follow-up. Only offer "Add follow-up" when
+  // there isn't one already (prevents stacking two on the same note).
+  const hasOpenFollowUp = followUp?.status === "open";
+
+  // Standalone "Add follow-up" popover state. Default due date = today + 7,
+  // matching the composer.
+  const [addOpen, setAddOpen] = React.useState(false);
+  const [fuDate, setFuDate] = React.useState(format(addDays(new Date(), 7), "yyyy-MM-dd"));
 
   // Inline edit draft — (re)seeded from the current body whenever edit mode opens.
   const [draft, setDraft] = React.useState(note.body || "");
@@ -69,8 +82,42 @@ export default function NoteCard({
               · {userLabel(userMap, note.author_user_id, note.author_role)}
               {note.author_role ? ` · ${note.author_role}` : ""}
             </span>
-            {(canEdit || canDelete) && !isEditing && (
+            {((onAddFollowUp && !hasOpenFollowUp) || canEdit || canDelete) && !isEditing && (
               <div className="ml-auto flex items-center gap-1">
+                {/* Add follow-up — standalone, independent of the edit window. */}
+                {onAddFollowUp && !hasOpenFollowUp && (
+                  <Popover open={addOpen} onOpenChange={setAddOpen}>
+                    <PopoverTrigger asChild>
+                      <Button variant="ghost" size="icon" className="h-6 w-6 text-muted-foreground" title="Add follow-up">
+                        <CalendarPlus className="w-3.5 h-3.5" />
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent align="end" className="w-60 space-y-3">
+                      <p className="text-sm font-medium">Add follow-up</p>
+                      <div>
+                        <Label className="text-xs">Due date</Label>
+                        <Input
+                          type="date"
+                          value={fuDate}
+                          onChange={(e) => setFuDate(e.target.value)}
+                          className="mt-1"
+                        />
+                      </div>
+                      <div className="flex items-center justify-end gap-2">
+                        <Button size="sm" variant="ghost" onClick={() => setAddOpen(false)} disabled={addingFollowUp}>
+                          Cancel
+                        </Button>
+                        <Button
+                          size="sm"
+                          onClick={() => { onAddFollowUp(note, fuDate); setAddOpen(false); }}
+                          disabled={!fuDate || addingFollowUp}
+                        >
+                          {addingFollowUp ? "Adding…" : "Add"}
+                        </Button>
+                      </div>
+                    </PopoverContent>
+                  </Popover>
+                )}
                 {canEdit && (
                   <Button variant="ghost" size="icon" className="h-6 w-6 text-muted-foreground" onClick={() => onStartEdit(note)}>
                     <Pencil className="w-3.5 h-3.5" />
