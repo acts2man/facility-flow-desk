@@ -1,8 +1,9 @@
 import React from "react";
 import { format } from "date-fns";
-import { Paperclip, Pin, Bell, Clock, RotateCcw, Trash2, CheckCircle2 } from "lucide-react";
+import { Paperclip, Pin, Bell, Clock, RotateCcw, Pencil, Trash2, CheckCircle2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
 import { NOTE_TYPE_CONFIG } from "./noteTypeConfig";
 
 function userLabel(userMap, id, fallbackRole) {
@@ -26,12 +27,22 @@ function fmtDate(d) {
  * replies), and inline snooze history.
  */
 export default function NoteCard({
-  note, followUp, userMap, canDelete, onOpenFollowUp, onDelete, highlighted, scrollRef,
+  note, followUp, userMap, canDelete, canEdit, isEditing, savingEdit,
+  onOpenFollowUp, onDelete, onStartEdit, onCancelEdit, onSaveEdit, highlighted, scrollRef,
 }) {
   const cfg = NOTE_TYPE_CONFIG[note.note_type] || NOTE_TYPE_CONFIG.care;
   const Icon = cfg.icon;
   const snoozeEvents = (followUp?.snooze_history || []);
   const snoozeCount = followUp?.snooze_count || 0;
+
+  // Inline edit draft — (re)seeded from the current body whenever edit mode opens.
+  const [draft, setDraft] = React.useState(note.body || "");
+  React.useEffect(() => {
+    if (isEditing) setDraft(note.body || "");
+  }, [isEditing, note.body]);
+
+  // Save is disabled while saving, when empty, or when unchanged from the original.
+  const saveDisabled = savingEdit || draft.trim().length === 0 || draft === (note.body || "");
 
   return (
     <div
@@ -49,18 +60,53 @@ export default function NoteCard({
               <span className="inline-flex items-center gap-0.5 text-xs text-amber-600"><Pin className="w-3 h-3" /> Pinned</span>
             )}
             <span className="text-xs text-muted-foreground">{fmtDate(note.created_date)}</span>
+            {note.edited_at && (
+              <span className="text-xs text-muted-foreground italic" title={`Edited ${fmtDate(note.edited_at)}`}>
+                (edited)
+              </span>
+            )}
             <span className="text-xs text-muted-foreground">
               · {userLabel(userMap, note.author_user_id, note.author_role)}
               {note.author_role ? ` · ${note.author_role}` : ""}
             </span>
-            {canDelete && (
-              <Button variant="ghost" size="icon" className="h-6 w-6 ml-auto text-destructive" onClick={() => onDelete(note)}>
-                <Trash2 className="w-3.5 h-3.5" />
-              </Button>
+            {(canEdit || canDelete) && !isEditing && (
+              <div className="ml-auto flex items-center gap-1">
+                {canEdit && (
+                  <Button variant="ghost" size="icon" className="h-6 w-6 text-muted-foreground" onClick={() => onStartEdit(note)}>
+                    <Pencil className="w-3.5 h-3.5" />
+                  </Button>
+                )}
+                {canDelete && (
+                  <Button variant="ghost" size="icon" className="h-6 w-6 text-destructive" onClick={() => onDelete(note)}>
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </Button>
+                )}
+              </div>
             )}
           </div>
 
-          <p className="text-sm text-foreground whitespace-pre-wrap">{note.body}</p>
+          {isEditing ? (
+            <div className="space-y-2">
+              <Textarea
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                rows={3}
+                className="text-sm"
+                autoFocus
+                disabled={savingEdit}
+              />
+              <div className="flex items-center gap-2">
+                <Button size="sm" onClick={() => onSaveEdit(note, draft)} disabled={saveDisabled}>
+                  {savingEdit ? "Saving…" : "Save"}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => onCancelEdit()} disabled={savingEdit}>
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <p className="text-sm text-foreground whitespace-pre-wrap">{note.body}</p>
+          )}
 
           {/* Attachments */}
           {Array.isArray(note.attachments) && note.attachments.length > 0 && (

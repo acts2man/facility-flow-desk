@@ -581,6 +581,16 @@ const FUNCTION_ROUTES = {
       p_note_id: p.note_id,
     }),
   },
+  // Body-only edit. note_edit returns jsonb: { success:true } | { error:'...' }
+  // (not_authorized / note_deleted / empty_body) | { success:true, unchanged:true }.
+  // RBAC is re-checked server-side; the business { error } is read off r.data.error.
+  editNote: {
+    rpc: 'note_edit',
+    args: (p = {}) => ({
+      p_note_id: p.note_id,
+      p_body: p.body,
+    }),
+  },
 
   // ── User management ───────────────────────────────────────────────────────
   // list_all_users() returns { users: [...] } as jsonb; the invoke wrapper

@@ -75,3 +75,30 @@ export function canSoftDeleteNote(role, note, userId, nowMs = Date.now()) {
   if (role === "app_manager" || role === "executive_director") return true;
   return false;
 }
+
+const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Whether `role`/`userId` may edit `note`'s body at time `now`.
+ * Mirrors the server-side rule in the note_edit RPC — if this changes, update
+ * that function too. Note the EDIT window is wider than the DELETE window:
+ *   - Author may edit own note within 24 hours of creation.
+ *   - Beyond that, only app_manager / executive_director / admin.
+ *   - A soft-deleted note can never be edited.
+ * This is only the UI gate for showing the control; the RPC re-checks regardless.
+ *
+ * @param {string} role functional role
+ * @param {object} note ResidentNote (needs author_user_id, created_date, deleted_at)
+ * @param {string} userId acting user id
+ * @param {number} [nowMs] current epoch ms (defaults to Date.now())
+ * @returns {boolean}
+ */
+export function canEditNote(role, note, userId, nowMs = Date.now()) {
+  if (!note || note.deleted_at) return false;
+  const isAuthor = !!note.author_user_id && note.author_user_id === userId;
+  const createdMs = note.created_date ? new Date(note.created_date).getTime() : 0;
+  const withinWindow = createdMs > 0 && nowMs - createdMs <= TWENTY_FOUR_HOURS_MS;
+  if (isAuthor && withinWindow) return true;
+  if (role === "app_manager" || role === "executive_director" || role === "admin") return true;
+  return false;
+}

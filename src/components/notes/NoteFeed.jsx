@@ -9,6 +9,7 @@ import NoteCard from "./NoteCard";
 export default function NoteFeed({
   notes, followUpsByNote, userMap, visibleTypes, filterType, onFilterChange,
   canDeleteNote, onOpenFollowUp, onDeleteNote, focusNoteId,
+  canEditNote, editingNoteId, savingEdit, onStartEditNote, onCancelEditNote, onSaveEditNote,
 }) {
   const focusRef = useRef(null);
 
@@ -69,8 +70,14 @@ export default function NoteFeed({
               followUp={followUpsByNote[note.id] || null}
               userMap={userMap}
               canDelete={canDeleteNote(note)}
+              canEdit={canEditNote(note)}
+              isEditing={editingNoteId === note.id}
+              savingEdit={savingEdit}
               onOpenFollowUp={onOpenFollowUp}
               onDelete={onDeleteNote}
+              onStartEdit={onStartEditNote}
+              onCancelEdit={onCancelEditNote}
+              onSaveEdit={onSaveEditNote}
               highlighted={focusNoteId === note.id}
               scrollRef={focusNoteId === note.id ? focusRef : null}
             />

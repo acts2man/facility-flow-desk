@@ -7,7 +7,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { visibleNoteTypes, writableNoteTypes, canSoftDeleteNote } from "@/lib/notesAccess";
+import { visibleNoteTypes, writableNoteTypes, canSoftDeleteNote, canEditNote } from "@/lib/notesAccess";
 import NoteComposer from "./NoteComposer";
 import NoteFeed from "./NoteFeed";
 import FollowUpCompletionModal from "./FollowUpCompletionModal";
@@ -37,6 +37,7 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
   const [reassignState, setReassignState] = useState(null);
   const [pinWarn, setPinWarn] = useState(null); // pending note payload awaiting override
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [editingNoteId, setEditingNoteId] = useState(null); // note currently in inline edit
 
   // ── Data ────────────────────────────────────────────────────────────────────
   const { data: allNotes = [], isLoading } = useQuery({
@@ -198,7 +199,31 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
 
+  // ── Edit note (body only) ─────────────────────────────────────────────────────
+  const editMutation = useMutation({
+    mutationFn: ({ note_id, body }) => base44.functions.invoke("editNote", { note_id, body })
+      .then(r => { if (r.data?.error) throw new Error(r.data.error); return r; }),
+    onSuccess: (r) => {
+      qc.invalidateQueries({ queryKey: ["resident-notes", residentId] });
+      setEditingNoteId(null);
+      toast({ title: r.data?.unchanged ? "No changes to save" : "Note updated" });
+    },
+    onError: (err) => {
+      const msg = err.message || "";
+      if (msg.includes("not_authorized")) {
+        toast({ title: "Not authorized", description: "The edit window for this note has passed.", variant: "destructive" });
+      } else if (msg.includes("note_deleted")) {
+        toast({ title: "Note deleted", description: "This note was deleted and can no longer be edited.", variant: "destructive" });
+      } else if (msg.includes("empty_body")) {
+        toast({ title: "Note can't be empty", variant: "destructive" });
+      } else {
+        toast({ title: "Error", description: msg, variant: "destructive" });
+      }
+    },
+  });
+
   const canDeleteNote = (note) => canSoftDeleteNote(role, note, currentUserId);
+  const canEditNoteFn = (note) => canEditNote(role, note, currentUserId);
 
   const openFollowUp = (note, followUp) => {
     if (followUp.status !== "open") return; // completed/cancelled are read-only
@@ -245,6 +270,12 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
           onOpenFollowUp={openFollowUp}
           onDeleteNote={setDeleteTarget}
           focusNoteId={focusNoteId}
+          canEditNote={canEditNoteFn}
+          editingNoteId={editingNoteId}
+          savingEdit={editMutation.isPending}
+          onStartEditNote={(note) => setEditingNoteId(note.id)}
+          onCancelEditNote={() => setEditingNoteId(null)}
+          onSaveEditNote={(note, body) => editMutation.mutate({ note_id: note.id, body })}
         />
       )}
 
