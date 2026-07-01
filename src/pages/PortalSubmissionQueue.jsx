@@ -4,7 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO, differenceInCalendarDays, isWeekend } from "date-fns";
 import {
   AlertTriangle, CheckCircle2, Clock, Filter, Upload,
-  Building2, RefreshCw
+  Building2, RefreshCw, Paperclip, X
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -17,6 +17,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
+import { supabase } from "@/lib/supabaseClient";
+import { BUCKETS } from "@/lib/supabaseStorageClient";
+
+// Accepted proof-of-submission file types (matches the invoice paperclip flow's intent).
+const ACCEPTED_PROOF_TYPES = "application/pdf,image/png,image/jpeg,image/webp";
 
 // Business days elapsed (exclude weekends)
 function businessDaysSince(dateStr) {
@@ -43,6 +48,7 @@ export default function PortalSubmissionQueue() {
   const [submitDialog, setSubmitDialog] = useState(null); // invoice object
   const [confirmRef, setConfirmRef] = useState("");
   const [confirmNotes, setConfirmNotes] = useState("");
+  const [proofFiles, setProofFiles] = useState([]); // File[] selected in the dialog
 
   // Data fetching — direct delivery_status='portal_required' filter (was previously
   // filtering on delivery_status='not_sent' then narrowing in-memory by alias).
@@ -133,9 +139,33 @@ export default function PortalSubmissionQueue() {
 
   // Submit mutation
   const submitMutation = useMutation({
-    mutationFn: async ({ invoice, ref, notes }) => {
+    mutationFn: async ({ invoice, ref, notes, files }) => {
       const user = await base44.auth.me();
       const now = new Date().toISOString();
+
+      // Upload any proof-of-submission files FIRST, reusing the exact invoice-attachment
+      // path/bucket the paperclip viewer reads from (billing-documents ->
+      // invoice-attachments/{invoice_id}/{timestamp}.{ext}). APPEND to the invoice's
+      // existing attachment_urls so prior attachments are preserved. If any upload
+      // fails, throw before touching delivery_status — the invoice is NOT marked submitted.
+      let attachmentUpdate = {};
+      if (files && files.length > 0) {
+        const existing = Array.isArray(invoice.attachment_urls) ? invoice.attachment_urls : [];
+        const uploadedUrls = [];
+        for (const file of files) {
+          const ext = file.name.split(".").pop();
+          // Index suffix guarantees uniqueness when several files share a millisecond.
+          const path = `invoice-attachments/${invoice.id}/${Date.now()}-${uploadedUrls.length}.${ext}`;
+          const { error } = await supabase.storage
+            .from(BUCKETS.BILLING_DOCUMENTS)
+            .upload(path, file, { upsert: false, contentType: file.type || undefined });
+          if (error) throw new Error(`Upload failed for "${file.name}": ${error.message}`);
+          const { data: urlData } = supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).getPublicUrl(path);
+          uploadedUrls.push(urlData.publicUrl);
+        }
+        attachmentUpdate = { attachment_urls: [...existing, ...uploadedUrls] };
+      }
+
       const noteStr = [
         ref ? `Confirmation #: ${ref}` : null,
         notes ? notes : null,
@@ -143,6 +173,7 @@ export default function PortalSubmissionQueue() {
       ].filter(Boolean).join(" | ");
 
       await base44.entities.AccountingInvoice.update(invoice.id, {
+        ...attachmentUpdate,
         delivery_status: "portal_uploaded",
         delivered_at: now,
         delivered_by: user.email,
@@ -158,6 +189,7 @@ export default function PortalSubmissionQueue() {
       setSubmitDialog(null);
       setConfirmRef("");
       setConfirmNotes("");
+      setProofFiles([]);
       toast({ title: "Marked as submitted" });
     },
     onError: err => toast({ title: "Error", description: err.message, variant: "destructive" }),
@@ -167,6 +199,26 @@ export default function PortalSubmissionQueue() {
     setSubmitDialog(inv);
     setConfirmRef("");
     setConfirmNotes("");
+    setProofFiles([]);
+  };
+
+  const addProofFiles = (fileList) => {
+    const incoming = Array.from(fileList || []);
+    if (incoming.length === 0) return;
+    setProofFiles(prev => {
+      // De-dupe by name+size so re-picking the same file doesn't double it.
+      const seen = new Set(prev.map(f => `${f.name}:${f.size}`));
+      const merged = [...prev];
+      for (const f of incoming) {
+        const key = `${f.name}:${f.size}`;
+        if (!seen.has(key)) { seen.add(key); merged.push(f); }
+      }
+      return merged;
+    });
+  };
+
+  const removeProofFile = (idx) => {
+    setProofFiles(prev => prev.filter((_, i) => i !== idx));
   };
 
   return (
@@ -350,7 +402,7 @@ export default function PortalSubmissionQueue() {
       </Card>
 
       {/* Submit Dialog */}
-      <Dialog open={!!submitDialog} onOpenChange={(open) => { if (!open) setSubmitDialog(null); }}>
+      <Dialog open={!!submitDialog} onOpenChange={(open) => { if (!open) { setSubmitDialog(null); setProofFiles([]); } }}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>Mark as Submitted</DialogTitle>
@@ -381,16 +433,59 @@ export default function PortalSubmissionQueue() {
                   onChange={e => setConfirmNotes(e.target.value)}
                 />
               </div>
+              <div>
+                <Label>Proof of Submission <span className="text-muted-foreground text-xs">(optional)</span></Label>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Upload the submitted document or a screenshot/PDF of the portal confirmation.
+                </p>
+                {proofFiles.length > 0 && (
+                  <div className="mt-2 space-y-1.5">
+                    {proofFiles.map((file, i) => (
+                      <div key={`${file.name}-${file.size}-${i}`} className="flex items-center gap-2 p-2 rounded-lg border text-xs">
+                        <Paperclip className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                        <span className="flex-1 truncate" title={file.name}>{file.name}</span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="h-6 w-6 text-destructive hover:text-destructive"
+                          onClick={() => removeProofFile(i)}
+                          disabled={submitMutation.isPending}
+                        >
+                          <X className="w-3 h-3" />
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <label className="mt-2 flex items-center gap-2 p-2 rounded-lg border border-dashed cursor-pointer hover:bg-muted/30 transition-colors">
+                  <Upload className="w-4 h-4 text-muted-foreground" />
+                  <span className="text-xs text-muted-foreground">Add file(s) — PDF, PNG, JPEG, or WebP</span>
+                  <input
+                    type="file"
+                    className="hidden"
+                    multiple
+                    accept={ACCEPTED_PROOF_TYPES}
+                    onChange={e => { addProofFiles(e.target.files); e.target.value = ""; }}
+                    disabled={submitMutation.isPending}
+                  />
+                </label>
+              </div>
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setSubmitDialog(null)}>Cancel</Button>
+            <Button variant="outline" onClick={() => { setSubmitDialog(null); setProofFiles([]); }} disabled={submitMutation.isPending}>Cancel</Button>
             <Button
               className="bg-emerald-600 text-white hover:bg-emerald-700"
-              onClick={() => submitMutation.mutate({ invoice: submitDialog, ref: confirmRef, notes: confirmNotes })}
+              onClick={() => submitMutation.mutate({ invoice: submitDialog, ref: confirmRef, notes: confirmNotes, files: proofFiles })}
               disabled={submitMutation.isPending}
             >
-              {submitMutation.isPending ? "Saving..." : "Confirm Submission"}
+              {submitMutation.isPending ? (
+                <span className="flex items-center gap-2">
+                  <span className="w-3.5 h-3.5 border-2 border-white/70 border-t-transparent rounded-full animate-spin" />
+                  {proofFiles.length > 0 ? "Uploading…" : "Saving..."}
+                </span>
+              ) : "Confirm Submission"}
             </Button>
           </DialogFooter>
         </DialogContent>
