@@ -4,7 +4,7 @@ import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { parseISO, differenceInDays } from "date-fns";
-import { AlertTriangle, AlertCircle, Info, CheckCircle2, FileX, Code2, Clock, Trash2 } from "lucide-react";
+import { AlertTriangle, AlertCircle, Info, CheckCircle2, FileX, Code2, Clock, Trash2, Wallet, HeartPulse, User } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -427,6 +427,39 @@ export default function AlertCenter() {
     });
   };
 
+  // Per-owner visual treatment for the billing-tab group header. Accountant =
+  // blue accent, RSC = amber; every other owner (Home Director / Executive
+  // Director / Unassigned) falls back to a neutral gray built from shadcn theme
+  // tokens so it stays correct in dark mode. The blue/amber accents use the two
+  // hardcoded hex pairs specified for the design; neutral uses CSS variables.
+  // Icons are lucide (the codebase's icon system) chosen to match the intent of
+  // the requested Tabler glyphs (user-dollar → Wallet, clipboard-heart →
+  // HeartPulse, user → User).
+  const ownerHeaderStyle = (ownerKey) => {
+    if (ownerKey === "accounting_manager") {
+      return {
+        icon: Wallet,
+        chipBg: "#E6F1FB", iconColor: "#185FA5",
+        pillBg: "#E6F1FB", pillText: "#185FA5",
+        underline: "#185FA5",
+      };
+    }
+    if (ownerKey === "resident_services_coordinator") {
+      return {
+        icon: HeartPulse,
+        chipBg: "#FAEEDA", iconColor: "#854F0B",
+        pillBg: "#FAEEDA", pillText: "#854F0B",
+        underline: "#EF9F27",
+      };
+    }
+    return {
+      icon: User,
+      chipBg: "hsl(var(--muted))", iconColor: "hsl(var(--muted-foreground))",
+      pillBg: "hsl(var(--muted))", pillText: "hsl(var(--muted-foreground))",
+      underline: "hsl(var(--border))",
+    };
+  };
+
   if (isLoading) {
     return (
       <div className="flex justify-center py-16">
@@ -695,17 +728,44 @@ export default function AlertCenter() {
               </CardContent>
             </Card>
           ) : filterCategory === "billing" ? (
-            // Billing tab (test rollout): OWNER → alert_type grouping.
-            groupAlertsByOwner(filteredAlerts).map(([ownerKey, ownerAlerts]) => (
-              <div key={`owner-${ownerKey}`} className="space-y-2">
-                <h3 className="text-sm font-semibold text-muted-foreground px-1">
-                  {ownerKey === UNASSIGNED_OWNER ? "Unassigned" : roleDisplayName(ownerKey)}
-                </h3>
-                <div className="space-y-4">
-                  {renderTypeGroupCards(ownerAlerts, `owner-${ownerKey}`)}
+            // Billing tab (test rollout): OWNER → alert_type grouping with a
+            // loud, color-coded owner header. The parent `space-y-4` provides
+            // the ~16px vertical separation between one owner group and the next.
+            groupAlertsByOwner(filteredAlerts).map(([ownerKey, ownerAlerts]) => {
+              const oh = ownerHeaderStyle(ownerKey);
+              const OwnerIcon = oh.icon;
+              const ownerLabel = ownerKey === UNASSIGNED_OWNER ? "Unassigned" : roleDisplayName(ownerKey);
+              return (
+                <div key={`owner-${ownerKey}`}>
+                  {/* Owner group header: icon chip + name + count pill, with a
+                      2px colored underline separating it from its alerts. */}
+                  <div
+                    className="flex items-center gap-2.5"
+                    style={{ paddingBottom: 10, marginBottom: 12, borderBottom: `2px solid ${oh.underline}` }}
+                  >
+                    <span
+                      className="flex items-center justify-center flex-shrink-0"
+                      style={{ width: 30, height: 30, borderRadius: 8, backgroundColor: oh.chipBg, color: oh.iconColor }}
+                    >
+                      <OwnerIcon className="w-[18px] h-[18px]" />
+                    </span>
+                    <span style={{ fontSize: 16, fontWeight: 500, color: "hsl(var(--foreground))" }}>
+                      {ownerLabel}
+                    </span>
+                    <span
+                      className="font-semibold leading-none"
+                      style={{ borderRadius: 20, padding: "2px 10px", fontSize: 12, backgroundColor: oh.pillBg, color: oh.pillText }}
+                    >
+                      {ownerAlerts.length}
+                    </span>
+                  </div>
+                  {/* Existing alert_type sub-groups rendered under this owner. */}
+                  <div className="space-y-4">
+                    {renderTypeGroupCards(ownerAlerts, `owner-${ownerKey}`)}
+                  </div>
                 </div>
-              </div>
-            ))
+              );
+            })
           ) : (
             // All other tabs: existing domain → alert_type grouping (unchanged).
             Object.entries(
