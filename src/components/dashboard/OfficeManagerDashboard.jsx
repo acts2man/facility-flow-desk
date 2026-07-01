@@ -13,7 +13,7 @@ export default function OfficeManagerDashboard() {
     <div>
       <PageHeader title="Office Manager Dashboard" description="Your follow-ups and day-to-day tasks" />
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <MyFollowUpsWidget />
+        <MyFollowUpsWidget showTransfers={true} />
       </div>
     </div>
   );
