@@ -260,7 +260,13 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
       const blob = new Blob([byteArray], { type: 'application/pdf' });
       const url = URL.createObjectURL(blob);
       window.open(url, "_blank");
-      setTimeout(() => URL.revokeObjectURL(url), 100);
+      // Do NOT revoke synchronously (or near-instantly) after window.open. The
+      // viewer tab renders/prints from bytes it already loaded, but Chrome's
+      // native "download" button in the PDF viewer issues a FRESH fetch against
+      // this blob URL — if it's already revoked that fetch fails with
+      // "Couldn't download – Network issue". Defer the revoke well past any
+      // realistic user download so the object URL stays valid for the re-fetch.
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
     } catch (err) {
       toast({ title: "Error", description: err.message || "Failed to generate PDF", variant: "destructive" });
     } finally {
