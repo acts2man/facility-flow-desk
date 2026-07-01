@@ -1,13 +1,16 @@
 import React, { useState, useMemo } from "react";
+import { format } from "date-fns";
+import { ChevronDown, ChevronRight, RotateCcw, Trash2 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
 import { useToast } from "@/components/ui/use-toast";
+import { Button } from "@/components/ui/button";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { visibleNoteTypes, writableNoteTypes, canSoftDeleteNote } from "@/lib/notesAccess";
+import { visibleNoteTypes, writableNoteTypes, canSoftDeleteNote, canEditNote, canRestoreNote } from "@/lib/notesAccess";
 import NoteComposer from "./NoteComposer";
 import NoteFeed from "./NoteFeed";
 import FollowUpCompletionModal from "./FollowUpCompletionModal";
@@ -15,6 +18,15 @@ import FollowUpSnoozeModal from "./FollowUpSnoozeModal";
 import ReassignModal from "./ReassignModal";
 
 const PIN_CAP = 5;
+
+// Format a soft-delete timestamp (normalise a bare ISO to UTC like NoteCard does).
+function fmtDeletedAt(d) {
+  if (!d) return null;
+  try {
+    const normalized = typeof d === "string" && !d.endsWith("Z") && d.includes("T") ? d + "Z" : d;
+    return format(new Date(normalized), "MMM d, yyyy h:mm a");
+  } catch { return null; }
+}
 
 /**
  * Resident Notes tab — composer + feed + follow-up action modals.
@@ -37,6 +49,8 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
   const [reassignState, setReassignState] = useState(null);
   const [pinWarn, setPinWarn] = useState(null); // pending note payload awaiting override
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [editingNoteId, setEditingNoteId] = useState(null); // note currently in inline edit
+  const [showDeleted, setShowDeleted] = useState(false); // "Recently deleted" disclosure
 
   // ── Data ────────────────────────────────────────────────────────────────────
   const { data: allNotes = [], isLoading } = useQuery({
@@ -59,6 +73,13 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
   // Active (non-deleted) notes the user may read.
   const notes = useMemo(
     () => allNotes.filter(n => !n.deleted_at && visibleTypes.includes(n.note_type)),
+    [allNotes, visibleTypes]
+  );
+
+  // Soft-deleted notes the user may read — surfaced in the "Recently deleted"
+  // disclosure. Derived from the already-fetched allNotes; no extra query.
+  const deletedNotes = useMemo(
+    () => allNotes.filter(n => n.deleted_at && visibleTypes.includes(n.note_type)),
     [allNotes, visibleTypes]
   );
 
@@ -130,6 +151,31 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
     createMutation.mutate(payload);
   };
 
+  // ── Add follow-up to an EXISTING note ────────────────────────────────────────
+  // Standalone path (not the composer): attaches a fresh open follow-up to a note
+  // after creation, independent of the note's edit window. Mirrors the composer's
+  // NoteFollowUp.create shape exactly; assignee + setter are the current user.
+  const addFollowUpMutation = useMutation({
+    mutationFn: ({ note, due_date }) =>
+      base44.entities.NoteFollowUp.create({
+        note_id: note.id,
+        resident_id: note.resident_id,
+        llc_id: note.llc_id ?? null,
+        assigned_to_user_id: currentUserId,
+        assigned_by_user_id: currentUserId,
+        due_date,
+        status: "open",
+        snooze_count: 0,
+        snooze_history: [],
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["resident-notes", residentId] });
+      qc.invalidateQueries({ queryKey: ["resident-note-followups", residentId] });
+      toast({ title: "Follow-up added" });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
   // ── Follow-up actions ────────────────────────────────────────────────────────
   const completeMutation = useMutation({
     mutationFn: ({ follow_up_id, completion_reply }) =>
@@ -198,7 +244,56 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
 
+  // ── Restore note (undo soft-delete) ───────────────────────────────────────────
+  // Mirrors deleteMutation. note_restore nulls deleted_at and reopens the
+  // follow-ups this delete cancelled, so invalidate both queries: the note
+  // rejoins the live feed and any reopened follow-up reappears.
+  const restoreMutation = useMutation({
+    mutationFn: ({ note_id }) => base44.functions.invoke("restoreNote", { note_id })
+      .then(r => { if (r.data?.error) throw new Error(r.data.error); return r; }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["resident-notes", residentId] });
+      qc.invalidateQueries({ queryKey: ["resident-note-followups", residentId] });
+      toast({ title: "Note restored" });
+    },
+    onError: (err) => {
+      const msg = err.message || "";
+      if (msg.includes("not_authorized")) {
+        toast({ title: "Not authorized", description: "You can't restore this note.", variant: "destructive" });
+      } else if (msg.includes("note_not_found")) {
+        toast({ title: "Note not found", variant: "destructive" });
+      } else {
+        toast({ title: "Error", description: msg, variant: "destructive" });
+      }
+    },
+  });
+
+  // ── Edit note (body only) ─────────────────────────────────────────────────────
+  const editMutation = useMutation({
+    mutationFn: ({ note_id, body }) => base44.functions.invoke("editNote", { note_id, body })
+      .then(r => { if (r.data?.error) throw new Error(r.data.error); return r; }),
+    onSuccess: (r) => {
+      qc.invalidateQueries({ queryKey: ["resident-notes", residentId] });
+      setEditingNoteId(null);
+      toast({ title: r.data?.unchanged ? "No changes to save" : "Note updated" });
+    },
+    onError: (err) => {
+      const msg = err.message || "";
+      if (msg.includes("not_authorized")) {
+        toast({ title: "Not authorized", description: "The edit window for this note has passed.", variant: "destructive" });
+      } else if (msg.includes("note_deleted")) {
+        toast({ title: "Note deleted", description: "This note was deleted and can no longer be edited.", variant: "destructive" });
+      } else if (msg.includes("empty_body")) {
+        toast({ title: "Note can't be empty", variant: "destructive" });
+      } else {
+        toast({ title: "Error", description: msg, variant: "destructive" });
+      }
+    },
+  });
+
   const canDeleteNote = (note) => canSoftDeleteNote(role, note, currentUserId);
+  const canEditNoteFn = (note) => canEditNote(role, note, currentUserId);
+  const canRestoreNoteFn = (note) => canRestoreNote(role, note, currentUserId);
 
   const openFollowUp = (note, followUp) => {
     if (followUp.status !== "open") return; // completed/cancelled are read-only
@@ -245,7 +340,62 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
           onOpenFollowUp={openFollowUp}
           onDeleteNote={setDeleteTarget}
           focusNoteId={focusNoteId}
+          canEditNote={canEditNoteFn}
+          editingNoteId={editingNoteId}
+          savingEdit={editMutation.isPending}
+          onStartEditNote={(note) => setEditingNoteId(note.id)}
+          onCancelEditNote={() => setEditingNoteId(null)}
+          onSaveEditNote={(note, body) => editMutation.mutate({ note_id: note.id, body })}
+          onAddFollowUp={(note, due_date) => addFollowUpMutation.mutate({ note, due_date })}
+          addingFollowUp={addFollowUpMutation.isPending}
         />
+      )}
+
+      {/* Recently deleted — collapsed by default; hidden when nothing is deleted. */}
+      {deletedNotes.length > 0 && (
+        <div className="border border-dashed rounded-lg">
+          <button
+            type="button"
+            onClick={() => setShowDeleted(v => !v)}
+            className="w-full flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground hover:text-foreground"
+          >
+            {showDeleted ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+            <Trash2 className="w-3.5 h-3.5" />
+            Recently deleted ({deletedNotes.length})
+          </button>
+          {showDeleted && (
+            <div className="px-3 pb-3 space-y-2">
+              {deletedNotes.map(note => {
+                const deletedAt = fmtDeletedAt(note.deleted_at);
+                return (
+                  <div key={note.id} className="flex items-start gap-3 rounded-md border border-border bg-muted/40 px-3 py-2">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap mb-0.5">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-destructive">
+                          <Trash2 className="w-3 h-3" /> Deleted
+                        </span>
+                        {deletedAt && <span className="text-[11px] text-muted-foreground">{deletedAt}</span>}
+                      </div>
+                      <p className="text-sm text-muted-foreground line-through whitespace-pre-wrap break-words">{note.body}</p>
+                    </div>
+                    {canRestoreNoteFn(note) && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 shrink-0 text-xs text-muted-foreground"
+                        title="Restore note"
+                        disabled={restoreMutation.isPending}
+                        onClick={() => restoreMutation.mutate({ note_id: note.id })}
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 mr-1" />Restore
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       )}
 
       {/* Completion modal */}
