@@ -35,6 +35,7 @@ import TransportationTab from "@/components/residents/TransportationTab";
 import ResidentAlertsTab from "@/components/residents/ResidentAlertsTab";
 import ResidentBillingAlertBanner from "@/components/residents/ResidentBillingAlertBanner";
 import DischargedResidentBanner from "@/components/residents/DischargedResidentBanner";
+import ActiveHoldBanner from "@/components/billing/ActiveHoldBanner";
 import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicationsTab";
 
 export default function ResidentDetail() {
@@ -238,6 +239,8 @@ export default function ResidentDetail() {
       </button>
 
       <DischargedResidentBanner resident={resident} />
+
+      <ActiveHoldBanner holdEvent={activeHoldEvent} onViewHistory={() => setActiveTab("billing")} />
 
       {/* Quick Actions Bar */}
       <div className="flex flex-wrap items-center gap-2 mb-5">
