@@ -221,6 +221,7 @@ export default function HoldEventDialog({
         return_notes: returnNotes || null,
         discharge_document_url: dischargeUrl || null,
         return_notification_sent: false,
+        ...(dischargeUrl ? { discharge_doc_uploaded_at: new Date().toISOString() } : {}),
       });
       qc.invalidateQueries({ queryKey: ["hold-events", resident.id] });
       qc.invalidateQueries({ queryKey: ["residents"] });
