@@ -8,8 +8,8 @@ import { differenceInDays, parseISO } from "date-fns";
 /**
  * AlertBadge component
  * Displays unresolved alert count for a given category
- * Respects role-based filtering: shows only alerts assigned to user's role or unassigned
- * Admin sees all alerts regardless of assignment
+ * All users see every alert (per-role filter removed) EXCEPT placement_approval
+ * alerts, which stay restricted to home_director / executive_director + admin
  * 
  * Special handling for "finance" category: computes count from invoices, transactions, collections
  */
@@ -74,10 +74,12 @@ export default function AlertBadge({ category = null, showZero = false }) {
       return all.filter(a => {
         // Placement-approval alerts are visible only to the approver roles
         // (Home Director / Executive Director) + admin (handled above).
+        // Generic per-role filter removed so badge counts match the
+        // now-unfiltered Alert Center page.
         if (a.alert_type === "placement_approval") {
           return functionalRole === "home_director" || functionalRole === "executive_director";
         }
-        return !a.assigned_role || a.assigned_role === functionalRole;
+        return true;
       });
     },
     staleTime: 5000,
