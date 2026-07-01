@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
 import { Badge } from "@/components/ui/badge";
@@ -49,6 +50,7 @@ export default function HoldEventDialog({
   const [returnNotes, setReturnNotes] = useState("");
   const [dischargeUrl, setDischargeUrl] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [alreadyReturned, setAlreadyReturned] = useState(false);
 
   const { data: payerAliases = [] } = useQuery({
     queryKey: ["payer-aliases"],
@@ -102,6 +104,10 @@ export default function HoldEventDialog({
         setHoldStart(toLocalDateTimeInput(new Date()));
         setHoldReason("emergency_room");
         setHoldNotes("");
+        setAlreadyReturned(false);
+        setReturnDate(toLocalDateTimeInput(new Date()));
+        setReturnNotes("");
+        setDischargeUrl("");
       } else if (mode === "update" && activeHoldEvent) {
         setHoldReason(activeHoldEvent.hold_reason || "emergency_room");
         setHoldNotes(activeHoldEvent.notes || "");
@@ -144,10 +150,40 @@ export default function HoldEventDialog({
 
   const handlePlace = async (awolConfirmed = false) => {
     if (!resident?.id) return;
+    const now = new Date(holdStart || new Date());
+
+    // Validation when placing a hold that has already returned
+    if (alreadyReturned) {
+      if (!returnDate) {
+        toast({
+          title: "Return date required",
+          description: "Please enter the return date & time.",
+          variant: "destructive",
+        });
+        return;
+      }
+      const returnAt = new Date(returnDate);
+      if (returnAt < now) {
+        toast({
+          title: "Invalid return date",
+          description: "Return date & time must be on or after the hold start.",
+          variant: "destructive",
+        });
+        return;
+      }
+      if (needsDischarge && !dischargeUrl) {
+        toast({
+          title: "Discharge document required",
+          description: "Please upload the discharge document before marking as returned.",
+          variant: "destructive",
+        });
+        return;
+      }
+    }
+
     setSaving(true);
     try {
       const profile = activeBillingProfile;
-      const now = new Date(holdStart || new Date());
       await base44.entities.ResidentHoldEvent.create({
         resident_id: resident.id,
         billing_profile_id: profile?.id || null,
@@ -157,7 +193,7 @@ export default function HoldEventDialog({
         hold_reason: holdReason,
         hold_reason_history: [{ reason: holdReason, notes: holdNotes || null, changed_at: now.toISOString() }],
         hold_start: now.toISOString(),
-        status: "active",
+        status: alreadyReturned ? "returned" : "active",
         billing_paused: false,
         billing_impact_notes: impact.impactNotes,
         notes: holdNotes || null,
@@ -166,10 +202,18 @@ export default function HoldEventDialog({
           awol_confirmed_by: user?.email || 'unknown',
           awol_confirmed_at: now.toISOString(),
         } : {}),
+        ...(alreadyReturned ? {
+          hold_end: new Date(returnDate).toISOString(),
+          return_notes: returnNotes || null,
+          discharge_document_url: dischargeUrl || null,
+          return_notification_sent: false,
+          notification_sent: false,
+          ...(dischargeUrl ? { discharge_doc_uploaded_at: new Date().toISOString() } : {}),
+        } : {}),
       });
       qc.invalidateQueries({ queryKey: ["hold-events", resident.id] });
       qc.invalidateQueries({ queryKey: ["residents"] });
-      toast({ title: "Hold placed successfully" });
+      toast({ title: alreadyReturned ? "Hold recorded as returned" : "Hold placed successfully" });
       onOpenChange(false);
     } catch (err) {
       toast({ title: "Error", description: err.message, variant: "destructive" });
@@ -318,6 +362,46 @@ export default function HoldEventDialog({
                   <Label>Notes</Label>
                   <Textarea value={holdNotes} onChange={e => setHoldNotes(e.target.value)} placeholder="Optional notes..." className="mt-1 min-h-[80px]" />
                 </div>
+
+                <div className="flex items-center gap-2">
+                  <Checkbox
+                    id="already-returned"
+                    checked={alreadyReturned}
+                    onCheckedChange={(checked) => setAlreadyReturned(checked === true)}
+                  />
+                  <Label htmlFor="already-returned" className="cursor-pointer">
+                    Has this resident already returned to the home?
+                  </Label>
+                </div>
+
+                {alreadyReturned && (
+                  <div className="space-y-4 rounded-lg border border-border bg-muted/40 p-3">
+                    <div>
+                      <Label>Return Date & Time *</Label>
+                      <Input type="datetime-local" value={returnDate} onChange={e => setReturnDate(e.target.value)} className="mt-1" />
+                    </div>
+                    <div>
+                      <Label>
+                        Discharge Document
+                        {needsDischarge
+                          ? <span className="text-destructive ml-1">* (required for MasterCare)</span>
+                          : <span className="text-muted-foreground ml-1 text-xs">(optional)</span>
+                        }
+                      </Label>
+                      <div className="mt-1 flex items-center gap-2">
+                        <input type="file" id="discharge-upload-place" className="hidden" onChange={handleDischargeUpload} />
+                        <Button size="sm" variant="outline" onClick={() => document.getElementById("discharge-upload-place").click()} disabled={uploading}>
+                          {uploading ? "Uploading..." : dischargeUrl ? "Replace File" : "Upload Document"}
+                        </Button>
+                        {dischargeUrl && <span className="text-xs text-emerald-600">✓ Uploaded</span>}
+                      </div>
+                    </div>
+                    <div>
+                      <Label>Return Notes</Label>
+                      <Textarea value={returnNotes} onChange={e => setReturnNotes(e.target.value)} placeholder="Optional notes..." className="mt-1 min-h-[80px]" />
+                    </div>
+                  </div>
+                )}
               </>
             )}
 
