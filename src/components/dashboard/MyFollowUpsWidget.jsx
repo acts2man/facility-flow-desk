@@ -6,6 +6,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Bell, ChevronRight, RotateCcw } from "lucide-react";
+import { format, parseISO } from "date-fns";
 import { NOTE_TYPE_CONFIG } from "@/components/notes/noteTypeConfig";
 
 /**
@@ -31,7 +32,7 @@ function urgency(dueStr, todayStr) {
   return { kind: "upcoming", label: `Due in ${d}d`, border: "border-l-slate-300", rank: 2, sortKey: d };
 }
 
-export default function MyFollowUpsWidget() {
+export default function MyFollowUpsWidget({ showTransfers = false }) {
   const navigate = useNavigate();
   const { actualUser } = useAuth();
   const userId = actualUser?.id;
@@ -45,10 +46,26 @@ export default function MyFollowUpsWidget() {
 
   const activeFollowUps = useMemo(() => followUps.filter(f => !f.deleted_at), [followUps]);
 
+  // Pending intercompany transfers (only when showTransfers). Reuses the EXACT
+  // query keys/patterns from IntercompanyTransfers.jsx so the cache is shared.
+  const { data: transfers = [] } = useQuery({
+    queryKey: ["intercompany-transfers"],
+    queryFn: () => base44.entities.IntercompanyTransfer.list("-created_at", 500),
+    staleTime: 15000,
+    enabled: showTransfers,
+  });
+  const { data: llcs = [] } = useQuery({
+    queryKey: ["llcs", "all"],
+    queryFn: () => base44.entities.LLC.list("name", 200),
+    staleTime: 60000,
+    enabled: showTransfers,
+  });
+
   const { data: residents = [] } = useQuery({
     queryKey: ["residents", "all"],
     queryFn: () => base44.entities.Resident.list(),
-    enabled: activeFollowUps.length > 0,
+    // Existing gate preserved; also enable when we need resident names for transfers.
+    enabled: activeFollowUps.length > 0 || showTransfers,
   });
   const { data: facilities = [] } = useQuery({
     queryKey: ["facilities"],
@@ -71,6 +88,36 @@ export default function MyFollowUpsWidget() {
   const facilityMap = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f])), [facilities]);
   const noteMap = useMemo(() => Object.fromEntries(notes.map(n => [n.id, n])), [notes]);
 
+  // Name/LLC resolvers — same resolution IntercompanyTransfers.jsx uses.
+  const llcName = useMemo(() => {
+    const m = {};
+    for (const l of llcs) m[l.llc_id] = l.name || l.llc_id;
+    return (code) => m[code] || code || "—";
+  }, [llcs]);
+  const residentName = useMemo(() => {
+    return (id) => {
+      const r = residentMap[id];
+      return r ? (`${r.first_name || ""} ${r.last_name || ""}`.trim() || id) : "—";
+    };
+  }, [residentMap]);
+
+  // Pending transfers, sorted by expected_by ascending (nulls last), then created_at.
+  const pendingTransfers = useMemo(() => {
+    if (!showTransfers) return [];
+    return transfers
+      .filter(t => t.status === "pending")
+      .sort((a, b) => {
+        const ae = a.expected_by || "";
+        const be = b.expected_by || "";
+        if (ae && be) { if (ae !== be) return ae < be ? -1 : 1; }
+        else if (ae) return -1;
+        else if (be) return 1;
+        const ac = a.created_at || "";
+        const bc = b.created_at || "";
+        return ac < bc ? -1 : ac > bc ? 1 : 0;
+      });
+  }, [showTransfers, transfers]);
+
   const rows = useMemo(() => {
     return activeFollowUps
       .map(f => {
@@ -85,6 +132,9 @@ export default function MyFollowUpsWidget() {
 
   const overdueCount = rows.filter(r => r.u.kind === "overdue").length;
   const top = rows.slice(0, 5);
+  const topTransfers = pendingTransfers.slice(0, 5);
+  const hasTransfers = topTransfers.length > 0;
+  const showEmpty = top.length === 0 && !hasTransfers;
 
   return (
     <Card>
@@ -96,6 +146,9 @@ export default function MyFollowUpsWidget() {
             {overdueCount > 0 && (
               <Badge className="bg-red-100 text-red-700 border-0 text-xs">{overdueCount} overdue</Badge>
             )}
+            {hasTransfers && (
+              <Badge className="bg-amber-100 text-amber-700 border-0 text-xs">{pendingTransfers.length} pending transfer{pendingTransfers.length === 1 ? "" : "s"}</Badge>
+            )}
           </div>
           {rows.length > 0 && (
             <Link to="/my-followups" className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-0.5">
@@ -104,10 +157,31 @@ export default function MyFollowUpsWidget() {
           )}
         </div>
 
-        {top.length === 0 ? (
+        {showEmpty ? (
           <p className="text-xs text-muted-foreground py-4 text-center">No open follow-ups. You're all caught up.</p>
         ) : (
           <div className="space-y-2">
+            {topTransfers.map(t => (
+              <button
+                key={`ict-${t.id}`}
+                type="button"
+                onClick={() => navigate("/intercompany-transfers")}
+                className="w-full text-left border-l-4 border-l-amber-500 bg-card hover:bg-accent rounded-r-md border border-l-4 px-3 py-2 transition-colors"
+              >
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">
+                    Pending
+                  </span>
+                  <span className="text-xs font-medium text-foreground">{residentName(t.resident_id)}</span>
+                </div>
+                <p className="text-xs text-muted-foreground mt-1 line-clamp-1">
+                  {`${llcName(t.from_llc_id)} → ${llcName(t.to_llc_id)} · $${Number(t.amount || 0).toFixed(2)}`}
+                </p>
+                <p className="text-[10px] text-muted-foreground mt-0.5">
+                  {`Expected ${t.expected_by ? format(parseISO(t.expected_by), "MMM d, yyyy") : "—"}${t.reference ? " · " + t.reference : ""}`}
+                </p>
+              </button>
+            ))}
             {top.map(({ f, u, resident, note, facility }) => {
               const cfg = note ? (NOTE_TYPE_CONFIG[note.note_type] || NOTE_TYPE_CONFIG.care) : NOTE_TYPE_CONFIG.care;
               const residentName = resident ? `${resident.first_name} ${resident.last_name}` : "Unknown resident";
