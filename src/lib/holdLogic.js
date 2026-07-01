@@ -46,9 +46,13 @@ export function requiresMasterCareNotification(payerCanonical, pauseLogicType) {
   return isMasterCareRecuperative(payerCanonical, pauseLogicType) || isMasterCareLongTerm(payerCanonical, pauseLogicType);
 }
 
-/** Returns true if discharge document upload is required on return */
+/**
+ * Returns true if discharge document upload is required on return.
+ * Required for MasterCare Recuperative only. Optional for MasterCare Long Term
+ * and not needed for all other payers.
+ */
 export function requiresDischargeUpload(payerCanonical, pauseLogicType) {
-  return requiresMasterCareNotification(payerCanonical, pauseLogicType);
+  return isMasterCareRecuperative(payerCanonical, pauseLogicType);
 }
 
 /**
