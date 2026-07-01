@@ -266,7 +266,7 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
       // this blob URL — if it's already revoked that fetch fails with
       // "Couldn't download – Network issue". Defer the revoke well past any
       // realistic user download so the object URL stays valid for the re-fetch.
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      setTimeout(() => URL.revokeObjectURL(url), 600000);
     } catch (err) {
       toast({ title: "Error", description: err.message || "Failed to generate PDF", variant: "destructive" });
     } finally {
