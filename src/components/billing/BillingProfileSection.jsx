@@ -1732,8 +1732,9 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <Label className="text-xs">Authorization Start Date</Label>
-                    <Input
-                      type="date"
+                    {/* ILS terms vary (often 6 months) — do NOT auto-derive the
+                        exp date. This onChange sets ONLY the start date. */}
+                    <ValidatedDateInput
                       className="mt-1"
                       value={form.authorization_start_date}
                       onChange={e => setForm({ ...form, authorization_start_date: e.target.value })}
@@ -1741,8 +1742,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                   </div>
                   <div>
                     <Label className="text-xs">Authorization Exp Date</Label>
-                    <Input
-                      type="date"
+                    <ValidatedDateInput
                       className="mt-1"
                       value={form.authorization_exp_date}
                       onChange={e => setForm({ ...form, authorization_exp_date: e.target.value })}
