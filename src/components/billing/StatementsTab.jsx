@@ -305,7 +305,7 @@ export default function StatementsTab({ resident }) {
       const blob = new Blob([byteArray], { type: 'application/pdf' });
       const url = URL.createObjectURL(blob);
       window.open(url, '_blank');
-      setTimeout(() => URL.revokeObjectURL(url), 100);
+      setTimeout(() => URL.revokeObjectURL(url), 600000);
     } catch (err) {
       toast({ title: 'Error', description: err.message || 'Failed to generate PDF', variant: 'destructive' });
     }

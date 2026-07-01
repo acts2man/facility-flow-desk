@@ -151,7 +151,7 @@ export default function MobileResidentStatement() {
       const blob = new Blob([byteArray], { type: "application/pdf" });
       const url = URL.createObjectURL(blob);
       window.open(url, "_blank");
-      setTimeout(() => URL.revokeObjectURL(url), 100);
+      setTimeout(() => URL.revokeObjectURL(url), 600000);
       toast({ title: "Statement generated", description: "Opening the PDF in a new tab." });
     } catch (err) {
       toast({ title: "Could not generate PDF", description: err.message, variant: "destructive" });
