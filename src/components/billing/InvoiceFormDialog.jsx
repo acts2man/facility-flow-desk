@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/components/ui/use-toast";
 import { format, addDays, parseISO } from "date-fns";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
@@ -89,6 +90,10 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
   const [deliveryEmailOverride, setDeliveryEmailOverride] = useState("");
   const [existingLineItems, setExistingLineItems] = useState([]);
   const [kaiserOverrideDialog, setKaiserOverrideDialog] = useState(false);
+  // Facility re-attribution (legacy-imported invoices only). The selected
+  // facility is the SINGLE source of truth for llc_id — they never drift apart.
+  const [facilityId, setFacilityId] = useState("");
+  const [llcChangeConfirmed, setLlcChangeConfirmed] = useState(false);
 
   const { data: payerAliases = [] } = useQuery({
     queryKey: ["payer-aliases"],
@@ -99,6 +104,59 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
     queryKey: ["accounting-customers"],
     queryFn: () => base44.entities.AccountingCustomer.list(),
   });
+
+  // Active facilities for the re-attribution picker (legacy invoices only).
+  // Fields used: id, home_number, name, llc_id. Ordered by home_number asc.
+  const { data: activeFacilities = [] } = useQuery({
+    queryKey: ["active-facilities"],
+    queryFn: () => base44.entities.Facility.filter({ status: "active" }),
+    enabled: open,
+  });
+  const facilityOptions = useMemo(
+    () => [...activeFacilities].sort((a, b) =>
+      (Number(a.home_number || 0) - Number(b.home_number || 0)) ||
+      String(a.name || "").localeCompare(String(b.name || ""))
+    ),
+    [activeFacilities]
+  );
+
+  // LLC code (LLC-NNNN) -> display name, for the cross-LLC warning banner.
+  const { data: llcs = [] } = useQuery({
+    queryKey: ["llcs"],
+    queryFn: () => base44.entities.LLC.list(),
+    enabled: open,
+  });
+  const llcNameByCode = useMemo(() => {
+    const map = {};
+    for (const l of llcs) {
+      if (l.llc_id) map[l.llc_id] = l.name || l.llc_id;
+    }
+    return map;
+  }, [llcs]);
+  const llcLabel = (code) => (code ? (llcNameByCode[code] || code) : "—");
+
+  // Facility field is editable ONLY for legacy-imported invoices. Engine
+  // invoices stay locked to the resident's assignment chain.
+  const facilityEditable = editingInvoice?.is_legacy_import === true;
+
+  // Selected facility is the source of truth for llc_id — always derived, never typed.
+  const selectedFacility = facilityId ? activeFacilities.find(f => f.id === facilityId) || null : null;
+  const selectedLlcId = selectedFacility?.llc_id || null;
+
+  // Resolve the current facility's display name for the read-only (engine) view.
+  const currentFacility = editingInvoice?.facility_id
+    ? activeFacilities.find(f => f.id === editingInvoice.facility_id) || null
+    : null;
+  const currentFacilityLabel = currentFacility
+    ? `#${currentFacility.home_number} ${currentFacility.name}`
+    : (editingInvoice?.facility_id ? "Current facility" : "—");
+
+  // Did the accountant actually pick a different facility?
+  const facilityChanged = !!(editingInvoice && facilityId && facilityId !== editingInvoice.facility_id);
+  // Cross-LLC move — shifts revenue between legal entities. Requires confirmation.
+  const crossLlcMove = facilityChanged && !!selectedLlcId && selectedLlcId !== editingInvoice?.llc_id;
+  // Save is blocked until the accountant confirms a cross-LLC move.
+  const blockedByLlcConfirm = crossLlcMove && !llcChangeConfirmed;
 
   // Resolve the operator who imported a legacy invoice to a human display name.
   // The stored value is either a User.id (preferred) or an email (fallback).
@@ -227,6 +285,8 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
     if (open) {
       setClaimedDraft(null);
       setAttachments([]);
+      setFacilityId(editingInvoice?.facility_id || "");
+      setLlcChangeConfirmed(false);
       if (editingInvoice) {
         setForm({
           billing_profile_id: editingInvoice.billing_profile_id || "",
@@ -412,6 +472,25 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
         // append them to the invoice's attachment_urls (preserving existing).
         const newAttachmentUrls = attachments.length ? await uploadInvoiceAttachments(editingInvoice.id) : [];
 
+        // Facility re-attribution (legacy invoices only). Only touch facility_id /
+        // llc_id / correction_note when the accountant actually picked a different
+        // facility. llc_id ALWAYS follows the selected facility (never typed).
+        let facilityFields = {};
+        if (facilityEditable && facilityChanged && selectedFacility) {
+          const stamp = format(new Date(), "yyyy-MM-dd");
+          const correctionLine =
+            `Facility re-attributed to #${selectedFacility.home_number} ${selectedFacility.name} ` +
+            `via invoice editor by ${user?.email || "unknown"} on ${stamp}.`;
+          const mergedCorrectionNote = editingInvoice.correction_note
+            ? `${editingInvoice.correction_note} | ${correctionLine}`
+            : correctionLine;
+          facilityFields = {
+            facility_id: selectedFacility.id,
+            llc_id: selectedFacility.llc_id,
+            correction_note: mergedCorrectionNote,
+          };
+        }
+
         const updated = await base44.entities.AccountingInvoice.update(editingInvoice.id, {
           attachment_urls: newAttachmentUrls.length
             ? [...(editingInvoice.attachment_urls || []), ...newAttachmentUrls]
@@ -428,6 +507,7 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
           subtotal: existingTotal,
           total: existingTotal,
           balance: editingInvoice.balance ?? existingTotal,
+          ...facilityFields,
           last_edited_by_email: user?.email,
           last_edited_at: now,
         });
@@ -731,6 +811,69 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
               </div>
             )}
           </div>
+
+          {/* Facility / LLC attribution (edit mode only) */}
+          {editingInvoice && (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>Facility</Label>
+                {facilityEditable ? (
+                  <>
+                    <Select value={facilityId} onValueChange={(v) => { setFacilityId(v); setLlcChangeConfirmed(false); }}>
+                      <SelectTrigger className="mt-1"><SelectValue placeholder="Select facility…" /></SelectTrigger>
+                      <SelectContent>
+                        {facilityOptions.map(f => (
+                          <SelectItem key={f.id} value={f.id}>
+                            #{f.home_number} {f.name}
+                            {f.id === editingInvoice.facility_id ? " · current" : ""}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      Legacy-imported invoice — re-attribute to the facility this period actually belongs to.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <div className="mt-1 h-9 flex items-center px-3 rounded-md border border-input bg-muted/50 text-sm">
+                      {currentFacilityLabel}
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      Facility follows the resident's assignment and can't be edited here.
+                    </p>
+                  </>
+                )}
+              </div>
+              <div>
+                <Label>LLC</Label>
+                <div className="mt-1 h-9 flex items-center px-3 rounded-md border border-input bg-muted/50 text-sm font-mono">
+                  {facilityEditable
+                    ? (selectedLlcId
+                        ? selectedLlcId
+                        : <span className="text-red-600 font-sans">no LLC on facility</span>)
+                    : (editingInvoice.llc_id || "—")}
+                </div>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  {facilityEditable ? "Auto-derived from the selected facility." : "Derived from the invoice's facility."}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Cross-LLC re-attribution warning + confirmation (legacy only) */}
+          {crossLlcMove && (
+            <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-sm text-amber-900 space-y-2">
+              <p className="font-medium">
+                ⚠ This moves the invoice from {llcLabel(editingInvoice.llc_id)} to {llcLabel(selectedLlcId)}.
+                That shifts revenue between legal entities. Confirm this is correct.
+              </p>
+              <label className="flex items-center gap-2 cursor-pointer select-none">
+                <Checkbox checked={llcChangeConfirmed} onCheckedChange={(v) => setLlcChangeConfirmed(v === true)} />
+                <span>I understand this changes the LLC</span>
+              </label>
+            </div>
+          )}
 
           {/* Dates */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -1059,7 +1202,8 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
                 !form.billing_profile_id ||
                 saveAndResendMutation.isPending ||
                 saveMutation.isPending ||
-                claiming
+                claiming ||
+                blockedByLlcConfirm
               }
               className="border-blue-300 text-blue-700 hover:bg-blue-50"
             >
@@ -1077,6 +1221,8 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
               !form.billing_profile_id ||
               saveMutation.isPending ||
               claiming ||
+              // Block cross-LLC facility re-attribution until confirmed
+              blockedByLlcConfirm ||
               // Block if no payer alias resolved
               (!editingInvoice && form.billing_profile_id && !payer_alias_id) ||
               // Block if no facility assignment (stale check — full validation happens in claimNumber)
