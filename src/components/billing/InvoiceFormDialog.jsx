@@ -491,6 +491,19 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
           };
         }
 
+        // Only recompute stored totals when the invoice actually has line items.
+        // Legacy-imported invoices with ZERO line items (257 of them, ~$923K)
+        // would otherwise have subtotal/total/balance silently zeroed by the
+        // line-item recompute below. When there are no line items, OMIT these
+        // three keys entirely so the stored values are preserved untouched.
+        const totalsFields = existingLineItems.length > 0
+          ? {
+              subtotal: existingTotal,
+              total: existingTotal,
+              balance: editingInvoice.balance ?? existingTotal,
+            }
+          : {};
+
         const updated = await base44.entities.AccountingInvoice.update(editingInvoice.id, {
           attachment_urls: newAttachmentUrls.length
             ? [...(editingInvoice.attachment_urls || []), ...newAttachmentUrls]
@@ -504,9 +517,7 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
           notes: form.notes || undefined,
           status: form.status,
           payer_alias_id: payer_alias_id || editingInvoice.payer_alias_id || undefined,
-          subtotal: existingTotal,
-          total: existingTotal,
-          balance: editingInvoice.balance ?? existingTotal,
+          ...totalsFields,
           ...facilityFields,
           last_edited_by_email: user?.email,
           last_edited_at: now,
