@@ -406,12 +406,13 @@ export default function AlertCenter() {
     });
   };
 
-  // Billing-tab test rollout: group alerts by OWNER (assigned_role) as a new
-  // outer level, with the alert_type sub-groups nested inside each owner.
-  // Returns ordered [ownerKey, alerts] pairs; computed/recuperative alerts and
-  // any alert without an assigned_role fall under the "__unassigned__" bucket,
-  // which always sorts last. Flip this on for other tabs later by widening the
-  // `filterCategory === "billing"` guard in the render below.
+  // Group alerts by OWNER (assigned_role) as a new outer level, with the
+  // alert_type sub-groups nested inside each owner. Applied to every category
+  // tab (Billing, Compliance, Insurance, Placement, System, and "All Alerts");
+  // only the separate Finance branch opts out. Returns ordered [ownerKey,
+  // alerts] pairs; computed/recuperative alerts and any alert without an
+  // assigned_role fall under the "__unassigned__" bucket, which always sorts
+  // last.
   const UNASSIGNED_OWNER = "__unassigned__";
   const groupAlertsByOwner = (alerts) => {
     const byOwner = alerts.reduce((acc, alert) => {
@@ -427,11 +428,13 @@ export default function AlertCenter() {
     });
   };
 
-  // Per-owner visual treatment for the billing-tab group header. Accountant =
-  // blue accent, RSC = amber; every other owner (Home Director / Executive
-  // Director / Unassigned) falls back to a neutral gray built from shadcn theme
-  // tokens so it stays correct in dark mode. The blue/amber accents use the two
-  // hardcoded hex pairs specified for the design; neutral uses CSS variables.
+  // Per-owner visual treatment for the owner group header, shared across every
+  // category tab. Accountant = blue accent, RSC = amber; every other owner
+  // (Home Director / Executive Director / Unassigned, plus any owner surfaced by
+  // the non-billing tabs) falls back to a neutral gray built from shadcn theme
+  // tokens so the icon chip, count pill, and underline all stay readable in both
+  // light and dark mode. The blue/amber accents use the two hardcoded hex pairs
+  // specified for the design; neutral uses CSS variables.
   // Icons are lucide (the codebase's icon system) chosen to match the intent of
   // the requested Tabler glyphs (user-dollar → Wallet, clipboard-heart →
   // HeartPulse, user → User).
@@ -727,10 +730,13 @@ export default function AlertCenter() {
                 <p className="text-sm font-semibold text-emerald-700">All clear — no open alerts</p>
               </CardContent>
             </Card>
-          ) : filterCategory === "billing" ? (
-            // Billing tab (test rollout): OWNER → alert_type grouping with a
-            // loud, color-coded owner header. The parent `space-y-4` provides
-            // the ~16px vertical separation between one owner group and the next.
+          ) : (
+            // All category tabs (Billing, Compliance, Insurance, Placement,
+            // System, and the "All Alerts" view): OWNER → alert_type grouping
+            // with a loud, color-coded owner header. Finance is handled by the
+            // separate non-system_alert branch above and is unaffected. The
+            // parent `space-y-4` provides the ~16px vertical separation between
+            // one owner group and the next.
             groupAlertsByOwner(filteredAlerts).map(([ownerKey, ownerAlerts]) => {
               const oh = ownerHeaderStyle(ownerKey);
               const OwnerIcon = oh.icon;
@@ -766,16 +772,6 @@ export default function AlertCenter() {
                 </div>
               );
             })
-          ) : (
-            // All other tabs: existing domain → alert_type grouping (unchanged).
-            Object.entries(
-              filteredAlerts.reduce((acc, alert) => {
-                const domain = alert.alert_domain || "other";
-                if (!acc[domain]) acc[domain] = [];
-                acc[domain].push(alert);
-                return acc;
-              }, {})
-            ).flatMap(([domain, domainAlerts]) => renderTypeGroupCards(domainAlerts, domain))
           )}
         </div>
       )}
