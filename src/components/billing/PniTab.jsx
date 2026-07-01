@@ -108,10 +108,12 @@ export default function PniTab({ residentId, resident }) {
     const balById = {};
     for (const t of oldestFirst) {
       const amt = Number(t.amount) || 0;
-      // Written-off purchases stay visible but do not move the running balance.
+      const writtenOff = t.txn_type === "purchase" && t.reimbursable === false;
+      // Written-off purchases stay visible but do not move the running balance,
+      // and carry no per-row balance of their own (rendered as "—").
       if (t.txn_type === "deposit") run += amt;
       else if (t.txn_type === "purchase" && t.reimbursable !== false) run -= amt;
-      balById[t.id] = run;
+      balById[t.id] = writtenOff ? null : run;
     }
     return transactions.map(t => ({ ...t, runningBalance: balById[t.id] }));
   }, [transactions]);
@@ -127,6 +129,13 @@ export default function PniTab({ residentId, resident }) {
 
   const readyStatement = useMemo(
     () => statements.find(s => s.status === "ready_to_send") || null,
+    [statements]
+  );
+
+  // Voided statements stay in the DB for audit but are hidden from this list —
+  // only actionable statuses (ready_to_send, sent, reimbursed) are shown.
+  const visibleStatements = useMemo(
+    () => statements.filter(s => s.status !== "voided"),
     [statements]
   );
 
@@ -428,7 +437,9 @@ export default function PniTab({ residentId, resident }) {
                         <td className={`py-2 pr-3 text-right font-medium whitespace-nowrap ${writtenOff ? "text-muted-foreground line-through" : isDeposit ? "text-emerald-600" : "text-rose-600"}`}>
                           {isDeposit ? "+" : "−"}{USD.format(amt)}
                         </td>
-                        <td className="py-2 pr-3 text-right whitespace-nowrap">{USD.format(t.runningBalance ?? 0)}</td>
+                        <td className="py-2 pr-3 text-right whitespace-nowrap">
+                          {t.runningBalance == null ? <span className="text-muted-foreground">—</span> : USD.format(t.runningBalance)}
+                        </td>
                         <td className="py-2 pr-3">
                           {t.receipt_url ? (
                             <a
@@ -467,8 +478,8 @@ export default function PniTab({ residentId, resident }) {
         </CardContent>
       </Card>
 
-      {/* Statements list */}
-      {statements.length > 0 && (
+      {/* Statements list (voided hidden — retained in DB for audit) */}
+      {visibleStatements.length > 0 && (
         <Card>
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
@@ -489,7 +500,7 @@ export default function PniTab({ residentId, resident }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {statements.map(s => {
+                  {visibleStatements.map(s => {
                     const badge = STATUS_BADGE[s.status] || { label: s.status, cls: "bg-muted text-muted-foreground" };
                     return (
                       <tr key={s.id} className="border-b last:border-0">
