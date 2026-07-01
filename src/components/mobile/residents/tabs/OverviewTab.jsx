@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { User, Building2, Bed, AlertTriangle, Stethoscope, Phone } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import MobileEmptyState from "@/components/mobile/MobileEmptyState";
+import { HOLD_REASON_LABELS } from "@/lib/holdLogic";
 
 // Resident detail Overview tab — mobile.
 // Summary card: identity, current placement (Assignment → Bed → Room → Facility),
@@ -78,7 +79,7 @@ export default function OverviewTab({ resident, placement }) {
           </span>
           {activeHolds.length > 0 ? (
             <span className="text-[10px] uppercase tracking-wider bg-red-50 text-red-700 border border-red-200 rounded px-1.5 py-0.5">
-              On hold · {activeHolds[0].hold_type || activeHolds[0].reason || "active"}
+              On hold · {HOLD_REASON_LABELS[activeHolds[0].hold_reason] || activeHolds[0].hold_reason || "active"}
             </span>
           ) : null}
         </div>
