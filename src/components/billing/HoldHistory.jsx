@@ -136,15 +136,20 @@ export default function HoldHistory({ residentId, resident, billingProfiles = []
             </div>
 
             {/* Status history chain */}
-            {event.hold_reason_history?.length > 1 && (
-              <div className="flex flex-wrap gap-1 items-center">
+            {event.hold_reason_history?.length >= 1 && (
+              <div className="space-y-1">
                 <span className="text-xs text-muted-foreground">History:</span>
-                {event.hold_reason_history.map((h, i) => (
-                  <React.Fragment key={i}>
-                    <Badge variant="outline" className="text-xs">{HOLD_REASON_LABELS[h.reason] || h.reason}</Badge>
-                    {i < event.hold_reason_history.length - 1 && <span className="text-xs text-muted-foreground">→</span>}
-                  </React.Fragment>
-                ))}
+                <div className="space-y-1.5">
+                  {event.hold_reason_history.map((h, i) => (
+                    <div key={i} className="flex items-start gap-2">
+                      <Badge variant="outline" className="text-xs shrink-0">{HOLD_REASON_LABELS[h.reason] || h.reason}</Badge>
+                      <div className="min-w-0 space-y-0.5">
+                        {h.changed_at && <span className="text-xs text-muted-foreground">{fmt(h.changed_at)}</span>}
+                        {h.notes && <p className="text-xs whitespace-pre-wrap">{h.notes}</p>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -198,9 +203,9 @@ export default function HoldHistory({ residentId, resident, billingProfiles = []
             {/* Discharge doc */}
             {event.discharge_document_url && (
               <div className="flex items-center gap-2">
-                {event.discharge_pending_doc === false && event.discharge_override && (
+                {event.discharge_doc_uploaded_at && (
                   <span className="flex items-center gap-1 text-xs text-emerald-600">
-                    <CheckCircle className="w-3 h-3" /> Discharge doc uploaded {event.discharge_doc_uploaded_at ? `· ${format(new Date(event.discharge_doc_uploaded_at), "MMM d, yyyy")}` : ""}
+                    <CheckCircle className="w-3 h-3" /> Discharge doc uploaded · {format(new Date(event.discharge_doc_uploaded_at), "MMM d, yyyy")}
                   </span>
                 )}
                 <a href={event.discharge_document_url} target="_blank" rel="noopener noreferrer" className="text-xs text-primary underline">
@@ -209,9 +214,23 @@ export default function HoldHistory({ residentId, resident, billingProfiles = []
               </div>
             )}
 
+            {/* Return notes */}
+            {event.status === "returned" && event.return_notes && (
+              <div className="text-xs">
+                <span className="font-medium text-muted-foreground">Return notes: </span>
+                <span className="whitespace-pre-wrap">{event.return_notes}</span>
+              </div>
+            )}
+
             {/* Notes */}
+            {event.notes && (
+              <div className="text-xs">
+                <span className="font-medium text-muted-foreground">Notes: </span>
+                <span className="whitespace-pre-wrap">{event.notes}</span>
+              </div>
+            )}
             {event.billing_impact_notes && (
-              <p className="text-xs text-muted-foreground italic">{event.billing_impact_notes}</p>
+              <p className="text-xs text-muted-foreground italic">Billing impact: {event.billing_impact_notes}</p>
             )}
           </div>
         );
