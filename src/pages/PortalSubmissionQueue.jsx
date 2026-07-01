@@ -443,12 +443,12 @@ export default function PortalSubmissionQueue() {
                     {proofFiles.map((file, i) => (
                       <div key={`${file.name}-${file.size}-${i}`} className="flex items-center gap-2 p-2 rounded-lg border text-xs">
                         <Paperclip className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-                        <span className="flex-1 truncate" title={file.name}>{file.name}</span>
+                        <span className="flex-1 min-w-0 truncate" title={file.name}>{file.name}</span>
                         <Button
                           type="button"
                           variant="ghost"
                           size="icon"
-                          className="h-6 w-6 text-destructive hover:text-destructive"
+                          className="h-6 w-6 shrink-0 text-destructive hover:text-destructive"
                           onClick={() => removeProofFile(i)}
                           disabled={submitMutation.isPending}
                         >
