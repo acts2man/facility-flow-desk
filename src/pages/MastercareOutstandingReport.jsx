@@ -389,7 +389,7 @@ export default function MastercareOutstandingReport() {
       `<li>YTD Net: <b>${formatCurrency(exportModel.ytd.net)}</b></li>` +
       collectedRow +
       `</ul>` +
-      `<p>Figures exclude internal LLC/owner detail; invoices are grouped by home.</p>`
+      `<p>Figures exclude internal LLC/owner detail; invoices are grouped by home and billing entity.</p>`
     );
   }, [exportModel, totalOwing, totalPastDue, latestDispatch]);
 
@@ -604,7 +604,7 @@ export default function MastercareOutstandingReport() {
           <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
           <span>
             <b>MasterCare (external) preview.</b> LLC/owner names and home numbers are removed and invoices are grouped
-            by home. This is exactly what every download (CSV, Excel, PDF) will contain.
+            by home and billing entity. This is exactly what every download (CSV, Excel, PDF) will contain.
           </span>
         </div>
       )}
