@@ -174,7 +174,7 @@ export default function BankActivityHub() {
   // Intercompany — pending; LLC matches if EITHER side matches the filter.
   const transfersPendingCount = useMemo(
     () => transfers.filter(t =>
-      t.status === "pending" &&
+      (t.status === "pending" || t.status === "in_transit") &&
       (llcMatches(t.from_llc_id) || llcMatches(t.to_llc_id)) &&
       inDateRange(t.created_at)
     ).length,

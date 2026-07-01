@@ -7,8 +7,10 @@ import { syncCollectionBalanceFromInvoices } from "@/lib/syncCollectionBalanceFr
 /**
  * Intercompany Transfer (ICT) state machine + atomic actions.
  *
+ *   pending → in_transit  (OM started the bank transfer)
+ *   in_transit → confirmed (money landed, OM confirms)
  *   pending → confirmed   (money landed, OM confirms)
- *   pending → canceled    (transfer abandoned)
+ *   pending / in_transit → canceled (transfer abandoned)
  *
  * An ICT applies a payment to an EXISTING invoice — it MINTS NO INVOICE and
  * never calls claimInvoiceNumber / the billing engine. All balance recompute is
@@ -85,6 +87,61 @@ export async function createIntercompanyTransfer({
   });
 
   return { ict };
+}
+
+/**
+ * MARK IN TRANSIT — the middle step. The OM has started the bank transfer and
+ * records both the date she began it and a real expected-to-hit date that
+ * OVERWRITES the original estimate. Posts NO payment; touches no balance.
+ *
+ *   (0) GUARD: re-read; only a pending row can be marked transferred.
+ *   (1) Update the ICT: status → in_transit, transfer_started_date, expected_by.
+ *   (2) Sync the invoice hold: collections_hold_until = newExpectedBy so
+ *       collections suppression tracks the new date (reason left unchanged).
+ *   (3) Audit.
+ *
+ * @returns {{ noop?, ok?, ict }}
+ */
+export async function markIntercompanyTransferInTransit({ ict, transferStartedDate, newExpectedBy, actor }) {
+  const fresh = await fetchOne("IntercompanyTransfer", ict?.id);
+  if (!fresh) throw new Error("Intercompany transfer not found.");
+  if (fresh.status !== "pending") {
+    return { noop: true, ict: fresh };
+  }
+
+  const user = await resolveCurrentActor(base44);
+  const performedBy = actor || displayActor(user);
+
+  // (1) Flip to in_transit and overwrite the expected date.
+  const updated = await base44.entities.IntercompanyTransfer.update(fresh.id, {
+    status: "in_transit",
+    transfer_started_date: transferStartedDate || null,
+    expected_by: newExpectedBy || null,
+  });
+
+  // (2) Sync the invoice's collections hold to the new expected date so the
+  //     shared collections predicate keeps suppressing it until then. Leave
+  //     collections_hold_reason untouched. Wrapped — recoverable if it fails.
+  if (fresh.invoice_id) {
+    try {
+      await base44.entities.AccountingInvoice.update(fresh.invoice_id, {
+        collections_hold_until: newExpectedBy || null,
+      });
+    } catch (err) {
+      console.warn("[ICT] Failed to sync collections hold on mark-in-transit:", err?.message);
+    }
+  }
+
+  await logBillingAudit({
+    resident_id: fresh.resident_id,
+    entity_type: "IntercompanyTransfer",
+    entity_id: fresh.id,
+    action: "intercompany_transfer_marked_in_transit",
+    notes: `${fmtAmount(fresh.amount)} ${fresh.from_llc_id || "?"} → ${fresh.to_llc_id}, ref ${fresh.reference || "—"}. Transfer started ${transferStartedDate || "—"}; expected to hit ${newExpectedBy || "—"}.`,
+    performed_by: performedBy,
+  });
+
+  return { ok: true, ict: updated };
 }
 
 /**
@@ -193,15 +250,15 @@ export async function confirmIntercompanyTransfer({ ict }) {
 }
 
 /**
- * CANCEL — abandon a pending transfer. Clears the invoice hold (so it reappears
- * in collections immediately); creates NO payment.
+ * CANCEL — abandon a pending or in-transit transfer. Clears the invoice hold
+ * (so it reappears in collections immediately); creates NO payment.
  *
  * @returns {{ noop?, ict }}
  */
 export async function cancelIntercompanyTransfer({ ict, cancelReason }) {
   const fresh = await fetchOne("IntercompanyTransfer", ict?.id);
   if (!fresh) throw new Error("Intercompany transfer not found.");
-  if (fresh.status !== "pending") {
+  if (!["pending", "in_transit"].includes(fresh.status)) {
     return { noop: true, ict: fresh };
   }
 

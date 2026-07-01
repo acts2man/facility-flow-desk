@@ -11,10 +11,11 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription,
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
-import { ArrowLeftRight, Download, Loader2, CheckCircle2, XCircle, Plus } from "lucide-react";
-import { confirmIntercompanyTransfer, cancelIntercompanyTransfer } from "@/lib/intercompanyTransfer";
+import { ArrowLeftRight, Download, Loader2, CheckCircle2, XCircle, Plus, Truck } from "lucide-react";
+import { confirmIntercompanyTransfer, cancelIntercompanyTransfer, markIntercompanyTransferInTransit } from "@/lib/intercompanyTransfer";
 import { exportCSV } from "@/lib/reportExporters";
 import IntercompanyTransferDialog from "@/components/billing/IntercompanyTransferDialog";
 
@@ -28,6 +29,9 @@ export default function IntercompanyTransfers() {
   const [newOpen, setNewOpen] = useState(false);
   const [cancelTarget, setCancelTarget] = useState(null);
   const [cancelReason, setCancelReason] = useState("");
+  const [markTarget, setMarkTarget] = useState(null);
+  const [startedDate, setStartedDate] = useState("");
+  const [expectedHit, setExpectedHit] = useState("");
 
   const { data: transfers = [], isLoading } = useQuery({
     queryKey: ["intercompany-transfers"],
@@ -58,6 +62,7 @@ export default function IntercompanyTransfers() {
   }, [residents]);
 
   const pending = useMemo(() => transfers.filter(t => t.status === "pending"), [transfers]);
+  const inTransit = useMemo(() => transfers.filter(t => t.status === "in_transit"), [transfers]);
   const confirmed = useMemo(() => transfers.filter(t => t.status === "confirmed"), [transfers]);
   const canceled = useMemo(() => transfers.filter(t => t.status === "canceled"), [transfers]);
 
@@ -97,6 +102,24 @@ export default function IntercompanyTransfers() {
     onError: (err) => toast({ title: "Cancel failed", description: err.message, variant: "destructive" }),
   });
 
+  const markMutation = useMutation({
+    mutationFn: ({ ict, startedDate, expectedHit }) =>
+      markIntercompanyTransferInTransit({ ict, transferStartedDate: startedDate, newExpectedBy: expectedHit }),
+    onSuccess: (res, { ict }) => {
+      invalidateAll(ict.resident_id);
+      setMarkTarget(null);
+      setStartedDate("");
+      setExpectedHit("");
+      toast({
+        title: res?.noop ? "No change" : "Transfer started",
+        description: res?.noop
+          ? "This transfer was not pending — nothing was updated."
+          : "Marked in transit; the expected-to-hit date now drives the follow-up and the invoice's collections hold.",
+      });
+    },
+    onError: (err) => toast({ title: "Mark failed", description: err.message, variant: "destructive" }),
+  });
+
   const handleExport = () => {
     exportCSV({
       filename: `intercompany-transfers-confirmed-${format(new Date(), "yyyy-MM-dd")}`,
@@ -128,6 +151,7 @@ export default function IntercompanyTransfers() {
       <Tabs defaultValue="pending">
         <TabsList>
           <TabsTrigger value="pending">Pending ({pending.length})</TabsTrigger>
+          <TabsTrigger value="in_transit">In Transit ({inTransit.length})</TabsTrigger>
           <TabsTrigger value="confirmed">Confirmed ({confirmed.length})</TabsTrigger>
           <TabsTrigger value="canceled">Canceled ({canceled.length})</TabsTrigger>
         </TabsList>
@@ -156,6 +180,90 @@ export default function IntercompanyTransfers() {
                   <TableBody>
                     {pending.map(t => {
                       const busy = (confirmMutation.isPending && confirmMutation.variables?.id === t.id) ||
+                        (cancelMutation.isPending && cancelMutation.variables?.ict?.id === t.id) ||
+                        (markMutation.isPending && markMutation.variables?.ict?.id === t.id);
+                      return (
+                        <TableRow key={t.id}>
+                          <TableCell className="text-sm">
+                            <span className="font-medium">{llcName(t.from_llc_id)}</span>
+                            <span className="text-muted-foreground"> → </span>
+                            <span className="font-medium">{llcName(t.to_llc_id)}</span>
+                          </TableCell>
+                          <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
+                          <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
+                          <TableCell className="text-sm">{fmtDate(t.expected_by)}</TableCell>
+                          <TableCell className="text-xs text-muted-foreground">{t.reference || "—"}</TableCell>
+                          <TableCell className="text-right">
+                            <div className="flex items-center justify-end gap-2">
+                              <Button
+                                size="sm"
+                                className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                                disabled={busy}
+                                onClick={() => confirmMutation.mutate(t)}
+                              >
+                                {busy && confirmMutation.variables?.id === t.id
+                                  ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  : <><CheckCircle2 className="w-3.5 h-3.5 mr-1" />Confirm</>}
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="border-indigo-200 text-indigo-700 hover:bg-indigo-50"
+                                disabled={busy}
+                                onClick={() => {
+                                  setMarkTarget(t);
+                                  setStartedDate(format(new Date(), "yyyy-MM-dd"));
+                                  setExpectedHit(t.expected_by || "");
+                                }}
+                              >
+                                <Truck className="w-3.5 h-3.5 mr-1" />Mark Transferred
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="border-red-200 text-red-700 hover:bg-red-50"
+                                disabled={busy}
+                                onClick={() => { setCancelTarget(t); setCancelReason(""); }}
+                              >
+                                <XCircle className="w-3.5 h-3.5 mr-1" />Cancel
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        {/* IN TRANSIT — started at the bank, awaiting landing. Confirm / Cancel */}
+        <TabsContent value="in_transit" className="mt-4">
+          <Card>
+            <CardHeader><CardTitle className="text-base">In-Transit Transfers</CardTitle></CardHeader>
+            <CardContent>
+              {isLoading ? (
+                <p className="text-sm text-muted-foreground py-6 text-center">Loading…</p>
+              ) : inTransit.length === 0 ? (
+                <p className="text-sm text-muted-foreground py-6 text-center">No in-transit transfers.</p>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>From → To</TableHead>
+                      <TableHead>Resident</TableHead>
+                      <TableHead>Amount</TableHead>
+                      <TableHead>Started</TableHead>
+                      <TableHead>Expected By</TableHead>
+                      <TableHead>Reference</TableHead>
+                      <TableHead className="text-right">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {inTransit.map(t => {
+                      const busy = (confirmMutation.isPending && confirmMutation.variables?.id === t.id) ||
                         (cancelMutation.isPending && cancelMutation.variables?.ict?.id === t.id);
                       return (
                         <TableRow key={t.id}>
@@ -166,6 +274,7 @@ export default function IntercompanyTransfers() {
                           </TableCell>
                           <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
                           <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
+                          <TableCell className="text-sm">{fmtDate(t.transfer_started_date)}</TableCell>
                           <TableCell className="text-sm">{fmtDate(t.expected_by)}</TableCell>
                           <TableCell className="text-xs text-muted-foreground">{t.reference || "—"}</TableCell>
                           <TableCell className="text-right">
@@ -306,6 +415,38 @@ export default function IntercompanyTransfers() {
               onClick={() => cancelMutation.mutate({ ict: cancelTarget, reason: cancelReason })}
             >
               {cancelMutation.isPending ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Canceling…</> : "Cancel Transfer"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Mark-transferred prompt */}
+      <Dialog open={!!markTarget} onOpenChange={(o) => { if (!o) { setMarkTarget(null); setStartedDate(""); setExpectedHit(""); } }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Mark transfer started</DialogTitle>
+            <DialogDescription>
+              Record that you've started the bank transfer. The expected-to-hit date replaces the original estimate and updates the follow-up and the invoice's collections hold.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <Label>Date transfer started</Label>
+              <Input type="date" value={startedDate} onChange={e => setStartedDate(e.target.value)} className="mt-1.5" />
+            </div>
+            <div>
+              <Label>Expected to hit account</Label>
+              <Input type="date" value={expectedHit} onChange={e => setExpectedHit(e.target.value)} className="mt-1.5" />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => { setMarkTarget(null); setStartedDate(""); setExpectedHit(""); }}>Back</Button>
+            <Button
+              className="bg-indigo-600 hover:bg-indigo-700 text-white"
+              disabled={markMutation.isPending || !startedDate || !expectedHit}
+              onClick={() => markMutation.mutate({ ict: markTarget, startedDate, expectedHit })}
+            >
+              {markMutation.isPending ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Saving…</> : "Mark Transferred"}
             </Button>
           </DialogFooter>
         </DialogContent>
