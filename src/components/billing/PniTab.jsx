@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
 import { format, parseISO } from "date-fns";
-import { Wallet, ArrowDownCircle, ArrowUpCircle, ExternalLink, Loader2, FileText, AlertCircle } from "lucide-react";
+import { Wallet, ArrowDownCircle, ArrowUpCircle, ExternalLink, Loader2, FileText, AlertCircle, Ban } from "lucide-react";
 import { isPrivatePay, aliasForProfile } from "@/lib/payerCanonical";
 import { computeOwedCycle, buildPniStatementPdf, uploadPniStatementPdf } from "@/lib/pniStatement";
 import PniTransactionDialog from "./PniTransactionDialog";
@@ -17,6 +17,18 @@ const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" 
 function fmtDate(d) {
   if (!d) return "—";
   try { return format(parseISO(d), "MMM d, yyyy"); } catch { return d; }
+}
+
+// Authoritative owed from a raw transaction list. Written-off (non-reimbursable)
+// purchases are excluded; `reimbursable !== false` keeps legacy/null rows counted.
+function computeCurrentOwed(txns = []) {
+  let dep = 0, spent = 0;
+  for (const t of txns) {
+    const a = Number(t.amount) || 0;
+    if (t.txn_type === "deposit") dep += a;
+    else if (t.txn_type === "purchase" && t.reimbursable !== false) spent += a;
+  }
+  return Math.max(0, spent - dep);
 }
 
 const STATUS_BADGE = {
@@ -79,7 +91,9 @@ export default function PniTab({ residentId, resident }) {
     for (const t of transactions) {
       const amt = Number(t.amount) || 0;
       if (t.txn_type === "deposit") dep += amt;
-      else if (t.txn_type === "purchase") spent += amt;
+      // Written-off (non-reimbursable) purchases don't count toward spent/owed.
+      // `reimbursable !== false` keeps legacy/null rows reimbursable.
+      else if (t.txn_type === "purchase" && t.reimbursable !== false) spent += amt;
     }
     return { totalDeposited: dep, totalSpent: spent, balance: dep - spent };
   }, [transactions]);
@@ -94,7 +108,9 @@ export default function PniTab({ residentId, resident }) {
     const balById = {};
     for (const t of oldestFirst) {
       const amt = Number(t.amount) || 0;
-      run += t.txn_type === "deposit" ? amt : -amt;
+      // Written-off purchases stay visible but do not move the running balance.
+      if (t.txn_type === "deposit") run += amt;
+      else if (t.txn_type === "purchase" && t.reimbursable !== false) run -= amt;
       balById[t.id] = run;
     }
     return transactions.map(t => ({ ...t, runningBalance: balById[t.id] }));
@@ -149,9 +165,7 @@ export default function PniTab({ residentId, resident }) {
     setGenerating(true);
     try {
       const txns = await base44.entities.PniTransaction.filter({ resident_id: residentId }, "-transaction_date");
-      let dep = 0, spent = 0;
-      for (const t of txns) { const a = Number(t.amount) || 0; if (t.txn_type === "deposit") dep += a; else if (t.txn_type === "purchase") spent += a; }
-      const currentOwed = Math.max(0, spent - dep);
+      const currentOwed = computeCurrentOwed(txns);
       if (currentOwed <= 0) { toast({ title: "Nothing owed", description: "The PNI balance is not owing." }); return; }
       const pdf_url = await generateStatement(txns, currentOwed, "manual");
       window.open(pdf_url, "_blank", "noopener,noreferrer");
@@ -163,29 +177,40 @@ export default function PniTab({ residentId, resident }) {
     }
   };
 
+  // Close the resident's open (ready_to_send / sent) statements with a given
+  // status + optional note. Deposits that zero the balance use "reimbursed" (a
+  // payment came in); write-offs that zero it use "voided" (no payment). Returns
+  // the number of statements closed.
+  const closeActiveStatements = useCallback(async (statusValue, note) => {
+    const existing = (await base44.entities.PniStatement.filter({ resident_id: residentId }, "-created_date")) || [];
+    const active = existing.filter(s => s.status === "ready_to_send" || s.status === "sent");
+    for (const s of active) {
+      await base44.entities.PniStatement.update(s.id, { status: statusValue, ...(note ? { notes: note } : {}) });
+    }
+    if (active.length) qc.invalidateQueries({ queryKey: ["pni-statements", residentId] });
+    return active.length;
+  }, [residentId, qc]);
+
   // Fired by the dialog after a transaction is recorded — runs auto owed-increase
   // detection (purchase) and reimbursement reset (deposit). Non-blocking.
   const handleRecorded = useCallback(async (mode) => {
     try {
       const txns = await base44.entities.PniTransaction.filter({ resident_id: residentId }, "-transaction_date");
-      let dep = 0, spent = 0;
-      for (const t of txns) { const a = Number(t.amount) || 0; if (t.txn_type === "deposit") dep += a; else if (t.txn_type === "purchase") spent += a; }
-      const currentOwed = Math.max(0, spent - dep);
-      const existing = (await base44.entities.PniStatement.filter({ resident_id: residentId }, "-created_date")) || [];
-      const active = existing.filter(s => s.status === "ready_to_send" || s.status === "sent");
+      const currentOwed = computeCurrentOwed(txns);
 
       if (mode === "deposit") {
         // Reimbursement reset: balance no longer owing → mark active statements reimbursed.
-        if (currentOwed <= 0 && active.length) {
-          for (const s of active) await base44.entities.PniStatement.update(s.id, { status: "reimbursed" });
-          qc.invalidateQueries({ queryKey: ["pni-statements", residentId] });
-          toast({ title: "PNI reimbursed", description: `${active.length} statement${active.length === 1 ? "" : "s"} marked reimbursed.` });
+        if (currentOwed <= 0) {
+          const n = await closeActiveStatements("reimbursed");
+          if (n) toast({ title: "PNI reimbursed", description: `${n} statement${n === 1 ? "" : "s"} marked reimbursed.` });
         }
         return;
       }
 
       // Purchase: auto-generate if owed increased beyond the most recent active baseline.
       if (currentOwed <= 0) return;
+      const existing = (await base44.entities.PniStatement.filter({ resident_id: residentId }, "-created_date")) || [];
+      const active = existing.filter(s => s.status === "ready_to_send" || s.status === "sent");
       const baseline = active.length ? (Number(active[0].owed_amount) || 0) : 0; // active is newest-first
       if (!(currentOwed > baseline)) return;
       await generateStatement(txns, currentOwed, "auto");
@@ -193,7 +218,77 @@ export default function PniTab({ residentId, resident }) {
     } catch (e) {
       console.warn("[PniTab] auto statement detection failed (non-blocking):", e?.message);
     }
-  }, [residentId, generateStatement, qc, toast]);
+  }, [residentId, generateStatement, closeActiveStatements, toast]);
+
+  // Recompute owed after a write-off and, if it zeroed the balance, void the
+  // resident's open statements (no payment came in — distinct from deposits).
+  const recomputeAfterWriteOff = useCallback(async () => {
+    qc.invalidateQueries({ queryKey: ["pni-transactions", residentId] });
+    try {
+      const txns = await base44.entities.PniTransaction.filter({ resident_id: residentId }, "-transaction_date");
+      const currentOwed = computeCurrentOwed(txns);
+      if (currentOwed <= 0) {
+        const n = await closeActiveStatements("voided", "closed by write-off");
+        if (n) toast({ title: "PNI statements voided", description: `${n} open statement${n === 1 ? "" : "s"} closed by write-off.` });
+      }
+    } catch (e) {
+      console.warn("[PniTab] post write-off recompute failed (non-blocking):", e?.message);
+    }
+  }, [residentId, qc, closeActiveStatements, toast]);
+
+  // Write off a single purchase as non-reimbursable (confirm + capture reason).
+  const handleWriteOffRow = useCallback(async (txn) => {
+    const amt = Number(txn.amount) || 0;
+    const reason = window.prompt(
+      `Write off this ${USD.format(amt)} purchase as non-reimbursable?\n\nEnter a reason (required):`
+    );
+    if (reason == null) return; // cancelled
+    const trimmed = reason.trim();
+    if (!trimmed) { toast({ title: "Reason required", description: "A write-off reason is required.", variant: "destructive" }); return; }
+    try {
+      await base44.entities.PniTransaction.update(txn.id, {
+        reimbursable: false,
+        written_off_at: new Date().toISOString(),
+        written_off_by: actualUser?.email ?? null,
+        write_off_reason: trimmed,
+      });
+      await recomputeAfterWriteOff();
+      toast({ title: "Purchase written off", description: `${USD.format(amt)} marked non-reimbursable.` });
+    } catch (e) {
+      toast({ title: "Error writing off purchase", description: e.message, variant: "destructive" });
+    }
+  }, [actualUser, recomputeAfterWriteOff, toast]);
+
+  // Write off the entire currently-owed balance — flips every owed-cycle purchase
+  // (from computeOwedCycle, which already excludes already-written-off rows) to
+  // non-reimbursable under one shared reason.
+  const handleWriteOffAll = useCallback(async () => {
+    const reason = window.prompt(
+      `Write off the entire owed balance of ${USD.format(owed)} as non-reimbursable?\n\nEnter a reason (required):`
+    );
+    if (reason == null) return; // cancelled
+    const trimmed = reason.trim();
+    if (!trimmed) { toast({ title: "Reason required", description: "A write-off reason is required.", variant: "destructive" }); return; }
+    try {
+      const txns = await base44.entities.PniTransaction.filter({ resident_id: residentId }, "-transaction_date");
+      const { cyclePurchases } = computeOwedCycle(txns);
+      if (!cyclePurchases.length) { toast({ title: "Nothing to write off", description: "No owed purchases found." }); return; }
+      const stamp = new Date().toISOString();
+      const by = actualUser?.email ?? null;
+      for (const p of cyclePurchases) {
+        await base44.entities.PniTransaction.update(p.id, {
+          reimbursable: false,
+          written_off_at: stamp,
+          written_off_by: by,
+          write_off_reason: trimmed,
+        });
+      }
+      await recomputeAfterWriteOff();
+      toast({ title: "Owed balance written off", description: `${cyclePurchases.length} purchase${cyclePurchases.length === 1 ? "" : "s"} marked non-reimbursable.` });
+    } catch (e) {
+      toast({ title: "Error writing off balance", description: e.message, variant: "destructive" });
+    }
+  }, [owed, residentId, actualUser, recomputeAfterWriteOff, toast]);
 
   const openDeposit = () => { setDialogMode("deposit"); setDialogOpen(true); };
   const openPurchase = () => { setDialogMode("purchase"); setDialogOpen(true); };
@@ -257,6 +352,11 @@ export default function PniTab({ residentId, resident }) {
                     : <><FileText className="w-3.5 h-3.5 mr-1.5" />Generate PNI Statement</>}
                 </Button>
               )}
+              {owed > 0 && (
+                <Button size="sm" variant="outline" onClick={handleWriteOffAll} className="text-slate-700 border-slate-300 hover:bg-slate-50">
+                  <Ban className="w-3.5 h-3.5 mr-1.5" />Write off owed balance
+                </Button>
+              )}
             </div>
           </div>
         </CardHeader>
@@ -282,34 +382,54 @@ export default function PniTab({ residentId, resident }) {
                     <th className="py-2 pr-3 font-medium">Source / Reference</th>
                     <th className="py-2 pr-3 font-medium text-right">Amount</th>
                     <th className="py-2 pr-3 font-medium text-right">Balance</th>
-                    <th className="py-2 font-medium">Receipt</th>
+                    <th className="py-2 pr-3 font-medium">Receipt</th>
+                    <th className="py-2 font-medium text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {rows.map(t => {
                     const isDeposit = t.txn_type === "deposit";
                     const amt = Number(t.amount) || 0;
+                    const writtenOff = t.reimbursable === false;
                     return (
                       <tr key={t.id} className="border-b last:border-0 align-top">
                         <td className="py-2 pr-3 whitespace-nowrap">{fmtDate(t.transaction_date)}</td>
                         <td className="py-2 pr-3">
-                          {isDeposit ? (
-                            <Badge variant="outline" className="text-xs bg-emerald-50 text-emerald-700 border-emerald-200">Deposit</Badge>
-                          ) : (
-                            <Badge variant="outline" className="text-xs bg-rose-50 text-rose-700 border-rose-200">Purchase</Badge>
+                          <div className="flex flex-col items-start gap-1">
+                            {isDeposit ? (
+                              <Badge variant="outline" className="text-xs bg-emerald-50 text-emerald-700 border-emerald-200">Deposit</Badge>
+                            ) : (
+                              <Badge variant="outline" className="text-xs bg-rose-50 text-rose-700 border-rose-200">Purchase</Badge>
+                            )}
+                            {writtenOff && (
+                              <Badge
+                                variant="outline"
+                                className="text-xs bg-slate-100 text-slate-600 border-slate-300"
+                                title={t.write_off_reason || "Written off — non-reimbursable"}
+                              >
+                                <Ban className="w-3 h-3 mr-1" />Written off
+                              </Badge>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-2 pr-3">
+                          {t.description || "—"}
+                          {writtenOff && t.write_off_reason && (
+                            <span className="block text-xs text-muted-foreground italic mt-0.5">
+                              Write-off: {t.write_off_reason}
+                            </span>
                           )}
                         </td>
-                        <td className="py-2 pr-3">{t.description || "—"}</td>
                         <td className="py-2 pr-3 text-muted-foreground">
                           {isDeposit
                             ? [t.source_name, t.reference_number ? `#${t.reference_number}` : null].filter(Boolean).join(" · ") || "—"
                             : "—"}
                         </td>
-                        <td className={`py-2 pr-3 text-right font-medium whitespace-nowrap ${isDeposit ? "text-emerald-600" : "text-rose-600"}`}>
+                        <td className={`py-2 pr-3 text-right font-medium whitespace-nowrap ${writtenOff ? "text-muted-foreground line-through" : isDeposit ? "text-emerald-600" : "text-rose-600"}`}>
                           {isDeposit ? "+" : "−"}{USD.format(amt)}
                         </td>
                         <td className="py-2 pr-3 text-right whitespace-nowrap">{USD.format(t.runningBalance ?? 0)}</td>
-                        <td className="py-2">
+                        <td className="py-2 pr-3">
                           {t.receipt_url ? (
                             <a
                               href={t.receipt_url}
@@ -319,6 +439,20 @@ export default function PniTab({ residentId, resident }) {
                             >
                               <ExternalLink className="w-3 h-3" />{isDeposit ? "Check" : "Receipt"}
                             </a>
+                          ) : (
+                            <span className="text-muted-foreground text-xs">—</span>
+                          )}
+                        </td>
+                        <td className="py-2 text-right whitespace-nowrap">
+                          {!isDeposit && !writtenOff ? (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-7 px-2 text-xs text-slate-600 hover:text-rose-700 hover:bg-rose-50"
+                              onClick={() => handleWriteOffRow(t)}
+                            >
+                              <Ban className="w-3 h-3 mr-1" />Write off
+                            </Button>
                           ) : (
                             <span className="text-muted-foreground text-xs">—</span>
                           )}

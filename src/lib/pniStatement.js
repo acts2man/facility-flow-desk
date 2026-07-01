@@ -38,12 +38,17 @@ export function computeOwedCycle(transactions = []) {
   let resetIdx = -1;    // last index where the balance was non-owing (net ≥ 0)
   sorted.forEach((t, i) => {
     const amt = Number(t.amount) || 0;
-    net += t.txn_type === "deposit" ? amt : -amt;
+    // Written-off (non-reimbursable) purchases never move the balance — they are
+    // not owed. `reimbursable !== false` keeps legacy/null rows reimbursable.
+    if (t.txn_type === "deposit") net += amt;
+    else if (t.txn_type === "purchase" && t.reimbursable !== false) net -= amt;
     if (net >= 0) resetIdx = i;
   });
 
   const cycle = sorted.slice(resetIdx + 1);
-  const cyclePurchases = cycle.filter((t) => t.txn_type === "purchase");
+  const cyclePurchases = cycle.filter(
+    (t) => t.txn_type === "purchase" && t.reimbursable !== false,
+  );
   const cycleDeposits = cycle.filter((t) => t.txn_type === "deposit");
   const cyclePurchaseTotal = cyclePurchases.reduce((s, t) => s + (Number(t.amount) || 0), 0);
   const cycleDepositTotal = cycleDeposits.reduce((s, t) => s + (Number(t.amount) || 0), 0);
