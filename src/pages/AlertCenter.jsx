@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import PageHeader from "@/components/PageHeader";
 import { useToast } from "@/components/ui/use-toast";
 import { safeFormat } from "@/lib/financeUtils";
+import { roleDisplayName } from "@/lib/permissions";
 import CollectionCaseActionModal from "@/components/alerts/CollectionCaseActionModal";
 
 const SEVERITY_CONFIG = {
@@ -66,10 +67,12 @@ export default function AlertCenter() {
       return all.filter(a => {
         // Placement-approval alerts are visible only to the approver roles
         // (Home Director / Executive Director) + admin (handled above).
+        // This gate is INTENTIONALLY preserved — the generic per-role filter
+        // below it was removed so every user sees all other alerts.
         if (a.alert_type === "placement_approval") {
           return functionalRole === "home_director" || functionalRole === "executive_director";
         }
-        return !a.assigned_role || a.assigned_role === functionalRole;
+        return true;
       });
     },
     staleTime: 15000,
@@ -281,12 +284,18 @@ export default function AlertCenter() {
   const handleClearAll = async () => {
     setClearingAll(true);
     try {
-      // Delete all unresolved system alerts currently visible
-      const toDelete = filteredAlerts.filter(a => !a.isRecuperativeTracking && !a.resolved_at);
-      await Promise.all(toDelete.map(a => base44.entities.SystemAlert.delete(a.id)));
+      // Resolve (not delete) every unresolved system alert currently visible,
+      // stamping resolved_at + resolved_by with the SAME values the single
+      // Resolve action writes (resolveMutation), so bulk clears are attributed
+      // to the covering user in the audit trail exactly like individual ones.
+      const toResolve = filteredAlerts.filter(a => !a.isRecuperativeTracking && !a.resolved_at);
+      await Promise.all(toResolve.map(a => base44.entities.SystemAlert.update(a.id, {
+        resolved_at: new Date().toISOString(),
+        resolved_by: user?.email,
+      })));
       qc.invalidateQueries({ queryKey: ["system-alerts-full"] });
       qc.invalidateQueries({ queryKey: ["system-alerts"] });
-      toast({ title: `Cleared ${toDelete.length} alert${toDelete.length !== 1 ? "s" : ""}` });
+      toast({ title: `Cleared ${toResolve.length} alert${toResolve.length !== 1 ? "s" : ""}` });
     } catch (err) {
       toast({ title: "Error", description: err.message, variant: "destructive" });
     } finally {
@@ -301,6 +310,121 @@ export default function AlertCenter() {
       setConfirmResolveOpen(false);
       setPendingResolveAlert(null);
     }
+  };
+
+  // Reusable: render a set of alerts as alert_type-grouped cards. Shared by the
+  // default domain grouping and the billing-tab owner grouping so the card
+  // markup lives in exactly one place. `keyPrefix` keeps React keys unique
+  // across owner/domain groups; bgColors cycles off the LOCAL type-group index
+  // (idx) so each group starts its color rotation cleanly.
+  const renderTypeGroupCards = (alertsInGroup, keyPrefix) => {
+    const typeGroups = alertsInGroup.reduce((acc, alert) => {
+      const type = alert.alert_type || "uncategorized";
+      if (!acc[type]) acc[type] = [];
+      acc[type].push(alert);
+      return acc;
+    }, {});
+
+    return Object.entries(typeGroups).map(([typeKey, typeAlerts], idx) => {
+      const severityColor = typeAlerts.some(a => a.severity === "critical")
+        ? { icon: AlertCircle, color: "red" }
+        : typeAlerts.some(a => a.severity === "warning")
+          ? { icon: AlertTriangle, color: "yellow" }
+          : { icon: Info, color: "blue" };
+      const IconComponent = severityColor.icon;
+      const typeLabel = typeKey.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+
+      const bgColors = ["bg-purple-50", "bg-blue-50", "bg-amber-50", "bg-orange-50", "bg-green-50", "bg-pink-50"];
+      const bgColor = bgColors[idx % bgColors.length];
+
+      return (
+        <Card key={`${keyPrefix}-${typeKey}`} className={bgColor}>
+          <CardHeader className="pb-3">
+            <div className="flex items-center gap-2">
+              <IconComponent className={`w-4 h-4 text-${severityColor.color}-600`} />
+              <CardTitle className="text-sm font-bold">{typeLabel}</CardTitle>
+              <Badge className={`bg-${severityColor.color}-100 text-${severityColor.color}-700 border-0`}>
+                {typeAlerts.length}
+              </Badge>
+            </div>
+          </CardHeader>
+          <CardContent className="pt-0">
+            <div className="space-y-1.5 max-h-[600px] overflow-y-auto">
+              {typeAlerts.map((alert) => {
+                const resident = alert.resident_id ? residentMap[alert.resident_id] : null;
+                // Whole row deep-links to the source (getAlertDestination);
+                // Resolve is a secondary action that always opens the
+                // mark-resolved confirm dialog.
+                return (
+                  <div
+                    key={alert.id || `recup-${alert.resident_id}`}
+                    className="flex items-start justify-between py-2 px-3 rounded bg-muted hover:bg-muted/70 transition-colors cursor-pointer text-xs gap-2"
+                    onClick={() => onRowActivate(alert)}
+                  >
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-semibold text-foreground hover:underline">{alert.title}</span>
+                        <Badge className={`text-xs border-0 ${SEVERITY_CONFIG[alert.severity]?.badge || "bg-gray-100 text-gray-700"}`}>
+                          {alert.severity}
+                        </Badge>
+                      </div>
+                      {alert.description && (
+                        <p className="text-muted-foreground mt-0.5 line-clamp-1">{alert.description}</p>
+                      )}
+                      {resident && (
+                        <p className="text-muted-foreground mt-0.5">
+                          {resident.first_name} {resident.last_name}
+                        </p>
+                      )}
+                    </div>
+                    {!showResolved && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-6 text-[11px] flex-shrink-0"
+                        onClick={(e) => {
+                          // Resolve/dismiss only — never navigate. Stop the
+                          // click from bubbling to the row's deep-link handler.
+                          e.stopPropagation();
+                          e.preventDefault();
+                          setPendingResolveAlert(alert);
+                          setConfirmResolveOpen(true);
+                        }}
+                        disabled={resolveMutation.isPending}
+                      >
+                        Resolve
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+
+            </div>
+          </CardContent>
+        </Card>
+      );
+    });
+  };
+
+  // Billing-tab test rollout: group alerts by OWNER (assigned_role) as a new
+  // outer level, with the alert_type sub-groups nested inside each owner.
+  // Returns ordered [ownerKey, alerts] pairs; computed/recuperative alerts and
+  // any alert without an assigned_role fall under the "__unassigned__" bucket,
+  // which always sorts last. Flip this on for other tabs later by widening the
+  // `filterCategory === "billing"` guard in the render below.
+  const UNASSIGNED_OWNER = "__unassigned__";
+  const groupAlertsByOwner = (alerts) => {
+    const byOwner = alerts.reduce((acc, alert) => {
+      const owner = alert.assigned_role || UNASSIGNED_OWNER;
+      if (!acc[owner]) acc[owner] = [];
+      acc[owner].push(alert);
+      return acc;
+    }, {});
+    return Object.entries(byOwner).sort(([a], [b]) => {
+      if (a === UNASSIGNED_OWNER) return 1;
+      if (b === UNASSIGNED_OWNER) return -1;
+      return roleDisplayName(a).localeCompare(roleDisplayName(b));
+    });
   };
 
   if (isLoading) {
@@ -570,7 +694,20 @@ export default function AlertCenter() {
                 <p className="text-sm font-semibold text-emerald-700">All clear — no open alerts</p>
               </CardContent>
             </Card>
+          ) : filterCategory === "billing" ? (
+            // Billing tab (test rollout): OWNER → alert_type grouping.
+            groupAlertsByOwner(filteredAlerts).map(([ownerKey, ownerAlerts]) => (
+              <div key={`owner-${ownerKey}`} className="space-y-2">
+                <h3 className="text-sm font-semibold text-muted-foreground px-1">
+                  {ownerKey === UNASSIGNED_OWNER ? "Unassigned" : roleDisplayName(ownerKey)}
+                </h3>
+                <div className="space-y-4">
+                  {renderTypeGroupCards(ownerAlerts, `owner-${ownerKey}`)}
+                </div>
+              </div>
+            ))
           ) : (
+            // All other tabs: existing domain → alert_type grouping (unchanged).
             Object.entries(
               filteredAlerts.reduce((acc, alert) => {
                 const domain = alert.alert_domain || "other";
@@ -578,95 +715,7 @@ export default function AlertCenter() {
                 acc[domain].push(alert);
                 return acc;
               }, {})
-            ).flatMap(([domain, domainAlerts]) => {
-              // Group by alert_type within each domain
-              const typeGroups = domainAlerts.reduce((acc, alert) => {
-                const type = alert.alert_type || "uncategorized";
-                if (!acc[type]) acc[type] = [];
-                acc[type].push(alert);
-                return acc;
-              }, {});
-
-              return Object.entries(typeGroups).map(([typeKey, typeAlerts], idx) => {
-                const severityColor = typeAlerts.some(a => a.severity === "critical")
-                  ? { icon: AlertCircle, color: "red" }
-                  : typeAlerts.some(a => a.severity === "warning")
-                    ? { icon: AlertTriangle, color: "yellow" }
-                    : { icon: Info, color: "blue" };
-                const IconComponent = severityColor.icon;
-                const typeLabel = typeKey.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
-                
-                const bgColors = ["bg-purple-50", "bg-blue-50", "bg-amber-50", "bg-orange-50", "bg-green-50", "bg-pink-50"];
-                const bgColor = bgColors[idx % bgColors.length];
-
-                return (
-                  <Card key={`${domain}-${typeKey}`} className={bgColor}>
-                    <CardHeader className="pb-3">
-                      <div className="flex items-center gap-2">
-                        <IconComponent className={`w-4 h-4 text-${severityColor.color}-600`} />
-                        <CardTitle className="text-sm font-bold">{typeLabel}</CardTitle>
-                        <Badge className={`bg-${severityColor.color}-100 text-${severityColor.color}-700 border-0`}>
-                          {typeAlerts.length}
-                        </Badge>
-                      </div>
-                    </CardHeader>
-                    <CardContent className="pt-0">
-                      <div className="space-y-1.5 max-h-[600px] overflow-y-auto">
-                        {typeAlerts.map((alert) => {
-                          const resident = alert.resident_id ? residentMap[alert.resident_id] : null;
-                          // Whole row deep-links to the source (getAlertDestination);
-                          // Resolve is a secondary action that always opens the
-                          // mark-resolved confirm dialog.
-                          return (
-                            <div
-                              key={alert.id || `recup-${alert.resident_id}`}
-                              className="flex items-start justify-between py-2 px-3 rounded bg-muted hover:bg-muted/70 transition-colors cursor-pointer text-xs gap-2"
-                              onClick={() => onRowActivate(alert)}
-                            >
-                              <div className="flex-1 min-w-0">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="font-semibold text-foreground hover:underline">{alert.title}</span>
-                                  <Badge className={`text-xs border-0 ${SEVERITY_CONFIG[alert.severity]?.badge || "bg-gray-100 text-gray-700"}`}>
-                                    {alert.severity}
-                                  </Badge>
-                                </div>
-                                {alert.description && (
-                                  <p className="text-muted-foreground mt-0.5 line-clamp-1">{alert.description}</p>
-                                )}
-                                {resident && (
-                                  <p className="text-muted-foreground mt-0.5">
-                                    {resident.first_name} {resident.last_name}
-                                  </p>
-                                )}
-                              </div>
-                              {!showResolved && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-6 text-[11px] flex-shrink-0"
-                                  onClick={(e) => {
-                                    // Resolve/dismiss only — never navigate. Stop the
-                                    // click from bubbling to the row's deep-link handler.
-                                    e.stopPropagation();
-                                    e.preventDefault();
-                                    setPendingResolveAlert(alert);
-                                    setConfirmResolveOpen(true);
-                                  }}
-                                  disabled={resolveMutation.isPending}
-                                >
-                                  Resolve
-                                </Button>
-                              )}
-                            </div>
-                          );
-                        })}
-
-                      </div>
-                    </CardContent>
-                  </Card>
-                );
-              });
-            })
+            ).flatMap(([domain, domainAlerts]) => renderTypeGroupCards(domainAlerts, domain))
           )}
         </div>
       )}
@@ -687,7 +736,7 @@ export default function AlertCenter() {
             <DialogTitle>Clear All Alerts?</DialogTitle>
           </DialogHeader>
           <p className="text-sm text-muted-foreground">
-            This will permanently delete all {filteredAlerts.filter(a => !a.isRecuperativeTracking).length} visible alerts. This cannot be undone.
+            This will resolve all {filteredAlerts.filter(a => !a.isRecuperativeTracking).length} visible alerts and attribute them to you in the audit trail.
           </p>
           <DialogFooter>
             <Button variant="outline" onClick={() => setConfirmClearAllOpen(false)}>Cancel</Button>
