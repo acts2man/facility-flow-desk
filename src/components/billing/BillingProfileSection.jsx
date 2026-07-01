@@ -77,7 +77,7 @@ function aliasPayTermsDrift(profile, aliases) {
 
 const empty = {
   payer_name: "", payer_email: "", payer_alias_id: "", payer_type: "PrivatePay", billing_type: "private_pay",
-  is_primary: false, authorization_required: false, authorization_number: "", authorization_start_date: "", hold_services: false,
+  is_primary: false, authorization_required: false, loa_reference_number: "", authorization_start_date: "", hold_services: false,
   rate_type: "monthly", rate_amount: "", pay_terms: null, start_date: "", end_date: "", status: "active",
   recoup_start_date: "", recoup_override: false, is_imported: false, billing_active: true, move_in_date_override: "",
   recurring_enabled: false, recurring_frequency: "monthly", next_invoice_date: "",
@@ -697,7 +697,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
         rate_amount: parseFloat(data.rate_amount),
         payer_alias_id: payer_alias_id || undefined,
         end_date: data.end_date || undefined,
-        authorization_number: data.authorization_number || null,
+        loa_reference_number: data.loa_reference_number || null,
         authorization_start_date: data.authorization_start_date || undefined,
         authorization_exp_date: data.authorization_exp_date || undefined,
         // Normalize empty-string date → undefined. Base44's schema treats
@@ -740,7 +740,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
       // flag is left as the operator set it (the generic "Auth Required" toggle) —
       // never force it off, since other payers may legitimately use it.
       if (savingILS) {
-        const hasAnyLoa = !!(data.authorization_number || data.authorization_start_date || data.authorization_exp_date);
+        const hasAnyLoa = !!(data.loa_reference_number || data.authorization_start_date || data.authorization_exp_date);
         if (hasAnyLoa) payload.authorization_required = true;
       }
 
@@ -831,7 +831,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
       billing_type: p.billing_type || "private_pay",
       is_primary: !!p.is_primary,
       authorization_required: !!p.authorization_required,
-      authorization_number: p.authorization_number || "",
+      loa_reference_number: p.loa_reference_number || "",
       authorization_start_date: p.authorization_start_date || "",
       authorization_exp_date: p.authorization_exp_date || "",
       hold_services: !!p.hold_services,
@@ -1713,7 +1713,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
               </div>
             )}
 
-            {/* Authorization (LOA) — ILS only. Edits authorization_number /
+            {/* Authorization (LOA) — ILS only. Edits loa_reference_number /
                 authorization_start_date / authorization_exp_date. Saving with any
                 value set flips authorization_required=true (handled in the save
                 mutation). The 30-day expiry alert is generated separately in SQL. */}
@@ -1724,8 +1724,8 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                   <Label className="text-xs">Authorization #</Label>
                   <Input
                     className="mt-1"
-                    value={form.authorization_number}
-                    onChange={e => setForm({ ...form, authorization_number: e.target.value })}
+                    value={form.loa_reference_number}
+                    onChange={e => setForm({ ...form, loa_reference_number: e.target.value })}
                     placeholder="e.g. LOA-2025-12345"
                   />
                 </div>
@@ -1756,7 +1756,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                   </div>
                 )}
                 <p className="text-xs text-muted-foreground">
-                  Enter the current LOA authorization number and its valid dates. You'll be alerted 30 days before expiry to obtain a renewed LOA.
+                  Enter the current LOA reference number and its valid dates. You'll be alerted 30 days before expiry to obtain a renewed LOA.
                 </p>
               </div>
             )}
