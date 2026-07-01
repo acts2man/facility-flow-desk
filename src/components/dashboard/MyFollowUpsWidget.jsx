@@ -105,7 +105,7 @@ export default function MyFollowUpsWidget({ showTransfers = false }) {
   const pendingTransfers = useMemo(() => {
     if (!showTransfers) return [];
     return transfers
-      .filter(t => t.status === "pending")
+      .filter(t => t.status === "pending" || t.status === "in_transit")
       .sort((a, b) => {
         const ae = a.expected_by || "";
         const be = b.expected_by || "";
@@ -170,7 +170,7 @@ export default function MyFollowUpsWidget({ showTransfers = false }) {
               >
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">
-                    Pending
+                    {t.status === "in_transit" ? "In Transit" : "Pending"}
                   </span>
                   <span className="text-xs font-medium text-foreground">{residentName(t.resident_id)}</span>
                 </div>
