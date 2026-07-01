@@ -74,6 +74,10 @@ export default function ResidentDetail() {
     return notesHidden ? "documents" : "notes";
   });
   const [uploading, setUploading] = useState(false);
+  // Drives the Billing tab's inner sub-tab focus. Carries a nonce so repeated
+  // "View hold history" clicks re-fire the effect in ResidentBillingTab even
+  // after the user has navigated to another billing sub-tab.
+  const [billingFocus, setBillingFocus] = useState(null);
 
   const { data: resident, isLoading } = useQuery({
     queryKey: ["residents", "by-id", id],
@@ -240,7 +244,13 @@ export default function ResidentDetail() {
 
       <DischargedResidentBanner resident={resident} />
 
-      <ActiveHoldBanner holdEvent={activeHoldEvent} onViewHistory={() => setActiveTab("billing")} />
+      <ActiveHoldBanner
+        holdEvent={activeHoldEvent}
+        onViewHistory={() => {
+          setActiveTab("billing");
+          setBillingFocus(prev => ({ tab: "holds", nonce: (prev?.nonce || 0) + 1 }));
+        }}
+      />
 
       {/* Quick Actions Bar */}
       <div className="flex flex-wrap items-center gap-2 mb-5">
@@ -350,7 +360,11 @@ export default function ResidentDetail() {
         </TabsContent>
 
         <TabsContent value="billing">
-          <ResidentBillingTab resident={resident} />
+          <ResidentBillingTab
+            resident={resident}
+            focusSubTab={billingFocus}
+            onFocusSubTabHandled={() => setBillingFocus(null)}
+          />
         </TabsContent>
 
         <TabsContent value="documents">

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { Building2 } from "lucide-react";
@@ -27,7 +27,7 @@ import { isMCWrapPacketResident } from "@/lib/wrapPacket";
 import { isMCRecup, getPrimaryProfile } from "@/lib/payerCanonical";
 import { computeIntakeChecklist } from "@/lib/computeIntakeChecklist";
 
-export default function ResidentBillingTab({ resident }) {
+export default function ResidentBillingTab({ resident, focusSubTab, onFocusSubTabHandled }) {
   const residentId = resident?.id;
   const qc = useQueryClient();
   const [activeTab, setActiveTab] = useState("profiles");
@@ -38,6 +38,19 @@ export default function ResidentBillingTab({ resident }) {
     setActiveTab("profiles");
     setFocusTarget(key);
   };
+  // Parent-driven sub-tab focus (e.g. the active-hold banner's "View hold
+  // history" → "holds"). focusSubTab carries a nonce, so a fresh object
+  // identity on every request re-fires this effect even when the caller asks
+  // for the same sub-tab after the user has navigated elsewhere. We report the
+  // focus as handled so the parent can clear it — mirroring the focusTarget /
+  // onFocusHandled reset above, which keeps a stale request from re-forcing the
+  // sub-tab on a later remount (Radix unmounts inactive tab content).
+  useEffect(() => {
+    if (focusSubTab?.tab) {
+      setActiveTab(focusSubTab.tab);
+      onFocusSubTabHandled?.();
+    }
+  }, [focusSubTab, onFocusSubTabHandled]);
   const [ictOpen, setIctOpen] = useState(false);
   const [pendingLogInvoice, setPendingLogInvoice] = useState(null);
   const [pendingPTPInvoice, setPendingPTPInvoice] = useState(null);
