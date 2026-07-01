@@ -572,6 +572,24 @@ const FUNCTION_ROUTES = {
     args: (p = {}) => ({ p_deposit_id: p.deposit_id }),
   },
 
+  // edit_payment_amount(p_payment_id uuid, p_new_amount numeric, p_reason text)
+  // returns jsonb. Atomic VOID + REPOST of a single-invoice, non-bank-matched
+  // payment, recomputing invoice balance/amount_paid/status FROM the SUM of live
+  // payments (self-healing). Business guards (payment soft-deleted, held cash,
+  // reconciled bank match, non-positive amount) come back as { ok:false, error }
+  // INSIDE data and are NOT thrown — the call site (EditPaymentDialog) reads
+  // res.data.ok / res.data.error / res.data.new_balance. See
+  // supabase/migrations/20260630000000_edit_payment_amount_rpc.sql. The caller
+  // MUST call syncCollectionBalanceFromInvoices(residentId) after { ok:true }.
+  editPaymentAmount: {
+    rpc: 'edit_payment_amount',
+    args: (p = {}) => ({
+      p_payment_id: p.payment_id,
+      p_new_amount: p.new_amount,
+      p_reason: p.reason ?? null,
+    }),
+  },
+
   // mark_invoice_delivered — signature inferred from the two call-site payloads
   // ({ invoice_id, home_admin_email?, notes? }).
   markInvoiceManualDelivered: {
