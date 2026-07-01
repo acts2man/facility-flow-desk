@@ -76,6 +76,27 @@ export function canSoftDeleteNote(role, note, userId, nowMs = Date.now()) {
   return false;
 }
 
+/**
+ * Whether `role`/`userId` may restore (undo the soft-delete of) `note`.
+ * Mirrors the server-side rule in the note_restore RPC — if this changes, update
+ * that function too. Unlike delete/edit there is NO time window:
+ *   - The note's author may restore their own note at any time.
+ *   - So may app_manager / executive_director / admin / accounting_manager.
+ * This is only the UI gate for showing the control; the RPC re-checks regardless.
+ *
+ * @param {string} role functional role
+ * @param {object} note ResidentNote (needs author_user_id)
+ * @param {string} userId acting user id
+ * @returns {boolean}
+ */
+export function canRestoreNote(role, note, userId) {
+  if (!note) return false;
+  const isAuthor = !!note.author_user_id && note.author_user_id === userId;
+  if (isAuthor) return true;
+  if (role === "app_manager" || role === "executive_director" || role === "admin" || role === "accounting_manager") return true;
+  return false;
+}
+
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 
 /**

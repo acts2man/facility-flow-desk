@@ -591,6 +591,18 @@ const FUNCTION_ROUTES = {
       p_body: p.body,
     }),
   },
+  // Undo a soft-delete. note_restore returns jsonb: { success:true } |
+  // { error:'...' } (not_authorized / note_not_found) | { success:true,
+  // already_active:true }. RBAC (author OR app_manager/executive_director/
+  // admin/accounting_manager, no time window) is re-checked server-side; the
+  // business { error } is read off r.data.error. Reopens ONLY the follow-ups
+  // this delete cancelled (cancelled_reason='note_deleted').
+  restoreNote: {
+    rpc: 'note_restore',
+    args: (p = {}) => ({
+      p_note_id: p.note_id,
+    }),
+  },
 
   // ── User management ───────────────────────────────────────────────────────
   // list_all_users() returns { users: [...] } as jsonb; the invoke wrapper
