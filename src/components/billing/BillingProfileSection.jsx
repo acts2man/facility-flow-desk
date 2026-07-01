@@ -28,7 +28,7 @@ import {
   applyAliasDefaults,
   computeNextInvoiceDateFromStart,
 } from "@/lib/billingProfileDefaults";
-import { rateTypeForAlias, isMCRecup } from "@/lib/payerCanonical";
+import { rateTypeForAlias, isMCRecup, isILS } from "@/lib/payerCanonical";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import ValidatedDateInput from "@/components/ui/ValidatedDateInput";
 
@@ -77,7 +77,7 @@ function aliasPayTermsDrift(profile, aliases) {
 
 const empty = {
   payer_name: "", payer_email: "", payer_alias_id: "", payer_type: "PrivatePay", billing_type: "private_pay",
-  is_primary: false, authorization_required: false, authorization_start_date: "", hold_services: false,
+  is_primary: false, authorization_required: false, authorization_number: "", authorization_start_date: "", hold_services: false,
   rate_type: "monthly", rate_amount: "", pay_terms: null, start_date: "", end_date: "", status: "active",
   recoup_start_date: "", recoup_override: false, is_imported: false, billing_active: true, move_in_date_override: "",
   recurring_enabled: false, recurring_frequency: "monthly", next_invoice_date: "",
@@ -620,6 +620,13 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
       const alias = findAlias(data.payer_name, payerAliases);
       const payer_alias_id = alias?.id || data.payer_alias_id;
 
+      // ILS-only "Authorization (LOA)" handling. Resolve the alias being saved
+      // and treat it as ILS by canonical (app-standard predicate) OR alias name
+      // containing "ILS" (case-insensitive), consistent with how the editor
+      // gates the LOA section.
+      const savingAlias = alias || (payer_alias_id ? payerAliases.find(a => a.id === payer_alias_id) : null);
+      const savingILS = !!savingAlias && (isILS(savingAlias) || (savingAlias.alias || "").toLowerCase().includes("ils"));
+
       // Validate payer alias mapping before saving
       if (payer_alias_id) {
         const validationRes = await base44.functions.invoke("validateBillingProfileMapping", {
@@ -690,6 +697,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
         rate_amount: parseFloat(data.rate_amount),
         payer_alias_id: payer_alias_id || undefined,
         end_date: data.end_date || undefined,
+        authorization_number: data.authorization_number || null,
         authorization_start_date: data.authorization_start_date || undefined,
         authorization_exp_date: data.authorization_exp_date || undefined,
         // Normalize empty-string date → undefined. Base44's schema treats
@@ -726,6 +734,16 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
         hold_services: !!data.hold_services,
         recurring_enabled: !!data.recurring_enabled,
       };
+
+      // ILS LOA rule: when saving an ILS profile and ANY of the three LOA fields
+      // carries a value, mark authorization_required. For non-ILS payers the
+      // flag is left as the operator set it (the generic "Auth Required" toggle) —
+      // never force it off, since other payers may legitimately use it.
+      if (savingILS) {
+        const hasAnyLoa = !!(data.authorization_number || data.authorization_start_date || data.authorization_exp_date);
+        if (hasAnyLoa) payload.authorization_required = true;
+      }
+
       // Auto-disable recurring if profile is being closed.
       // Only force-off when status is inactive/paused, or end_date is already in the past.
       // A future end_date means the profile is still active now — do NOT override the operator's choice.
@@ -813,6 +831,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
       billing_type: p.billing_type || "private_pay",
       is_primary: !!p.is_primary,
       authorization_required: !!p.authorization_required,
+      authorization_number: p.authorization_number || "",
       authorization_start_date: p.authorization_start_date || "",
       authorization_exp_date: p.authorization_exp_date || "",
       hold_services: !!p.hold_services,
@@ -926,6 +945,15 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
   // Resolve form alias: payer_alias_id is now primary (set directly from PayerAlias dropdown)
   // Fall back to findAlias for legacy profiles that predate this change
   const formAlias = payerAliases.find(a => a.id === form.payer_alias_id) || findAlias(form.payer_name, payerAliases, form.payer_type);
+  // ILS gate for the "Authorization (LOA)" section: canonical predicate (app
+  // standard) OR alias name containing "ILS" (case-insensitive).
+  const isILSPayer = !!formAlias && (isILS(formAlias) || (formAlias.alias || "").toLowerCase().includes("ils"));
+  // Inline (non-blocking) validation: exp date earlier than start date.
+  // Both are YYYY-MM-DD strings, so lexicographic comparison is date-correct.
+  const authExpBeforeStart = isILSPayer
+    && form.authorization_start_date
+    && form.authorization_exp_date
+    && form.authorization_exp_date < form.authorization_start_date;
   const formExpectedTerms = formAlias ? termsFromDays(formAlias.payment_terms_days) : null;
   const termsDrift = formExpectedTerms && form.pay_terms !== formExpectedTerms;
   // payer_alias_id is required — block save and billing_active if missing
@@ -1644,41 +1672,94 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
               )}
             </div>
 
-            {/* Authorization */}
-            <div className="space-y-3">
-              <div className="flex items-center gap-2">
-                <input type="checkbox" id="auth_required" checked={form.authorization_required}
-                  onChange={e => setForm({ ...form, authorization_required: e.target.checked })} className="w-4 h-4" />
-                <Label htmlFor="auth_required" className="cursor-pointer">Auth Required</Label>
+            {/* Authorization — generic (non-ILS) payers. ILS payers use the
+                dedicated "Authorization (LOA)" section below instead, so the
+                auth date fields aren't rendered twice against the same form
+                state. */}
+            {!isILSPayer && (
+              <div className="space-y-3">
+                <div className="flex items-center gap-2">
+                  <input type="checkbox" id="auth_required" checked={form.authorization_required}
+                    onChange={e => setForm({ ...form, authorization_required: e.target.checked })} className="w-4 h-4" />
+                  <Label htmlFor="auth_required" className="cursor-pointer">Auth Required</Label>
+                </div>
+                {form.authorization_required && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <Label>Auth Start Date</Label>
+                      <ValidatedDateInput value={form.authorization_start_date} onChange={e => {
+                        const start = e.target.value;
+                        // Re-derive the exp date whenever a complete start date is
+                        // entered. (No "only if exp empty" freeze: with the masked
+                        // input `start` only arrives as a full YYYY-MM-DD, so the
+                        // year is never a partial value like 0002 — the source of
+                        // the 0003-05-01 corruption.)
+                        let expDate = form.authorization_exp_date;
+                        if (start) {
+                          const d = new Date(start + "T00:00:00");
+                          d.setFullYear(d.getFullYear() + 1);
+                          expDate = d.toISOString().split("T")[0];
+                        }
+                        setForm({ ...form, authorization_start_date: start, authorization_exp_date: expDate });
+                      }} />
+                    </div>
+                    <div>
+                      <Label>Auth Exp Date</Label>
+                      <ValidatedDateInput value={form.authorization_exp_date} onChange={e => setForm({ ...form, authorization_exp_date: e.target.value })} />
+                      <p className="text-xs text-muted-foreground mt-0.5">Auto-set to 12 months from start</p>
+                    </div>
+                  </div>
+                )}
               </div>
-              {form.authorization_required && (
+            )}
+
+            {/* Authorization (LOA) — ILS only. Edits authorization_number /
+                authorization_start_date / authorization_exp_date. Saving with any
+                value set flips authorization_required=true (handled in the save
+                mutation). The 30-day expiry alert is generated separately in SQL. */}
+            {isILSPayer && (
+              <div className="border border-indigo-200 bg-indigo-50 rounded-lg p-3 space-y-3">
+                <p className="text-xs font-semibold text-indigo-700 uppercase tracking-wide">Authorization (LOA)</p>
+                <div>
+                  <Label className="text-xs">Authorization #</Label>
+                  <Input
+                    className="mt-1"
+                    value={form.authorization_number}
+                    onChange={e => setForm({ ...form, authorization_number: e.target.value })}
+                    placeholder="e.g. LOA-2025-12345"
+                  />
+                </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <Label>Auth Start Date</Label>
-                    <ValidatedDateInput value={form.authorization_start_date} onChange={e => {
-                      const start = e.target.value;
-                      // Re-derive the exp date whenever a complete start date is
-                      // entered. (No "only if exp empty" freeze: with the masked
-                      // input `start` only arrives as a full YYYY-MM-DD, so the
-                      // year is never a partial value like 0002 — the source of
-                      // the 0003-05-01 corruption.)
-                      let expDate = form.authorization_exp_date;
-                      if (start) {
-                        const d = new Date(start + "T00:00:00");
-                        d.setFullYear(d.getFullYear() + 1);
-                        expDate = d.toISOString().split("T")[0];
-                      }
-                      setForm({ ...form, authorization_start_date: start, authorization_exp_date: expDate });
-                    }} />
+                    <Label className="text-xs">Authorization Start Date</Label>
+                    <Input
+                      type="date"
+                      className="mt-1"
+                      value={form.authorization_start_date}
+                      onChange={e => setForm({ ...form, authorization_start_date: e.target.value })}
+                    />
                   </div>
                   <div>
-                    <Label>Auth Exp Date</Label>
-                    <ValidatedDateInput value={form.authorization_exp_date} onChange={e => setForm({ ...form, authorization_exp_date: e.target.value })} />
-                    <p className="text-xs text-muted-foreground mt-0.5">Auto-set to 12 months from start</p>
+                    <Label className="text-xs">Authorization Exp Date</Label>
+                    <Input
+                      type="date"
+                      className="mt-1"
+                      value={form.authorization_exp_date}
+                      onChange={e => setForm({ ...form, authorization_exp_date: e.target.value })}
+                    />
                   </div>
                 </div>
-              )}
-            </div>
+                {authExpBeforeStart && (
+                  <div className="flex items-start gap-2 text-xs text-amber-800">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>Exp Date is earlier than Start Date — please double-check the authorization dates.</span>
+                  </div>
+                )}
+                <p className="text-xs text-muted-foreground">
+                  Enter the current LOA authorization number and its valid dates. You'll be alerted 30 days before expiry to obtain a renewed LOA.
+                </p>
+              </div>
+            )}
 
             {/* Flags */}
             <div className="flex flex-wrap gap-6">
