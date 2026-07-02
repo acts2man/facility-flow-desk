@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { format, parseISO } from "date-fns";
-import { Loader2 } from "lucide-react";
+import { Loader2, AlertTriangle } from "lucide-react";
 
 /**
  * ApplyFundsConfirmDialog — operator confirmation before a freshly-created
@@ -45,6 +45,16 @@ export default function ApplyFundsConfirmDialog({
     return (id) => (id ? byId[id] || null : null);
   }, [payerAliases]);
 
+  const invoicePayerId = invoice?.payer_alias_id || null;
+  const invoicePayerName = aliasName(invoicePayerId);
+
+  // A row is a payer mismatch when it carries its own payer_alias_id that differs
+  // from the invoice's — both non-null. These are cross-payer funds (e.g. a
+  // Private Pay resident-portion check landing on a MasterCare invoice) and must
+  // NOT be applied by default; the operator can still opt in deliberately.
+  const isMismatch = (fundPayerId) =>
+    !!invoicePayerId && !!fundPayerId && fundPayerId !== invoicePayerId;
+
   // Normalize credits + payments into one eligible-row list. Credits first
   // (matches the auto-apply order: credits before held cash).
   const rows = useMemo(() => {
@@ -56,6 +66,7 @@ export default function ApplyFundsConfirmDialog({
       reference: c.number || null,
       payer: aliasName(c.payer_alias_id),
       amount: Math.abs(c.total || 0),
+      mismatch: isMismatch(c.payer_alias_id),
     }));
     const paymentRows = (heldPayments || []).map((p) => ({
       id: p.id,
@@ -65,15 +76,18 @@ export default function ApplyFundsConfirmDialog({
       reference: p.reference_number || null,
       payer: aliasName(p.payer_alias_id),
       amount: Math.abs(p.amount || 0),
+      mismatch: isMismatch(p.payer_alias_id),
     }));
     return [...creditRows, ...paymentRows];
-  }, [credits, heldPayments, aliasName]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [credits, heldPayments, aliasName, invoicePayerId]);
 
   const [checked, setChecked] = useState(() => new Set());
 
-  // Default every eligible row to checked whenever the dialog (re)opens.
+  // On (re)open, default-check every eligible row EXCEPT payer-mismatched ones —
+  // matching-payer and null-payer funds stay checked; mismatches start unchecked.
   useEffect(() => {
-    if (open) setChecked(new Set(rows.map((r) => r.id)));
+    if (open) setChecked(new Set(rows.filter((r) => !r.mismatch).map((r) => r.id)));
   }, [open, rows]);
 
   const toggle = (id) =>
@@ -138,7 +152,7 @@ export default function ApplyFundsConfirmDialog({
                 </TableRow>
               ) : (
                 rows.map((r) => (
-                  <TableRow key={r.id}>
+                  <TableRow key={r.id} className={r.mismatch ? "bg-amber-50" : undefined}>
                     <TableCell>
                       <Checkbox
                         checked={checked.has(r.id)}
@@ -151,7 +165,18 @@ export default function ApplyFundsConfirmDialog({
                     <TableCell>{fmtDate(r.date)}</TableCell>
                     <TableCell className="capitalize">{r.method}</TableCell>
                     <TableCell>{r.reference || "—"}</TableCell>
-                    <TableCell>{r.payer || "—"}</TableCell>
+                    <TableCell>
+                      {r.payer || "—"}
+                      {r.mismatch && (
+                        <div className="mt-1 flex items-start gap-1 text-xs font-medium text-amber-700">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          <span>
+                            Payer mismatch — {r.payer || "this payer"} {r.kind} on a{" "}
+                            {invoicePayerName || "different-payer"} invoice
+                          </span>
+                        </div>
+                      )}
+                    </TableCell>
                     <TableCell className="text-right">{money(r.amount)}</TableCell>
                   </TableRow>
                 ))
