@@ -89,6 +89,9 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
   const [uploading, setUploading] = useState(false);
   const [deliveryEmailOverride, setDeliveryEmailOverride] = useState("");
   const [existingLineItems, setExistingLineItems] = useState([]);
+  // Ids of existing line-item rows the user removed from the edit grid. These are
+  // deleted from the DB on save so existingTotal matches the surviving rows.
+  const [removedLineItemIds, setRemovedLineItemIds] = useState([]);
   const [kaiserOverrideDialog, setKaiserOverrideDialog] = useState(false);
   // Facility re-attribution (legacy-imported invoices only). The selected
   // facility is the SINGLE source of truth for llc_id — they never drift apart.
@@ -285,6 +288,7 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
     if (open) {
       setClaimedDraft(null);
       setAttachments([]);
+      setRemovedLineItemIds([]);
       setFacilityId(editingInvoice?.facility_id || "");
       setLlcChangeConfirmed(false);
       if (editingInvoice) {
@@ -468,6 +472,13 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
           }
         }
 
+        // Delete line-item rows the user removed from the grid, BEFORE the header
+        // update, so existingTotal (sum of the surviving rows) matches what's
+        // actually persisted for this invoice.
+        for (const removedId of removedLineItemIds) {
+          await base44.entities.InvoiceLineItem.delete(removedId);
+        }
+
         // Upload any newly-added attachments under the existing invoice id and
         // append them to the invoice's attachment_urls (preserving existing).
         const newAttachmentUrls = attachments.length ? await uploadInvoiceAttachments(editingInvoice.id) : [];
@@ -496,11 +507,43 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
         // would otherwise have subtotal/total/balance silently zeroed by the
         // line-item recompute below. When there are no line items, OMIT these
         // three keys entirely so the stored values are preserved untouched.
-        const totalsFields = existingLineItems.length > 0
+        const hasLineItems = existingLineItems.length > 0;
+
+        // Balance moves with the total DELTA-BASED, never recomputed from scratch.
+        //
+        // A from-scratch formula (total - amount_paid - credits_applied) would
+        // DOUBLE-COUNT prior Direct Adjustments: an adjustment reduces `balance`
+        // and increments `credits_applied` WITHOUT changing `total`. Subtracting
+        // credits_applied again off the new total would remove that adjustment a
+        // second time. Applying only the change in total (existingTotal - oldTotal)
+        // to the existing balance preserves every prior payment, credit, and
+        // adjustment. A date/period-only edit has delta 0 → balance is untouched.
+        const oldTotal = parseFloat(editingInvoice.total) || 0;
+        const oldBalance = parseFloat(editingInvoice.balance) || 0;
+        const newBalance = hasLineItems
+          ? Math.max(0, +(oldBalance + (existingTotal - oldTotal)).toFixed(2))
+          : oldBalance;
+
+        // Status follows the recomputed balance (line-item invoices only):
+        //   balance hits 0 with money already applied → paid
+        //   balance reopens (was paid, now > 0)        → open
+        //   otherwise keep whatever the form selected.
+        const priorApplied = (parseFloat(editingInvoice.amount_paid) || 0)
+          + (parseFloat(editingInvoice.credits_applied) || 0);
+        let resolvedStatus = form.status;
+        if (hasLineItems) {
+          if (newBalance === 0 && priorApplied > 0) {
+            resolvedStatus = "paid";
+          } else if (newBalance > 0 && editingInvoice.status === "paid") {
+            resolvedStatus = "open";
+          }
+        }
+
+        const totalsFields = hasLineItems
           ? {
               subtotal: existingTotal,
               total: existingTotal,
-              balance: editingInvoice.balance ?? existingTotal,
+              balance: newBalance,
             }
           : {};
 
@@ -515,7 +558,7 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
           period_end: form.period_end || undefined,
           terms: form.terms,
           notes: form.notes || undefined,
-          status: form.status,
+          status: resolvedStatus,
           payer_alias_id: payer_alias_id || editingInvoice.payer_alias_id || undefined,
           ...totalsFields,
           ...facilityFields,
@@ -529,7 +572,15 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
           action: "edited",
           notes: `Edited invoice ${editingInvoice.number} — total $${existingTotal.toFixed(2)}`,
           performed_by: displayActor(user),
-          field_changes: JSON.stringify({ total: existingTotal, status: form.status }),
+          // Record old/new total, balance, status, and period so date-only edits
+          // (which change nothing else) remain traceable in the audit trail.
+          field_changes: JSON.stringify({
+            total: { old: oldTotal, new: hasLineItems ? existingTotal : oldTotal },
+            balance: { old: oldBalance, new: newBalance },
+            status: { old: editingInvoice.status, new: resolvedStatus },
+            period_start: { old: editingInvoice.period_start || null, new: form.period_start || null },
+            period_end: { old: editingInvoice.period_end || null, new: form.period_end || null },
+          }),
         });
       } else {
         // Kaiser LOA soft-warning check (already confirmed via dialog before reaching here)
@@ -954,8 +1005,12 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
                           <Button 
                             variant="ghost" 
                             size="icon" 
-                            className="h-9 w-9 text-destructive" 
-                            onClick={() => setExistingLineItems(existingLineItems.filter((_, i) => i !== idx))}
+                            className="h-9 w-9 text-destructive"
+                            onClick={() => {
+                              const removed = existingLineItems[idx];
+                              if (removed?.id) setRemovedLineItemIds(prev => [...prev, removed.id]);
+                              setExistingLineItems(existingLineItems.filter((_, i) => i !== idx));
+                            }}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </Button>
