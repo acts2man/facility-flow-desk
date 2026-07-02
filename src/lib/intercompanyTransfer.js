@@ -90,6 +90,96 @@ export async function createIntercompanyTransfer({
 }
 
 /**
+ * EDIT — amend a still-pending ICT in place. Only pending transfers are
+ * editable; the resident is LOCKED (never changed here). Posts NO payment and
+ * never touches invoice balance / amount_paid / status — it only re-points the
+ * transfer's fields and moves the collections hold to track the new target.
+ *
+ *   (0) GUARD: re-read; only a pending row can be edited.
+ *   (1) Update the ICT fields (not resident_id, not status).
+ *   (2) Move the collections hold:
+ *        - invoice changed → clear hold on OLD invoice, set hold on NEW invoice.
+ *        - invoice same, expected_by changed → re-sync hold on the same invoice.
+ *   (3) Audit.
+ *
+ * @returns {{ noop?, ok?, ict }}
+ */
+export async function updateIntercompanyTransfer({
+  ict, fromLlcId, toLlcId, invoice, amount, expectedBy, reference, reason, actor,
+}) {
+  const fresh = await fetchOne("IntercompanyTransfer", ict?.id);
+  if (!fresh) throw new Error("Intercompany transfer not found.");
+  if (fresh.status !== "pending") {
+    return { noop: true, ict: fresh };
+  }
+  if (!invoice?.id) throw new Error("A target invoice is required.");
+  if (!toLlcId) throw new Error("A receiving (to) LLC is required.");
+
+  const user = await resolveCurrentActor(base44);
+  const performedBy = actor || displayActor(user);
+
+  const invoiceChanged = fresh.invoice_id !== invoice.id;
+
+  // (1) Re-point the transfer. Resident and status are intentionally untouched.
+  const updated = await base44.entities.IntercompanyTransfer.update(fresh.id, {
+    from_llc_id: fromLlcId || null,
+    to_llc_id: toLlcId,
+    invoice_id: invoice.id,
+    amount: Number(amount),
+    expected_by: expectedBy || null,
+    reference: reference || null,
+    reason: reason || null,
+  });
+
+  // (2) Move / re-sync the collections hold. Wrapped — the hold is recoverable
+  //     and must never roll back the field edit.
+  if (invoiceChanged) {
+    // Clear the hold on the OLD invoice (mirror the cancel path).
+    if (fresh.invoice_id) {
+      try {
+        await base44.entities.AccountingInvoice.update(fresh.invoice_id, {
+          collections_hold_until: null,
+          collections_hold_reason: null,
+        });
+      } catch (err) {
+        console.warn("[ICT] Failed to clear collections hold on old invoice during edit:", err?.message);
+      }
+    }
+    // Set the hold on the NEW invoice (mirror the create path).
+    try {
+      await base44.entities.AccountingInvoice.update(invoice.id, {
+        collections_hold_until: expectedBy || null,
+        collections_hold_reason: HOLD_REASON,
+      });
+    } catch (err) {
+      console.warn("[ICT] Failed to set collections hold on new invoice during edit:", err?.message);
+    }
+  } else {
+    // Same invoice — just keep collections_hold_until in sync (mirror markInTransit).
+    try {
+      await base44.entities.AccountingInvoice.update(invoice.id, {
+        collections_hold_until: expectedBy || null,
+      });
+    } catch (err) {
+      console.warn("[ICT] Failed to sync collections hold on edit:", err?.message);
+    }
+  }
+
+  await logBillingAudit({
+    resident_id: fresh.resident_id,
+    entity_type: "IntercompanyTransfer",
+    entity_id: fresh.id,
+    action: "intercompany_transfer_edited",
+    notes: `${fmtAmount(amount)} ${fromLlcId || "?"} → ${toLlcId}, ref ${reference || "—"}.`
+      + (invoiceChanged ? ` Invoice ${fresh.invoice_id || "—"} → ${invoice.id}.` : ` Invoice #${invoice.number || invoice.id}.`)
+      + ` Expected by ${expectedBy || "—"}.`,
+    performed_by: performedBy,
+  });
+
+  return { ok: true, ict: updated };
+}
+
+/**
  * MARK IN TRANSIT — the middle step. The OM has started the bank transfer and
  * records both the date she began it and a real expected-to-hit date that
  * OVERWRITES the original estimate. Posts NO payment; touches no balance.
