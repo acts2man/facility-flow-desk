@@ -14,7 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
-import { ArrowLeftRight, Download, Loader2, CheckCircle2, XCircle, Plus, Truck } from "lucide-react";
+import { ArrowLeftRight, Download, Loader2, CheckCircle2, XCircle, Plus, Truck, Pencil } from "lucide-react";
 import { confirmIntercompanyTransfer, cancelIntercompanyTransfer, markIntercompanyTransferInTransit } from "@/lib/intercompanyTransfer";
 import { exportCSV } from "@/lib/reportExporters";
 import IntercompanyTransferDialog from "@/components/billing/IntercompanyTransferDialog";
@@ -27,6 +27,7 @@ export default function IntercompanyTransfers() {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [newOpen, setNewOpen] = useState(false);
+  const [editTarget, setEditTarget] = useState(null);
   const [cancelTarget, setCancelTarget] = useState(null);
   const [cancelReason, setCancelReason] = useState("");
   const [markTarget, setMarkTarget] = useState(null);
@@ -221,6 +222,15 @@ export default function IntercompanyTransfers() {
                               <Button
                                 size="sm"
                                 variant="outline"
+                                className="border-slate-200 text-slate-700 hover:bg-slate-50"
+                                disabled={busy}
+                                onClick={() => setEditTarget(t)}
+                              >
+                                <Pencil className="w-3.5 h-3.5 mr-1" />Edit
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
                                 className="border-red-200 text-red-700 hover:bg-red-50"
                                 disabled={busy}
                                 onClick={() => { setCancelTarget(t); setCancelReason(""); }}
@@ -393,6 +403,13 @@ export default function IntercompanyTransfers() {
       </Tabs>
 
       <IntercompanyTransferDialog open={newOpen} onOpenChange={setNewOpen} />
+
+      {/* Edit an existing pending transfer (resident locked) */}
+      <IntercompanyTransferDialog
+        open={!!editTarget}
+        onOpenChange={(o) => { if (!o) setEditTarget(null); }}
+        editTarget={editTarget}
+      />
 
       {/* Cancel reason prompt */}
       <Dialog open={!!cancelTarget} onOpenChange={(o) => { if (!o) { setCancelTarget(null); setCancelReason(""); } }}>
