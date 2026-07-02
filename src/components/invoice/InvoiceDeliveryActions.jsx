@@ -1,10 +1,11 @@
 import React, { useState } from "react";
 import { base44 } from "@/api/base44Client";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/use-toast";
 import { Send, X, Upload, RotateCw, HandCoins } from "lucide-react";
 import { reportDeliveryFailure, friendlyDeliveryError } from "@/lib/invoiceDeliveryErrors";
+import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 
 export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
   const qc = useQueryClient();
@@ -38,26 +39,39 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
     setIsProcessing(false);
   };
 
-  // Cancel Scheduled Send
+  // Cancel Scheduled Send. There is no `cancelInvoiceSend` backend function (the
+  // old invoke threw the generic "Failed to send" error on every click). De-queue
+  // with a direct entity update — the same proven pattern as handleMarkUploaded.
+  // send-invoices only picks up delivery_status === "queued" with a due
+  // scheduled_send_at, so clearing both takes the invoice out of the send queue
+  // and restores "Send Now" (not_sent renders Send Now again). Financial fields
+  // (total/balance/amount_paid/credits_applied) and invoice `status` are untouched.
   const handleCancel = async () => {
     setIsProcessing(true);
     try {
-      const res = await base44.functions.invoke("cancelInvoiceSend", {
-        invoice_id: invoice.id,
+      const user = await resolveCurrentActor(base44);
+      const now = new Date().toISOString();
+      await base44.entities.AccountingInvoice.update(invoice.id, {
+        delivery_status: "not_sent",
+        scheduled_send_at: null,
+        last_edited_by_email: user?.email,
+        last_edited_at: now,
       });
-      if (res.data?.success) {
-        toast({ title: "Send cancelled" });
-        qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
-        onActionComplete?.();
-      } else {
-        const friendly = friendlyDeliveryError(res.data?.error);
-        // eslint-disable-next-line no-console
-        console.error("[invoice cancel] failed:", res.data?.error);
-        toast({ title: "Cancel failed", description: friendly, variant: "destructive" });
-      }
+      await logBillingAudit({
+        resident_id: invoice.resident_id,
+        entity_type: "Invoice",
+        entity_id: invoice.id,
+        action: "delivery_cancelled",
+        notes: `Cancelled scheduled delivery for invoice #${invoice.number}`,
+        performed_by: displayActor(user),
+      });
+      toast({ title: "Delivery cancelled" });
+      qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
+      onActionComplete?.();
     } catch (err) {
-      const friendly = reportDeliveryFailure(err, "invoice cancel");
-      toast({ title: "Cancel failed", description: friendly, variant: "destructive" });
+      // eslint-disable-next-line no-console
+      console.error("[invoice cancel] failed:", err);
+      toast({ title: "Failed to cancel delivery", description: err?.message, variant: "destructive" });
     }
     setIsProcessing(false);
   };
