@@ -65,12 +65,17 @@ export default function AccountingHome() {
     return { total, bucket30, bucket60, bucket90 };
   }, [invoices]);
 
-  // Recent payments
+  // Recent payments. This ["accounting-payments","all"] key is shared with the
+  // Transactions register (which intentionally keeps voided rows), so filter
+  // soft-deleted out INLINE here rather than mutating the shared query result.
   const { data: payments = [], isLoading: payLoading } = useQuery({
     queryKey: ["accounting-payments", "all"],
     queryFn: () => base44.entities.AccountingPayment.list("-payment_date", 50),
   });
-  const recentPayments = useMemo(() => payments.slice(0, 5), [payments]);
+  const recentPayments = useMemo(
+    () => payments.filter(p => !p.is_soft_deleted).slice(0, 5),
+    [payments]
+  );
 
   return (
     <div className="space-y-3">

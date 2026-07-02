@@ -119,16 +119,23 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
   });
 
   // Payments for this resident — used to surface unapplied "cash on account".
+  // Exclude soft-deleted (voided) payments at the source. This key is shared
+  // with BillingActivityTab / ResidentCollectionsTab, so all three filter
+  // identically to keep the single cached result consistent across tabs.
   const { data: payments = [] } = useQuery({
     queryKey: ["accounting-payments", "by-resident", residentId],
-    queryFn: () => base44.entities.AccountingPayment.filter({ resident_id: residentId }, "-payment_date", 200),
+    queryFn: () => base44.entities.AccountingPayment
+      .filter({ resident_id: residentId }, "-payment_date", 200)
+      .then(rows => (rows || []).filter(p => !p.is_soft_deleted)),
     enabled: !!residentId,
     staleTime: 30000,
   });
 
   // Unapplied payments (invoice_id null) = cash on account, applicable later.
+  // Soft-deleted (voided) payments are not real cash — exclude them so the
+  // "cash on account" figure reflects only live unapplied money.
   const heldPayments = useMemo(
-    () => payments.filter(p => !p.invoice_id && p.status !== "reversed"),
+    () => payments.filter(p => !p.invoice_id && p.status !== "reversed" && !p.is_soft_deleted),
     [payments]
   );
   const availablePayments = useMemo(

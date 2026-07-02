@@ -650,7 +650,10 @@ function FinanceReportsInner() {
 
   // ── data queries — finance data only loaded for roles with finance access ──
   const { data: invoices = [] }        = useQuery({ queryKey: ["accounting-invoices", "all"],        queryFn: () => base44.entities.AccountingInvoice.list("-date", 2000),        enabled: canSeeFinance });
-  const { data: payments = [] }        = useQuery({ queryKey: ["accounting-payments", "report"], queryFn: () => base44.entities.AccountingPayment.list("-payment_date", 2000), enabled: canSeeFinance });
+  // Exclude soft-deleted (voided) payments — a voided payment is not money
+  // received and must not count toward revenue / P&L / payment-summary totals or
+  // the broken-PTP computation below.
+  const { data: payments = [] }        = useQuery({ queryKey: ["accounting-payments", "report"], queryFn: () => base44.entities.AccountingPayment.list("-payment_date", 2000).then(rows => (rows || []).filter(p => !p.is_soft_deleted)), enabled: canSeeFinance });
   const { data: collectionCases = [] } = useQuery({ queryKey: ["collection-cases", "all"], queryFn: () => base44.entities.CollectionCase.list("-created_date", 500),     enabled: canSeeFinance });
   const { data: efforts = [] }         = useQuery({ queryKey: ["report-efforts"],           queryFn: () => base44.entities.CollectionEffort.list("-contact_date", 2000),  enabled: canSeeFinance });
   const { data: ptps = [] }            = useQuery({ queryKey: ["report-ptps"],             queryFn: () => base44.entities.PromiseToPay.list("-created_date", 500),        enabled: canSeeFinance });
