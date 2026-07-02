@@ -18,7 +18,7 @@ import {
 import { useToast } from "@/components/ui/use-toast";
 import {
   Plus, RefreshCw, Search, ShieldAlert, AlertCircle, Ban, ChevronDown,
-  Link2, CheckCircle2, AlertTriangle, ArrowRight,
+  Link2, CheckCircle2, AlertTriangle, ArrowRight, Pencil,
 } from "lucide-react";
 import { findCheckClearingMatches, clearCheck } from "@/lib/checkClearingMatch";
 
@@ -147,6 +147,7 @@ export default function CheckRegister() {
   const [dateTo, setDateTo] = useState("");
   const [addOpen, setAddOpen] = useState(false);
   const [voidingEntry, setVoidingEntry] = useState(null);
+  const [editingEntry, setEditingEntry] = useState(null);
 
   const { data: entries = [], isLoading, refetch } = useQuery({
     queryKey: ["check-register-all"],
@@ -332,7 +333,7 @@ export default function CheckRegister() {
                   <TableHead className="text-right">Amount</TableHead>
                   <TableHead>Category</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead className="w-16" />
+                  <TableHead className="w-24" />
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -363,15 +364,26 @@ export default function CheckRegister() {
                       </TableCell>
                       <TableCell>
                         {e.status !== "void" && (
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-7 w-7"
-                            title="Void"
-                            onClick={() => setVoidingEntry(e)}
-                          >
-                            <Ban className="w-3.5 h-3.5 text-muted-foreground" />
-                          </Button>
+                          <div className="flex items-center gap-0.5">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7"
+                              title="Edit"
+                              onClick={() => setEditingEntry(e)}
+                            >
+                              <Pencil className="w-3.5 h-3.5 text-muted-foreground" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-7 w-7"
+                              title="Void"
+                              onClick={() => setVoidingEntry(e)}
+                            >
+                              <Ban className="w-3.5 h-3.5 text-muted-foreground" />
+                            </Button>
+                          </div>
                         )}
                       </TableCell>
                     </TableRow>
@@ -401,6 +413,17 @@ export default function CheckRegister() {
           vendorById={vendorById}
           onClose={() => setVoidingEntry(null)}
           onVoided={() => qc.invalidateQueries({ queryKey: ["check-register-all"] })}
+        />
+      )}
+      {editingEntry && (
+        <EditCheckDialog
+          entry={editingEntry}
+          open={!!editingEntry}
+          onOpenChange={(o) => { if (!o) setEditingEntry(null); }}
+          bankAccounts={bankAccounts}
+          vendors={vendors}
+          categories={categories}
+          onSaved={() => qc.invalidateQueries({ queryKey: ["check-register-all"] })}
         />
       )}
     </div>
@@ -751,6 +774,198 @@ function AddCheckDialog({ open, onOpenChange, bankAccounts, vendors, categories,
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
           <Button onClick={handleSave} disabled={saving}>{saving ? "Saving…" : "Create Check"}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * Edit an existing check_register row. Corrects fields after creation —
+ * primarily Category (miscoded checks), plus payee/amount/memo/date, and
+ * (outstanding only) check number and bank account.
+ *
+ * This is a PURE check_register update. Editing a cleared check's category
+ * never touches the matched bank_transaction or any allocation — clearing
+ * writes category nowhere but the register row (see checkClearingMatch.js).
+ * check_number + bank_account_id form the clearing match key, so they're
+ * LOCKED once a check is cleared and already linked to a bank debit.
+ */
+function EditCheckDialog({ entry, open, onOpenChange, bankAccounts, vendors, categories, onSaved }) {
+  const { toast } = useToast();
+  const [saving, setSaving] = useState(false);
+  const [form, setForm] = useState({
+    bank_account_id: entry.bank_account_id || "",
+    check_number: entry.check_number || "",
+    check_date: entry.check_date || todayISO(),
+    vendor_id: entry.vendor_id || "",
+    amount: entry.amount != null ? String(entry.amount) : "",
+    category_id: entry.category_id || "",
+    memo: entry.memo || "",
+  });
+
+  const set = (k, v) => setForm(prev => ({ ...prev, [k]: v }));
+
+  const isCleared = entry.status === "cleared";
+  const bankAccount = bankAccounts.find(b => b.id === form.bank_account_id);
+  const derivedLlc = bankAccount?.llc_id || "";
+
+  const handleSave = async () => {
+    const amt = Number(form.amount);
+    if (!(amt > 0)) return toast({ title: "Amount must be a positive number", variant: "destructive" });
+    if (!form.vendor_id) return toast({ title: "Payee is required", variant: "destructive" });
+    if (!form.check_date) return toast({ title: "Check date is required", variant: "destructive" });
+    // Check # and bank account are only editable on outstanding checks.
+    if (!isCleared) {
+      if (!form.check_number?.trim()) return toast({ title: "Check number is required", variant: "destructive" });
+      if (!form.bank_account_id) return toast({ title: "Bank account is required", variant: "destructive" });
+      if (!derivedLlc) return toast({ title: "Selected bank account has no LLC — cannot save", variant: "destructive" });
+    }
+
+    setSaving(true);
+    try {
+      const patch = {
+        vendor_id: form.vendor_id,
+        category_id: form.category_id || undefined,
+        amount: amt,
+        check_date: form.check_date,
+        memo: form.memo?.trim() || undefined,
+      };
+      // Only outstanding checks may change the clearing match key; re-derive llc_id.
+      if (!isCleared) {
+        patch.check_number = form.check_number.trim();
+        patch.bank_account_id = form.bank_account_id;
+        patch.llc_id = derivedLlc;
+      }
+      await base44.entities.CheckRegister.update(entry.id, patch);
+      toast({ title: `Check #${form.check_number} updated` });
+      onSaved?.();
+      onOpenChange(false);
+    } catch (err) {
+      toast({ title: "Save failed", description: err.message, variant: "destructive" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Edit Check #{entry.check_number}</DialogTitle>
+          <DialogDescription>Correct this check's details. Clearing status is unaffected.</DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          <div>
+            <label className="text-sm font-medium">Bank Account *</label>
+            {isCleared ? (
+              <div className="mt-1 flex items-center h-10 px-3 rounded-md border bg-muted/50 text-sm">
+                {bankAccount
+                  ? <>{bankAccount.account_name} {bankAccount.last_four ? `••${bankAccount.last_four}` : ""}</>
+                  : "—"}
+              </div>
+            ) : (
+              <Select value={form.bank_account_id} onValueChange={(v) => set("bank_account_id", v)}>
+                <SelectTrigger className="mt-1"><SelectValue placeholder="Select account…" /></SelectTrigger>
+                <SelectContent>
+                  {bankAccounts
+                    .filter(b => b.active !== false)
+                    .map(b => (
+                      <SelectItem key={b.id} value={b.id}>
+                        {b.account_name} {b.last_four ? `••${b.last_four}` : ""}
+                      </SelectItem>
+                    ))}
+                </SelectContent>
+              </Select>
+            )}
+            {derivedLlc && (
+              <div className="mt-1.5">
+                <Badge variant="outline" className="text-[10px] font-mono">LLC: {derivedLlc}</Badge>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-sm font-medium">Check # *</label>
+              {isCleared ? (
+                <div className="mt-1 flex items-center h-10 px-3 rounded-md border bg-muted/50 text-sm font-mono">
+                  {entry.check_number || "—"}
+                </div>
+              ) : (
+                <Input
+                  value={form.check_number}
+                  onChange={(e) => set("check_number", e.target.value)}
+                  className="mt-1 font-mono"
+                  placeholder="e.g. 4113"
+                />
+              )}
+            </div>
+            <div>
+              <label className="text-sm font-medium">Date *</label>
+              <Input
+                type="date"
+                value={form.check_date}
+                onChange={(e) => set("check_date", e.target.value)}
+                className="mt-1"
+              />
+            </div>
+          </div>
+
+          {isCleared && (
+            <p className="text-xs text-muted-foreground -mt-2">
+              Check # and bank account are locked on cleared checks.
+            </p>
+          )}
+
+          <div>
+            <label className="text-sm font-medium">Payee *</label>
+            <div className="mt-1">
+              <VendorPicker vendors={vendors} value={form.vendor_id} onChange={(id) => set("vendor_id", id)} />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-sm font-medium">Amount *</label>
+              <Input
+                type="number"
+                step="0.01"
+                min="0"
+                inputMode="decimal"
+                value={form.amount}
+                onChange={(e) => set("amount", e.target.value)}
+                className="mt-1"
+                placeholder="0.00"
+              />
+            </div>
+            <div>
+              <label className="text-sm font-medium">Category</label>
+              <Select value={form.category_id || "__none__"} onValueChange={(v) => set("category_id", v === "__none__" ? "" : v)}>
+                <SelectTrigger className="mt-1"><SelectValue placeholder="—" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__none__">—</SelectItem>
+                  {categories.map(c => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          <div>
+            <label className="text-sm font-medium">Memo</label>
+            <Input
+              value={form.memo}
+              onChange={(e) => set("memo", e.target.value)}
+              className="mt-1"
+              placeholder="Optional"
+            />
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
+          <Button onClick={handleSave} disabled={saving}>{saving ? "Saving…" : "Save Changes"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
