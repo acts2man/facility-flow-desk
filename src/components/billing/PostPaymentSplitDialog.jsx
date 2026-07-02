@@ -121,6 +121,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   const isDepositMatch = !!bankTransaction;
   const qc = useQueryClient();
   const { toast } = useToast();
+  // Holds the live LLC-mismatch toast so repeat rejections REPLACE it instead of
+  // stacking (dismiss the previous before showing a new one).
+  const llcMismatchToastRef = useRef(null);
 
   // Step: "entry" | "overpayment_prompt"
   const [step, setStep] = useState("entry");
@@ -231,11 +234,34 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     },
   });
 
-  // Residents for the "Add Resident" picker — fetched lazily when the picker opens.
-  const { data: allResidents = [] } = useQuery({
-    queryKey: ["residents", "split-picker"],
-    queryFn: () => base44.entities.Resident.list("last_name", 500),
-    enabled: open && pickerOpen && !isDepositMatch,
+  // LLC anchor for the whole check — derived from the FIRST resident section.
+  // Every added resident must resolve to this same llc (single-LLC invariant).
+  const firstSectionLlc = sectionLlcMap[sections[0]?.residentId] || null;
+
+  // Facilities that belong to the check's LLC. The "Add Resident" picker lists
+  // only residents whose active assignment is in one of these facilities, so the
+  // candidate set is already LLC-correct. facilityMap carries the authoritative
+  // facility → llc_id; the assignment-chain guard in handlePickResident stays as
+  // a backstop for stale denormalized assigned_facility_id data.
+  const llcFacilityIds = useMemo(
+    () => Object.values(facilityMap)
+      .filter(f => f?.id && f.llc_id && f.llc_id === firstSectionLlc)
+      .map(f => f.id),
+    [facilityMap, firstSectionLlc]
+  );
+
+  // Residents for the picker — fetched lazily when it opens, filtered server-side
+  // to the check's LLC via the facility relationship (assigned_facility_id ∈ the
+  // LLC's facilities), sorted by last name. Already-added residents are excluded
+  // client-side (below). No arbitrary row cap.
+  const { data: eligibleResidents = [], isFetching: pickerFetching } = useQuery({
+    queryKey: ["residents", "split-picker", firstSectionLlc, llcFacilityIds.length],
+    queryFn: () => base44.entities.Resident.filter(
+      { assigned_facility_id: { $in: llcFacilityIds } },
+      "last_name",
+      1000
+    ),
+    enabled: open && pickerOpen && !isDepositMatch && !!firstSectionLlc && llcFacilityIds.length > 0,
     staleTime: 60000,
   });
 
@@ -261,7 +287,6 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   const subtotalOf = (sec) => (singleSection ? parsedTotal : (parseFloat(sec.subtotal) || 0));
 
   // Auto-populate the header LLC from the FIRST section (invariant anchor).
-  const firstSectionLlc = sectionLlcMap[sections[0]?.residentId] || null;
   useEffect(() => {
     if (!open || llcId) return;
     if (firstSectionLlc) setLlcId(firstSectionLlc);
@@ -375,7 +400,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     if (firstSectionLlc) {
       const picked = await resolveResidentLlc(res.id, facilityMap);
       if (picked.llcId && picked.llcId !== firstSectionLlc) {
-        toast({
+        // Replace any still-visible mismatch toast so repeats don't stack.
+        if (llcMismatchToastRef.current) llcMismatchToastRef.current.dismiss();
+        llcMismatchToastRef.current = toast({
           title: "Different LLC",
           description: "This resident is in a different LLC — multi-resident checks must be within one LLC (ask the payer to recut the check).",
           variant: "destructive",
@@ -398,11 +425,12 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   const pickerResults = useMemo(() => {
     const q = pickerQuery.trim().toLowerCase();
     const added = new Set(sectionResidentIds);
-    return allResidents
+    // All eligible residents for the LLC (already last-name sorted server-side),
+    // minus those already on the check, searched within the eligible set. No cap.
+    return eligibleResidents
       .filter(r => !added.has(r.id))
-      .filter(r => !q || residentName(r).toLowerCase().includes(q))
-      .slice(0, 8);
-  }, [allResidents, pickerQuery, sectionResidentIds]);
+      .filter(r => !q || residentName(r).toLowerCase().includes(q));
+  }, [eligibleResidents, pickerQuery, sectionResidentIds]);
 
   // ── Attachments ─────────────────────────────────────────────────────────────
   const addFiles = (files) => {
@@ -1152,7 +1180,13 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                     <div className="divide-y max-h-56 overflow-y-auto">
                       {pickerResults.length === 0 ? (
                         <p className="text-xs text-muted-foreground py-3 text-center">
-                          {allResidents.length === 0 ? "Loading residents..." : "No matching residents."}
+                          {!firstSectionLlc
+                            ? "Establishing the check's LLC…"
+                            : pickerFetching
+                              ? "Loading residents…"
+                              : eligibleResidents.length === 0
+                                ? "No other residents found in this LLC."
+                                : "No matching residents."}
                         </p>
                       ) : pickerResults.map(r => (
                         <button
