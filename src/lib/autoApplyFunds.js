@@ -1,4 +1,5 @@
 import { deriveInvoiceStatus } from "@/lib/invoiceStatus";
+import { logBillingAudit, displayActor } from "@/lib/billingAudit";
 
 // Shared apply-funds math — the SINGLE source of truth for applying a resident's
 // available funds (unapplied credit memos + held cash-on-account payments) to an
@@ -114,13 +115,15 @@ export async function applyPaymentsToInvoice({ base44, invoice, payments, user, 
     const amt = Math.abs(payment.amount || 0);
 
     if (amt <= remainingBalance) {
-      // Fully applied — link to the invoice and stamp invoice attribution.
+      // Fully applied — link to the invoice. Attribution is FILL-IF-NULL: keep the
+      // payment's own facility/llc/customer/payer when set, only backfilling from
+      // the invoice for a blank field. Never overwrite an existing attribution.
       await base44.entities.AccountingPayment.update(payment.id, {
         invoice_id: invoice.id,
-        facility_id: invoice.facility_id,
-        llc_id: invoice.llc_id,
-        customer_id: invoice.customer_id,
-        payer_alias_id: invoice.payer_alias_id || payment.payer_alias_id,
+        facility_id: payment.facility_id || invoice.facility_id,
+        llc_id: payment.llc_id || invoice.llc_id,
+        customer_id: payment.customer_id || invoice.customer_id,
+        payer_alias_id: payment.payer_alias_id || invoice.payer_alias_id,
         notes: `${payment.notes ? `${payment.notes} ` : ""}Applied to invoice #${invoice.number}.`,
       });
       totalApplied += amt;
@@ -134,10 +137,11 @@ export async function applyPaymentsToInvoice({ base44, invoice, payments, user, 
 
       await base44.entities.AccountingPayment.update(payment.id, {
         invoice_id: invoice.id,
-        facility_id: invoice.facility_id,
-        llc_id: invoice.llc_id,
-        customer_id: invoice.customer_id,
-        payer_alias_id: invoice.payer_alias_id || payment.payer_alias_id,
+        // Fill-if-null attribution — see the fully-applied branch above.
+        facility_id: payment.facility_id || invoice.facility_id,
+        llc_id: payment.llc_id || invoice.llc_id,
+        customer_id: payment.customer_id || invoice.customer_id,
+        payer_alias_id: payment.payer_alias_id || invoice.payer_alias_id,
         amount: appliedPortion,
         notes: `Split from cash on account — applied $${appliedPortion.toFixed(2)} to invoice #${invoice.number}.`,
       });
@@ -180,23 +184,36 @@ export async function applyPaymentsToInvoice({ base44, invoice, payments, user, 
 }
 
 /**
- * Compute a resident's available funds:
+ * Compute a resident's available funds ELIGIBLE for a given invoice:
  *   - unapplied credit memos (AccountingInvoice credit_memo, applied_to_invoice_id null, not write-off)
  *   - held payments / cash on account (AccountingPayment, invoice_id null, not reversed)
+ *
+ * LLC eligibility guard: a payment or credit is eligible for the invoice only when
+ * its own llc_id is null/empty OR exactly matches the invoice's llc_id. Cross-LLC
+ * application is intentionally excluded — misdirected deposits go through the
+ * intercompany transfer flow, never direct application. Pass the target invoice's
+ * `invoiceLlcId` so this pool can never contain another LLC's money.
  */
-export async function getAvailableFunds({ base44, residentId }) {
+export async function getAvailableFunds({ base44, residentId, invoiceLlcId = null }) {
   const [invoices, payments] = await Promise.all([
     base44.entities.AccountingInvoice.filter({ resident_id: residentId }, "-date", 200),
     base44.entities.AccountingPayment.filter({ resident_id: residentId }, "-payment_date", 200),
   ]);
 
+  // Eligible only when the fund carries no LLC of its own, or the same LLC as the
+  // invoice. A fund attributed to a DIFFERENT LLC must never be auto-applied here.
+  const llcEligible = (fundLlcId) => !fundLlcId || fundLlcId === invoiceLlcId;
+
   const credits = (invoices || []).filter(i =>
     (i.invoice_type === "credit_memo" || i.status === "credit_memo") &&
     !i.applied_to_invoice_id &&
     i.invoice_type !== "write_off" &&
-    i.status !== "write_off"
+    i.status !== "write_off" &&
+    llcEligible(i.llc_id)
   );
-  const heldPayments = (payments || []).filter(p => !p.invoice_id && p.status !== "reversed");
+  const heldPayments = (payments || []).filter(p =>
+    !p.invoice_id && p.status !== "reversed" && llcEligible(p.llc_id)
+  );
 
   const creditTotal = credits.reduce((s, c) => s + Math.abs(c.total || 0), 0);
   const cashTotal = heldPayments.reduce((s, p) => s + Math.abs(p.amount || 0), 0);
@@ -209,19 +226,30 @@ export async function getAvailableFunds({ base44, residentId }) {
  * Order: CREDITS FIRST, then held cash. FIFO within each, only up to the
  * invoice's balance; stops when the balance hits $0 or funds run out.
  *
+ * When `selectedIds` is provided, the pool is restricted to exactly those
+ * credit/payment ids (the operator's explicit choices in the apply-funds
+ * confirmation dialog). FIFO ordering and the overshoot-split behavior are
+ * preserved within the selection. When omitted, the full eligible pool is used.
+ *
  * Reuses applyCreditsToInvoice / applyPaymentsToInvoice (the same math the
- * dialogs use). Does NOT log audit / send anything — the caller decides delivery.
+ * dialogs use). Writes a billing_audit_log row for every credit/payment applied
+ * (Change 4); the caller still owns the delivery decision.
  *
  * @returns {{ newBalance, appliedCredits, appliedPayments }}
  */
-export async function autoApplyFundsToInvoice({ base44, invoice, residentId, user, funds }) {
-  const f = funds || (await getAvailableFunds({ base44, residentId }));
+export async function autoApplyFundsToInvoice({ base44, invoice, residentId, user, funds, selectedIds = null }) {
+  const f = funds || (await getAvailableFunds({ base44, residentId, invoiceLlcId: invoice?.llc_id }));
+
+  // Restrict to the operator's explicit selection when one is supplied.
+  const selected = selectedIds ? new Set(selectedIds) : null;
+  const pickCredits = selected ? f.credits.filter(c => selected.has(c.id)) : f.credits;
+  const pickPayments = selected ? f.heldPayments.filter(p => selected.has(p.id)) : f.heldPayments;
 
   // FIFO oldest-first within each pool.
-  const credits = [...f.credits].sort(
+  const credits = [...pickCredits].sort(
     (a, b) => new Date(a.date || a.created_date || 0) - new Date(b.date || b.created_date || 0)
   );
-  const heldPayments = [...f.heldPayments].sort(
+  const heldPayments = [...pickPayments].sort(
     (a, b) => new Date(a.payment_date || a.created_date || 0) - new Date(b.payment_date || b.created_date || 0)
   );
 
@@ -249,6 +277,34 @@ export async function autoApplyFundsToInvoice({ base44, invoice, residentId, use
       balance: appliedPayments.newBalance,
       status: appliedPayments.newStatus,
     };
+  }
+
+  // Audit — one row per credit/payment actually applied. Mirrors the logging the
+  // Apply dialogs already do; the previous "logs nothing" behavior is gone.
+  const performedBy = displayActor(user);
+  const creditById = new Map(credits.map(c => [c.id, c]));
+  const paymentById = new Map(heldPayments.map(p => [p.id, p]));
+  for (const a of appliedCredits.applied || []) {
+    const credit = creditById.get(a.id);
+    await logBillingAudit({
+      resident_id: residentId,
+      entity_type: "Invoice",
+      entity_id: invoice.id,
+      action: "credit_applied",
+      notes: `Applied credit $${(a.amount || 0).toFixed(2)} (ref #${credit?.number || "—"}) to invoice #${invoice.number} via apply-funds dialog`,
+      performed_by: performedBy,
+    });
+  }
+  for (const a of appliedPayments.applied || []) {
+    const payment = paymentById.get(a.id);
+    await logBillingAudit({
+      resident_id: residentId,
+      entity_type: "Invoice",
+      entity_id: invoice.id,
+      action: "payment_applied",
+      notes: `Applied payment $${(a.amount || 0).toFixed(2)} (ref #${payment?.reference_number || "—"}) to invoice #${invoice.number} via apply-funds dialog`,
+      performed_by: performedBy,
+    });
   }
 
   return { newBalance: working.balance || 0, appliedCredits, appliedPayments };
