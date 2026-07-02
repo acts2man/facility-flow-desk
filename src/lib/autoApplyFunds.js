@@ -209,10 +209,14 @@ export async function getAvailableFunds({ base44, residentId, invoiceLlcId = nul
     !i.applied_to_invoice_id &&
     i.invoice_type !== "write_off" &&
     i.status !== "write_off" &&
+    // Soft-deleted (voided) credit memos are not real money — never offer them.
+    !i.is_soft_deleted &&
     llcEligible(i.llc_id)
   );
   const heldPayments = (payments || []).filter(p =>
-    !p.invoice_id && p.status !== "reversed" && llcEligible(p.llc_id)
+    // A soft-deleted (voided) payment is not available cash — a voided duplicate
+    // deposit must never qualify as a held payment in the Apply Funds dialog.
+    !p.invoice_id && p.status !== "reversed" && !p.is_soft_deleted && llcEligible(p.llc_id)
   );
 
   const creditTotal = credits.reduce((s, c) => s + Math.abs(c.total || 0), 0);

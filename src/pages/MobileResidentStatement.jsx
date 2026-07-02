@@ -40,9 +40,14 @@ export default function MobileResidentStatement() {
     queryFn: () => base44.entities.AccountingInvoice.filter({ resident_id: id }, "-date", 500),
     enabled: !!id,
   });
+  // Exclude soft-deleted (voided) payments — same rule as the desktop
+  // StatementsTab. Covers the on-screen ledger and the generateStatementDocument
+  // PDF payload, which is built from this array.
   const { data: payments = [], isLoading: l2 } = useQuery({
     queryKey: ["accounting-payments", "by-resident", id],
-    queryFn: () => base44.entities.AccountingPayment.filter({ resident_id: id }, "-payment_date", 500),
+    queryFn: () => base44.entities.AccountingPayment
+      .filter({ resident_id: id }, "-payment_date", 500)
+      .then(rows => (rows || []).filter(p => !p.is_soft_deleted)),
     enabled: !!id,
   });
 

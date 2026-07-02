@@ -24,10 +24,16 @@ export default function StatementsTab({ resident }) {
     enabled: !!residentId,
   });
 
-  // Fetch payments
+  // Fetch payments. Soft-deleted (voided) payments must NEVER appear on a
+  // statement — they'd show as a phantom ledger row and skew the running
+  // balance / Total Payments / Ending Balance. Excluding them here covers the
+  // on-screen ledger, the summary cards, AND every export path (PDF / Print /
+  // Email), which all build their payload from this same array.
   const { data: payments = [], isLoading: loadingPayments } = useQuery({
     queryKey: ["accounting-payments", "by-resident", residentId],
-    queryFn: () => base44.entities.AccountingPayment.filter({ resident_id: residentId }, "-payment_date", 200),
+    queryFn: () => base44.entities.AccountingPayment
+      .filter({ resident_id: residentId }, "-payment_date", 200)
+      .then(rows => (rows || []).filter(p => !p.is_soft_deleted)),
     enabled: !!residentId,
   });
 
