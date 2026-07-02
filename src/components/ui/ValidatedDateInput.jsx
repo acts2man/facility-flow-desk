@@ -75,6 +75,11 @@ export default function ValidatedDateInput({
   name,
   disabled,
   showPicker = true,
+  // Which validator drives the inline warning/error. Defaults to the strict
+  // year-range validator (unchanged for existing callers). Back-datable forms
+  // (e.g. the invoice dialog) can pass a soft validator like validateInvoiceDate
+  // so an out-of-window year warns instead of hard-erroring.
+  validate = validateYearInRange,
   ...rest
 }) {
   const [text, setText] = useState(() => isoToDisplay(value));
@@ -123,7 +128,7 @@ export default function ValidatedDateInput({
 
   // Validate against the canonical ISO value (full dates only).
   const iso = displayToIso(text);
-  const validation = validateYearInRange(iso);
+  const validation = validate(iso);
   const showWarning = validation.kind === "warning";
   const showError = validation.kind === "error";
 
