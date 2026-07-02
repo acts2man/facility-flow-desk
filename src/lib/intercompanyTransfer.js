@@ -90,6 +90,59 @@ export async function createIntercompanyTransfer({
 }
 
 /**
+ * EDIT a PENDING transfer — amend the editable columns in place.
+ *
+ *   (0) GUARD: re-read fresh; only a still-pending row can be edited. If the row
+ *       changed status since the dialog opened, return { noop:true } so the
+ *       caller can tell the operator it can no longer be edited.
+ *   (1) Update ONLY the editable columns: invoice_id, amount, expected_by,
+ *       reference, reason, payment_method.
+ *   (2) Audit.
+ *
+ * INTENTIONALLY NOT TOUCHED (locked design / scope): resident_id, from_llc_id,
+ * to_llc_id, status, transfer_started_date, and every confirmed_* field.
+ *
+ * This function writes ONLY the intercompany_transfer row. It performs NO
+ * accounting_invoice / accounting_payment writes — the collections hold placed at
+ * create time is left as-is (invoices are read-only from the edit flow).
+ *
+ * @returns {{ noop?: boolean, ok?: boolean, ict }}
+ */
+export async function updateIntercompanyTransfer({
+  ict, invoice, amount, expectedBy, reference, reason, paymentMethod,
+}) {
+  const fresh = await fetchOne("IntercompanyTransfer", ict?.id);
+  if (!fresh) throw new Error("Intercompany transfer not found.");
+  if (fresh.status !== "pending") {
+    return { noop: true, ict: fresh };
+  }
+  if (!invoice?.id) throw new Error("A target invoice is required.");
+
+  const user = await resolveCurrentActor(base44);
+  const actor = displayActor(user);
+
+  const updated = await base44.entities.IntercompanyTransfer.update(fresh.id, {
+    invoice_id: invoice.id,
+    amount: Number(amount),
+    expected_by: expectedBy || null,
+    reference: reference || null,
+    reason: reason || null,
+    payment_method: paymentMethod || fresh.payment_method || "intercompany",
+  });
+
+  await logBillingAudit({
+    resident_id: fresh.resident_id,
+    entity_type: "IntercompanyTransfer",
+    entity_id: fresh.id,
+    action: "intercompany_transfer_edited",
+    notes: `Edited pending transfer ${fresh.from_llc_id || "?"} → ${fresh.to_llc_id}: ${fmtAmount(amount)}, invoice #${invoice.number || invoice.id}, expected ${expectedBy || "—"}, ref ${reference || "—"}.`,
+    performed_by: actor,
+  });
+
+  return { ok: true, ict: updated };
+}
+
+/**
  * MARK IN TRANSIT — the middle step. The OM has started the bank transfer and
  * records both the date she began it and a real expected-to-hit date that
  * OVERWRITES the original estimate. Posts NO payment; touches no balance.

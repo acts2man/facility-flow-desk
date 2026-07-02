@@ -4,7 +4,6 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
@@ -14,7 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
-import { ArrowLeftRight, Download, Loader2, CheckCircle2, XCircle, Plus, Truck } from "lucide-react";
+import { ArrowLeftRight, Download, Loader2, CheckCircle2, XCircle, Plus, Truck, Pencil } from "lucide-react";
 import { confirmIntercompanyTransfer, cancelIntercompanyTransfer, markIntercompanyTransferInTransit } from "@/lib/intercompanyTransfer";
 import { exportCSV } from "@/lib/reportExporters";
 import IntercompanyTransferDialog from "@/components/billing/IntercompanyTransferDialog";
@@ -27,6 +26,7 @@ export default function IntercompanyTransfers() {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [newOpen, setNewOpen] = useState(false);
+  const [editTarget, setEditTarget] = useState(null);
   const [cancelTarget, setCancelTarget] = useState(null);
   const [cancelReason, setCancelReason] = useState("");
   const [markTarget, setMarkTarget] = useState(null);
@@ -195,6 +195,16 @@ export default function IntercompanyTransfers() {
                           <TableCell className="text-xs text-muted-foreground">{t.reference || "—"}</TableCell>
                           <TableCell className="text-right">
                             <div className="flex items-center justify-end gap-2">
+                              {/* Edit — PENDING rows only (this whole table is pending). */}
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="border-slate-200 text-slate-700 hover:bg-slate-50"
+                                disabled={busy}
+                                onClick={() => setEditTarget(t)}
+                              >
+                                <Pencil className="w-3.5 h-3.5 mr-1" />Edit
+                              </Button>
                               <Button
                                 size="sm"
                                 className="bg-emerald-600 hover:bg-emerald-700 text-white"
@@ -393,6 +403,15 @@ export default function IntercompanyTransfers() {
       </Tabs>
 
       <IntercompanyTransferDialog open={newOpen} onOpenChange={setNewOpen} />
+
+      {/* Edit — PENDING transfers only. Resident + From/To LLC are locked in the
+          dialog; Save updates the transfer row (no payment / no invoice writes). */}
+      <IntercompanyTransferDialog
+        open={!!editTarget}
+        onOpenChange={(o) => { if (!o) setEditTarget(null); }}
+        editTarget={editTarget}
+        resident={editTarget ? residents.find(r => r.id === editTarget.resident_id) || null : null}
+      />
 
       {/* Cancel reason prompt */}
       <Dialog open={!!cancelTarget} onOpenChange={(o) => { if (!o) { setCancelTarget(null); setCancelReason(""); } }}>
