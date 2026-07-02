@@ -74,9 +74,14 @@ export default function BillingActivityTab({ residentId, payerFilter = "all", pa
     enabled: !!residentId,
   });
 
+  // Exclude soft-deleted (voided) payments from the activity ledger. Filtered at
+  // source to match the shared ["accounting-payments","by-resident",id] cache
+  // (InvoiceList / ResidentCollectionsTab use the same key + filter).
   const { data: payments = [], isLoading: loadingPayments } = useQuery({
     queryKey: ["accounting-payments", "by-resident", residentId],
-    queryFn: () => base44.entities.AccountingPayment.filter({ resident_id: residentId }, "-payment_date", 200),
+    queryFn: () => base44.entities.AccountingPayment
+      .filter({ resident_id: residentId }, "-payment_date", 200)
+      .then(rows => (rows || []).filter(p => !p.is_soft_deleted)),
     enabled: !!residentId,
   });
 

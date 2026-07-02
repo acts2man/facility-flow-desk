@@ -50,10 +50,13 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
     enabled: !!invoice.payer_alias_id,
   });
 
-  // All payments for this resident
+  // All payments for this resident — exclude soft-deleted (voided) rows so the
+  // drawer's payment list doesn't show phantom payments.
   const { data: payments = [] } = useQuery({
     queryKey: ["accounting-payments", "by-resident-drawer", residentId],
-    queryFn: () => base44.entities.AccountingPayment.filter({ resident_id: residentId }, "-payment_date", 20),
+    queryFn: () => base44.entities.AccountingPayment
+      .filter({ resident_id: residentId }, "-payment_date", 20)
+      .then(rows => (rows || []).filter(p => !p.is_soft_deleted)),
     enabled: !!residentId,
   });
 

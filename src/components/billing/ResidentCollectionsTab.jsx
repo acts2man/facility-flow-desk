@@ -342,9 +342,14 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
     enabled: !!residentId,
   });
 
+  // Exclude soft-deleted (voided) payments: a phantom payment must not satisfy a
+  // promise-to-pay or otherwise make an account look more paid than it is
+  // (feeds computePTPStatus → active/broken-PTP + dunning eligibility below).
   const { data: payments = [] } = useQuery({
     queryKey: ["accounting-payments", "by-resident", residentId],
-    queryFn: () => base44.entities.AccountingPayment.filter({ resident_id: residentId }, "-payment_date", 200),
+    queryFn: () => base44.entities.AccountingPayment
+      .filter({ resident_id: residentId }, "-payment_date", 200)
+      .then(rows => (rows || []).filter(p => !p.is_soft_deleted)),
     enabled: !!residentId,
   });
 

@@ -75,9 +75,13 @@ export default function MasterCareBatchDialog({
   });
 
   // Payments already linked to THIS deposit (so re-runs show the right remaining).
+  // Exclude soft-deleted (voided) allocations: a voided prior application should
+  // free its budget back up, not keep counting against this deposit's remaining.
   const { data: linkedPayments = [] } = useQuery({
     queryKey: ["deposit-linked-payments", deposit?.id],
-    queryFn: () => base44.entities.AccountingPayment.filter({ bank_transaction_id: deposit.id }, "-payment_date", 1000),
+    queryFn: () => base44.entities.AccountingPayment
+      .filter({ bank_transaction_id: deposit.id }, "-payment_date", 1000)
+      .then(rows => (rows || []).filter(p => !p.is_soft_deleted)),
     enabled: open && !!deposit?.id,
   });
 
