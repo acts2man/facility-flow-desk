@@ -14,6 +14,7 @@ import { Badge } from "@/components/ui/badge";
 import { formatCurrency, safeFormat } from "@/lib/financeUtils";
 import { useToast } from "@/components/ui/use-toast";
 import { generatePaymentReceipt } from "@/lib/paymentReceipt";
+import { displayReference } from "@/lib/paymentDisplay";
 
 const METHOD_LABELS = {
   phone: "Phone", text: "Text", email: "Email",
@@ -190,34 +191,43 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
                 <p className="text-xs text-muted-foreground italic">No payments on record.</p>
               ) : (
                 <div className="space-y-1">
-                  {payments.map(p => (
-                    <div key={p.id} className="flex items-center justify-between text-xs py-1 border-b last:border-0">
-                      <div>
-                        <span className="font-medium">{safeFormat(p.payment_date)}</span>
-                        <span className="text-muted-foreground ml-1.5">{p.method || "—"}</span>
-                        {p.reference_number && <span className="text-muted-foreground ml-1">#{p.reference_number}</span>}
+                  {payments.map(p => {
+                    // Suppress junk/method reference values (e.g. "cash", "check")
+                    // — display filtering only; the stored value is untouched.
+                    const ref = displayReference(p.reference_number);
+                    return (
+                      <div key={p.id} className="flex items-center justify-between gap-2 text-xs py-1 border-b last:border-0">
+                        <div>
+                          <span className="font-medium">{safeFormat(p.payment_date)}</span>
+                          <span className="text-muted-foreground ml-1.5">{p.method || "—"}</span>
+                          {ref && <span className="text-muted-foreground ml-1">#{ref}</span>}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className={`font-mono font-semibold ${p.status === "completed" ? "text-emerald-600" : "text-muted-foreground"}`}>
+                            {formatCurrency(p.amount || 0)}
+                          </span>
+                          {/* Labeled Receipt (outlined, like the invoice "Resend"
+                              button) — soft-voided payments are already excluded
+                              from this list, so it shows for live rows only. The
+                              applied-invoice chip is intentionally omitted here:
+                              every row belongs to this one invoice. */}
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-6 px-2 text-xs"
+                            title="Generate receipt (PDF)"
+                            disabled={receiptLoading === p.id}
+                            onClick={() => handleReceipt(p)}
+                          >
+                            {receiptLoading === p.id
+                              ? <Loader2 className="w-3 h-3 mr-1 animate-spin" />
+                              : <Receipt className="w-3 h-3 mr-1" />}
+                            Receipt
+                          </Button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1">
-                        <span className={`font-mono font-semibold ${p.status === "completed" ? "text-emerald-600" : "text-muted-foreground"}`}>
-                          {formatCurrency(p.amount || 0)}
-                        </span>
-                        {/* Receipt action — soft-voided payments are already
-                            excluded from this list, so it shows for live rows only. */}
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-5 w-5 text-muted-foreground hover:text-emerald-700"
-                          title="Generate receipt (PDF)"
-                          disabled={receiptLoading === p.id}
-                          onClick={() => handleReceipt(p)}
-                        >
-                          {receiptLoading === p.id
-                            ? <Loader2 className="w-3 h-3 animate-spin" />
-                            : <Receipt className="w-3 h-3" />}
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
