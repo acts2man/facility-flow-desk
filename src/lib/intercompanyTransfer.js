@@ -105,7 +105,7 @@ export async function createIntercompanyTransfer({
  * @returns {{ noop?, ok?, ict }}
  */
 export async function updateIntercompanyTransfer({
-  ict, fromLlcId, toLlcId, invoice, amount, expectedBy, reference, reason, actor,
+  ict, fromLlcId, toLlcId, invoice, amount, expectedBy, reference, reason, paymentMethod, actor,
 }) {
   const fresh = await fetchOne("IntercompanyTransfer", ict?.id);
   if (!fresh) throw new Error("Intercompany transfer not found.");
@@ -121,6 +121,7 @@ export async function updateIntercompanyTransfer({
   const invoiceChanged = fresh.invoice_id !== invoice.id;
 
   // (1) Re-point the transfer. Resident and status are intentionally untouched.
+  //     payment_method defaults to the existing value when not supplied.
   const updated = await base44.entities.IntercompanyTransfer.update(fresh.id, {
     from_llc_id: fromLlcId || null,
     to_llc_id: toLlcId,
@@ -129,6 +130,7 @@ export async function updateIntercompanyTransfer({
     expected_by: expectedBy || null,
     reference: reference || null,
     reason: reason || null,
+    payment_method: paymentMethod || fresh.payment_method || "intercompany",
   });
 
   // (2) Move / re-sync the collections hold. Wrapped — the hold is recoverable

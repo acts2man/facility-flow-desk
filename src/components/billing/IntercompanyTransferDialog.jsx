@@ -46,6 +46,7 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
   const [reference, setReference] = useState("");
   const [referenceDirty, setReferenceDirty] = useState(false);
   const [reason, setReason] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState("intercompany");
 
   // Tracks the invoice the edit dialog opened with, so its pre-filled amount is
   // not clobbered when the invoice query resolves (mirror of referenceDirty).
@@ -64,6 +65,7 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
       setReference(editTarget.reference || "");
       setReferenceDirty(true); // keep the pre-filled reference when the invoice query resolves
       setReason(editTarget.reason || "");
+      setPaymentMethod(editTarget.payment_method || "intercompany");
       initialInvoiceRef.current = editTarget.invoice_id || null;
     } else {
       setFromLlcId("");
@@ -75,6 +77,7 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
       setReference("");
       setReferenceDirty(false);
       setReason("");
+      setPaymentMethod("intercompany");
       initialInvoiceRef.current = null;
     }
   }, [open, isEdit, editTarget, resident?.id]);
@@ -217,11 +220,16 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
     `${inv.number || (inv.id || "").slice(0, 8)} · ${fmtPeriod(inv)} · $${Number(inv.balance || 0).toFixed(2)}`;
 
   const parsedAmount = parseFloat(amount) || 0;
+  // Entry cap: a transfer can never apply more than the target invoice's current
+  // open balance. Epsilon guards float rounding. Applies to BOTH create and edit.
+  const invoiceBalance = selectedInvoice ? Number(selectedInvoice.balance || 0) : null;
+  const overCap = invoiceBalance != null && parsedAmount > invoiceBalance + 0.005;
   const canSubmit =
     !!toLlcId &&
     !!residentId &&
     !!selectedInvoice &&
     parsedAmount > 0 &&
+    !overCap &&
     !!expectedBy &&
     fromLlcId !== toLlcId;
 
@@ -229,6 +237,12 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
     mutationFn: async () => {
       if (fromLlcId && fromLlcId === toLlcId) {
         throw new Error("The sending and receiving LLC must be different.");
+      }
+      if (parsedAmount <= 0) {
+        throw new Error("Amount must be greater than zero.");
+      }
+      if (overCap) {
+        throw new Error(`Amount can't exceed the invoice balance ($${invoiceBalance.toFixed(2)}).`);
       }
       if (isEdit) {
         return updateIntercompanyTransfer({
@@ -240,6 +254,7 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
           expectedBy,
           reference,
           reason,
+          paymentMethod,
         });
       }
       return createIntercompanyTransfer({
@@ -291,35 +306,54 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
         </DialogHeader>
 
         <div className="space-y-4">
-          {/* From / To LLC */}
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <Label>From LLC (paid)</Label>
-              <Select value={fromLlcId} onValueChange={setFromLlcId}>
-                <SelectTrigger className="mt-1.5"><SelectValue placeholder="Sending LLC..." /></SelectTrigger>
-                <SelectContent>
-                  {llcs.map(l => (
-                    <SelectItem key={l.id} value={l.llc_id}>{l.name}{l.llc_id ? ` (${l.llc_id})` : ""}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+          {/* From / To LLC — LOCKED on edit (changing an LLC is cancel-and-recreate). */}
+          {isEdit ? (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>From LLC (paid)</Label>
+                <div className="mt-1.5 px-3 py-2 rounded-md border bg-muted/40 text-sm font-medium">
+                  {llcLabel(fromLlcId) || "—"}
+                </div>
+              </div>
+              <div>
+                <Label>To LLC (owes)</Label>
+                <div className="mt-1.5 px-3 py-2 rounded-md border bg-muted/40 text-sm font-medium">
+                  {llcLabel(toLlcId) || "—"}
+                </div>
+              </div>
             </div>
-            <div>
-              <Label>To LLC (owes)</Label>
-              <Select value={toLlcId} onValueChange={setToLlcId}>
-                <SelectTrigger className="mt-1.5"><SelectValue placeholder="Receiving LLC..." /></SelectTrigger>
-                <SelectContent>
-                  {llcs.map(l => (
-                    <SelectItem key={l.id} value={l.llc_id}>{l.name}{l.llc_id ? ` (${l.llc_id})` : ""}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          {fromLlcId && toLlcId && fromLlcId === toLlcId && (
-            <p className="text-xs text-red-600 flex items-center gap-1.5">
-              <AlertCircle className="w-3.5 h-3.5" /> Sending and receiving LLC must differ.
-            </p>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <Label>From LLC (paid)</Label>
+                  <Select value={fromLlcId} onValueChange={setFromLlcId}>
+                    <SelectTrigger className="mt-1.5"><SelectValue placeholder="Sending LLC..." /></SelectTrigger>
+                    <SelectContent>
+                      {llcs.map(l => (
+                        <SelectItem key={l.id} value={l.llc_id}>{l.name}{l.llc_id ? ` (${l.llc_id})` : ""}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label>To LLC (owes)</Label>
+                  <Select value={toLlcId} onValueChange={setToLlcId}>
+                    <SelectTrigger className="mt-1.5"><SelectValue placeholder="Receiving LLC..." /></SelectTrigger>
+                    <SelectContent>
+                      {llcs.map(l => (
+                        <SelectItem key={l.id} value={l.llc_id}>{l.name}{l.llc_id ? ` (${l.llc_id})` : ""}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              {fromLlcId && toLlcId && fromLlcId === toLlcId && (
+                <p className="text-xs text-red-600 flex items-center gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5" /> Sending and receiving LLC must differ.
+                </p>
+              )}
+            </>
           )}
 
           {/* Resident */}
@@ -385,14 +419,46 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
               <Label>Amount *</Label>
               <div className="flex items-center gap-2 mt-1.5">
                 <span className="text-sm text-muted-foreground">$</span>
-                <Input type="number" step="0.01" min="0.01" value={amount} onChange={e => setAmount(e.target.value)} placeholder="0.00" />
+                <Input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  max={invoiceBalance != null ? invoiceBalance : undefined}
+                  value={amount}
+                  onChange={e => setAmount(e.target.value)}
+                  placeholder="0.00"
+                  className={overCap ? "border-red-400 focus-visible:ring-red-400" : ""}
+                />
               </div>
+              {selectedInvoice && (
+                overCap ? (
+                  <p className="mt-1 text-xs text-red-600 flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5" />
+                    Amount can't exceed the invoice balance (${invoiceBalance.toFixed(2)}).
+                  </p>
+                ) : (
+                  <p className="mt-1 text-xs text-muted-foreground">Max: ${invoiceBalance.toFixed(2)}</p>
+                )
+              )}
             </div>
             <div>
               <Label>Expected By *</Label>
               <Input type="date" value={expectedBy} onChange={e => setExpectedBy(e.target.value)} className="mt-1.5" />
             </div>
           </div>
+
+          {/* Payment method — editable on edit; create hard-codes "intercompany". */}
+          {isEdit && (
+            <div>
+              <Label>Payment Method</Label>
+              <Input
+                value={paymentMethod}
+                onChange={e => setPaymentMethod(e.target.value)}
+                placeholder="intercompany"
+                className="mt-1.5"
+              />
+            </div>
+          )}
 
           {/* Reference */}
           <div>
