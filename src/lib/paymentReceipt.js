@@ -1,0 +1,73 @@
+/**
+ * paymentReceipt — client helper for the "Receipt" action on a payment row.
+ *
+ * Invokes the read-only `render-payment-receipt` Edge Function (routed through
+ * the strangler dispatcher as `renderPaymentReceipt`) and opens the returned PDF
+ * in a new tab. Mirrors InvoiceList.handleViewInvoicePDF's proven
+ * base64 -> blob -> window.open path exactly, so the viewer's native download
+ * button keeps working.
+ *
+ * Split-check grouping: when this payment shares a non-empty reference_number
+ * AND payment_date with another live (non-voided) payment for the same resident,
+ * we pass group_by_reference:true so the function renders ONE combined receipt
+ * (one line per invoice). Single payments pass group_by_reference:false.
+ */
+import { base44 } from "@/api/base44Client";
+
+/**
+ * True when `payment` is part of a split check — i.e. another live payment in
+ * `allPayments` shares the same non-empty reference_number and payment_date.
+ */
+export function isSplitCheckPayment(payment, allPayments = []) {
+  const ref = String(payment?.reference_number ?? "").trim();
+  if (!ref) return false;
+  return allPayments.some(
+    (p) =>
+      p &&
+      p.id !== payment.id &&
+      !p.is_soft_deleted &&
+      String(p.reference_number ?? "").trim() === ref &&
+      p.payment_date === payment.payment_date,
+  );
+}
+
+/**
+ * Generate + open the receipt PDF for a payment.
+ * @param {object} payment       the AccountingPayment row
+ * @param {object} [opts]
+ * @param {object[]} [opts.allPayments]  the resident's payments (for split detection)
+ * @returns {Promise<{ ok: boolean, error?: string }>}
+ */
+export async function generatePaymentReceipt(payment, { allPayments = [] } = {}) {
+  if (!payment?.id) return { ok: false, error: "Missing payment" };
+  if (payment.is_soft_deleted) return { ok: false, error: "Payment is voided" };
+
+  const group_by_reference = isSplitCheckPayment(payment, allPayments);
+
+  const response = await base44.functions.invoke("renderPaymentReceipt", {
+    payment_id: payment.id,
+    group_by_reference,
+  });
+
+  const data = response?.data;
+  if (!data?.ok || !data?.pdf_base64) {
+    return { ok: false, error: data?.error || "Failed to generate receipt" };
+  }
+
+  // base64 -> blob -> open (identical to the invoice PDF path in InvoiceList).
+  const byteCharacters = atob(data.pdf_base64);
+  const byteNumbers = new Array(byteCharacters.length);
+  for (let i = 0; i < byteCharacters.length; i++) {
+    byteNumbers[i] = byteCharacters.charCodeAt(i);
+  }
+  const byteArray = new Uint8Array(byteNumbers);
+  const blob = new Blob([byteArray], { type: "application/pdf" });
+  const url = URL.createObjectURL(blob);
+  window.open(url, "_blank");
+  // Defer the revoke well past any realistic user download so Chrome's viewer
+  // "download" button (which re-fetches the blob URL) doesn't fail — same reason
+  // and timeout as InvoiceList.handleViewInvoicePDF.
+  setTimeout(() => URL.revokeObjectURL(url), 600000);
+
+  return { ok: true };
+}

@@ -411,6 +411,15 @@ const FUNCTION_ROUTES = {
   // link creator that the app can call through this dispatcher.
   createInvoicePaymentLink: { edge: "createInvoicePaymentLink" },
 
+  // Payment receipt PDF — rendered by the read-only `render-payment-receipt`
+  // Edge Function (pdf-lib, same branding as render-invoice-pdf). Routed as an
+  // edge function: the raw call-site payload ({ payment_id, group_by_reference })
+  // is passed straight through as the body. The function performs NO writes (no
+  // inserts/updates/deletes, no storage upload) — it returns the PDF inline as
+  // { ok, pdf_base64, filename, receipt_no }, so callers reuse the same
+  // base64 -> blob -> open path the invoice PDF uses (InvoiceList).
+  renderPaymentReceipt: { edge: "render-payment-receipt" },
+
   // fire_activation_incomplete_alert(p_resident_id uuid, p_resident_name text)
   //   returns jsonb. Call site (ActivationWizard) passes { resident_id,
   //   resident_name }. No dry-run param — this only inserts an alert row, so it
