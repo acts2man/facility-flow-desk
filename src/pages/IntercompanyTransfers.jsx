@@ -16,6 +16,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { ArrowLeftRight, Download, Loader2, CheckCircle2, XCircle, Plus, Truck, Pencil } from "lucide-react";
 import { confirmIntercompanyTransfer, cancelIntercompanyTransfer, markIntercompanyTransferInTransit } from "@/lib/intercompanyTransfer";
 import { exportCSV } from "@/lib/reportExporters";
+import { buildUserNameByEmail } from "@/lib/userDisplay";
 import IntercompanyTransferDialog from "@/components/billing/IntercompanyTransferDialog";
 
 const fmt = (n) => `$${Number(n || 0).toFixed(2)}`;
@@ -49,6 +50,14 @@ export default function IntercompanyTransfers() {
     queryFn: () => base44.entities.Resident.list("last_name", 1000),
     staleTime: 60000,
   });
+  // User (backed by user_profile) — resolve created_by_email → display name.
+  // Bare list() with no sort: the "-created_date" ordering rejects on
+  // user_profile (see userDisplay.js). Matches SecurityDashboard / the report.
+  const { data: users = [] } = useQuery({
+    queryKey: ["users", "ict"],
+    queryFn: () => base44.entities.User.list(),
+    staleTime: 60000,
+  });
 
   const llcName = useMemo(() => {
     const m = {};
@@ -60,6 +69,7 @@ export default function IntercompanyTransfers() {
     for (const r of residents) m[r.id] = `${r.first_name || ""} ${r.last_name || ""}`.trim() || r.id;
     return (id) => m[id] || "—";
   }, [residents]);
+  const createdByName = useMemo(() => buildUserNameByEmail(users), [users]);
 
   const pending = useMemo(() => transfers.filter(t => t.status === "pending"), [transfers]);
   const inTransit = useMemo(() => transfers.filter(t => t.status === "in_transit"), [transfers]);
@@ -133,7 +143,7 @@ export default function IntercompanyTransfers() {
   };
 
   return (
-    <div className="p-6 space-y-6 max-w-6xl mx-auto">
+    <div className="p-6 space-y-6 max-w-7xl mx-auto">
       <div className="flex items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold flex items-center gap-2">
@@ -174,6 +184,7 @@ export default function IntercompanyTransfers() {
                       <TableHead>Amount</TableHead>
                       <TableHead>Expected By</TableHead>
                       <TableHead>Reference</TableHead>
+                      <TableHead>Created by</TableHead>
                       <TableHead className="text-right">Actions</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -184,7 +195,7 @@ export default function IntercompanyTransfers() {
                         (markMutation.isPending && markMutation.variables?.ict?.id === t.id);
                       return (
                         <TableRow key={t.id}>
-                          <TableCell className="text-sm">
+                          <TableCell className="text-sm whitespace-nowrap">
                             <span className="font-medium">{llcName(t.from_llc_id)}</span>
                             <span className="text-muted-foreground"> → </span>
                             <span className="font-medium">{llcName(t.to_llc_id)}</span>
@@ -193,6 +204,7 @@ export default function IntercompanyTransfers() {
                           <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
                           <TableCell className="text-sm">{fmtDate(t.expected_by)}</TableCell>
                           <TableCell className="text-xs text-muted-foreground">{t.reference || "—"}</TableCell>
+                          <TableCell className="text-sm whitespace-nowrap">{createdByName(t.created_by_email)}</TableCell>
                           <TableCell className="text-right">
                             <div className="flex items-center justify-end gap-2">
                               <Button
@@ -267,6 +279,7 @@ export default function IntercompanyTransfers() {
                       <TableHead>Started</TableHead>
                       <TableHead>Expected By</TableHead>
                       <TableHead>Reference</TableHead>
+                      <TableHead>Created by</TableHead>
                       <TableHead className="text-right">Actions</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -276,7 +289,7 @@ export default function IntercompanyTransfers() {
                         (cancelMutation.isPending && cancelMutation.variables?.ict?.id === t.id);
                       return (
                         <TableRow key={t.id}>
-                          <TableCell className="text-sm">
+                          <TableCell className="text-sm whitespace-nowrap">
                             <span className="font-medium">{llcName(t.from_llc_id)}</span>
                             <span className="text-muted-foreground"> → </span>
                             <span className="font-medium">{llcName(t.to_llc_id)}</span>
@@ -286,6 +299,7 @@ export default function IntercompanyTransfers() {
                           <TableCell className="text-sm">{fmtDate(t.transfer_started_date)}</TableCell>
                           <TableCell className="text-sm">{fmtDate(t.expected_by)}</TableCell>
                           <TableCell className="text-xs text-muted-foreground">{t.reference || "—"}</TableCell>
+                          <TableCell className="text-sm whitespace-nowrap">{createdByName(t.created_by_email)}</TableCell>
                           <TableCell className="text-right">
                             <div className="flex items-center justify-end gap-2">
                               <Button
@@ -341,13 +355,14 @@ export default function IntercompanyTransfers() {
                       <TableHead>Amount</TableHead>
                       <TableHead>Reference</TableHead>
                       <TableHead>Confirmed By</TableHead>
+                      <TableHead>Created by</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {confirmed.map(t => (
                       <TableRow key={t.id}>
                         <TableCell className="text-sm">{fmtDateTime(t.confirmed_at)}</TableCell>
-                        <TableCell className="text-sm">
+                        <TableCell className="text-sm whitespace-nowrap">
                           <span className="font-medium">{llcName(t.from_llc_id)}</span>
                           <span className="text-muted-foreground"> → </span>
                           <span className="font-medium">{llcName(t.to_llc_id)}</span>
@@ -356,6 +371,7 @@ export default function IntercompanyTransfers() {
                         <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
                         <TableCell className="text-xs text-muted-foreground">{t.reference || "—"}</TableCell>
                         <TableCell className="text-sm">{t.confirmed_by || "—"}</TableCell>
+                        <TableCell className="text-sm whitespace-nowrap">{createdByName(t.created_by_email)}</TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
@@ -381,16 +397,18 @@ export default function IntercompanyTransfers() {
                       <TableHead>Resident</TableHead>
                       <TableHead>Amount</TableHead>
                       <TableHead>Reason</TableHead>
+                      <TableHead>Created by</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {canceled.map(t => (
                       <TableRow key={t.id}>
                         <TableCell className="text-sm">{fmtDateTime(t.canceled_at)}</TableCell>
-                        <TableCell className="text-sm">{llcName(t.from_llc_id)} → {llcName(t.to_llc_id)}</TableCell>
+                        <TableCell className="text-sm whitespace-nowrap">{llcName(t.from_llc_id)} → {llcName(t.to_llc_id)}</TableCell>
                         <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
                         <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
                         <TableCell className="text-xs text-muted-foreground">{t.cancel_reason || "—"}</TableCell>
+                        <TableCell className="text-sm whitespace-nowrap">{createdByName(t.created_by_email)}</TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
