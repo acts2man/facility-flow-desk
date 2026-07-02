@@ -100,15 +100,25 @@ export default function IntercompanyTransfersReport() {
     for (const inv of invoices) m[inv.id] = inv.number || "";
     return (id) => (id ? (m[id] || "—") : "—");
   }, [invoices]);
-  // Resolve created_by_email → display_name (fall back to first+last, then raw email).
+  // Resolve created_by_email → display_name (fall back to first+last, then raw
+  // email). user_profile has no full_name column: the adapter's mapRead spreads
+  // the raw row, so display_name / first_name / last_name are all present here.
+  // display_name is NULL for some users, so a non-blank check is required, and
+  // the map is keyed on a lowercased/trimmed email on both build and resolve.
   const createdByName = useMemo(() => {
     const m = {};
     for (const u of users) {
-      if (!u.email) continue;
-      const name = u.display_name || `${u.first_name || ""} ${u.last_name || ""}`.trim();
-      m[u.email.toLowerCase()] = name || u.email;
+      const key = (u.email || "").trim().toLowerCase();
+      if (!key) continue;
+      const display = (u.display_name || "").trim();
+      const name = display || `${u.first_name || ""} ${u.last_name || ""}`.trim();
+      m[key] = name || u.email;
     }
-    return (email) => (email ? (m[email.toLowerCase()] || email) : "—");
+    return (email) => {
+      const key = (email || "").trim().toLowerCase();
+      if (!key) return "—";
+      return m[key] || email;
+    };
   }, [users]);
 
   // LLC codes actually present on transfers, plus any known LLCs, for the selects.
