@@ -16,9 +16,11 @@
  * safeFormat() is the rendering-safe wrapper around date-fns format/parseISO.
  */
 
-import { format, parseISO, isValid } from "date-fns";
+import { format, parseISO, isValid, differenceInCalendarDays } from "date-fns";
 
 const TOLERANCE_YEARS = 1;
+// ~1 year, used by the soft (non-blocking) invoice-date validator below.
+const TOLERANCE_DAYS = 366;
 
 export function currentYearPT() {
   return Number(
@@ -53,6 +55,42 @@ export function validateYearInRange(dateStr, currentYear = currentYearPT()) {
 
   if (year !== currentYear) {
     return { kind: 'warning', message: `Is this the correct year? Current year is ${currentYear}.` };
+  }
+
+  return { kind: 'ok' };
+}
+
+/**
+ * Soft date validator for back-datable business documents (invoices, including
+ * legacy back-entry). Unlike validateYearInRange, an out-of-window date is a
+ * NON-BLOCKING warning — never an error. Only a malformed / unparseable /
+ * impossible calendar date blocks. This lets an accountant enter, e.g., a
+ * July 2024 QuickBooks invoice without being hard-stopped, while still flagging
+ * a likely fat-finger.
+ *
+ *   { kind: 'ok' }                 — empty, or within ~1 year of today
+ *   { kind: 'warning', message }   — more than ~1 year in the past / future
+ *   { kind: 'error',   message }   — malformed / unparseable / impossible date
+ */
+export function validateInvoiceDate(dateStr, now = new Date()) {
+  if (!dateStr) return { kind: 'ok' };
+
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (!match) {
+    return { kind: 'error', message: 'Date must be in YYYY-MM-DD format (4-digit year).' };
+  }
+
+  const d = parseISO(dateStr);
+  if (!isValid(d)) {
+    return { kind: 'error', message: 'Enter a valid calendar date.' };
+  }
+
+  const days = differenceInCalendarDays(d, now);
+  if (days < -TOLERANCE_DAYS) {
+    return { kind: 'warning', message: 'Date is in the past — double-check for entry errors.' };
+  }
+  if (days > TOLERANCE_DAYS) {
+    return { kind: 'warning', message: 'Date is far in the future — double-check for entry errors.' };
   }
 
   return { kind: 'ok' };

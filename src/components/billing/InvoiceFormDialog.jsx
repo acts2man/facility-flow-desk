@@ -22,6 +22,7 @@ import { Mail, MailX } from "lucide-react";
 import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel, AlertDialogAction } from "@/components/ui/alert-dialog";
 import BillingContactSelector from "@/components/billing/BillingContactSelector";
 import ValidatedDateInput from "@/components/ui/ValidatedDateInput";
+import { validateInvoiceDate } from "@/lib/dateValidation";
 
 const CHARGE_TYPES = [
   { value: "room_and_board", label: "Room & Board" },
@@ -257,6 +258,40 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
 
   // Only auto-select if there's exactly one eligible profile; otherwise force the user to choose
   const primaryProfile = dedupedProfiles.length === 1 ? dedupedProfiles[0] : null;
+
+  // Has the operator switched the billing profile on an existing invoice? Used
+  // to (a) require a resolvable payer on the new profile, (b) re-derive the
+  // delivery email + payer alias on save, and (c) warn when money is applied.
+  const profileChanged = !!editingInvoice
+    && !!form.billing_profile_id
+    && form.billing_profile_id !== editingInvoice.billing_profile_id;
+
+  // Options shown in the Billing Profile select. In CREATE mode we keep the
+  // period-aware, one-per-payer deduped list. In EDIT mode the operator needs to
+  // switch payer, and the invoice's own profile is frequently NOT the deduped
+  // representative for its payer group (so the field renders empty). So for edit
+  // we show every distinct profile (deduped by id), GUARANTEE the invoice's
+  // current profile is present, and include active profiles so any payer can be
+  // chosen.
+  const profileOptions = useMemo(() => {
+    if (!editingInvoice) return dedupedProfiles;
+    const byId = new Map();
+    for (const p of dedupedProfiles) byId.set(p.id, p);
+    const current = (profiles || []).find(p => p.id === editingInvoice.billing_profile_id);
+    if (current) byId.set(current.id, current);
+    for (const p of (profiles || [])) {
+      if (p.status === "active" && !byId.has(p.id)) byId.set(p.id, p);
+    }
+    return Array.from(byId.values()).sort(
+      (a, b) => (a.payer_name || "").localeCompare(b.payer_name || "")
+    );
+  }, [editingInvoice, profiles, dedupedProfiles]);
+
+  // Whether this invoice already has money applied (payments or credits). When
+  // the payer is being changed, we surface a non-blocking confirmation note.
+  const hasAppliedMoney = !!editingInvoice
+    && ((parseFloat(editingInvoice.amount_paid) || 0) > 0
+      || (parseFloat(editingInvoice.credits_applied) || 0) > 0);
 
   // Stash selected files; the actual upload happens at save time once the invoice
   // id exists (see uploadInvoiceAttachments), so the storage key can be scoped to
@@ -553,6 +588,22 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
             }
           : {};
 
+        // When the payer/profile changes, re-derive the delivery email from the
+        // NEW profile's billing contact — same precedence as create mode — unless
+        // the operator has typed an explicit override. Keeps the delivery target
+        // in step with the payer chip and statements.
+        const selectedProfileForEdit = profiles?.find(p => p.id === form.billing_profile_id);
+        const editAlias = payer_alias_id ? payerAliases?.find(a => a.id === payer_alias_id) : null;
+        const editCustomer = editAlias ? customers?.find(c => c.canonical_key === editAlias.canonical) : null;
+        const editDeliveryEmail =
+          deliveryEmailOverride ||
+          selectedProfileForEdit?.billing_contact_email ||
+          selectedProfileForEdit?.payer_email ||
+          editAlias?.invoice_email ||
+          editAlias?.default_invoice_email ||
+          editCustomer?.contact_email ||
+          null;
+
         const updated = await base44.entities.AccountingInvoice.update(editingInvoice.id, {
           attachment_urls: newAttachmentUrls.length
             ? [...(editingInvoice.attachment_urls || []), ...newAttachmentUrls]
@@ -565,7 +616,15 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
           terms: form.terms,
           notes: form.notes || undefined,
           status: resolvedStatus,
-          payer_alias_id: payer_alias_id || editingInvoice.payer_alias_id || undefined,
+          // On a profile change the payer ALWAYS follows the new profile — never
+          // keep the stale alias (save is gated on a resolvable payer below).
+          // On an unchanged profile, preserve the existing alias as before.
+          payer_alias_id: profileChanged
+            ? (payer_alias_id || undefined)
+            : (payer_alias_id || editingInvoice.payer_alias_id || undefined),
+          // Re-derived email when available; clear a stale email if the payer
+          // changed and the new profile supplies none; otherwise leave untouched.
+          delivery_email: editDeliveryEmail || (profileChanged ? null : undefined),
           ...totalsFields,
           ...facilityFields,
           last_edited_by_email: user?.email,
@@ -586,6 +645,8 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
             status: { old: editingInvoice.status, new: resolvedStatus },
             period_start: { old: editingInvoice.period_start || null, new: form.period_start || null },
             period_end: { old: editingInvoice.period_end || null, new: form.period_end || null },
+            billing_profile_id: { old: editingInvoice.billing_profile_id || null, new: form.billing_profile_id || null },
+            payer_alias_id: { old: editingInvoice.payer_alias_id || null, new: (profileChanged ? payer_alias_id : (payer_alias_id || editingInvoice.payer_alias_id)) || null },
           }),
         });
       } else {
@@ -936,14 +997,22 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
               }}>
                 <SelectTrigger className="mt-1"><SelectValue placeholder="Select profile..." /></SelectTrigger>
                 <SelectContent>
-                   {dedupedProfiles.map(p => (
-                     <SelectItem key={p.id} value={p.id}>{p.payer_name}</SelectItem>
+                   {profileOptions.map(p => (
+                     <SelectItem key={p.id} value={p.id}>
+                       {p.payer_name}{p.status && p.status !== "active" ? " (inactive)" : ""}
+                     </SelectItem>
                    ))}
                 </SelectContent>
               </Select>
               {form.billing_profile_id && !payer_alias_id && (
                 <p className="text-xs text-red-600 mt-1 font-medium">
-                  ⚠ No payer alias found for "{profiles?.find(p => p.id === form.billing_profile_id)?.payer_name}". A matching PayerAlias record is required before this invoice can be created.
+                  ⚠ No payer alias found for "{profiles?.find(p => p.id === form.billing_profile_id)?.payer_name}". A matching PayerAlias record is required before this invoice can be {editingInvoice ? "saved" : "created"}.
+                </p>
+              )}
+              {profileChanged && hasAppliedMoney && (
+                <p className="text-xs text-amber-700 mt-1 font-medium flex items-start gap-1">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>This invoice has payments/credits applied — confirm they belong to the new payer.</span>
                 </p>
               )}
             </div>
@@ -1029,16 +1098,16 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <div>
               <Label>Invoice Date *</Label>
-              <ValidatedDateInput value={form.date} onChange={e => handleDateChange(e.target.value)} className="mt-1" />
+              <ValidatedDateInput value={form.date} onChange={e => handleDateChange(e.target.value)} className="mt-1" validate={validateInvoiceDate} />
             </div>
             <div>
               <Label>Due Date</Label>
-              <ValidatedDateInput value={form.due_date} onChange={e => setForm({ ...form, due_date: e.target.value })} className="mt-1" />
+              <ValidatedDateInput value={form.due_date} onChange={e => setForm({ ...form, due_date: e.target.value })} className="mt-1" validate={validateInvoiceDate} />
               <p className="text-xs text-muted-foreground mt-0.5">Auto-set by terms</p>
             </div>
             <div>
               <Label>Billing Start Date</Label>
-              <ValidatedDateInput value={form.billing_start_date} onChange={e => setForm({ ...form, billing_start_date: e.target.value })} className="mt-1" />
+              <ValidatedDateInput value={form.billing_start_date} onChange={e => setForm({ ...form, billing_start_date: e.target.value })} className="mt-1" validate={validateInvoiceDate} />
               <p className="text-xs text-muted-foreground mt-0.5">Separate from move-in date</p>
             </div>
             <div>
@@ -1061,11 +1130,11 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
           <div className="grid grid-cols-2 gap-3">
             <div>
               <Label>Period Start</Label>
-              <ValidatedDateInput value={form.period_start} onChange={e => setForm({ ...form, period_start: e.target.value })} className="mt-1" />
+              <ValidatedDateInput value={form.period_start} onChange={e => setForm({ ...form, period_start: e.target.value })} className="mt-1" validate={validateInvoiceDate} />
             </div>
             <div>
               <Label>Period End</Label>
-              <ValidatedDateInput value={form.period_end} onChange={e => setForm({ ...form, period_end: e.target.value })} className="mt-1" />
+              <ValidatedDateInput value={form.period_end} onChange={e => setForm({ ...form, period_end: e.target.value })} className="mt-1" validate={validateInvoiceDate} />
             </div>
           </div>
 
@@ -1357,7 +1426,9 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
                 saveAndResendMutation.isPending ||
                 saveMutation.isPending ||
                 claiming ||
-                blockedByLlcConfirm
+                blockedByLlcConfirm ||
+                // Changing to a profile without a resolvable payer alias is blocked
+                (profileChanged && !payer_alias_id)
               }
               className="border-blue-300 text-blue-700 hover:bg-blue-50"
             >
@@ -1377,8 +1448,11 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
               claiming ||
               // Block cross-LLC facility re-attribution until confirmed
               blockedByLlcConfirm ||
-              // Block if no payer alias resolved
+              // Block if no payer alias resolved: on create for the chosen profile,
+              // on edit only when the profile was actually changed (so date-only
+              // edits of legacy invoices on payer-less profiles still save).
               (!editingInvoice && form.billing_profile_id && !payer_alias_id) ||
+              (profileChanged && !payer_alias_id) ||
               // Block if no facility assignment (stale check — full validation happens in claimNumber)
               (!editingInvoice && !resident?.assigned_facility_id)
             }
