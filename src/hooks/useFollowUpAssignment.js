@@ -7,7 +7,7 @@ import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
-import { distinctFunctionalRoles, currentUserRoleList } from "@/lib/followUpAssignment";
+import { distinctFunctionalRoles, currentUserRoleList, normalizeFunctionalRole } from "@/lib/followUpAssignment";
 
 /**
  * Live list of distinct assignable functional roles, gathered from
@@ -44,6 +44,22 @@ export function useAssignableFunctionalRoles() {
 export function useMyOpenFollowUps({ limit = 200 } = {}) {
   const { actualUser, actualFunctionalRole, actualAdditionalRoles } = useAuth();
   const userId = actualUser?.id;
+
+  // Split the held roles into PRIMARY (assigned_role) and ADDITIONAL (backup
+  // coverage) so the UI can bucket rows into per-role sections. Both normalised;
+  // additional roles exclude the primary so a role held twice isn't double-listed.
+  const primaryRole = useMemo(
+    () => normalizeFunctionalRole(actualFunctionalRole) || null,
+    [actualFunctionalRole],
+  );
+  const additionalRoles = useMemo(() => {
+    const set = new Set();
+    for (const r of actualAdditionalRoles || []) {
+      const n = normalizeFunctionalRole(r);
+      if (n && n !== primaryRole) set.add(n);
+    }
+    return [...set];
+  }, [actualAdditionalRoles, primaryRole]);
 
   const roles = useMemo(
     () => currentUserRoleList(actualFunctionalRole, actualAdditionalRoles),
@@ -83,5 +99,8 @@ export function useMyOpenFollowUps({ limit = 200 } = {}) {
     followUps,
     isLoading: byUser.isLoading || (roles.length > 0 && byRole.isLoading),
     roles,
+    userId,
+    primaryRole,
+    additionalRoles,
   };
 }
