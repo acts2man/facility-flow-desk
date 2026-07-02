@@ -4,11 +4,12 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { DollarSign, Trash2, Plus, Paperclip, Pencil } from "lucide-react";
+import { DollarSign, Trash2, Plus, Paperclip, Pencil, Receipt, Loader2 } from "lucide-react";
 import PayerFilterBar from "./PayerFilterBar";
 import { format, parseISO } from "date-fns";
 import { useToast } from "@/components/ui/use-toast";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
+import { generatePaymentReceipt } from "@/lib/paymentReceipt";
 import PostPaymentDialog from "./PostPaymentDialog";
 import PostPaymentSplitDialog from "./PostPaymentSplitDialog";
 import EditPaymentDialog from "./EditPaymentDialog";
@@ -52,6 +53,8 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
   // Slice 1: per-row edit (non-amount fields) and soft-void dialogs.
   const [editPayment, setEditPayment] = useState(null);
   const [voidPayment, setVoidPayment] = useState(null);
+  // Per-row "Receipt" action — tracks which payment id is currently rendering.
+  const [receiptLoading, setReceiptLoading] = useState(null);
 
   const { data: payments = [], isLoading } = useQuery({
     queryKey: ["accounting-payments", "by-resident", residentId],
@@ -183,6 +186,23 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
     setPaymentDialogOpen(true);
   };
 
+  const handleReceipt = async (payment) => {
+    setReceiptLoading(payment.id);
+    try {
+      // Pass the full payment set (helper ignores voided rows) so a split check
+      // — same reference_number + payment_date across rows — is grouped into one
+      // combined receipt.
+      const res = await generatePaymentReceipt(payment, { allPayments: payments });
+      if (!res.ok) {
+        toast({ title: "Error", description: res.error || "Failed to generate receipt", variant: "destructive" });
+      }
+    } catch (err) {
+      toast({ title: "Error", description: err.message || "Failed to generate receipt", variant: "destructive" });
+    } finally {
+      setReceiptLoading(null);
+    }
+  };
+
   return (
     <>
       <Card>
@@ -267,6 +287,20 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                     )}
                   </div>
                   <div className="flex items-center gap-0.5 shrink-0">
+                    {/* Receipt action — soft-voided payments are already filtered
+                        out of this list, so the button only shows for live rows. */}
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7 text-muted-foreground hover:text-emerald-700"
+                      title="Generate receipt (PDF)"
+                      disabled={receiptLoading === p.id}
+                      onClick={() => handleReceipt(p)}
+                    >
+                      {receiptLoading === p.id
+                        ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        : <Receipt className="w-3.5 h-3.5" />}
+                    </Button>
                     <Button
                       variant="ghost"
                       size="icon"

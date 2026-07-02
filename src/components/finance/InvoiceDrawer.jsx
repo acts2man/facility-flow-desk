@@ -4,15 +4,16 @@
  * and collection activity for a single invoice / resident.
  * Rendered as a full-width table row below the parent row.
  */
-import React from "react";
+import React, { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
-import { format, parseISO } from "date-fns";
-import { X, CreditCard, FileText, Phone, AlertCircle } from "lucide-react";
+import { X, CreditCard, FileText, Phone, AlertCircle, Receipt, Loader2 } from "lucide-react";
 import { isMasterCareRecuperative, isMasterCareLongTerm } from "@/lib/holdLogic";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { formatCurrency, safeFormat } from "@/lib/financeUtils";
+import { useToast } from "@/components/ui/use-toast";
+import { generatePaymentReceipt } from "@/lib/paymentReceipt";
 
 const METHOD_LABELS = {
   phone: "Phone", text: "Text", email: "Email",
@@ -26,6 +27,10 @@ const OUTCOME_LABELS = {
 };
 
 export default function InvoiceDrawer({ invoice, residentId, collectionCase, onClose, colSpan = 14 }) {
+  const { toast } = useToast();
+  // Per-row "Receipt" action — tracks which payment id is currently rendering.
+  const [receiptLoading, setReceiptLoading] = useState(null);
+
   // Line items for this invoice
   const { data: lineItems = [] } = useQuery({
     queryKey: ["invoice-line-items", invoice.id],
@@ -66,6 +71,22 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
     queryFn: () => base44.entities.CollectionEffort.filter({ collection_case_id: collectionCase.id }, "-contact_date", 10),
     enabled: !!collectionCase?.id,
   });
+
+  const handleReceipt = async (payment) => {
+    setReceiptLoading(payment.id);
+    try {
+      // Pass the resident's payment set (helper ignores voided rows) so a split
+      // check — same reference_number + payment_date — renders one combined receipt.
+      const res = await generatePaymentReceipt(payment, { allPayments: payments });
+      if (!res.ok) {
+        toast({ title: "Error", description: res.error || "Failed to generate receipt", variant: "destructive" });
+      }
+    } catch (err) {
+      toast({ title: "Error", description: err.message || "Failed to generate receipt", variant: "destructive" });
+    } finally {
+      setReceiptLoading(null);
+    }
+  };
 
   // Determine hold and billing adjustment info
   const holdDetected = holdEvents.length > 0;
@@ -176,9 +197,25 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
                         <span className="text-muted-foreground ml-1.5">{p.method || "—"}</span>
                         {p.reference_number && <span className="text-muted-foreground ml-1">#{p.reference_number}</span>}
                       </div>
-                      <span className={`font-mono font-semibold ${p.status === "completed" ? "text-emerald-600" : "text-muted-foreground"}`}>
-                        {formatCurrency(p.amount || 0)}
-                      </span>
+                      <div className="flex items-center gap-1">
+                        <span className={`font-mono font-semibold ${p.status === "completed" ? "text-emerald-600" : "text-muted-foreground"}`}>
+                          {formatCurrency(p.amount || 0)}
+                        </span>
+                        {/* Receipt action — soft-voided payments are already
+                            excluded from this list, so it shows for live rows only. */}
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-5 w-5 text-muted-foreground hover:text-emerald-700"
+                          title="Generate receipt (PDF)"
+                          disabled={receiptLoading === p.id}
+                          onClick={() => handleReceipt(p)}
+                        >
+                          {receiptLoading === p.id
+                            ? <Loader2 className="w-3 h-3 animate-spin" />
+                            : <Receipt className="w-3 h-3" />}
+                        </Button>
+                      </div>
                     </div>
                   ))}
                 </div>
