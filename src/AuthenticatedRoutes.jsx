@@ -124,6 +124,7 @@ import ExecutiveOverview from '@/pages/ExecutiveOverview';
 import ComplianceReports from '@/pages/ComplianceReports';
 import CustomReports from '@/pages/CustomReports';
 import TransfersReport from '@/pages/TransfersReport';
+import IntercompanyTransfersReport from '@/pages/IntercompanyTransfersReport';
 import CollectorPerformance from '@/pages/CollectorPerformance';
 import TrelloImportParser from '@/pages/TrelloImportParser';
 import TrelloImportWizard from '@/pages/TrelloImportWizard';
@@ -424,6 +425,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/compliance-reports" element={<ComplianceReports />} />
         <Route path="/custom-reports" element={<CustomReports />} />
         <Route path="/transfers-report" element={<TransfersReport />} />
+        <Route path="/intercompany-transfers-report" element={<IntercompanyTransfersReport />} />
         <Route path="/collector-performance" element={<CollectorPerformance />} />
         <Route path="/trello-import" element={<TrelloImportParser />} />
         <Route path="/trello-import-wizard" element={<TrelloImportWizard />} />
