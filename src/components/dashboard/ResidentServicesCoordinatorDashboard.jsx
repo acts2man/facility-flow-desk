@@ -113,6 +113,12 @@ export default function ResidentServicesCoordinatorDashboard() {
         description="Intake compliance, alerts, and your worklist in one place"
       />
 
+      {/* My Follow-ups — top of the dashboard, above all alert sections */}
+      <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">My Follow-ups</h2>
+      <div className="mb-8">
+        <MyFollowUpsWidget />
+      </div>
+
       <MasterCareReportReadyCard className="mb-8" />
 
       {/* Workload metrics */}
@@ -228,12 +234,6 @@ export default function ResidentServicesCoordinatorDashboard() {
             ))}
           </div>
         )}
-      </div>
-
-      {/* My follow-ups widget */}
-      <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">My Follow-ups</h2>
-      <div className="mb-8">
-        <MyFollowUpsWidget />
       </div>
 
       {/* Quick Links — compliance-relevant only */}
