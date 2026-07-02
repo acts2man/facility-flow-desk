@@ -6,13 +6,20 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/use-toast";
 import { Loader2, ArrowLeftRight, AlertCircle } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { createIntercompanyTransfer, updateIntercompanyTransfer } from "@/lib/intercompanyTransfer";
 import { invoiceBalanceCap, isTransferOverCap, parseTransferAmount } from "@/lib/intercompanyTransferCap";
+import {
+  OTHER_REASON,
+  TRANSFER_REASON_OPTIONS,
+  DEFAULT_TRANSFER_REASON_PRESET,
+  composeReason,
+  parseReason,
+  isReasonValid,
+} from "@/lib/intercompanyTransferReason";
 
 /**
  * IntercompanyTransferDialog — records (create) or amends (edit) a cross-LLC
@@ -46,7 +53,10 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
   const [expectedBy, setExpectedBy] = useState("");
   const [reference, setReference] = useState("");
   const [referenceDirty, setReferenceDirty] = useState(false);
-  const [reason, setReason] = useState("");
+  // Reason is stored as a single free-text column but entered via a preset
+  // dropdown + optional details line. These two fields compose into `reason`.
+  const [reasonPreset, setReasonPreset] = useState(DEFAULT_TRANSFER_REASON_PRESET);
+  const [reasonDetails, setReasonDetails] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("intercompany");
 
   // Tracks the invoice the edit dialog opened with, so its pre-filled amount is
@@ -65,7 +75,11 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
       setExpectedBy(editTarget.expected_by || "");
       setReference(editTarget.reference || "");
       setReferenceDirty(true); // keep the pre-filled reference when the invoice query resolves
-      setReason(editTarget.reason || "");
+      {
+        const { preset, details } = parseReason(editTarget.reason || "");
+        setReasonPreset(preset);
+        setReasonDetails(details);
+      }
       setPaymentMethod(editTarget.payment_method || "intercompany");
       initialInvoiceRef.current = editTarget.invoice_id || null;
     } else {
@@ -77,7 +91,8 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
       setExpectedBy("");
       setReference("");
       setReferenceDirty(false);
-      setReason("");
+      setReasonPreset(DEFAULT_TRANSFER_REASON_PRESET);
+      setReasonDetails("");
       setPaymentMethod("intercompany");
       initialInvoiceRef.current = null;
     }
@@ -246,6 +261,14 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
   const invoiceBalance = invoiceBalanceCap(selectedInvoice);
   const capKnown = invoiceBalance != null;
   const overCap = isTransferOverCap(amount, selectedInvoice);
+
+  // Reason: preset + optional details compose into the stored free-text column.
+  // "Other" makes details required (see isReasonValid).
+  const reasonSelection = { preset: reasonPreset, details: reasonDetails };
+  const reason = composeReason(reasonSelection);
+  const reasonValid = isReasonValid(reasonSelection);
+  const reasonDetailsRequired = reasonPreset === OTHER_REASON;
+
   const canSubmit =
     !!toLlcId &&
     !!residentId &&
@@ -253,6 +276,7 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
     capKnown &&
     parsedAmount > 0 &&
     !overCap &&
+    reasonValid &&
     !!expectedBy &&
     fromLlcId !== toLlcId;
 
@@ -269,6 +293,9 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
       }
       if (overCap) {
         throw new Error(`Amount can't exceed the invoice balance ($${invoiceBalance.toFixed(2)}).`);
+      }
+      if (!reasonValid) {
+        throw new Error('Enter details for the "Other" reason.');
       }
       if (isEdit) {
         return updateIntercompanyTransfer({
@@ -507,10 +534,34 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
             />
           </div>
 
-          {/* Reason */}
-          <div>
-            <Label>Reason / Notes</Label>
-            <Textarea value={reason} onChange={e => setReason(e.target.value)} placeholder="Why is this being transferred?" className="mt-1.5 h-16" />
+          {/* Reason — preset dropdown + optional details, composed into one
+              free-text column. "Other" makes details required. */}
+          <div className="space-y-2">
+            <div>
+              <Label>Reason</Label>
+              <Select value={reasonPreset} onValueChange={setReasonPreset}>
+                <SelectTrigger className="mt-1.5"><SelectValue placeholder="Select a reason..." /></SelectTrigger>
+                <SelectContent>
+                  {TRANSFER_REASON_OPTIONS.map(opt => (
+                    <SelectItem key={opt} value={opt}>{opt}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label>{reasonDetailsRequired ? "Details *" : "Details (optional)"}</Label>
+              <Input
+                value={reasonDetails}
+                onChange={e => setReasonDetails(e.target.value)}
+                placeholder={reasonDetailsRequired ? "Describe the reason" : "Add details (optional)"}
+                className="mt-1.5"
+              />
+              {reasonDetailsRequired && !reasonValid && (
+                <p className="mt-1 text-xs text-red-600 flex items-center gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5" /> Details are required when the reason is "Other".
+                </p>
+              )}
+            </div>
           </div>
 
           <p className="text-xs text-muted-foreground bg-slate-50 border rounded px-3 py-2">
