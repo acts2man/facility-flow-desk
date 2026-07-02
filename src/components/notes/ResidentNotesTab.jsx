@@ -11,6 +11,7 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { visibleNoteTypes, writableNoteTypes, canSoftDeleteNote, canEditNote, canRestoreNote } from "@/lib/notesAccess";
+import { useAssignableFunctionalRoles } from "@/hooks/useFollowUpAssignment";
 import NoteComposer from "./NoteComposer";
 import NoteFeed from "./NoteFeed";
 import FollowUpCompletionModal from "./FollowUpCompletionModal";
@@ -70,6 +71,10 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
     queryFn: () => base44.functions.invoke("listAssignableNoteUsers", {}).then(r => r.data?.users || []).catch(() => []),
   });
 
+  // Distinct functional roles a follow-up can be assigned to (gathered live from
+  // functional_assignment). Shared by the composer + reassign dropdowns.
+  const roleOptions = useAssignableFunctionalRoles();
+
   // Active (non-deleted) notes the user may read.
   const notes = useMemo(
     () => allNotes.filter(n => !n.deleted_at && visibleTypes.includes(n.note_type)),
@@ -120,11 +125,13 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
         thread: [],
       });
       if (payload.followUp) {
+        // Assigned to EITHER a user OR a role (never both — DB CHECK constraint).
         await base44.entities.NoteFollowUp.create({
           note_id: note.id,
           resident_id: residentId,
           llc_id: payload.llc_id ?? null,
-          assigned_to_user_id: payload.followUp.assigned_to_user_id,
+          assigned_to_user_id: payload.followUp.assigned_to_user_id ?? null,
+          assigned_to_role: payload.followUp.assigned_to_role ?? null,
           assigned_by_user_id: currentUserId,
           due_date: payload.followUp.due_date,
           status: "open",
@@ -162,6 +169,7 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
         resident_id: note.resident_id,
         llc_id: note.llc_id ?? null,
         assigned_to_user_id: currentUserId,
+        assigned_to_role: null,
         assigned_by_user_id: currentUserId,
         due_date,
         status: "open",
@@ -219,10 +227,27 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
 
+  // Reassign to a user OR a role. Written directly (not via the reassignFollowUp
+  // RPC) because the assignee is now either/or: we must set one assignee column
+  // and NULL the other to satisfy the note_follow_up_single_assignee constraint,
+  // and record new_assignee_role in the snooze_history "reassigned" event. The
+  // "reassigned" event shape mirrors what note_reassign_follow_up wrote.
   const reassignMutation = useMutation({
-    mutationFn: ({ follow_up_id, new_assignee_user_id }) =>
-      base44.functions.invoke("reassignFollowUp", { follow_up_id, new_assignee_user_id })
-        .then(r => { if (r.data?.error) throw new Error(r.data.error); return r; }),
+    mutationFn: ({ follow_up, assigned_to_user_id, assigned_to_role }) => {
+      const history = Array.isArray(follow_up.snooze_history) ? follow_up.snooze_history : [];
+      const entry = {
+        event_type: "reassigned",
+        new_assignee_user_id: assigned_to_user_id ?? null,
+        new_assignee_role: assigned_to_role ?? null,
+        snoozed_at: new Date().toISOString(),
+        by_user_id: currentUserId,
+      };
+      return base44.entities.NoteFollowUp.update(follow_up.id, {
+        assigned_to_user_id: assigned_to_user_id ?? null,
+        assigned_to_role: assigned_to_role ?? null,
+        snooze_history: [...history, entry],
+      });
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["resident-note-followups", residentId] });
       setReassignState(null);
@@ -320,6 +345,7 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
           residentId={residentId}
           writableTypes={writableTypes}
           users={assignableUsers}
+          roleOptions={roleOptions}
           currentUserId={currentUserId}
           onSubmit={handleSubmit}
           submitting={createMutation.isPending}
@@ -425,11 +451,12 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
       <ReassignModal
         open={!!reassignState}
         onOpenChange={(v) => { if (!v) setReassignState(null); }}
-        noteType={reassignState?.note?.note_type}
         users={assignableUsers}
+        roleOptions={roleOptions}
         currentAssigneeId={reassignState?.followUp?.assigned_to_user_id}
+        currentAssigneeRole={reassignState?.followUp?.assigned_to_role}
         busy={reassignMutation.isPending}
-        onReassign={(newAssignee) => reassignMutation.mutate({ follow_up_id: reassignState.followUp.id, new_assignee_user_id: newAssignee })}
+        onReassign={(target) => reassignMutation.mutate({ follow_up: reassignState.followUp, ...target })}
       />
 
       {/* Pin cap friction */}

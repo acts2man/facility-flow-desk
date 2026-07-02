@@ -2,7 +2,7 @@ import React, { useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, Link } from "react-router-dom";
-import { useAuth } from "@/lib/AuthContext";
+import { useMyOpenFollowUps } from "@/hooks/useFollowUpAssignment";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Bell, ChevronRight, RotateCcw } from "lucide-react";
@@ -34,17 +34,10 @@ function urgency(dueStr, todayStr) {
 
 export default function MyFollowUpsWidget({ showTransfers = false }) {
   const navigate = useNavigate();
-  const { actualUser } = useAuth();
-  const userId = actualUser?.id;
   const today = ptToday();
 
-  const { data: followUps = [] } = useQuery({
-    queryKey: ["my-followups", userId],
-    queryFn: () => base44.entities.NoteFollowUp.filter({ assigned_to_user_id: userId, status: "open" }, "due_date", 200),
-    enabled: !!userId,
-  });
-
-  const activeFollowUps = useMemo(() => followUps.filter(f => !f.deleted_at), [followUps]);
+  // Open follow-ups assigned to me directly OR to any functional role I hold.
+  const { followUps: activeFollowUps } = useMyOpenFollowUps({ limit: 200 });
 
   // Pending intercompany transfers (only when showTransfers). Reuses the EXACT
   // query keys/patterns from IntercompanyTransfers.jsx so the cache is shared.

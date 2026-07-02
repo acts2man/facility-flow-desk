@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo } from "react";
 import { format, addDays } from "date-fns";
 import { Plus, Paperclip, X, Pin } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -6,42 +6,44 @@ import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator,
+  SelectTrigger, SelectValue,
+} from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
 import { NOTE_TYPE_CONFIG } from "./noteTypeConfig";
-import { usersWithReadAccess } from "@/lib/notesAccess";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
-
-const SELF = "__self__";
+import {
+  SELF_ASSIGNEE, roleAssigneeValue, roleOptionLabel, parseAssigneeValue,
+} from "@/lib/followUpAssignment";
 
 /**
  * Note composer. Type chips show only types the current user may WRITE.
  * Follow-up section is collapsible (off by default to keep the common "just jot a
- * note" path one-click). Assignee dropdown only lists users with READ access to
- * the selected note type; defaults to "myself".
+ * note" path one-click). The "Assign to" dropdown has three sections — Myself
+ * (default), People (all users), and Roles (functional roles). A follow-up is
+ * assigned to EITHER a person OR a role, never both.
  */
-export default function NoteComposer({ residentId, writableTypes, users, currentUserId, onSubmit, submitting }) {
+export default function NoteComposer({ residentId, writableTypes, users, roleOptions = [], currentUserId, onSubmit, submitting }) {
   const { toast } = useToast();
   const [noteType, setNoteType] = useState(writableTypes[0] || null);
   const [body, setBody] = useState("");
   const [pinned, setPinned] = useState(false);
   const [followUpOn, setFollowUpOn] = useState(false);
   const [dueDate, setDueDate] = useState(format(addDays(new Date(), 7), "yyyy-MM-dd"));
-  const [assignee, setAssignee] = useState(SELF);
+  const [assignee, setAssignee] = useState(SELF_ASSIGNEE);
   const [attachments, setAttachments] = useState([]);
   const [uploading, setUploading] = useState(false);
 
-  // Users eligible to be assigned a follow-up on the selected note type.
-  const eligibleAssignees = useMemo(
-    () => usersWithReadAccess(users, noteType),
-    [users, noteType]
+  // People — every user (from user_profile), alphabetised by display name,
+  // excluding the current user (who assigns via "Myself").
+  const people = useMemo(
+    () => (users || [])
+      .filter(u => u.id !== currentUserId)
+      .sort((a, b) =>
+        String(a.full_name || a.email || "").localeCompare(String(b.full_name || b.email || ""))),
+    [users, currentUserId]
   );
-
-  // If the chosen assignee loses read access after a type switch, fall back to self.
-  useEffect(() => {
-    if (assignee === SELF) return;
-    if (!eligibleAssignees.some(u => u.id === assignee)) setAssignee(SELF);
-  }, [eligibleAssignees, assignee]);
 
   if (!noteType) {
     return (
@@ -73,7 +75,7 @@ export default function NoteComposer({ residentId, writableTypes, users, current
   const submit = () => {
     if (!body.trim()) return;
     const followUp = followUpOn
-      ? { due_date: dueDate, assigned_to_user_id: assignee === SELF ? currentUserId : assignee }
+      ? { due_date: dueDate, ...parseAssigneeValue(assignee, currentUserId) }
       : null;
     onSubmit({
       note_type: noteType,
@@ -84,7 +86,7 @@ export default function NoteComposer({ residentId, writableTypes, users, current
     });
     // reset
     setBody(""); setPinned(false); setFollowUpOn(false); setAttachments([]);
-    setDueDate(format(addDays(new Date(), 7), "yyyy-MM-dd")); setAssignee(SELF);
+    setDueDate(format(addDays(new Date(), 7), "yyyy-MM-dd")); setAssignee(SELF_ASSIGNEE);
   };
 
   return (
@@ -145,12 +147,35 @@ export default function NoteComposer({ residentId, writableTypes, users, current
               <Select value={assignee} onValueChange={setAssignee}>
                 <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value={SELF}>Myself</SelectItem>
-                  {eligibleAssignees.filter(u => u.id !== currentUserId).map(u => (
-                    <SelectItem key={u.id} value={u.id}>
-                      {u.full_name || u.email} {u.functional_role ? `· ${u.functional_role}` : ""}
-                    </SelectItem>
-                  ))}
+                  <SelectItem value={SELF_ASSIGNEE}>Myself</SelectItem>
+
+                  {people.length > 0 && (
+                    <>
+                      <SelectSeparator />
+                      <SelectGroup>
+                        <SelectLabel>People</SelectLabel>
+                        {people.map(u => (
+                          <SelectItem key={u.id} value={u.id}>
+                            {u.full_name || u.email}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </>
+                  )}
+
+                  {roleOptions.length > 0 && (
+                    <>
+                      <SelectSeparator />
+                      <SelectGroup>
+                        <SelectLabel>Roles</SelectLabel>
+                        {roleOptions.map(role => (
+                          <SelectItem key={role} value={roleAssigneeValue(role)}>
+                            {roleOptionLabel(role)}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </>
+                  )}
                 </SelectContent>
               </Select>
             </div>
