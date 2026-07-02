@@ -20,7 +20,7 @@ import {
   Plus, RefreshCw, Search, ShieldAlert, AlertCircle, Ban, ChevronDown,
   Link2, CheckCircle2, AlertTriangle, ArrowRight,
 } from "lucide-react";
-import { findCheckClearingMatches, clearCheck } from "@/lib/checkClearingMatch";
+import { findCheckClearingMatches, clearCheck, findNullCheckCandidates, stampAndClear } from "@/lib/checkClearingMatch";
 
 const STATUS_LABEL = {
   outstanding: "Outstanding",
@@ -429,6 +429,7 @@ function SuggestedClearsPanel({ vendorById, bankAccountById }) {
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ["check-clearing-matches"] });
     qc.invalidateQueries({ queryKey: ["check-register-all"] });
+    qc.invalidateQueries({ queryKey: ["null-check-candidates"] });
   };
 
   const handleClear = async (entryId, txId) => {
@@ -470,6 +471,7 @@ function SuggestedClearsPanel({ vendorById, bankAccountById }) {
   };
 
   return (
+    <div className="space-y-4">
     <Card>
       <CardHeader className="flex flex-row items-center justify-between">
         <div>
@@ -577,6 +579,205 @@ function SuggestedClearsPanel({ vendorById, bankAccountById }) {
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             Some debits match more than one outstanding check (same account, number, and amount). Confirm those individually — they're excluded from "Clear all exact".
           </div>
+        )}
+      </CardContent>
+    </Card>
+
+    <NullCheckDebitsPanel
+      vendorById={vendorById}
+      bankAccountById={bankAccountById}
+      invalidate={invalidate}
+    />
+    </div>
+  );
+}
+
+/**
+ * Unmatched CHECK debits — imported bank rows labeled "CHECK" that carry NO
+ * check_number, so findCheckClearingMatches can never join them. Per row we show
+ * a dropdown of candidate outstanding checks (same LLC + amount, within the date
+ * window from findNullCheckCandidates). Picking one stamps the number onto the
+ * bank row and clears the check (stampAndClear). Bulk "Auto-pair all exact" only
+ * touches rows in a clean equal-count (LLC, amount) group.
+ */
+function NullCheckDebitsPanel({ vendorById, bankAccountById, invalidate }) {
+  const { toast } = useToast();
+  const [selected, setSelected] = useState({}); // bankRowId -> chosen check id
+  const [pairingId, setPairingId] = useState(null);
+  const [bulkRunning, setBulkRunning] = useState(false);
+
+  const { data: items = [], isLoading, refetch } = useQuery({
+    queryKey: ["null-check-candidates"],
+    queryFn: findNullCheckCandidates,
+  });
+
+  const exactCount = useMemo(() => items.filter(i => i.group_exact).length, [items]);
+
+  // Effective selection for a row: explicit pick, else auto-select when there's
+  // exactly one candidate.
+  const chosenIdFor = (item) => {
+    const explicit = selected[item.bank_transaction.id];
+    if (explicit) return explicit;
+    return item.candidates.length === 1 ? item.candidates[0].id : "";
+  };
+
+  const handlePair = async (item, checkId) => {
+    const check = item.candidates.find(c => c.id === checkId);
+    if (!check) return;
+    setPairingId(item.bank_transaction.id);
+    try {
+      const res = await stampAndClear(item.bank_transaction.id, check.id, check.check_number);
+      if (res.ok) {
+        toast({ title: `Paired to check #${check.check_number}` });
+      } else if (res.error === "bank_row_not_eligible") {
+        toast({ title: "Bank row no longer eligible", description: "Refreshing.", variant: "destructive" });
+      } else if (res.stamped) {
+        toast({ title: "Stamped but not cleared", description: "A rescan will pair it.", variant: "destructive" });
+      } else {
+        toast({ title: "Pair failed", description: res.error, variant: "destructive" });
+      }
+    } catch (err) {
+      toast({ title: "Pair failed", description: err.message, variant: "destructive" });
+    } finally {
+      setPairingId(null);
+      invalidate();
+    }
+  };
+
+  const handleAutoPairExact = async () => {
+    const exactItems = items.filter(i => i.group_exact);
+    if (exactItems.length === 0) return;
+    setBulkRunning(true);
+    // Identical-amount checks within one LLC are interchangeable, so assign
+    // greedily. Track consumed check ids so no outstanding check is used twice.
+    const consumed = new Set();
+    let paired = 0;
+    try {
+      for (const it of exactItems) {
+        const cand = it.candidates.find(c => !consumed.has(c.id));
+        if (!cand) continue;
+        const res = await stampAndClear(it.bank_transaction.id, cand.id, cand.check_number).catch(() => ({ ok: false }));
+        if (res.ok) { consumed.add(cand.id); paired += 1; }
+      }
+      toast({ title: `Paired and cleared ${paired} check${paired === 1 ? "" : "es"}` });
+    } finally {
+      setBulkRunning(false);
+      invalidate();
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between">
+        <div>
+          <CardTitle className="text-base flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4" /> Unmatched CHECK debits — needs a check number
+          </CardTitle>
+          <p className="text-xs text-muted-foreground mt-1">
+            Imported bank rows labeled CHECK with no number. Pick which outstanding check each one is, or auto-pair identical ones.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => refetch()} className="gap-1.5">
+            <RefreshCw className="w-3.5 h-3.5" /> Rescan
+          </Button>
+          <Button
+            size="sm"
+            onClick={handleAutoPairExact}
+            disabled={exactCount === 0 || bulkRunning}
+            className="gap-1.5"
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            {bulkRunning ? "Pairing…" : `Auto-pair all exact (${exactCount})`}
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent className="p-0">
+        {items.length === 0 ? (
+          <div className="text-center py-12 text-sm text-muted-foreground">
+            <AlertCircle className="w-6 h-6 mx-auto mb-2 opacity-50" />
+            {isLoading ? "Scanning…" : "No unmatched CHECK debits without a number right now."}
+          </div>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Bank debit</TableHead>
+                <TableHead className="text-right">Amount</TableHead>
+                <TableHead>Bank Account</TableHead>
+                <TableHead>Which check?</TableHead>
+                <TableHead>Group</TableHead>
+                <TableHead className="w-28" />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {items.map((item) => {
+                const bt = item.bank_transaction;
+                const b = bankAccountById[bt.bank_account_id];
+                const busy = pairingId === bt.id;
+                const chosenId = chosenIdFor(item);
+                const hasCandidates = item.candidates.length > 0;
+                return (
+                  <TableRow key={bt.id}>
+                    <TableCell className="text-sm">
+                      <div className="font-medium">
+                        {bt.transaction_date ? format(parseISO(bt.transaction_date), "MMM d, yyyy") : "—"}
+                      </div>
+                      <div className="text-xs text-muted-foreground max-w-xs truncate">
+                        {bt.description || "CHECK"}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right text-sm">{fmtMoney(Math.abs(bt.amount))}</TableCell>
+                    <TableCell className="text-xs">
+                      {b ? <>{b.account_name} {b.last_four ? <span className="font-mono text-muted-foreground">••{b.last_four}</span> : null}</> : "—"}
+                    </TableCell>
+                    <TableCell className="min-w-[240px]">
+                      {hasCandidates ? (
+                        <Select
+                          value={chosenId || undefined}
+                          onValueChange={(v) => setSelected(prev => ({ ...prev, [bt.id]: v }))}
+                          disabled={busy || bulkRunning}
+                        >
+                          <SelectTrigger className="w-full"><SelectValue placeholder="Select check…" /></SelectTrigger>
+                          <SelectContent>
+                            {item.candidates.map(c => (
+                              <SelectItem key={c.id} value={c.id}>
+                                #{c.check_number} · {vendorById[c.vendor_id]?.display_name || "—"} · {c.check_date ? format(parseISO(c.check_date), "MMM d, yyyy") : "—"}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">No matching outstanding check</span>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      {item.group_exact ? (
+                        <Badge variant="outline" className="text-[10px] bg-emerald-50 text-emerald-700 border-emerald-200 gap-1">
+                          <CheckCircle2 className="w-3 h-3" /> Exact
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" className="text-[10px] bg-amber-50 text-amber-700 border-amber-200 gap-1">
+                          <AlertTriangle className="w-3 h-3" /> Pick
+                        </Badge>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      {hasCandidates && (
+                        <Button
+                          size="sm"
+                          disabled={busy || bulkRunning || !chosenId}
+                          onClick={() => handlePair(item, chosenId)}
+                        >
+                          {busy ? "Pairing…" : "Pair & clear"}
+                        </Button>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
         )}
       </CardContent>
     </Card>

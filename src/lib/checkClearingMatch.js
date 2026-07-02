@@ -25,9 +25,25 @@
 
 import { base44 } from "@/api/base44Client";
 
+/**
+ * Date window (days) for pairing a null-check# bank debit to an outstanding
+ * check. Checks can clear a few days before or after their written date, so we
+ * accept either direction. Tune here — it's the single knob for the null-check#
+ * candidate search (findNullCheckCandidates).
+ */
+const NULL_CHECK_DATE_WINDOW_DAYS = 30;
+
 /** Absolute amount rounded to cents — the only safe way to compare money here. */
 function amountKey(n) {
   return Math.abs(Number(n) || 0).toFixed(2);
+}
+
+/** Days between two YYYY-MM-DD dates, absolute. Returns Infinity if unparseable. */
+function daysApart(a, b) {
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (Number.isNaN(ta) || Number.isNaN(tb)) return Infinity;
+  return Math.abs(ta - tb) / 86400000;
 }
 
 /**
@@ -122,6 +138,122 @@ export async function findCheckClearingMatches() {
         ? "exact"
         : "ambiguous",
   }));
+}
+
+/**
+ * Second matching pass — for imported bank rows labeled "CHECK" that carry NO
+ * check_number and therefore can never join in findCheckClearingMatches (which
+ * requires the number). Instead of a number join, we surface, per unmatched
+ * bank debit, a CANDIDATE LIST of outstanding checks from the SAME LLC + SAME
+ * amount within NULL_CHECK_DATE_WINDOW_DAYS. A human picks which check the row
+ * is; the pick stamps the number and clears it (see stampAndClear).
+ *
+ * Eligible bank rows (filtered in JS, mirroring findCheckClearingMatches):
+ *   - isOutflow(bt) (debit, honoring direction then sign)
+ *   - check_number null or blank
+ *   - status === 'pending_coding'  (never coded/reconciled rows)
+ *   - description matches /check/i
+ *
+ * Candidate checks: CheckRegister status='outstanding', matched_bank_transaction_id
+ * IS NULL, same llc_id, amountKey equal, |check_date - transaction_date| <= window.
+ *
+ * group_exact marks rows in a CLEAN EQUAL-COUNT (llc_id, amountKey) group — the
+ * distinct unmatched bank rows equal the distinct candidate checks in that group.
+ * Only such rows are eligible for the bulk "Auto-pair all exact" action, since
+ * identical-amount checks within one LLC are interchangeable and any 1:1
+ * assignment inside a clean group is valid.
+ *
+ * @returns {Promise<Array<{bank_transaction: object, candidates: object[], group_exact: boolean, group_key: string}>>}
+ */
+export async function findNullCheckCandidates() {
+  const [btRows, outstanding] = await Promise.all([
+    base44.entities.BankTransaction
+      .filter({ status: "pending_coding" }, "-transaction_date", 5000)
+      .catch(() => []),
+    base44.entities.CheckRegister
+      .filter({ status: "outstanding", matched_bank_transaction_id: null }, "-check_date", 5000)
+      .catch(() => []),
+  ]);
+
+  const unmatchedDebits = (btRows || []).filter(
+    (bt) =>
+      bt &&
+      isOutflow(bt) &&
+      trimStr(bt.check_number) === "" &&
+      bt.status === "pending_coding" &&
+      /check/i.test(bt.description || ""),
+  );
+  if (!unmatchedDebits.length) return [];
+
+  const checks = outstanding || [];
+
+  // Build each row's candidate list.
+  const items = unmatchedDebits.map((bt) => {
+    const candidates = checks.filter(
+      (c) =>
+        c &&
+        c.llc_id === bt.llc_id &&
+        amountKey(c.amount) === amountKey(bt.amount) &&
+        daysApart(c.check_date, bt.transaction_date) <= NULL_CHECK_DATE_WINDOW_DAYS,
+    );
+    return {
+      bank_transaction: bt,
+      candidates,
+      group_key: `${bt.llc_id}|${amountKey(bt.amount)}`,
+    };
+  });
+
+  // Per (llc_id, amountKey) group: clean equal-count means the distinct bank
+  // rows equal the distinct candidate checks. Only then is bulk auto-pair safe.
+  const rowsByGroup = new Map(); // group_key -> Set(bank row ids)
+  const checksByGroup = new Map(); // group_key -> Set(check ids)
+  for (const it of items) {
+    if (!rowsByGroup.has(it.group_key)) rowsByGroup.set(it.group_key, new Set());
+    rowsByGroup.get(it.group_key).add(it.bank_transaction.id);
+    if (!checksByGroup.has(it.group_key)) checksByGroup.set(it.group_key, new Set());
+    for (const c of it.candidates) checksByGroup.get(it.group_key).add(c.id);
+  }
+
+  return items.map((it) => {
+    const rowCount = rowsByGroup.get(it.group_key)?.size || 0;
+    const checkCount = checksByGroup.get(it.group_key)?.size || 0;
+    return {
+      ...it,
+      group_exact: rowCount > 0 && rowCount === checkCount,
+    };
+  });
+}
+
+/**
+ * Pair a null-check# bank debit to a chosen outstanding check: STAMP the number
+ * onto the bank row, then run the existing status-only clear.
+ *
+ * Guards: re-reads the bank row fresh and refuses unless it is still an outflow,
+ * still carries no check_number, and is still 'pending_coding' — so we never
+ * overwrite an existing number and never touch coded/reconciled rows. If the
+ * stamp succeeds but clearCheck then fails, we report the error but leave the
+ * stamp in place: the row now has a number and a later rescan will pair it
+ * through the normal matcher (self-healing).
+ *
+ * @returns {Promise<{ok: boolean, error?: string, stamped?: boolean}>}
+ */
+export async function stampAndClear(bankRowId, entryId, chosenNumber) {
+  if (!bankRowId || !entryId || chosenNumber == null || String(chosenNumber).trim() === "") {
+    return { ok: false, error: "missing_args" };
+  }
+
+  const btRows = await base44.entities.BankTransaction.filter({ id: bankRowId }, "", 1).catch(() => []);
+  const bt = btRows[0];
+  if (!bt) return { ok: false, error: "bank_row_not_found" };
+  if (!isOutflow(bt) || trimStr(bt.check_number) !== "" || bt.status !== "pending_coding") {
+    return { ok: false, error: "bank_row_not_eligible" };
+  }
+
+  await base44.entities.BankTransaction.update(bankRowId, { check_number: String(chosenNumber).trim() });
+
+  const res = await clearCheck(entryId, bankRowId);
+  if (!res.ok) return { ...res, stamped: true };
+  return { ok: true, stamped: true };
 }
 
 /**
