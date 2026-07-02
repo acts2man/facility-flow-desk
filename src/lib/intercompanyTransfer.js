@@ -3,6 +3,12 @@ import { format } from "date-fns";
 import { applyPaymentsToInvoice } from "@/lib/autoApplyFunds";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { syncCollectionBalanceFromInvoices } from "@/lib/syncCollectionBalanceFromInvoices";
+import {
+  AMOUNT_CAP_EPSILON,
+  parseTransferAmount,
+  invoiceBalanceCap,
+  isTransferOverCap,
+} from "@/lib/intercompanyTransferCap";
 
 /**
  * Intercompany Transfer (ICT) state machine + atomic actions.
@@ -27,6 +33,9 @@ const HOLD_REASON = "funds_in_transit_intercompany";
 
 const fmtAmount = (n) => `$${Number(n || 0).toFixed(2)}`;
 
+// Re-export the pure entry-cap helpers so existing importers keep working.
+export { AMOUNT_CAP_EPSILON, parseTransferAmount, invoiceBalanceCap, isTransferOverCap };
+
 async function fetchOne(entity, id) {
   if (!id) return null;
   const rows = await base44.entities[entity].filter({ id });
@@ -48,6 +57,20 @@ export async function createIntercompanyTransfer({
 }) {
   if (!invoice?.id) throw new Error("A target invoice is required.");
   if (!toLlcId) throw new Error("A receiving (to) LLC is required.");
+
+  // Entry-cap backstop (same rule as edit) — re-read the invoice fresh and block
+  // over-cap / zero-or-negative amounts independent of the dialog's UI gate.
+  const freshInvoice = await fetchOne("AccountingInvoice", invoice.id);
+  const cap = invoiceBalanceCap(freshInvoice);
+  if (cap == null) {
+    throw new Error("Could not read the target invoice's balance. Reopen and try again.");
+  }
+  if (parseTransferAmount(amount) <= 0) {
+    throw new Error("Amount must be greater than zero.");
+  }
+  if (isTransferOverCap(amount, freshInvoice)) {
+    throw new Error(`Amount ${fmtAmount(amount)} exceeds the invoice's open balance (${fmtAmount(cap)}).`);
+  }
 
   const user = await resolveCurrentActor(base44);
   const actor = displayActor(user);
@@ -114,6 +137,21 @@ export async function updateIntercompanyTransfer({
   }
   if (!invoice?.id) throw new Error("A target invoice is required.");
   if (!toLlcId) throw new Error("A receiving (to) LLC is required.");
+
+  // Entry-cap backstop — re-read the target invoice fresh (read-only) so the cap
+  // is the invoice's CURRENT open balance, independent of whatever the dialog
+  // passed. Blocks over-cap and zero/negative even if the UI gate is bypassed.
+  const freshInvoice = await fetchOne("AccountingInvoice", invoice.id);
+  const cap = invoiceBalanceCap(freshInvoice);
+  if (cap == null) {
+    throw new Error("Could not read the target invoice's balance. Reopen the transfer and try again.");
+  }
+  if (parseTransferAmount(amount) <= 0) {
+    throw new Error("Amount must be greater than zero.");
+  }
+  if (isTransferOverCap(amount, freshInvoice)) {
+    throw new Error(`Amount ${fmtAmount(amount)} exceeds the invoice's open balance (${fmtAmount(cap)}).`);
+  }
 
   const user = await resolveCurrentActor(base44);
   const performedBy = actor || displayActor(user);

@@ -12,6 +12,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { Loader2, ArrowLeftRight, AlertCircle } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { createIntercompanyTransfer, updateIntercompanyTransfer } from "@/lib/intercompanyTransfer";
+import { invoiceBalanceCap, isTransferOverCap, parseTransferAmount } from "@/lib/intercompanyTransferCap";
 
 /**
  * IntercompanyTransferDialog — records (create) or amends (edit) a cross-LLC
@@ -107,6 +108,19 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
     enabled: open && !!toLlcId,
   });
 
+  // EDIT — authoritative fetch of the currently-linked invoice by id (read-only).
+  // Guarantees the entry-cap is the invoice's CURRENT open balance the moment the
+  // prefilled dialog opens, even if that invoice isn't in the To-LLC list above
+  // (older than the 500-row window, or since paid/closed). The cap must never be
+  // inferred from the transfer amount.
+  const { data: linkedInvoiceRows = [] } = useQuery({
+    queryKey: ["accounting-invoice", "by-id", editTarget?.invoice_id],
+    queryFn: () => base44.entities.AccountingInvoice.filter({ id: editTarget.invoice_id }),
+    staleTime: 30000,
+    enabled: open && isEdit && !!editTarget?.invoice_id,
+  });
+  const linkedInvoice = linkedInvoiceRows[0] || null;
+
   // All eligible open invoices at the To-LLC (any resident).
   const llcOpenInvoices = useMemo(() => {
     return llcInvoices.filter(inv =>
@@ -151,15 +165,18 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
   }, [llcOpenInvoices, residentId]);
 
   // In edit mode, never silently drop the pre-filled invoice: if it isn't in the
-  // eligible set, surface it anyway so the operator still sees what's set.
+  // eligible set, surface it anyway so the operator still sees what's set. The
+  // pinned option carries the invoice's REAL balance (from the To-LLC list or the
+  // by-id fetch) — NEVER the transfer amount. If neither has resolved yet, balance
+  // is left null (unknown) so the cap gate blocks a save until it is known.
   const invoiceOptions = useMemo(() => {
     const opts = [...eligibleInvoices];
     if (isEdit && invoiceId && !opts.some(i => i.id === invoiceId)) {
-      const found = llcInvoices.find(i => i.id === invoiceId);
-      opts.unshift(found || { id: invoiceId, number: null, balance: editTarget?.amount ?? 0 });
+      const pinned = llcInvoices.find(i => i.id === invoiceId) || linkedInvoice;
+      opts.unshift(pinned || { id: invoiceId, number: null, balance: null });
     }
     return opts;
-  }, [eligibleInvoices, isEdit, invoiceId, llcInvoices, editTarget]);
+  }, [eligibleInvoices, isEdit, invoiceId, llcInvoices, linkedInvoice]);
 
   const selectedInvoice = useMemo(
     () => invoiceOptions.find(i => i.id === invoiceId) || null,
@@ -219,15 +236,21 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
   const invoiceLabel = (inv) =>
     `${inv.number || (inv.id || "").slice(0, 8)} · ${fmtPeriod(inv)} · $${Number(inv.balance || 0).toFixed(2)}`;
 
-  const parsedAmount = parseFloat(amount) || 0;
-  // Entry cap: a transfer can never apply more than the target invoice's current
-  // open balance. Epsilon guards float rounding. Applies to BOTH create and edit.
-  const invoiceBalance = selectedInvoice ? Number(selectedInvoice.balance || 0) : null;
-  const overCap = invoiceBalance != null && parsedAmount > invoiceBalance + 0.005;
+  const parsedAmount = parseTransferAmount(amount);
+  // Entry cap: a transfer can never apply more than the target invoice's CURRENT
+  // open balance. The cap is derived from the selected invoice via shared pure
+  // helpers (same logic the mutation backstop + unit tests use). Applies to BOTH
+  // create and edit. `invoiceBalance == null` means the balance isn't known yet —
+  // Save stays disabled until it resolves, so an unverifiable cap can't leak a
+  // save through.
+  const invoiceBalance = invoiceBalanceCap(selectedInvoice);
+  const capKnown = invoiceBalance != null;
+  const overCap = isTransferOverCap(amount, selectedInvoice);
   const canSubmit =
     !!toLlcId &&
     !!residentId &&
     !!selectedInvoice &&
+    capKnown &&
     parsedAmount > 0 &&
     !overCap &&
     !!expectedBy &&
@@ -240,6 +263,9 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
       }
       if (parsedAmount <= 0) {
         throw new Error("Amount must be greater than zero.");
+      }
+      if (!capKnown) {
+        throw new Error("The invoice balance isn't loaded yet — wait a moment and try again.");
       }
       if (overCap) {
         throw new Error(`Amount can't exceed the invoice balance ($${invoiceBalance.toFixed(2)}).`);
@@ -308,16 +334,24 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
         <div className="space-y-4">
           {/* From / To LLC — LOCKED on edit (changing an LLC is cancel-and-recreate). */}
           {isEdit ? (
+            // Locked in edit mode — plain read-only text, never an interactive
+            // control. Changing an LLC is cancel-and-recreate, not an edit.
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label>From LLC (paid)</Label>
-                <div className="mt-1.5 px-3 py-2 rounded-md border bg-muted/40 text-sm font-medium">
+                <div
+                  aria-readonly="true"
+                  className="mt-1.5 px-3 py-2 rounded-md border bg-muted/40 text-sm font-medium text-muted-foreground"
+                >
                   {llcLabel(fromLlcId) || "—"}
                 </div>
               </div>
               <div>
                 <Label>To LLC (owes)</Label>
-                <div className="mt-1.5 px-3 py-2 rounded-md border bg-muted/40 text-sm font-medium">
+                <div
+                  aria-readonly="true"
+                  className="mt-1.5 px-3 py-2 rounded-md border bg-muted/40 text-sm font-medium text-muted-foreground"
+                >
                   {llcLabel(toLlcId) || "—"}
                 </div>
               </div>
@@ -423,7 +457,7 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
                   type="number"
                   step="0.01"
                   min="0.01"
-                  max={invoiceBalance != null ? invoiceBalance : undefined}
+                  max={capKnown ? invoiceBalance : undefined}
                   value={amount}
                   onChange={e => setAmount(e.target.value)}
                   placeholder="0.00"
@@ -431,7 +465,9 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
                 />
               </div>
               {selectedInvoice && (
-                overCap ? (
+                !capKnown ? (
+                  <p className="mt-1 text-xs text-muted-foreground">Loading invoice balance…</p>
+                ) : overCap ? (
                   <p className="mt-1 text-xs text-red-600 flex items-center gap-1.5">
                     <AlertCircle className="w-3.5 h-3.5" />
                     Amount can't exceed the invoice balance (${invoiceBalance.toFixed(2)}).
