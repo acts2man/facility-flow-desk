@@ -459,7 +459,6 @@ const TAB_ACCESS_PATHS = {
     "/finance-gl",
     "/finance-reports",
     "/mastercare-outstanding",
-    "/intercompany-transfers-report",
     "/finance-export",
     "/finance-dashboard",
     "/finance-alerts",
