@@ -21,6 +21,7 @@ function ProfitBadge({ profit }) {
 export default function ProfitabilityReport() {
   const [month, setMonth] = useState(format(new Date(), "yyyy-MM"));
   const [view, setView] = useState("facility"); // "facility" | "llc"
+  const [selectedLlcId, setSelectedLlcId] = useState("all"); // "all" | LLC canonical llc_id
 
   const { data: invoices = [] } = useQuery({
     queryKey: ["accounting-invoices", "profitability"],
@@ -144,7 +145,15 @@ export default function ProfitabilityReport() {
       .sort((a, b) => b.profit - a.profit);
   }, [llcs, monthRevenue, monthOtherIncome, monthExpenses, txMap]);
 
-  const rows = view === "facility" ? facilityData : llcData;
+  // Display-scope filter only — no math change. When a specific LLC is selected,
+  // narrow the rows to that LLC (facility rows carry llc_id; llc rows are matched
+  // on llc_id, with entity id as a fallback mirroring the llcData match idiom).
+  // Totals (below) and chartData already reduce over `rows`, so they inherit the
+  // scope automatically — do NOT reduce totals over facilityData/llcData directly.
+  const baseRows = view === "facility" ? facilityData : llcData;
+  const rows = selectedLlcId === "all"
+    ? baseRows
+    : baseRows.filter(r => r.llc_id === selectedLlcId || r.id === selectedLlcId);
   const totalRevenue = rows.reduce((s, r) => s + r.revenue, 0);
   const totalOtherIncome = rows.reduce((s, r) => s + r.otherIncome, 0);
   const totalExpenses = rows.reduce((s, r) => s + r.expenses, 0);
@@ -184,6 +193,18 @@ export default function ProfitabilityReport() {
           <SelectContent>
             <SelectItem value="facility">By Facility</SelectItem>
             <SelectItem value="llc">By LLC</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select value={selectedLlcId} onValueChange={setSelectedLlcId}>
+          <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All LLCs</SelectItem>
+            {[...llcs]
+              .filter(l => l.llc_id)
+              .sort((a, b) => (a.name || a.llc_id).localeCompare(b.name || b.llc_id))
+              .map(l => (
+                <SelectItem key={l.id} value={l.llc_id}>{l.name || l.llc_id}</SelectItem>
+              ))}
           </SelectContent>
         </Select>
       </div>
