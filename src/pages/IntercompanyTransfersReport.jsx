@@ -1,0 +1,415 @@
+import React, { useState, useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { base44 } from "@/api/base44Client";
+import { format, parseISO, startOfYear } from "date-fns";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { ArrowLeftRight, Download, Search } from "lucide-react";
+import { exportCSV } from "@/lib/reportExporters";
+
+// ── Intercompany Transfer Report ─────────────────────────────────────────────
+// Read-only operational / audit view of cross-LLC cash movement. Transfers are
+// invisible to P&L by construction; this report answers "what did misdirected
+// payments cost us in moved money." No writes anywhere.
+
+const STATUSES = ["pending", "in_transit", "confirmed", "canceled"];
+const DEFAULT_STATUSES = ["pending", "in_transit", "confirmed"]; // all EXCEPT canceled
+
+const STATUS_LABEL = {
+  pending: "Pending",
+  in_transit: "In Transit",
+  confirmed: "Confirmed",
+  canceled: "Canceled",
+};
+const STATUS_BADGE = {
+  pending: "bg-amber-100 text-amber-700",
+  in_transit: "bg-blue-100 text-blue-700",
+  confirmed: "bg-emerald-100 text-emerald-700",
+  canceled: "bg-slate-200 text-slate-600",
+};
+
+const fmt = (n) => `$${Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const fmtDate = (d) => { try { return d ? format(parseISO(d), "MMM d, yyyy") : "—"; } catch { return d || "—"; } };
+const dateOnly = (ts) => (ts ? String(ts).slice(0, 10) : ""); // ISO timestamp or date → yyyy-MM-dd
+
+export default function IntercompanyTransfersReport() {
+  const yearStart = format(startOfYear(new Date()), "yyyy-MM-dd");
+  const today = format(new Date(), "yyyy-MM-dd");
+
+  const [dateFrom, setDateFrom] = useState(yearStart);
+  const [dateTo, setDateTo] = useState(today);
+  const [dateBasis, setDateBasis] = useState("created"); // "created" | "confirmed"
+  const [fromLlc, setFromLlc] = useState("all");
+  const [toLlc, setToLlc] = useState("all");
+  const [statuses, setStatuses] = useState(DEFAULT_STATUSES);
+  const [reasonSearch, setReasonSearch] = useState("");
+
+  // Small data volume — fetch once, filter client-side.
+  const { data: transfers = [], isLoading } = useQuery({
+    queryKey: ["intercompany-transfers", "report"],
+    queryFn: () => base44.entities.IntercompanyTransfer.list("-created_at", 1000),
+    staleTime: 30000,
+  });
+  const { data: llcs = [] } = useQuery({
+    queryKey: ["llcs", "all"],
+    queryFn: () => base44.entities.LLC.list("name", 500),
+    staleTime: 60000,
+  });
+  const { data: residents = [] } = useQuery({
+    queryKey: ["residents", "ict-report-names"],
+    queryFn: () => base44.entities.Resident.list("last_name", 2000),
+    staleTime: 60000,
+  });
+  const { data: invoices = [] } = useQuery({
+    queryKey: ["accounting-invoices", "ict-report"],
+    queryFn: () => base44.entities.AccountingInvoice.list("-date", 5000),
+    staleTime: 60000,
+  });
+
+  // Batched lookups (id/code → display), not per-row queries.
+  const llcName = useMemo(() => {
+    const m = {};
+    for (const l of llcs) m[l.llc_id] = l.name || l.llc_id;
+    return (code) => m[code] || code || "—";
+  }, [llcs]);
+  const residentName = useMemo(() => {
+    const m = {};
+    for (const r of residents) m[r.id] = `${r.first_name || ""} ${r.last_name || ""}`.trim() || r.id;
+    return (id) => m[id] || "—";
+  }, [residents]);
+  const invoiceNumber = useMemo(() => {
+    const m = {};
+    for (const inv of invoices) m[inv.id] = inv.invoice_number || "";
+    return (id) => (id ? (m[id] || "—") : "—");
+  }, [invoices]);
+
+  // LLC codes actually present on transfers, plus any known LLCs, for the selects.
+  const llcOptions = useMemo(() => {
+    const codes = new Set();
+    for (const t of transfers) {
+      if (t.from_llc_id) codes.add(t.from_llc_id);
+      if (t.to_llc_id) codes.add(t.to_llc_id);
+    }
+    for (const l of llcs) if (l.llc_id) codes.add(l.llc_id);
+    return Array.from(codes).sort((a, b) => llcName(a).localeCompare(llcName(b)));
+  }, [transfers, llcs, llcName]);
+
+  const toggleStatus = (s) => {
+    setStatuses(prev => prev.includes(s) ? prev.filter(x => x !== s) : [...prev, s]);
+  };
+
+  const filtered = useMemo(() => {
+    const needle = reasonSearch.trim().toLowerCase();
+    return transfers
+      .filter(t => {
+        // Date basis
+        const basisTs = dateBasis === "confirmed" ? t.confirmed_at : t.created_at;
+        if (dateBasis === "confirmed" && !t.confirmed_at) return false; // exclude null confirmed
+        const d = dateOnly(basisTs);
+        if (dateFrom && d && d < dateFrom) return false;
+        if (dateTo && d && d > dateTo) return false;
+        if (!d) return false;
+        // LLC filters (from_llc_id / to_llc_id store the LLC.llc_id code)
+        if (fromLlc !== "all" && t.from_llc_id !== fromLlc) return false;
+        if (toLlc !== "all" && t.to_llc_id !== toLlc) return false;
+        // Status
+        if (!statuses.includes(t.status)) return false;
+        // Reason / reference substring
+        if (needle) {
+          const hay = `${t.reason || ""} ${t.reference || ""}`.toLowerCase();
+          if (!hay.includes(needle)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+  }, [transfers, dateBasis, dateFrom, dateTo, fromLlc, toLlc, statuses, reasonSearch]);
+
+  // ── Totals ──────────────────────────────────────────────────────────────────
+  const totalAmount = useMemo(() => filtered.reduce((s, t) => s + Number(t.amount || 0), 0), [filtered]);
+
+  const statusSubtotals = useMemo(() => {
+    const acc = {};
+    for (const s of STATUSES) acc[s] = { count: 0, amount: 0 };
+    for (const t of filtered) {
+      if (!acc[t.status]) acc[t.status] = { count: 0, amount: 0 };
+      acc[t.status].count += 1;
+      acc[t.status].amount += Number(t.amount || 0);
+    }
+    return acc;
+  }, [filtered]);
+
+  // Show pending/in_transit/confirmed always; canceled only when included by the filter.
+  const visibleSubtotalStatuses = useMemo(
+    () => STATUSES.filter(s => s !== "canceled" || statuses.includes("canceled")),
+    [statuses]
+  );
+
+  const pairBreakdown = useMemo(() => {
+    const m = {};
+    for (const t of filtered) {
+      const key = `${t.from_llc_id || ""}→${t.to_llc_id || ""}`;
+      if (!m[key]) m[key] = { from: t.from_llc_id, to: t.to_llc_id, count: 0, amount: 0 };
+      m[key].count += 1;
+      m[key].amount += Number(t.amount || 0);
+    }
+    return Object.values(m).sort((a, b) => b.amount - a.amount);
+  }, [filtered]);
+
+  const handleExport = () => {
+    exportCSV({
+      filename: `intercompany-transfers-${today}`,
+      headers: [
+        "Created", "From LLC", "To LLC", "Resident", "Invoice #", "Amount", "Status",
+        "Transfer Started", "Confirmed", "Expected By", "Reference", "Reason", "Created By",
+      ],
+      rows: filtered.map(t => [
+        fmtDate(t.created_at),
+        llcName(t.from_llc_id),
+        llcName(t.to_llc_id),
+        residentName(t.resident_id),
+        invoiceNumber(t.invoice_id),
+        Number(t.amount || 0).toFixed(2),
+        STATUS_LABEL[t.status] || t.status || "",
+        fmtDate(t.transfer_started_date),
+        fmtDate(t.confirmed_at),
+        fmtDate(t.expected_by),
+        t.reference || "",
+        t.reason || "",
+        t.created_by_email || "",
+      ]),
+    });
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
+            <ArrowLeftRight className="w-6 h-6 text-indigo-600" /> Intercompany Transfer Report
+          </h1>
+          <p className="text-sm text-gray-500 mt-1">
+            Audit view of cross-LLC cash movement. Transfers are invisible to P&amp;L — this shows what misdirected payments cost in moved money.
+          </p>
+        </div>
+        <Button onClick={handleExport} className="gap-2" disabled={filtered.length === 0}>
+          <Download className="w-4 h-4" /> Export CSV
+        </Button>
+      </div>
+
+      {/* ── Filters ──────────────────────────────────────────────────────────── */}
+      <Card>
+        <CardContent className="p-4 space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div>
+              <label className="text-xs font-medium text-gray-500 mb-1 block">From date</label>
+              <Input type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)} />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-gray-500 mb-1 block">To date</label>
+              <Input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)} />
+            </div>
+            <div>
+              <label className="text-xs font-medium text-gray-500 mb-1 block">Date basis</label>
+              <div className="flex gap-1">
+                {[["created", "Created"], ["confirmed", "Confirmed"]].map(([val, label]) => (
+                  <Button
+                    key={val}
+                    type="button"
+                    variant="outline"
+                    onClick={() => setDateBasis(val)}
+                    className={`flex-1 text-sm ${dateBasis === val ? "bg-indigo-50 border-indigo-300 text-indigo-700" : ""}`}
+                  >
+                    {label}
+                  </Button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <label className="text-xs font-medium text-gray-500 mb-1 block">Reason / reference</label>
+              <div className="relative">
+                <Search className="w-4 h-4 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <Input
+                  value={reasonSearch}
+                  onChange={e => setReasonSearch(e.target.value)}
+                  placeholder="Search reason or reference…"
+                  className="pl-8"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="text-xs font-medium text-gray-500 mb-1 block">From LLC</label>
+              <Select value={fromLlc} onValueChange={setFromLlc}>
+                <SelectTrigger><SelectValue placeholder="All" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All LLCs</SelectItem>
+                  {llcOptions.map(code => (
+                    <SelectItem key={code} value={code}>{llcName(code)}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <label className="text-xs font-medium text-gray-500 mb-1 block">To LLC</label>
+              <Select value={toLlc} onValueChange={setToLlc}>
+                <SelectTrigger><SelectValue placeholder="All" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All LLCs</SelectItem>
+                  {llcOptions.map(code => (
+                    <SelectItem key={code} value={code}>{llcName(code)}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="lg:col-span-2">
+              <label className="text-xs font-medium text-gray-500 mb-1 block">Status</label>
+              <div className="flex flex-wrap gap-2 pt-1">
+                {STATUSES.map(s => {
+                  const on = statuses.includes(s);
+                  return (
+                    <button
+                      key={s}
+                      type="button"
+                      onClick={() => toggleStatus(s)}
+                      className={`px-3 py-1 rounded-full text-xs font-medium border transition-colors ${
+                        on ? `${STATUS_BADGE[s]} border-transparent` : "bg-white text-gray-400 border-gray-200 hover:border-gray-300"
+                      }`}
+                    >
+                      {STATUS_LABEL[s]}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* ── Summary chips ────────────────────────────────────────────────────── */}
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+        <Card>
+          <CardContent className="p-5">
+            <p className="text-3xl font-bold text-gray-900">{filtered.length}</p>
+            <p className="text-sm text-gray-500 mt-1">Transfers</p>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-5">
+            <p className="text-3xl font-bold text-indigo-600">{fmt(totalAmount)}</p>
+            <p className="text-sm text-gray-500 mt-1">Total moved</p>
+          </CardContent>
+        </Card>
+        {visibleSubtotalStatuses.map(s => (
+          <Card key={s}>
+            <CardContent className="p-5">
+              <p className="text-3xl font-bold text-gray-900">{fmt(statusSubtotals[s]?.amount || 0)}</p>
+              <p className="text-sm text-gray-500 mt-1">
+                {STATUS_LABEL[s]} <span className="text-gray-400">({statusSubtotals[s]?.count || 0})</span>
+              </p>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+
+      {/* ── From → To pair breakdown ─────────────────────────────────────────── */}
+      <Card>
+        <CardHeader><CardTitle className="text-base">From → To breakdown</CardTitle></CardHeader>
+        <CardContent className="p-0 overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>From LLC</TableHead>
+                <TableHead>To LLC</TableHead>
+                <TableHead className="text-right">Count</TableHead>
+                <TableHead className="text-right">Total amount</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {pairBreakdown.length === 0 ? (
+                <TableRow><TableCell colSpan={4} className="text-center py-8 text-gray-400">No transfers match the filters</TableCell></TableRow>
+              ) : pairBreakdown.map(p => (
+                <TableRow key={`${p.from}→${p.to}`}>
+                  <TableCell className="font-medium">{llcName(p.from)}</TableCell>
+                  <TableCell className="font-medium">{llcName(p.to)}</TableCell>
+                  <TableCell className="text-right">{p.count}</TableCell>
+                  <TableCell className="text-right font-semibold">{fmt(p.amount)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      {/* ── Results table ────────────────────────────────────────────────────── */}
+      <Card>
+        <CardContent className="p-0 overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="whitespace-nowrap">Created</TableHead>
+                <TableHead>From LLC</TableHead>
+                <TableHead>To LLC</TableHead>
+                <TableHead>Resident</TableHead>
+                <TableHead>Invoice #</TableHead>
+                <TableHead className="text-right">Amount</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className="whitespace-nowrap">Transfer started</TableHead>
+                <TableHead className="whitespace-nowrap">Confirmed</TableHead>
+                <TableHead className="whitespace-nowrap">Expected by</TableHead>
+                <TableHead>Reference</TableHead>
+                <TableHead>Reason</TableHead>
+                <TableHead>Created by</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {isLoading ? (
+                <TableRow><TableCell colSpan={13} className="text-center py-12 text-gray-400">Loading…</TableCell></TableRow>
+              ) : filtered.length === 0 ? (
+                <TableRow><TableCell colSpan={13} className="text-center py-12 text-gray-400">No transfers match the filters</TableCell></TableRow>
+              ) : (
+                <TooltipProvider>
+                  {filtered.map(t => (
+                    <TableRow key={t.id}>
+                      <TableCell className="font-mono text-xs text-gray-500 whitespace-nowrap">{fmtDate(t.created_at)}</TableCell>
+                      <TableCell className="text-sm font-medium">{llcName(t.from_llc_id)}</TableCell>
+                      <TableCell className="text-sm font-medium">{llcName(t.to_llc_id)}</TableCell>
+                      <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
+                      <TableCell className="font-mono text-xs">{invoiceNumber(t.invoice_id)}</TableCell>
+                      <TableCell className="text-right text-sm font-semibold">{fmt(t.amount)}</TableCell>
+                      <TableCell>
+                        <Badge className={`${STATUS_BADGE[t.status] || "bg-gray-100 text-gray-600"} border-0`}>
+                          {STATUS_LABEL[t.status] || t.status}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-sm whitespace-nowrap">{fmtDate(t.transfer_started_date)}</TableCell>
+                      <TableCell className="text-sm whitespace-nowrap">{fmtDate(t.confirmed_at)}</TableCell>
+                      <TableCell className="text-sm whitespace-nowrap">{fmtDate(t.expected_by)}</TableCell>
+                      <TableCell className="text-xs text-gray-500">{t.reference || "—"}</TableCell>
+                      <TableCell className="text-xs text-gray-500 max-w-[220px]">
+                        {t.reason ? (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span className="block truncate cursor-default">{t.reason}</span>
+                            </TooltipTrigger>
+                            <TooltipContent className="max-w-xs whitespace-pre-wrap">{t.reason}</TooltipContent>
+                          </Tooltip>
+                        ) : "—"}
+                      </TableCell>
+                      <TableCell className="text-xs text-gray-500">{t.created_by_email || "—"}</TableCell>
+                    </TableRow>
+                  ))}
+                </TooltipProvider>
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

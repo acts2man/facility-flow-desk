@@ -133,6 +133,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Reports", label: "Compliance Reports",    path: "/compliance-reports",    icon: Shield },
   { group: "Reports", label: "Custom Reports",        path: "/custom-reports",        icon: FileText },
   { group: "Reports", label: "Transfer Report",       path: "/transfers-report",      icon: TrendingUp },
+  { group: "Reports", label: "Intercompany Transfer Report", path: "/intercompany-transfers-report", icon: ArrowLeftRight },
   { group: "Reports", label: "Export Wizard",         path: "/finance-export",        icon: DatabaseZap },
   // Collector Performance merged into Collections as a "Performance" tab
   // (/finance-collections?tab=performance); route /collector-performance kept alive.

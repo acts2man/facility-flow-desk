@@ -109,6 +109,7 @@ export const SEARCHABLE_PAGES = [
   { label: "Compliance Reports", path: "/compliance-reports", section: "Reports", keywords: ["compliance reports"] },
   { label: "Custom Reports", path: "/custom-reports", section: "Reports", keywords: ["custom reports"] },
   { label: "Transfer Report", path: "/transfers-report", section: "Reports", keywords: ["transfer report"] },
+  { label: "Intercompany Transfer Report", path: "/intercompany-transfers-report", section: "Reports", keywords: ["intercompany transfer report", "inter-company", "cross-llc", "llc transfer audit", "moved money", "intercompany audit"] },
   { label: "Export Wizard", path: "/finance-export", section: "Reports", keywords: ["export", "download"] },
   { label: "PCP Override Report", path: "/pcp-override-report", section: "Reports", keywords: ["pcp override"] },
 
