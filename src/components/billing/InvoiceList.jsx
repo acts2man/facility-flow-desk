@@ -596,7 +596,11 @@ function InvoiceRow({ inv, facilityMap, pdfLoading, onViewPDF, availableCredit, 
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             {inv.status === "draft" && <DropdownMenuItem className="text-orange-600" onClick={() => onDiscardDraft(inv)}><Trash2 className="w-3.5 h-3.5 mr-2" />Discard Draft</DropdownMenuItem>}
-            {inv.status !== "void" && inv.status !== "paid" && inv.status !== "draft" && <DropdownMenuItem onClick={() => onEdit(inv)}><Pencil className="w-3.5 h-3.5 mr-2" />Edit Invoice</DropdownMenuItem>}
+            {/* Paid invoices are editable: with the delta-based balance recompute in
+                InvoiceFormDialog, a date/period-only edit leaves balance/status untouched,
+                and changing the total reopens the invoice with the correct residual balance.
+                Still hidden for void and draft (draft has its own Discard flow). */}
+            {inv.status !== "void" && inv.status !== "draft" && <DropdownMenuItem onClick={() => onEdit(inv)}><Pencil className="w-3.5 h-3.5 mr-2" />Edit Invoice</DropdownMenuItem>}
             {(inv.status === "open" || inv.status === "overdue") && (inv.balance || 0) > 0 && availableCredit > 0 && <DropdownMenuItem className="text-purple-700 font-medium" onClick={() => onApplyCredit(inv)}><CreditCard className="w-3.5 h-3.5 mr-2" />Apply Available Credit</DropdownMenuItem>}
             {(inv.status === "open" || inv.status === "overdue") && (inv.balance || 0) > 0 && <DropdownMenuItem className="text-blue-700 font-medium" onClick={() => onAdjust(inv)}><Pencil className="w-3.5 h-3.5 mr-2" />Adjust Invoice</DropdownMenuItem>}
             {onLogActivity && <DropdownMenuItem onClick={() => onLogActivity(inv)}><FileText className="w-3.5 h-3.5 mr-2" />Log Activity</DropdownMenuItem>}
