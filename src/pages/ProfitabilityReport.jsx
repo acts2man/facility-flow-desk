@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
-import { format, subMonths, startOfMonth, endOfMonth } from "date-fns";
+import { format, parseISO, subMonths, startOfMonth, endOfMonth } from "date-fns";
 import { TrendingUp, TrendingDown, DollarSign, Building2, BarChart3 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -235,7 +235,7 @@ export default function ProfitabilityReport() {
       {/* Chart */}
       {chartData.length > 0 && (
         <Card className="mb-6">
-          <CardHeader><CardTitle className="text-base">Revenue vs Expenses — {format(new Date(month + "-01"), "MMMM yyyy")}</CardTitle></CardHeader>
+          <CardHeader><CardTitle className="text-base">Revenue vs Expenses — {format(parseISO(month + "-01"), "MMMM yyyy")}</CardTitle></CardHeader>
           <CardContent>
             <ResponsiveContainer width="100%" height={320}>
               <BarChart data={chartData}>
@@ -259,7 +259,7 @@ export default function ProfitabilityReport() {
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
             {view === "facility" ? <Building2 className="w-4 h-4" /> : <BarChart3 className="w-4 h-4" />}
-            {view === "facility" ? "Per Facility" : "Per LLC"} — {format(new Date(month + "-01"), "MMMM yyyy")}
+            {view === "facility" ? "Per Facility" : "Per LLC"} — {format(parseISO(month + "-01"), "MMMM yyyy")}
           </CardTitle>
         </CardHeader>
         <CardContent className="p-0">
