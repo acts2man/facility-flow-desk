@@ -61,6 +61,12 @@ export async function markDepositReconciled(depositId, user) {
  *   given AND at least one payment was created, flip the deposit to reconciled.
  *   Pass false to leave the deposit open (the partial-batch case — the caller
  *   decides when the deposit is fully covered).
+ * @param {string}   [args.checkGroupId]  Shared uuid stamped on check_group_id
+ *   of every payment row so the rows minted from one physical check (invoice
+ *   rows + any sibling PNI deposit) are linkable. Undefined = no group (leaves
+ *   the column NULL, the ordinary single-payment case).
+ * @param {string}   [args.groupAuditNote]  Optional sentence appended to each
+ *   payment's billing-audit note (e.g. the PNI-portion note).
  *
  * @returns {Promise<{payments: Array, residentIds: string[], reconciled: boolean}>}
  *   payments: [{ id, invoice, resident_id, amount }]; residentIds: distinct
@@ -76,6 +82,8 @@ export async function applyDepositAcrossInvoices({
   notes,
   attachmentUrls = [],
   reconcileDeposit = true,
+  checkGroupId = null,
+  groupAuditNote = "",
 }) {
   const activeLines = (lines || []).filter(l => l && l.invoice && Number(l.amount) > 0);
   const total = activeLines.length;
@@ -95,6 +103,9 @@ export async function applyDepositAcrossInvoices({
       // Link to the originating bank deposit so the match is reversible and the
       // deposit can be reconciled. Undefined for the manual (non-deposit) flow.
       bank_transaction_id: deposit?.id || undefined,
+      // Shared uuid tying together every row minted from one physical check
+      // (split invoice rows + any carved-out PNI deposit). Undefined = no group.
+      check_group_id: checkGroupId || undefined,
       amount,
       payment_date: paymentDate,
       method,
@@ -122,7 +133,7 @@ export async function applyDepositAcrossInvoices({
       entity_type: "Payment",
       entity_id: invoice.id,
       action: "payment_posted",
-      notes: `Payment of $${amount.toFixed(2)} via ${method}${reference ? ` (Ref: ${reference})` : ""} applied to invoice #${invoice.number} (split ${i + 1}/${total}). New balance: $${newBalance.toFixed(2)}.`,
+      notes: `Payment of $${amount.toFixed(2)} via ${method}${reference ? ` (Ref: ${reference})` : ""} applied to invoice #${invoice.number} (split ${i + 1}/${total}). New balance: $${newBalance.toFixed(2)}.${groupAuditNote ? ` ${groupAuditNote}` : ""}`,
       performed_by: displayActor(user),
     });
 
