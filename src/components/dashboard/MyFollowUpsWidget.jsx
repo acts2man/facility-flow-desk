@@ -3,6 +3,8 @@ import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, Link } from "react-router-dom";
 import { useMyOpenFollowUps } from "@/hooks/useFollowUpAssignment";
+import { groupFollowUpsBySection } from "@/lib/followUpAssignment";
+import FollowUpSectionHeading from "@/components/dashboard/FollowUpSectionHeading";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Bell, ChevronRight, RotateCcw } from "lucide-react";
@@ -37,7 +39,7 @@ export default function MyFollowUpsWidget({ showTransfers = false }) {
   const today = ptToday();
 
   // Open follow-ups assigned to me directly OR to any functional role I hold.
-  const { followUps: activeFollowUps } = useMyOpenFollowUps({ limit: 200 });
+  const { followUps: activeFollowUps, userId, primaryRole, additionalRoles } = useMyOpenFollowUps({ limit: 200 });
 
   // Pending intercompany transfers (only when showTransfers). Reuses the EXACT
   // query keys/patterns from IntercompanyTransfers.jsx so the cache is shared.
@@ -124,10 +126,67 @@ export default function MyFollowUpsWidget({ showTransfers = false }) {
   }, [activeFollowUps, today, residentMap, noteMap, facilityMap]);
 
   const overdueCount = rows.filter(r => r.u.kind === "overdue").length;
-  const top = rows.slice(0, 5);
+
+  // Group rows into ordered sections (Assigned to me → primary role → backup
+  // roles), then cap the widget to 5 follow-up rows TOTAL across sections while
+  // preserving section order. Each capped section carries `total` (its full,
+  // uncapped size) so the heading reflects the true bucket size; "View all (n)"
+  // above still reflects the true grand total (rows.length).
+  const CAP = 5;
+  const sections = useMemo(
+    () => groupFollowUpsBySection(rows, { userId, primaryRole, additionalRoles, getFollowUp: (r) => r.f }),
+    [rows, userId, primaryRole, additionalRoles],
+  );
+  const cappedSections = useMemo(() => {
+    const out = [];
+    let used = 0;
+    for (const s of sections) {
+      if (used >= CAP) break;
+      const take = s.items.slice(0, CAP - used);
+      if (take.length) { out.push({ ...s, items: take, total: s.items.length }); used += take.length; }
+    }
+    return out;
+  }, [sections]);
+  const cappedRows = useMemo(() => cappedSections.flatMap(s => s.items), [cappedSections]);
+  // Only show section headings once a role section is present; a lone
+  // "Assigned to me" section renders flat (keeps the compact widget clean).
+  const showHeadings = cappedSections.some(s => s.role != null);
+
   const topTransfers = pendingTransfers.slice(0, 5);
   const hasTransfers = topTransfers.length > 0;
-  const showEmpty = top.length === 0 && !hasTransfers;
+  const showEmpty = cappedRows.length === 0 && !hasTransfers;
+
+  // Single follow-up row (shared by the flat and grouped renders).
+  const renderRow = ({ f, u, resident, note, facility }) => {
+    const cfg = note ? (NOTE_TYPE_CONFIG[note.note_type] || NOTE_TYPE_CONFIG.care) : NOTE_TYPE_CONFIG.care;
+    const residentLabel = resident ? `${resident.first_name} ${resident.last_name}` : "Unknown resident";
+    const facilityLabel = facility?.name ? facility.name.replace(/^#\d+\s*/, "").trim() : null;
+    return (
+      <button
+        key={f.id}
+        type="button"
+        onClick={() => navigate(`/residents/${f.resident_id}?tab=notes&note=${f.note_id}`)}
+        className={`w-full text-left border-l-4 ${u.border} bg-card hover:bg-accent rounded-r-md border border-l-4 px-3 py-2 transition-colors`}
+      >
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${u.kind === "overdue" ? "bg-red-100 text-red-700" : u.kind === "today" ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-600"}`}>
+            {u.label}
+          </span>
+          <Badge variant="outline" className={`text-[10px] ${cfg.color}`}>{cfg.label}</Badge>
+          {(f.snooze_count || 0) > 0 && (
+            <Badge variant="outline" className="text-[10px] bg-amber-50 text-amber-700 border-amber-200">
+              <RotateCcw className="w-2.5 h-2.5 mr-0.5" />{f.snooze_count}
+            </Badge>
+          )}
+          <span className="text-xs font-medium text-foreground">{residentLabel}</span>
+        </div>
+        {note?.body && <p className="text-xs text-muted-foreground mt-1 line-clamp-1">{note.body}</p>}
+        <p className="text-[10px] text-muted-foreground mt-0.5">
+          {note?.author_role ? `From ${note.author_role}` : ""}{facilityLabel ? ` · ${facilityLabel}` : ""}
+        </p>
+      </button>
+    );
+  };
 
   return (
     <Card>
@@ -175,36 +234,19 @@ export default function MyFollowUpsWidget({ showTransfers = false }) {
                 </p>
               </button>
             ))}
-            {top.map(({ f, u, resident, note, facility }) => {
-              const cfg = note ? (NOTE_TYPE_CONFIG[note.note_type] || NOTE_TYPE_CONFIG.care) : NOTE_TYPE_CONFIG.care;
-              const residentName = resident ? `${resident.first_name} ${resident.last_name}` : "Unknown resident";
-              const facilityLabel = facility?.name ? facility.name.replace(/^#\d+\s*/, "").trim() : null;
-              return (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => navigate(`/residents/${f.resident_id}?tab=notes&note=${f.note_id}`)}
-                  className={`w-full text-left border-l-4 ${u.border} bg-card hover:bg-accent rounded-r-md border border-l-4 px-3 py-2 transition-colors`}
-                >
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${u.kind === "overdue" ? "bg-red-100 text-red-700" : u.kind === "today" ? "bg-amber-100 text-amber-700" : "bg-slate-100 text-slate-600"}`}>
-                      {u.label}
-                    </span>
-                    <Badge variant="outline" className={`text-[10px] ${cfg.color}`}>{cfg.label}</Badge>
-                    {(f.snooze_count || 0) > 0 && (
-                      <Badge variant="outline" className="text-[10px] bg-amber-50 text-amber-700 border-amber-200">
-                        <RotateCcw className="w-2.5 h-2.5 mr-0.5" />{f.snooze_count}
-                      </Badge>
-                    )}
-                    <span className="text-xs font-medium text-foreground">{residentName}</span>
+            {showHeadings
+              ? cappedSections.map(section => (
+                  <div key={section.key} className="space-y-2">
+                    <FollowUpSectionHeading
+                      label={section.label}
+                      count={section.total}
+                      isBackup={section.isBackup}
+                      isRole={section.role != null}
+                    />
+                    {section.items.map(renderRow)}
                   </div>
-                  {note?.body && <p className="text-xs text-muted-foreground mt-1 line-clamp-1">{note.body}</p>}
-                  <p className="text-[10px] text-muted-foreground mt-0.5">
-                    {note?.author_role ? `From ${note.author_role}` : ""}{facilityLabel ? ` · ${facilityLabel}` : ""}
-                  </p>
-                </button>
-              );
-            })}
+                ))
+              : cappedRows.map(renderRow)}
           </div>
         )}
       </CardContent>

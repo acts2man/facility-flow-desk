@@ -130,3 +130,56 @@ export function followUpAssigneeLabel(followUp, userMap) {
   const u = userMap?.[id];
   return u ? (u.full_name || u.email || id) : "Unknown";
 }
+
+/**
+ * Bucket follow-up-bearing items into ordered display sections:
+ *   1. "Assigned to me" — items whose follow-up has `assigned_to_user_id`
+ *      matching the current user (direct personal assignments).
+ *   2. the user's PRIMARY role (`assigned_role`), if it has items.
+ *   3. each ADDITIONAL (backup-coverage) role, alphabetised by humanised label,
+ *      each with `isBackup: true`.
+ *
+ * Empty sections are omitted. Item order WITHIN a section is preserved from the
+ * input, so callers pass items already sorted (overdue first, due date asc).
+ * A role-assigned item always lands in exactly one section (its
+ * `assigned_to_role` matches at most one held role), so nothing is double-counted
+ * or dropped — the hook only returns rows matching the user id or a held role.
+ *
+ * @param {Array<any>} items
+ * @param {object} opts
+ * @param {string|null} [opts.userId]
+ * @param {string|null} [opts.primaryRole]     normalised `assigned_role`
+ * @param {string[]} [opts.additionalRoles]    normalised `additional_roles` (excl. primary)
+ * @param {(item:any)=>object} [opts.getFollowUp]  extract the follow-up row from an item
+ * @returns {Array<{key:string,label:string,isBackup:boolean,role:string|null,items:any[]}>}
+ */
+export function groupFollowUpsBySection(items, { userId, primaryRole, additionalRoles = [], getFollowUp = (x) => x } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const sections = [];
+
+  // 1. Assigned to me — direct personal assignments (never role-assigned).
+  const mine = list.filter((it) => {
+    const fu = getFollowUp(it);
+    return fu && !fu.assigned_to_role && fu.assigned_to_user_id && fu.assigned_to_user_id === userId;
+  });
+  if (mine.length) sections.push({ key: "me", label: "Assigned to me", isBackup: false, role: null, items: mine });
+
+  // 2 + 3. Role sections — primary first, then additional roles alphabetised by label.
+  const ordered = [];
+  if (primaryRole) ordered.push({ role: primaryRole, isBackup: false });
+  const extras = [...new Set((additionalRoles || []).filter((r) => r && r !== primaryRole))]
+    .sort((a, b) => roleDisplayName(a).localeCompare(roleDisplayName(b)));
+  for (const r of extras) ordered.push({ role: r, isBackup: true });
+
+  for (const { role, isBackup } of ordered) {
+    const roleItems = list.filter((it) => {
+      const fu = getFollowUp(it);
+      return fu && fu.assigned_to_role === role;
+    });
+    if (roleItems.length) {
+      sections.push({ key: `role:${role}`, label: roleDisplayName(role), isBackup, role, items: roleItems });
+    }
+  }
+
+  return sections;
+}
