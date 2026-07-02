@@ -53,13 +53,113 @@ export function computeMixedCheckSplit({ checkTotal, pniPortion = 0, allocated =
 }
 
 /**
- * A shared check_group_id is required when a single check produces more than one
- * linked row — either because a PNI deposit was carved out (payment row(s) +
- * pni_transaction row) OR because the invoice portion was split across multiple
- * payment rows. A lone single-invoice, no-PNI payment needs no group.
+ * A shared check_group_id is required when a single physical check produces more
+ * than one linked row. Rows come in two flavours: AccountingPayment rows (split
+ * invoice allocations + any held cash-on-account remainders) and pni_transaction
+ * rows (one per carved-out PNI deposit). Across a MULTI-RESIDENT check the totals
+ * are the sums over every resident section:
+ *   group needed  ⇔  (Σ payment rows) + (Σ PNI rows)  >  1
+ *
+ * @param {object} args
+ * @param {number} [args.paymentRowCount] Total AccountingPayment rows the check
+ *   will create (invoice allocations + held remainders), summed across sections.
+ * @param {number} [args.pniRowCount] Total pni_transaction rows the check will
+ *   create, summed across sections. When omitted, a single PNI row is inferred
+ *   from a positive `pniPortion` so the legacy single-resident call keeps working.
+ * @param {number} [args.pniPortion] Legacy single-resident convenience: a
+ *   positive value implies one PNI row when `pniRowCount` is not supplied.
  */
-export function needsCheckGroupId({ pniPortion = 0, paymentRowCount = 0 }) {
-  return (Number(pniPortion) || 0) > CENTS || (Number(paymentRowCount) || 0) > 1;
+export function needsCheckGroupId({ pniPortion = 0, paymentRowCount = 0, pniRowCount = null }) {
+  const pniRows = pniRowCount != null
+    ? (Number(pniRowCount) || 0)
+    : ((Number(pniPortion) || 0) > CENTS ? 1 : 0);
+  return (Number(paymentRowCount) || 0) + pniRows > 1;
+}
+
+/**
+ * Per-resident section math for a multi-resident check. A section carries the
+ * resident's subtotal from the remittance advice, the amount allocated across
+ * that resident's open invoices, and an optional PNI portion carved out of the
+ * subtotal. The identity the UI must always show is:
+ *
+ *   subtotal  =  allocated  +  PNI  +  remainder
+ *
+ * The remainder is held as THAT resident's cash on account (never pooled across
+ * residents). It is a valid, expected outcome — the "breakdown unknown" case
+ * enters a subtotal and allocates nothing, landing the whole thing as cash.
+ *
+ * @param {object} args
+ * @param {number} args.subtotal     The resident's portion of the check.
+ * @param {number} [args.allocated]  Sum allocated across the resident's invoices.
+ * @param {number} [args.pniPortion] Amount carved out for a PNI deposit (0 = none).
+ * @returns {{
+ *   subtotal: number,
+ *   pniPortion: number,
+ *   allocated: number,
+ *   invoiceBudget: number,   // subtotal - pniPortion: money for invoices + cash
+ *   remainder: number,       // invoiceBudget - allocated (>0 held as cash)
+ *   hasRemainder: boolean,   // remainder strictly positive → hold as cash on account
+ *   isOverAllocated: boolean,// allocated (+ PNI) exceeds the subtotal
+ *   pniValid: boolean,       // no PNI, or a strict slice 0 < pni < subtotal
+ *   isValid: boolean         // postable: positive subtotal, not over-allocated, PNI valid
+ * }}
+ */
+export function computeSectionSplit({ subtotal, allocated = 0, pniPortion = 0 }) {
+  const sub = round2(subtotal);
+  const pni = Math.max(0, round2(pniPortion));
+  const alloc = round2(allocated);
+  const invoiceBudget = round2(sub - pni);
+  const remainder = round2(invoiceBudget - alloc);
+  const pniValid = pni <= CENTS ? true : (pni > CENTS && pni < sub - CENTS);
+  return {
+    subtotal: sub,
+    pniPortion: pni,
+    allocated: alloc,
+    invoiceBudget,
+    remainder,
+    hasRemainder: remainder > CENTS,
+    isOverAllocated: remainder < -CENTS,
+    pniValid,
+    isValid: sub > CENTS && remainder >= -CENTS && pniValid,
+  };
+}
+
+/**
+ * Whole-check footer reconciliation across all resident sections. The check
+ * total must equal the sum of every section's subtotal, and every section must
+ * itself be internally valid (positive, not over-allocated, PNI a strict slice).
+ *
+ * @param {object} args
+ * @param {number} args.checkTotal   The header Total Payment Amount.
+ * @param {Array<{subtotal:number,isValid?:boolean}>} [args.sectionSplits]
+ *   Results of computeSectionSplit for each section (or plain objects carrying
+ *   at least `subtotal`; `isValid` defaults to true when absent).
+ * @returns {{
+ *   checkTotal: number,
+ *   sumSubtotals: number,
+ *   difference: number,        // checkTotal - Σ subtotals
+ *   matchesTotal: boolean,     // |difference| within a half-cent
+ *   sectionsValid: boolean,    // ≥1 section and all sections isValid
+ *   isBalanced: boolean        // matchesTotal AND sectionsValid → save allowed
+ * }}
+ */
+export function computeCheckReconciliation({ checkTotal, sectionSplits = [] }) {
+  const total = round2(checkTotal);
+  const sumSubtotals = round2(
+    sectionSplits.reduce((s, x) => s + (Number(x?.subtotal) || 0), 0)
+  );
+  const difference = round2(total - sumSubtotals);
+  const sectionsValid =
+    sectionSplits.length > 0 && sectionSplits.every(s => s?.isValid !== false);
+  const matchesTotal = Math.abs(difference) <= CENTS;
+  return {
+    checkTotal: total,
+    sumSubtotals,
+    difference,
+    matchesTotal,
+    sectionsValid,
+    isBalanced: matchesTotal && sectionsValid,
+  };
 }
 
 /**

@@ -17,7 +17,6 @@ import { useAuth } from "@/lib/AuthContext";
 import InvoiceFormDialog from "./InvoiceFormDialog";
 import CreateLegacyInvoiceDialog from "./CreateLegacyInvoiceDialog";
 import CreditMemoDialog from "./CreditMemoDialog";
-import PostPaymentDialog from "./PostPaymentDialog";
 import PostPaymentSplitDialog from "./PostPaymentSplitDialog";
 import ApplyPaymentDialog from "./ApplyPaymentDialog";
 import InvoiceAttachmentsButton from "./InvoiceAttachmentsButton";
@@ -94,8 +93,6 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
   // Void-reason modal: holds the invoice being voided and the typed reason.
   const [voidTarget, setVoidTarget] = useState(null);
   const [voidReason, setVoidReason] = useState("");
-  const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
-  const [paymentInvoice, setPaymentInvoice] = useState(null);
   const [adjustDialogOpen, setAdjustDialogOpen] = useState(false);
   const [adjustInvoice, setAdjustInvoice] = useState(null);
   const [applyCreditOpen, setApplyCreditOpen] = useState(false);
@@ -103,6 +100,9 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
   const [pdfLoading, setPdfLoading] = useState(null);
   const [groupByFacility, setGroupByFacility] = useState(true);
   const [splitPaymentOpen, setSplitPaymentOpen] = useState(false);
+  // Row-level "Post Payment" (3-dot menu) reuses the split dialog PRE-FILLED to
+  // that invoice; the header button opens it with no prefill. null = no prefill.
+  const [splitPrefillInvoice, setSplitPrefillInvoice] = useState(null);
   const [applyPaymentOpen, setApplyPaymentOpen] = useState(false);
 
   const { data: payerAliases = [] } = useQuery({
@@ -366,7 +366,7 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
               )}
             </div>
             <div className="flex gap-2">
-              <Button size="sm" variant="outline" onClick={() => setSplitPaymentOpen(true)} className="text-emerald-700 border-emerald-200 hover:bg-emerald-50">
+              <Button size="sm" variant="outline" onClick={() => { setSplitPrefillInvoice(null); setSplitPaymentOpen(true); }} className="text-emerald-700 border-emerald-200 hover:bg-emerald-50">
                 <DollarSign className="w-3.5 h-3.5 mr-1.5" />Post Payment
               </Button>
               {availablePayments > 0 && (
@@ -454,14 +454,14 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
                     <span className="text-xs text-muted-foreground font-medium">Subtotal: ${group.subtotal.toLocaleString("en-US", { minimumFractionDigits: 2 })}</span>
                   </div>
                   <div className="space-y-1.5 pl-1">
-                    {group.invoices.map(inv => <InvoiceRow key={inv.id} inv={inv} facilityMap={facilityMap} pdfLoading={pdfLoading} onViewPDF={handleViewInvoicePDF} availableCredit={availableCredit} residentId={residentId} onEdit={(inv) => { setEditingInvoice(inv); setInvoiceDialogOpen(true); }} onApplyCredit={(inv) => { setApplyCreditInvoice(inv); setApplyCreditOpen(true); }} onAdjust={(inv) => { setAdjustInvoice(inv); setAdjustDialogOpen(true); }} onLogActivity={onLogActivity} onAddPTP={onAddPTP} onPostPayment={(inv) => { setPaymentInvoice(inv); setPaymentDialogOpen(true); }} onWriteOff={(inv) => { setCreditMemoInvoice(inv); setCreditMemoInitialMode("write_off"); setCreditMemoOpen(true); }} onCreditMemo={(inv) => { setCreditMemoInvoice(inv); setCreditMemoInitialMode("credit_memo"); setCreditMemoOpen(true); }} onVoid={(inv) => { setVoidTarget(inv); setVoidReason(""); }} onDelete={(inv) => { if (window.confirm("Delete this invoice?")) deleteMutation.mutate(inv); }} onDiscardDraft={(inv) => { if (window.confirm(`Discard draft invoice ${inv.number}? This cannot be undone.`)) discardDraftMutation.mutate(inv); }} qc={qc} payerAliases={payerAliases} />)}
+                    {group.invoices.map(inv => <InvoiceRow key={inv.id} inv={inv} facilityMap={facilityMap} pdfLoading={pdfLoading} onViewPDF={handleViewInvoicePDF} availableCredit={availableCredit} residentId={residentId} onEdit={(inv) => { setEditingInvoice(inv); setInvoiceDialogOpen(true); }} onApplyCredit={(inv) => { setApplyCreditInvoice(inv); setApplyCreditOpen(true); }} onAdjust={(inv) => { setAdjustInvoice(inv); setAdjustDialogOpen(true); }} onLogActivity={onLogActivity} onAddPTP={onAddPTP} onPostPayment={(inv) => { setSplitPrefillInvoice(inv); setSplitPaymentOpen(true); }} onWriteOff={(inv) => { setCreditMemoInvoice(inv); setCreditMemoInitialMode("write_off"); setCreditMemoOpen(true); }} onCreditMemo={(inv) => { setCreditMemoInvoice(inv); setCreditMemoInitialMode("credit_memo"); setCreditMemoOpen(true); }} onVoid={(inv) => { setVoidTarget(inv); setVoidReason(""); }} onDelete={(inv) => { if (window.confirm("Delete this invoice?")) deleteMutation.mutate(inv); }} onDiscardDraft={(inv) => { if (window.confirm(`Discard draft invoice ${inv.number}? This cannot be undone.`)) discardDraftMutation.mutate(inv); }} qc={qc} payerAliases={payerAliases} />)}
                   </div>
                 </div>
               ))}
             </div>
           ) : (
             <div className="space-y-2">
-              {sorted.map(inv => <InvoiceRow key={inv.id} inv={inv} facilityMap={facilityMap} pdfLoading={pdfLoading} onViewPDF={handleViewInvoicePDF} availableCredit={availableCredit} residentId={residentId} onEdit={(inv) => { setEditingInvoice(inv); setInvoiceDialogOpen(true); }} onApplyCredit={(inv) => { setApplyCreditInvoice(inv); setApplyCreditOpen(true); }} onAdjust={(inv) => { setAdjustInvoice(inv); setAdjustDialogOpen(true); }} onLogActivity={onLogActivity} onAddPTP={onAddPTP} onPostPayment={(inv) => { setPaymentInvoice(inv); setPaymentDialogOpen(true); }} onWriteOff={(inv) => { setCreditMemoInvoice(inv); setCreditMemoInitialMode("write_off"); setCreditMemoOpen(true); }} onCreditMemo={(inv) => { setCreditMemoInvoice(inv); setCreditMemoInitialMode("credit_memo"); setCreditMemoOpen(true); }} onVoid={(inv) => { setVoidTarget(inv); setVoidReason(""); }} onDelete={(inv) => { if (window.confirm("Delete this invoice?")) deleteMutation.mutate(inv); }} onDiscardDraft={(inv) => { if (window.confirm(`Discard draft invoice ${inv.number}? This cannot be undone.`)) discardDraftMutation.mutate(inv); }} qc={qc} payerAliases={payerAliases} />)}
+              {sorted.map(inv => <InvoiceRow key={inv.id} inv={inv} facilityMap={facilityMap} pdfLoading={pdfLoading} onViewPDF={handleViewInvoicePDF} availableCredit={availableCredit} residentId={residentId} onEdit={(inv) => { setEditingInvoice(inv); setInvoiceDialogOpen(true); }} onApplyCredit={(inv) => { setApplyCreditInvoice(inv); setApplyCreditOpen(true); }} onAdjust={(inv) => { setAdjustInvoice(inv); setAdjustDialogOpen(true); }} onLogActivity={onLogActivity} onAddPTP={onAddPTP} onPostPayment={(inv) => { setSplitPrefillInvoice(inv); setSplitPaymentOpen(true); }} onWriteOff={(inv) => { setCreditMemoInvoice(inv); setCreditMemoInitialMode("write_off"); setCreditMemoOpen(true); }} onCreditMemo={(inv) => { setCreditMemoInvoice(inv); setCreditMemoInitialMode("credit_memo"); setCreditMemoOpen(true); }} onVoid={(inv) => { setVoidTarget(inv); setVoidReason(""); }} onDelete={(inv) => { if (window.confirm("Delete this invoice?")) deleteMutation.mutate(inv); }} onDiscardDraft={(inv) => { if (window.confirm(`Discard draft invoice ${inv.number}? This cannot be undone.`)) discardDraftMutation.mutate(inv); }} qc={qc} payerAliases={payerAliases} />)}
             </div>
           )}
         </CardContent>
@@ -507,10 +507,9 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      {paymentInvoice && <PostPaymentDialog open={paymentDialogOpen} onOpenChange={setPaymentDialogOpen} invoice={paymentInvoice} residentId={residentId} />}
       {adjustInvoice && <AdjustInvoiceDialog open={adjustDialogOpen} onOpenChange={setAdjustDialogOpen} invoice={adjustInvoice} residentId={residentId} />}
       {applyCreditInvoice && <ApplyCreditDialog open={applyCreditOpen} onOpenChange={setApplyCreditOpen} invoice={applyCreditInvoice} unappliedCredits={invoices.filter(i => (i.invoice_type === "credit_memo" || i.status === "credit_memo") && !i.applied_to_invoice_id && i.invoice_type !== "write_off" && i.status !== "write_off")} residentId={residentId} />}
-      <PostPaymentSplitDialog open={splitPaymentOpen} onOpenChange={setSplitPaymentOpen} residentId={residentId} resident={resident} invoices={invoices} facilityMap={facilityMap} payerAliases={payerAliases} />
+      <PostPaymentSplitDialog open={splitPaymentOpen} onOpenChange={(o) => { setSplitPaymentOpen(o); if (!o) setSplitPrefillInvoice(null); }} residentId={residentId} resident={resident} invoices={invoices} facilityMap={facilityMap} payerAliases={payerAliases} prefillInvoice={splitPrefillInvoice} />
       <ApplyPaymentDialog open={applyPaymentOpen} onOpenChange={setApplyPaymentOpen} openInvoices={openInvoicesForApply} heldPayments={heldPayments} residentId={residentId} />
     </>
   );
