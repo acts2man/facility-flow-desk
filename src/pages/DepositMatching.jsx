@@ -3,7 +3,7 @@ import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { format, parseISO, differenceInCalendarDays } from "date-fns";
-import { Search, ArrowDownToLine, Building2, Loader2, Plus, X, Tag, Link2, Unlink, CheckCircle2, Layers } from "lucide-react";
+import { Search, ArrowDownToLine, Building2, Loader2, Plus, X, Tag, Link2, Unlink, CheckCircle2, Layers, ChevronRight, ChevronDown, Wallet } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,6 +18,12 @@ import EmptyState from "@/components/EmptyState";
 import PostPaymentSplitDialog from "@/components/billing/PostPaymentSplitDialog";
 import MasterCareBatchDialog from "@/components/billing/MasterCareBatchDialog";
 import { isDepositTransaction, accountTypeOf } from "@/lib/financeUtils";
+import {
+  buildReconcileCards,
+  sumSelectedCards,
+  collectSelectedIds,
+  isExactSum,
+} from "@/lib/reconcileGrouping";
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -232,17 +238,24 @@ function CodeDepositDialog({ deposit, facilities, categories, onClose, onSuccess
 
 // ── Reconcile Deposit dialog ─────────────────────────────────────────────────
 // The THIRD money-in disposition: link this deposit (a bank credit) to one or
-// MORE ALREADY-POSTED AccountingPayments whose amounts sum to the deposit — e.g.
-// several checks posted on arrival and deposited together, or legacy QuickBooks
-// payments. Reconcile creates NOTHING client-side: it calls
-// reconcile_deposit_to_payments(deposit, payment_ids[]), which only sets each
-// payment.bank_transaction_id + flips the deposit to reconciled. No new payment,
-// no allocation, no invoice change.
+// MORE ALREADY-POSTED rows whose amounts sum to the deposit — e.g. several checks
+// posted on arrival and deposited together, or legacy QuickBooks payments.
 //
-// The operator multi-selects payments; a live running total must equal the
-// deposit (within $0.01) before the Reconcile button enables — mirroring the
-// RPC's exact-sum guard so the rule is obvious before the click. scoreCandidate
-// (below) drives per-row HINT badges only:
+// CHECK-GROUP AWARE: one physical check can now produce multiple linked rows
+// sharing a check_group_id — invoice payment rows (accounting_payment) across one
+// or MORE residents PLUS a carved-out PNI deposit row (pni_transaction). A $1,050
+// deposit = $1,000 of payments + $50 PNI. The candidate pool therefore includes
+// BOTH unlinked payments and live (unreconciled, not-written-off) PNI rows, and
+// rows sharing a check_group_id render as ONE selectable card totalling every
+// member. Reconcile creates NOTHING client-side: it calls
+// reconcile_deposit_to_payments(deposit, payment_ids[], pni_ids[]), which only
+// sets bank_transaction_id on each row + flips the deposit to reconciled. No new
+// payment, no allocation, no invoice change.
+//
+// The operator multi-selects cards; a live running total (payments + PNI) must
+// equal the deposit (within $0.01) before the Reconcile button enables —
+// mirroring the RPC's exact-sum guard so the rule is obvious before the click.
+// scoreCandidate (below) drives per-row HINT badges only, for a PAYMENT row:
 //   (1) exact amount  — |payment.amount| === |deposit.amount| within $0.005
 //   (2) check#/ref match — deposit.check_number === payment.reference_number
 //   (3) date proximity — deposit deposited 0–14 days AFTER payment_date
@@ -277,19 +290,22 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
   const { toast } = useToast();
   const [search, setSearch] = useState("");
   const [includeAllLLCs, setIncludeAllLLCs] = useState(false);
-  // Multi-select: the set of payment ids the operator has checked. Their amounts
-  // must sum to the deposit (within $0.01) before Reconcile enables.
-  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  // Multi-select at the CARD level: a card is a lone row (payment or PNI) OR a
+  // whole check group. Selected card totals must sum to the deposit (within
+  // $0.01) before Reconcile enables.
+  const [selectedKeys, setSelectedKeys] = useState(() => new Set());
+  // Which group cards are expanded to reveal their members (display only).
+  const [expandedGroups, setExpandedGroups] = useState(() => new Set());
   // Inline RPC-rejection / transport error, shown in the dialog (kept open).
   const [inlineError, setInlineError] = useState(null);
 
   const depAmount = Math.abs(Number(deposit?.amount) || 0);
   const scopedLlcId = !includeAllLLCs ? (deposit?.llc_id || undefined) : undefined;
 
-  // Unlinked, non-soft-deleted payments are the reconcile candidates. Scope to
-  // the deposit's LLC by default (clearable via the manual-search toggle).
+  // Unlinked, non-soft-deleted payments are one half of the candidate pool.
+  // Scope to the deposit's LLC by default (clearable via the All-LLCs toggle).
   // bank_transaction_id: null -> PostgREST `.is(col, null)` in the entity adapter.
-  const { data: candidates = [], isLoading } = useQuery({
+  const { data: payments = [], isLoading: loadingPayments } = useQuery({
     queryKey: ["reconcile-candidates", deposit?.id, scopedLlcId || "all"],
     queryFn: () => base44.entities.AccountingPayment.filter(
       { bank_transaction_id: null, ...(scopedLlcId ? { llc_id: scopedLlcId } : {}) },
@@ -298,6 +314,22 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
     ),
     enabled: !!deposit,
   });
+
+  // Live PNI deposits are the other half. PNI rows have NO is_soft_deleted and no
+  // reliable llc_id, so liveness = written_off_at IS NULL and they are NOT
+  // LLC-scoped — the shared check_group_id is what ties a PNI row to its sibling
+  // payment rows on the same physical check. Both nulls -> `.is(col, null)`.
+  const { data: pniRows = [], isLoading: loadingPni } = useQuery({
+    queryKey: ["reconcile-pni-candidates", deposit?.id],
+    queryFn: () => base44.entities.PniTransaction.filter(
+      { bank_transaction_id: null, written_off_at: null },
+      "-transaction_date",
+      1000,
+    ),
+    enabled: !!deposit,
+  });
+
+  const isLoading = loadingPayments || loadingPni;
 
   const residentName = (rid) => {
     const r = residentById?.[rid];
@@ -311,77 +343,78 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
     return facName || llcLabel(p.llc_id);
   };
 
-  // Score every unlinked, non-soft-deleted candidate. score/exactAmount/checkMatch
-  // drive per-row HINT badges only; selection is free-form multi-select.
-  const scored = useMemo(() => {
-    const visible = (candidates || []).filter(p => !p.is_soft_deleted);
-    return visible
-      .map(p => ({ p, ...scoreCandidate(p, deposit) }))
-      .sort((a, b) => b.score - a.score);
-  }, [candidates, deposit]);
+  // Assemble both candidate lists into selectable CARDS: rows sharing a
+  // check_group_id collapse into one group card totalling every member (payments
+  // + PNI); ungrouped rows render individually. Defensive re-filter mirrors the
+  // query guards (payment not soft-deleted; PNI not written off).
+  const cards = useMemo(() => {
+    const visiblePayments = (payments || []).filter(p => !p.is_soft_deleted);
+    const livePni = (pniRows || []).filter(t => !t.written_off_at);
+    return buildReconcileCards({ payments: visiblePayments, pniTransactions: livePni });
+  }, [payments, pniRows]);
+
+  // Newest member date on a card — payments carry payment_date, PNI transaction_date.
+  const memberDate = (m) => (m.kind === "payment" ? m.row.payment_date : m.row.transaction_date) || "";
+  const cardDate = (card) => card.members.reduce((acc, m) => {
+    const d = memberDate(m);
+    return d > acc ? d : acc;
+  }, "");
 
   const q = search.trim().toLowerCase();
-  const matchesSearch = (row) => {
-    if (!q) return true;
-    const p = row.p;
-    const hay = [
-      residentName(p.resident_id),
-      String(Math.abs(Number(p.amount) || 0).toFixed(2)),
-      p.reference_number || "",
-      p.method || "",
-    ].join(" ").toLowerCase();
-    return hay.includes(q);
-  };
+  const cardHaystack = (card) => card.members.map(m => [
+    residentName(m.row.resident_id),
+    String(m.amount.toFixed(2)),
+    m.ref || "",
+    m.kind === "payment" ? (m.row.method || "") : "pni",
+  ].join(" ")).join(" ").toLowerCase();
 
-  // Candidate list: every unlinked payment in scope, filtered by the search box,
-  // sorted by payment date DESCENDING (newest first). scoreCandidate badges are
-  // hints only — selection is free-form multi-select, not restricted to exacts.
-  const displayRows = useMemo(() => {
-    return scored
-      .filter(matchesSearch)
-      .sort((a, b) => {
-        const da = a.p.payment_date || "";
-        const db = b.p.payment_date || "";
-        if (da !== db) return da < db ? 1 : -1;   // newest first
-        return b.score - a.score;                  // tiebreak: best score first
-      });
-  }, [scored, q]);
+  // Card list: filtered by the search box, sorted by newest member date first.
+  // Selection is free-form multi-select; scoreCandidate badges are hints only.
+  const displayCards = useMemo(() => {
+    const filtered = q ? cards.filter(c => cardHaystack(c).includes(q)) : cards;
+    return [...filtered].sort((a, b) => {
+      const da = cardDate(a), db = cardDate(b);
+      if (da !== db) return da < db ? 1 : -1;   // newest first
+      return b.total - a.total;                  // tiebreak: larger card first
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cards, q]);
 
-  // id -> abs amount across ALL in-scope candidates, so the running total counts
-  // selected payments even when the search box hides them from the list.
-  const amountById = useMemo(() => {
-    const m = new Map();
-    for (const r of scored) m.set(r.p.id, Math.abs(Number(r.p.amount) || 0));
-    return m;
-  }, [scored]);
-
-  const selectedTotal = useMemo(() => {
-    let sum = 0;
-    for (const id of selectedIds) sum += amountById.get(id) || 0;
-    return sum;
-  }, [selectedIds, amountById]);
+  // Running total counts EVERY selected card (over the full, unfiltered set) so
+  // the search box hiding a card never drops it from the sum.
+  const selectedTotal = useMemo(() => sumSelectedCards(cards, selectedKeys), [cards, selectedKeys]);
+  const selectedRowCount = useMemo(() => {
+    const { paymentIds, pniIds } = collectSelectedIds(cards, selectedKeys);
+    return paymentIds.length + pniIds.length;
+  }, [cards, selectedKeys]);
 
   // Positive difference => still SHORT; negative => OVER. Match within a penny.
   const difference = depAmount - selectedTotal;
-  const isMatch = selectedIds.size > 0 && Math.abs(difference) < 0.01;
+  const isMatch = selectedKeys.size > 0 && isExactSum(depAmount, selectedTotal);
 
-  const toggle = (id) => {
+  const toggle = (key) => {
     setInlineError(null);
-    setSelectedIds(prev => {
+    setSelectedKeys(prev => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
+      if (next.has(key)) next.delete(key); else next.add(key);
       return next;
     });
   };
+  const toggleExpand = (key) => setExpandedGroups(prev => {
+    const next = new Set(prev);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    return next;
+  });
 
   const mutation = useMutation({
-    mutationFn: async (paymentIds) => {
+    mutationFn: async ({ paymentIds, pniIds }) => {
       // Reconcile is a pure server-side link. No client-side create/update of
-      // payments, allocations, or invoices — the RPC owns all writes + guards.
-      // Multi-payment RPC: p_payment_ids is a uuid[].
+      // payments, PNI rows, allocations, or invoices — the RPC owns all writes +
+      // guards. Group-aware RPC: p_payment_ids AND p_pni_transaction_ids (uuid[]).
       const { data, error } = await supabase.rpc("reconcile_deposit_to_payments", {
         p_deposit_id: deposit.id,
         p_payment_ids: paymentIds,
+        p_pni_transaction_ids: pniIds,
       });
       if (error) {
         // Transport / permission failure — the RPC never ran. Flag distinctly.
@@ -399,11 +432,13 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
     },
     onMutate: () => setInlineError(null),
     onSuccess: (data) => {
-      const linked = data?.payments_linked ?? selectedIds.size;
-      const amount = typeof data?.payments_total === "number" ? data.payments_total : selectedTotal;
+      const linked = data?.rows_linked
+        ?? ((data?.payments_linked ?? 0) + (data?.pni_linked ?? 0))
+        ?? selectedRowCount;
+      const amount = typeof data?.total === "number" ? data.total : selectedTotal;
       toast({
         title: "Deposit reconciled",
-        description: `${linked} payment${linked === 1 ? "" : "s"} linked — ${fmt(amount)}. No new payment created.`,
+        description: `${linked} row${linked === 1 ? "" : "s"} linked — ${fmt(amount)}. No new payment created.`,
       });
       onSuccess();
     },
@@ -421,44 +456,140 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
     },
   });
 
-  const renderRow = (row) => {
-    const { p, exactAmount, checkMatch, dayGap, datedWindow } = row;
-    const checked = selectedIds.has(p.id);
+  // A payment member's hint badges + context, shared by single cards and the
+  // expanded rows of a group card.
+  const paymentMemberBody = (p) => {
+    const { exactAmount, checkMatch, dayGap, datedWindow } = scoreCandidate(p, deposit);
+    return (
+      <div className="flex-1 min-w-0">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-sm font-medium truncate">{residentName(p.resident_id)}</span>
+            <span className="text-xs text-muted-foreground truncate">— {contextLabel(p)}</span>
+          </div>
+          <span className={`text-sm font-semibold shrink-0 ${exactAmount ? "text-emerald-700" : "text-foreground"}`}>
+            {fmt(p.amount)}
+          </span>
+        </div>
+        <div className="flex items-center gap-2 mt-1 flex-wrap text-xs text-muted-foreground">
+          <span>{p.payment_date ? format(parseISO(p.payment_date), "MMM d, yyyy") : "—"}</span>
+          {p.reference_number && <span>· Ref: {p.reference_number}</span>}
+          {p.method && <span>· {p.method}</span>}
+          {exactAmount && <Badge className="bg-emerald-100 text-emerald-700 text-[10px]">exact amount</Badge>}
+          {checkMatch && <Badge className="bg-emerald-100 text-emerald-700 text-[10px]">check # match</Badge>}
+          {datedWindow && dayGap !== null && (
+            <Badge className="bg-slate-100 text-slate-600 text-[10px]">deposited +{dayGap}d</Badge>
+          )}
+          {p.is_legacy_import && <Badge className="bg-amber-100 text-amber-700 text-[10px]">legacy</Badge>}
+        </div>
+      </div>
+    );
+  };
+
+  // A PNI member's body — always tagged "PNI" so a carved-out incidental deposit
+  // is unmistakable next to invoice payments.
+  const pniMemberBody = (t) => (
+    <div className="flex-1 min-w-0">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-sm font-medium truncate">{residentName(t.resident_id)}</span>
+          <Badge className="bg-violet-100 text-violet-700 text-[10px] shrink-0">PNI</Badge>
+        </div>
+        <span className="text-sm font-semibold shrink-0 text-foreground">{fmt(t.amount)}</span>
+      </div>
+      <div className="flex items-center gap-2 mt-1 flex-wrap text-xs text-muted-foreground">
+        <span>{t.transaction_date ? format(parseISO(t.transaction_date), "MMM d, yyyy") : "—"}</span>
+        {(t.reference_number || t.source_name) && <span>· {t.reference_number || t.source_name}</span>}
+        {t.payment_method && <span>· {t.payment_method}</span>}
+      </div>
+    </div>
+  );
+
+  const memberBody = (m) => (m.kind === "payment" ? paymentMemberBody(m.row) : pniMemberBody(m.row));
+
+  // A group card: one selectable unit for a whole physical check. Header states
+  // the composition; an expander reveals the members.
+  const renderGroupCard = (card) => {
+    const checked = selectedKeys.has(card.key);
+    const open = expandedGroups.has(card.key);
+    const exact = isExactSum(depAmount, card.total, 0.005);
+    const parts = [];
+    if (card.paymentCount > 0) parts.push(`${card.paymentCount} invoice payment${card.paymentCount === 1 ? "" : "s"}`);
+    if (card.pniCount > 0) parts.push(`${card.pniCount} PNI`);
+    return (
+      <div
+        key={card.key}
+        className={`border rounded-md transition-colors ${
+          checked ? "border-emerald-500 bg-emerald-50/60 ring-1 ring-emerald-500" : "hover:bg-muted/40"
+        }`}
+      >
+        <div className="flex items-start gap-3 p-3">
+          <input
+            type="checkbox"
+            className="mt-1 shrink-0"
+            checked={checked}
+            onChange={() => toggle(card.key)}
+            aria-label="Select whole check group"
+          />
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Layers className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span className="text-sm font-medium truncate">
+                  {card.ref ? `Check #${card.ref}` : "Check group"}
+                </span>
+                <Badge className="bg-violet-100 text-violet-700 text-[10px] shrink-0">group</Badge>
+              </div>
+              <span className={`text-sm font-semibold shrink-0 ${exact ? "text-emerald-700" : "text-foreground"}`}>
+                {fmt(card.total)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 mt-1">
+              <span className="text-xs text-muted-foreground">{parts.join(" + ")}</span>
+              <button
+                type="button"
+                className="inline-flex items-center gap-0.5 text-xs text-emerald-700 hover:underline"
+                onClick={() => toggleExpand(card.key)}
+              >
+                {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                {open ? "Hide" : "Show"} {card.members.length} member{card.members.length === 1 ? "" : "s"}
+              </button>
+            </div>
+          </div>
+        </div>
+        {open && (
+          <div className="border-t bg-muted/20 px-3 py-2 space-y-2">
+            {card.members.map(m => (
+              <div key={`${m.kind}:${m.id}`} className="flex items-start gap-3 rounded-md border bg-white p-2">
+                {m.kind === "pni"
+                  ? <Wallet className="w-3.5 h-3.5 text-violet-600 mt-0.5 shrink-0" />
+                  : <Link2 className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0" />}
+                {memberBody(m)}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // A single (ungrouped) card: a lone payment or a lone PNI row, click-to-select.
+  const renderSingleCard = (card) => {
+    const checked = selectedKeys.has(card.key);
     return (
       <label
-        key={p.id}
+        key={card.key}
         className={`flex items-start gap-3 border rounded-md p-3 cursor-pointer transition-colors ${
           checked ? "border-emerald-500 bg-emerald-50/60 ring-1 ring-emerald-500" : "hover:bg-muted/40"
         }`}
       >
-        <input type="checkbox" className="mt-1 shrink-0" checked={checked} onChange={() => toggle(p.id)} />
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="text-sm font-medium truncate">{residentName(p.resident_id)}</span>
-              <span className="text-xs text-muted-foreground truncate">— {contextLabel(p)}</span>
-            </div>
-            <span className={`text-sm font-semibold shrink-0 ${exactAmount ? "text-emerald-700" : "text-foreground"}`}>
-              {fmt(p.amount)}
-            </span>
-          </div>
-          <div className="flex items-center gap-2 mt-1 flex-wrap text-xs text-muted-foreground">
-            <span>{p.payment_date ? format(parseISO(p.payment_date), "MMM d, yyyy") : "—"}</span>
-            {p.reference_number && <span>· Ref: {p.reference_number}</span>}
-            {p.method && <span>· {p.method}</span>}
-            {exactAmount && <Badge className="bg-emerald-100 text-emerald-700 text-[10px]">exact amount</Badge>}
-            {checkMatch && <Badge className="bg-emerald-100 text-emerald-700 text-[10px]">check # match</Badge>}
-            {datedWindow && dayGap !== null && (
-              <Badge className="bg-slate-100 text-slate-600 text-[10px]">
-                deposited +{dayGap}d
-              </Badge>
-            )}
-            {p.is_legacy_import && <Badge className="bg-amber-100 text-amber-700 text-[10px]">legacy</Badge>}
-          </div>
-        </div>
+        <input type="checkbox" className="mt-1 shrink-0" checked={checked} onChange={() => toggle(card.key)} />
+        {memberBody(card.member)}
       </label>
     );
   };
+
+  const renderCard = (card) => (card.type === "group" ? renderGroupCard(card) : renderSingleCard(card));
 
   return (
     <Dialog open={!!deposit} onOpenChange={(o) => { if (!o) onClose(); }}>
@@ -466,7 +597,7 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Link2 className="w-4 h-4 text-emerald-600" />
-            Reconcile Deposit — Link to a Posted Payment
+            Reconcile Deposit — Link to Posted Payments / PNI
           </DialogTitle>
         </DialogHeader>
 
@@ -480,9 +611,11 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
             </span>
           </div>
           <p className="text-xs text-muted-foreground">
-            This deposit is the bank-side confirmation of a payment that was{" "}
+            This deposit is the bank-side confirmation of money that was{" "}
             <strong>already posted</strong> (a check posted on arrival, or a legacy import).
-            Linking it creates <strong>no new payment</strong> and does not change any invoice.
+            One physical check can cover invoice payment(s) <strong>and</strong> a PNI deposit —
+            those rows are grouped into a single card. Linking creates{" "}
+            <strong>no new payment</strong> and does not change any invoice.
           </p>
 
           {/* Manual search fallback */}
@@ -490,7 +623,7 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
             <div className="relative flex-1">
               <Search className="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-muted-foreground" />
               <Input
-                placeholder="Search posted payments by resident, amount, or reference..."
+                placeholder="Search by resident, amount, or reference..."
                 value={search}
                 onChange={e => setSearch(e.target.value)}
                 className="pl-8 h-8 text-xs"
@@ -500,7 +633,7 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
               <input
                 type="checkbox"
                 checked={includeAllLLCs}
-                onChange={e => { setIncludeAllLLCs(e.target.checked); setSelectedIds(new Set()); setInlineError(null); }}
+                onChange={e => { setIncludeAllLLCs(e.target.checked); setSelectedKeys(new Set()); setInlineError(null); }}
               />
               All LLCs
             </label>
@@ -513,16 +646,16 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
           ) : (
             <div>
               <Label className="text-xs text-muted-foreground">
-                Select posted payments totaling {fmt(depAmount)}
+                Select rows totaling {fmt(depAmount)}
               </Label>
               <div className="space-y-2 mt-2">
-                {displayRows.length === 0 ? (
+                {displayCards.length === 0 ? (
                   <p className="text-xs text-muted-foreground text-center py-4 border rounded-md bg-muted/20">
-                    No unlinked payments{q ? " for this search" : ""}.
+                    No unlinked payments or PNI{q ? " for this search" : ""}.
                     {!includeAllLLCs && " Try enabling “All LLCs” or searching."}
                   </p>
                 ) : (
-                  displayRows.map(renderRow)
+                  displayCards.map(renderCard)
                 )}
               </div>
             </div>
@@ -535,12 +668,12 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
             <span className="text-muted-foreground">
               Selected: <strong className="text-foreground">{fmt(selectedTotal)}</strong> of{" "}
               <strong className="text-foreground">{fmt(depAmount)}</strong>
-              {selectedIds.size > 0 && (
-                <span className="text-muted-foreground"> · {selectedIds.size} payment{selectedIds.size === 1 ? "" : "s"}</span>
+              {selectedRowCount > 0 && (
+                <span className="text-muted-foreground"> · {selectedRowCount} row{selectedRowCount === 1 ? "" : "s"}</span>
               )}
             </span>
-            {selectedIds.size === 0 ? (
-              <span className="text-muted-foreground">Select payments totaling {fmt(depAmount)}</span>
+            {selectedKeys.size === 0 ? (
+              <span className="text-muted-foreground">Select rows totaling {fmt(depAmount)}</span>
             ) : isMatch ? (
               <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
                 <CheckCircle2 className="w-4 h-4" /> Exact match
@@ -561,7 +694,7 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
               <p className="text-xs mt-0.5">{inlineError.message}</p>
               {typeof inlineError.difference === "number" && (
                 <p className="text-xs mt-0.5">
-                  Off by {fmt(inlineError.difference)} — the selected payments don’t equal the deposit.
+                  Off by {fmt(inlineError.difference)} — the selected rows don’t equal the deposit.
                 </p>
               )}
             </div>
@@ -573,11 +706,11 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
           <Button
             className="bg-emerald-600 hover:bg-emerald-700 text-white"
             disabled={!isMatch || mutation.isPending}
-            onClick={() => mutation.mutate([...selectedIds])}
+            onClick={() => mutation.mutate(collectSelectedIds(cards, selectedKeys))}
           >
             {mutation.isPending
               ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Linking...</>
-              : selectedIds.size > 1 ? `Reconcile ${selectedIds.size} payments` : "Reconcile payment"}
+              : selectedRowCount > 1 ? `Reconcile ${selectedRowCount} rows` : "Reconcile"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -715,6 +848,9 @@ export default function DepositMatching() {
     setReconcileDeposit(null);
     qc.invalidateQueries({ queryKey: ["bank-transactions"] });
     qc.invalidateQueries({ queryKey: ["accounting-payments"] });
+    qc.invalidateQueries({ queryKey: ["reconcile-candidates"] });
+    qc.invalidateQueries({ queryKey: ["reconcile-pni-candidates"] });
+    qc.invalidateQueries({ queryKey: ["pni-transactions"] });
   };
 
   // MasterCare lump: skip the single-resident picker and open the batch dialog.
