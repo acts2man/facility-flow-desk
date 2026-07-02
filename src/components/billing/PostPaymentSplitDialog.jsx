@@ -13,8 +13,10 @@ import { useToast } from "@/components/ui/use-toast";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { syncCollectionBalanceFromInvoices } from "@/lib/syncCollectionBalanceFromInvoices";
 import { applyDepositAcrossInvoices, markDepositReconciled } from "@/lib/applyDepositAcrossInvoices";
-import { Loader2, DollarSign, AlertTriangle, CheckCircle2, Building2, Paperclip, Camera, X, FileImage, AlertCircle } from "lucide-react";
+import { computeMixedCheckSplit, needsCheckGroupId, genCheckGroupId } from "@/lib/checkGroupPosting";
+import { Loader2, DollarSign, AlertTriangle, CheckCircle2, Building2, Paperclip, Camera, X, FileImage, AlertCircle, Wallet } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
+import { Checkbox } from "@/components/ui/checkbox";
 import CameraCapture from "./CameraCapture";
 import { format } from "date-fns";
 
@@ -72,6 +74,13 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   const [referenceNumber, setReferenceNumber] = useState("");
   const [totalAmount, setTotalAmount] = useState("");
   const [notes, setNotes] = useState("");
+
+  // Mixed rent + PNI check: an optional portion of THIS check is a PNI deposit
+  // carved out of the total (see checkGroupPosting.js for the math direction).
+  // Disabled entirely for the bank-deposit match flow, whose full amount must
+  // stay allocated to AccountingPayment rows for reconciliation.
+  const [pniEnabled, setPniEnabled] = useState(false);
+  const [pniAmount, setPniAmount] = useState("");
 
   // Per-invoice allocation: { [invoiceId]: string (amount) }
   const [allocations, setAllocations] = useState({});
@@ -145,6 +154,8 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       setGlCode("");
       setLlcId("");
       setBankAccountId("");
+      setPniEnabled(false);
+      setPniAmount("");
     }
   }, [open, isDepositMatch, bankTransaction]);
 
@@ -221,7 +232,16 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     return Object.values(allocations).reduce((s, v) => s + (parseFloat(v) || 0), 0);
   }, [allocations]);
 
-  const remaining = parsedTotal - totalAllocated;
+  // PNI portion carved OUT of the check total. Forced to 0 in the deposit-match
+  // flow (checkbox is hidden there) so that path's full-allocation invariant —
+  // and the reconciliation logic we must not touch — stays intact.
+  const pniPortion = (pniEnabled && !isDepositMatch) ? (parseFloat(pniAmount) || 0) : 0;
+
+  // Net the PNI portion out of the money available for invoices + cash on account.
+  const split = computeMixedCheckSplit({ checkTotal: parsedTotal, pniPortion, allocated: totalAllocated });
+  const invoiceBudget = split.invoiceBudget; // parsedTotal - pniPortion
+  const remaining = split.remaining;
+  const pniValid = split.pniValid;
 
   // Determine facility for credit memo:
   // If all allocations are to the same facility → use that facility
@@ -270,8 +290,8 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
 
   const hasAllocationErrors = Object.keys(allocationErrors).length > 0;
   const hasAnyAllocation = totalAllocated > 0;
-  const isOverpayment = remaining > 0.005; // cents tolerance
-  const isUnderallocated = remaining < -0.005;
+  const isOverpayment = split.isOverpayment; // remaining > cents tolerance
+  const isUnderallocated = split.isUnderallocated;
 
   const fileInputRef = useRef(null);
   const [attachments, setAttachments] = useState([]);
@@ -316,6 +336,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     paymentDate &&
     !hasAllocationErrors &&
     !isUnderallocated &&
+    // When a PNI portion is enabled it must be a strict slice: > $0 and < the
+    // whole check (otherwise there is nothing to apply to invoices).
+    (!pniEnabled || pniValid) &&
     // Either some cash is allocated to invoices, OR there's a positive remainder
     // we can hold as cash on account (covers the "no open invoices" case).
     (hasAnyAllocation || isOverpayment);
@@ -340,11 +363,52 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
         .filter(inv => parseFloat(allocations[inv.id]) > 0)
         .map(inv => ({ invoice: inv, amount: parseFloat(allocations[inv.id]) }));
 
+      // A shared check_group_id links every row this ONE check produces — the
+      // split invoice payment rows, any cash-on-account remainder, and any
+      // carved-out PNI deposit — so bank reconciliation can exact-sum match the
+      // whole physical check. Minted when >1 payment row is created OR a PNI
+      // portion exists; a lone single-invoice payment with no PNI needs none.
+      const willHoldRemainder = holdRemainder && remaining > 0.005;
+      const paymentRowCount = activeAllocations.length + (willHoldRemainder ? 1 : 0);
+      const checkGroupId = needsCheckGroupId({ pniPortion, paymentRowCount })
+        ? genCheckGroupId()
+        : null;
+      const pniGroupNote = pniPortion > 0
+        ? `Includes $${pniPortion.toFixed(2)} PNI deposit (group ${checkGroupId}).`
+        : "";
+
+      // ── ATOMICITY ───────────────────────────────────────────────────────────
+      // When a PNI portion exists, write the pni_transaction FIRST. If it fails,
+      // nothing else has been posted yet — we simply throw, leaving no half-state.
+      // If a LATER write (payment rows / remainder) fails, we delete this PNI row
+      // in the catch so the check never lands half-posted. (There is no DB
+      // transaction across these entity writes; this compensating cleanup is the
+      // same atomicity mechanism the codebase uses for multi-entity saves.)
+      let pniTxn = null;
+      if (pniPortion > 0) {
+        const payerAlias = payerAliases.find(a => a.id === payerAliasId) || null;
+        pniTxn = await base44.entities.PniTransaction.create({
+          resident_id: residentId,
+          llc_id: null,
+          txn_type: "deposit", // same enum value the PNI tab's deposit uses
+          amount: pniPortion,
+          transaction_date: paymentDate,
+          description: `PNI portion of check${referenceNumber ? ` #${referenceNumber}` : ""}`,
+          source_name: payerAlias?.alias || undefined,
+          reference_number: referenceNumber || undefined,
+          payment_method: method,
+          check_group_id: checkGroupId,
+          created_by_email: user?.email ?? null,
+        });
+      }
+
+      try {
       // Post one AccountingPayment per allocation via the shared helper — same
       // writes as before (bank_transaction_id + shared reference on every row,
       // invoice balance/status flip, billing audit). reconcileDeposit:false: this
       // dialog owns the final flip below, AFTER any cash-on-account remainder, so
       // the "all remainder, no invoice lines" case still reconciles the deposit.
+      // checkGroupId stamps every row; pniGroupNote extends each payment's audit.
       const { payments: createdRows } = await applyDepositAcrossInvoices({
         deposit: bankTransaction,
         lines: activeAllocations,
@@ -355,6 +419,8 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
         notes,
         attachmentUrls,
         reconcileDeposit: false,
+        checkGroupId,
+        groupAuditNote: pniGroupNote,
       });
 
       // Trigger undeposited funds alert for cash/check undeposited payments.
@@ -399,6 +465,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
           // Stamp the same deposit link on the cash-on-account remainder so the
           // ENTIRE deposit (invoice rows + credit) is traceable and reversible.
           bank_transaction_id: bankTransaction?.id || undefined,
+          // Same check_group_id as the sibling rows so the whole physical check
+          // (invoice rows + cash on account + PNI) sums as one deposit.
+          check_group_id: checkGroupId || undefined,
           amount: Math.abs(remaining),
           payment_date: paymentDate,
           method,
@@ -419,7 +488,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
           entity_type: "Payment",
           entity_id: heldPayment.id,
           action: "payment_unapplied",
-          notes: `Unapplied payment of $${Math.abs(remaining).toFixed(2)} held as cash on account${referenceNumber ? ` (Ref: ${referenceNumber})` : ""}. Facility: ${facilityMap[facilityId]?.name || facilityId}.`,
+          notes: `Unapplied payment of $${Math.abs(remaining).toFixed(2)} held as cash on account${referenceNumber ? ` (Ref: ${referenceNumber})` : ""}. Facility: ${facilityMap[facilityId]?.name || facilityId}.${pniGroupNote ? ` ${pniGroupNote}` : ""}`,
           performed_by: displayActor(user),
         });
       }
@@ -446,9 +515,23 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       } catch (syncErr) {
         console.warn("[PostPaymentSplitDialog] collection balance sync failed:", syncErr?.message);
       }
-      return { holdRemainder, collectionSync };
+      return { holdRemainder, collectionSync, pniPortion };
+      } catch (postErr) {
+        // A payment/remainder write failed AFTER the PNI deposit was created —
+        // delete the orphan PNI row so the check is never left half-posted, then
+        // surface the original error. (Cleanup failure is swallowed so the real
+        // cause still reaches the user.)
+        if (pniTxn?.id) {
+          try {
+            await base44.entities.PniTransaction.delete(pniTxn.id);
+          } catch (cleanupErr) {
+            console.warn("[PostPaymentSplitDialog] PNI cleanup after failed post failed:", cleanupErr?.message);
+          }
+        }
+        throw postErr;
+      }
     },
-    onSuccess: ({ holdRemainder, collectionSync } = {}) => {
+    onSuccess: ({ holdRemainder, collectionSync, pniPortion: postedPni } = {}) => {
       // Invoice + payment caches (existing — keep)
       qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
       qc.invalidateQueries({ queryKey: ["accounting-payments"] });
@@ -461,13 +544,17 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       qc.invalidateQueries({ queryKey: ["all-ptps"] });
       qc.invalidateQueries({ queryKey: ["case-ptps"] });
       qc.invalidateQueries({ queryKey: ["case-efforts"] });
+      // PNI ledger — refresh so the carved-out deposit shows on the resident's
+      // PNI tab / Balance card immediately.
+      if (postedPni > 0) qc.invalidateQueries({ queryKey: ["pni-transactions", residentId] });
       const closedNote = collectionSync?.closedCount > 0
         ? ` · ${collectionSync.closedCount} collection case${collectionSync.closedCount === 1 ? "" : "s"} auto-closed`
         : "";
+      const pniNote = postedPni > 0 ? ` · $${postedPni.toFixed(2)} to PNI deposit` : "";
       const allocCount = Object.values(allocations).filter(v => parseFloat(v) > 0).length;
       toast({
         title: "Payment posted",
-        description: `${allocCount > 0 ? `$${totalAllocated.toFixed(2)} applied across ${allocCount} invoice(s).` : ""}${isOverpayment && holdRemainder ? ` $${remaining.toFixed(2)} held as cash on account (unapplied).` : ""}${closedNote}`.trim() || "Payment recorded.",
+        description: `${allocCount > 0 ? `$${totalAllocated.toFixed(2)} applied across ${allocCount} invoice(s).` : ""}${isOverpayment && holdRemainder ? ` $${remaining.toFixed(2)} held as cash on account (unapplied).` : ""}${pniNote}${closedNote}`.trim() || "Payment recorded.",
       });
       onOpenChange(false);
     },
@@ -501,7 +588,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
               <div>
                 <p className="font-semibold text-amber-800">Overpayment Detected</p>
                 <p className="text-sm text-amber-700 mt-1">
-                  Total entered: <strong>${parsedTotal.toFixed(2)}</strong> · Total allocated: <strong>${totalAllocated.toFixed(2)}</strong> · Remaining: <strong>${remaining.toFixed(2)}</strong>
+                  Check total: <strong>${parsedTotal.toFixed(2)}</strong>{pniPortion > 0 && <> · PNI deposit: <strong>${pniPortion.toFixed(2)}</strong></>} · Total allocated: <strong>${totalAllocated.toFixed(2)}</strong> · Remaining: <strong>${remaining.toFixed(2)}</strong>
                 </p>
               </div>
             </div>
@@ -694,6 +781,73 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                 />
               </div>
 
+              {/* ── PNI portion (mixed rent + PNI check) ────────────────────────
+                  A payer sometimes mails ONE check covering invoice payment(s)
+                  AND a PNI deposit. Carve the PNI portion OUT of the check total
+                  here so it lands on the PNI ledger AND stays linked to the
+                  payment rows via a shared check_group_id. Hidden for the
+                  bank-deposit match flow (its full amount must go to payments). */}
+              {!isDepositMatch && (
+                <div className="col-span-2 rounded-lg border border-indigo-200 bg-indigo-50/40 p-3">
+                  <label className="flex items-start gap-2.5 cursor-pointer">
+                    <Checkbox
+                      checked={pniEnabled}
+                      onCheckedChange={(v) => { setPniEnabled(!!v); if (!v) setPniAmount(""); }}
+                      className="mt-0.5"
+                    />
+                    <span className="text-sm">
+                      <span className="font-medium flex items-center gap-1.5">
+                        <Wallet className="w-3.5 h-3.5 text-indigo-600" />
+                        This check includes a PNI deposit
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        Carve a Personal &amp; Incidental deposit out of this check. It posts to the resident's PNI ledger and stays linked to the invoice payment(s).
+                      </span>
+                    </span>
+                  </label>
+
+                  {pniEnabled && (
+                    <div className="mt-3 space-y-2">
+                      <div>
+                        <Label className="text-xs">PNI portion (carved out of the check) *</Label>
+                        <div className="flex items-center gap-2 mt-1.5">
+                          <span className="text-sm text-muted-foreground">$</span>
+                          <Input
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            value={pniAmount}
+                            onChange={e => setPniAmount(e.target.value)}
+                            placeholder="0.00"
+                            className="flex-1"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Breakdown — makes the math direction unmistakable:
+                          check total = to invoices + to PNI. */}
+                      {pniPortion > 0 && (
+                        pniValid ? (
+                          <div className="text-xs bg-white border border-indigo-200 rounded px-3 py-2">
+                            <span className="text-muted-foreground">Check total: </span>
+                            <span className="font-semibold">${parsedTotal.toFixed(2)}</span>
+                            <span className="text-muted-foreground"> = </span>
+                            <span className="font-semibold text-emerald-700">${invoiceBudget.toFixed(2)}</span>
+                            <span className="text-muted-foreground"> to invoices + </span>
+                            <span className="font-semibold text-indigo-700">${pniPortion.toFixed(2)}</span>
+                            <span className="text-muted-foreground"> to PNI</span>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-1.5">
+                            ✗ PNI portion must be more than $0 and less than the check total (${parsedTotal.toFixed(2)}).
+                          </p>
+                        )
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Proof of Payment Attachments */}
               <div className="col-span-2">
                 <Label>Proof of Payment</Label>
@@ -848,9 +1002,21 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
             {parsedTotal > 0 && (
               <div className="border rounded-md divide-y text-sm">
                 <div className="flex justify-between px-3 py-2 text-muted-foreground">
-                  <span>Total entered</span>
+                  <span>Check total{pniPortion > 0 ? "" : " entered"}</span>
                   <span className="font-medium text-foreground">${parsedTotal.toFixed(2)}</span>
                 </div>
+                {pniPortion > 0 && (
+                  <div className="flex justify-between px-3 py-2 text-muted-foreground">
+                    <span>Less PNI deposit</span>
+                    <span className="font-medium text-indigo-700">−${pniPortion.toFixed(2)}</span>
+                  </div>
+                )}
+                {pniPortion > 0 && (
+                  <div className="flex justify-between px-3 py-2 text-muted-foreground">
+                    <span>Available for invoices</span>
+                    <span className="font-medium text-foreground">${invoiceBudget.toFixed(2)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between px-3 py-2 text-muted-foreground">
                   <span>Total allocated</span>
                   <span className={`font-medium ${totalAllocated > 0 ? "text-emerald-700" : "text-foreground"}`}>${totalAllocated.toFixed(2)}</span>
