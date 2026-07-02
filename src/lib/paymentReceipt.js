@@ -13,20 +13,23 @@
  * (one line per invoice). Single payments pass group_by_reference:false.
  */
 import { base44 } from "@/api/base44Client";
+import { isMeaningfulReference, normalizeReference } from "@/lib/paymentDisplay";
 
 /**
  * True when `payment` is part of a split check — i.e. another live payment in
- * `allPayments` shares the same non-empty reference_number and payment_date.
+ * `allPayments` shares the same MEANINGFUL reference_number and payment_date.
+ * Junk/method reference values (see paymentDisplay.JUNK_REFERENCE_VALUES) never
+ * count as a split, so two "cash" payments on the same day are not grouped.
  */
 export function isSplitCheckPayment(payment, allPayments = []) {
-  const ref = String(payment?.reference_number ?? "").trim();
-  if (!ref) return false;
+  const ref = normalizeReference(payment?.reference_number);
+  if (!isMeaningfulReference(ref)) return false;
   return allPayments.some(
     (p) =>
       p &&
       p.id !== payment.id &&
       !p.is_soft_deleted &&
-      String(p.reference_number ?? "").trim() === ref &&
+      normalizeReference(p.reference_number) === ref &&
       p.payment_date === payment.payment_date,
   );
 }
@@ -36,13 +39,17 @@ export function isSplitCheckPayment(payment, allPayments = []) {
  * @param {object} payment       the AccountingPayment row
  * @param {object} [opts]
  * @param {object[]} [opts.allPayments]  the resident's payments (for split detection)
+ * @param {boolean} [opts.groupByReference]  explicit override; when omitted, the
+ *        flag is auto-detected from allPayments via isSplitCheckPayment.
  * @returns {Promise<{ ok: boolean, error?: string }>}
  */
-export async function generatePaymentReceipt(payment, { allPayments = [] } = {}) {
+export async function generatePaymentReceipt(payment, { allPayments = [], groupByReference } = {}) {
   if (!payment?.id) return { ok: false, error: "Missing payment" };
   if (payment.is_soft_deleted) return { ok: false, error: "Payment is voided" };
 
-  const group_by_reference = isSplitCheckPayment(payment, allPayments);
+  const group_by_reference = typeof groupByReference === "boolean"
+    ? groupByReference
+    : isSplitCheckPayment(payment, allPayments);
 
   const response = await base44.functions.invoke("renderPaymentReceipt", {
     payment_id: payment.id,

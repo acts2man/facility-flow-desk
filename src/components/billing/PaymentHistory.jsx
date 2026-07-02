@@ -1,15 +1,22 @@
-import React, { useState } from "react";
+import React, { useState, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { DollarSign, Trash2, Plus, Paperclip, Pencil, Receipt, Loader2 } from "lucide-react";
+import { DollarSign, Trash2, Plus, Paperclip, Pencil, Receipt, Loader2, FileText } from "lucide-react";
 import PayerFilterBar from "./PayerFilterBar";
 import { format, parseISO } from "date-fns";
 import { useToast } from "@/components/ui/use-toast";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { generatePaymentReceipt } from "@/lib/paymentReceipt";
+import {
+  displayReference,
+  groupResidentPayments,
+  distinctPosterEmails,
+  buildPosterNameMap,
+  resolvePosterName,
+} from "@/lib/paymentDisplay";
 import PostPaymentSplitDialog from "./PostPaymentSplitDialog";
 import EditPaymentDialog from "./EditPaymentDialog";
 import VoidPaymentDialog from "./VoidPaymentDialog";
@@ -68,6 +75,26 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
     },
     enabled: !!residentId,
   });
+
+  // Poster-name resolution (display only). Batch-resolve the distinct poster
+  // emails present in this resident's payments to user display names in ONE
+  // query ($in over the emails), so rows can show "Posted by <Name>" instead of
+  // the raw email. Falls back to the email when no matching user / name exists.
+  const posterEmails = useMemo(() => distinctPosterEmails(payments), [payments]);
+  const { data: posterUsers = [] } = useQuery({
+    queryKey: ["payment-poster-users", [...posterEmails].sort().join(",")],
+    queryFn: () => base44.entities.User.filter({ email: { $in: posterEmails } }),
+    enabled: posterEmails.length > 0,
+    staleTime: 300000,
+  });
+  const posterNameByEmail = useMemo(() => buildPosterNameMap(posterUsers), [posterUsers]);
+
+  // invoice_id -> invoice, for the applied-invoice chip on each row.
+  const invoiceById = useMemo(() => {
+    const m = {};
+    for (const inv of invoices) m[inv.id] = inv;
+    return m;
+  }, [invoices]);
 
   // Soft-void (Slice 1, Part B). This REPLACES the old hard-delete: instead of
   // DELETEing the row we flip is_soft_deleted = true. Everything downstream —
@@ -179,18 +206,23 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
 
   const totalPaid = filteredPayments.filter(p => p.status === "completed").reduce((s, p) => s + (p.amount || 0), 0);
 
+  // Split-check grouping (display only): rows sharing a meaningful
+  // reference_number + payment_date + resident collapse into one visual group;
+  // everything else stays a single row. Each row is still its own record.
+  const groupedItems = useMemo(() => groupResidentPayments(filteredPayments), [filteredPayments]);
+
   const handlePostPayment = (invoice = null) => {
     setSplitPrefillInvoice(invoice || openInvoices[0] || null);
     setSplitPaymentOpen(true);
   };
 
-  const handleReceipt = async (payment) => {
-    setReceiptLoading(payment.id);
+  // Generate a receipt. `groupByReference` is passed explicitly so a group
+  // header renders ONE combined receipt (group_by_reference: true) while a single
+  // row renders just that payment (false) — matching what's shown on screen.
+  const handleReceipt = async (anchorPayment, groupByReference) => {
+    setReceiptLoading(anchorPayment.id);
     try {
-      // Pass the full payment set (helper ignores voided rows) so a split check
-      // — same reference_number + payment_date across rows — is grouped into one
-      // combined receipt.
-      const res = await generatePaymentReceipt(payment, { allPayments: payments });
+      const res = await generatePaymentReceipt(anchorPayment, { groupByReference });
       if (!res.ok) {
         toast({ title: "Error", description: res.error || "Failed to generate receipt", variant: "destructive" });
       }
@@ -243,82 +275,107 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
             <p className="text-sm text-muted-foreground text-center py-6">{payerFilter !== "all" ? "No payments for selected payer." : "No payments recorded yet."}</p>
           ) : (
             <div className="space-y-2">
-              {filteredPayments.map(p => (
-                <div key={p.id} className="flex items-start gap-3 py-2.5 px-3 rounded-lg border hover:bg-muted/30 transition-colors">
-                  <DollarSign className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm font-semibold text-emerald-700">
-                        ${(p.amount || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}
-                      </span>
-                      <Badge className={`text-xs border-0 ${STATUS_COLORS[p.status] || "bg-gray-100"}`}>
-                        {p.status}
-                      </Badge>
-                      <span className="text-xs text-muted-foreground">{METHOD_LABELS[p.method] || p.method}</span>
-                    </div>
-                    <div className="flex items-center gap-3 text-xs text-muted-foreground mt-0.5 flex-wrap">
-                      <span>{p.payment_date ? safeFmtDate(p.payment_date, "MMM d, yyyy") : "—"}</span>
-                      {p.reference_number && <span>Ref: {p.reference_number}</span>}
-                      {p.posted_by_email && <span>Posted by: {p.posted_by_email}</span>}
-                    </div>
-                    {p.notes && <p className="text-xs text-muted-foreground mt-0.5 truncate">{p.notes}</p>}
-                    {p.attachment_urls?.length > 0 && (
-                      <div className="mt-1.5">
-                        <p className="text-xs text-muted-foreground font-medium mb-1 flex items-center gap-1">
-                          <Paperclip className="w-3 h-3" /> Attachments:
-                        </p>
-                        <div className="flex flex-wrap gap-1.5">
-                          {p.attachment_urls.map((url, i) => (
-                            <a
-                              key={i}
-                              href={url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 hover:underline bg-blue-50 border border-blue-200 rounded px-2 py-0.5"
-                            >
-                              <Paperclip className="w-3 h-3" />
-                              {i === 0 ? "Check Image" : i === 1 ? "Receipt" : `File ${i + 1}`}
-                            </a>
-                          ))}
-                        </div>
+              {groupedItems.map(item => item.type === "group" ? (
+                <div key={item.key} className="rounded-lg border overflow-hidden">
+                  {/* Group header — one Receipt for the whole split check. */}
+                  <div className="flex items-start gap-3 py-2.5 px-3 bg-muted/40">
+                    <DollarSign className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm font-semibold text-emerald-700">
+                          Check #{item.reference_number}: ${item.total.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                        </span>
+                        {item.status && (
+                          <Badge className={`text-xs border-0 ${STATUS_COLORS[item.status] || "bg-gray-100"}`}>{item.status}</Badge>
+                        )}
+                        <span className="text-xs text-muted-foreground">{METHOD_LABELS[item.method] || item.method}</span>
                       </div>
-                    )}
+                      <div className="flex items-center gap-3 text-xs text-muted-foreground mt-0.5 flex-wrap">
+                        <span>{item.payment_date ? safeFmtDate(item.payment_date, "MMM d, yyyy") : "—"}</span>
+                        {item.posted_by_email && <span>Posted by {resolvePosterName(item.posted_by_email, posterNameByEmail)}</span>}
+                        <span>Split across {item.payments.length} invoices</span>
+                      </div>
+                    </div>
+                    <div className="shrink-0">
+                      <ReceiptButton
+                        loading={receiptLoading === item.payments[0].id}
+                        onClick={() => handleReceipt(item.payments[0], true)}
+                      />
+                    </div>
                   </div>
-                  <div className="flex items-center gap-0.5 shrink-0">
-                    {/* Receipt action — soft-voided payments are already filtered
-                        out of this list, so the button only shows for live rows. */}
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-7 w-7 text-muted-foreground hover:text-emerald-700"
-                      title="Generate receipt (PDF)"
-                      disabled={receiptLoading === p.id}
-                      onClick={() => handleReceipt(p)}
-                    >
-                      {receiptLoading === p.id
-                        ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        : <Receipt className="w-3.5 h-3.5" />}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                      title="Edit payment details"
-                      onClick={() => setEditPayment(p)}
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                      title="Void payment"
-                      onClick={() => setVoidPayment(p)}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </Button>
+                  {/* Child rows — each still its own editable/voidable record. */}
+                  <div className="divide-y">
+                    {item.payments.map(p => (
+                      <div key={p.id} className="flex items-center gap-3 py-2 pl-9 pr-3 hover:bg-muted/20 transition-colors">
+                        <span className="text-sm font-semibold text-emerald-700 shrink-0">
+                          ${(p.amount || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                        </span>
+                        <div className="flex-1 min-w-0">
+                          <InvoiceChip invoiceNumber={invoiceById[p.invoice_id]?.number} />
+                        </div>
+                        <EditVoidActions payment={p} onEdit={setEditPayment} onVoid={setVoidPayment} />
+                      </div>
+                    ))}
                   </div>
                 </div>
+              ) : (
+                (() => {
+                  const p = item.payment;
+                  const ref = displayReference(p.reference_number);
+                  return (
+                    <div key={item.key} className="flex items-start gap-3 py-2.5 px-3 rounded-lg border hover:bg-muted/30 transition-colors">
+                      <DollarSign className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-semibold text-emerald-700">
+                            ${(p.amount || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}
+                          </span>
+                          <Badge className={`text-xs border-0 ${STATUS_COLORS[p.status] || "bg-gray-100"}`}>
+                            {p.status}
+                          </Badge>
+                          <span className="text-xs text-muted-foreground">{METHOD_LABELS[p.method] || p.method}</span>
+                          <InvoiceChip invoiceNumber={invoiceById[p.invoice_id]?.number} />
+                        </div>
+                        <div className="flex items-center gap-3 text-xs text-muted-foreground mt-0.5 flex-wrap">
+                          <span>{p.payment_date ? safeFmtDate(p.payment_date, "MMM d, yyyy") : "—"}</span>
+                          {ref && <span>Ref: {ref}</span>}
+                          {p.posted_by_email && <span>Posted by {resolvePosterName(p.posted_by_email, posterNameByEmail)}</span>}
+                        </div>
+                        {p.notes && <p className="text-xs text-muted-foreground mt-0.5 truncate">{p.notes}</p>}
+                        {p.attachment_urls?.length > 0 && (
+                          <div className="mt-1.5">
+                            <p className="text-xs text-muted-foreground font-medium mb-1 flex items-center gap-1">
+                              <Paperclip className="w-3 h-3" /> Attachments:
+                            </p>
+                            <div className="flex flex-wrap gap-1.5">
+                              {p.attachment_urls.map((url, i) => (
+                                <a
+                                  key={i}
+                                  href={url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 hover:underline bg-blue-50 border border-blue-200 rounded px-2 py-0.5"
+                                >
+                                  <Paperclip className="w-3 h-3" />
+                                  {i === 0 ? "Check Image" : i === 1 ? "Receipt" : `File ${i + 1}`}
+                                </a>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {/* Labeled Receipt — soft-voided payments are already
+                            filtered out of this list, so it shows for live rows only. */}
+                        <ReceiptButton
+                          loading={receiptLoading === p.id}
+                          onClick={() => handleReceipt(p, false)}
+                        />
+                        <EditVoidActions payment={p} onEdit={setEditPayment} onVoid={setVoidPayment} />
+                      </div>
+                    </div>
+                  );
+                })()
               ))}
             </div>
           )}
@@ -359,5 +416,61 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
         />
       )}
     </>
+  );
+}
+
+// ── Presentational bits ───────────────────────────────────────────────────────
+
+// Outlined, labeled Receipt button — mirrors the "Resend" button style in
+// InvoiceDeliveryActions (size sm, variant outline, icon + label).
+function ReceiptButton({ loading, onClick }) {
+  return (
+    <Button size="sm" variant="outline" onClick={onClick} disabled={loading} title="Generate receipt (PDF)">
+      {loading
+        ? <Loader2 className="w-3 h-3 mr-1 animate-spin" />
+        : <Receipt className="w-3 h-3 mr-1" />}
+      Receipt
+    </Button>
+  );
+}
+
+// Applied-invoice chip. Non-clickable: InvoiceDrawer is a table-row component
+// used only inside FinanceReports' invoice table, and PaymentHistory is a
+// card-based surface with no drawer plumbing — so we surface the invoice number
+// without wiring up new navigation (kept in scope: display only).
+function InvoiceChip({ invoiceNumber }) {
+  if (!invoiceNumber) return null;
+  return (
+    <Badge variant="outline" className="text-[11px] gap-1 text-slate-700 bg-slate-50" title="Applied to invoice">
+      <FileText className="w-3 h-3" />#{invoiceNumber}
+    </Badge>
+  );
+}
+
+// Edit + Void icon cluster, with a small divider so the destructive Void action
+// sits apart from the routine Edit action.
+function EditVoidActions({ payment, onEdit, onVoid }) {
+  return (
+    <div className="flex items-center shrink-0">
+      <Button
+        variant="ghost"
+        size="icon"
+        className="h-7 w-7 text-muted-foreground hover:text-foreground"
+        title="Edit payment details"
+        onClick={() => onEdit(payment)}
+      >
+        <Pencil className="w-3.5 h-3.5" />
+      </Button>
+      <span className="mx-1 h-4 w-px bg-border" aria-hidden="true" />
+      <Button
+        variant="ghost"
+        size="icon"
+        className="h-7 w-7 text-muted-foreground hover:text-destructive"
+        title="Void payment"
+        onClick={() => onVoid(payment)}
+      >
+        <Trash2 className="w-3.5 h-3.5" />
+      </Button>
+    </div>
   );
 }
