@@ -73,9 +73,13 @@ export default function IntercompanyTransfersReport() {
     staleTime: 60000,
   });
   // User (backed by user_profile) — to resolve created_by_email → display name.
+  // Bare list() with no sort: user_profile does not support the "-created_date"
+  // ordering (that sorted variant is defensively .catch()'d in
+  // RecipientAutocomplete), and if the query rejects every created-by cell falls
+  // back to the raw email. Matches SecurityDashboard / AppManagerDashboard.
   const { data: users = [] } = useQuery({
     queryKey: ["users", "ict-report"],
-    queryFn: () => base44.entities.User.list("-created_date", 2000),
+    queryFn: () => base44.entities.User.list(),
     staleTime: 60000,
   });
 
