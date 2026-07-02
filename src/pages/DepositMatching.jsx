@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { format, parseISO, differenceInCalendarDays } from "date-fns";
 import { Search, ArrowDownToLine, Building2, Loader2, Plus, X, Tag, Link2, Unlink, CheckCircle2, Layers } from "lucide-react";
@@ -8,7 +9,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -231,17 +231,21 @@ function CodeDepositDialog({ deposit, facilities, categories, onClose, onSuccess
 }
 
 // ── Reconcile Deposit dialog ─────────────────────────────────────────────────
-// The THIRD money-in disposition: link this deposit (a bank credit) to an
-// ALREADY-POSTED AccountingPayment — e.g. a check posted on arrival and
-// deposited days later, or a legacy QuickBooks payment. Reconcile creates
-// NOTHING client-side: it calls reconcile_deposit_to_payment(deposit, payment),
-// which only sets payment.bank_transaction_id + flips the deposit to reconciled.
-// No new payment, no allocation, no invoice change.
+// The THIRD money-in disposition: link this deposit (a bank credit) to one or
+// MORE ALREADY-POSTED AccountingPayments whose amounts sum to the deposit — e.g.
+// several checks posted on arrival and deposited together, or legacy QuickBooks
+// payments. Reconcile creates NOTHING client-side: it calls
+// reconcile_deposit_to_payments(deposit, payment_ids[]), which only sets each
+// payment.bank_transaction_id + flips the deposit to reconciled. No new payment,
+// no allocation, no invoice change.
 //
-// Candidate ranking (best-first), 1:1 single-select for this build:
-//   (1) exact amount  — |payment.amount| === |deposit.amount| within $0.005 (required for a top suggestion)
-//   (2) check#/ref match — deposit.check_number === payment.reference_number (strongest tiebreaker)
-//   (3) date proximity — deposit deposited 0–14 days AFTER payment_date (posted, then banked later)
+// The operator multi-selects payments; a live running total must equal the
+// deposit (within $0.01) before the Reconcile button enables — mirroring the
+// RPC's exact-sum guard so the rule is obvious before the click. scoreCandidate
+// (below) drives per-row HINT badges only:
+//   (1) exact amount  — |payment.amount| === |deposit.amount| within $0.005
+//   (2) check#/ref match — deposit.check_number === payment.reference_number
+//   (3) date proximity — deposit deposited 0–14 days AFTER payment_date
 function scoreCandidate(payment, deposit) {
   const depAmt = Math.abs(Number(deposit?.amount) || 0);
   const payAmt = Math.abs(Number(payment?.amount) || 0);
@@ -273,7 +277,11 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
   const { toast } = useToast();
   const [search, setSearch] = useState("");
   const [includeAllLLCs, setIncludeAllLLCs] = useState(false);
-  const [selectedId, setSelectedId] = useState("");
+  // Multi-select: the set of payment ids the operator has checked. Their amounts
+  // must sum to the deposit (within $0.01) before Reconcile enables.
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  // Inline RPC-rejection / transport error, shown in the dialog (kept open).
+  const [inlineError, setInlineError] = useState(null);
 
   const depAmount = Math.abs(Number(deposit?.amount) || 0);
   const scopedLlcId = !includeAllLLCs ? (deposit?.llc_id || undefined) : undefined;
@@ -303,8 +311,8 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
     return facName || llcLabel(p.llc_id);
   };
 
-  // Score every unlinked payment, then split into ranked suggestions (exact
-  // amount) vs. the long tail surfaced only via manual search.
+  // Score every unlinked, non-soft-deleted candidate. score/exactAmount/checkMatch
+  // drive per-row HINT badges only; selection is free-form multi-select.
   const scored = useMemo(() => {
     const visible = (candidates || []).filter(p => !p.is_soft_deleted);
     return visible
@@ -325,76 +333,130 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
     return hay.includes(q);
   };
 
-  // Suggestions = exact-amount candidates (the safe 1:1 set). Manual search
-  // widens to ANY unlinked payment (amount need not match) so an operator can
-  // still find an oddball.
-  const suggestions = useMemo(
-    () => scored.filter(r => r.exactAmount && matchesSearch(r)),
-    [scored, q, deposit],
-  );
-  const searchResults = useMemo(
-    () => (q ? scored.filter(r => !r.exactAmount && matchesSearch(r)) : []),
-    [scored, q],
-  );
+  // Candidate list: every unlinked payment in scope, filtered by the search box,
+  // sorted by payment date DESCENDING (newest first). scoreCandidate badges are
+  // hints only — selection is free-form multi-select, not restricted to exacts.
+  const displayRows = useMemo(() => {
+    return scored
+      .filter(matchesSearch)
+      .sort((a, b) => {
+        const da = a.p.payment_date || "";
+        const db = b.p.payment_date || "";
+        if (da !== db) return da < db ? 1 : -1;   // newest first
+        return b.score - a.score;                  // tiebreak: best score first
+      });
+  }, [scored, q]);
+
+  // id -> abs amount across ALL in-scope candidates, so the running total counts
+  // selected payments even when the search box hides them from the list.
+  const amountById = useMemo(() => {
+    const m = new Map();
+    for (const r of scored) m.set(r.p.id, Math.abs(Number(r.p.amount) || 0));
+    return m;
+  }, [scored]);
+
+  const selectedTotal = useMemo(() => {
+    let sum = 0;
+    for (const id of selectedIds) sum += amountById.get(id) || 0;
+    return sum;
+  }, [selectedIds, amountById]);
+
+  // Positive difference => still SHORT; negative => OVER. Match within a penny.
+  const difference = depAmount - selectedTotal;
+  const isMatch = selectedIds.size > 0 && Math.abs(difference) < 0.01;
+
+  const toggle = (id) => {
+    setInlineError(null);
+    setSelectedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
 
   const mutation = useMutation({
-    mutationFn: async (paymentId) => {
+    mutationFn: async (paymentIds) => {
       // Reconcile is a pure server-side link. No client-side create/update of
       // payments, allocations, or invoices — the RPC owns all writes + guards.
-      const res = await base44.functions.invoke("reconcileDepositToPayment", {
-        deposit_id: deposit.id,
-        payment_id: paymentId,
+      // Multi-payment RPC: p_payment_ids is a uuid[].
+      const { data, error } = await supabase.rpc("reconcile_deposit_to_payments", {
+        p_deposit_id: deposit.id,
+        p_payment_ids: paymentIds,
       });
-      const data = res?.data ?? res;
+      if (error) {
+        // Transport / permission failure — the RPC never ran. Flag distinctly.
+        const e = new Error(error.message || "The reconcile request failed to reach the server. No changes saved.");
+        e.transport = true;
+        throw e;
+      }
       if (!data?.ok) {
-        throw new Error(data?.error || "Reconcile was rejected — no changes saved.");
+        // Business rejection from the RPC (guards). Carry the mismatch numbers.
+        const e = new Error(data?.error || "Reconcile was rejected — no changes saved.");
+        e.difference = typeof data?.difference === "number" ? data.difference : null;
+        throw e;
       }
       return data;
     },
-    onSuccess: () => {
-      toast({ title: "Deposit reconciled", description: `${fmt(depAmount)} linked to the posted payment. No new payment created.` });
+    onMutate: () => setInlineError(null),
+    onSuccess: (data) => {
+      const linked = data?.payments_linked ?? selectedIds.size;
+      const amount = typeof data?.payments_total === "number" ? data.payments_total : selectedTotal;
+      toast({
+        title: "Deposit reconciled",
+        description: `${linked} payment${linked === 1 ? "" : "s"} linked — ${fmt(amount)}. No new payment created.`,
+      });
       onSuccess();
     },
     onError: (err) => {
-      toast({ title: "Could not reconcile", description: err.message, variant: "destructive" });
+      // Keep the dialog OPEN and surface the reason inline. Transport failures
+      // are labelled distinctly from an RPC business rejection.
+      setInlineError({
+        message: err.message,
+        transport: !!err.transport,
+        difference: typeof err.difference === "number" ? err.difference : null,
+      });
+      if (err.transport) {
+        toast({ title: "Could not reconcile", description: err.message, variant: "destructive" });
+      }
     },
   });
 
   const renderRow = (row) => {
     const { p, exactAmount, checkMatch, dayGap, datedWindow } = row;
-    const selected = selectedId === p.id;
+    const checked = selectedIds.has(p.id);
     return (
-      <button
+      <label
         key={p.id}
-        type="button"
-        onClick={() => setSelectedId(p.id)}
-        className={`w-full text-left border rounded-md p-3 transition-colors ${
-          selected ? "border-emerald-500 bg-emerald-50/60 ring-1 ring-emerald-500" : "hover:bg-muted/40"
+        className={`flex items-start gap-3 border rounded-md p-3 cursor-pointer transition-colors ${
+          checked ? "border-emerald-500 bg-emerald-50/60 ring-1 ring-emerald-500" : "hover:bg-muted/40"
         }`}
       >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            {selected && <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />}
-            <span className="text-sm font-medium truncate">{residentName(p.resident_id)}</span>
-            <span className="text-xs text-muted-foreground truncate">— {contextLabel(p)}</span>
+        <input type="checkbox" className="mt-1 shrink-0" checked={checked} onChange={() => toggle(p.id)} />
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-sm font-medium truncate">{residentName(p.resident_id)}</span>
+              <span className="text-xs text-muted-foreground truncate">— {contextLabel(p)}</span>
+            </div>
+            <span className={`text-sm font-semibold shrink-0 ${exactAmount ? "text-emerald-700" : "text-foreground"}`}>
+              {fmt(p.amount)}
+            </span>
           </div>
-          <span className={`text-sm font-semibold shrink-0 ${exactAmount ? "text-emerald-700" : "text-foreground"}`}>
-            {fmt(p.amount)}
-          </span>
+          <div className="flex items-center gap-2 mt-1 flex-wrap text-xs text-muted-foreground">
+            <span>{p.payment_date ? format(parseISO(p.payment_date), "MMM d, yyyy") : "—"}</span>
+            {p.reference_number && <span>· Ref: {p.reference_number}</span>}
+            {p.method && <span>· {p.method}</span>}
+            {exactAmount && <Badge className="bg-emerald-100 text-emerald-700 text-[10px]">exact amount</Badge>}
+            {checkMatch && <Badge className="bg-emerald-100 text-emerald-700 text-[10px]">check # match</Badge>}
+            {datedWindow && dayGap !== null && (
+              <Badge className="bg-slate-100 text-slate-600 text-[10px]">
+                deposited +{dayGap}d
+              </Badge>
+            )}
+            {p.is_legacy_import && <Badge className="bg-amber-100 text-amber-700 text-[10px]">legacy</Badge>}
+          </div>
         </div>
-        <div className="flex items-center gap-2 mt-1 flex-wrap text-xs text-muted-foreground">
-          <span>{p.payment_date ? format(parseISO(p.payment_date), "MMM d, yyyy") : "—"}</span>
-          {p.reference_number && <span>· Ref: {p.reference_number}</span>}
-          {p.method && <span>· {p.method}</span>}
-          {checkMatch && <Badge className="bg-emerald-100 text-emerald-700 text-[10px]">check # match</Badge>}
-          {datedWindow && dayGap !== null && (
-            <Badge className="bg-slate-100 text-slate-600 text-[10px]">
-              deposited +{dayGap}d
-            </Badge>
-          )}
-          {p.is_legacy_import && <Badge className="bg-amber-100 text-amber-700 text-[10px]">legacy</Badge>}
-        </div>
-      </button>
+      </label>
     );
   };
 
@@ -438,7 +500,7 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
               <input
                 type="checkbox"
                 checked={includeAllLLCs}
-                onChange={e => { setIncludeAllLLCs(e.target.checked); setSelectedId(""); }}
+                onChange={e => { setIncludeAllLLCs(e.target.checked); setSelectedIds(new Set()); setInlineError(null); }}
               />
               All LLCs
             </label>
@@ -449,32 +511,58 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
               <Loader2 className="w-5 h-5 animate-spin text-muted-foreground" />
             </div>
           ) : (
-            <div className="space-y-4">
-              <div>
-                <Label className="text-xs text-muted-foreground">
-                  Suggested matches (exact amount {fmt(depAmount)})
-                </Label>
-                <div className="space-y-2 mt-2">
-                  {suggestions.length === 0 ? (
-                    <p className="text-xs text-muted-foreground text-center py-4 border rounded-md bg-muted/20">
-                      No exact-amount unlinked payments{q ? " for this search" : ""}.
-                      {!includeAllLLCs && " Try enabling “All LLCs” or search manually below."}
-                    </p>
-                  ) : (
-                    suggestions.map(renderRow)
-                  )}
-                </div>
+            <div>
+              <Label className="text-xs text-muted-foreground">
+                Select posted payments totaling {fmt(depAmount)}
+              </Label>
+              <div className="space-y-2 mt-2">
+                {displayRows.length === 0 ? (
+                  <p className="text-xs text-muted-foreground text-center py-4 border rounded-md bg-muted/20">
+                    No unlinked payments{q ? " for this search" : ""}.
+                    {!includeAllLLCs && " Try enabling “All LLCs” or searching."}
+                  </p>
+                ) : (
+                  displayRows.map(renderRow)
+                )}
               </div>
+            </div>
+          )}
 
-              {searchResults.length > 0 && (
-                <div>
-                  <Label className="text-xs text-muted-foreground">
-                    Other unlinked payments matching “{search}” (amount differs — verify carefully)
-                  </Label>
-                  <div className="space-y-2 mt-2">
-                    {searchResults.slice(0, 25).map(renderRow)}
-                  </div>
-                </div>
+          {/* Live running total — the exact-match rule made visible before submit. */}
+          <div className={`rounded-md border px-3 py-2 text-sm flex items-center justify-between gap-2 ${
+            isMatch ? "border-emerald-500 bg-emerald-50" : "bg-muted/30"
+          }`}>
+            <span className="text-muted-foreground">
+              Selected: <strong className="text-foreground">{fmt(selectedTotal)}</strong> of{" "}
+              <strong className="text-foreground">{fmt(depAmount)}</strong>
+              {selectedIds.size > 0 && (
+                <span className="text-muted-foreground"> · {selectedIds.size} payment{selectedIds.size === 1 ? "" : "s"}</span>
+              )}
+            </span>
+            {selectedIds.size === 0 ? (
+              <span className="text-muted-foreground">Select payments totaling {fmt(depAmount)}</span>
+            ) : isMatch ? (
+              <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                <CheckCircle2 className="w-4 h-4" /> Exact match
+              </span>
+            ) : difference > 0 ? (
+              <span className="text-amber-700 font-medium">Short by {fmt(difference)}</span>
+            ) : (
+              <span className="text-red-700 font-medium">Over by {fmt(difference)}</span>
+            )}
+          </div>
+
+          {/* Inline error — dialog stays open on an RPC rejection / transport error. */}
+          {inlineError && (
+            <div className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700">
+              <p className="font-medium">
+                {inlineError.transport ? "Reconcile didn’t run — no changes saved." : "Reconcile was rejected — no changes saved."}
+              </p>
+              <p className="text-xs mt-0.5">{inlineError.message}</p>
+              {typeof inlineError.difference === "number" && (
+                <p className="text-xs mt-0.5">
+                  Off by {fmt(inlineError.difference)} — the selected payments don’t equal the deposit.
+                </p>
               )}
             </div>
           )}
@@ -484,12 +572,12 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
           <Button variant="outline" onClick={onClose}>Cancel</Button>
           <Button
             className="bg-emerald-600 hover:bg-emerald-700 text-white"
-            disabled={!selectedId || mutation.isPending}
-            onClick={() => mutation.mutate(selectedId)}
+            disabled={!isMatch || mutation.isPending}
+            onClick={() => mutation.mutate([...selectedIds])}
           >
             {mutation.isPending
               ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Linking...</>
-              : "Reconcile to selected payment"}
+              : selectedIds.size > 1 ? `Reconcile ${selectedIds.size} payments` : "Reconcile payment"}
           </Button>
         </DialogFooter>
       </DialogContent>
