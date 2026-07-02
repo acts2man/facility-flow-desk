@@ -72,6 +72,12 @@ export default function IntercompanyTransfersReport() {
     queryFn: () => base44.entities.AccountingInvoice.list("-date", 5000),
     staleTime: 60000,
   });
+  // User (backed by user_profile) — to resolve created_by_email → display name.
+  const { data: users = [] } = useQuery({
+    queryKey: ["users", "ict-report"],
+    queryFn: () => base44.entities.User.list("-created_date", 2000),
+    staleTime: 60000,
+  });
 
   // Batched lookups (id/code → display), not per-row queries.
   const llcName = useMemo(() => {
@@ -86,9 +92,20 @@ export default function IntercompanyTransfersReport() {
   }, [residents]);
   const invoiceNumber = useMemo(() => {
     const m = {};
-    for (const inv of invoices) m[inv.id] = inv.invoice_number || "";
+    // AccountingInvoice's invoice-number column is `number` (text).
+    for (const inv of invoices) m[inv.id] = inv.number || "";
     return (id) => (id ? (m[id] || "—") : "—");
   }, [invoices]);
+  // Resolve created_by_email → display_name (fall back to first+last, then raw email).
+  const createdByName = useMemo(() => {
+    const m = {};
+    for (const u of users) {
+      if (!u.email) continue;
+      const name = u.display_name || `${u.first_name || ""} ${u.last_name || ""}`.trim();
+      m[u.email.toLowerCase()] = name || u.email;
+    }
+    return (email) => (email ? (m[email.toLowerCase()] || email) : "—");
+  }, [users]);
 
   // LLC codes actually present on transfers, plus any known LLCs, for the selects.
   const llcOptions = useMemo(() => {
@@ -182,7 +199,7 @@ export default function IntercompanyTransfersReport() {
         fmtDate(t.expected_by),
         t.reference || "",
         t.reason || "",
-        t.created_by_email || "",
+        createdByName(t.created_by_email),
       ]),
     });
   };
@@ -401,7 +418,7 @@ export default function IntercompanyTransfersReport() {
                           </Tooltip>
                         ) : "—"}
                       </TableCell>
-                      <TableCell className="text-xs text-gray-500">{t.created_by_email || "—"}</TableCell>
+                      <TableCell className="text-xs text-gray-500">{createdByName(t.created_by_email)}</TableCell>
                     </TableRow>
                   ))}
                 </TooltipProvider>
