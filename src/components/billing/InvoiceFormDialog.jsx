@@ -11,6 +11,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { format, addDays, parseISO } from "date-fns";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { getAvailableFunds, autoApplyFundsToInvoice } from "@/lib/autoApplyFunds";
+import ApplyFundsConfirmDialog from "@/components/billing/ApplyFundsConfirmDialog";
 import { supabase } from "@/lib/supabaseClient";
 import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { Plus, Trash2, Loader2, Paperclip, X, AlertTriangle, Send } from "lucide-react";
@@ -93,6 +94,11 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
   // deleted from the DB on save so existingTotal matches the surviving rows.
   const [removedLineItemIds, setRemovedLineItemIds] = useState([]);
   const [kaiserOverrideDialog, setKaiserOverrideDialog] = useState(false);
+  // Apply-funds confirmation. When a freshly-created invoice has eligible funds,
+  // the create mutation stops and stashes what's needed here so the operator can
+  // confirm/skip in ApplyFundsConfirmDialog before anything is applied.
+  const [applyFundsPending, setApplyFundsPending] = useState(null);
+  const [applyingFunds, setApplyingFunds] = useState(false);
   // Facility re-attribution (legacy-imported invoices only). The selected
   // facility is the SINGLE source of truth for llc_id — they never drift apart.
   const [facilityId, setFacilityId] = useState("");
@@ -604,10 +610,13 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
           customer?.contact_email ||
           null;
 
-        // Auto-apply available funds (manual path). Read-only probe first — this
-        // ONLY changes behavior when the resident actually has funds; with no
-        // funds everything below is identical to before.
-        const funds = await getAvailableFunds({ base44, residentId });
+        // Available funds (manual path). Read-only probe first — this ONLY
+        // changes behavior when the resident actually has ELIGIBLE funds. The
+        // pool is LLC-scoped to this invoice: cross-LLC deposits are excluded
+        // (they go through the intercompany transfer flow, never direct apply).
+        const draftFull = (await base44.entities.AccountingInvoice.filter({ id: draft.id }))?.[0];
+        const invoiceLlcId = draftFull?.llc_id || null;
+        const funds = await getAvailableFunds({ base44, residentId, invoiceLlcId });
         const hasFunds = funds.total > 0.005;
 
         // Determine delivery_status and scheduled_send_at. When funds exist we
@@ -669,29 +678,24 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
           }
         }
 
-        // Auto-apply the resident's available funds to this freshly-generated
-        // invoice (credits first, then held cash). Fully covered → mark paid and
-        // keep it OUT of the send queue; partly covered → deliver with the
-        // reduced balance. Reuses the exact apply math from the Apply dialogs.
+        // Eligible funds are NO LONGER applied silently. If any exist, stash the
+        // created invoice + eligible pool + the deferred delivery decision so the
+        // operator can confirm/skip in ApplyFundsConfirmDialog. The apply + final
+        // delivery decision run in that dialog's handlers (see handleApplyFunds /
+        // handleSkipFunds), never here. With no funds this is a no-op and delivery
+        // was already decided above.
+        let fundsToConfirm = null;
         if (hasFunds) {
           const created = (await base44.entities.AccountingInvoice.filter({ id: draft.id }))?.[0];
           if (created) {
-            const { newBalance } = await autoApplyFundsToInvoice({ base44, invoice: created, residentId, user, funds });
-            if (newBalance <= 0.005) {
-              // Fully covered — paid and never queued.
-              await base44.entities.AccountingInvoice.update(draft.id, {
-                status: "paid",
-                delivery_status: "not_sent",
-                scheduled_send_at: null,
-              });
-            } else {
-              // Partly covered — run the normal delivery decision on the reduced balance.
-              const { deliveryStatus: ds, scheduledSendAt: ssa } = decideDelivery();
-              await base44.entities.AccountingInvoice.update(draft.id, {
-                delivery_status: ds,
-                scheduled_send_at: ssa,
-              });
-            }
+            fundsToConfirm = {
+              invoice: created,
+              credits: funds.credits,
+              heldPayments: funds.heldPayments,
+              // The delivery decision to run once the dialog resolves (skip, or a
+              // partial apply that leaves a balance). Deferred until then.
+              deliveryDecision: decideDelivery(),
+            };
           }
         }
 
@@ -722,10 +726,22 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
           notes: `Created invoice ${draft.invoice_number} — total $${total.toFixed(2)}`,
           performed_by: displayActor(user),
         });
+
+        // If eligible funds exist, hand off to the confirmation dialog instead of
+        // completing here. The main form stays open behind it; the dialog's
+        // handlers finish delivery + close everything.
+        if (fundsToConfirm) {
+          setApplyFundsPending(fundsToConfirm);
+          return { awaitingFunds: true };
+        }
       }
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
       qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
+      // Funds-confirmation handoff: the invoice exists and ApplyFundsConfirmDialog
+      // is now showing on top of the form. Do NOT close/reset — its handlers own
+      // the rest of the flow.
+      if (result?.awaitingFunds) return;
       setClaimedDraft(null);
       toast({ title: editingInvoice ? "Invoice updated" : "Invoice created" });
       onOpenChange(false);
@@ -794,6 +810,78 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
       setClaimedDraft(null);
     }
     onOpenChange(false);
+  }
+
+  // Close out the apply-funds flow: clear pending state, refresh, and close the
+  // (still-open) form. onOpenChange is the parent setter, so it does NOT trigger
+  // the form's onOpenChange→handleDiscard path — the invoice is preserved.
+  function finishFundsFlow() {
+    setApplyFundsPending(null);
+    setApplyingFunds(false);
+    setClaimedDraft(null);
+    qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
+    toast({ title: "Invoice created" });
+    onOpenChange(false);
+  }
+
+  // Apply Selected — apply only the operator-checked funds (FIFO within the
+  // selection, credits before cash), then finish the delivery decision: fully
+  // covered → paid & out of the send queue; otherwise run the deferred decision.
+  async function handleApplyFunds(selectedIds) {
+    const pending = applyFundsPending;
+    if (!pending) return;
+    setApplyingFunds(true);
+    try {
+      const user = await resolveCurrentActor(base44);
+      let newBalance = pending.invoice.balance || 0;
+      if (selectedIds && selectedIds.length > 0) {
+        const res = await autoApplyFundsToInvoice({
+          base44,
+          invoice: pending.invoice,
+          residentId,
+          user,
+          funds: { credits: pending.credits, heldPayments: pending.heldPayments },
+          selectedIds,
+        });
+        newBalance = res.newBalance;
+      }
+      if (newBalance <= 0.005) {
+        // Fully covered — paid and never queued.
+        await base44.entities.AccountingInvoice.update(pending.invoice.id, {
+          status: "paid",
+          delivery_status: "not_sent",
+          scheduled_send_at: null,
+        });
+      } else {
+        // Partly covered (or nothing selected) — run the deferred delivery decision.
+        await base44.entities.AccountingInvoice.update(pending.invoice.id, {
+          delivery_status: pending.deliveryDecision.deliveryStatus,
+          scheduled_send_at: pending.deliveryDecision.scheduledSendAt,
+        });
+      }
+      finishFundsFlow();
+    } catch (err) {
+      setApplyingFunds(false);
+      toast({ title: "Apply Error", description: err.message, variant: "destructive" });
+    }
+  }
+
+  // Skip / dismiss — leave every fund unapplied and run the delivery decision on
+  // the full balance (delivery was deferred to not_sent while funds existed).
+  async function handleSkipFunds() {
+    const pending = applyFundsPending;
+    if (!pending) return;
+    setApplyingFunds(true);
+    try {
+      await base44.entities.AccountingInvoice.update(pending.invoice.id, {
+        delivery_status: pending.deliveryDecision.deliveryStatus,
+        scheduled_send_at: pending.deliveryDecision.scheduledSendAt,
+      });
+      finishFundsFlow();
+    } catch (err) {
+      setApplyingFunds(false);
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    }
   }
 
   return (
@@ -1329,6 +1417,18 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
+
+    {/* Apply-funds confirmation — replaces the old silent auto-apply */}
+    <ApplyFundsConfirmDialog
+      open={!!applyFundsPending}
+      invoice={applyFundsPending?.invoice}
+      credits={applyFundsPending?.credits || []}
+      heldPayments={applyFundsPending?.heldPayments || []}
+      payerAliases={payerAliases}
+      applying={applyingFunds}
+      onApply={handleApplyFunds}
+      onSkip={handleSkipFunds}
+    />
     </>
   );
 }
