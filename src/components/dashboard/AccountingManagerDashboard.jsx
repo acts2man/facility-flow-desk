@@ -123,6 +123,12 @@ export default function AccountingManagerDashboard() {
     <div>
       <PageHeader title="Billing Hub" description="Billing workload, alerts, invoices, and collections in one place" />
 
+      {/* My Follow-ups — top of the dashboard, above all alert sections */}
+      <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">My Follow-ups</h2>
+      <div className="mb-8 grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <MyFollowUpsWidget />
+      </div>
+
       {/* Workload metrics */}
       <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">Workload</h2>
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-8">
@@ -266,12 +272,6 @@ export default function AccountingManagerDashboard() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-8">
         <ReceiptsPendingWidget />
         <ReconciliationStatusWidget />
-      </div>
-
-      {/* My Follow-ups — unchanged */}
-      <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">My Follow-ups</h2>
-      <div className="mb-8 grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <MyFollowUpsWidget />
       </div>
 
       {/* Accounting Tools — unchanged */}
