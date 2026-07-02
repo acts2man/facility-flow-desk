@@ -10,7 +10,6 @@ import { format, parseISO } from "date-fns";
 import { useToast } from "@/components/ui/use-toast";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { generatePaymentReceipt } from "@/lib/paymentReceipt";
-import PostPaymentDialog from "./PostPaymentDialog";
 import PostPaymentSplitDialog from "./PostPaymentSplitDialog";
 import EditPaymentDialog from "./EditPaymentDialog";
 import VoidPaymentDialog from "./VoidPaymentDialog";
@@ -45,11 +44,10 @@ function safeFmtDate(dateStr, fmt) {
 export default function PaymentHistory({ residentId, resident, invoices = [], facilityMap = {}, payerAliases = [], payerFilter = "all", payerOptions = [], onPayerFilterChange }) {
   const qc = useQueryClient();
   const { toast } = useToast();
-  // Single-invoice dialog (quick-select fast path) — kept as-is.
-  const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
-  const [selectedInvoice, setSelectedInvoice] = useState(null);
-  // Multi-invoice split dialog (header "Post Payment") — same as the Invoices tab.
+  // Multi-invoice / multi-resident split dialog (header "Post Payment" and the
+  // per-invoice quick-select fast path, which opens it PRE-FILLED to that invoice).
   const [splitPaymentOpen, setSplitPaymentOpen] = useState(false);
+  const [splitPrefillInvoice, setSplitPrefillInvoice] = useState(null);
   // Slice 1: per-row edit (non-amount fields) and soft-void dialogs.
   const [editPayment, setEditPayment] = useState(null);
   const [voidPayment, setVoidPayment] = useState(null);
@@ -182,8 +180,8 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
   const totalPaid = filteredPayments.filter(p => p.status === "completed").reduce((s, p) => s + (p.amount || 0), 0);
 
   const handlePostPayment = (invoice = null) => {
-    setSelectedInvoice(invoice || openInvoices[0] || null);
-    setPaymentDialogOpen(true);
+    setSplitPrefillInvoice(invoice || openInvoices[0] || null);
+    setSplitPaymentOpen(true);
   };
 
   const handleReceipt = async (payment) => {
@@ -216,7 +214,7 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                 </p>
               )}
             </div>
-            <Button size="sm" onClick={() => setSplitPaymentOpen(true)} className="bg-emerald-600 hover:bg-emerald-700 text-white">
+            <Button size="sm" onClick={() => { setSplitPrefillInvoice(null); setSplitPaymentOpen(true); }} className="bg-emerald-600 hover:bg-emerald-700 text-white">
               <Plus className="w-3.5 h-3.5 mr-1.5" />Post Payment
             </Button>
           </div>
@@ -327,27 +325,17 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
         </CardContent>
       </Card>
 
-      {paymentDialogOpen && (
-        <PostPaymentDialog
-          open={paymentDialogOpen}
-          onOpenChange={(open) => {
-            setPaymentDialogOpen(open);
-            if (!open) setSelectedInvoice(null);
-          }}
-          invoice={selectedInvoice}
-          residentId={residentId}
-        />
-      )}
-
-      {/* Header "Post Payment" → multi-invoice split dialog (same as Invoices tab). */}
+      {/* "Post Payment" → multi-invoice / multi-resident split dialog. The header
+          button opens it fresh; per-invoice quick-select opens it pre-filled. */}
       <PostPaymentSplitDialog
         open={splitPaymentOpen}
-        onOpenChange={setSplitPaymentOpen}
+        onOpenChange={(o) => { setSplitPaymentOpen(o); if (!o) setSplitPrefillInvoice(null); }}
         residentId={residentId}
         resident={resident}
         invoices={invoices}
         facilityMap={facilityMap}
         payerAliases={payerAliases}
+        prefillInvoice={splitPrefillInvoice}
       />
 
       {/* Slice 1, Part A — edit non-amount fields. */}
