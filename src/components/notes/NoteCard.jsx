@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { NOTE_TYPE_CONFIG } from "./noteTypeConfig";
+import { followUpAssigneeLabel, roleOptionLabel } from "@/lib/followUpAssignment";
 
 function userLabel(userMap, id, fallbackRole) {
   if (!id) return "Unknown";
@@ -182,7 +183,7 @@ export default function NoteCard({
               <span className="text-muted-foreground">
                 {followUp.status === "completed" ? "Follow-up completed" : "Follow-up"}
                 {followUp.due_date ? ` · due ${format(new Date(followUp.due_date), "MMM d")}` : ""}
-                {" · "}{userLabel(userMap, followUp.assigned_to_user_id)}
+                {" · "}{followUpAssigneeLabel(followUp, userMap)}
               </span>
               {snoozeCount > 0 && (
                 <Badge variant="outline" className="ml-auto text-[10px] bg-amber-50 text-amber-700 border-amber-200">
@@ -214,7 +215,7 @@ export default function NoteCard({
                 <div key={i} className="flex items-center gap-1.5">
                   <Clock className="w-3 h-3 shrink-0" />
                   {e.event_type === "reassigned" ? (
-                    <span>Reassigned to {userLabel(userMap, e.new_assignee_user_id)} on {fmtDate(e.snoozed_at)}</span>
+                    <span>Reassigned to {e.new_assignee_role ? roleOptionLabel(e.new_assignee_role) : userLabel(userMap, e.new_assignee_user_id)} on {fmtDate(e.snoozed_at)}</span>
                   ) : (
                     <span>
                       Snoozed {e.previous_due_date} → {e.new_due_date}

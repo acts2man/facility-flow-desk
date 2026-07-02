@@ -3,6 +3,7 @@ import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { useAuth } from "@/lib/AuthContext";
+import { useMyOpenFollowUps } from "@/hooks/useFollowUpAssignment";
 import {
   DollarSign, Receipt, AlertTriangle, TrendingUp, ChevronRight, FileText, Users, CreditCard,
   Bell, ClipboardList,
@@ -65,8 +66,7 @@ function humanizeType(t) {
 }
 
 export default function AccountingManagerDashboard() {
-  const { actualUser, functionalRole } = useAuth();
-  const userId = actualUser?.id;
+  const { functionalRole } = useAuth();
   const today = ptToday();
   const FIVE_MIN = 5 * 60 * 1000;
 
@@ -80,12 +80,8 @@ export default function AccountingManagerDashboard() {
   const { data: residents = [] }       = useQuery({ queryKey: ["residents", "all"],          queryFn: () => base44.entities.Resident.list(),        staleTime: FIVE_MIN });
   const { data: systemAlerts = [] }    = useQuery({ queryKey: ["system-alerts-acct"],        queryFn: () => base44.entities.SystemAlert.filter({ resolved_at: null }) });
 
-  // My follow-ups — SAME query MyFollowUpsWidget uses.
-  const { data: followUps = [] } = useQuery({
-    queryKey: ["my-followups", userId],
-    queryFn: () => base44.entities.NoteFollowUp.filter({ assigned_to_user_id: userId, status: "open" }, "due_date", 200),
-    enabled: !!userId,
-  });
+  // My follow-ups — SAME source MyFollowUpsWidget uses (user- OR role-assigned).
+  const { followUps: myFollowUps } = useMyOpenFollowUps({ limit: 200 });
 
   const residentMap = useMemo(() => Object.fromEntries(residents.map(r => [r.id, r])), [residents]);
 
@@ -120,7 +116,6 @@ export default function AccountingManagerDashboard() {
   }, [billingAlerts]);
 
   // Follow-up counts (same shape as the widget).
-  const myFollowUps = useMemo(() => (followUps || []).filter(f => !f.deleted_at), [followUps]);
   const followUpCount = myFollowUps.length;
   const followUpOverdue = myFollowUps.filter(f => f.due_date && f.due_date < today).length;
 

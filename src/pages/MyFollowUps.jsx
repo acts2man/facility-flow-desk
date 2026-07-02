@@ -2,7 +2,7 @@ import React, { useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { useAuth } from "@/lib/AuthContext";
+import { useMyOpenFollowUps } from "@/hooks/useFollowUpAssignment";
 import PageHeader from "@/components/PageHeader";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -27,16 +27,10 @@ function urgency(dueStr, todayStr) {
 /** Full-page list of all the current user's open follow-ups. */
 export default function MyFollowUps() {
   const navigate = useNavigate();
-  const { actualUser } = useAuth();
-  const userId = actualUser?.id;
   const today = ptToday();
 
-  const { data: followUps = [], isLoading } = useQuery({
-    queryKey: ["my-followups-all", userId],
-    queryFn: () => base44.entities.NoteFollowUp.filter({ assigned_to_user_id: userId, status: "open" }, "due_date", 1000),
-    enabled: !!userId,
-  });
-  const active = useMemo(() => followUps.filter(f => !f.deleted_at), [followUps]);
+  // Open follow-ups assigned to me directly OR to any functional role I hold.
+  const { followUps: active, isLoading } = useMyOpenFollowUps({ limit: 1000 });
 
   const { data: residents = [] } = useQuery({ queryKey: ["residents", "all"], queryFn: () => base44.entities.Resident.list(), enabled: active.length > 0 });
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list(), enabled: active.length > 0 });

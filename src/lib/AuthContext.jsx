@@ -482,6 +482,7 @@ export const AuthProvider = ({ children }) => {
       // allowed to do, and NEVER gate the app shell on effectiveUser).
       actualUser,
       actualFunctionalRole,
+      actualAdditionalRoles,
       actualAllowedFacilityIds,
       effectiveUser,
 
