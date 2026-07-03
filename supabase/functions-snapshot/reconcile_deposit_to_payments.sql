@@ -1,0 +1,135 @@
+-- Snapshot of the deployed reconcile_deposit_to_payments RPC.
+--
+-- NOTE ON PROVENANCE: the prior 2-arg overload reconcile_deposit_to_payments(
+-- uuid, uuid[]) was deployed directly to the DB and was never captured in this
+-- repo (no migration, no snapshot). This file is the 3-arg, check-group-aware
+-- successor introduced by
+-- supabase/migrations/20260702010000_reconcile_check_group_pni.sql. Deploying
+-- that migration DROPs the old 2-arg overload and creates the function below.
+-- Confirm the live definition with:
+--   SELECT pg_get_functiondef(oid) FROM pg_proc WHERE proname = 'reconcile_deposit_to_payments';
+--
+-- $fix$ dollar-quoting (repo convention — $function$ breaks the Supabase editor).
+CREATE OR REPLACE FUNCTION public.reconcile_deposit_to_payments(p_deposit_id uuid, p_payment_ids uuid[], p_pni_transaction_ids uuid[] DEFAULT '{}')
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+AS $fix$
+declare
+  v_dep         bank_transaction%rowtype;
+  v_pay         accounting_payment%rowtype;
+  v_pni         pni_transaction%rowtype;
+  v_alloc_count int;
+  v_pay_total   numeric := 0;
+  v_pni_total   numeric := 0;
+  v_pay_count   int := 0;
+  v_pni_count   int := 0;
+  v_total       numeric := 0;
+  pid           uuid;
+  tid           uuid;
+begin
+  -- lock the deposit row
+  select * into v_dep from bank_transaction where id = p_deposit_id for update;
+  if not found then
+    return jsonb_build_object('ok', false, 'error', 'deposit not found');
+  end if;
+
+  -- GUARD 1: deposit must be a credit and OPEN
+  if v_dep.direction <> 'credit' then
+    return jsonb_build_object('ok', false, 'error', 'not a deposit (credit)');
+  end if;
+  if coalesce(v_dep.has_matched_payments, false) = true
+     or v_dep.status in ('reconciled','coded') then
+    return jsonb_build_object('ok', false, 'error', 'deposit already resolved (matched/coded/reconciled)');
+  end if;
+  select count(*) into v_alloc_count from transaction_allocation where bank_transaction_id = p_deposit_id;
+  if v_alloc_count > 0 then
+    return jsonb_build_object('ok', false, 'error', 'deposit already has coding allocations');
+  end if;
+
+  -- at least one row (payment or PNI) must be selected
+  if (p_payment_ids is null or array_length(p_payment_ids, 1) is null)
+     and (p_pni_transaction_ids is null or array_length(p_pni_transaction_ids, 1) is null) then
+    return jsonb_build_object('ok', false, 'error', 'no payment or PNI ids provided');
+  end if;
+
+  -- GUARD 2: every payment must exist, be UNLINKED, and not soft-deleted
+  if p_payment_ids is not null then
+    foreach pid in array p_payment_ids loop
+      select * into v_pay from accounting_payment where id = pid for update;
+      if not found then
+        return jsonb_build_object('ok', false, 'error', 'payment not found: ' || pid);
+      end if;
+      if v_pay.bank_transaction_id is not null then
+        return jsonb_build_object('ok', false, 'error', 'payment already linked to another deposit: ' || pid);
+      end if;
+      if coalesce(v_pay.is_soft_deleted, false) = true then
+        return jsonb_build_object('ok', false, 'error', 'payment is deleted: ' || pid);
+      end if;
+      v_pay_total := v_pay_total + coalesce(v_pay.amount, 0);
+      v_pay_count := v_pay_count + 1;
+    end loop;
+  end if;
+
+  -- GUARD 3: every PNI row must exist, be UNLINKED, and not written off
+  if p_pni_transaction_ids is not null then
+    foreach tid in array p_pni_transaction_ids loop
+      select * into v_pni from pni_transaction where id = tid for update;
+      if not found then
+        return jsonb_build_object('ok', false, 'error', 'PNI transaction not found: ' || tid);
+      end if;
+      if v_pni.bank_transaction_id is not null then
+        return jsonb_build_object('ok', false, 'error', 'PNI transaction already linked to another deposit: ' || tid);
+      end if;
+      if v_pni.written_off_at is not null then
+        return jsonb_build_object('ok', false, 'error', 'PNI transaction is written off: ' || tid);
+      end if;
+      v_pni_total := v_pni_total + coalesce(v_pni.amount, 0);
+      v_pni_count := v_pni_count + 1;
+    end loop;
+  end if;
+
+  -- GUARD 4: selected rows must sum to the deposit (payments + PNI), same $0.005
+  -- tolerance the single-payment reconcile used.
+  v_total := v_pay_total + v_pni_total;
+  if abs(v_total - v_dep.amount) >= 0.005 then
+    return jsonb_build_object(
+      'ok', false,
+      'error', 'selected rows do not sum to the deposit',
+      'difference', round(v_dep.amount - v_total, 2)
+    );
+  end if;
+
+  -- WRITE: link only. Create nothing, touch no invoice.
+  if v_pay_count > 0 then
+    update accounting_payment
+      set bank_transaction_id = p_deposit_id,
+          updated_at = now()
+    where id = any(p_payment_ids);
+  end if;
+
+  if v_pni_count > 0 then
+    update pni_transaction
+      set bank_transaction_id = p_deposit_id
+    where id = any(p_pni_transaction_ids);
+  end if;
+
+  update bank_transaction
+    set status = 'reconciled',
+        has_matched_payments = true,
+        updated_at = now()
+  where id = p_deposit_id;
+
+  return jsonb_build_object(
+    'ok', true,
+    'deposit_id', p_deposit_id,
+    'deposit_amount', v_dep.amount,
+    'payments_linked', v_pay_count,
+    'pni_linked', v_pni_count,
+    'rows_linked', v_pay_count + v_pni_count,
+    'payments_total', v_pay_total,
+    'pni_total', v_pni_total,
+    'total', v_total
+  );
+end;
+$fix$
