@@ -535,7 +535,16 @@ function applySort(builder, sort) {
   return builder.order(field, { ascending: !descending });
 }
 
-function applyLimit(builder, limit) {
+// Apply row-count / pagination bounds.
+//   - limit + offset both numbers -> .range(offset, offset+limit-1). PostgREST's
+//     range IS the row window, so we must NOT also chain .limit() (combining the
+//     two double-bounds the query); range alone caps the page size.
+//   - limit only (offset undefined) -> legacy .limit(limit), unchanged.
+//   - neither -> unchanged.
+function applyLimit(builder, limit, offset) {
+  if (typeof limit === "number" && typeof offset === "number") {
+    return builder.range(offset, offset + limit - 1);
+  }
   if (typeof limit === "number") return builder.limit(limit);
   return builder;
 }
@@ -550,11 +559,21 @@ function makeEntity(supabase, name) {
 
   return {
     // -> Array
-    async list(sort, limit) {
+    // `offset` (optional, 3rd arg) drives range-based pagination: callers loop
+    // list(sort, pageSize, skip) with skip += pageSize. Backward-compatible —
+    // a 2-arg list(sort, limit) call leaves offset undefined and behaves as
+    // before. When paginating without an explicit sort, impose a stable
+    // id-ascending order so successive .range() pages don't shift, duplicate, or
+    // skip rows (every table in KNOWN_TABLES has an id column). An explicit sort
+    // is respected as-is.
+    async list(sort, limit, offset) {
       if (!isMigrated) return [];
       let query = supabase.from(table).select("*");
       query = applySort(query, sort);
-      query = applyLimit(query, limit);
+      if (!sort && typeof offset === "number") {
+        query = query.order("id", { ascending: true });
+      }
+      query = applyLimit(query, limit, offset);
       const { data, error } = await query;
       if (error) throw error;
       return mapReadList(table, data);
