@@ -84,6 +84,15 @@ export default function IntercompanyTransfersReport() {
     queryFn: () => base44.entities.AccountingInvoice.list("-date", 5000),
     staleTime: 60000,
   });
+  // Bank accounts — resolve a transfer's stored account id → last-4 for the
+  // From/To columns and the CSV export. Fetch ALL rows (not just active) so an
+  // account since deactivated still resolves on a historical transfer. Batched
+  // lookup map below, never per-row queries.
+  const { data: bankAccounts = [] } = useQuery({
+    queryKey: ["bank-accounts", "all"],
+    queryFn: () => base44.entities.BankAccount.list("account_name", 500),
+    staleTime: 60000,
+  });
   // User (backed by user_profile) — to resolve created_by_email → display name.
   // Bare list() with no sort: user_profile does not support the "-created_date"
   // ordering (that sorted variant is defensively .catch()'d in
@@ -114,6 +123,19 @@ export default function IntercompanyTransfersReport() {
   }, [invoices]);
   // Resolve created_by_email → display name (shared helper; see userDisplay.js).
   const createdByName = useMemo(() => buildUserNameByEmail(users), [users]);
+  // id → last_four (text; populated on every bank_account row).
+  const bankLast4 = useMemo(() => {
+    const m = {};
+    for (const a of bankAccounts) m[a.id] = a.last_four || "";
+    return (id) => (id ? (m[id] || "") : "");
+  }, [bankAccounts]);
+  // LLC name, with " (…last4)" appended when the transfer carries a bank account
+  // id (legacy null ids render the LLC name alone).
+  const llcWithAccount = (llcCode, bankAccountId) => {
+    const name = llcName(llcCode);
+    const l4 = bankLast4(bankAccountId);
+    return l4 ? `${name} (…${l4})` : name;
+  };
   // Resolve reason_id → category label. Null reason_id renders as "Uncategorized".
   const reasonLabel = useMemo(() => {
     const m = {};
@@ -225,13 +247,16 @@ export default function IntercompanyTransfersReport() {
     exportCSV({
       filename: `intercompany-transfers-${today}`,
       headers: [
-        "Created", "From LLC", "To LLC", "Resident", "Invoice #", "Amount", "Status",
+        "Created", "From LLC", "From Account (last 4)", "To LLC", "To Account (last 4)", "Resident",
+        "Invoice #", "Amount", "Status",
         "Transfer Started", "Confirmed", "Expected By", "Reference", "Reason Category", "Reason", "Created By",
       ],
       rows: filtered.map(t => [
         fmtDate(t.created_at),
         llcName(t.from_llc_id),
+        bankLast4(t.from_bank_account_id),
         llcName(t.to_llc_id),
+        bankLast4(t.to_bank_account_id),
         residentName(t.resident_id),
         invoiceNumber(t.invoice_id),
         Number(t.amount || 0).toFixed(2),
@@ -478,8 +503,8 @@ export default function IntercompanyTransfersReport() {
                   {filtered.map(t => (
                     <TableRow key={t.id}>
                       <TableCell className="font-mono text-xs text-gray-500 whitespace-nowrap">{fmtDate(t.created_at)}</TableCell>
-                      <TableCell className="text-sm font-medium">{llcName(t.from_llc_id)}</TableCell>
-                      <TableCell className="text-sm font-medium">{llcName(t.to_llc_id)}</TableCell>
+                      <TableCell className="text-sm font-medium">{llcWithAccount(t.from_llc_id, t.from_bank_account_id)}</TableCell>
+                      <TableCell className="text-sm font-medium">{llcWithAccount(t.to_llc_id, t.to_bank_account_id)}</TableCell>
                       <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
                       <TableCell className="font-mono text-xs">{invoiceNumber(t.invoice_id)}</TableCell>
                       <TableCell className="text-right text-sm font-semibold">{fmt(t.amount)}</TableCell>
