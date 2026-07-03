@@ -8,18 +8,17 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/use-toast";
-import { Loader2, ArrowLeftRight, AlertCircle } from "lucide-react";
+import { Loader2, ArrowLeftRight, AlertCircle, Plus, Check, X } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { createIntercompanyTransfer, updateIntercompanyTransfer } from "@/lib/intercompanyTransfer";
 import { invoiceBalanceCap, isTransferOverCap, parseTransferAmount } from "@/lib/intercompanyTransferCap";
-import {
-  OTHER_REASON,
-  TRANSFER_REASON_OPTIONS,
-  DEFAULT_TRANSFER_REASON_PRESET,
-  composeReason,
-  parseReason,
-  isReasonValid,
-} from "@/lib/intercompanyTransferReason";
+
+// Reason categories are now a structured entity (intercompany_reason). The
+// picker below writes reason_id; the free-text `reason` column becomes an
+// optional details note. Sentinel value for the "＋ Add reason" select item.
+const ADD_REASON_VALUE = "__add_reason__";
+// Create-mode default category, matched by label against the active rows.
+const DEFAULT_REASON_LABEL = "Paid into wrong bank account";
 
 /**
  * IntercompanyTransferDialog — records (create) or amends (edit) a cross-LLC
@@ -53,10 +52,14 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
   const [expectedBy, setExpectedBy] = useState("");
   const [reference, setReference] = useState("");
   const [referenceDirty, setReferenceDirty] = useState(false);
-  // Reason is stored as a single free-text column but entered via a preset
-  // dropdown + optional details line. These two fields compose into `reason`.
-  const [reasonPreset, setReasonPreset] = useState(DEFAULT_TRANSFER_REASON_PRESET);
+  // Reason is now a structured category (reason_id) plus an optional free-text
+  // details note written to the legacy `reason` column.
+  const [reasonId, setReasonId] = useState("");
   const [reasonDetails, setReasonDetails] = useState("");
+  // Inline "＋ Add reason" flow state.
+  const [addingReason, setAddingReason] = useState(false);
+  const [newReasonLabel, setNewReasonLabel] = useState("");
+  const [addReasonError, setAddReasonError] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("intercompany");
 
   // Tracks the invoice the edit dialog opened with, so its pre-filled amount is
@@ -75,11 +78,10 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
       setExpectedBy(editTarget.expected_by || "");
       setReference(editTarget.reference || "");
       setReferenceDirty(true); // keep the pre-filled reference when the invoice query resolves
-      {
-        const { preset, details } = parseReason(editTarget.reason || "");
-        setReasonPreset(preset);
-        setReasonDetails(details);
-      }
+      // Category prefills from reason_id (create-mode default is applied later,
+      // once the reasons query resolves). The legacy reason text becomes details.
+      setReasonId(editTarget.reason_id || "");
+      setReasonDetails(editTarget.reason || "");
       setPaymentMethod(editTarget.payment_method || "intercompany");
       initialInvoiceRef.current = editTarget.invoice_id || null;
     } else {
@@ -91,16 +93,29 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
       setExpectedBy("");
       setReference("");
       setReferenceDirty(false);
-      setReasonPreset(DEFAULT_TRANSFER_REASON_PRESET);
+      setReasonId(""); // default category applied once reasons load (see effect below)
       setReasonDetails("");
       setPaymentMethod("intercompany");
       initialInvoiceRef.current = null;
     }
+    setAddingReason(false);
+    setNewReasonLabel("");
+    setAddReasonError("");
   }, [open, isEdit, editTarget, resident?.id]);
 
   const { data: llcs = [] } = useQuery({
     queryKey: ["llcs", "all"],
     queryFn: () => base44.entities.LLC.list("name", 200),
+    staleTime: 60000,
+    enabled: open,
+  });
+
+  // Structured reason categories. Fetch ALL rows (active + inactive) once so an
+  // edit that references a since-deactivated category can still display it; only
+  // active rows are offered for new picks.
+  const { data: reasons = [] } = useQuery({
+    queryKey: ["intercompany-reasons"],
+    queryFn: () => base44.entities.IntercompanyReason.list("sort_order", 200),
     staleTime: 60000,
     enabled: open,
   });
@@ -262,12 +277,36 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
   const capKnown = invoiceBalance != null;
   const overCap = isTransferOverCap(amount, selectedInvoice);
 
-  // Reason: preset + optional details compose into the stored free-text column.
-  // "Other" makes details required (see isReasonValid).
-  const reasonSelection = { preset: reasonPreset, details: reasonDetails };
-  const reason = composeReason(reasonSelection);
-  const reasonValid = isReasonValid(reasonSelection);
-  const reasonDetailsRequired = reasonPreset === OTHER_REASON;
+  // Reason category: only active rows are offered for new picks, ordered by
+  // sort_order (the query already sorts, but be explicit).
+  const activeReasons = useMemo(
+    () => reasons
+      .filter(r => r.active)
+      .sort((a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0)),
+    [reasons]
+  );
+
+  // If the selected category is a since-deactivated row (edit prefill), surface
+  // it in the list anyway so it displays — just don't offer it for new picks.
+  const referencedInactiveReason = useMemo(() => {
+    if (!reasonId) return null;
+    if (activeReasons.some(r => r.id === reasonId)) return null;
+    return reasons.find(r => r.id === reasonId) || null;
+  }, [reasonId, activeReasons, reasons]);
+
+  // Create-mode default: select "Paid into wrong bank account" once the active
+  // rows resolve and nothing is selected yet.
+  useEffect(() => {
+    if (!open || isEdit || reasonId) return;
+    if (activeReasons.length === 0) return;
+    const def = activeReasons.find(r => r.label === DEFAULT_REASON_LABEL);
+    if (def) setReasonId(def.id);
+  }, [open, isEdit, reasonId, activeReasons]);
+
+  // Details are now a free-text note written straight to the `reason` column;
+  // reason_id carries the category. Category is required in both modes.
+  const reason = reasonDetails.trim();
+  const reasonValid = !!reasonId;
 
   const canSubmit =
     !!toLlcId &&
@@ -277,8 +316,52 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
     parsedAmount > 0 &&
     !overCap &&
     reasonValid &&
+    !addingReason &&
     !!expectedBy &&
     fromLlcId !== toLlcId;
+
+  // Inline creation of a new category (＋ Add reason). New rows are active and
+  // sort after all existing ones. A UNIQUE(label) collision surfaces inline.
+  const addReasonMutation = useMutation({
+    mutationFn: async () => {
+      const label = newReasonLabel.trim();
+      if (!label) throw new Error("Enter a name for the reason.");
+      const maxSort = reasons.reduce((m, r) => Math.max(m, Number(r.sort_order) || 0), 0);
+      return base44.entities.IntercompanyReason.create({
+        label,
+        active: true,
+        sort_order: maxSort + 10,
+      });
+    },
+    onSuccess: (row) => {
+      // Make the new row visible immediately so its SelectItem exists, then
+      // refetch for canonical ordering.
+      qc.setQueryData(["intercompany-reasons"], (old = []) =>
+        old.some(r => r.id === row.id) ? old : [...old, row]
+      );
+      qc.invalidateQueries({ queryKey: ["intercompany-reasons"] });
+      setReasonId(row.id);
+      setAddingReason(false);
+      setNewReasonLabel("");
+      setAddReasonError("");
+    },
+    onError: (err) => {
+      const msg = /duplicate|unique|already exists/i.test(err?.message || "")
+        ? "A reason with that name already exists."
+        : (err?.message || "Could not add the reason.");
+      setAddReasonError(msg);
+    },
+  });
+
+  const onCategoryChange = (val) => {
+    if (val === ADD_REASON_VALUE) {
+      setAddingReason(true);
+      setNewReasonLabel("");
+      setAddReasonError("");
+      return;
+    }
+    setReasonId(val);
+  };
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -295,7 +378,7 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
         throw new Error(`Amount can't exceed the invoice balance ($${invoiceBalance.toFixed(2)}).`);
       }
       if (!reasonValid) {
-        throw new Error('Enter details for the "Other" reason.');
+        throw new Error("Select a reason category.");
       }
       if (isEdit) {
         return updateIntercompanyTransfer({
@@ -307,6 +390,7 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
           expectedBy,
           reference,
           reason,
+          reasonId,
           paymentMethod,
         });
       }
@@ -319,6 +403,7 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
         expectedBy,
         reference,
         reason,
+        reasonId,
       });
     },
     onSuccess: (res) => {
@@ -534,33 +619,78 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
             />
           </div>
 
-          {/* Reason — preset dropdown + optional details, composed into one
-              free-text column. "Other" makes details required. */}
+          {/* Reason — a structured category (writes reason_id) plus an optional
+              free-text details note (writes the legacy `reason` column). */}
           <div className="space-y-2">
             <div>
-              <Label>Reason</Label>
-              <Select value={reasonPreset} onValueChange={setReasonPreset}>
-                <SelectTrigger className="mt-1.5"><SelectValue placeholder="Select a reason..." /></SelectTrigger>
+              <Label>Reason category *</Label>
+              <Select value={reasonId} onValueChange={onCategoryChange}>
+                <SelectTrigger className="mt-1.5"><SelectValue placeholder="Select a category..." /></SelectTrigger>
                 <SelectContent>
-                  {TRANSFER_REASON_OPTIONS.map(opt => (
-                    <SelectItem key={opt} value={opt}>{opt}</SelectItem>
+                  {referencedInactiveReason && (
+                    <SelectItem value={referencedInactiveReason.id}>
+                      {referencedInactiveReason.label} (inactive)
+                    </SelectItem>
+                  )}
+                  {activeReasons.map(r => (
+                    <SelectItem key={r.id} value={r.id}>{r.label}</SelectItem>
                   ))}
+                  <SelectItem value={ADD_REASON_VALUE}>
+                    <span className="flex items-center gap-1.5 text-indigo-600">
+                      <Plus className="w-3.5 h-3.5" /> Add reason
+                    </span>
+                  </SelectItem>
                 </SelectContent>
               </Select>
+              {addingReason && (
+                <div className="mt-2 flex items-center gap-2">
+                  <Input
+                    autoFocus
+                    value={newReasonLabel}
+                    onChange={e => { setNewReasonLabel(e.target.value); setAddReasonError(""); }}
+                    onKeyDown={e => {
+                      if (e.key === "Enter") { e.preventDefault(); if (!addReasonMutation.isPending) addReasonMutation.mutate(); }
+                      if (e.key === "Escape") { setAddingReason(false); setNewReasonLabel(""); setAddReasonError(""); }
+                    }}
+                    placeholder="New reason name…"
+                    className="h-9"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="bg-indigo-600 hover:bg-indigo-700 text-white"
+                    disabled={!newReasonLabel.trim() || addReasonMutation.isPending}
+                    onClick={() => addReasonMutation.mutate()}
+                  >
+                    {addReasonMutation.isPending
+                      ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      : <Check className="w-3.5 h-3.5" />}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={addReasonMutation.isPending}
+                    onClick={() => { setAddingReason(false); setNewReasonLabel(""); setAddReasonError(""); }}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </Button>
+                </div>
+              )}
+              {addReasonError && (
+                <p className="mt-1 text-xs text-red-600 flex items-center gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5" /> {addReasonError}
+                </p>
+              )}
             </div>
             <div>
-              <Label>{reasonDetailsRequired ? "Details *" : "Details (optional)"}</Label>
+              <Label>Details (optional)</Label>
               <Input
                 value={reasonDetails}
                 onChange={e => setReasonDetails(e.target.value)}
-                placeholder={reasonDetailsRequired ? "Describe the reason" : "Add details (optional)"}
+                placeholder="Details (optional)"
                 className="mt-1.5"
               />
-              {reasonDetailsRequired && !reasonValid && (
-                <p className="mt-1 text-xs text-red-600 flex items-center gap-1.5">
-                  <AlertCircle className="w-3.5 h-3.5" /> Details are required when the reason is "Other".
-                </p>
-              )}
             </div>
           </div>
 
