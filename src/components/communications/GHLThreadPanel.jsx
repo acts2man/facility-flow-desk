@@ -404,8 +404,25 @@ function EmailMessageCard({ msg, thread, contactName, isAdmin, onDelete, viewer,
               </p>
             )}
             {hasRichBody ? (
+              // Light "email canvas": sender HTML is authored for a white
+              // background, so we render it on a FIXED white / dark-text island
+              // regardless of the (dark-by-default) comms theme. Without this,
+              // the sender's own dark inline colors land on the dark reading
+              // pane and read as black-on-black (visible only when highlighted).
+              // Fixed hex values — NOT theme variables — keep the island light
+              // even in dark mode; uncolored text inherits #1a1a1a (dark-on-white)
+              // instead of the pane's light-on-dark. The surrounding card chrome
+              // (sender, timestamp, collapse control, subject) stays on the app
+              // theme — only the rendered email body becomes the light island.
+              // This is the Gmail/Outlook-web approach. Internal chat bubbles use
+              // MessageBubble and are unaffected.
               <div
-                className="email-html-body max-w-[68ch] text-sm leading-relaxed [&_p]:my-2 [&_a]:text-primary [&_a]:underline [&_img]:max-w-full [&_img]:h-auto [&_img]:rounded"
+                className="email-html-body max-w-[68ch] text-sm leading-relaxed rounded-lg overflow-x-auto
+                  [&_p]:my-2 [&_a]:underline [&_a]:text-[#0b57d0] [&_img]:max-w-full [&_img]:h-auto [&_img]:rounded
+                  [&_blockquote]:border-l-4 [&_blockquote]:border-[#dadce0] [&_blockquote]:pl-3 [&_blockquote]:text-[#5f6368]
+                  [&_table]:max-w-full [&_th]:text-[#1a1a1a] [&_td]:text-[#1a1a1a]
+                  [&_h1]:text-[#1a1a1a] [&_h2]:text-[#1a1a1a] [&_h3]:text-[#1a1a1a] [&_li]:text-[#1a1a1a]"
+                style={{ background: "#ffffff", color: "#1a1a1a", padding: "0.85rem 1rem" }}
                 dangerouslySetInnerHTML={{ __html: msg.body_html }}
               />
             ) : body ? (
