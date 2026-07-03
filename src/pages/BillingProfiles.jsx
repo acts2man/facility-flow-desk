@@ -3,7 +3,7 @@ import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
 import { Link } from "react-router-dom";
-import { Users, Clock, Search, ExternalLink, Trash2 } from "lucide-react";
+import { Users, Clock, Search, ExternalLink, Trash2, ChevronUp, ChevronDown, ChevronsUpDown } from "lucide-react";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -26,12 +26,46 @@ const STATUS_COLORS = {
   "inactive": "bg-gray-100 text-gray-600 border-gray-200",
 };
 
+const TYPE_LABEL = (billingType) => (billingType || "").replace(/_/g, " ");
+
+function SortableHead({ label, sortKey, activeKey, dir, onSort, className = "" }) {
+  const isActive = activeKey === sortKey;
+  return (
+    <TableHead className={className}>
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        className="inline-flex items-center gap-1 hover:text-foreground transition-colors"
+        aria-label={`Sort by ${label}`}
+      >
+        {label}
+        {isActive ? (
+          dir === "asc" ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />
+        ) : (
+          <ChevronsUpDown className="w-3.5 h-3.5 text-muted-foreground/40" />
+        )}
+      </button>
+    </TableHead>
+  );
+}
+
 export default function BillingProfiles() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
+  const [sortKey, setSortKey] = useState(null);
+  const [sortDir, setSortDir] = useState("asc");
   const [deleteTarget, setDeleteTarget] = useState(null);
   const qc = useQueryClient();
+
+  const toggleSort = (key) => {
+    if (sortKey === key) {
+      setSortDir(d => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortKey(key);
+      setSortDir("asc");
+    }
+  };
 
   const { data: profiles = [], isLoading } = useQuery({ queryKey: ["billing-profiles"], queryFn: () => base44.entities.BillingProfile.list("-created_date") });
 
@@ -48,17 +82,70 @@ export default function BillingProfiles() {
   const pendingAuth = profiles.filter(p => p.authorization_required && !p.authorization_start_date && p.status === "active").length;
   const nearCap = profiles.filter(p => p.billing_type === "recuperative" && p.recoup_override === false).length;
 
+  const residentName = (p) => {
+    const r = residentMap[p.resident_id];
+    return r ? `${r.first_name} ${r.last_name}` : "";
+  };
+
   const filtered = useMemo(() => profiles.filter(p => {
     if (statusFilter !== "all" && p.status !== statusFilter) return false;
     if (typeFilter !== "all" && p.billing_type !== typeFilter) return false;
     if (search) {
-      const r = residentMap[p.resident_id];
-      const name = r ? `${r.first_name} ${r.last_name}`.toLowerCase() : "";
+      const name = residentName(p).toLowerCase();
       const payer = (p.payer_name || "").toLowerCase();
-      return name.includes(search.toLowerCase()) || payer.includes(search.toLowerCase());
+      const term = search.toLowerCase();
+      if (name.includes(term) || payer.includes(term)) return true;
+      // If the search text contains digits, also match on the rate amount.
+      if (/\d/.test(search)) {
+        const cleaned = search.replace(/[$,\s]/g, "");
+        if (cleaned) {
+          const amt = Number(p.rate_amount) || 0;
+          const candidates = [
+            String(p.rate_amount ?? ""),
+            amt.toFixed(2),
+            amt.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+          ];
+          if (candidates.some(c => c.includes(cleaned))) return true;
+        }
+      }
+      return false;
     }
     return true;
   }), [profiles, statusFilter, typeFilter, search, residentMap]);
+
+  const sorted = useMemo(() => {
+    if (!sortKey) return filtered;
+    const dir = sortDir === "asc" ? 1 : -1;
+    const cmpStr = (a, b) => a.localeCompare(b, undefined, { sensitivity: "base" });
+    const rows = [...filtered];
+    rows.sort((a, b) => {
+      switch (sortKey) {
+        case "resident":
+          return dir * cmpStr(residentName(a).toLowerCase(), residentName(b).toLowerCase());
+        case "payer":
+          return dir * cmpStr((a.payer_name || "").toLowerCase(), (b.payer_name || "").toLowerCase());
+        case "type":
+          return dir * cmpStr(TYPE_LABEL(a.billing_type).toLowerCase(), TYPE_LABEL(b.billing_type).toLowerCase());
+        case "rate":
+          return dir * ((Number(a.rate_amount) || 0) - (Number(b.rate_amount) || 0));
+        case "start": {
+          // null/missing dates sort last in both directions
+          const ta = a.start_date ? new Date(a.start_date).getTime() : NaN;
+          const tb = b.start_date ? new Date(b.start_date).getTime() : NaN;
+          const va = Number.isNaN(ta), vb = Number.isNaN(tb);
+          if (va && vb) return 0;
+          if (va) return 1;
+          if (vb) return -1;
+          return dir * (ta - tb);
+        }
+        case "status":
+          return dir * cmpStr((a.status || "").toLowerCase(), (b.status || "").toLowerCase());
+        default:
+          return 0;
+      }
+    });
+    return rows;
+  }, [filtered, sortKey, sortDir, residentMap]);
 
   return (
     <div>
@@ -74,7 +161,7 @@ export default function BillingProfiles() {
       <div className="flex flex-wrap gap-3 mb-4">
         <div className="relative flex-1 min-w-48">
           <Search className="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-muted-foreground" />
-          <Input placeholder="Search resident or payer..." value={search} onChange={e => setSearch(e.target.value)} className="pl-8 h-8 text-xs" />
+          <Input placeholder="Search resident, payer, or amount..." value={search} onChange={e => setSearch(e.target.value)} className="pl-8 h-8 text-xs" />
         </div>
         <Select value={typeFilter} onValueChange={setTypeFilter}>
           <SelectTrigger className="w-36 h-8 text-xs"><SelectValue placeholder="All Types" /></SelectTrigger>
@@ -100,24 +187,24 @@ export default function BillingProfiles() {
         <CardContent className="p-0">
           {isLoading ? (
             <div className="flex justify-center py-12"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>
-          ) : filtered.length === 0 ? (
+          ) : sorted.length === 0 ? (
             <EmptyState icon={Users} title="No billing profiles" description="Billing profiles are created from each resident's detail page under the Billing tab." />
           ) : (
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Resident</TableHead>
-                  <TableHead>Payer</TableHead>
-                  <TableHead>Type</TableHead>
-                  <TableHead>Rate</TableHead>
-                  <TableHead className="hidden md:table-cell">Start</TableHead>
+                  <SortableHead label="Resident" sortKey="resident" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+                  <SortableHead label="Payer" sortKey="payer" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+                  <SortableHead label="Type" sortKey="type" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+                  <SortableHead label="Rate" sortKey="rate" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+                  <SortableHead label="Start" sortKey="start" activeKey={sortKey} dir={sortDir} onSort={toggleSort} className="hidden md:table-cell" />
                   <TableHead className="hidden lg:table-cell">Days</TableHead>
-                  <TableHead>Status</TableHead>
+                  <SortableHead label="Status" sortKey="status" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
                   <TableHead className="w-24">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filtered.map(p => {
+                {sorted.map(p => {
                   const r = residentMap[p.resident_id];
                   return (
                     <TableRow key={p.id}>
