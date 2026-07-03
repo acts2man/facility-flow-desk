@@ -53,6 +53,12 @@ export default function IntercompanyTransfers() {
     queryFn: () => base44.entities.LLC.list("name", 200),
     staleTime: 60000,
   });
+  // Structured reason categories — resolve reason_id → label for the export.
+  const { data: reasons = [] } = useQuery({
+    queryKey: ["intercompany-reasons"],
+    queryFn: () => base44.entities.IntercompanyReason.list("sort_order", 200),
+    staleTime: 60000,
+  });
   const { data: residents = [] } = useQuery({
     queryKey: ["residents", "ict-names"],
     queryFn: () => base44.entities.Resident.list("last_name", 1000),
@@ -78,6 +84,11 @@ export default function IntercompanyTransfers() {
     return (id) => m[id] || "—";
   }, [residents]);
   const createdByName = useMemo(() => buildUserNameByEmail(users), [users]);
+  const reasonLabel = useMemo(() => {
+    const m = {};
+    for (const r of reasons) m[r.id] = r.label || r.id;
+    return (id) => (id ? (m[id] || "Uncategorized") : "Uncategorized");
+  }, [reasons]);
 
   const pending = useMemo(() => transfers.filter(t => t.status === "pending"), [transfers]);
   const inTransit = useMemo(() => transfers.filter(t => t.status === "in_transit"), [transfers]);
@@ -141,11 +152,11 @@ export default function IntercompanyTransfers() {
   const handleExport = () => {
     exportCSV({
       filename: `intercompany-transfers-confirmed-${format(new Date(), "yyyy-MM-dd")}`,
-      headers: ["Confirmed At", "From LLC", "To LLC", "Resident", "Amount", "Reference", "Reason", "Confirmed By", "Matched By", "Payment ID", "Transfer ID"],
+      headers: ["Confirmed At", "From LLC", "To LLC", "Resident", "Amount", "Reference", "Reason Category", "Reason", "Confirmed By", "Matched By", "Payment ID", "Transfer ID"],
       rows: confirmed.map(t => [
         fmtDateTime(t.confirmed_at), llcName(t.from_llc_id), llcName(t.to_llc_id),
         residentName(t.resident_id), Number(t.amount || 0).toFixed(2), t.reference || "",
-        t.reason || "", t.confirmed_by || "", t.matched_by || "", t.confirmed_payment_id || "", t.id,
+        reasonLabel(t.reason_id), t.reason || "", t.confirmed_by || "", t.matched_by || "", t.confirmed_payment_id || "", t.id,
       ]),
     });
   };

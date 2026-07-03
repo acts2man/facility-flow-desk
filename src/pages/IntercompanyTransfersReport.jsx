@@ -36,6 +36,9 @@ const STATUS_BADGE = {
   canceled: "bg-slate-200 text-slate-600",
 };
 
+// Sentinel filter value for transfers with a null reason_id.
+const UNCATEGORIZED = "__uncategorized__";
+
 const fmt = (n) => `$${Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const fmtDate = (d) => { try { return d ? format(parseISO(d), "MMM d, yyyy") : "—"; } catch { return d || "—"; } };
 const dateOnly = (ts) => (ts ? String(ts).slice(0, 10) : ""); // ISO timestamp or date → yyyy-MM-dd
@@ -51,6 +54,7 @@ export default function IntercompanyTransfersReport() {
   const [toLlc, setToLlc] = useState("all");
   const [statuses, setStatuses] = useState(DEFAULT_STATUSES);
   const [reasonSearch, setReasonSearch] = useState("");
+  const [reasonCategory, setReasonCategory] = useState("all"); // "all" | reason.id | UNCATEGORIZED
 
   // Small data volume — fetch once, filter client-side.
   const { data: transfers = [], isLoading } = useQuery({
@@ -61,6 +65,13 @@ export default function IntercompanyTransfersReport() {
   const { data: llcs = [] } = useQuery({
     queryKey: ["llcs", "all"],
     queryFn: () => base44.entities.LLC.list("name", 500),
+    staleTime: 60000,
+  });
+  // Structured reason categories — for reason_id → label resolution, the
+  // category filter, and the Subtotals-by-Reason breakdown.
+  const { data: reasons = [] } = useQuery({
+    queryKey: ["intercompany-reasons"],
+    queryFn: () => base44.entities.IntercompanyReason.list("sort_order", 200),
     staleTime: 60000,
   });
   const { data: residents = [] } = useQuery({
@@ -103,6 +114,17 @@ export default function IntercompanyTransfersReport() {
   }, [invoices]);
   // Resolve created_by_email → display name (shared helper; see userDisplay.js).
   const createdByName = useMemo(() => buildUserNameByEmail(users), [users]);
+  // Resolve reason_id → category label. Null reason_id renders as "Uncategorized".
+  const reasonLabel = useMemo(() => {
+    const m = {};
+    for (const r of reasons) m[r.id] = r.label || r.id;
+    return (id) => (id ? (m[id] || "Uncategorized") : "Uncategorized");
+  }, [reasons]);
+  // Reason-category options for the filter — all rows, sorted by sort_order.
+  const reasonOptions = useMemo(
+    () => [...reasons].sort((a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0)),
+    [reasons]
+  );
 
   // LLC codes actually present on transfers, plus any known LLCs, for the selects.
   const llcOptions = useMemo(() => {
@@ -135,7 +157,15 @@ export default function IntercompanyTransfersReport() {
         if (toLlc !== "all" && t.to_llc_id !== toLlc) return false;
         // Status
         if (!statuses.includes(t.status)) return false;
-        // Reason / reference substring
+        // Reason category (structured). Uncategorized == null reason_id.
+        if (reasonCategory !== "all") {
+          if (reasonCategory === UNCATEGORIZED) {
+            if (t.reason_id) return false;
+          } else if (t.reason_id !== reasonCategory) {
+            return false;
+          }
+        }
+        // Reason / reference substring (searches the free-text details + reference)
         if (needle) {
           const hay = `${t.reason || ""} ${t.reference || ""}`.toLowerCase();
           if (!hay.includes(needle)) return false;
@@ -143,7 +173,7 @@ export default function IntercompanyTransfersReport() {
         return true;
       })
       .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
-  }, [transfers, dateBasis, dateFrom, dateTo, fromLlc, toLlc, statuses, reasonSearch]);
+  }, [transfers, dateBasis, dateFrom, dateTo, fromLlc, toLlc, statuses, reasonSearch, reasonCategory]);
 
   // ── Totals ──────────────────────────────────────────────────────────────────
   const totalAmount = useMemo(() => filtered.reduce((s, t) => s + Number(t.amount || 0), 0), [filtered]);
@@ -176,12 +206,27 @@ export default function IntercompanyTransfersReport() {
     return Object.values(m).sort((a, b) => b.amount - a.amount);
   }, [filtered]);
 
+  // Subtotals by reason category (mirrors pairBreakdown). Null reason_id rolls
+  // up into a single "Uncategorized" row, sorted by total desc.
+  const reasonBreakdown = useMemo(() => {
+    const m = {};
+    for (const t of filtered) {
+      const key = t.reason_id || UNCATEGORIZED;
+      if (!m[key]) {
+        m[key] = { key, label: t.reason_id ? reasonLabel(t.reason_id) : "Uncategorized", count: 0, amount: 0 };
+      }
+      m[key].count += 1;
+      m[key].amount += Number(t.amount || 0);
+    }
+    return Object.values(m).sort((a, b) => b.amount - a.amount);
+  }, [filtered, reasonLabel]);
+
   const handleExport = () => {
     exportCSV({
       filename: `intercompany-transfers-${today}`,
       headers: [
         "Created", "From LLC", "To LLC", "Resident", "Invoice #", "Amount", "Status",
-        "Transfer Started", "Confirmed", "Expected By", "Reference", "Reason", "Created By",
+        "Transfer Started", "Confirmed", "Expected By", "Reference", "Reason Category", "Reason", "Created By",
       ],
       rows: filtered.map(t => [
         fmtDate(t.created_at),
@@ -195,6 +240,7 @@ export default function IntercompanyTransfersReport() {
         fmtDate(t.confirmed_at),
         fmtDate(t.expected_by),
         t.reference || "",
+        reasonLabel(t.reason_id),
         t.reason || "",
         createdByName(t.created_by_email),
       ]),
@@ -256,6 +302,19 @@ export default function IntercompanyTransfersReport() {
                   className="pl-8"
                 />
               </div>
+            </div>
+            <div>
+              <label className="text-xs font-medium text-gray-500 mb-1 block">Reason category</label>
+              <Select value={reasonCategory} onValueChange={setReasonCategory}>
+                <SelectTrigger><SelectValue placeholder="All" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All categories</SelectItem>
+                  {reasonOptions.map(r => (
+                    <SelectItem key={r.id} value={r.id}>{r.label}{r.active ? "" : " (inactive)"}</SelectItem>
+                  ))}
+                  <SelectItem value={UNCATEGORIZED}>Uncategorized</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
             <div>
               <label className="text-xs font-medium text-gray-500 mb-1 block">From LLC</label>
@@ -360,6 +419,33 @@ export default function IntercompanyTransfersReport() {
         </CardContent>
       </Card>
 
+      {/* ── Subtotals by Reason ──────────────────────────────────────────────── */}
+      <Card>
+        <CardHeader><CardTitle className="text-base">Subtotals by Reason</CardTitle></CardHeader>
+        <CardContent className="p-0 overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Reason category</TableHead>
+                <TableHead className="text-right">Count</TableHead>
+                <TableHead className="text-right">Total amount</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {reasonBreakdown.length === 0 ? (
+                <TableRow><TableCell colSpan={3} className="text-center py-8 text-gray-400">No transfers match the filters</TableCell></TableRow>
+              ) : reasonBreakdown.map(r => (
+                <TableRow key={r.key}>
+                  <TableCell className="font-medium">{r.label}</TableCell>
+                  <TableCell className="text-right">{r.count}</TableCell>
+                  <TableCell className="text-right font-semibold">{fmt(r.amount)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
       {/* ── Results table ────────────────────────────────────────────────────── */}
       <Card>
         <CardContent className="p-0 overflow-x-auto">
@@ -377,15 +463,16 @@ export default function IntercompanyTransfersReport() {
                 <TableHead className="whitespace-nowrap">Confirmed</TableHead>
                 <TableHead className="whitespace-nowrap">Expected by</TableHead>
                 <TableHead>Reference</TableHead>
+                <TableHead>Reason category</TableHead>
                 <TableHead>Reason</TableHead>
                 <TableHead>Created by</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {isLoading ? (
-                <TableRow><TableCell colSpan={13} className="text-center py-12 text-gray-400">Loading…</TableCell></TableRow>
+                <TableRow><TableCell colSpan={14} className="text-center py-12 text-gray-400">Loading…</TableCell></TableRow>
               ) : filtered.length === 0 ? (
-                <TableRow><TableCell colSpan={13} className="text-center py-12 text-gray-400">No transfers match the filters</TableCell></TableRow>
+                <TableRow><TableCell colSpan={14} className="text-center py-12 text-gray-400">No transfers match the filters</TableCell></TableRow>
               ) : (
                 <TooltipProvider>
                   {filtered.map(t => (
@@ -405,6 +492,7 @@ export default function IntercompanyTransfersReport() {
                       <TableCell className="text-sm whitespace-nowrap">{fmtDate(t.confirmed_at)}</TableCell>
                       <TableCell className="text-sm whitespace-nowrap">{fmtDate(t.expected_by)}</TableCell>
                       <TableCell className="text-xs text-gray-500">{t.reference || "—"}</TableCell>
+                      <TableCell className="text-sm whitespace-nowrap">{reasonLabel(t.reason_id)}</TableCell>
                       <TableCell className="text-xs text-gray-500 max-w-[220px]">
                         {t.reason ? (
                           <Tooltip>

@@ -272,6 +272,13 @@ const KNOWN_TABLES = new Set([
   // create()/update() calls (create, confirm, cancel) stop throwing "not yet
   // migrated".
   "intercompany_transfer",
+  // Structured reason categories for intercompany transfers. IntercompanyReason
+  // snake_cases cleanly to this name, so no ENTITY_ALIASES pin is needed
+  // (mirrors intercompany_transfer above). Registering it flips isMigrated true
+  // so the transfer dialog's list()/create() (the category picker + "Add reason"
+  // flow) and the report's label lookup read/write rows instead of
+  // short-circuiting to [] / throwing "not yet migrated".
+  "intercompany_reason",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
