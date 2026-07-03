@@ -23,6 +23,14 @@ const fmt = (n) => `$${Number(n || 0).toFixed(2)}`;
 const fmtDate = (d) => { try { return d ? format(parseISO(d), "MMM d, yyyy") : "—"; } catch { return d || "—"; } };
 const fmtDateTime = (d) => { try { return d ? format(parseISO(d), "MMM d, yyyy h:mm a") : "—"; } catch { return d || "—"; } };
 
+// Layout helpers (#349 follow-up): keep the tables inside the container so the
+// shadcn <Table> overflow-auto wrapper never has to scroll horizontally.
+// Trim the cell padding a touch, let the Reference string wrap on its natural
+// break points, and truncate free-text Reason with a hover tooltip.
+const compactCols = "[&_th]:px-1.5 [&_td]:px-1.5";
+const refCell = "text-xs text-muted-foreground break-words max-w-[150px]";
+const reasonCell = "text-xs text-muted-foreground max-w-[220px] truncate";
+
 export default function IntercompanyTransfers() {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -176,7 +184,7 @@ export default function IntercompanyTransfers() {
               ) : pending.length === 0 ? (
                 <p className="text-sm text-muted-foreground py-6 text-center">No pending transfers.</p>
               ) : (
-                <Table>
+                <Table className={compactCols}>
                   <TableHeader>
                     <TableRow>
                       <TableHead>From → To</TableHead>
@@ -203,7 +211,7 @@ export default function IntercompanyTransfers() {
                           <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
                           <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
                           <TableCell className="text-sm">{fmtDate(t.expected_by)}</TableCell>
-                          <TableCell className="text-xs text-muted-foreground">{t.reference || "—"}</TableCell>
+                          <TableCell className={refCell} title={t.reference || ""}>{t.reference || "—"}</TableCell>
                           <TableCell className="text-sm whitespace-nowrap">{createdByName(t.created_by_email)}</TableCell>
                           <TableCell className="text-right">
                             <div className="flex items-center justify-end gap-2">
@@ -270,7 +278,7 @@ export default function IntercompanyTransfers() {
               ) : inTransit.length === 0 ? (
                 <p className="text-sm text-muted-foreground py-6 text-center">No in-transit transfers.</p>
               ) : (
-                <Table>
+                <Table className={compactCols}>
                   <TableHeader>
                     <TableRow>
                       <TableHead>From → To</TableHead>
@@ -298,7 +306,7 @@ export default function IntercompanyTransfers() {
                           <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
                           <TableCell className="text-sm">{fmtDate(t.transfer_started_date)}</TableCell>
                           <TableCell className="text-sm">{fmtDate(t.expected_by)}</TableCell>
-                          <TableCell className="text-xs text-muted-foreground">{t.reference || "—"}</TableCell>
+                          <TableCell className={refCell} title={t.reference || ""}>{t.reference || "—"}</TableCell>
                           <TableCell className="text-sm whitespace-nowrap">{createdByName(t.created_by_email)}</TableCell>
                           <TableCell className="text-right">
                             <div className="flex items-center justify-end gap-2">
@@ -346,7 +354,7 @@ export default function IntercompanyTransfers() {
               {confirmed.length === 0 ? (
                 <p className="text-sm text-muted-foreground py-6 text-center">No confirmed transfers yet.</p>
               ) : (
-                <Table>
+                <Table className={compactCols}>
                   <TableHeader>
                     <TableRow>
                       <TableHead>Confirmed</TableHead>
@@ -369,7 +377,7 @@ export default function IntercompanyTransfers() {
                         </TableCell>
                         <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
                         <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
-                        <TableCell className="text-xs text-muted-foreground">{t.reference || "—"}</TableCell>
+                        <TableCell className={refCell} title={t.reference || ""}>{t.reference || "—"}</TableCell>
                         <TableCell className="text-sm">{t.confirmed_by || "—"}</TableCell>
                         <TableCell className="text-sm whitespace-nowrap">{createdByName(t.created_by_email)}</TableCell>
                       </TableRow>
@@ -389,7 +397,7 @@ export default function IntercompanyTransfers() {
               {canceled.length === 0 ? (
                 <p className="text-sm text-muted-foreground py-6 text-center">No canceled transfers.</p>
               ) : (
-                <Table>
+                <Table className={compactCols}>
                   <TableHeader>
                     <TableRow>
                       <TableHead>Canceled</TableHead>
@@ -407,7 +415,7 @@ export default function IntercompanyTransfers() {
                         <TableCell className="text-sm whitespace-nowrap">{llcName(t.from_llc_id)} → {llcName(t.to_llc_id)}</TableCell>
                         <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
                         <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
-                        <TableCell className="text-xs text-muted-foreground">{t.cancel_reason || "—"}</TableCell>
+                        <TableCell className={reasonCell} title={t.cancel_reason || ""}>{t.cancel_reason || "—"}</TableCell>
                         <TableCell className="text-sm whitespace-nowrap">{createdByName(t.created_by_email)}</TableCell>
                       </TableRow>
                     ))}
