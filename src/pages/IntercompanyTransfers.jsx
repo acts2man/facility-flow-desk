@@ -462,23 +462,27 @@ export default function IntercompanyTransfers() {
   );
 }
 
-// ── Compact row actions (#351 follow-up) ──────────────────────────────────────
-// Labeled buttons overflowed the Actions column off-canvas at 100% zoom. These
-// mirror the EditVoidActions cluster in PaymentHistory: ghost icon buttons with
-// title-attr tooltips, and a small divider so the destructive Cancel sits apart
-// from the routine actions. onClick logic is unchanged — presentation only.
+// ── Compact row actions (#352 follow-up) ──────────────────────────────────────
+// #352 collapsed everything to ghost icons to stop the Actions column
+// overflowing (~430px of labels off-canvas). Icon-only proved too cryptic for
+// the two primary actions, so those two get short labels back — Confirm and
+// Transfer only (~150px, well under the ~430px that triggered the scrollbar).
+// Edit and Cancel stay icon-only with title-attr tooltips, and the divider
+// keeps the destructive Cancel apart. onClick logic is unchanged — presentation
+// only.
 
-function ConfirmIconButton({ busy, confirming, onConfirm }) {
+function ConfirmButton({ busy, confirming, onConfirm }) {
   return (
     <Button
       variant="ghost"
-      size="icon"
-      className="h-7 w-7 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50"
+      size="sm"
+      className="h-7 px-2 gap-1 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50"
       title="Confirm transfer"
       disabled={busy}
       onClick={onConfirm}
     >
       {confirming ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+      Confirm
     </Button>
   );
 }
@@ -498,20 +502,21 @@ function CancelIconButton({ busy, onCancel }) {
   );
 }
 
-// Pending rows: Confirm · Mark Transferred · Edit | Cancel
+// Pending rows: Confirm · Transfer · Edit | Cancel
 function PendingRowActions({ busy, confirming, onConfirm, onMark, onEdit, onCancel }) {
   return (
-    <div className="flex items-center justify-end shrink-0">
-      <ConfirmIconButton busy={busy} confirming={confirming} onConfirm={onConfirm} />
+    <div className="flex items-center justify-end gap-1 shrink-0">
+      <ConfirmButton busy={busy} confirming={confirming} onConfirm={onConfirm} />
       <Button
-        variant="ghost"
-        size="icon"
-        className="h-7 w-7 text-indigo-600 hover:text-indigo-700 hover:bg-indigo-50"
+        variant="outline"
+        size="sm"
+        className="h-7 px-2 gap-1 text-indigo-600 border-indigo-200 hover:text-indigo-700 hover:bg-indigo-50"
         title="Mark transferred (in transit)"
         disabled={busy}
         onClick={onMark}
       >
         <Truck className="w-3.5 h-3.5" />
+        Transfer
       </Button>
       <Button
         variant="ghost"
@@ -532,8 +537,8 @@ function PendingRowActions({ busy, confirming, onConfirm, onMark, onEdit, onCanc
 // In-transit rows: Confirm | Cancel
 function ConfirmCancelRowActions({ busy, confirming, onConfirm, onCancel }) {
   return (
-    <div className="flex items-center justify-end shrink-0">
-      <ConfirmIconButton busy={busy} confirming={confirming} onConfirm={onConfirm} />
+    <div className="flex items-center justify-end gap-1 shrink-0">
+      <ConfirmButton busy={busy} confirming={confirming} onConfirm={onConfirm} />
       <span className="mx-1 h-4 w-px bg-border" aria-hidden="true" />
       <CancelIconButton busy={busy} onCancel={onCancel} />
     </div>
