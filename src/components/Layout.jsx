@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { Outlet, Link, useLocation, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import {
-  Menu, ChevronRight, Shield, LogOut,
+  Menu, ChevronRight, Shield, LogOut, GraduationCap,
 } from "lucide-react";
 
 // Routes that get the collapsed icon-rail sidebar (workspace takeover mode).
@@ -65,6 +65,33 @@ function CaregiverSidebarNav({ facilityName, onNavigate }) {
           {facilityName || "Care Home"}
         </p>
       </div>
+
+      {/* Team Hub — route link (not a section); available to every role. */}
+      <Link
+        to="/team-hub"
+        onClick={() => onNavigate()}
+        style={{
+          width: "100%",
+          display: "flex",
+          alignItems: "center",
+          gap: "0.625rem",
+          padding: "0.5rem 0.75rem",
+          marginBottom: "0.25rem",
+          borderRadius: "0.5rem",
+          fontSize: "0.8125rem",
+          fontWeight: location.pathname.startsWith("/team-hub") ? "600" : "400",
+          color: location.pathname.startsWith("/team-hub") ? "#ffffff" : "rgba(255,255,255,0.85)",
+          background: location.pathname.startsWith("/team-hub") ? "rgba(255,255,255,0.15)" : "transparent",
+          borderLeft: location.pathname.startsWith("/team-hub") ? "3px solid #ffffff" : "3px solid transparent",
+          textDecoration: "none",
+          transition: "all 0.2s ease",
+        }}
+        onMouseEnter={e => { if (!location.pathname.startsWith("/team-hub")) e.currentTarget.style.background = "rgba(255,255,255,0.08)"; }}
+        onMouseLeave={e => { if (!location.pathname.startsWith("/team-hub")) e.currentTarget.style.background = "transparent"; }}
+      >
+        <GraduationCap style={{ width: "0.875rem", height: "0.875rem", flexShrink: 0, color: "rgba(255,255,255,0.9)" }} />
+        <span>Team Hub</span>
+      </Link>
 
       {/* Nav items */}
       {CAREGIVER_NAV.map(item => {
