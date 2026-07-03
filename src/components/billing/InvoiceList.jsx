@@ -335,8 +335,16 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
         if (dateDiff !== 0) return dateDiff;
         return new Date(b.created_date) - new Date(a.created_date);
       });
-      return { facility_id: fid, label, invoices: sortedInvs, subtotal };
-    }).sort((a, b) => a.label.localeCompare(b.label));
+      // Most recent invoice date in this group (sortedInvs is newest-first)
+      const maxDate = sortedInvs.length ? new Date(sortedInvs[0].date).getTime() : 0;
+      return { facility_id: fid, label, invoices: sortedInvs, subtotal, maxDate };
+    }).sort((a, b) => {
+      // Facility groups ordered by most recent invoice activity, DESC.
+      // Tie-break equal max dates by facility name ASC.
+      const dateDiff = b.maxDate - a.maxDate;
+      if (dateDiff !== 0) return dateDiff;
+      return a.label.localeCompare(b.label);
+    });
   }, [groupByFacility, sorted, facilityMap]);
 
   return (
