@@ -35,6 +35,26 @@ const DEFAULT_REASON_LABEL = "Paid into wrong bank account";
  *                   resident is LOCKED (never changed on edit).
  *   onCreated     — optional callback after a successful create
  */
+// Compact "Bank account" picker, rendered only when a side's LLC has more than
+// one active account. Options read "Account Name (…last_four)".
+function BankAccountField({ accounts, value, onChange }) {
+  return (
+    <div className="mt-2">
+      <Label className="text-xs text-muted-foreground">Bank account *</Label>
+      <Select value={value} onValueChange={onChange}>
+        <SelectTrigger className="mt-1 h-9"><SelectValue placeholder="Select account..." /></SelectTrigger>
+        <SelectContent>
+          {accounts.map(a => (
+            <SelectItem key={a.id} value={a.id}>
+              {`${a.account_name || "Account"}${a.last_four ? ` (…${a.last_four})` : ""}`}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
 export default function IntercompanyTransferDialog({ open, onOpenChange, resident, editTarget, onCreated }) {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -46,6 +66,10 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
 
   const [fromLlcId, setFromLlcId] = useState("");
   const [toLlcId, setToLlcId] = useState("");
+  // Bank account per side. When the selected LLC has exactly one active account
+  // these are auto-set (no visible field); with more than one the operator picks.
+  const [fromBankAccountId, setFromBankAccountId] = useState("");
+  const [toBankAccountId, setToBankAccountId] = useState("");
   const [residentId, setResidentId] = useState(lockedResidentId);
   const [invoiceId, setInvoiceId] = useState("");
   const [amount, setAmount] = useState("");
@@ -72,6 +96,10 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
     if (isEdit) {
       setFromLlcId(editTarget.from_llc_id || "");
       setToLlcId(editTarget.to_llc_id || "");
+      // Prefill stored account ids; legacy (null) rows fall through to the
+      // auto/select resolution effects below, same as a fresh create.
+      setFromBankAccountId(editTarget.from_bank_account_id || "");
+      setToBankAccountId(editTarget.to_bank_account_id || "");
       setResidentId(editTarget.resident_id || "");
       setInvoiceId(editTarget.invoice_id || "");
       setAmount(editTarget.amount != null ? String(editTarget.amount) : "");
@@ -87,6 +115,8 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
     } else {
       setFromLlcId("");
       setToLlcId("");
+      setFromBankAccountId("");
+      setToBankAccountId("");
       setResidentId(resident?.id || "");
       setInvoiceId("");
       setAmount("");
@@ -109,6 +139,40 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
     staleTime: 60000,
     enabled: open,
   });
+
+  // Active bank accounts, fetched once. Per-LLC account counts are derived from
+  // this data (never hardcoded): one active account → auto-set silently; more
+  // than one → the operator picks under that LLC field.
+  const { data: bankAccounts = [] } = useQuery({
+    queryKey: ["bank-accounts", "active"],
+    queryFn: () => base44.entities.BankAccount.filter({ active: true }, "account_name", 500),
+    staleTime: 60000,
+    enabled: open,
+  });
+  const accountsByLlc = useMemo(() => {
+    const m = {};
+    for (const a of bankAccounts) {
+      if (!a.llc_id) continue;
+      (m[a.llc_id] ||= []).push(a);
+    }
+    return m;
+  }, [bankAccounts]);
+  const fromAccounts = accountsByLlc[fromLlcId] || [];
+  const toAccounts = accountsByLlc[toLlcId] || [];
+
+  // Auto-set the account when its LLC has exactly one active account (no visible
+  // field in that case). Never clobbers an existing selection — the LLC selects
+  // clear their side on change, so a stale id can't survive an LLC switch, and a
+  // multi-account LLC leaves the id empty (forcing an explicit pick). Gated on the
+  // query having loaded so an edit's stored id isn't cleared before accounts land.
+  useEffect(() => {
+    if (!open || bankAccounts.length === 0) return;
+    if (fromAccounts.length === 1) setFromBankAccountId(prev => prev || fromAccounts[0].id);
+  }, [open, bankAccounts.length, fromLlcId, fromAccounts]);
+  useEffect(() => {
+    if (!open || bankAccounts.length === 0) return;
+    if (toAccounts.length === 1) setToBankAccountId(prev => prev || toAccounts[0].id);
+  }, [open, bankAccounts.length, toLlcId, toAccounts]);
 
   // Structured reason categories. Fetch ALL rows (active + inactive) once so an
   // edit that references a since-deactivated category can still display it; only
@@ -308,6 +372,11 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
   const reason = reasonDetails.trim();
   const reasonValid = !!reasonId;
 
+  // A bank account is required only when its LLC has more than one active account
+  // (the select is rendered). Single-account sides are auto-set and always valid.
+  const fromAccountValid = fromAccounts.length <= 1 || !!fromBankAccountId;
+  const toAccountValid = toAccounts.length <= 1 || !!toBankAccountId;
+
   const canSubmit =
     !!toLlcId &&
     !!residentId &&
@@ -316,6 +385,8 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
     parsedAmount > 0 &&
     !overCap &&
     reasonValid &&
+    fromAccountValid &&
+    toAccountValid &&
     !addingReason &&
     !!expectedBy &&
     fromLlcId !== toLlcId;
@@ -391,6 +462,8 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
           reference,
           reason,
           reasonId,
+          fromBankAccountId,
+          toBankAccountId,
           paymentMethod,
         });
       }
@@ -404,6 +477,8 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
         reference,
         reason,
         reasonId,
+        fromBankAccountId,
+        toBankAccountId,
       });
     },
     onSuccess: (res) => {
@@ -457,6 +532,9 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
                 >
                   {llcLabel(fromLlcId) || "—"}
                 </div>
+                {fromAccounts.length > 1 && (
+                  <BankAccountField accounts={fromAccounts} value={fromBankAccountId} onChange={setFromBankAccountId} />
+                )}
               </div>
               <div>
                 <Label>To LLC (owes)</Label>
@@ -466,6 +544,9 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
                 >
                   {llcLabel(toLlcId) || "—"}
                 </div>
+                {toAccounts.length > 1 && (
+                  <BankAccountField accounts={toAccounts} value={toBankAccountId} onChange={setToBankAccountId} />
+                )}
               </div>
             </div>
           ) : (
@@ -473,7 +554,7 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <Label>From LLC (paid)</Label>
-                  <Select value={fromLlcId} onValueChange={setFromLlcId}>
+                  <Select value={fromLlcId} onValueChange={(v) => { setFromLlcId(v); setFromBankAccountId(""); }}>
                     <SelectTrigger className="mt-1.5"><SelectValue placeholder="Sending LLC..." /></SelectTrigger>
                     <SelectContent>
                       {llcs.map(l => (
@@ -481,10 +562,13 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
                       ))}
                     </SelectContent>
                   </Select>
+                  {fromAccounts.length > 1 && (
+                    <BankAccountField accounts={fromAccounts} value={fromBankAccountId} onChange={setFromBankAccountId} />
+                  )}
                 </div>
                 <div>
                   <Label>To LLC (owes)</Label>
-                  <Select value={toLlcId} onValueChange={setToLlcId}>
+                  <Select value={toLlcId} onValueChange={(v) => { setToLlcId(v); setToBankAccountId(""); }}>
                     <SelectTrigger className="mt-1.5"><SelectValue placeholder="Receiving LLC..." /></SelectTrigger>
                     <SelectContent>
                       {llcs.map(l => (
@@ -492,6 +576,9 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
                       ))}
                     </SelectContent>
                   </Select>
+                  {toAccounts.length > 1 && (
+                    <BankAccountField accounts={toAccounts} value={toBankAccountId} onChange={setToBankAccountId} />
+                  )}
                 </div>
               </div>
               {fromLlcId && toLlcId && fromLlcId === toLlcId && (

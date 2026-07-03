@@ -64,6 +64,15 @@ export default function IntercompanyTransfers() {
     queryFn: () => base44.entities.Resident.list("last_name", 1000),
     staleTime: 60000,
   });
+  // Bank accounts — resolve a transfer's stored account id → last-4 for display.
+  // Fetch ALL rows (not just active) so an account that has since been
+  // deactivated still resolves on a historical transfer. Batched map, no per-row
+  // queries.
+  const { data: bankAccounts = [] } = useQuery({
+    queryKey: ["bank-accounts", "all"],
+    queryFn: () => base44.entities.BankAccount.list("account_name", 500),
+    staleTime: 60000,
+  });
   // User (backed by user_profile) — resolve created_by_email → display name.
   // Bare list() with no sort: the "-created_date" ordering rejects on
   // user_profile (see userDisplay.js). Matches SecurityDashboard / the report.
@@ -84,6 +93,19 @@ export default function IntercompanyTransfers() {
     return (id) => m[id] || "—";
   }, [residents]);
   const createdByName = useMemo(() => buildUserNameByEmail(users), [users]);
+  // id → last_four (text). last_four is populated on every bank_account row.
+  const bankLast4 = useMemo(() => {
+    const m = {};
+    for (const a of bankAccounts) m[a.id] = a.last_four || "";
+    return (id) => (id ? (m[id] || "") : "");
+  }, [bankAccounts]);
+  // LLC name, with " (…last4)" appended when the transfer carries a bank account
+  // id (legacy null ids render the LLC name alone).
+  const llcWithAccount = (llcCode, bankAccountId) => {
+    const name = llcName(llcCode);
+    const l4 = bankLast4(bankAccountId);
+    return l4 ? `${name} (…${l4})` : name;
+  };
   const reasonLabel = useMemo(() => {
     const m = {};
     for (const r of reasons) m[r.id] = r.label || r.id;
@@ -215,9 +237,9 @@ export default function IntercompanyTransfers() {
                       return (
                         <TableRow key={t.id}>
                           <TableCell className="text-sm whitespace-nowrap">
-                            <span className="font-medium">{llcName(t.from_llc_id)}</span>
+                            <span className="font-medium">{llcWithAccount(t.from_llc_id, t.from_bank_account_id)}</span>
                             <span className="text-muted-foreground"> → </span>
-                            <span className="font-medium">{llcName(t.to_llc_id)}</span>
+                            <span className="font-medium">{llcWithAccount(t.to_llc_id, t.to_bank_account_id)}</span>
                           </TableCell>
                           <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
                           <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
@@ -278,9 +300,9 @@ export default function IntercompanyTransfers() {
                       return (
                         <TableRow key={t.id}>
                           <TableCell className="text-sm whitespace-nowrap">
-                            <span className="font-medium">{llcName(t.from_llc_id)}</span>
+                            <span className="font-medium">{llcWithAccount(t.from_llc_id, t.from_bank_account_id)}</span>
                             <span className="text-muted-foreground"> → </span>
-                            <span className="font-medium">{llcName(t.to_llc_id)}</span>
+                            <span className="font-medium">{llcWithAccount(t.to_llc_id, t.to_bank_account_id)}</span>
                           </TableCell>
                           <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
                           <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
@@ -336,9 +358,9 @@ export default function IntercompanyTransfers() {
                       <TableRow key={t.id}>
                         <TableCell className="text-sm">{fmtDateTime(t.confirmed_at)}</TableCell>
                         <TableCell className="text-sm whitespace-nowrap">
-                          <span className="font-medium">{llcName(t.from_llc_id)}</span>
+                          <span className="font-medium">{llcWithAccount(t.from_llc_id, t.from_bank_account_id)}</span>
                           <span className="text-muted-foreground"> → </span>
-                          <span className="font-medium">{llcName(t.to_llc_id)}</span>
+                          <span className="font-medium">{llcWithAccount(t.to_llc_id, t.to_bank_account_id)}</span>
                         </TableCell>
                         <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
                         <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
@@ -377,7 +399,7 @@ export default function IntercompanyTransfers() {
                     {canceled.map(t => (
                       <TableRow key={t.id}>
                         <TableCell className="text-sm">{fmtDateTime(t.canceled_at)}</TableCell>
-                        <TableCell className="text-sm whitespace-nowrap">{llcName(t.from_llc_id)} → {llcName(t.to_llc_id)}</TableCell>
+                        <TableCell className="text-sm whitespace-nowrap">{llcWithAccount(t.from_llc_id, t.from_bank_account_id)} → {llcWithAccount(t.to_llc_id, t.to_bank_account_id)}</TableCell>
                         <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
                         <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
                         <TableCell className={reasonCell} title={t.cancel_reason || ""}>{t.cancel_reason || "—"}</TableCell>

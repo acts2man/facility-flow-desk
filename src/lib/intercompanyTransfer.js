@@ -54,6 +54,7 @@ async function fetchOne(entity, id) {
  */
 export async function createIntercompanyTransfer({
   fromLlcId, toLlcId, residentId, invoice, amount, expectedBy, reference, reason, reasonId,
+  fromBankAccountId, toBankAccountId,
 }) {
   if (!invoice?.id) throw new Error("A target invoice is required.");
   if (!toLlcId) throw new Error("A receiving (to) LLC is required.");
@@ -85,6 +86,8 @@ export async function createIntercompanyTransfer({
     reference: reference || null,
     reason: reason || null,
     reason_id: reasonId || null,
+    from_bank_account_id: fromBankAccountId || null,
+    to_bank_account_id: toBankAccountId || null,
     status: "pending",
     payment_method: "intercompany",
     created_by_email: user?.email,
@@ -129,7 +132,8 @@ export async function createIntercompanyTransfer({
  * @returns {{ noop?, ok?, ict }}
  */
 export async function updateIntercompanyTransfer({
-  ict, fromLlcId, toLlcId, invoice, amount, expectedBy, reference, reason, reasonId, paymentMethod, actor,
+  ict, fromLlcId, toLlcId, invoice, amount, expectedBy, reference, reason, reasonId, paymentMethod,
+  fromBankAccountId, toBankAccountId, actor,
 }) {
   const fresh = await fetchOne("IntercompanyTransfer", ict?.id);
   if (!fresh) throw new Error("Intercompany transfer not found.");
@@ -170,6 +174,8 @@ export async function updateIntercompanyTransfer({
     reference: reference || null,
     reason: reason || null,
     reason_id: reasonId || null,
+    from_bank_account_id: fromBankAccountId || null,
+    to_bank_account_id: toBankAccountId || null,
     payment_method: paymentMethod || fresh.payment_method || "intercompany",
   });
 
