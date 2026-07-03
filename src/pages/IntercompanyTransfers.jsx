@@ -214,49 +214,18 @@ export default function IntercompanyTransfers() {
                           <TableCell className={refCell} title={t.reference || ""}>{t.reference || "—"}</TableCell>
                           <TableCell className="text-sm whitespace-nowrap">{createdByName(t.created_by_email)}</TableCell>
                           <TableCell className="text-right">
-                            <div className="flex items-center justify-end gap-2">
-                              <Button
-                                size="sm"
-                                className="bg-emerald-600 hover:bg-emerald-700 text-white"
-                                disabled={busy}
-                                onClick={() => confirmMutation.mutate(t)}
-                              >
-                                {busy && confirmMutation.variables?.id === t.id
-                                  ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  : <><CheckCircle2 className="w-3.5 h-3.5 mr-1" />Confirm</>}
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="border-indigo-200 text-indigo-700 hover:bg-indigo-50"
-                                disabled={busy}
-                                onClick={() => {
-                                  setMarkTarget(t);
-                                  setStartedDate(format(new Date(), "yyyy-MM-dd"));
-                                  setExpectedHit(t.expected_by || "");
-                                }}
-                              >
-                                <Truck className="w-3.5 h-3.5 mr-1" />Mark Transferred
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="border-slate-200 text-slate-700 hover:bg-slate-50"
-                                disabled={busy}
-                                onClick={() => setEditTarget(t)}
-                              >
-                                <Pencil className="w-3.5 h-3.5 mr-1" />Edit
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="border-red-200 text-red-700 hover:bg-red-50"
-                                disabled={busy}
-                                onClick={() => { setCancelTarget(t); setCancelReason(""); }}
-                              >
-                                <XCircle className="w-3.5 h-3.5 mr-1" />Cancel
-                              </Button>
-                            </div>
+                            <PendingRowActions
+                              busy={busy}
+                              confirming={busy && confirmMutation.variables?.id === t.id}
+                              onConfirm={() => confirmMutation.mutate(t)}
+                              onMark={() => {
+                                setMarkTarget(t);
+                                setStartedDate(format(new Date(), "yyyy-MM-dd"));
+                                setExpectedHit(t.expected_by || "");
+                              }}
+                              onEdit={() => setEditTarget(t)}
+                              onCancel={() => { setCancelTarget(t); setCancelReason(""); }}
+                            />
                           </TableCell>
                         </TableRow>
                       );
@@ -309,27 +278,12 @@ export default function IntercompanyTransfers() {
                           <TableCell className={refCell} title={t.reference || ""}>{t.reference || "—"}</TableCell>
                           <TableCell className="text-sm whitespace-nowrap">{createdByName(t.created_by_email)}</TableCell>
                           <TableCell className="text-right">
-                            <div className="flex items-center justify-end gap-2">
-                              <Button
-                                size="sm"
-                                className="bg-emerald-600 hover:bg-emerald-700 text-white"
-                                disabled={busy}
-                                onClick={() => confirmMutation.mutate(t)}
-                              >
-                                {busy && confirmMutation.variables?.id === t.id
-                                  ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  : <><CheckCircle2 className="w-3.5 h-3.5 mr-1" />Confirm</>}
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                className="border-red-200 text-red-700 hover:bg-red-50"
-                                disabled={busy}
-                                onClick={() => { setCancelTarget(t); setCancelReason(""); }}
-                              >
-                                <XCircle className="w-3.5 h-3.5 mr-1" />Cancel
-                              </Button>
-                            </div>
+                            <ConfirmCancelRowActions
+                              busy={busy}
+                              confirming={busy && confirmMutation.variables?.id === t.id}
+                              onConfirm={() => confirmMutation.mutate(t)}
+                              onCancel={() => { setCancelTarget(t); setCancelReason(""); }}
+                            />
                           </TableCell>
                         </TableRow>
                       );
@@ -493,6 +447,84 @@ export default function IntercompanyTransfers() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+// ── Compact row actions (#351 follow-up) ──────────────────────────────────────
+// Labeled buttons overflowed the Actions column off-canvas at 100% zoom. These
+// mirror the EditVoidActions cluster in PaymentHistory: ghost icon buttons with
+// title-attr tooltips, and a small divider so the destructive Cancel sits apart
+// from the routine actions. onClick logic is unchanged — presentation only.
+
+function ConfirmIconButton({ busy, confirming, onConfirm }) {
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      className="h-7 w-7 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50"
+      title="Confirm transfer"
+      disabled={busy}
+      onClick={onConfirm}
+    >
+      {confirming ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+    </Button>
+  );
+}
+
+function CancelIconButton({ busy, onCancel }) {
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      className="h-7 w-7 text-muted-foreground hover:text-destructive"
+      title="Cancel transfer"
+      disabled={busy}
+      onClick={onCancel}
+    >
+      <XCircle className="w-3.5 h-3.5" />
+    </Button>
+  );
+}
+
+// Pending rows: Confirm · Mark Transferred · Edit | Cancel
+function PendingRowActions({ busy, confirming, onConfirm, onMark, onEdit, onCancel }) {
+  return (
+    <div className="flex items-center justify-end shrink-0">
+      <ConfirmIconButton busy={busy} confirming={confirming} onConfirm={onConfirm} />
+      <Button
+        variant="ghost"
+        size="icon"
+        className="h-7 w-7 text-indigo-600 hover:text-indigo-700 hover:bg-indigo-50"
+        title="Mark transferred (in transit)"
+        disabled={busy}
+        onClick={onMark}
+      >
+        <Truck className="w-3.5 h-3.5" />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon"
+        className="h-7 w-7 text-muted-foreground hover:text-foreground"
+        title="Edit transfer"
+        disabled={busy}
+        onClick={onEdit}
+      >
+        <Pencil className="w-3.5 h-3.5" />
+      </Button>
+      <span className="mx-1 h-4 w-px bg-border" aria-hidden="true" />
+      <CancelIconButton busy={busy} onCancel={onCancel} />
+    </div>
+  );
+}
+
+// In-transit rows: Confirm | Cancel
+function ConfirmCancelRowActions({ busy, confirming, onConfirm, onCancel }) {
+  return (
+    <div className="flex items-center justify-end shrink-0">
+      <ConfirmIconButton busy={busy} confirming={confirming} onConfirm={onConfirm} />
+      <span className="mx-1 h-4 w-px bg-border" aria-hidden="true" />
+      <CancelIconButton busy={busy} onCancel={onCancel} />
     </div>
   );
 }
