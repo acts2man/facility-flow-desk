@@ -294,9 +294,50 @@ export async function uploadCommunicationAttachment(file) {
   return { file_url };
 }
 
+/**
+ * Upload a Team Hub article image to the public `kb-images` bucket and return
+ * its public URL, ready to drop into a markdown `![](url)` tag.
+ *
+ * Mirrors the resilient pattern of uploadFileToSupabase (storage-js can throw a
+ * response-parse error AFTER the object is created, so an upload error is treated
+ * as inconclusive and existence is verified before failing). Throws on a genuine
+ * failure so the editor's try/catch + toast path fires.
+ *
+ * @param {File} file
+ * @returns {Promise<{ url: string, storage_path: string }>}
+ */
+export async function uploadKbImage(file) {
+  if (!file) throw new Error('No file provided');
+
+  const MAX_BYTES = 10 * 1024 * 1024; // 10 MB — plenty for reference-doc screenshots
+  if (file.size > MAX_BYTES) {
+    throw new Error(`That image is ${(file.size / 1024 / 1024).toFixed(1)} MB. Max is 10 MB.`);
+  }
+
+  const bucket = 'kb-images';
+  const safeFileName = (file.name || 'image').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const path = `articles/${Date.now()}-${safeFileName}`;
+
+  const { error } = await supabase.storage
+    .from(bucket)
+    .upload(path, file, { contentType: file.type || 'application/octet-stream' });
+
+  if (error) {
+    const { data: listed } = await supabase.storage.from(bucket).list('articles', { search: path.split('/').slice(1).join('/') });
+    const created = Array.isArray(listed) && listed.some((o) => `articles/${o.name}` === path);
+    if (!created) throw error; // genuine failure — object was not created
+    console.warn('[supabaseStorageClient] kb-image upload reported an error but the object exists; continuing.', error);
+  }
+
+  const url = getPublicFileUrl(bucket, path);
+  if (!url) throw new Error('[supabaseStorageClient] Uploaded image but resolved an empty public URL');
+  return { url, storage_path: path };
+}
+
 export default {
   BUCKETS,
   getPublicFileUrl,
+  uploadKbImage,
   uploadCommunicationAttachment,
   getResidentPhoto,
   getResidentDocuments,

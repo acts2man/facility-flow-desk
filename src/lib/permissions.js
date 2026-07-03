@@ -814,6 +814,12 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // Block bank-import paths for everyone except the explicitly-allowed finance roles.
   if (BANK_IMPORT_PATHS.has(path) && !canAccessBankImport(functionalRole)) return false;
 
+  // Team Hub (internal knowledge base) is available to EVERY authenticated role
+  // — including caregivers and it_department, who otherwise have a restricted
+  // allow-list. Grant it before the role-specific logic so no role is excluded.
+  // Covers the landing (/team-hub) and article routes (/team-hub/article/:slug).
+  if (path === "/team-hub" || path.startsWith("/team-hub/")) return true;
+
   // Functional role always wins for nav filtering.
   // Platform "admin" alone does NOT bypass nav — only app_manager functional role does.
   // it_department is intentionally NOT a blanket-grant role: it is restricted to

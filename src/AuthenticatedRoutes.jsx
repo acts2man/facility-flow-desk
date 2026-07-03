@@ -60,6 +60,8 @@ import PendingApprovals from '@/pages/PendingApprovals';
 import AdminToggle from '@/pages/AdminToggle';
 import DisclaimerSettings from '@/pages/DisclaimerSettings';
 import Dashboard from '@/pages/Dashboard';
+import TeamHub from '@/pages/TeamHub';
+import TeamHubArticle from '@/pages/TeamHubArticle';
 import MobileHome from '@/pages/MobileHome';
 import AccountSecurity from '@/pages/AccountSecurity';
 import ResponsiveContainer from '@/components/layout/ResponsiveContainer';
@@ -295,6 +297,8 @@ export default function AuthenticatedRoutes() {
           element={<ResponsiveContainer mobileView={<MobileHome />} desktopView={<Dashboard />} />}
         />
         <Route path="/alerts" element={<AlertCenter />} />
+        <Route path="/team-hub" element={<TeamHub />} />
+        <Route path="/team-hub/article/:slug" element={<TeamHubArticle />} />
         <Route path="/account/security" element={<AccountSecurity />} />
         <Route path="/facilities" element={<Facilities />} />
         <Route

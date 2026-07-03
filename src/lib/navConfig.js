@@ -21,11 +21,16 @@ import {
   UserCheck, Home, ArrowLeftRight, ArrowDownToLine, Shield, LinkIcon, Zap,
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
+  GraduationCap,
 } from "lucide-react";
 import { canAccess, canAccessSecurity } from "@/lib/permissions";
 
 export const ALL_NAV_ITEMS = [
   { group: null, label: "Dashboard", path: "/", icon: LayoutDashboard },
+  // Team Hub — internal knowledge base. Ungrouped (top-level, like Dashboard);
+  // visible to every authenticated role via the universal /team-hub grant in
+  // permissions.canAccess.
+  { group: null, label: "Team Hub", path: "/team-hub", icon: GraduationCap },
 
   { group: "Alerts", label: "All Alerts", path: "/alerts", icon: Bell, badge: "all" },
   { group: "Alerts", label: "Billing Alerts", path: "/alerts?category=billing", icon: AlertTriangle, badge: "billing" },

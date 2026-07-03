@@ -279,6 +279,16 @@ const KNOWN_TABLES = new Set([
   // flow) and the report's label lookup read/write rows instead of
   // short-circuiting to [] / throwing "not yet migrated".
   "intercompany_reason",
+  // Team Hub — internal knowledge base (Phase 1). All three entity names
+  // snake_case cleanly (KbCategory -> kb_category, KbArticle -> kb_article,
+  // KbAcknowledgment -> kb_acknowledgment), so no ENTITY_ALIASES pin is needed.
+  // Registering them flips isMigrated true so the /team-hub pages' list()/filter()
+  // return rows and the article create()/update() + acknowledgment create() calls
+  // stop throwing "not yet migrated". kb_article.target_roles is a text[] and
+  // round-trips as a JS array through the adapter (no mapWrite needed).
+  "kb_category",
+  "kb_article",
+  "kb_acknowledgment",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
