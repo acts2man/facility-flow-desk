@@ -78,3 +78,42 @@ export async function generatePaymentReceipt(payment, { allPayments = [], groupB
 
   return { ok: true };
 }
+
+/**
+ * Email the receipt PDF for a payment via the same `render-payment-receipt`
+ * Edge Function, passing `email_to`. The function renders the identical PDF and
+ * sends it through Resend (sandbox-aware: while invoice delivery is in sandbox
+ * mode ALL receipt mail is redirected to the bookkeeping inbox). No DB writes.
+ *
+ * @param {object} payment       the AccountingPayment row
+ * @param {object} opts
+ * @param {string} opts.emailTo   recipient entered in the dialog
+ * @param {object[]} [opts.allPayments]  the resident's payments (for split detection)
+ * @param {boolean} [opts.groupByReference]  explicit override; when omitted, the
+ *        flag is auto-detected from allPayments via isSplitCheckPayment.
+ * @returns {Promise<{ ok: boolean, to?: string[], sandboxed?: boolean, error?: string }>}
+ */
+export async function emailPaymentReceipt(payment, { emailTo, allPayments = [], groupByReference } = {}) {
+  if (!payment?.id) return { ok: false, error: "Missing payment" };
+  if (payment.is_soft_deleted) return { ok: false, error: "Payment is voided" };
+  const to = String(emailTo ?? "").trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+    return { ok: false, error: "Enter a valid email address" };
+  }
+
+  const group_by_reference = typeof groupByReference === "boolean"
+    ? groupByReference
+    : isSplitCheckPayment(payment, allPayments);
+
+  const response = await base44.functions.invoke("renderPaymentReceipt", {
+    payment_id: payment.id,
+    group_by_reference,
+    email_to: to,
+  });
+
+  const data = response?.data;
+  if (!data?.ok || !data?.sent) {
+    return { ok: false, error: data?.error || "Failed to send receipt" };
+  }
+  return { ok: true, to: data.to, sandboxed: data.sandboxed };
+}
