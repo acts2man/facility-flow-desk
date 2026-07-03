@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import PageHeader from "@/components/PageHeader";
 import OccupancyBar from "@/components/facility/OccupancyBar";
 import { getFlagColorClass } from "@/lib/healthFlags";
+import { isASC, isILS, isKaiser, isMCRecup } from "@/lib/payerCanonical";
 
 // Paginated fetch-all: a bare base44.entities.X.list() returns only the first
 // page (~100 rows), so a single call silently under-counts once active
@@ -56,15 +57,24 @@ function ResidentAvatar({ resident, size = "lg" }) {
   );
 }
 
-function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHold, payerLabel, residentAlerts, healthFlags }) {
+function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHold, payerColor, payerLabel, residentAlerts, healthFlags }) {
   const occupied = !!assignment && !!resident;
 
+  // Color priority (top wins): vacant (neutral, via className) → out-of-home/hold
+  // (orange) → recuperative (pink) → payer color for a present resident
+  // (ILS/Kaiser = blue, ASC = forest green) → normal "occupied & fine" green.
+  // Vacant and hold/orange are unchanged; the payer layer only ADDS colors for
+  // present residents who are neither on hold nor recuperative.
   const cardStyle = occupied
     ? isOnHold
       ? { background: "linear-gradient(135deg, #f97316, #ea580c)", borderColor: "#f97316" }
       : isRecuperative
         ? { background: "linear-gradient(135deg, #ff00ff, #cc00cc)", borderColor: "#ff00ff" }
-        : { background: "linear-gradient(135deg, #00cc44, #009933)", borderColor: "#00ff00" }
+        : payerColor === "blue"
+          ? { background: "linear-gradient(135deg, #3b82f6, #2563eb)", borderColor: "#3b82f6" }
+          : payerColor === "forest"
+            ? { background: "linear-gradient(135deg, #228B22, #1b6b1b)", borderColor: "#228B22" }
+            : { background: "linear-gradient(135deg, #00cc44, #009933)", borderColor: "#00ff00" }
     : {};
 
   const Wrapper = occupied ? Link : "div";
@@ -148,7 +158,7 @@ function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHol
   );
 }
 
-function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByBedId, residentMap, recuperativeResidentIds, onHoldResidentIds, residentPayerLabelMap, residentAlertsMap = {}, residentHealthFlagsMap = {} }) {
+function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByBedId, residentMap, recuperativeResidentIds, onHoldResidentIds, residentPayerColorMap = {}, residentPayerLabelMap, residentAlertsMap = {}, residentHealthFlagsMap = {} }) {
   const [expanded, setExpanded] = useState(true);
 
   const facilityRoomIds = useMemo(() => new Set(rooms.map(r => r.id)), [rooms]);
@@ -284,6 +294,7 @@ function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByB
                   roomLabel={room.room_number}
                   isRecuperative={!!(resident && recuperativeResidentIds.has(resident.id))}
                   isOnHold={!!(resident && onHoldResidentIds.has(resident.id))}
+                  payerColor={resident ? (residentPayerColorMap[resident.id] || null) : null}
                   payerLabel={payerLabel}
                   residentAlerts={resident ? (residentAlertsMap[resident.id] || []) : []}
                   healthFlags={resident ? (residentHealthFlagsMap[resident.id] || []) : []}
@@ -307,8 +318,16 @@ export default function Occupancy() {
   const { data: activeHoldEvents = [] } = useQuery({ queryKey: ["all-active-holds"],  queryFn: () => base44.entities.ResidentHoldEvent.filter({ status: "active" }) });
   const { data: allResidentAlerts = [] } = useQuery({ queryKey: ["all-resident-alerts"], queryFn: () => base44.entities.ResidentAlert.filter({ is_active: true }) });
   const { data: allHealthFlags = [] } = useQuery({ queryKey: ["all-resident-health-flags"], queryFn: () => base44.entities.ResidentHealthFlag.list() });
+  // PayerAlias is the canonical source for payer dispatch. It's needed to color
+  // ASC cards: ASC has NO distinct payer_type (its canonical 'asc' stores
+  // payer_type='Other'), so only PayerAlias.canonical identifies it. This is a
+  // read-only, display-only fetch and is intentionally NOT part of `isLoading`
+  // (payer colors are an enhancement; the board renders without waiting on it).
+  const { data: payerAliases = [] } = useQuery({ queryKey: ["payer-aliases"], queryFn: () => base44.entities.PayerAlias.list() });
 
   const isLoading = loadingF || loadingR || loadingB || loadingA;
+
+  const aliasMap = useMemo(() => Object.fromEntries(payerAliases.map(a => [a.id, a])), [payerAliases]);
 
   // Bed-lease facilities (facility_type === 'bed_lease') are outside homes we
   // rent beds in; they must NOT appear in the vacancy tracker or count toward
@@ -322,13 +341,45 @@ export default function Occupancy() {
   const activeAssignments = useMemo(() => assignments.filter(a => a.status === "active"), [assignments]);
   const residentMap       = useMemo(() => Object.fromEntries(residents.map(r => [r.id, r])), [residents]);
 
+  // Recuperative → pink. Recuperative is stored under two different payer_type
+  // strings across the app ("MasterCare_Recoup" via BillingProfileAudit,
+  // "MasterCare_Recuperative" via BillingProfileSection/import), and the
+  // canonical source of truth is PayerAlias.canonical === 'mastercare_recuperative'.
+  // Match all three so every recuperative resident is colored (the original
+  // check only caught "MasterCare_Recoup").
   const recuperativeResidentIds = useMemo(() => {
     const ids = new Set();
     for (const p of billingProfiles) {
-      if (p.payer_type === "MasterCare_Recoup" && p.status === "active") ids.add(p.resident_id);
+      if (p.status !== "active") continue;
+      if (
+        p.payer_type === "MasterCare_Recoup" ||
+        p.payer_type === "MasterCare_Recuperative" ||
+        isMCRecup(aliasMap[p.payer_alias_id])
+      ) {
+        ids.add(p.resident_id);
+      }
     }
     return ids;
-  }, [billingProfiles]);
+  }, [billingProfiles, aliasMap]);
+
+  // Payer color buckets for PRESENT residents who are neither on hold nor
+  // recuperative (those take precedence in BedCard). ILS + Kaiser share blue;
+  // ASC is forest green. Detection prefers the canonical PayerAlias, falling
+  // back to the exact stored payer_type strings for ILS/Kaiser (ASC has none).
+  // Primary profile wins when a resident has multiple active payers.
+  const residentPayerColorMap = useMemo(() => {
+    const map = {};
+    for (const p of billingProfiles) {
+      if (p.status !== "active" || !p.resident_id) continue;
+      const alias = aliasMap[p.payer_alias_id];
+      let bucket = null;
+      if (isASC(alias)) bucket = "forest";
+      else if (isILS(alias) || isKaiser(alias) || p.payer_type === "ILS" || p.payer_type === "Kaiser") bucket = "blue";
+      if (!bucket) continue;
+      if (!map[p.resident_id] || p.is_primary) map[p.resident_id] = bucket;
+    }
+    return map;
+  }, [billingProfiles, aliasMap]);
 
   const onHoldResidentIds = useMemo(() => {
     return new Set(activeHoldEvents.map(h => h.resident_id));
@@ -507,6 +558,8 @@ export default function Occupancy() {
           { label: "RESERVED",              color: "#00ffff", text: "#000" },
           { label: "ON HOLD",               color: "#f97316", text: "#fff" },
           { label: "RECUPERATIVE",          color: "#ff00ff", text: "#000" },
+          { label: "ILS / KAISER",          color: "#3b82f6", text: "#fff" },
+          { label: "ASC",                   color: "#228B22", text: "#fff" },
           { label: "NOT AVAILABLE / NOT IN USE", color: "#d1d5db", text: "#374151" },
         ].map(({ label, color, text }) => (
           <div
@@ -539,6 +592,7 @@ export default function Occupancy() {
               residentMap={residentMap}
               recuperativeResidentIds={recuperativeResidentIds}
               onHoldResidentIds={onHoldResidentIds}
+              residentPayerColorMap={residentPayerColorMap}
               residentPayerLabelMap={residentPayerLabelMap}
               residentAlertsMap={residentAlertsMap}
               residentHealthFlagsMap={residentHealthFlagsMap}
