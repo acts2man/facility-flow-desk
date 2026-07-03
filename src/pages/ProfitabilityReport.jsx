@@ -95,7 +95,11 @@ export default function ProfitabilityReport() {
       const tx = txMap[a.bank_transaction_id];
       const fid = a.facility_id || tx?.facility_id;
       if (fid && map[fid]) {
-        map[fid].otherIncome += a.amount || 0;
+        // Mirror the expense sign-flip, inverse polarity: a deposit (money in)
+        // is normal income → ADD; an outflow coded to income is contra-revenue
+        // (e.g. a refund we paid out) → SUBTRACT. allocation.amount is always
+        // positive, so flip its sign when the parent txn is NOT a deposit.
+        map[fid].otherIncome += isDepositTransaction(tx) ? (a.amount || 0) : -(a.amount || 0);
       }
     });
 
@@ -129,7 +133,8 @@ export default function ProfitabilityReport() {
       const tx = txMap[a.bank_transaction_id];
       const llcId = tx?.llc_id;
       const llcKey = Object.keys(map).find(k => map[k].llc_id === llcId || k === llcId);
-      if (llcKey) map[llcKey].otherIncome += a.amount || 0;
+      // Mirror the expense sign-flip, inverse polarity — see facilityData above.
+      if (llcKey) map[llcKey].otherIncome += isDepositTransaction(tx) ? (a.amount || 0) : -(a.amount || 0);
     });
 
     monthExpenses.forEach(a => {
