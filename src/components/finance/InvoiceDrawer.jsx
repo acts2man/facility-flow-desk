@@ -7,13 +7,17 @@
 import React, { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
-import { X, CreditCard, FileText, Phone, AlertCircle, Receipt, Loader2 } from "lucide-react";
+import { X, CreditCard, FileText, Phone, AlertCircle, Receipt, Loader2, ChevronDown, Eye, Mail } from "lucide-react";
 import { isMasterCareRecuperative, isMasterCareLongTerm } from "@/lib/holdLogic";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { formatCurrency, safeFormat } from "@/lib/financeUtils";
 import { useToast } from "@/components/ui/use-toast";
 import { generatePaymentReceipt } from "@/lib/paymentReceipt";
+import EmailReceiptDialog from "@/components/billing/EmailReceiptDialog";
 import { displayReference } from "@/lib/paymentDisplay";
 
 const METHOD_LABELS = {
@@ -31,6 +35,19 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
   const { toast } = useToast();
   // Per-row "Receipt" action — tracks which payment id is currently rendering.
   const [receiptLoading, setReceiptLoading] = useState(null);
+  // "Email Receipt" dialog target — the payment to email, or null.
+  const [emailTarget, setEmailTarget] = useState(null);
+
+  // Resident (email pre-fill only). The drawer receives residentId but not the
+  // resident row, so fetch just enough for the recipient default.
+  const { data: residentRow } = useQuery({
+    queryKey: ["resident-receipt-email", residentId],
+    queryFn: () => base44.entities.Resident.filter({ id: residentId }).then(r => r?.[0] || null),
+    enabled: !!residentId,
+  });
+  // Best email on file: the invoice's stored delivery email, else the resident's
+  // responsible-party email.
+  const defaultReceiptEmail = invoice.delivery_email || residentRow?.responsible_party_email || "";
 
   // Line items for this invoice
   const { data: lineItems = [] } = useQuery({
@@ -206,24 +223,36 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
                           <span className={`font-mono font-semibold ${p.status === "completed" ? "text-emerald-600" : "text-muted-foreground"}`}>
                             {formatCurrency(p.amount || 0)}
                           </span>
-                          {/* Labeled Receipt (outlined, like the invoice "Resend"
-                              button) — soft-voided payments are already excluded
-                              from this list, so it shows for live rows only. The
-                              applied-invoice chip is intentionally omitted here:
-                              every row belongs to this one invoice. */}
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="h-6 px-2 text-xs"
-                            title="Generate receipt (PDF)"
-                            disabled={receiptLoading === p.id}
-                            onClick={() => handleReceipt(p)}
-                          >
-                            {receiptLoading === p.id
-                              ? <Loader2 className="w-3 h-3 mr-1 animate-spin" />
-                              : <Receipt className="w-3 h-3 mr-1" />}
-                            Receipt
-                          </Button>
+                          {/* Receipt dropdown (View / Email) — outlined, like the
+                              invoice "Resend" button. Soft-voided payments are
+                              already excluded from this list, so it shows for live
+                              rows only. The applied-invoice chip is intentionally
+                              omitted here: every row belongs to this one invoice. */}
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="h-6 px-2 text-xs"
+                                title="Receipt"
+                                disabled={receiptLoading === p.id}
+                              >
+                                {receiptLoading === p.id
+                                  ? <Loader2 className="w-3 h-3 mr-1 animate-spin" />
+                                  : <Receipt className="w-3 h-3 mr-1" />}
+                                Receipt
+                                <ChevronDown className="w-3 h-3 ml-1" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="text-xs">
+                              <DropdownMenuItem onClick={() => handleReceipt(p)}>
+                                <Eye className="w-3.5 h-3.5 mr-2" /> View Receipt
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onClick={() => setEmailTarget(p)}>
+                                <Mail className="w-3.5 h-3.5 mr-2" /> Email Receipt
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
                         </div>
                       </div>
                     );
@@ -259,6 +288,20 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
               )}
             </div>
           </div>
+
+          {/* "Email Receipt" — sends the same receipt PDF via Resend. Pre-fills
+              with the invoice's delivery email, else the resident's responsible-
+              party email. Passing allPayments lets a split check email as one
+              combined receipt. */}
+          {emailTarget && (
+            <EmailReceiptDialog
+              open={!!emailTarget}
+              onOpenChange={(open) => { if (!open) setEmailTarget(null); }}
+              payment={emailTarget}
+              allPayments={payments}
+              defaultEmail={defaultReceiptEmail}
+            />
+          )}
         </div>
       </td>
     </tr>

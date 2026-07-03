@@ -1,4 +1,5 @@
-// render-payment-receipt (Supabase Edge Function) — READ-ONLY payment receipt PDF.
+// render-payment-receipt (Supabase Edge Function) — payment receipt PDF, with
+// optional email delivery.
 //
 // Renders a printable receipt for one AccountingPayment (or, when grouping is
 // requested, one combined receipt covering a split-check: all live payments that
@@ -6,12 +7,19 @@
 // render-invoice-pdf: same pdf-lib renderer, the same green-letterhead branding,
 // and the same self-contained edge-function shape.
 //
-// ⚠️ This function performs NO writes of any kind — no inserts, no updates, no
-// deletes, and (unlike render-invoice-pdf) NO storage upload. It only reads the
-// payment/invoice/facility/resident/payer rows and returns the PDF inline as
-// base64 JSON, so the caller reuses the exact base64 -> blob -> open path the
-// invoice PDF already uses (InvoiceList.handleViewInvoicePDF). Keeping the bytes
-// in the response (rather than uploading to a bucket) is what makes it read-only.
+// ⚠️ This function performs NO DATABASE writes of any kind — no inserts, no
+// updates, no deletes, and (unlike render-invoice-pdf) NO storage upload. It only
+// reads the payment/invoice/facility/resident/payer rows.
+//   • WITHOUT `email_to`: returns the PDF inline as base64 JSON, so the caller
+//     reuses the exact base64 -> blob -> open path the invoice PDF already uses
+//     (InvoiceList.handleViewInvoicePDF). This path is byte-for-byte unchanged
+//     and remains fully read-only.
+//   • WITH `email_to`: renders the SAME PDF, then sends it via Resend as an
+//     attachment (a network side-effect only) and returns a JSON delivery result.
+//     No DB state is touched on this path either — it is fire-and-report. The
+//     Resend + sandbox mechanism is copied verbatim from send-invoices: sandbox
+//     is read from app_config.email_sandbox, and when ON every receipt email is
+//     redirected to the BOOKKEEPING inbox regardless of the requested recipient.
 //
 // Locked codebase rules honored here:
 //   • Facility is resolved from the INVOICE (invoice.facility_id), NEVER from the
@@ -20,11 +28,15 @@
 //   • Soft-deleted payments (is_soft_deleted = true) are excluded — the single
 //     payment is refused, and grouped siblings are filtered out.
 //   • No new sequence/counter: the receipt number is derived from the payment id.
+//   • Received From prints a PERSON, not a payer-category label: when the resolved
+//     payer is a Private Pay / Resident's Portion category, the resident's name is
+//     used instead. Real org payers (Kaiser, Sutter, MasterCare, ...) are kept.
 //
 // CONTRACT:
-//   Request  body : { payment_id: uuid, group_by_reference?: boolean }
+//   Request  body : { payment_id: uuid, group_by_reference?: boolean, email_to?: string }
 //   Response body (HTTP 200):
-//     ok      : { ok: true, pdf_base64, filename, receipt_no, payment_ids }
+//     render  : { ok: true, pdf_base64, filename, receipt_no, payment_ids }   (no email_to)
+//     email   : { ok: true, sent: true, to: string[], sandboxed: boolean }    (email_to given)
 //     error   : { ok: false, error: string }
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
@@ -61,6 +73,29 @@ const methodLabel = (m: string | null | undefined) =>
 const cleanFacilityName = (name: string | null | undefined) =>
   String(name ?? "").replace(/^#\d+\s*/, "").trim();
 
+// ── Email delivery constants — copied VERBATIM from send-invoices so receipt
+//    mail behaves identically (same sandbox redirect target, same from-address).
+//    See send-invoices/index.ts lines 19-20. ──────────────────────────────────
+const BOOKKEEPING = ["ninaj1984@gmail.com", "reputationanalysts@gmail.com"];
+const FROM_ADDRESS = "billing@sacseniorcarecrm.com";
+
+// Plausible-email guard for the caller-supplied recipient (mirrors a standard
+// single-address check; the send-invoices path trusts stored emails, this path
+// validates the free-typed UI input before ever calling Resend).
+const isPlausibleEmail = (s: unknown): boolean =>
+  typeof s === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s.trim());
+
+// A "payer-category" label is a billing bucket, not a real payer org: Private Pay
+// (Full), Private Pay (Resident's Portion), etc. For these, Received From must
+// print the RESIDENT, not the category. Tests BOTH the canonical (authoritative)
+// and the display string (defensive), case-insensitive. Real org payers (Kaiser,
+// Sutter, MasterCare, ASC, ILS, Alta, ...) return false and keep their name.
+const isPayerCategoryLabel = (canonical: string, displayName: string): boolean => {
+  const canon = String(canonical ?? "").toLowerCase();
+  if (canon === "private_pay" || canon === "private_pay_full_private_pay") return true;
+  return /private\s*pay|resident'?s\s+portion/i.test(String(displayName ?? ""));
+};
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
 
@@ -68,7 +103,15 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const payment_id = (body as any).payment_id;
     const group_by_reference = (body as any).group_by_reference === true;
+    // Optional delivery param. When absent → render-only (unchanged, read-only).
+    const emailToRaw = (body as any).email_to;
+    const wantsEmail = emailToRaw !== undefined && emailToRaw !== null && emailToRaw !== "";
     if (!payment_id) return json({ ok: false, error: "payment_id required" });
+    // Validate the recipient up front, before any rendering work, so a bad
+    // address fails fast with a clear message and never reaches Resend.
+    if (wantsEmail && !isPlausibleEmail(emailToRaw)) {
+      return json({ ok: false, error: "A valid recipient email is required" });
+    }
 
     const supa = createClient(
       Deno.env.get("SUPABASE_URL")!,
@@ -158,7 +201,18 @@ Deno.serve(async (req) => {
       if (canon === "mastercare_long_term" || canon === "mastercare_recuperative") payerName = "MasterCare";
       else payerName = canon;
     }
-    if (!payerName) payerName = residentName; // final fallback per spec
+
+    // RECEIVED FROM must name a PERSON or a real org — never a payer-category
+    // bucket. For resident-paid payments the payer alias is "Private Pay
+    // (Resident's Portion)" / "Private Pay (Full)" (canonical private_pay /
+    // private_pay_full_private_pay), which would print a category label instead
+    // of who actually paid. In that case use the resident's own name. Real org
+    // payers (Kaiser, Sutter, MasterCare, ASC, ILS, Alta, ...) keep their name.
+    let receivedFromName = payerName;
+    if (isPayerCategoryLabel(payerAlias?.canonical, payerName)) {
+      receivedFromName = residentName || payerName;
+    }
+    if (!receivedFromName) receivedFromName = residentName; // final fallback per spec
 
     // ── Receipt identity + money. ─────────────────────────────────────────────
     const receiptNo = "RCPT-" + String(anchor.id).replace(/-/g, "").slice(0, 8).toUpperCase();
@@ -209,9 +263,9 @@ Deno.serve(async (req) => {
     if (facilityAddr) { t(facilityAddr, M, y, 9, font, GRAY); y -= 12; }
     y -= 8;
 
-    // RECEIVED FROM: payer (payer_alias display, else resident name).
+    // RECEIVED FROM: payer org, or the resident for payer-category labels.
     t("RECEIVED FROM", M, y, 9, bold, GRAY); y -= 14;
-    t(payerName || "—", M, y, 10, font); y -= 13;
+    t(receivedFromName || "—", M, y, 10, font); y -= 13;
 
     // Resident strip.
     const stripTop = Math.min(y, my) - 20;
@@ -273,6 +327,70 @@ Deno.serve(async (req) => {
       binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
     }
     const pdf_base64 = btoa(binary);
+
+    // ── Email delivery (only when email_to was supplied). ─────────────────────
+    // Renders the SAME PDF above, then sends it via Resend. The sandbox + from
+    // mechanism is copied verbatim from send-invoices: sandbox is read from
+    // app_config.email_sandbox (default "on"), and when ON the recipient is
+    // OVERRIDDEN to the BOOKKEEPING inbox regardless of the requested address.
+    // NO database writes happen here — this is fire-and-report.
+    if (wantsEmail) {
+      const RESEND = Deno.env.get("RESEND_API_KEY") ?? Deno.env.get("RESEND");
+      if (!RESEND) return json({ ok: false, error: "Resend key missing" });
+
+      // Sandbox flag — identical read to send-invoices (value !== "off" ⇒ on).
+      const { data: cfg } = await supa
+        .from("app_config").select("value").eq("key", "email_sandbox").maybeSingle();
+      const sandbox = (cfg?.value ?? "on") !== "off";
+
+      const requestedTo = String(emailToRaw).trim();
+      const to = sandbox ? BOOKKEEPING : [requestedTo];
+
+      // Sender name mirrors send-invoices: bed-lease facilities send as
+      // "Sacramento Senior Care"; all others as the clean facility name.
+      const senderName = headerFacility?.facility_type === "bed_lease"
+        ? "Sacramento Senior Care"
+        : (facilityName || "Sacramento Senior Care");
+      const fromHeader = `"${senderName.replace(/"/g, "")}" <${FROM_ADDRESS}>`;
+
+      const invoiceNumbers = appliedLines
+        .map((l) => l.invoice_number)
+        .filter((n) => n && n !== "—");
+      const invoiceLabel = invoiceNumbers.length ? invoiceNumbers.join(", ") : "—";
+      const subject =
+        (sandbox ? "[SANDBOX] " : "") +
+        `Payment Receipt — ${facilityName} — ${dateReceived || ""}`.trim();
+
+      // Short, plain body — receipt attached, amount, invoice number(s), facility.
+      const html =
+        `<p>Attached is your payment receipt from <b>${facilityName}</b>.</p>` +
+        `<p>Amount received: <b>${money(total)}</b><br>` +
+        `Invoice${invoiceNumbers.length > 1 ? "s" : ""}: ${invoiceLabel}<br>` +
+        `Date received: ${dateReceived || "—"}</p>` +
+        `<p>Please retain this receipt for your records.</p>` +
+        (sandbox
+          ? `<hr><p style="color:#888">SANDBOX — in production this would go to: ${requestedTo}</p>`
+          : "");
+
+      const payload: Record<string, unknown> = {
+        from: fromHeader,
+        to,
+        subject,
+        html,
+        attachments: [{ filename: `${receiptNo}.pdf`, content: pdf_base64 }],
+      };
+      if (!sandbox) payload.bcc = BOOKKEEPING;
+
+      const send = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { "Authorization": `Bearer ${RESEND}`, "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const sj = await send.json().catch(() => ({}));
+      if (!send.ok) return json({ ok: false, error: "resend error: " + JSON.stringify(sj) });
+
+      return json({ ok: true, sent: true, to, sandboxed: sandbox });
+    }
 
     return json({
       ok: true,

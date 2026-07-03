@@ -4,12 +4,16 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { DollarSign, Trash2, Plus, Paperclip, Pencil, Receipt, Loader2, FileText } from "lucide-react";
+import { DollarSign, Trash2, Plus, Paperclip, Pencil, Receipt, Loader2, FileText, ChevronDown, Eye, Mail } from "lucide-react";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import PayerFilterBar from "./PayerFilterBar";
 import { format, parseISO } from "date-fns";
 import { useToast } from "@/components/ui/use-toast";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { generatePaymentReceipt } from "@/lib/paymentReceipt";
+import EmailReceiptDialog from "./EmailReceiptDialog";
 import {
   displayReference,
   groupResidentPayments,
@@ -60,6 +64,8 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
   const [voidPayment, setVoidPayment] = useState(null);
   // Per-row "Receipt" action — tracks which payment id is currently rendering.
   const [receiptLoading, setReceiptLoading] = useState(null);
+  // "Email Receipt" dialog target — { payment, groupByReference } or null.
+  const [emailTarget, setEmailTarget] = useState(null);
 
   const { data: payments = [], isLoading } = useQuery({
     queryKey: ["accounting-payments", "by-resident", residentId],
@@ -299,7 +305,8 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                     <div className="shrink-0">
                       <ReceiptButton
                         loading={receiptLoading === item.payments[0].id}
-                        onClick={() => handleReceipt(item.payments[0], true)}
+                        onView={() => handleReceipt(item.payments[0], true)}
+                        onEmail={() => setEmailTarget({ payment: item.payments[0], groupByReference: true })}
                       />
                     </div>
                   </div>
@@ -369,7 +376,8 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                             filtered out of this list, so it shows for live rows only. */}
                         <ReceiptButton
                           loading={receiptLoading === p.id}
-                          onClick={() => handleReceipt(p, false)}
+                          onView={() => handleReceipt(p, false)}
+                          onEmail={() => setEmailTarget({ payment: p, groupByReference: false })}
                         />
                         <EditVoidActions payment={p} onEdit={setEditPayment} onVoid={setVoidPayment} />
                       </div>
@@ -415,22 +423,50 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
           onConfirm={(reason) => voidMutation.mutate({ payment: voidPayment, reason })}
         />
       )}
+
+      {/* "Email Receipt" — sends the same receipt PDF via Resend. Pre-fills with
+          the resident's responsible-party email; group headers email the combined
+          split-check receipt (group_by_reference: true). */}
+      {emailTarget && (
+        <EmailReceiptDialog
+          open={!!emailTarget}
+          onOpenChange={(open) => { if (!open) setEmailTarget(null); }}
+          payment={emailTarget.payment}
+          groupByReference={emailTarget.groupByReference}
+          defaultEmail={resident?.responsible_party_email || ""}
+        />
+      )}
     </>
   );
 }
 
 // ── Presentational bits ───────────────────────────────────────────────────────
 
-// Outlined, labeled Receipt button — mirrors the "Resend" button style in
-// InvoiceDeliveryActions (size sm, variant outline, icon + label).
-function ReceiptButton({ loading, onClick }) {
+// Outlined, labeled Receipt control — a dropdown offering View (open the PDF) and
+// Email (send it via Resend). Mirrors the "Resend" button style in
+// InvoiceDeliveryActions (size sm, variant outline, icon + label); the caret is
+// the only visual add so the row stays uncluttered.
+function ReceiptButton({ loading, onView, onEmail }) {
   return (
-    <Button size="sm" variant="outline" onClick={onClick} disabled={loading} title="Generate receipt (PDF)">
-      {loading
-        ? <Loader2 className="w-3 h-3 mr-1 animate-spin" />
-        : <Receipt className="w-3 h-3 mr-1" />}
-      Receipt
-    </Button>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button size="sm" variant="outline" disabled={loading} title="Receipt">
+          {loading
+            ? <Loader2 className="w-3 h-3 mr-1 animate-spin" />
+            : <Receipt className="w-3 h-3 mr-1" />}
+          Receipt
+          <ChevronDown className="w-3 h-3 ml-1" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="text-xs">
+        <DropdownMenuItem onClick={onView}>
+          <Eye className="w-3.5 h-3.5 mr-2" /> View Receipt
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={onEmail}>
+          <Mail className="w-3.5 h-3.5 mr-2" /> Email Receipt
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
