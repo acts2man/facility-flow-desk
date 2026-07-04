@@ -6,44 +6,23 @@ import { base44 } from "@/api/base44Client";
 import { useMobileTitle } from "@/contexts/MobileTitleContext";
 import PullToRefresh from "@/components/mobile/PullToRefresh";
 import ReserveBedSheet from "@/components/mobile/occupancy/ReserveBedSheet";
+import { isASC, isILS, isKaiser, isMCRecup } from "@/lib/payerCanonical";
+import { getBedStatusColor, OCCUPIED_STATUSES, BED_STATUS_LEGEND } from "@/lib/bedStatusColor";
 
 // Mobile facility drill-down — bed grid.
-// Each room renders as a card containing bed chips. Each chip is color-coded:
-//   - vacant       → muted gray
-//   - reserved     → blue
-//   - occupied     → emerald (matches desktop palette per Phase 5 audit)
-//   - on hold      → amber
-//   - recuperative → magenta
-//   - maintenance  → slate
+// Each room renders as a card containing bed chips. Chip color + status come
+// from the SHARED helper src/lib/bedStatusColor.js — the same 8-state legend the
+// desktop Vacancy Tracker uses, so the two boards can never diverge:
+//   FILLED=green · VACANT=red · RESERVED=cyan · ON HOLD=orange ·
+//   RECUPERATIVE=magenta · ILS/KAISER=blue · ASC=dark green · NOT AVAILABLE=gray
 //
 // Tap an occupied bed → resident profile route /residents/:id.
 // Tap a vacant bed   → ReserveBedSheet bottom sheet.
-// Tap a reserved bed → show a small inline info (resident already reserved).
+// Tap a reserved / not-available bed → no-op.
 //
 // Reuses the existing entity reads (Facility, Room, Bed, Assignment, Resident,
-// ResidentHoldEvent, BillingProfile) via the same React Query keys the
-// desktop Occupancy page uses.
-
-const CHIP_STYLES = {
-  vacant:        "bg-muted/70 text-foreground/70 border-border hover:bg-muted",
-  reserved:      "bg-blue-50 text-blue-700 border-blue-200",
-  occupied:      "bg-emerald-50 text-emerald-700 border-emerald-200",
-  on_hold:       "bg-amber-50 text-amber-800 border-amber-200",
-  recuperative:  "bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200",
-  maintenance:   "bg-slate-100 text-slate-700 border-slate-200",
-};
-
-function bedStatusFor({ bed, assignment, isOnHold, isRecuperative }) {
-  if (bed.status === "maintenance") return "maintenance";
-  if (!assignment) {
-    if (bed.status === "reserved") return "reserved";
-    return "vacant";
-  }
-  if (assignment.status === "reserved") return "reserved";
-  if (isRecuperative) return "recuperative";
-  if (isOnHold) return "on_hold";
-  return "occupied";
-}
+// ResidentHoldEvent, BillingProfile, PayerAlias) via the same React Query keys
+// the desktop Occupancy page uses.
 
 export default function MobileFacilityDetail() {
   const { id } = useParams();
@@ -77,6 +56,13 @@ export default function MobileFacilityDetail() {
     queryKey: ["all-billing-profiles"],
     queryFn: () => base44.entities.BillingProfile.list(),
   });
+  // PayerAlias drives the ILS/Kaiser + ASC chip colors (ASC has no distinct
+  // payer_type; only PayerAlias.canonical === 'asc' identifies it). Same query
+  // key as the desktop board so the read is shared/deduped.
+  const { data: payerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases"],
+    queryFn: () => base44.entities.PayerAlias.list(),
+  });
 
   const cleanName = (facility?.name || "Facility").replace(/^#\d+\s*/, "");
   useMobileTitle(facility ? cleanName : "Facility");
@@ -86,14 +72,41 @@ export default function MobileFacilityDetail() {
     [rooms, id],
   );
 
+  const aliasMap = useMemo(() => Object.fromEntries(payerAliases.map(a => [a.id, a])), [payerAliases]);
+
   const onHoldResidentIds = useMemo(() => new Set(activeHolds.map(h => h.resident_id)), [activeHolds]);
+  // Recuperative detection mirrors the desktop board exactly (both stored
+  // payer_type variants + canonical) so the two never diverge.
   const recuperativeResidentIds = useMemo(() => {
     const ids = new Set();
     for (const p of billingProfiles) {
-      if (p.payer_type === "MasterCare_Recoup" && p.status === "active") ids.add(p.resident_id);
+      if (p.status !== "active") continue;
+      if (
+        p.payer_type === "MasterCare_Recoup" ||
+        p.payer_type === "MasterCare_Recuperative" ||
+        isMCRecup(aliasMap[p.payer_alias_id])
+      ) {
+        ids.add(p.resident_id);
+      }
     }
     return ids;
-  }, [billingProfiles]);
+  }, [billingProfiles, aliasMap]);
+
+  // Payer color buckets ('blue' = ILS/Kaiser, 'forest' = ASC) — same derivation
+  // as the desktop board so the shared helper produces identical colors.
+  const residentPayerColorMap = useMemo(() => {
+    const map = {};
+    for (const p of billingProfiles) {
+      if (p.status !== "active" || !p.resident_id) continue;
+      const alias = aliasMap[p.payer_alias_id];
+      let bucket = null;
+      if (isASC(alias)) bucket = "forest";
+      else if (isILS(alias) || isKaiser(alias) || p.payer_type === "ILS" || p.payer_type === "Kaiser") bucket = "blue";
+      if (!bucket) continue;
+      if (!map[p.resident_id] || p.is_primary) map[p.resident_id] = bucket;
+    }
+    return map;
+  }, [billingProfiles, aliasMap]);
 
   const assignmentByBed = useMemo(() => {
     const map = new Map();
@@ -109,7 +122,7 @@ export default function MobileFacilityDetail() {
   const residentById = useMemo(() => new Map(residents.map(r => [r.id, r])), [residents]);
 
   const handleBedTap = (bed, status, assignment, room) => {
-    if (status === "occupied" || status === "on_hold" || status === "recuperative") {
+    if (OCCUPIED_STATUSES.has(status)) {
       const residentId = assignment?.resident_id;
       if (residentId) navigate(`/residents/${residentId}`);
       return;
@@ -118,7 +131,7 @@ export default function MobileFacilityDetail() {
       setReserveTarget({ bed, room });
       return;
     }
-    // reserved / maintenance: no-op (could surface a future detail sheet later)
+    // reserved / not_available: no-op (could surface a future detail sheet later)
   };
 
   // Roster totals at the facility level. (Hooks must run unconditionally —
@@ -169,19 +182,16 @@ export default function MobileFacilityDetail() {
         </div>
       </div>
 
-      {/* Legend */}
+      {/* Legend — all 8 states, rendered from the shared color source. */}
       <div className="-mx-1 px-1 overflow-x-auto mobile-scroll mb-3">
         <div className="flex gap-2 min-w-max text-[10px]">
-          {[
-            { key: "occupied",     label: "Occupied" },
-            { key: "vacant",       label: "Vacant" },
-            { key: "reserved",     label: "Reserved" },
-            { key: "on_hold",      label: "On hold" },
-            { key: "recuperative", label: "Recuperative" },
-            { key: "maintenance",  label: "Maintenance" },
-          ].map(s => (
-            <span key={s.key} className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${CHIP_STYLES[s.key]}`}>
-              <span className="w-1.5 h-1.5 rounded-full bg-current" />
+          {BED_STATUS_LEGEND.map(s => (
+            <span
+              key={s.status}
+              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-medium"
+              style={{ background: s.color, color: s.fg, borderColor: s.border }}
+            >
+              <span className="w-1.5 h-1.5 rounded-full" style={{ background: s.fg }} />
               {s.label}
             </span>
           ))}
@@ -206,15 +216,19 @@ export default function MobileFacilityDetail() {
                   const resident = assignment ? residentById.get(assignment.resident_id) : null;
                   const isOnHold = resident ? onHoldResidentIds.has(resident.id) : false;
                   const isRecuperative = resident ? recuperativeResidentIds.has(resident.id) : false;
-                  const status = bedStatusFor({ bed, assignment, isOnHold, isRecuperative });
-                  const chipClass = CHIP_STYLES[status];
+                  const payerColor = resident ? (residentPayerColorMap[resident.id] || null) : null;
+                  // Same shared helper the desktop board uses — identical 8 states/colors.
+                  const { status, color, textColor, borderColor } = getBedStatusColor({
+                    bed, assignment, resident, isOnHold, isRecuperative, payerColor,
+                  });
                   const label = bed.name || bed.bed_label || bed.id?.slice(0, 4) || "?";
                   return (
                     <button
                       key={bed.id}
                       type="button"
                       onClick={() => handleBedTap(bed, status, assignment, room)}
-                      className={`min-h-[44px] px-3 rounded-md border text-xs font-medium transition-colors ${chipClass}`}
+                      className="min-h-[44px] px-3 rounded-md border text-xs font-medium transition-opacity hover:opacity-90"
+                      style={{ background: color, color: textColor, borderColor }}
                       aria-label={`Bed ${label} (${status})`}
                     >
                       <div className="flex flex-col items-center">

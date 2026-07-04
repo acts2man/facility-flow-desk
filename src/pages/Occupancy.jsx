@@ -11,6 +11,7 @@ import PageHeader from "@/components/PageHeader";
 import OccupancyBar from "@/components/facility/OccupancyBar";
 import { getFlagColorClass } from "@/lib/healthFlags";
 import { isASC, isILS, isKaiser, isMCRecup } from "@/lib/payerCanonical";
+import { getBedStatusColor, OCCUPIED_STATUSES } from "@/lib/bedStatusColor";
 
 // Paginated fetch-all: a bare base44.entities.X.list() returns only the first
 // page (~100 rows), so a single call silently under-counts once active
@@ -58,45 +59,42 @@ function ResidentAvatar({ resident, size = "lg" }) {
 }
 
 function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHold, payerColor, payerLabel, residentAlerts, healthFlags }) {
-  const occupied = !!assignment && !!resident;
+  // Color + status come from the shared helper so desktop and mobile can never
+  // diverge, and every bed maps to one of the 8 legend states (no bg-card white
+  // fall-through). cardStyle keeps the gradient look for occupied substates
+  // (incl. the PR #363 blue/forest payer colors) and a flat fill for vacant
+  // (red), reserved (cyan), and not-available (gray).
+  const { status, cardStyle, textColor, label } = getBedStatusColor({
+    bed, assignment, resident, isOnHold, isRecuperative, payerColor,
+  });
 
-  // Color priority (top wins): vacant (neutral, via className) → out-of-home/hold
-  // (orange) → recuperative (pink) → payer color for a present resident
-  // (ILS/Kaiser = blue, ASC = forest green) → normal "occupied & fine" green.
-  // Vacant and hold/orange are unchanged; the payer layer only ADDS colors for
-  // present residents who are neither on hold nor recuperative.
-  const cardStyle = occupied
-    ? isOnHold
-      ? { background: "linear-gradient(135deg, #f97316, #ea580c)", borderColor: "#f97316" }
-      : isRecuperative
-        ? { background: "linear-gradient(135deg, #ff00ff, #cc00cc)", borderColor: "#ff00ff" }
-        : payerColor === "blue"
-          ? { background: "linear-gradient(135deg, #3b82f6, #2563eb)", borderColor: "#3b82f6" }
-          : payerColor === "forest"
-            ? { background: "linear-gradient(135deg, #228B22, #1b6b1b)", borderColor: "#228B22" }
-            : { background: "linear-gradient(135deg, #00cc44, #009933)", borderColor: "#00ff00" }
-    : {};
+  // Show the full resident card only for an occupied substate WITH a resident
+  // record. Non-assignment states (vacant/reserved/not-available) and the
+  // active-but-missing-resident edge case (status 'filled', no resident) render
+  // a plain colored state chip instead.
+  const showResident = OCCUPIED_STATUSES.has(status) && !!resident;
 
-  const Wrapper = occupied ? Link : "div";
-  const wrapperProps = occupied ? { to: `/residents/${resident.id}` } : {};
+  const Wrapper = showResident ? Link : "div";
+  const wrapperProps = showResident ? { to: `/residents/${resident.id}` } : {};
 
   return (
     <Wrapper
       {...wrapperProps}
-      className={`relative rounded-xl overflow-hidden border-2 transition-all block ${
-        occupied ? "shadow-md hover:opacity-90 cursor-pointer" : "border-border bg-card shadow-sm"
+      className={`relative rounded-xl overflow-hidden border-2 transition-all block shadow-sm ${
+        showResident ? "shadow-md hover:opacity-90 cursor-pointer" : ""
       }`}
       style={cardStyle}
     >
-      {/* Room label pill */}
-      <div className={`absolute top-2 left-2 text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${
-        occupied ? "bg-white/20 text-white" : "bg-muted text-muted-foreground"
-      }`}>
+      {/* Room label pill — translucent so it stays legible on every state color. */}
+      <div
+        className="absolute top-2 left-2 text-[10px] font-semibold px-1.5 py-0.5 rounded-full"
+        style={{ background: "rgba(0,0,0,0.18)", color: textColor }}
+      >
         Rm {roomLabel} · Bed {bed.bed_label}
       </div>
 
       <div className="flex flex-col items-center justify-center gap-2 px-3 pt-8 pb-4 min-h-[130px]">
-        {occupied ? (
+        {showResident ? (
           <>
             <ResidentAvatar resident={resident} size="lg" />
             <div className="text-center">
@@ -147,10 +145,13 @@ function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHol
           </>
         ) : (
           <>
-            <div className="w-14 h-14 rounded-full bg-muted/60 flex items-center justify-center border-2 border-dashed border-border">
-              <BedDouble className="w-6 h-6 text-muted-foreground/40" />
+            <div
+              className="w-14 h-14 rounded-full flex items-center justify-center border-2 border-dashed"
+              style={{ borderColor: textColor, background: "rgba(255,255,255,0.12)" }}
+            >
+              <BedDouble className="w-6 h-6" style={{ color: textColor, opacity: 0.85 }} />
             </div>
-            <p className="text-muted-foreground text-sm font-medium">Vacant</p>
+            <p className="text-sm font-semibold" style={{ color: textColor }}>{label}</p>
           </>
         )}
       </div>
