@@ -35,6 +35,7 @@ import TransportationTab from "@/components/residents/TransportationTab";
 import ResidentAlertsTab from "@/components/residents/ResidentAlertsTab";
 import ResidentBillingAlertBanner from "@/components/residents/ResidentBillingAlertBanner";
 import DischargedResidentBanner from "@/components/residents/DischargedResidentBanner";
+import DoNotReadmitBanner from "@/components/residents/DoNotReadmitBanner";
 import ActiveHoldBanner from "@/components/billing/ActiveHoldBanner";
 import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicationsTab";
 import { isInactiveResident } from "@/lib/residentStatus";
@@ -242,6 +243,8 @@ export default function ResidentDetail() {
       <button onClick={() => navigate(backPath)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4">
         <ArrowLeft className="w-4 h-4" /> {backLabel}
       </button>
+
+      <DoNotReadmitBanner resident={resident} />
 
       <DischargedResidentBanner resident={resident} />
 

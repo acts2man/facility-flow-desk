@@ -8,6 +8,7 @@ import MobileEmptyState from "@/components/mobile/MobileEmptyState";
 import MobileListSkeleton from "@/components/mobile/MobileListSkeleton";
 import { MobileChip, MobileChipRow } from "@/components/mobile/MobileChip";
 import PullToRefresh from "@/components/mobile/PullToRefresh";
+import DoNotReadmitBadge from "@/components/residents/DoNotReadmitBadge";
 
 // Mobile resident directory.
 // - Top: sticky search input (debounce-free, in-memory filter over the same
@@ -214,6 +215,7 @@ export default function MobileResidents() {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
                         <p className="text-sm font-semibold text-foreground truncate flex-1">{name}</p>
+                        <DoNotReadmitBadge resident={r} />
                         <span className={`text-[10px] uppercase tracking-wider border rounded px-1.5 py-0.5 ${status.chip}`}>
                           {status.label}
                         </span>

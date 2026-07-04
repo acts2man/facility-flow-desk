@@ -16,6 +16,7 @@ import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import ResidentStatusBadge from "@/components/residents/ResidentStatusBadge";
+import DoNotReadmitBadge from "@/components/residents/DoNotReadmitBadge";
 import { getPlacementStatus } from "@/lib/placementStatus";
 import { format } from "date-fns";
 
@@ -350,6 +351,7 @@ export default function Residents() {
                       <div className="flex items-center gap-3">
                         <ResidentPhoto resident={r} />
                         <button onClick={() => navigate(buildReturnTo(`/residents/${r.id}`))} className="text-primary hover:underline text-left">{r.first_name} {r.last_name}</button>
+                        <DoNotReadmitBadge resident={r} />
                       </div>
                     </TableCell>
                     <TableCell className="hidden sm:table-cell text-sm text-muted-foreground">

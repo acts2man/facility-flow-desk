@@ -10,6 +10,8 @@ import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/use-toast";
 import { CheckCircle2, BedDouble } from "lucide-react";
 import { format } from "date-fns";
+import DoNotReadmitGuardDialog from "@/components/residents/DoNotReadmitGuardDialog";
+import { isDoNotReadmit } from "@/lib/doNotReadmit";
 
 export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
   const [facilityId, setFacilityId] = useState("");
@@ -17,6 +19,7 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
   const [bedId, setBedId] = useState("");
   const [moveInDate, setMoveInDate] = useState(format(new Date(), "yyyy-MM-dd"));
   const [done, setDone] = useState(false);
+  const [dnrGuardOpen, setDnrGuardOpen] = useState(false);
   const qc = useQueryClient();
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -43,6 +46,15 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
     queryKey: ["active-assignments"],
     queryFn: () => base44.entities.Assignment.filter({ status: "active" }),
     enabled: open,
+  });
+
+  // If this lead is already linked to an existing resident, that resident may
+  // carry a do-not-readmit flag — converting is a re-admission. Fetch it so we
+  // can warn before creating a new active assignment. Read is defensive.
+  const { data: linkedResident = null } = useQuery({
+    queryKey: ["resident", "dnr-check", lead?.converted_resident_id],
+    queryFn: () => base44.entities.Resident.filter({ id: lead.converted_resident_id }).then(r => r[0] || null),
+    enabled: open && !!lead?.converted_resident_id,
   });
 
   const occupiedBedIds = useMemo(() => new Set(activeAssignments.map(a => a.bed_id)), [activeAssignments]);
@@ -146,8 +158,18 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
 
   const handleClose = () => {
     setFacilityId(""); setRoomId(""); setBedId(""); setDone(false);
+    setDnrGuardOpen(false);
     setMoveInDate(format(new Date(), "yyyy-MM-dd"));
     onOpenChange(false);
+  };
+
+  // Warn before re-admitting a flagged existing resident; otherwise convert.
+  const attemptConvert = () => {
+    if (isDoNotReadmit(linkedResident)) {
+      setDnrGuardOpen(true);
+      return;
+    }
+    convertMutation.mutate();
   };
 
   if (!lead) return null;
@@ -252,7 +274,7 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
             <DialogFooter>
               <Button variant="outline" onClick={handleClose}>Cancel</Button>
               <Button
-                onClick={() => convertMutation.mutate()}
+                onClick={attemptConvert}
                 disabled={!bedId || !moveInDate || convertMutation.isPending}
               >
                 {convertMutation.isPending ? "Converting..." : "Convert & Assign"}
@@ -260,6 +282,16 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
             </DialogFooter>
           </>
         )}
+
+        <DoNotReadmitGuardDialog
+          open={dnrGuardOpen}
+          onOpenChange={setDnrGuardOpen}
+          resident={linkedResident}
+          proceeding={convertMutation.isPending}
+          actionLabel="Convert & assign anyway"
+          onCancel={() => setDnrGuardOpen(false)}
+          onProceed={() => { setDnrGuardOpen(false); convertMutation.mutate(); }}
+        />
       </DialogContent>
     </Dialog>
   );

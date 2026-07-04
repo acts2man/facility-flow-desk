@@ -4,6 +4,8 @@ import { Search, User } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import MobileBottomSheet from "@/components/mobile/MobileBottomSheet";
 import { useToast } from "@/components/ui/use-toast";
+import DoNotReadmitGuardDialog from "@/components/residents/DoNotReadmitGuardDialog";
+import { isDoNotReadmit } from "@/lib/doNotReadmit";
 
 // Reserve-bed bottom sheet — mobile.
 //
@@ -26,6 +28,7 @@ export default function ReserveBedSheet({ open, onOpenChange, bed, room, facilit
   const [moveInDate, setMoveInDate] = useState("");
   const [payerHint, setPayerHint] = useState("");
   const [notes, setNotes] = useState("");
+  const [dnrGuardOpen, setDnrGuardOpen] = useState(false);
 
   const { data: residents = [] } = useQuery({
     queryKey: ["residents"],
@@ -75,6 +78,17 @@ export default function ReserveBedSheet({ open, onOpenChange, bed, room, facilit
     setMoveInDate("");
     setPayerHint("");
     setNotes("");
+    setDnrGuardOpen(false);
+  };
+
+  // Warn before reserving a bed for a do-not-readmit resident. Read is
+  // defensive → no-op pre-migration.
+  const attemptReserve = () => {
+    if (isDoNotReadmit(selectedResident)) {
+      setDnrGuardOpen(true);
+      return;
+    }
+    reserve.mutate();
   };
 
   const close = () => {
@@ -141,7 +155,7 @@ export default function ReserveBedSheet({ open, onOpenChange, bed, room, facilit
       </button>
       <button
         type="button"
-        onClick={() => reserve.mutate()}
+        onClick={attemptReserve}
         disabled={!selectedResident || reserve.isPending}
         className="flex-1 min-h-[44px] rounded-md bg-primary text-primary-foreground text-sm font-medium disabled:opacity-50"
       >
@@ -151,6 +165,7 @@ export default function ReserveBedSheet({ open, onOpenChange, bed, room, facilit
   );
 
   return (
+    <>
     <MobileBottomSheet
       open={open}
       onOpenChange={v => (v ? null : close())}
@@ -269,5 +284,16 @@ export default function ReserveBedSheet({ open, onOpenChange, bed, room, facilit
           </div>
       </div>
     </MobileBottomSheet>
+
+    <DoNotReadmitGuardDialog
+      open={dnrGuardOpen}
+      onOpenChange={setDnrGuardOpen}
+      resident={selectedResident}
+      proceeding={reserve.isPending}
+      actionLabel="Reserve anyway"
+      onCancel={() => setDnrGuardOpen(false)}
+      onProceed={() => { setDnrGuardOpen(false); reserve.mutate(); }}
+    />
+    </>
   );
 }

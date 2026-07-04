@@ -17,8 +17,10 @@ import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import StatusBadge from "@/components/StatusBadge";
 import SwapBedsModal from "@/components/assignments/SwapBedsModal";
+import DoNotReadmitGuardDialog from "@/components/residents/DoNotReadmitGuardDialog";
 import { useAuth } from "@/lib/AuthContext";
 import { canSwapBeds } from "@/lib/permissions";
+import { isDoNotReadmit } from "@/lib/doNotReadmit";
 import { format, parseISO } from "date-fns";
 
 const emptyAssignment = { resident_id: "", bed_id: "", start_date: "", end_date: "", status: "active" };
@@ -31,6 +33,7 @@ export default function Assignments() {
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [bulkDeleteConfirm, setBulkDeleteConfirm] = useState(false);
   const [swapOpen, setSwapOpen] = useState(false);
+  const [dnrGuard, setDnrGuard] = useState(null); // resident being admitted despite DNR flag
   const qc = useQueryClient();
   const { toast } = useToast();
   const { user, functionalRole } = useAuth();
@@ -225,6 +228,19 @@ export default function Assignments() {
   };
   const closeDialog = () => { setDialogOpen(false); setEditing(null); setForm(emptyAssignment); };
 
+  // Intercept save when assigning a do-not-readmit resident into an active or
+  // reserved bed (a re-admission). Hold/completed statuses don't re-admit, so
+  // they bypass the guard. Read is defensive → no-op pre-migration.
+  const attemptSave = () => {
+    const r = residentMap[form.resident_id];
+    const isAdmission = form.status === "active" || form.status === "reserved";
+    if (isAdmission && isDoNotReadmit(r)) {
+      setDnrGuard(r);
+      return;
+    }
+    saveMutation.mutate(form);
+  };
+
   return (
     <div>
       <PageHeader title="Assignments" description="Resident-to-bed assignments">
@@ -375,7 +391,7 @@ export default function Assignments() {
           <DialogFooter>
             <Button variant="outline" onClick={closeDialog}>Cancel</Button>
             <Button
-              onClick={() => saveMutation.mutate(form)}
+              onClick={attemptSave}
               disabled={!form.resident_id || !form.bed_id || !form.start_date || saveMutation.isPending}
             >
               {saveMutation.isPending ? "Saving..." : "Save"}
@@ -396,6 +412,16 @@ export default function Assignments() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <DoNotReadmitGuardDialog
+        open={!!dnrGuard}
+        onOpenChange={(v) => { if (!v) setDnrGuard(null); }}
+        resident={dnrGuard}
+        proceeding={saveMutation.isPending}
+        actionLabel="Assign anyway"
+        onCancel={() => setDnrGuard(null)}
+        onProceed={() => { setDnrGuard(null); saveMutation.mutate(form); }}
+      />
 
       <AlertDialog open={bulkDeleteConfirm} onOpenChange={setBulkDeleteConfirm}>
         <AlertDialogContent>
