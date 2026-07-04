@@ -10,12 +10,22 @@ import { useToast } from "@/components/ui/use-toast";
 import { RESIDENT_STATUSES } from "@/lib/residentStatus";
 import { logActivity } from "@/lib/activityLog";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
-import { Upload } from "lucide-react";
+import { Upload, Ban } from "lucide-react";
+import { useAuth } from "@/lib/AuthContext";
+import { canManageDoNotReadmit } from "@/lib/doNotReadmit";
 
 export default function ResidentEditDialog({ open, onOpenChange, resident }) {
   const qc = useQueryClient();
   const { toast } = useToast();
+  const { actualFunctionalRole, actualUser } = useAuth();
+  const canEditDnr = canManageDoNotReadmit(actualFunctionalRole, actualUser?.role);
   const [form, setForm] = useState({});
+  // Do-Not-Readmit is kept OUT of `form` on purpose: its columns are added by a
+  // manual migration, so we only ever send them when the user actually changes
+  // the flag (see updateMutation). Pre-migration, untouched edits then never
+  // reference the columns and can't 500.
+  const [dnrOn, setDnrOn] = useState(false);
+  const [dnrReason, setDnrReason] = useState("");
   const [leadMatchDialog, setLeadMatchDialog] = useState(null); // { lead, choice: null|true|false }
   const [checkingMatch, setCheckingMatch] = useState(false);
   const isNewResident = !resident;
@@ -55,6 +65,16 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
       });
     }
   }, [resident]);
+
+  // Reset the Do-Not-Readmit toggle from the resident every time the dialog
+  // opens, so a cancelled change never persists into the next open. Defensive
+  // reads — undefined pre-migration reads as "not flagged".
+  useEffect(() => {
+    if (open && resident) {
+      setDnrOn(resident.do_not_readmit === true);
+      setDnrReason(resident.do_not_readmit_reason || "");
+    }
+  }, [open, resident]);
 
   const DISCHARGE_STATUSES = new Set(["discharged", "deceased", "voluntary_left", "evicted"]);
 
@@ -135,6 +155,38 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
       const prev = resident.status;
       const isDischarge = !DISCHARGE_STATUSES.has(prev) && DISCHARGE_STATUSES.has(data.status);
 
+      // ── Do-Not-Readmit patch ──────────────────────────────────────────────
+      // Built ONLY when the user (with permission) actually changed the flag or
+      // its reason. When unchanged, the DNR columns are never referenced, so
+      // ordinary edits keep working even before the migration is run. Turning
+      // ON requires a reason and stamps who/when; turning OFF clears everything.
+      const prevDnr = resident.do_not_readmit === true;
+      const prevDnrReason = resident.do_not_readmit_reason || "";
+      const dnrChanged =
+        canEditDnr &&
+        (dnrOn !== prevDnr || (dnrOn && dnrReason.trim() !== prevDnrReason.trim()));
+      let dnrPatch = null;
+      if (dnrChanged) {
+        if (dnrOn) {
+          if (!dnrReason.trim()) {
+            throw new Error("A reason is required when flagging a resident Do Not Readmit.");
+          }
+          dnrPatch = {
+            do_not_readmit: true,
+            do_not_readmit_reason: dnrReason.trim(),
+            do_not_readmit_set_at: new Date().toISOString(),
+            do_not_readmit_set_by: actualUser?.email || null,
+          };
+        } else {
+          dnrPatch = {
+            do_not_readmit: false,
+            do_not_readmit_reason: null,
+            do_not_readmit_set_at: null,
+            do_not_readmit_set_by: null,
+          };
+        }
+      }
+
       // If transitioning into a discharge state, deactivate billing FIRST (atomic)
       if (isDischarge) {
         const dischargeRes = await base44.functions.invoke("dischargeResidentBilling", {
@@ -163,7 +215,10 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
         )
       );
 
-      const result = await base44.entities.Resident.update(resident.id, payload);
+      const result = await base44.entities.Resident.update(
+        resident.id,
+        dnrPatch ? { ...payload, ...dnrPatch } : payload,
+      );
       // Log status change if it changed
       if (prev !== data.status) {
         await base44.entities.ResidentStatusHistory.create({
@@ -310,6 +365,45 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
             </div>
           </div>
 
+          {/* Do Not Readmit — gated to roles that can edit resident status.
+              Distinct from medical DNR (dnr_status on assessments). */}
+          {!isNewResident && canEditDnr && (
+            <div>
+              <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">Do Not Readmit</p>
+              <div className="rounded-md border border-red-200 bg-red-50/40 p-3 space-y-3">
+                <div className="flex items-start gap-3">
+                  <input
+                    type="checkbox"
+                    id="do_not_readmit"
+                    checked={dnrOn}
+                    onChange={(e) => setDnrOn(e.target.checked)}
+                    className="w-4 h-4 mt-0.5 accent-red-600"
+                  />
+                  <div>
+                    <Label htmlFor="do_not_readmit" className="cursor-pointer flex items-center gap-1.5 text-red-800 font-semibold">
+                      <Ban className="w-4 h-4" />
+                      Flag Do Not Readmit
+                    </Label>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      Blocks admission/placement of this resident with an override warning. Not the medical DNR (Do Not Resuscitate).
+                    </p>
+                  </div>
+                </div>
+                {dnrOn && (
+                  <div>
+                    <Label className="text-red-800">Reason *</Label>
+                    <textarea
+                      className="w-full min-h-[64px] rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm resize-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                      value={dnrReason}
+                      onChange={(e) => setDnrReason(e.target.value)}
+                      placeholder="Why must this resident not be readmitted? (required)"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Health */}
           <div>
             <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">Health</p>
@@ -365,7 +459,7 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
             } else {
               updateMutation.mutate(form);
             }
-          }} disabled={!form.first_name || !form.last_name || saveMutation.isPending || updateMutation.isPending || checkingMatch}>
+          }} disabled={!form.first_name || !form.last_name || saveMutation.isPending || updateMutation.isPending || checkingMatch || (!isNewResident && canEditDnr && dnrOn && !dnrReason.trim())}>
             {checkingMatch ? "Checking..." : saveMutation.isPending || updateMutation.isPending ? "Saving..." : isNewResident ? "Create Resident" : "Save Changes"}
           </Button>
         </DialogFooter>
