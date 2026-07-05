@@ -31,12 +31,42 @@ const REQUIRED_FIELDS = [
 ];
 const isBlank = (v) => v === undefined || v === null || String(v).trim() === "";
 
+// Hard-required, compliance-critical fields. A LIC 603 without these is a
+// regulatory liability, so output (Save / Download / Print) is blocked until
+// each is filled. Everything else stays a soft amber "needs review" flag.
+const HARD_REQUIRED_KEYS = new Set(["ambulatory_status", "health_condition", "mental_condition"]);
+
+// Core ADL / service lines the Services Needed section must engage before a 603
+// can be produced. We require the load-bearing ADL determinations to be
+// answered (Yes or No) — NOT all 15 lines.
+const CORE_SERVICE_KEYS = [
+  "sn_help_transferring",
+  "sn_help_bathing",
+  "sn_help_moving",
+  "sn_help_eating",
+  "sn_toileting",
+  "sn_continence",
+  "sn_help_medication",
+];
+const isAnswered = (v) => v === true || v === false;
+
 // Small amber "needs review" marker shown next to a required field the auto-fill
 // left blank.
 function ReviewChip() {
   return (
     <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-700 bg-amber-100 border border-amber-200 rounded-full px-1.5 py-0.5">
       <AlertTriangle className="w-3 h-3" />Needs review
+    </span>
+  );
+}
+
+// Stronger red marker for a hard-required field that is still empty. Distinct
+// from the amber ReviewChip so staff can tell a compliance blocker from a soft
+// gap at a glance.
+function RequiredChip() {
+  return (
+    <span className="inline-flex items-center gap-1 text-[10px] font-medium text-red-700 bg-red-100 border border-red-300 rounded-full px-1.5 py-0.5">
+      <AlertTriangle className="w-3 h-3" />Required
     </span>
   );
 }
@@ -118,12 +148,30 @@ export default function PreplacementAppraisalGenerator({ onBack, editingDocument
     return [...r, ...l].filter(x => !q || x.name.toLowerCase().includes(q)).slice(0, 25);
   }, [residents, leads, pickerQuery]);
 
-  // Fields the auto-fill populated but that are still blank on a REQUIRED field.
+  // Soft amber "needs review" fields: auto-fill left a non-hard-required field
+  // blank. The hard-required fields (health/mental condition, ambulatory) are
+  // surfaced separately in red via the gate below, so they're excluded here.
   const reviewGaps = useMemo(
-    () => (autofilled ? REQUIRED_FIELDS.filter(([k]) => isBlank(f[k])) : []),
+    () => (autofilled ? REQUIRED_FIELDS.filter(([k]) => !HARD_REQUIRED_KEYS.has(k) && isBlank(f[k])) : []),
     [autofilled, f],
   );
-  const isGap = (key) => autofilled && REQUIRED_FIELDS.some(([k]) => k === key) && isBlank(f[key]);
+  const isGap = (key) =>
+    autofilled && !HARD_REQUIRED_KEYS.has(key) && REQUIRED_FIELDS.some(([k]) => k === key) && isBlank(f[key]);
+
+  // Hard gate: compliance-critical fields that must be filled before a 603 can
+  // be saved, downloaded, or printed. Evaluated regardless of auto-fill state —
+  // a blank 603 is a liability whether or not it was pre-populated.
+  const requiredMissing = useMemo(() => {
+    const missing = [];
+    if (isBlank(f.ambulatory_status)) missing.push("Ambulatory status (ambulatory / non-ambulatory)");
+    if (isBlank(f.health_condition)) missing.push("Health condition");
+    if (isBlank(f.mental_condition)) missing.push("Mental condition");
+    if (!CORE_SERVICE_KEYS.every((k) => isAnswered(f[k]))) missing.push("Services Needed (core ADL lines)");
+    return missing;
+  }, [f]);
+  const gateBlocked = requiredMissing.length > 0;
+  const isRequiredMissing = (key) => HARD_REQUIRED_KEYS.has(key) && isBlank(f[key]);
+  const coreServicesIncomplete = !CORE_SERVICE_KEYS.every((k) => isAnswered(f[k]));
 
   const handlePickResident = async (person) => {
     setSelected(person);
@@ -254,11 +302,26 @@ Licensee: ${f.licensee_signature || "[Not Signed]"} | Date: ${f.licensee_signatu
   const { copyMessage, isPreviewOpen, setIsPreviewOpen, handleCopy, handleDownload, handlePrint, handleSave } =
     useGeneratorActions(generateContent, `LIC 603 - ${f.applicant_name || "New"}`, "preplacement_appraisal", editingDocument, onBack, onSave);
 
+  // Block the output actions until every hard-required field passes. Preview and
+  // Copy stay available so staff can still review the draft.
+  const blockedByGate = () => {
+    if (!gateBlocked) return false;
+    toast({
+      title: "Can't produce LIC 603 — required fields missing",
+      description: `Fill these first: ${requiredMissing.join(", ")}.`,
+      variant: "destructive",
+    });
+    return true;
+  };
+  const guardedSave = () => { if (!blockedByGate()) handleDurableSave(); };
+  const guardedDownload = () => { if (!blockedByGate()) handleDownload(); };
+  const guardedPrint = () => { if (!blockedByGate()) handlePrint(); };
+
   return (
     <div className="min-h-screen bg-gray-50">
       <GeneratorHeader gradient="from-blue-600 to-indigo-700" icon={FileCheck} iconBg="bg-blue-500"
-        title="LIC 603 — Preplacement Appraisal" onBack={onBack} onCopy={handleCopy} onDownload={handleDownload}
-        onPrint={handlePrint} onSave={handleDurableSave} copyMessage={saving ? "Saving to resident file…" : copyMessage} />
+        title="LIC 603 — Preplacement Appraisal" onBack={onBack} onCopy={handleCopy} onDownload={guardedDownload}
+        onPrint={guardedPrint} onSave={guardedSave} copyMessage={saving ? "Saving to resident file…" : copyMessage} />
 
       <div className="max-w-7xl mx-auto p-6">
         <div className="grid lg:grid-cols-3 gap-8">
@@ -300,6 +363,13 @@ Licensee: ${f.licensee_signature || "[Not Signed]"} | Date: ${f.licensee_signatu
               )}
             </div>
 
+            {gateBlocked && (
+              <div className="rounded-lg border border-red-300 bg-red-50 p-4">
+                <p className="text-sm font-semibold text-red-800 flex items-center gap-2"><AlertTriangle className="w-4 h-4" />Required for a valid LIC 603 — Save, Download &amp; Print are blocked until {requiredMissing.length} field{requiredMissing.length > 1 ? "s are" : " is"} filled:</p>
+                <p className="text-sm text-red-700 mt-1">{requiredMissing.join(", ")}</p>
+              </div>
+            )}
+
             {reviewGaps.length > 0 && (
               <div className="rounded-lg border border-amber-200 bg-amber-50 p-4">
                 <p className="text-sm font-medium text-amber-800 flex items-center gap-2"><AlertTriangle className="w-4 h-4" />Needs review — {reviewGaps.length} required field{reviewGaps.length > 1 ? "s" : ""} still empty after auto-fill:</p>
@@ -322,7 +392,9 @@ Licensee: ${f.licensee_signature || "[Not Signed]"} | Date: ${f.licensee_signatu
               ["health_history","Health History (Last 5 Years)","Medications, illnesses, surgeries, hospitalizations",6],
               ["social_factors","Social Factors","Likes/dislikes, interests, activities",3]].map(([field,title,placeholder,rows],i) => (
               <SectionCard key={field} number={i+2} iconColor="bg-blue-500" title={title}>
-                {isGap(field) && <div className="mb-2"><ReviewChip /></div>}
+                {isRequiredMissing(field)
+                  ? <div className="mb-2"><RequiredChip /></div>
+                  : isGap(field) && <div className="mb-2"><ReviewChip /></div>}
                 <Textarea placeholder={placeholder} value={f[field]} onChange={e => set(field,e.target.value)} className="text-sm" rows={rows} />
               </SectionCard>
             ))}
@@ -353,6 +425,7 @@ Licensee: ${f.licensee_signature || "[Not Signed]"} | Date: ${f.licensee_signatu
             </SectionCard>
 
             <SectionCard number="9" iconColor="bg-blue-500" title="Ambulatory Status">
+              {isRequiredMissing("ambulatory_status") && <div className="mb-3"><RequiredChip /></div>}
               <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 text-sm text-blue-800 mb-3">
                 <strong>Ambulatory</strong> — able to leave a building without physical assistance in case of emergency.
               </div>
@@ -385,6 +458,12 @@ Licensee: ${f.licensee_signature || "[Not Signed]"} | Date: ${f.licensee_signatu
             </SectionCard>
 
             <SectionCard number="11" iconColor="bg-blue-500" title="Services Needed">
+              {coreServicesIncomplete && (
+                <div className="mb-2 flex items-center gap-2">
+                  <RequiredChip />
+                  <span className="text-xs text-red-700">Answer the core ADL lines (transferring, bathing, moving, eating, toileting, continence, medication) before producing the 603.</span>
+                </div>
+              )}
               <p className="text-xs text-gray-500 mb-3">Check items and explain:</p>
               <div className="space-y-3">
                 {SERVICES_NEEDED.map(([key, label]) => (
