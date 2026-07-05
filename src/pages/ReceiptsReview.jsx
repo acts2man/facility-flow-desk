@@ -76,16 +76,20 @@ function ApproveReceiptModal({ receipt, transaction, cardholder, categories, fac
   );
 
   // The cardholder may have split the charge across homes/GL codes at submission
-  // (receipt.cardholder_splits: [{ facility_id, gl_code, amount }]). When present,
-  // seed one allocation row per split (GL code mapped to a category) so the
-  // accountant starts from the cardholder's intent — still fully editable below.
+  // (receipt.cardholder_splits: [{ facility_id, gl_code, amount, resident_id?,
+  // reimbursable? }]). When present, seed one allocation row per split (GL code
+  // mapped to a category) so the accountant starts from the cardholder's intent —
+  // still fully editable below. A resident-attributed line carries its resident_id
+  // through (reimbursable lines already arrive as GL 960 → the 960 category), so a
+  // 960 allocation with a resident_id is queryable later for back-billing. Older
+  // splits without these keys read as resident_id=null (backward compatible).
   const initialAllocations = useMemo(() => {
     const splits = Array.isArray(receipt.cardholder_splits) ? receipt.cardholder_splits : [];
     if (splits.length > 0) {
       return splits.map(s => ({
         facility_id: s.facility_id || receipt.facility_id || transaction.facility_id || "",
         expense_category_id: mapGlCodeToCategoryId(categories, s.gl_code),
-        resident_id: null,
+        resident_id: s.resident_id || null,
         staff_id: null,
         amount: Math.abs(Number(s.amount) || 0),
         notes: receipt.notes_from_cardholder || "",
