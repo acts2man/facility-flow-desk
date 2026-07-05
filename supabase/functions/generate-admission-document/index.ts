@@ -1,19 +1,23 @@
 /**
  * generate-admission-document (Supabase Edge Function) — Admission Packet
- * Generator, piece 2.
+ * Generator, piece 2b.
  *
- * Fills a versioned DOCX merge template (public.document_template) for a selected
- * resident, saves the filled DOCX to the `resident-documents` bucket, and records
- * a public.resident_document row. Piece 2 supports the LIC 604 admission
- * agreement only; the forms loop and per-form handler map are structured so the
- * other four forms (+ full packet) drop in trivially in piece 2b.
+ * Fills versioned DOCX merge templates (public.document_template) for a selected
+ * resident, saves each filled DOCX to the `resident-documents` bucket, and
+ * records a public.resident_document row per form. Supports all five admission
+ * forms and a Full Admissions Packet (all five in one call):
+ *   lic_604             -> resident_document.document_type 'lic_604a'   (variant: derived)
+ *   admissions_addendum -> 'admission_agreement_addendum'               (variant: derived)
+ *   fee_schedule        -> 'optional_fees_and_services'                 (variant: derived)
+ *   rate_disclosure     -> 'rate_change_addendum'                       (variant: derived)
+ *   house_rules         -> 'house_rules'                                (variant: ALWAYS 'shared')
  *
  * Invoked from the React app directly via supabase.functions.invoke (NOT the
  * base44 strangler dispatcher), from
  *   src/components/documents/AdmissionAgreement604Generator.jsx
  *
  *   supabase.functions.invoke("generate-admission-document", {
- *     body: { resident_id, forms: ["lic_604"], replace_confirmed?, replace_reason?, uploaded_by? }
+ *     body: { resident_id, forms: ["lic_604", ...], replace_confirmed?, replace_reason?, uploaded_by? }
  *   })
  *
  * WHY AN EDGE FUNCTION (not an RPC): it must (a) read the PRIVATE
@@ -32,19 +36,28 @@
  *   program_funded — any active program payer (MasterCare/ASC/Alta/Kaiser/…),
  *                    or the payer can't be resolved (low confidence — the UI
  *                    surfaces the guess for the operator to confirm before use).
+ *   House Rules ignores the derived variant and always uses the 'shared' template.
  *   The response always returns { variant, variant_reason, variant_confidence }.
  *
+ * REPLACE GUARD is PACKET-AWARE: every requested form is checked for an existing
+ * current doc BEFORE anything is generated; if any exist and replace wasn't
+ * confirmed, the function returns the full existing_forms[] list and generates
+ * nothing.
+ *
  * CONTRACT
- *   Request  : { resident_id: uuid, forms?: string[], replace_confirmed?: bool,
- *                replace_reason?: string, uploaded_by?: string }
+ *   Request  : { resident_id: uuid, forms?: string[], preview?: bool,
+ *                replace_confirmed?: bool, replace_reason?: string, uploaded_by?: string }
  *   Response : {
  *     success, variant, variant_reason, variant_confidence,
- *     // convenience fields for the single-form (lic_604) case:
+ *     // convenience fields pointing at the FIRST generated form (back-compat):
  *     file_url?, resident_document_id?, document_type?,
- *     // OR, when a current doc already exists and replace wasn't confirmed:
- *     requires_replace_confirmation?: true, existing?: {...},
- *     // per-form breakdown (future-proof for the packet):
- *     results?: [{ form, status, file_url?, resident_document_id?, error? }],
+ *     // per-form breakdown:
+ *     results?: [{ form, status:'generated'|'error'|'skipped', document_type?,
+ *                  file_url?, resident_document_id?, error? }],
+ *     // OR, when any requested form already has a current doc and replace
+ *     // wasn't confirmed (nothing generated):
+ *     requires_replace_confirmation?: true,
+ *     existing_forms?: [{ form, document_type, label, document_name, file_url, uploaded_at }],
  *     error?: string,
  *   }
  *   Every response is HTTP 200 with a `success` flag so
@@ -115,6 +128,18 @@ const residentFullName = (r: Record<string, unknown>) =>
 const safeName = (s: string) => s.replace(/[^a-zA-Z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "Resident";
 
 const todayISODate = () => new Date().toISOString().slice(0, 10);
+
+// Format a Postgres `date` ('YYYY-MM-DD') as MM/DD/YYYY with NO timezone shift
+// (parse the date parts directly — never `new Date('YYYY-MM-DD')`, which is UTC
+// midnight and can roll back a day in local time). Returns '' for null/blank/
+// unparseable input, so an absent DOB / admission date renders blank.
+function fmtDateMDY(d: unknown): string {
+  const s = String(d || "").trim();
+  if (!s) return "";
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return `${m[2]}/${m[3]}/${m[1]}`;
+  return "";
+}
 
 type Supa = ReturnType<typeof createClient>;
 
@@ -232,17 +257,43 @@ function buildLic604Tokens(
     licensee_zip: facAddr.zip,
     // Payment/remit address = the facility's physical address on file.
     facility_payment_address: String(fac.address || ""),
+    // Auto-filled dates (piece 2b): DOB + Date of Admission. These require the
+    // revised 604 templates that contain {{resident_dob}} / {{admission_date}}.
+    resident_dob: fmtDateMDY(resident.date_of_birth),
+    admission_date: fmtDateMDY(resident.move_in_date),
   };
 }
 
-// Per-form handler registry. Adding a form later = add an entry here + a token
-// builder; the loop in the handler stays unchanged.
+// Merge tokens for the four non-604 forms (Addendum, Fee Schedule, Rate
+// Disclosure, House Rules). Their templates contain only {{resident_name}},
+// {{facility_name}}, {{effective_date}} — effective_date = the resident's
+// move-in date (blank if not set).
+function buildCommonTokens(
+  resident: Record<string, unknown>,
+  facility: Record<string, unknown> | null,
+) {
+  const fac = facility || {};
+  return {
+    resident_name: residentFullName(resident),
+    facility_name: cleanFacilityName(fac.name as string),
+    effective_date: fmtDateMDY(resident.move_in_date),
+  };
+}
+
+// Per-form handler registry. Adding a form = add an entry here + a token builder;
+// the generation loop stays unchanged.
+//
+// variant_source controls how the document_template row is looked up:
+//   'derived' — use the resident's derived variant (private_pay | program_funded)
+//   'shared'  — always the single 'shared' template (House Rules has no per-payer
+//               variant; looking it up by the derived variant would find nothing).
 const FORM_HANDLERS: Record<
   string,
   {
     form_type: string;
     document_type: string;
     label: string;
+    variant_source: "derived" | "shared";
     buildTokens: (
       resident: Record<string, unknown>,
       facility: Record<string, unknown> | null,
@@ -253,9 +304,41 @@ const FORM_HANDLERS: Record<
     form_type: "lic_604",
     document_type: "lic_604a",
     label: "LIC 604 Admission Agreement",
+    variant_source: "derived",
     buildTokens: buildLic604Tokens,
   },
+  admissions_addendum: {
+    form_type: "admissions_addendum",
+    document_type: "admission_agreement_addendum",
+    label: "Admissions Agreement Addendum",
+    variant_source: "derived",
+    buildTokens: buildCommonTokens,
+  },
+  fee_schedule: {
+    form_type: "fee_schedule",
+    document_type: "optional_fees_and_services",
+    label: "Optional Services & Fee Schedule",
+    variant_source: "derived",
+    buildTokens: buildCommonTokens,
+  },
+  rate_disclosure: {
+    form_type: "rate_disclosure",
+    document_type: "rate_change_addendum",
+    label: "Rate Disclosure & Change Addendum",
+    variant_source: "derived",
+    buildTokens: buildCommonTokens,
+  },
+  house_rules: {
+    form_type: "house_rules",
+    document_type: "house_rules",
+    label: "House Rules",
+    variant_source: "shared",
+    buildTokens: buildCommonTokens,
+  },
 };
+
+// Canonical packet order: 604, Addendum, Fee Schedule, Rate Disclosure, House Rules.
+const PACKET_ORDER = ["lic_604", "admissions_addendum", "fee_schedule", "rate_disclosure", "house_rules"];
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
@@ -310,15 +393,24 @@ Deno.serve(async (req) => {
 
     const results: Record<string, unknown>[] = [];
 
-    for (const formKey of forms) {
-      const handler = FORM_HANDLERS[formKey];
-      if (!handler) {
-        results.push({ form: formKey, status: "skipped", error: "Unsupported form (piece 2 supports lic_604 only)." });
-        continue;
-      }
+    // Order the requested forms by the canonical packet order (604, Addendum,
+    // Fee Schedule, Rate Disclosure, House Rules); unknown forms keep their order
+    // after the known ones.
+    const orderedForms = [...forms].sort((a, b) => {
+      const ia = PACKET_ORDER.indexOf(a);
+      const ib = PACKET_ORDER.indexOf(b);
+      return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+    });
 
-      // e. REPLACE GUARD — one current doc of this type per resident.
-      const { data: existingRows, error: exErr } = await supa
+    // PACKET-AWARE REPLACE GUARD. Look up the current doc for EVERY requested
+    // (supported) form BEFORE generating anything. If ANY already exist and the
+    // caller hasn't confirmed a replace, stop and return the full list — so a
+    // packet run never half-generates before asking.
+    const existingByForm: Record<string, Record<string, unknown>> = {};
+    for (const formKey of orderedForms) {
+      const handler = FORM_HANDLERS[formKey];
+      if (!handler) continue;
+      const { data: rows, error: exErr } = await supa
         .from("resident_document")
         .select("id, document_name, file_url, uploaded_at, created_at")
         .eq("resident_id", residentId)
@@ -326,31 +418,50 @@ Deno.serve(async (req) => {
         .order("created_at", { ascending: false })
         .limit(1);
       if (exErr) throw exErr;
-      const existing = existingRows && existingRows[0];
-      if (existing && !replaceConfirmed) {
-        // Do NOT generate. Ask the UI to confirm replacement first.
-        return json({
-          success: false,
-          requires_replace_confirmation: true,
-          form: formKey,
-          existing: {
-            id: existing.id,
-            document_name: existing.document_name,
-            file_url: existing.file_url,
-            uploaded_at: existing.uploaded_at || existing.created_at,
-          },
-          variant: variantInfo.variant,
-          variant_reason: variantInfo.reason,
-          variant_confidence: variantInfo.confidence,
-        });
-      }
+      if (rows && rows[0]) existingByForm[formKey] = rows[0];
+    }
 
-      // c. Load the current template row + download the DOCX from the private bucket.
+    const existingFormKeys = orderedForms.filter((f) => existingByForm[f]);
+    if (existingFormKeys.length > 0 && !replaceConfirmed) {
+      // Do NOT generate anything. Ask the UI to confirm replacement first.
+      return json({
+        success: false,
+        requires_replace_confirmation: true,
+        existing_forms: existingFormKeys.map((fk) => {
+          const h = FORM_HANDLERS[fk];
+          const ex = existingByForm[fk];
+          return {
+            form: fk,
+            document_type: h.document_type,
+            label: h.label,
+            document_name: ex.document_name,
+            file_url: ex.file_url,
+            uploaded_at: ex.uploaded_at || ex.created_at,
+          };
+        }),
+        variant: variantInfo.variant,
+        variant_reason: variantInfo.reason,
+        variant_confidence: variantInfo.confidence,
+      });
+    }
+
+    for (const formKey of orderedForms) {
+      const handler = FORM_HANDLERS[formKey];
+      if (!handler) {
+        results.push({ form: formKey, status: "skipped", error: `Unsupported form '${formKey}'.` });
+        continue;
+      }
+      const existing = existingByForm[formKey];
+
+      // c. Load the current template row + download the DOCX from the private
+      // bucket. House Rules is looked up as the 'shared' variant; the others use
+      // the resident's derived variant.
+      const templateVariant = handler.variant_source === "shared" ? "shared" : variantInfo.variant;
       const { data: tpl, error: tErr } = await supa
         .from("document_template")
         .select("*")
         .eq("form_type", handler.form_type)
-        .eq("variant", variantInfo.variant)
+        .eq("variant", templateVariant)
         .eq("is_current", true)
         .limit(1)
         .maybeSingle();
@@ -359,7 +470,7 @@ Deno.serve(async (req) => {
         results.push({
           form: formKey,
           status: "error",
-          error: `No current template for ${handler.form_type} / ${variantInfo.variant}. Upload + seed it first.`,
+          error: `No current template for ${handler.form_type} / ${templateVariant}. Upload + seed it first.`,
         });
         continue;
       }
@@ -398,8 +509,9 @@ Deno.serve(async (req) => {
         continue;
       }
 
-      // g. Upload the filled DOCX (only after a successful fill).
-      const path = `${residentId}/${Date.now()}-LIC604_${safeName(residentName)}.docx`;
+      // g. Upload the filled DOCX (only after a successful fill). The path is
+      // per-form (document_type prefix), so a full-packet run never collides.
+      const path = `${residentId}/${Date.now()}-${handler.document_type}_${safeName(residentName)}.docx`;
       const up = await supa.storage.from(OUTPUT_BUCKET).upload(path, outBytes, {
         contentType: DOCX_MIME,
         upsert: false,
