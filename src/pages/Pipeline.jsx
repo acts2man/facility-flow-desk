@@ -15,6 +15,8 @@ import ConvertToResidentDialog from "@/components/leads/ConvertToResidentDialog"
 import PlacedLeadsDialog from "@/components/pipeline/PlacedLeadsDialog";
 import WorkingUpdateSheet from "@/components/pipeline/WorkingUpdateSheet";
 import ReasonPickerSheet from "@/components/pipeline/ReasonPickerSheet";
+import PipelineWorkList from "@/components/pipeline/PipelineWorkList";
+import PipelineFocus from "@/components/pipeline/PipelineFocus";
 import {
   MAIN_STAGES, SIDE_LANES, STAGE_MAP, REASON_LABELS,
   normalizeStatus, SIDE_LANE_KEYS,
@@ -28,7 +30,25 @@ import {
 import { canSkipToPlaced } from "@/lib/permissions";
 import { deletePendingActivationResident } from "@/lib/residentCleanup";
 
+// The three pipeline views. Work list is the default; Board is the original
+// horizontal Kanban, preserved unchanged.
+const PIPELINE_VIEWS = [
+  { key: "worklist", label: "Work list" },
+  { key: "focus", label: "Focus" },
+  { key: "board", label: "Board" },
+];
+const VIEW_KEYS = new Set(PIPELINE_VIEWS.map((v) => v.key));
+
 export default function Pipeline() {
+  const [view, setView] = useState(() => {
+    if (typeof window === "undefined") return "worklist";
+    const saved = window.localStorage.getItem("pipeline_view");
+    return VIEW_KEYS.has(saved) ? saved : "worklist";
+  });
+  const changeView = (v) => {
+    setView(v);
+    try { window.localStorage.setItem("pipeline_view", v); } catch { /* ignore */ }
+  };
   const [dialogOpen, setDialogOpen] = useState(false);
   const [placedDialogOpen, setPlacedDialogOpen] = useState(false);
   const [convertLeadOpen, setConvertLeadOpen] = useState(false);
@@ -246,6 +266,27 @@ export default function Pipeline() {
       .filter((item) => item && item.activationScore < 100);
   }, [residents, assignments, beds, rooms, facilities, billingProfiles]);
 
+  // Reusable renderer for a Pending Activation card — identical wiring to the
+  // Board column, so the Work list section behaves exactly as today.
+  const renderPendingCard = (item) => (
+    <PendingActivationCard
+      key={item.resident.id}
+      resident={item.resident}
+      assignment={item.assignment}
+      room={item.room}
+      facility={item.facility}
+      activationScore={item.activationScore}
+      canDelete={canDeleteCards}
+      onDelete={(r) => setDeleteTarget({ kind: "resident", resident: r, assignment: item.assignment })}
+      onActivate={(residentId) => {
+        const hasSetup = billingProfiles.some(
+          (p) => p.resident_id === residentId && p.billing_setup_complete === true,
+        );
+        navigate(hasSetup ? `/residents/${residentId}` : `/activation/${residentId}`);
+      }}
+    />
+  );
+
   const placedCount = leadsByStage["placed"]?.length || 0;
   const closedCount = leadsByStage["closed_lost"]?.length || 0;
 
@@ -309,10 +350,50 @@ export default function Pipeline() {
         </div>
       </PageHeader>
 
+      {/* View switcher: Work list (default) | Focus | Board */}
+      <div className="mb-4 inline-flex rounded-lg border border-border bg-muted/40 p-0.5">
+        {PIPELINE_VIEWS.map((v) => (
+          <button
+            key={v.key}
+            type="button"
+            onClick={() => changeView(v.key)}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+              view === v.key
+                ? "bg-background shadow-sm text-foreground"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {v.label}
+          </button>
+        ))}
+      </div>
+
       {isLoading ? (
         <div className="flex justify-center py-16">
           <div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" />
         </div>
+      ) : view === "worklist" ? (
+        <PipelineWorkList
+          leads={leads}
+          laneReasonByLead={laneReasonByLead}
+          onMoveStage={handleMoveStage}
+          onMoveLane={handleMoveLane}
+          pendingCount={pendingActivationResidents.length}
+          pendingActivationNode={
+            pendingActivationResidents.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+                {pendingActivationResidents.map(renderPendingCard)}
+              </div>
+            ) : null
+          }
+        />
+      ) : view === "focus" ? (
+        <PipelineFocus
+          leads={leads}
+          laneReasonByLead={laneReasonByLead}
+          onMoveStage={handleMoveStage}
+          onMoveLane={handleMoveLane}
+        />
       ) : (
         <div className="overflow-x-auto pb-4">
           <div className="flex gap-3 min-w-max items-start">
