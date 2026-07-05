@@ -1,14 +1,45 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { base44 } from "@/api/base44Client";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
-import { FileCheck } from "lucide-react";
+import { FileCheck, Search, Loader2, UserCheck, AlertTriangle, X } from "lucide-react";
 import { GeneratorHeader, PreviewDialog, PrintStyle, SectionCard, SummaryField, YesNoRadio, ImportantNotice, useGeneratorActions } from "./GeneratorShell";
+import { buildLic603Prefill } from "@/lib/lic603Mapping";
+import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import { useActor } from "@/hooks/useActor";
+import { useToast } from "@/components/ui/use-toast";
 
 const ans = (v) => v === true ? "Yes" : v === false ? "No" : "[Not Answered]";
+
+// Required 603 fields we check for completeness after an auto-fill, so staff see
+// exactly what still needs a human answer before printing.
+const REQUIRED_FIELDS = [
+  ["applicant_name", "Applicant name"],
+  ["age", "Age"],
+  ["health_condition", "Health condition"],
+  ["mental_condition", "Mental condition"],
+  ["health_history", "Health history"],
+  ["social_factors", "Social factors"],
+  ["bed_status", "Bed status"],
+  ["ambulatory_status", "Ambulatory status"],
+  ["tb_test_result", "TB test result"],
+];
+const isBlank = (v) => v === undefined || v === null || String(v).trim() === "";
+
+// Small amber "needs review" marker shown next to a required field the auto-fill
+// left blank.
+function ReviewChip() {
+  return (
+    <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-700 bg-amber-100 border border-amber-200 rounded-full px-1.5 py-0.5">
+      <AlertTriangle className="w-3 h-3" />Needs review
+    </span>
+  );
+}
 
 const SERVICES_NEEDED = [
   ["sn_help_transferring", "Help transferring in and out of bed and dressing"],
@@ -50,6 +81,114 @@ export default function PreplacementAppraisalGenerator({ onBack, editingDocument
     ...init,
   });
   const set = (field, val) => setF(p => ({ ...p, [field]: val }));
+
+  const { user } = useActor();
+  const { toast } = useToast();
+
+  // ── Resident selection + auto-fill ─────────────────────────────────────────
+  const [selected, setSelected] = useState(
+    editingDocument?.metadata?.resident_id
+      ? { id: editingDocument.metadata.resident_id, name: editingDocument.metadata.applicant_name || "" }
+      : null,
+  );
+  const [pickerQuery, setPickerQuery] = useState("");
+  const [prefilling, setPrefilling] = useState(false);
+  const [autofilled, setAutofilled] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  // Resident + active-lead directory for the picker. Leads are included so a
+  // 603 can be drafted before conversion (the mapping resolves either id).
+  const { data: residents = [] } = useQuery({
+    queryKey: ["residents", "list-recent"],
+    queryFn: () => base44.entities.Resident.list("-created_date", 500),
+  });
+  const { data: leads = [] } = useQuery({
+    queryKey: ["leads", "unplaced-for-603"],
+    queryFn: () => base44.entities.Lead.filter({ status: { $ne: "placed" } }, "-created_date", 500),
+  });
+
+  const pickList = useMemo(() => {
+    const r = (residents || []).map(x => ({
+      id: x.id, name: [x.first_name, x.last_name].filter(Boolean).join(" ").trim() || "(unnamed)", kind: "Resident",
+    }));
+    const l = (leads || []).map(x => ({
+      id: x.id, name: [x.first_name, x.last_name].filter(Boolean).join(" ").trim() || "(unnamed)", kind: "Lead",
+    }));
+    const q = pickerQuery.trim().toLowerCase();
+    return [...r, ...l].filter(x => !q || x.name.toLowerCase().includes(q)).slice(0, 25);
+  }, [residents, leads, pickerQuery]);
+
+  // Fields the auto-fill populated but that are still blank on a REQUIRED field.
+  const reviewGaps = useMemo(
+    () => (autofilled ? REQUIRED_FIELDS.filter(([k]) => isBlank(f[k])) : []),
+    [autofilled, f],
+  );
+  const isGap = (key) => autofilled && REQUIRED_FIELDS.some(([k]) => k === key) && isBlank(f[key]);
+
+  const handlePickResident = async (person) => {
+    setSelected(person);
+    setPickerQuery("");
+    setPrefilling(true);
+    try {
+      const { values } = await buildLic603Prefill(person.id);
+      setF(prev => ({ ...prev, ...values }));
+      setAutofilled(true);
+      toast({ title: `Auto-filled from ${person.name}'s assessments`, description: "Review the flagged gaps, then save." });
+    } catch (err) {
+      console.error("[LIC603] prefill failed:", err);
+      toast({ title: "Couldn't auto-fill", description: err?.message || String(err), variant: "destructive" });
+    } finally {
+      setPrefilling(false);
+    }
+  };
+
+  // Durable save: render text, upload to the resident-documents bucket, and link
+  // it with a ResidentDocument row. Falls back to the local-only save when no
+  // resident is linked (e.g. editing a legacy localStorage draft).
+  const handleDurableSave = async () => {
+    const content = generateContent();
+    const lastName = f.applicant_name?.trim().split(/\s+/).slice(-1)[0] || "Resident";
+    const firstName = f.applicant_name?.trim().split(/\s+/)[0] || "";
+    const dateStr = new Date().toISOString().split("T")[0];
+    const docName = `LIC 603 — ${lastName}${firstName ? `, ${firstName}` : ""} — ${dateStr}`;
+
+    if (!selected?.id) {
+      handleSave(f);
+      toast({ title: "Saved locally", description: "No resident linked — pick a resident to store a durable copy." });
+      return;
+    }
+    setSaving(true);
+    try {
+      const safe = docName.replace(/[^a-zA-Z0-9]+/g, "_");
+      const file = new File([content], `${safe}.txt`, { type: "text/plain" });
+      const up = await uploadFileToSupabase(file, "uploadResidentDocument", { resident_id: selected.id });
+      if (!up.success || !up.file_url) throw new Error(up.error || "Upload returned no URL");
+
+      await base44.entities.ResidentDocument.create({
+        resident_id: selected.id,
+        document_type: "LIC603",
+        document_name: docName,
+        file_url: up.file_url,
+        uploaded_at: new Date().toISOString(),
+        ...(user?.full_name || user?.email ? { uploaded_by: user.full_name || user.email } : {}),
+      });
+
+      // Keep the local Documents-page record too (with the durable link).
+      onSave?.({
+        name: `LIC 603 - ${f.applicant_name || "New"}`,
+        type: "preplacement_appraisal",
+        size: `${Math.ceil(new Blob([content]).size / 1024)} KB`,
+        content,
+        tags: ["preplacement_appraisal", "generated"],
+        metadata: { ...f, resident_id: selected.id, file_url: up.file_url },
+      });
+      toast({ title: "LIC 603 saved to resident file", description: docName });
+    } catch (err) {
+      console.error("[LIC603] durable save failed:", err);
+      toast({ title: "Couldn't save to resident file", description: err?.message || String(err), variant: "destructive" });
+      setSaving(false);
+    }
+  };
 
   const generateContent = () => `LIC 603 — PREPLACEMENT APPRAISAL
 (California Department of Social Services)
@@ -119,17 +258,61 @@ Licensee: ${f.licensee_signature || "[Not Signed]"} | Date: ${f.licensee_signatu
     <div className="min-h-screen bg-gray-50">
       <GeneratorHeader gradient="from-blue-600 to-indigo-700" icon={FileCheck} iconBg="bg-blue-500"
         title="LIC 603 — Preplacement Appraisal" onBack={onBack} onCopy={handleCopy} onDownload={handleDownload}
-        onPrint={handlePrint} onSave={() => handleSave(f)} copyMessage={copyMessage} />
+        onPrint={handlePrint} onSave={handleDurableSave} copyMessage={saving ? "Saving to resident file…" : copyMessage} />
 
       <div className="max-w-7xl mx-auto p-6">
         <div className="grid lg:grid-cols-3 gap-8">
           <div className="lg:col-span-2 space-y-6">
+            {/* Auto-populate from an existing resident / lead assessment */}
+            <div className="bg-white rounded-xl border-2 border-blue-200 p-5">
+              <h3 className="font-semibold text-blue-800 mb-1 flex items-center gap-2"><UserCheck className="w-4 h-4" />Auto-Fill from Assessment</h3>
+              <p className="text-xs text-gray-500 mb-3">Pick a resident (or unplaced lead) to pull in what we already captured. Every field stays editable.</p>
+              {selected ? (
+                <div className="flex items-center justify-between gap-3 p-3 bg-blue-50 rounded-lg">
+                  <div className="flex items-center gap-2 text-sm">
+                    <UserCheck className="w-4 h-4 text-blue-600" />
+                    <span className="font-medium text-gray-800">{selected.name}</span>
+                    {prefilling && <Loader2 className="w-4 h-4 animate-spin text-blue-500" />}
+                    {autofilled && !prefilling && <span className="text-xs text-emerald-600">auto-filled</span>}
+                  </div>
+                  <Button variant="ghost" size="sm" className="text-gray-500" onClick={() => { setSelected(null); setAutofilled(false); }}>
+                    <X className="w-4 h-4 mr-1" />Change
+                  </Button>
+                </div>
+              ) : (
+                <div className="relative">
+                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                  <Input placeholder="Search residents or leads by name…" value={pickerQuery} onChange={e => setPickerQuery(e.target.value)} className="pl-10" />
+                  {pickerQuery && (
+                    <div className="absolute z-20 mt-1 w-full max-h-64 overflow-y-auto bg-white border border-gray-200 rounded-lg shadow-lg">
+                      {pickList.length === 0 ? (
+                        <div className="px-3 py-2 text-sm text-gray-400">No matches</div>
+                      ) : pickList.map(person => (
+                        <button key={`${person.kind}-${person.id}`} onClick={() => handlePickResident(person)}
+                          className="w-full flex items-center justify-between px-3 py-2 text-left hover:bg-blue-50 text-sm">
+                          <span className="text-gray-800">{person.name}</span>
+                          <span className={`text-xs px-1.5 py-0.5 rounded ${person.kind === "Resident" ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"}`}>{person.kind}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {reviewGaps.length > 0 && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-4">
+                <p className="text-sm font-medium text-amber-800 flex items-center gap-2"><AlertTriangle className="w-4 h-4" />Needs review — {reviewGaps.length} required field{reviewGaps.length > 1 ? "s" : ""} still empty after auto-fill:</p>
+                <p className="text-sm text-amber-700 mt-1">{reviewGaps.map(([, label]) => label).join(", ")}</p>
+              </div>
+            )}
+
             <ImportantNotice color="blue">NOTE: This information may be obtained from the applicant, or his/her authorized representative. This form is not a substitute for the Physician's Report (LIC 602).</ImportantNotice>
 
             <SectionCard number="1" icon={FileCheck} iconColor="bg-blue-500" title="Applicant Information">
               <div className="grid grid-cols-2 gap-4">
-                <div><Label className="text-xs text-gray-600">Applicant Name</Label><Input value={f.applicant_name} onChange={e => set("applicant_name",e.target.value)} className="mt-1" /></div>
-                <div><Label className="text-xs text-gray-600">Age</Label><Input type="number" value={f.age} onChange={e => set("age",e.target.value)} className="mt-1" /></div>
+                <div><Label className="text-xs text-gray-600 flex items-center gap-2">Applicant Name {isGap("applicant_name") && <ReviewChip />}</Label><Input value={f.applicant_name} onChange={e => set("applicant_name",e.target.value)} className="mt-1" /></div>
+                <div><Label className="text-xs text-gray-600 flex items-center gap-2">Age {isGap("age") && <ReviewChip />}</Label><Input type="number" value={f.age} onChange={e => set("age",e.target.value)} className="mt-1" /></div>
               </div>
             </SectionCard>
 
@@ -139,6 +322,7 @@ Licensee: ${f.licensee_signature || "[Not Signed]"} | Date: ${f.licensee_signatu
               ["health_history","Health History (Last 5 Years)","Medications, illnesses, surgeries, hospitalizations",6],
               ["social_factors","Social Factors","Likes/dislikes, interests, activities",3]].map(([field,title,placeholder,rows],i) => (
               <SectionCard key={field} number={i+2} iconColor="bg-blue-500" title={title}>
+                {isGap(field) && <div className="mb-2"><ReviewChip /></div>}
                 <Textarea placeholder={placeholder} value={f[field]} onChange={e => set(field,e.target.value)} className="text-sm" rows={rows} />
               </SectionCard>
             ))}
