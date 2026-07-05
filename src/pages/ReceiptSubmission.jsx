@@ -10,9 +10,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { Badge } from "@/components/ui/badge";
+import { Dialog, DialogContent, DialogHeader, DialogFooter, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, CommandItem } from "@/components/ui/command";
 import { useToast } from "@/components/ui/use-toast";
-import { Camera, FileImage, X, Loader2, CheckCircle2, AlertCircle, Plus, Trash2, Sparkles } from "lucide-react";
+import { Camera, FileImage, X, Loader2, CheckCircle2, AlertCircle, Plus, Trash2, Sparkles, UserPlus, User, Check, ChevronsUpDown, HandCoins } from "lucide-react";
 import { format } from "date-fns";
+import { byResidentName } from "@/lib/codingSort";
 
 // Media types the analyze-receipt Edge Function (and Claude vision) accepts. A
 // file outside this set skips analysis entirely and falls back to manual coding.
@@ -47,6 +52,165 @@ function AiBadge() {
   );
 }
 
+// ── Resident attribution (Dimension 2) — HUMAN-driven only ────────────────────
+// The AI never infers WHO an item was for; only the administrator knows. When a
+// portion of a receipt is charged back to a resident, its coding line's GL code
+// becomes 960 (Reimbursable – Resident) so 960 + resident_id is queryable later
+// for back-billing. "We're covering it" keeps the AI's normal expense category.
+const REIMBURSABLE_GL = "960";
+const REIMBURSABLE_GL_NAME = "Reimbursable – Resident";
+
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const residentName = (r) => `${r?.first_name || ""} ${r?.last_name || ""}`.trim() || "Resident";
+
+// Searchable resident picker (shadcn Popover + Command combobox). Residents are
+// already scoped to the card's LLC facilities by the caller.
+function ResidentCombobox({ residents, value, onChange }) {
+  const [open, setOpen] = useState(false);
+  const selected = residents.find((r) => r.id === value);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          role="combobox"
+          aria-expanded={open}
+          className="w-full justify-between font-normal"
+        >
+          <span className={selected ? "" : "text-muted-foreground"}>
+            {selected ? residentName(selected) : "Search resident…"}
+          </span>
+          <ChevronsUpDown className="w-4 h-4 opacity-50 flex-shrink-0" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent className="p-0 w-[var(--radix-popover-trigger-width)]" align="start">
+        <Command>
+          <CommandInput placeholder="Search resident…" />
+          <CommandList>
+            <CommandEmpty>No resident found.</CommandEmpty>
+            <CommandGroup>
+              {residents.map((r) => (
+                <CommandItem
+                  key={r.id}
+                  value={`${residentName(r)} ${r.id}`}
+                  onSelect={() => { onChange(r.id); setOpen(false); }}
+                >
+                  <Check className={`w-4 h-4 mr-2 ${r.id === value ? "opacity-100" : "opacity-0"}`} />
+                  {residentName(r)}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+// Dialog for attributing part (or all) of a coded line to a specific resident,
+// then deciding charge-back vs. absorb. On confirm it calls onAttribute with the
+// resident, the source line, the portion amount, and the mode ("charge"|"cover").
+function ResidentAttributionDialog({ open, onClose, residents, sourceLines, glNameByCode, onAttribute }) {
+  const [residentId, setResidentId] = useState("");
+  const [sourceUid, setSourceUid] = useState("");
+  const [amount, setAmount] = useState("");
+
+  // Reset every time the dialog opens; default the source to the only eligible
+  // line and pre-fill its full amount.
+  useEffect(() => {
+    if (!open) return;
+    setResidentId("");
+    const only = sourceLines.length === 1 ? sourceLines[0] : null;
+    setSourceUid(only ? only._uid : "");
+    setAmount(only ? String(only.amount) : "");
+  }, [open, sourceLines]);
+
+  const source = sourceLines.find((s) => s._uid === sourceUid);
+  const maxAmount = source ? round2(source.amount) : 0;
+  const portion = round2(amount);
+  const amountValid = portion > 0 && portion <= maxAmount + 0.005;
+  const resident = residents.find((r) => r.id === residentId);
+  const canConfirm = !!residentId && !!source && amountValid;
+
+  const confirm = (mode) => {
+    if (!canConfirm) return;
+    onAttribute({ residentId, sourceUid, amount: portion, mode });
+    onClose();
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => { if (!v) onClose(); }}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>Is any of this for a specific resident?</DialogTitle>
+          <DialogDescription>
+            Pick the resident and the portion of the receipt that was for them. You'll then choose
+            whether we charge them back or cover it — no accounting code needed.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4 py-1">
+          <div>
+            <Label className="text-xs mb-1.5 block">Resident</Label>
+            <ResidentCombobox residents={residents} value={residentId} onChange={setResidentId} />
+          </div>
+
+          <div>
+            <Label className="text-xs mb-1.5 block">Which coded item is this for?</Label>
+            <Select value={sourceUid} onValueChange={(v) => {
+              setSourceUid(v);
+              const s = sourceLines.find((x) => x._uid === v);
+              setAmount(s ? String(s.amount) : "");
+            }}>
+              <SelectTrigger><SelectValue placeholder="Select a coded line…" /></SelectTrigger>
+              <SelectContent>
+                {sourceLines.map((s) => (
+                  <SelectItem key={s._uid} value={s._uid}>
+                    {(glNameByCode[s.gl_code] ? `${s.gl_code} — ${glNameByCode[s.gl_code]}` : s.gl_code)} · ${round2(s.amount).toFixed(2)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div>
+            <Label className="text-xs mb-1.5 block">
+              Amount for this resident {source ? <span className="text-muted-foreground">(max ${maxAmount.toFixed(2)})</span> : null}
+            </Label>
+            <Input
+              type="number"
+              step="any"
+              min="0"
+              inputMode="decimal"
+              placeholder="0.00"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+            />
+            {amount !== "" && !amountValid && (
+              <p className="text-[11px] text-red-600 mt-1">Enter an amount between $0.01 and ${maxAmount.toFixed(2)}.</p>
+            )}
+          </div>
+        </div>
+
+        <DialogFooter className="flex-col sm:flex-col gap-2">
+          <p className="text-xs text-muted-foreground w-full text-center">
+            {resident ? `Are we charging ${residentName(resident)} back for this, or covering it?` : "Choose a resident and amount to continue."}
+          </p>
+          <div className="grid grid-cols-2 gap-2 w-full">
+            <Button type="button" variant="outline" onClick={() => confirm("cover")} disabled={!canConfirm}>
+              We're covering it
+            </Button>
+            <Button type="button" onClick={() => confirm("charge")} disabled={!canConfirm} className="bg-amber-600 hover:bg-amber-700">
+              <HandCoins className="w-4 h-4 mr-1.5" /> Charge resident back
+            </Button>
+          </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export default function ReceiptSubmission() {
   const { token } = useParams();
   const navigate = useNavigate();
@@ -54,12 +218,33 @@ export default function ReceiptSubmission() {
   const fileInputRef = useRef(null);
   const cameraInputRef = useRef(null);
 
-  // Split allocation: one or more rows of { facility_id, gl_code, amount }. The
-  // cardholder is the only one who knows if a receipt covers more than one home,
-  // so they can split it here (same LLC only — facilityOptions is LLC-scoped).
+  // Split allocation: one or more coding lines. Each line is
+  //   { _uid, facility_id, gl_code, amount, resident_id, reimbursable, _source_uid, _orig_gl }
+  // The first three + resident_id + reimbursable are the persisted shape (see the
+  // submit payload); the _-prefixed fields are UI-only (line identity + source
+  // tracking for return-on-remove) and are stripped before persistence.
+  //   • Dimension 1 (category): facility_id + gl_code + amount — AI-prefilled, editable.
+  //   • Dimension 2 (resident): resident_id + reimbursable — HUMAN-only, via the
+  //     attribution dialog. reimbursable=true forces gl_code 960; covered keeps
+  //     the AI's category.
   // Lines must sum to the charge total. The accountant can still adjust on approval.
-  const [splits, setSplits] = useState([{ facility_id: "", gl_code: "", amount: 0 }]);
+  const uidRef = useRef(0);
+  const mkLine = (partial = {}) => ({
+    _uid: `L${++uidRef.current}`,
+    facility_id: "",
+    gl_code: "",
+    amount: 0,
+    resident_id: null,
+    reimbursable: false,
+    _source_uid: null,
+    ...partial,
+  });
+  const [splits, setSplits] = useState(() => [{
+    _uid: "L0", facility_id: "", gl_code: "", amount: 0, resident_id: null, reimbursable: false, _source_uid: null,
+  }]);
   const [notes, setNotes] = useState("");
+  // Resident-attribution dialog visibility.
+  const [attributeOpen, setAttributeOpen] = useState(false);
   // One receipt can have multiple attachments (e.g. a multi-page receipt, or a
   // photo + an itemized PDF). Each entry is { file, preview, key }.
   const [receipts, setReceipts] = useState([]);
@@ -70,9 +255,10 @@ export default function ReceiptSubmission() {
   // case — nothing here can prevent or alter a submission.
   const [aiState, setAiState] = useState("idle"); // idle | reading | done | failed
   const [aiSuggestion, setAiSuggestion] = useState(null);
-  // Per-line badge flags, kept index-parallel to `splits`. Each entry may hold
+  // Per-line badge flags, keyed by line `_uid` (survives line insert/remove/split
+  // without index bookkeeping). Each entry may hold
   // { facility_id?: true, gl_code?: true, amount?: true } for fields the AI filled.
-  const [aiBadges, setAiBadges] = useState([{}]);
+  const [aiBadges, setAiBadges] = useState({});
   // The primary attachment's key we've already analyzed (avoid re-analyzing the
   // same file); flips true once the cardholder edits ANY coding field so a late
   // suggestion never clobbers manual work.
@@ -121,6 +307,14 @@ export default function ReceiptSubmission() {
 
   const chargeTotal = receiptRecord ? Math.abs(Number(receiptRecord.amount) || 0) : 0;
 
+  // Map gl_code → category name for line labels (960 gets a hardcoded fallback so
+  // the label reads correctly even before the COA list resolves).
+  const glNameByCode = useMemo(() => {
+    const m = Object.fromEntries(coaCodes.map(c => [String(c.code), c.name]));
+    if (!m[REIMBURSABLE_GL]) m[REIMBURSABLE_GL] = REIMBURSABLE_GL_NAME;
+    return m;
+  }, [coaCodes]);
+
   // Display-only derivations for the Charge Details card. The raw bank
   // description often has long runs of whitespace ("...WA S306006853150375
   // CARD 0317"); collapse multiple spaces to one for LEGIBILITY ONLY — the
@@ -139,11 +333,28 @@ export default function ReceiptSubmission() {
     [facilities],
   );
 
+  // Residents for the attribution picker. Scoped to residents actively placed in
+  // the card's LLC facilities (assigned_facility_id ∈ the LLC's facility ids) —
+  // the same active-assignment scoping the billing split picker uses. This keeps
+  // the list relevant and never exposes residents outside this card's LLC.
+  const facilityIdList = useMemo(() => facilityOptions.map(f => f.id), [facilityOptions]);
+  const { data: residentsRaw = [] } = useQuery({
+    queryKey: ["receipt-residents", receiptRecord?.llc_id, facilityIdList],
+    queryFn: () => facilityIdList.length
+      ? base44.entities.Resident.filter({ assigned_facility_id: { $in: facilityIdList } }, "last_name", 1000)
+      : Promise.resolve([]),
+    enabled: !!receiptRecord && facilityIdList.length > 0,
+  });
+  const residents = useMemo(
+    () => [...residentsRaw].filter(r => (r.status || "active") === "active").sort(byResidentName),
+    [residentsRaw],
+  );
+
   // Seed the first line with the full charge once the record loads.
   const seededRef = useRef(false);
   useEffect(() => {
     if (seededRef.current || !receiptRecord) return;
-    setSplits([{ facility_id: receiptRecord.facility_id || "", gl_code: "", amount: chargeTotal }]);
+    setSplits([mkLine({ facility_id: receiptRecord.facility_id || "", amount: chargeTotal })]);
     seededRef.current = true;
   }, [receiptRecord, chargeTotal]);
 
@@ -161,34 +372,94 @@ export default function ReceiptSubmission() {
   const balanced = Math.abs(remaining) <= 0.01;
   const allRowsValid = splits.every(r => r.facility_id && r.gl_code && Number(r.amount) > 0);
 
-  const updateRow = (i, patch) => {
+  const updateLine = (uid, patch) => {
     userTouchedRef.current = true;
-    setSplits(prev => prev.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+    setSplits(prev => prev.map(r => (r._uid === uid ? { ...r, ...patch } : r)));
     // Any field the user just edited is no longer AI-suggested — drop its badge.
     setAiBadges(prev => {
-      if (!prev[i] || !Object.keys(patch).some(k => prev[i][k])) return prev;
-      const cleared = { ...prev[i] };
+      const cur = prev[uid];
+      if (!cur || !Object.keys(patch).some(k => cur[k])) return prev;
+      const cleared = { ...cur };
       for (const k of Object.keys(patch)) delete cleared[k];
-      return prev.map((b, j) => (j === i ? cleared : b));
+      return { ...prev, [uid]: cleared };
     });
   };
   const addRow = () => {
     userTouchedRef.current = true;
     setSplits(prev => [
       ...prev,
-      {
+      mkLine({
         facility_id: facilityOptions.length === 1 ? facilityOptions[0].id : "",
-        gl_code: "",
         amount: remaining > 0 ? remaining : 0,
-      },
+      }),
     ]);
-    setAiBadges(prev => [...prev, {}]);
   };
-  const removeRow = (i) => {
+  // Remove a line. A resident line returns its amount to its source (partial) or
+  // reverts in place to its original category line (full-line attribution); a
+  // plain category line is just dropped (never below one total line).
+  const removeLine = (uid) => {
     userTouchedRef.current = true;
-    setSplits(prev => (prev.length > 1 ? prev.filter((_, j) => j !== i) : prev));
-    setAiBadges(prev => (prev.length > 1 ? prev.filter((_, j) => j !== i) : prev));
+    setSplits(prev => {
+      const line = prev.find(s => s._uid === uid);
+      if (!line) return prev;
+      if (line.resident_id) {
+        if (line._source_uid) {
+          // Partial split: return the portion to the source line, drop this line.
+          return prev
+            .map(s => (s._uid === line._source_uid ? { ...s, amount: round2((Number(s.amount) || 0) + (Number(line.amount) || 0)) } : s))
+            .filter(s => s._uid !== uid);
+        }
+        // Full-line attribution: revert this same line back to a category line.
+        return prev.map(s => (s._uid === uid
+          ? { ...s, resident_id: null, reimbursable: false, gl_code: s._orig_gl ?? "", _orig_gl: undefined }
+          : s));
+      }
+      if (prev.length <= 1) return prev; // keep at least one category line
+      return prev.filter(s => s._uid !== uid);
+    });
+    setAiBadges(prev => { if (!prev[uid]) return prev; const n = { ...prev }; delete n[uid]; return n; });
   };
+
+  // Attribute a portion of a coded line to a resident, then set charge-back/absorb.
+  //   • charge back → gl_code 960 (Reimbursable – Resident), reimbursable = true
+  //   • cover       → keep the source line's AI category,      reimbursable = false
+  // The administrator NEVER picks an accounting code — it's derived here.
+  const attributeToResident = ({ residentId, sourceUid, amount, mode }) => {
+    userTouchedRef.current = true;
+    const covered = mode === "cover";
+    setSplits(prev => {
+      const src = prev.find(s => s._uid === sourceUid);
+      if (!src) return prev;
+      const portion = Math.min(round2(amount), round2(src.amount));
+      if (!(portion > 0)) return prev;
+      const targetGl = covered ? src.gl_code : REIMBURSABLE_GL;
+      const full = Math.abs(portion - round2(src.amount)) < 0.005;
+      if (full) {
+        // Whole line is for this resident: convert it in place (remember its
+        // original category so removal can revert cleanly).
+        return prev.map(s => (s._uid === sourceUid
+          ? { ...s, resident_id: residentId, reimbursable: !covered, gl_code: targetGl, _orig_gl: s._orig_gl ?? s.gl_code }
+          : s));
+      }
+      // Partial: reduce the source and append a resident-tagged line.
+      const reduced = prev.map(s => (s._uid === sourceUid ? { ...s, amount: round2(s.amount - portion) } : s));
+      return [...reduced, mkLine({
+        facility_id: src.facility_id,
+        gl_code: targetGl,
+        amount: portion,
+        resident_id: residentId,
+        reimbursable: !covered,
+        _source_uid: sourceUid,
+      })];
+    });
+  };
+
+  // Coded lines eligible as an attribution source: category (non-resident) lines
+  // with a facility, a GL code, and a positive amount.
+  const sourceLines = useMemo(
+    () => splits.filter(s => !s.resident_id && s.facility_id && s.gl_code && Number(s.amount) > 0),
+    [splits],
+  );
 
   // Apply an analyze-receipt suggestion to the coding form. Only PREFILLS when
   // confident (high/medium) and the cardholder hasn't started coding — a bad
@@ -210,18 +481,20 @@ export default function ReceiptSubmission() {
       || (facilityOptions.length === 1 ? facilityOptions[0].id : (receiptRecord.facility_id || ""));
 
     const newSplits = [];
-    const newBadges = [];
+    const newBadges = {};
     for (const ln of lines) {
       // Match gl_code to a real COA option; blank it if no match (never invent one).
       const glOpt = coaCodes.find(c => String(c.code) === String(ln.gl_code));
       const glMatch = glOpt ? glOpt.code : "";
-      const amt = Number.isFinite(Number(ln.amount)) ? Math.round(Number(ln.amount) * 100) / 100 : 0;
-      newSplits.push({ facility_id: defaultFacility, gl_code: glMatch, amount: amt });
-      newBadges.push({
+      const amt = Number.isFinite(Number(ln.amount)) ? round2(ln.amount) : 0;
+      const line = mkLine({ facility_id: defaultFacility, gl_code: glMatch, amount: amt });
+      newSplits.push(line);
+      const badge = {
         ...(glMatch ? { gl_code: true } : {}),
         ...(amt > 0 ? { amount: true } : {}),
         ...(facMatch ? { facility_id: true } : {}),
-      });
+      };
+      if (Object.keys(badge).length) newBadges[line._uid] = badge;
     }
     setSplits(newSplits);
     setAiBadges(newBadges);
@@ -307,10 +580,13 @@ export default function ReceiptSubmission() {
       }
 
       // The first line stays in the legacy gl_code_selected / facility_id fields
-      // so existing review/list code keeps working. A true multi-line split is
-      // additionally persisted in cardholder_splits (jsonb) — only written when
-      // there is more than one line, so single-line submissions never depend on
-      // the new column (see the SQL in the PR summary).
+      // so existing review/list code keeps working. The full set of coding lines
+      // is persisted in cardholder_splits (jsonb) whenever there is more than one
+      // line OR any line carries resident attribution — so a resident-tagged
+      // single-line receipt still records resident_id / reimbursable (the legacy
+      // scalar fields can't). UI-only line fields (_uid, _source_uid, _orig_gl)
+      // are stripped; only the durable shape is written.
+      const hasAttribution = splits.some(s => s.resident_id || s.reimbursable);
       const payload = {
         // receipt_url stays = the FIRST attachment for back-compat with the many
         // readers of the single field; receipt_urls (jsonb) holds the full set.
@@ -322,11 +598,15 @@ export default function ReceiptSubmission() {
         status: "submitted",
         submitted_at: new Date().toISOString(),
       };
-      if (splits.length > 1) {
+      if (splits.length > 1 || hasAttribution) {
         payload.cardholder_splits = splits.map(s => ({
           facility_id: s.facility_id,
           gl_code: s.gl_code,
-          amount: Math.round((Number(s.amount) || 0) * 100) / 100,
+          amount: round2(s.amount),
+          // Dimension 2 — structured, back-billing-queryable. Backward compatible:
+          // older rows without these keys read as resident_id=null / reimbursable=false.
+          resident_id: s.resident_id || null,
+          reimbursable: !!s.reimbursable,
         }));
       }
       await base44.entities.ReceiptPending.update(receiptRecord.id, payload);
@@ -501,70 +781,131 @@ export default function ReceiptSubmission() {
               )}
 
               <div className="space-y-3">
-                {splits.map((row, i) => (
-                  <div key={i} className="border rounded-lg p-3 space-y-3 bg-muted/20">
-                    {splits.length > 1 && (
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-muted-foreground">Line {i + 1}</span>
-                        <Button type="button" variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => removeRow(i)}>
+                {splits.map((row) => (
+                  row.resident_id ? (
+                    // ── Resident-attributed line (Dimension 2) — human-driven. The
+                    //    accounting code is derived (960 charge-back / AI category
+                    //    when covered); the administrator only sets the amount. ──
+                    <div key={row._uid} className={`border rounded-lg p-3 space-y-2 ${row.reimbursable ? "border-amber-300 bg-amber-50/60" : "border-emerald-200 bg-emerald-50/50"}`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <Badge variant="outline" className="gap-1 bg-white/70 text-xs">
+                            <User className="w-3 h-3" />
+                            {residentName(residents.find(r => r.id === row.resident_id)) }
+                          </Badge>
+                          {row.reimbursable ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-800">
+                              <HandCoins className="w-3 h-3" /> Charge back · {REIMBURSABLE_GL} {REIMBURSABLE_GL_NAME}
+                            </span>
+                          ) : (
+                            <span className="text-[11px] font-medium text-emerald-800">
+                              We're covering · {row.gl_code ? `${row.gl_code} ${glNameByCode[row.gl_code] || ""}`.trim() : "category"}
+                            </span>
+                          )}
+                        </div>
+                        <Button type="button" variant="ghost" size="icon" className="h-7 w-7 text-destructive flex-shrink-0" onClick={() => removeLine(row._uid)}>
                           <Trash2 className="w-4 h-4" />
                         </Button>
                       </div>
-                    )}
-
-                    <div>
-                      <Label className="text-xs flex items-center gap-1.5 flex-wrap">
-                        Home / Facility *{aiBadges[i]?.facility_id && <AiBadge />}
-                      </Label>
-                      <Select value={row.facility_id} onValueChange={v => updateRow(i, { facility_id: v })}>
-                        <SelectTrigger className="mt-1">
-                          <SelectValue placeholder="Which home was this for?" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {facilityOptions.map(f => (
-                            <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
+                      <div className="flex items-end gap-2">
+                        <div className="w-32">
+                          <Label className="text-xs">Amount *</Label>
+                          <Input
+                            type="number"
+                            step="any"
+                            min="0"
+                            inputMode="decimal"
+                            placeholder="0.00"
+                            className="mt-1"
+                            value={row.amount === 0 ? "" : row.amount}
+                            onChange={e => updateLine(row._uid, { amount: e.target.value === "" ? 0 : parseFloat(e.target.value) || 0 })}
+                          />
+                        </div>
+                        <p className="text-[11px] text-muted-foreground pb-2">
+                          {facilityOptions.find(f => f.id === row.facility_id)?.name || ""}
+                        </p>
+                      </div>
                     </div>
+                  ) : (
+                    // ── Category line (Dimension 1) — AI-prefilled, editable. ──
+                    <div key={row._uid} className="border rounded-lg p-3 space-y-3 bg-muted/20">
+                      {splits.length > 1 && (
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-semibold text-muted-foreground">Item</span>
+                          <Button type="button" variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => removeLine(row._uid)}>
+                            <Trash2 className="w-4 h-4" />
+                          </Button>
+                        </div>
+                      )}
 
-                    <div className="grid grid-cols-2 gap-3">
                       <div>
                         <Label className="text-xs flex items-center gap-1.5 flex-wrap">
-                          GL Code *{aiBadges[i]?.gl_code && <AiBadge />}
+                          Home / Facility *{aiBadges[row._uid]?.facility_id && <AiBadge />}
                         </Label>
-                        <Select value={row.gl_code} onValueChange={v => updateRow(i, { gl_code: v })}>
+                        <Select value={row.facility_id} onValueChange={v => updateLine(row._uid, { facility_id: v })}>
                           <SelectTrigger className="mt-1">
-                            <SelectValue placeholder="Select GL code..." />
+                            <SelectValue placeholder="Which home was this for?" />
                           </SelectTrigger>
                           <SelectContent>
-                            {[...coaCodes].sort((a, b) => (a.code || 0) - (b.code || 0)).map(coa => (
-                              <SelectItem key={coa.id} value={coa.code}>
-                                {coa.code} — {coa.name}
-                              </SelectItem>
+                            {facilityOptions.map(f => (
+                              <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>
                             ))}
                           </SelectContent>
                         </Select>
                       </div>
-                      <div>
-                        <Label className="text-xs flex items-center gap-1.5 flex-wrap">
-                          Amount *{aiBadges[i]?.amount && <AiBadge />}
-                        </Label>
-                        <Input
-                          type="number"
-                          step="any"
-                          min="0"
-                          inputMode="decimal"
-                          placeholder="0.00"
-                          className="mt-1"
-                          value={row.amount === 0 ? "" : row.amount}
-                          onChange={e => updateRow(i, { amount: e.target.value === "" ? 0 : parseFloat(e.target.value) || 0 })}
-                        />
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <Label className="text-xs flex items-center gap-1.5 flex-wrap">
+                            GL Code *{aiBadges[row._uid]?.gl_code && <AiBadge />}
+                          </Label>
+                          <Select value={row.gl_code} onValueChange={v => updateLine(row._uid, { gl_code: v })}>
+                            <SelectTrigger className="mt-1">
+                              <SelectValue placeholder="Select GL code..." />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {[...coaCodes].sort((a, b) => (a.code || 0) - (b.code || 0)).map(coa => (
+                                <SelectItem key={coa.id} value={coa.code}>
+                                  {coa.code} — {coa.name}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div>
+                          <Label className="text-xs flex items-center gap-1.5 flex-wrap">
+                            Amount *{aiBadges[row._uid]?.amount && <AiBadge />}
+                          </Label>
+                          <Input
+                            type="number"
+                            step="any"
+                            min="0"
+                            inputMode="decimal"
+                            placeholder="0.00"
+                            className="mt-1"
+                            value={row.amount === 0 ? "" : row.amount}
+                            onChange={e => updateLine(row._uid, { amount: e.target.value === "" ? 0 : parseFloat(e.target.value) || 0 })}
+                          />
+                        </div>
                       </div>
                     </div>
-                  </div>
+                  )
                 ))}
               </div>
+
+              {/* Dimension 2 trigger — resident attribution is HUMAN-only. Shown
+                  once there's a coded line to draw from. Never auto-inferred. */}
+              {sourceLines.length > 0 && residents.length > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="mt-3 w-full h-9 text-xs gap-1.5 border-dashed"
+                  onClick={() => setAttributeOpen(true)}
+                >
+                  <UserPlus className="w-3.5 h-3.5" /> Is any of this for a specific resident?
+                </Button>
+              )}
 
               {splits.length > 1 && (
                 <div className={`flex items-center justify-between p-2 mt-3 rounded-md text-xs font-medium ${balanced ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
@@ -626,6 +967,15 @@ export default function ReceiptSubmission() {
       <div className="text-center mt-4 text-xs text-muted-foreground">
         <p>Please submit your receipt within 24 hours of the charge.</p>
       </div>
+
+      <ResidentAttributionDialog
+        open={attributeOpen}
+        onClose={() => setAttributeOpen(false)}
+        residents={residents}
+        sourceLines={sourceLines}
+        glNameByCode={glNameByCode}
+        onAttribute={attributeToResident}
+      />
     </div>
   );
 }
