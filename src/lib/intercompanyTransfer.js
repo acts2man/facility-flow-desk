@@ -311,6 +311,24 @@ export async function confirmIntercompanyTransfer({ ict }) {
   const invoice = await fetchOne("AccountingInvoice", fresh.invoice_id);
   if (!invoice) throw new Error("Target invoice not found.");
 
+  // BALANCE-DRIFT GUARD — hard block. The invoice's balance can change between
+  // ICT creation and confirm (a payment posted, a write-off, etc.). Re-check the
+  // amount against the invoice's CURRENT open balance BEFORE any write. Same cap
+  // rule as create/edit; no clamp, no auto-split. Must precede payment creation,
+  // audit rows, and the ICT status flip so a blocked confirm leaves everything
+  // untouched (still pending / retryable). An exact-balance confirm passes
+  // (isTransferOverCap allows equality within epsilon).
+  const cap = invoiceBalanceCap(invoice);
+  if (cap == null) {
+    throw new Error(`Cannot confirm: unable to read the current balance of invoice #${invoice.number}.`);
+  }
+  if (isTransferOverCap(fresh.amount, invoice)) {
+    throw new Error(
+      `Cannot confirm: invoice #${invoice.number} balance is now $${cap.toFixed(2)} but this transfer is $${Number(fresh.amount).toFixed(2)}. `
+      + "The invoice balance changed after this transfer was created. Edit the transfer amount or review the invoice's payments before confirming."
+    );
+  }
+
   // (1) Create ONE held payment (unapplied — invoice_id null). If this fails the
   // invoice balance is untouched and still correct (recoverable held funds).
   const heldPayment = await base44.entities.AccountingPayment.create({

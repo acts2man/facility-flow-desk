@@ -15,6 +15,7 @@ import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
 import { ArrowLeftRight, Download, Loader2, CheckCircle2, XCircle, Plus, Truck, Pencil } from "lucide-react";
 import { confirmIntercompanyTransfer, cancelIntercompanyTransfer, markIntercompanyTransferInTransit } from "@/lib/intercompanyTransfer";
+import { invoiceBalanceCap, isTransferOverCap } from "@/lib/intercompanyTransferCap";
 import { exportCSV } from "@/lib/reportExporters";
 import { buildUserNameByEmail } from "@/lib/userDisplay";
 import IntercompanyTransferDialog from "@/components/billing/IntercompanyTransferDialog";
@@ -41,6 +42,9 @@ export default function IntercompanyTransfers() {
   const [markTarget, setMarkTarget] = useState(null);
   const [startedDate, setStartedDate] = useState("");
   const [expectedHit, setExpectedHit] = useState("");
+  // Balance-drift block — set when a pre-confirm re-fetch shows the ICT amount
+  // now exceeds the target invoice's current balance. Blocking (no proceed).
+  const [driftBlock, setDriftBlock] = useState(null); // { ict, amount, balance, number }
 
   const { data: transfers = [], isLoading } = useQuery({
     queryKey: ["intercompany-transfers"],
@@ -126,8 +130,26 @@ export default function IntercompanyTransfers() {
   };
 
   const confirmMutation = useMutation({
-    mutationFn: (ict) => confirmIntercompanyTransfer({ ict }),
+    mutationFn: async (ict) => {
+      // Pre-confirm balance-drift check: re-fetch the target invoice and block if
+      // the ICT amount now exceeds its current balance (surface a blocking dialog
+      // rather than posting an over-cap payment). If the re-fetch fails, fall
+      // through and let the service-side guard decide.
+      try {
+        const rows = await base44.entities.AccountingInvoice.filter({ id: ict.invoice_id });
+        const inv = rows?.[0];
+        const cap = invoiceBalanceCap(inv);
+        if (cap != null && isTransferOverCap(ict.amount, inv)) {
+          setDriftBlock({ ict, amount: Number(ict.amount), balance: cap, number: inv.number });
+          return { drift: true };
+        }
+      } catch {
+        // Re-fetch failed — fall through to confirm; the service guard re-checks.
+      }
+      return confirmIntercompanyTransfer({ ict });
+    },
     onSuccess: (res, ict) => {
+      if (res?.drift) return; // Blocked by the drift dialog — no confirm ran, no toast.
       invalidateAll(ict.resident_id);
       toast({
         title: res?.alreadyConfirmed ? "Already confirmed" : "Transfer confirmed",
@@ -136,6 +158,8 @@ export default function IntercompanyTransfers() {
           : `${fmt(ict.amount)} applied to the target invoice; collections hold cleared.`,
       });
     },
+    // Covers the race window where drift happens between the UI check and the
+    // service call: the service-side guard throws and we show it as a toast.
     onError: (err) => toast({ title: "Confirm failed", description: err.message, variant: "destructive" }),
   });
 
@@ -476,6 +500,45 @@ export default function IntercompanyTransfers() {
               onClick={() => markMutation.mutate({ ict: markTarget, startedDate, expectedHit })}
             >
               {markMutation.isPending ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Saving…</> : "Mark Transferred"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Balance-drift block — the target invoice's balance changed after this
+          transfer was created, so the ICT amount now exceeds it. Hard block:
+          no proceed-anyway. The operator must lower the amount (Edit) or review
+          the invoice's payment history before confirming. */}
+      <Dialog open={!!driftBlock} onOpenChange={(o) => { if (!o) setDriftBlock(null); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Can't confirm — invoice balance changed</DialogTitle>
+            <DialogDescription>
+              The target invoice's balance changed after this transfer was created, so the transfer amount now exceeds what the invoice still owes. Confirming would overpay the invoice, so it's blocked.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="text-sm space-y-2 rounded-md border p-3">
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Transfer amount</span>
+              <span className="font-semibold">{fmt(driftBlock?.amount)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">
+                Invoice {driftBlock?.number ? `#${driftBlock.number}` : ""} balance now
+              </span>
+              <span className="font-semibold">{fmt(driftBlock?.balance)}</span>
+            </div>
+          </div>
+          <p className="text-sm text-muted-foreground">
+            Edit the transfer to lower the amount, or review the invoice's payment history to see why the balance dropped.
+          </p>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" onClick={() => setDriftBlock(null)}>Close</Button>
+            <Button
+              className="bg-indigo-600 hover:bg-indigo-700 text-white"
+              onClick={() => { const ict = driftBlock?.ict; setDriftBlock(null); if (ict) setEditTarget(ict); }}
+            >
+              <Pencil className="w-3.5 h-3.5 mr-1.5" /> Edit Transfer
             </Button>
           </DialogFooter>
         </DialogContent>
