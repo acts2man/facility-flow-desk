@@ -24,6 +24,9 @@ import PlacementDecisionForm from "@/components/assessment/PlacementDecisionForm
 import WrapPacketChecklist from "@/components/assessment/WrapPacketChecklist";
 import LeadDocumentsSection from "@/components/assessment/LeadDocumentsSection";
 import SupplementalAssessments from "@/components/assessment/SupplementalAssessments";
+import CockpitHeader from "@/components/leads/CockpitHeader";
+import NextBestActionBanner from "@/components/leads/NextBestActionBanner";
+import LeadTimeline from "@/components/leads/LeadTimeline";
 import { STAGE_MAP } from "@/lib/assessmentPipeline";
 import { canSkipToPlaced } from "@/lib/permissions";
 
@@ -249,6 +252,16 @@ export default function LeadDetail() {
       <button onClick={() => navigate(backPath)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4">
         <ArrowLeft className="w-4 h-4" /> {backLabel}
       </button>
+
+      {/* Cockpit: stage stepper + quick actions (additive — sits above the existing header) */}
+      <CockpitHeader
+        lead={lead}
+        rpPhone={preAssessment?.rp_phone_primary}
+        rpEmail={preAssessment?.rp_email}
+      />
+
+      {/* Next Best Action banner (reuses src/lib/nextBestAction.js) */}
+      <NextBestActionBanner lead={lead} />
 
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 mb-5">
@@ -489,6 +502,9 @@ export default function LeadDetail() {
           <LeadDocumentsSection leadId={id} />
         </div>
       )}
+
+      {/* Activity timeline (pure add — LeadDetail did not query LeadEvent before) */}
+      <LeadTimeline leadId={id} />
 
       {/* Dialogs */}
       <PreScreen open={preScreenOpen} onOpenChange={setPreScreenOpen} lead={lead} />
