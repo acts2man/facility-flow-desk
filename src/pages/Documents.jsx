@@ -23,7 +23,7 @@ import RCFEPlacementEvaluationGenerator from "@/components/documents/RCFEPlaceme
 import MentalHealthAssessmentGenerator from "@/components/documents/MentalHealthAssessmentGenerator";
 import HeavyCareAssessmentGenerator from "@/components/documents/HeavyCareAssessmentGenerator";
 import PreplacementAppraisalGenerator from "@/components/documents/PreplacementAppraisalGenerator";
-import AdmissionAgreementGenerator from "@/components/documents/AdmissionAgreementGenerator";
+import AdmissionAgreement604Generator from "@/components/documents/AdmissionAgreement604Generator";
 import MedicalAssessmentGenerator from "@/components/documents/MedicalAssessmentGenerator";
 
 const STORAGE_KEY = "saved_documents";
@@ -78,11 +78,14 @@ const documentGenerators = [
   { id: "mental_health", name: "Mental Health Assessment", icon: Activity, color: "bg-pink-100 text-pink-800", description: "Comprehensive mental health assessment form" },
   { id: "heavy_care", name: "Heavy Care Assessment", icon: Heart, color: "bg-red-100 text-red-800", description: "Assessment for heavy care and ADL requirements" },
   { id: "preplacement_appraisal", name: "LIC 603 - Preplacement Appraisal", icon: FileCheck, color: "bg-blue-100 text-blue-800", description: "California state form for RCFE admission" },
-  { id: "admission_agreement", name: "LIC 604 - Admission Agreement", icon: FileText, color: "bg-purple-100 text-purple-800", description: "California admission agreement guide for residential facilities" },
+  { id: "admission_agreement", name: "LIC 604 - Admission Agreement", icon: FileText, color: "bg-purple-100 text-purple-800", description: "Generate a filled LIC 604 from the current template and save it to the resident's documents" },
   { id: "medical_assessment", name: "LIC 602A - Medical Assessment", icon: Heart, color: "bg-red-100 text-red-800", description: "Medical assessment for residential care facilities for the elderly" },
 ];
 
-const EDITABLE_TYPES = ["cost_breakdown", "rate_justification", "care_statement", "dementia_assessment", "rcfe_placement", "mental_health", "heavy_care", "preplacement_appraisal", "admission_agreement", "medical_assessment"];
+// admission_agreement is intentionally NOT editable: the LIC 604 flow generates a
+// server-side DOCX + resident_document row (not a localStorage draft), so there is
+// no local document to re-open for editing.
+const EDITABLE_TYPES = ["cost_breakdown", "rate_justification", "care_statement", "dementia_assessment", "rcfe_placement", "mental_health", "heavy_care", "preplacement_appraisal", "medical_assessment"];
 
 const typeToView = {
   cost_breakdown: "cost_breakdown_generator",
@@ -218,7 +221,7 @@ export default function Documents() {
       mental_health_generator: <MentalHealthAssessmentGenerator {...genProps} />,
       heavy_care_generator: <HeavyCareAssessmentGenerator {...genProps} />,
       preplacement_appraisal_generator: <PreplacementAppraisalGenerator {...genProps} />,
-      admission_agreement_generator: <AdmissionAgreementGenerator {...genProps} />,
+      admission_agreement_generator: <AdmissionAgreement604Generator {...genProps} />,
       medical_assessment_generator: <MedicalAssessmentGenerator {...genProps} />,
     };
     return generators[view] || null;
