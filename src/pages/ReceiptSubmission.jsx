@@ -11,8 +11,41 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
-import { Camera, FileImage, X, Loader2, CheckCircle2, AlertCircle, Plus, Trash2 } from "lucide-react";
+import { Camera, FileImage, X, Loader2, CheckCircle2, AlertCircle, Plus, Trash2, Sparkles } from "lucide-react";
 import { format } from "date-fns";
+
+// Media types the analyze-receipt Edge Function (and Claude vision) accepts. A
+// file outside this set skips analysis entirely and falls back to manual coding.
+const AI_SUPPORTED_MEDIA = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
+
+// Read a File's bytes as bare base64 (no data-URL prefix) for the analyze-receipt
+// `receipt_base64` input. We analyze off the in-memory file the cardholder just
+// picked — NOT a storage object — so no extra upload happens (the single real
+// upload still occurs once, at submit).
+const fileToBase64 = (file) => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => {
+    const res = String(reader.result || "");
+    const comma = res.indexOf(",");
+    resolve(comma >= 0 ? res.slice(comma + 1) : res);
+  };
+  reader.onerror = () => reject(reader.error || new Error("Could not read file"));
+  reader.readAsDataURL(file);
+});
+
+// Subtle pill marking a field the AI pre-filled and the user hasn't edited yet.
+// Purely visual — it does not affect the submission payload. Editing the field
+// clears it (the value is now human-entered).
+function AiBadge() {
+  return (
+    <span
+      title="AI-suggested — edit to override"
+      className="inline-flex items-center gap-0.5 text-[10px] leading-none font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-full px-1.5 py-0.5"
+    >
+      <Sparkles className="w-2.5 h-2.5" /> AI-suggested
+    </span>
+  );
+}
 
 export default function ReceiptSubmission() {
   const { token } = useParams();
@@ -30,6 +63,21 @@ export default function ReceiptSubmission() {
   // One receipt can have multiple attachments (e.g. a multi-page receipt, or a
   // photo + an itemized PDF). Each entry is { file, preview, key }.
   const [receipts, setReceipts] = useState([]);
+
+  // ── AI receipt reading (analyze-receipt Edge Function) ────────────────────
+  // Non-blocking, best-effort layer over the manual coding form. The manual
+  // path stays 100% intact and is the fallback for every failure / low-confidence
+  // case — nothing here can prevent or alter a submission.
+  const [aiState, setAiState] = useState("idle"); // idle | reading | done | failed
+  const [aiSuggestion, setAiSuggestion] = useState(null);
+  // Per-line badge flags, kept index-parallel to `splits`. Each entry may hold
+  // { facility_id?: true, gl_code?: true, amount?: true } for fields the AI filled.
+  const [aiBadges, setAiBadges] = useState([{}]);
+  // The primary attachment's key we've already analyzed (avoid re-analyzing the
+  // same file); flips true once the cardholder edits ANY coding field so a late
+  // suggestion never clobbers manual work.
+  const lastAnalyzedKeyRef = useRef(null);
+  const userTouchedRef = useRef(false);
 
   // Fetch receipt pending record by token
   const { data: receiptRecord, isLoading, error } = useQuery({
@@ -113,16 +161,114 @@ export default function ReceiptSubmission() {
   const balanced = Math.abs(remaining) <= 0.01;
   const allRowsValid = splits.every(r => r.facility_id && r.gl_code && Number(r.amount) > 0);
 
-  const updateRow = (i, patch) => setSplits(prev => prev.map((r, j) => (j === i ? { ...r, ...patch } : r)));
-  const addRow = () => setSplits(prev => [
-    ...prev,
-    {
-      facility_id: facilityOptions.length === 1 ? facilityOptions[0].id : "",
-      gl_code: "",
-      amount: remaining > 0 ? remaining : 0,
-    },
-  ]);
-  const removeRow = (i) => setSplits(prev => (prev.length > 1 ? prev.filter((_, j) => j !== i) : prev));
+  const updateRow = (i, patch) => {
+    userTouchedRef.current = true;
+    setSplits(prev => prev.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+    // Any field the user just edited is no longer AI-suggested — drop its badge.
+    setAiBadges(prev => {
+      if (!prev[i] || !Object.keys(patch).some(k => prev[i][k])) return prev;
+      const cleared = { ...prev[i] };
+      for (const k of Object.keys(patch)) delete cleared[k];
+      return prev.map((b, j) => (j === i ? cleared : b));
+    });
+  };
+  const addRow = () => {
+    userTouchedRef.current = true;
+    setSplits(prev => [
+      ...prev,
+      {
+        facility_id: facilityOptions.length === 1 ? facilityOptions[0].id : "",
+        gl_code: "",
+        amount: remaining > 0 ? remaining : 0,
+      },
+    ]);
+    setAiBadges(prev => [...prev, {}]);
+  };
+  const removeRow = (i) => {
+    userTouchedRef.current = true;
+    setSplits(prev => (prev.length > 1 ? prev.filter((_, j) => j !== i) : prev));
+    setAiBadges(prev => (prev.length > 1 ? prev.filter((_, j) => j !== i) : prev));
+  };
+
+  // Apply an analyze-receipt suggestion to the coding form. Only PREFILLS when
+  // confident (high/medium) and the cardholder hasn't started coding — a bad
+  // prefill people rubber-stamp is worse than none. Informational bits
+  // (line_summary, amount_match) are surfaced separately regardless of this gate.
+  const applySuggestion = (suggestion) => {
+    if (userTouchedRef.current) return;
+    if (suggestion.confidence === "low") return;
+    const lines = Array.isArray(suggestion.suggested_lines) ? suggestion.suggested_lines : [];
+    if (lines.length === 0) return;
+
+    // Match suggested_facility_id to a REAL option; otherwise keep the existing
+    // default (seeded facility / single-option) — never invent a facility.
+    const facMatch = suggestion.suggested_facility_id
+      && facilityOptions.some(f => f.id === suggestion.suggested_facility_id)
+      ? suggestion.suggested_facility_id
+      : null;
+    const defaultFacility = facMatch
+      || (facilityOptions.length === 1 ? facilityOptions[0].id : (receiptRecord.facility_id || ""));
+
+    const newSplits = [];
+    const newBadges = [];
+    for (const ln of lines) {
+      // Match gl_code to a real COA option; blank it if no match (never invent one).
+      const glOpt = coaCodes.find(c => String(c.code) === String(ln.gl_code));
+      const glMatch = glOpt ? glOpt.code : "";
+      const amt = Number.isFinite(Number(ln.amount)) ? Math.round(Number(ln.amount) * 100) / 100 : 0;
+      newSplits.push({ facility_id: defaultFacility, gl_code: glMatch, amount: amt });
+      newBadges.push({
+        ...(glMatch ? { gl_code: true } : {}),
+        ...(amt > 0 ? { amount: true } : {}),
+        ...(facMatch ? { facility_id: true } : {}),
+      });
+    }
+    setSplits(newSplits);
+    setAiBadges(newBadges);
+  };
+
+  // Kick off analysis for the primary attachment via the in-memory bytes.
+  const runAnalysis = async (fileEntry) => {
+    const mediaType = fileEntry.file?.type || "";
+    if (!AI_SUPPORTED_MEDIA.includes(mediaType)) {
+      setAiState("failed"); // unsupported type → silent manual fallback
+      return;
+    }
+    setAiState("reading");
+    setAiSuggestion(null);
+    try {
+      const base64 = await fileToBase64(fileEntry.file);
+      const { data, error } = await supabase.functions.invoke("analyze-receipt", {
+        body: { submission_token: token, receipt_base64: base64, media_type: mediaType },
+      });
+      if (error) throw error;
+      if (data?.ok && data.suggestion) {
+        setAiSuggestion(data.suggestion);
+        setAiState("done");
+        applySuggestion(data.suggestion);
+      } else {
+        setAiState("failed"); // analysis_failed → manual coding
+      }
+    } catch {
+      // Network / timeout / non-2xx (invalid_token, file_too_large) → never block
+      // the page; the manual flow works exactly as it does today.
+      setAiState("failed");
+    }
+  };
+
+  // Trigger analysis when the primary (first) attachment changes. Re-runs if the
+  // first file is swapped; resets to idle when all attachments are removed.
+  useEffect(() => {
+    const primary = receipts[0];
+    if (!primary) {
+      if (aiState !== "idle") { setAiState("idle"); setAiSuggestion(null); }
+      lastAnalyzedKeyRef.current = null;
+      return;
+    }
+    if (!receiptRecord || lastAnalyzedKeyRef.current === primary.key) return;
+    lastAnalyzedKeyRef.current = primary.key;
+    runAnalysis(primary);
+  }, [receipts, receiptRecord]);
 
   // Append every selected file (the inputs allow multiple). Repeated taps of
   // Take Photo / Upload keep adding to the list rather than replacing.
@@ -325,7 +471,14 @@ export default function ReceiptSubmission() {
             {/* Coding — one line per home if the receipt covers more than one */}
             <div>
               <div className="flex items-center justify-between mb-1">
-                <Label>{splits.length > 1 ? "Split Coding *" : "Coding *"}</Label>
+                <div className="flex items-center gap-2">
+                  <Label>{splits.length > 1 ? "Split Coding *" : "Coding *"}</Label>
+                  {aiState === "reading" && (
+                    <span className="inline-flex items-center gap-1 text-xs text-blue-600">
+                      <Loader2 className="w-3 h-3 animate-spin" /> Reading receipt…
+                    </span>
+                  )}
+                </div>
                 <Button type="button" variant="outline" size="sm" className="h-7 text-xs gap-1" onClick={addRow}>
                   <Plus className="w-3 h-3" /> Add home/line
                 </Button>
@@ -333,6 +486,19 @@ export default function ReceiptSubmission() {
               <p className="text-xs text-muted-foreground mb-3">
                 If this receipt covers more than one home, add a line for each. Lines must add up to ${chargeTotal.toFixed(2)}.
               </p>
+
+              {/* AI context: what the receipt looks like, and a soft manual-fallback note. */}
+              {aiState === "done" && aiSuggestion?.line_summary && (
+                <p className="text-xs text-blue-700 bg-blue-50 border border-blue-100 rounded px-2 py-1.5 mb-3 flex items-start gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
+                  <span>Receipt appears to be: {aiSuggestion.line_summary}</span>
+                </p>
+              )}
+              {aiState === "failed" && (
+                <p className="text-xs text-muted-foreground mb-3">
+                  Couldn't auto-read this receipt — please code it manually.
+                </p>
+              )}
 
               <div className="space-y-3">
                 {splits.map((row, i) => (
@@ -347,7 +513,9 @@ export default function ReceiptSubmission() {
                     )}
 
                     <div>
-                      <Label className="text-xs">Home / Facility *</Label>
+                      <Label className="text-xs flex items-center gap-1.5 flex-wrap">
+                        Home / Facility *{aiBadges[i]?.facility_id && <AiBadge />}
+                      </Label>
                       <Select value={row.facility_id} onValueChange={v => updateRow(i, { facility_id: v })}>
                         <SelectTrigger className="mt-1">
                           <SelectValue placeholder="Which home was this for?" />
@@ -362,7 +530,9 @@ export default function ReceiptSubmission() {
 
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <Label className="text-xs">GL Code *</Label>
+                        <Label className="text-xs flex items-center gap-1.5 flex-wrap">
+                          GL Code *{aiBadges[i]?.gl_code && <AiBadge />}
+                        </Label>
                         <Select value={row.gl_code} onValueChange={v => updateRow(i, { gl_code: v })}>
                           <SelectTrigger className="mt-1">
                             <SelectValue placeholder="Select GL code..." />
@@ -377,7 +547,9 @@ export default function ReceiptSubmission() {
                         </Select>
                       </div>
                       <div>
-                        <Label className="text-xs">Amount *</Label>
+                        <Label className="text-xs flex items-center gap-1.5 flex-wrap">
+                          Amount *{aiBadges[i]?.amount && <AiBadge />}
+                        </Label>
                         <Input
                           type="number"
                           step="any"
@@ -402,6 +574,23 @@ export default function ReceiptSubmission() {
                       : <><AlertCircle className="w-3.5 h-3.5" />Remaining: ${remaining.toFixed(2)}</>}
                   </span>
                   <span>Charge total: ${chargeTotal.toFixed(2)}</span>
+                </div>
+              )}
+
+              {/* Amount-match guardrail — the core value. Non-blocking: warn only. */}
+              {aiSuggestion?.amount_match === "mismatch" && (
+                <div className="mt-3 p-2 bg-amber-50 border border-amber-300 rounded flex items-start gap-2 text-xs text-amber-800">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                  <span>
+                    ⚠ Receipt total{aiSuggestion.receipt_total != null ? ` ($${Number(aiSuggestion.receipt_total).toFixed(2)})` : ""} doesn't
+                    match the charge amount (${chargeTotal.toFixed(2)}). Double-check you uploaded the right receipt, or that the
+                    full receipt is captured.
+                  </span>
+                </div>
+              )}
+              {aiSuggestion?.amount_match === "exact" && (
+                <div className="mt-3 p-2 bg-emerald-50 border border-emerald-200 rounded flex items-center gap-2 text-xs text-emerald-700">
+                  <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" /> ✓ Receipt total matches the charge
                 </div>
               )}
             </div>
