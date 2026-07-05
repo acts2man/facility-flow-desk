@@ -40,15 +40,25 @@ Files in this piece:
    tab with the "LIC 604A Admission Agreement" badge. Generate again for the same
    resident to confirm the **Replace?** modal appears and requires a reason.
 
-## Notes / known-blank tokens
+## Notes / token mapping
 
-- **`licensee_phone`** is always blank — `public.llc` has no phone column. If the
-  agreement needs it, add a phone column to `llc` (future piece) or fill by hand.
-- **`facility_city_state` / `facility_zip` / `licensee_city_state` /
-  `licensee_zip`** are best-effort parsed from the single free-text
-  `facility.address` / `llc.principal_address` fields. If an address doesn't
-  parse cleanly, the whole address lands in the street token and the city/state
-  and zip tokens are left blank (never wrong data).
+- **Owner rule — licensee block mirrors facility info.** The real name of any
+  licensee must NEVER appear on a generated 604. The `llc` table (which holds the
+  real licensee person name) is **no longer read** by the 604 generator. The
+  "Name of Licensee" sub-block is filled with the SAME facility values as the
+  facility block: `licensee_name = facility_name`, `licensee_phone =
+  facility_phone`, `licensee_mailing_address = facility street address`,
+  `licensee_city_state` / `licensee_zip` = the same parsed facility values.
+- **Internal `#NN ` prefix stripped.** `facility.name` is stored with an internal
+  prefix like `#13 Golden Heritage Senior Care`; a true leading `#<digits> `
+  (regex `/^#\d+\s+/`) is stripped before it fills `facility_name` **and**
+  `licensee_name` (e.g. → `Golden Heritage Senior Care`). Names without the
+  prefix, or containing `#` elsewhere (e.g. `Unit #5 Cottage`), are unchanged.
+- **`facility.address`** (single free-text `street, city, ST zip`) is parsed
+  **once** into street / city_state / zip and reused for both the `facility_*`
+  and `licensee_*` tokens. If it doesn't parse cleanly, the whole address lands
+  in the street token and the city/state and zip tokens are left blank (never
+  wrong data).
 - **`facility_payment_address`** = the facility's physical address on file
   (`facility.address`).
 - Unresolved tokens render **blank** (docxtemplater `nullGetter`), never `{{ }}`.

@@ -81,10 +81,13 @@ const PP_RESIDENT = "private_pay";
 const isPrivateCanon = (c: string) => c === PP_FULL || c === PP_RESIDENT;
 const isCharityCanon = (c: string) => c.includes("charity");
 
-// PDFs / legal docs use the clean facility name — strip the UI-only "#NN " prefix
-// (CLAUDE.md rule 8).
+// PDFs / legal docs use the clean facility name — strip the internal UI-only
+// "#NN " prefix (CLAUDE.md rule 8). Only a TRUE leading "#<digits> " prefix
+// (hash, digits, at least one space) is removed; names that legitimately contain
+// "#" elsewhere are left untouched. e.g. "#13 Golden Heritage Senior Care" ->
+// "Golden Heritage Senior Care"; "Legacy Lane Senior Living" -> unchanged.
 const cleanFacilityName = (n: string | null | undefined) =>
-  String(n || "").replace(/^#\d+\s*/, "").trim();
+  String(n || "").replace(/^#\d+\s+/, "").trim();
 
 // Best-effort split of a single free-text US address into street / city_state /
 // zip. Falls back to putting the whole thing in `street` (city_state/zip blank)
@@ -190,32 +193,43 @@ async function deriveVariant(supa: Supa, residentId: string) {
   };
 }
 
-// Build the merge-token object for the LIC 604 from facility + licensee (LLC).
+// Build the merge-token object for the LIC 604 from the FACILITY only.
+//
+// Owner rule: licensee block mirrors facility info; real licensee names must
+// never appear on a 604. The "Name of Licensee" sub-block in Section 1 is
+// therefore filled with the SAME facility values as the facility block at the
+// top of Section 1 — the llc table (which holds the real licensee person name)
+// is intentionally NOT read here, so no code path can write llc.licensee to the
+// document.
+//
 // Any field that can't be resolved is left as "" (docxtemplater nullGetter also
 // blanks anything we miss).
 function buildLic604Tokens(
   resident: Record<string, unknown>,
   facility: Record<string, unknown> | null,
-  llc: Record<string, unknown> | null,
 ) {
   const fac = facility || {};
+  // Parse facility.address ("street, city, ST zip") ONCE and reuse for BOTH the
+  // facility_* and licensee_* tokens.
   const facAddr = splitAddress(fac.address as string);
-  const licAddr = splitAddress(llc?.principal_address as string);
+  const facilityName = cleanFacilityName(fac.name as string);
+  const facilityStreet = facAddr.street || String(fac.address || "");
+  const facilityPhone = String(fac.phone || "");
   return {
     resident_name: residentFullName(resident),
-    facility_name: cleanFacilityName(fac.name as string),
+    facility_name: facilityName,
     facility_license_number: String(fac.care_home_license_number || ""),
-    facility_phone: String(fac.phone || ""),
-    facility_address: facAddr.street || String(fac.address || ""),
+    facility_phone: facilityPhone,
+    facility_address: facilityStreet,
     facility_city_state: facAddr.city_state,
     facility_zip: facAddr.zip,
-    // Licensee identity lives on the LLC (the licensed entity).
-    licensee_name: String(llc?.licensee || llc?.name || ""),
-    // No phone column exists on public.llc — intentionally blank (see PR notes).
-    licensee_phone: "",
-    licensee_mailing_address: licAddr.street || String(llc?.principal_address || ""),
-    licensee_city_state: licAddr.city_state,
-    licensee_zip: licAddr.zip,
+    // Licensee block MIRRORS the facility info above (owner rule — never the
+    // real licensee name from the llc table).
+    licensee_name: facilityName,
+    licensee_phone: facilityPhone,
+    licensee_mailing_address: facilityStreet,
+    licensee_city_state: facAddr.city_state,
+    licensee_zip: facAddr.zip,
     // Payment/remit address = the facility's physical address on file.
     facility_payment_address: String(fac.address || ""),
   };
@@ -232,7 +246,6 @@ const FORM_HANDLERS: Record<
     buildTokens: (
       resident: Record<string, unknown>,
       facility: Record<string, unknown> | null,
-      llc: Record<string, unknown> | null,
     ) => Record<string, string>;
   }
 > = {
@@ -288,12 +301,11 @@ Deno.serve(async (req) => {
       });
     }
 
-    // Resolve facility + licensee (LLC) once for all forms.
+    // Resolve the facility once for all forms. The llc table is intentionally
+    // NOT read: the licensee block mirrors facility info (owner rule — real
+    // licensee names must never appear on a 604).
     const facility = resident.assigned_facility_id
       ? (await supa.from("facility").select("*").eq("id", resident.assigned_facility_id).single()).data
-      : null;
-    const llc = facility?.llc_id
-      ? (await supa.from("llc").select("*").eq("llc_id", facility.llc_id).single()).data
       : null;
 
     const results: Record<string, unknown>[] = [];
@@ -365,7 +377,7 @@ Deno.serve(async (req) => {
       const tplBytes = new Uint8Array(await tplBlob.arrayBuffer());
 
       // d + f. Build tokens and fill with docxtemplater ({{ }} delimiters).
-      const tokens = handler.buildTokens(resident, facility, llc);
+      const tokens = handler.buildTokens(resident, facility);
       let outBytes: Uint8Array;
       try {
         const zip = new PizZip(tplBytes);
