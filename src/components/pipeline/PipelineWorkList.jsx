@@ -11,6 +11,14 @@ import PipelineWorkRow from "./PipelineWorkRow";
 // filter dropdown.
 const ALL_STAGES = [...MAIN_STAGES, ...SIDE_LANES];
 
+// Stages hidden from the default "Active" view: terminal Placed and the
+// Closed – Lost side lane. Everything else — lead → decision plus On Hold –
+// Recheck (which still needs follow-up) — counts as active work. Placed/closed
+// leads are only filtered out of the default; they stay reachable by explicitly
+// selecting their stage in the dropdown.
+const HIDDEN_FROM_ACTIVE = new Set(["placed", "closed_lost"]);
+const isActiveStage = (statusKey) => !HIDDEN_FROM_ACTIVE.has(statusKey);
+
 // Vertical "Work list" — the new default pipeline view. One lead per row, grows
 // downward, never scrolls sideways. Filtering + sorting live here; the row and
 // all write logic are reused from PipelineWorkRow / the parent's mutations.
@@ -27,14 +35,22 @@ export default function PipelineWorkList({
   pendingCount = 0,
 }) {
   const [nameFilter, setNameFilter] = useState("");
-  const [stageFilter, setStageFilter] = useState("all");
+  // Default to "active": show in-flight work only (lead → decision + on-hold),
+  // hiding terminal Placed and Closed – Lost. Selecting a specific stage in the
+  // dropdown (including Placed / Closed – Lost) overrides this default.
+  const [stageFilter, setStageFilter] = useState("active");
   const [sort, setSort] = useState("urgency");
   const [showPending, setShowPending] = useState(true);
 
   const rows = useMemo(() => {
     const q = nameFilter.trim().toLowerCase();
     const filtered = leads.filter((l) => {
-      if (stageFilter !== "all" && normalizeStatus(l.status) !== stageFilter) return false;
+      const key = normalizeStatus(l.status);
+      if (stageFilter === "active") {
+        if (!isActiveStage(key)) return false;
+      } else if (key !== stageFilter) {
+        return false;
+      }
       if (q) {
         const name = `${l.first_name || ""} ${l.last_name || ""}`.toLowerCase();
         if (!name.includes(q)) return false;
@@ -48,6 +64,27 @@ export default function PipelineWorkList({
     );
   }, [leads, nameFilter, stageFilter, sort]);
 
+  // Counts for the "N active · M hidden" affordance under the controls, so it is
+  // obvious the default view is filtered rather than showing every lead.
+  const stageCounts = useMemo(() => {
+    let active = 0, placed = 0, closed = 0;
+    for (const l of leads) {
+      const key = normalizeStatus(l.status);
+      if (key === "placed") placed += 1;
+      else if (key === "closed_lost") closed += 1;
+      else active += 1;
+    }
+    return { active, placed, closed };
+  }, [leads]);
+
+  const hiddenNote =
+    stageFilter === "active"
+      ? [
+          stageCounts.placed ? `${stageCounts.placed} placed` : null,
+          stageCounts.closed ? `${stageCounts.closed} closed` : null,
+        ].filter(Boolean).join(" · ")
+      : "";
+
   return (
     <div className="space-y-3">
       {/* Controls */}
@@ -59,9 +96,9 @@ export default function PipelineWorkList({
           className="h-9 sm:max-w-xs"
         />
         <Select value={stageFilter} onValueChange={setStageFilter}>
-          <SelectTrigger className="h-9 sm:w-52"><SelectValue placeholder="All stages" /></SelectTrigger>
+          <SelectTrigger className="h-9 sm:w-52"><SelectValue placeholder="Active" /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">All stages</SelectItem>
+            <SelectItem value="active">Active</SelectItem>
             {ALL_STAGES.map((s) => (
               <SelectItem key={s.key} value={s.key}>{s.label}</SelectItem>
             ))}
@@ -75,6 +112,14 @@ export default function PipelineWorkList({
           </SelectContent>
         </Select>
       </div>
+
+      {/* Active-only affordance: makes clear the default view hides terminal
+          leads, and how many are hidden. */}
+      {hiddenNote && (
+        <p className="text-xs text-muted-foreground px-1">
+          Showing {stageCounts.active} active · {hiddenNote} hidden
+        </p>
+      )}
 
       {/* Pending Activation (residents, not leads) — its own section */}
       {pendingCount > 0 && pendingActivationNode && (
