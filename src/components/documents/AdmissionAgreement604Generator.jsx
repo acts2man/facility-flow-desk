@@ -1,15 +1,15 @@
-// Admission Agreement (LIC 604) generator — Admission Packet Generator, piece 2.
+// Admission Packet Generator — piece 2b (all five forms + Full Admissions Packet).
 //
-// REPLACES the old localStorage/free-text AdmissionAgreementGenerator. This flow
-// generates a REAL filled DOCX server-side (edge function
-// `generate-admission-document`) from the versioned document_template, saves it
-// to the resident-documents bucket, and records a resident_document row
-// (document_type 'lic_604a') so it shows on the resident's Documents tab.
+// Generates REAL filled DOCX documents server-side (edge function
+// `generate-admission-document`) from the versioned document_template rows, saves
+// each to the resident-documents bucket, and records a resident_document row per
+// form so they show on the resident's Documents tab with their correct badges.
 //
-// Scope (piece 2): resident subject + LIC 604 only. The variant (Private Pay /
-// Program-Funded) is DERIVED server-side from the resident's active billing
-// profiles and shown read-only for the operator to confirm before generating.
-// Lead / manual-entry subjects and the other four forms + full packet come in 2b.
+// The variant (Private Pay / Program-Funded) is DERIVED server-side from the
+// resident's active billing profiles and shown read-only for the operator to
+// confirm. House Rules always uses the single shared template (variant handled
+// server-side). Component/file name kept as-is so the /documents wiring is
+// unchanged; it now covers the whole packet, not just the 604.
 
 import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -20,17 +20,29 @@ import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from "@/components/ui/dialog";
 import {
-  FileText, Search, Loader2, UserCheck, AlertTriangle, X, CheckCircle2, ExternalLink,
+  FileText, Search, Loader2, UserCheck, AlertTriangle, X, CheckCircle2, ExternalLink, Layers, XCircle,
 } from "lucide-react";
 import { useActor } from "@/hooks/useActor";
 import { useToast } from "@/components/ui/use-toast";
 
 const EDGE_FUNCTION = "generate-admission-document";
+
+// Canonical packet order: 604, Addendum, Fee Schedule, Rate Disclosure, House Rules.
+const FORMS = [
+  { key: "lic_604", label: "LIC 604 Admission Agreement" },
+  { key: "admissions_addendum", label: "Admissions Agreement Addendum" },
+  { key: "fee_schedule", label: "Optional Services & Fee Schedule" },
+  { key: "rate_disclosure", label: "Rate Disclosure & Change Addendum" },
+  { key: "house_rules", label: "House Rules" },
+];
+const ALL_FORM_KEYS = FORMS.map((f) => f.key);
+const FORM_LABEL = Object.fromEntries(FORMS.map((f) => [f.key, f.label]));
 
 function VariantBadge({ variant }) {
   if (!variant) return null;
@@ -53,12 +65,16 @@ export default function AdmissionAgreement604Generator({ onBack }) {
   const [preview, setPreview] = useState(null); // { variant, variant_reason, variant_confidence }
   const [previewing, setPreviewing] = useState(false);
 
+  // Which forms are checked (default: LIC 604 only).
+  const [checked, setChecked] = useState({ lic_604: true });
+
   const [generating, setGenerating] = useState(false);
-  const [result, setResult] = useState(null); // { file_url, resident_document_id }
+  const [results, setResults] = useState(null); // per-form results[]
 
   // Replace-confirmation modal state.
-  const [replaceState, setReplaceState] = useState(null); // { existing }
+  const [replaceState, setReplaceState] = useState(null); // { existing_forms: [...] }
   const [replaceReason, setReplaceReason] = useState("");
+  const [pendingForms, setPendingForms] = useState([]); // forms of the last generate attempt
 
   const { data: residents = [], isLoading: loadingResidents } = useQuery({
     queryKey: ["residents", "list-recent-604"],
@@ -77,12 +93,13 @@ export default function AdmissionAgreement604Generator({ onBack }) {
       .slice(0, 25);
   }, [residents, pickerQuery]);
 
+  const selectedFormKeys = useMemo(() => FORMS.filter((f) => checked[f.key]).map((f) => f.key), [checked]);
+
   // Invoke the edge function. Returns the parsed JSON body (never throws on a
   // business error — the body carries { success:false, error }).
   async function invokeGenerate(body) {
     const { data, error } = await supabase.functions.invoke(EDGE_FUNCTION, { body });
     if (error) {
-      // Try to surface the function's JSON error body if present.
       let detail = error.message;
       try {
         const ctx = await error.context?.json?.();
@@ -95,10 +112,11 @@ export default function AdmissionAgreement604Generator({ onBack }) {
 
   async function handlePickResident(person) {
     setSelected(person);
-    setResult(null);
+    setResults(null);
     setPreview(null);
     setReplaceState(null);
     setReplaceReason("");
+    setChecked({ lic_604: true });
     // Lightweight preview: derive the variant WITHOUT generating (preview:true
     // makes the edge function return variant info and stop before any form work).
     setPreviewing(true);
@@ -110,20 +128,20 @@ export default function AdmissionAgreement604Generator({ onBack }) {
         variant_confidence: data?.variant_confidence,
       });
     } catch (e) {
-      // Non-fatal — the operator can still generate; variant will be shown then.
       setPreview(null);
     } finally {
       setPreviewing(false);
     }
   }
 
-  async function runGenerate({ replace_confirmed = false, replace_reason = "" } = {}) {
-    if (!selected?.id) return;
+  async function runGenerate(formsList, { replace_confirmed = false, replace_reason = "" } = {}) {
+    if (!selected?.id || !formsList?.length) return;
     setGenerating(true);
+    setPendingForms(formsList);
     try {
       const data = await invokeGenerate({
         resident_id: selected.id,
-        forms: ["lic_604"],
+        forms: formsList,
         replace_confirmed,
         replace_reason,
         uploaded_by: user?.full_name || user?.email || undefined,
@@ -139,23 +157,29 @@ export default function AdmissionAgreement604Generator({ onBack }) {
       }
 
       if (data?.requires_replace_confirmation) {
-        setReplaceState({ existing: data.existing });
+        setReplaceState({ existing_forms: data.existing_forms || [] });
         return;
       }
+
+      // Show whatever the function returned per-form (covers partial success).
+      setResults(data?.results || null);
+      setReplaceState(null);
+      setReplaceReason("");
+
       if (!data?.success) {
         toast({ variant: "destructive", title: "Generation failed", description: data?.error || "Unknown error" });
         return;
       }
-      setReplaceState(null);
-      setReplaceReason("");
-      setResult({ file_url: data.file_url, resident_document_id: data.resident_document_id });
-      toast({ title: "LIC 604 generated", description: "Saved to the resident's Documents tab." });
+      const genCount = (data.results || []).filter((r) => r.status === "generated").length;
+      toast({ title: genCount > 1 ? `${genCount} documents generated` : "Document generated", description: "Saved to the resident's Documents tab." });
     } catch (e) {
       toast({ variant: "destructive", title: "Generation failed", description: e.message });
     } finally {
       setGenerating(false);
     }
   }
+
+  const toggleForm = (key) => setChecked((c) => ({ ...c, [key]: !c[key] }));
 
   return (
     <div className="min-h-[calc(100vh-56px)] bg-gray-50">
@@ -165,8 +189,8 @@ export default function AdmissionAgreement604Generator({ onBack }) {
           <Button variant="ghost" size="sm" onClick={onBack}>← Back</Button>
           <div className="p-2 rounded-lg bg-purple-100 text-purple-800"><FileText className="w-5 h-5" /></div>
           <div>
-            <h1 className="text-xl font-bold text-gray-900">Admission Agreement (LIC 604)</h1>
-            <p className="text-sm text-gray-600">Generate a filled LIC 604 from the current template and save it to the resident's documents.</p>
+            <h1 className="text-xl font-bold text-gray-900">Admission Packet (LIC 604 + forms)</h1>
+            <p className="text-sm text-gray-600">Generate filled admission documents from the current templates and save them to the resident's documents.</p>
           </div>
         </div>
 
@@ -224,7 +248,7 @@ export default function AdmissionAgreement604Generator({ onBack }) {
                     </div>
                   </div>
                 </div>
-                <Button variant="ghost" size="sm" className="text-gray-500" onClick={() => { setSelected(null); setPreview(null); setResult(null); }}>
+                <Button variant="ghost" size="sm" className="text-gray-500" onClick={() => { setSelected(null); setPreview(null); setResults(null); }}>
                   <X className="w-4 h-4" /> Change
                 </Button>
               </div>
@@ -239,60 +263,105 @@ export default function AdmissionAgreement604Generator({ onBack }) {
           </div>
         )}
 
-        {/* Generate */}
-        {selected && !result && (
-          <Button
-            onClick={() => runGenerate()}
-            disabled={generating}
-            className="w-full bg-purple-600 hover:bg-purple-700"
-          >
-            {generating ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Generating…</> : "Generate 604"}
-          </Button>
+        {/* Form selection + actions */}
+        {selected && (
+          <Card className="mb-4">
+            <CardContent className="p-4 space-y-4">
+              <div>
+                <Label className="text-xs text-gray-600">Forms to generate</Label>
+                <div className="mt-2 space-y-2">
+                  {FORMS.map((f) => (
+                    <label key={f.key} className="flex items-center gap-2 text-sm text-gray-800 cursor-pointer">
+                      <Checkbox checked={!!checked[f.key]} onCheckedChange={() => toggleForm(f.key)} />
+                      {f.label}
+                      {f.key === "house_rules" && <span className="text-[11px] text-gray-400">(shared template)</span>}
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <Button
+                  onClick={() => runGenerate(selectedFormKeys)}
+                  disabled={generating || selectedFormKeys.length === 0}
+                  className="bg-purple-600 hover:bg-purple-700"
+                >
+                  {generating ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Generating…</> : `Generate Selected${selectedFormKeys.length ? ` (${selectedFormKeys.length})` : ""}`}
+                </Button>
+                <Button
+                  onClick={() => runGenerate(ALL_FORM_KEYS)}
+                  disabled={generating}
+                  variant="outline"
+                  className="border-purple-300 text-purple-700"
+                >
+                  <Layers className="w-4 h-4 mr-2" /> Full Admissions Packet
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
         )}
 
-        {/* Success */}
-        {result && (
-          <Card className="border-green-200 bg-green-50">
+        {/* Per-form results */}
+        {results && results.length > 0 && (
+          <Card className="border-gray-200">
             <CardContent className="p-4">
-              <div className="flex items-center gap-2 text-green-800 font-medium">
-                <CheckCircle2 className="w-5 h-5" /> LIC 604 generated and saved
-              </div>
-              <p className="text-sm text-green-700 mt-1">It now appears on the resident's Documents tab (Form 604A badge).</p>
-              <div className="flex items-center gap-3 mt-3">
-                <a href={result.file_url} target="_blank" rel="noopener noreferrer">
-                  <Button variant="outline" size="sm" className="text-green-700 border-green-300">
-                    <ExternalLink className="w-4 h-4 mr-1" /> Open document
-                  </Button>
-                </a>
-                <Button variant="ghost" size="sm" onClick={() => { setResult(null); }}>Generate again</Button>
-              </div>
+              <div className="font-medium text-gray-900 mb-2">Results</div>
+              <ul className="space-y-2">
+                {results.map((r) => (
+                  <li key={r.form} className="flex items-center justify-between gap-3 text-sm">
+                    <span className="flex items-center gap-2">
+                      {r.status === "generated" ? (
+                        <CheckCircle2 className="w-4 h-4 text-green-600" />
+                      ) : (
+                        <XCircle className="w-4 h-4 text-red-500" />
+                      )}
+                      <span className="text-gray-800">{FORM_LABEL[r.form] || r.form}</span>
+                      {r.status !== "generated" && r.error && (
+                        <span className="text-[11px] text-red-600">— {r.error}</span>
+                      )}
+                    </span>
+                    {r.status === "generated" && r.file_url && (
+                      <a href={r.file_url} target="_blank" rel="noopener noreferrer" className="text-xs text-purple-700 inline-flex items-center gap-1 shrink-0">
+                        <ExternalLink className="w-3 h-3" /> Open
+                      </a>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              <p className="text-xs text-gray-500 mt-3">Generated documents appear on the resident's Documents tab with their badges.</p>
             </CardContent>
           </Card>
         )}
       </div>
 
-      {/* Replace-confirmation modal */}
+      {/* Packet-aware replace-confirmation modal */}
       <Dialog open={!!replaceState} onOpenChange={(v) => { if (!v) { setReplaceState(null); setReplaceReason(""); } }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Replace existing LIC 604?</DialogTitle>
+            <DialogTitle>Replace existing document{(replaceState?.existing_forms?.length || 0) > 1 ? "s" : ""}?</DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
             <p className="text-sm text-gray-600">
-              A current LIC 604 is already on file for <span className="font-medium">{selected?.name}</span>
-              {replaceState?.existing?.document_name ? <> ({replaceState.existing.document_name})</> : null}. Generating a new one keeps the old file and adds the new one. Enter a reason to proceed.
+              The following {(replaceState?.existing_forms?.length || 0) > 1 ? "forms already have" : "form already has"} a current version on file for <span className="font-medium">{selected?.name}</span>. Generating keeps the old file(s) and adds the new one(s). Enter a reason to proceed — all requested forms will be generated.
             </p>
-            {replaceState?.existing?.file_url && (
-              <a href={replaceState.existing.file_url} target="_blank" rel="noopener noreferrer" className="text-xs text-blue-600 inline-flex items-center gap-1">
-                <ExternalLink className="w-3 h-3" /> View current document
-              </a>
-            )}
+            <ul className="text-sm text-gray-800 border rounded-lg divide-y">
+              {(replaceState?.existing_forms || []).map((ef) => (
+                <li key={ef.form} className="flex items-center justify-between gap-3 px-3 py-2">
+                  <span>{ef.label || FORM_LABEL[ef.form] || ef.form}</span>
+                  {ef.file_url && (
+                    <a href={ef.file_url} target="_blank" rel="noopener noreferrer" className="text-xs text-blue-600 inline-flex items-center gap-1 shrink-0">
+                      <ExternalLink className="w-3 h-3" /> Current
+                    </a>
+                  )}
+                </li>
+              ))}
+            </ul>
             <div>
               <Label className="text-xs text-gray-600">Reason for replacement (required)</Label>
               <Textarea
                 value={replaceReason}
                 onChange={(e) => setReplaceReason(e.target.value)}
-                placeholder="e.g. Facility address corrected; regenerating with updated licensee info."
+                placeholder="e.g. Facility address corrected; regenerating the packet with updated info."
                 rows={3}
                 className="mt-1"
               />
@@ -303,7 +372,7 @@ export default function AdmissionAgreement604Generator({ onBack }) {
             <Button
               className="bg-purple-600 hover:bg-purple-700"
               disabled={!replaceReason.trim() || generating}
-              onClick={() => runGenerate({ replace_confirmed: true, replace_reason: replaceReason.trim() })}
+              onClick={() => runGenerate(pendingForms, { replace_confirmed: true, replace_reason: replaceReason.trim() })}
             >
               {generating ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Generating…</> : "Replace & Generate"}
             </Button>
