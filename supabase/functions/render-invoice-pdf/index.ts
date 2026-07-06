@@ -100,8 +100,11 @@ Deno.serve(async (req) => {
     // home name for main. The line-item descriptions are NOT touched — the real
     // physical home still prints there.
     const stripFacilityName = isUmbrella ? umbrellaName : facilityName;
+    // Remit entity mirrors the in-app generator: billing-entity display_name,
+    // else the "Sacramento Senior Care" umbrella literal — never the physical
+    // home name (that would defeat the masking).
     const remitName      = isUmbrella
-      ? (entity?.display_name || entity?.legal_name || llc?.name || "Sacramento Senior Care LLC")
+      ? (entity?.display_name || "Sacramento Senior Care")
       : fromName;
     const remitAddr      = isUmbrella ? entityAddr(entity) : fromAddr;
 
