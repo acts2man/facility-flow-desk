@@ -1,11 +1,14 @@
 // render-invoice-pdf (Supabase Edge Function) — the live invoice PDF renderer,
 // now tracked. This is the deployed live source VERBATIM plus two contained
 // additions inside the existing layout:
-//   1) Bed-lease billing-identity masking (LLC-0013): the letterhead, FROM block,
-//      and remit line show the Sacramento Senior Care umbrella entity instead of
-//      the physical home. Detection uses facility.facility_type — never the name.
-//      The physical home stays on the line-item descriptions (unchanged). Mirrors
-//      the in-app preview generator src/lib/invoicePdfGenerator.js.
+//   1) Umbrella billing-identity masking for bed_lease (LLC-0013) AND
+//      room_and_board: the letterhead, FROM block, remit line, and grey-strip
+//      FACILITY field show the Sacramento Senior Care umbrella entity instead of
+//      the physical home ("Sacramento Senior Care — Bed Lease" for bed_lease,
+//      plain "Sacramento Senior Care" for room_and_board). Detection uses
+//      facility.facility_type — never the name. The physical home stays on the
+//      line-item descriptions (unchanged). Mirrors the in-app preview generator
+//      src/lib/invoicePdfGenerator.js.
 //   2) Corrected-invoice banner driven off the existing accounting_invoice
 //      .correction_note text column: renders only when the column is non-empty,
 //      using its exact contents as the banner text. Normal invoices unaffected.
@@ -64,12 +67,15 @@ Deno.serve(async (req) => {
     const fromName     = facilityName || llc?.name || entity?.legal_name || entity?.display_name || "Sacramento Senior Care";
     const fromAddr     = fac?.address ?? llc?.principal_address ?? "";
 
-    // ── Bed-lease billing-identity masking (LLC-0013) ─────────────────────────
-    // Bed-lease homes bill under the Sacramento Senior Care umbrella: the physical
-    // home appears ONLY on the line-item descriptions, NEVER on the letterhead,
-    // FROM block, or remit line. Detection uses facility_type from the facility
-    // record — never the name string. Mirrors src/lib/invoicePdfGenerator.js.
-    const isBedLease = fac?.facility_type === "bed_lease";
+    // ── Facility-type billing-identity masking (bed_lease + room_and_board) ───
+    // Bed-lease (LLC-0013) AND room-and-board homes bill under the Sacramento
+    // Senior Care umbrella: the physical home appears ONLY on the line-item
+    // descriptions, NEVER on the letterhead, FROM block, remit line, or grey-strip
+    // FACILITY field. The displayed umbrella name differs by type ("— Bed Lease"
+    // suffix for bed_lease, plain for room_and_board); address suppression and
+    // remit resolution are identical for both. Detection uses facility_type from
+    // the facility record — never the name string. Mirrors
+    // src/lib/invoicePdfGenerator.js.
     const entityAddr = (be: any): string => {
       if (!be) return "";
       const single = be.mailing_address || be.remit_address || be.address;
@@ -77,15 +83,27 @@ Deno.serve(async (req) => {
       const cityState = [be.address_city, be.address_state].filter(Boolean).join(", ");
       return [be.address_street, cityState, be.address_zip].filter(Boolean).join(" ").trim();
     };
-    const letterheadName = isBedLease ? "Sacramento Senior Care — Bed Lease" : fromName;
-    // Grey-strip FACILITY field: masked for bed-lease (umbrella label), home name
-    // for main. The line-item descriptions are NOT touched — the real physical
-    // home still prints there.
-    const stripFacilityName = isBedLease ? "Sacramento Senior Care — Bed Lease" : facilityName;
-    const remitName      = isBedLease
+    // Shared special-case resolver: one map computes the umbrella display name,
+    // and `isUmbrella` gates the (identical) address suppression and remit
+    // resolution for both masked types. facility_type 'main' — or anything else /
+    // null — is absent from the map, so every field collapses back to the
+    // original fromName / facilityName / fromAddr, byte-for-byte unchanged.
+    const UMBRELLA_DISPLAY: Record<string, string> = {
+      bed_lease: "Sacramento Senior Care — Bed Lease",
+      room_and_board: "Sacramento Senior Care",
+    };
+    const umbrellaName = UMBRELLA_DISPLAY[fac?.facility_type ?? ""];
+    const isUmbrella   = umbrellaName !== undefined;
+
+    const letterheadName = isUmbrella ? umbrellaName : fromName;
+    // Grey-strip FACILITY field: masked umbrella label for the special types,
+    // home name for main. The line-item descriptions are NOT touched — the real
+    // physical home still prints there.
+    const stripFacilityName = isUmbrella ? umbrellaName : facilityName;
+    const remitName      = isUmbrella
       ? (entity?.display_name || entity?.legal_name || llc?.name || "Sacramento Senior Care LLC")
       : fromName;
-    const remitAddr      = isBedLease ? entityAddr(entity) : fromAddr;
+    const remitAddr      = isUmbrella ? entityAddr(entity) : fromAddr;
 
     // ── Corrected-invoice banner flag ─────────────────────────────────────────
     // Renders only when correction_note is set; the column's exact text IS the
