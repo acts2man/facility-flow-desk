@@ -25,8 +25,9 @@ import { getPendingActivationResidents } from "@/lib/pendingActivations";
 // --- Fixtures -------------------------------------------------------------
 
 const BED_LEASE_FACILITY = { id: "fac_bedlease", name: "Maplewood Bed Lease", facility_type: "bed_lease", llc_id: "LLC-0013" };
+const ROOM_AND_BOARD_FACILITY = { id: "fac_rnb", name: "Cedar Room & Board", facility_type: "room_and_board", llc_id: "LLC-0021" };
 const MAIN_FACILITY = { id: "fac_main", name: "#23 Sunrise Home", facility_type: "rcfe", llc_id: "LLC-0004" };
-const FACILITIES = [BED_LEASE_FACILITY, MAIN_FACILITY];
+const FACILITIES = [BED_LEASE_FACILITY, ROOM_AND_BOARD_FACILITY, MAIN_FACILITY];
 
 // A bed-lease resident: active, NULL activation_score, no individual active
 // billing profile (umbrella-billed). Reachable to the bed-lease facility BOTH via
@@ -51,20 +52,34 @@ const mainResident = {
   assigned_facility_id: MAIN_FACILITY.id,
 };
 
-const RESIDENTS = [bedLeaseResident, mainResident];
+// A room-and-board resident: same profile as the bed-lease one (active, NULL
+// score, no individual billing). Also excluded from Pending Activation.
+const roomAndBoardResident = {
+  id: "res_rnb",
+  first_name: "Cara",
+  last_name: "Dunn",
+  status: "placed",
+  activation_score: null,
+  assigned_facility_id: ROOM_AND_BOARD_FACILITY.id,
+};
+
+const RESIDENTS = [bedLeaseResident, roomAndBoardResident, mainResident];
 
 const ASSIGNMENTS = [
   { id: "asg_bedlease", resident_id: "res_bedlease", status: "active", bed_id: "bed_bedlease", start_date: "2026-06-01" },
+  { id: "asg_rnb", resident_id: "res_rnb", status: "active", bed_id: "bed_rnb", start_date: "2026-06-01" },
   { id: "asg_main", resident_id: "res_main", status: "active", bed_id: "bed_main", start_date: "2026-06-01" },
 ];
 
 const BEDS = [
   { id: "bed_bedlease", room_id: "room_bedlease" },
+  { id: "bed_rnb", room_id: "room_rnb" },
   { id: "bed_main", room_id: "room_main" },
 ];
 
 const ROOMS = [
   { id: "room_bedlease", facility_id: BED_LEASE_FACILITY.id },
+  { id: "room_rnb", facility_id: ROOM_AND_BOARD_FACILITY.id },
   { id: "room_main", facility_id: MAIN_FACILITY.id },
 ];
 
@@ -78,6 +93,12 @@ describe("getPendingActivationResidents — bed-lease exclusion", () => {
     const result = getPendingActivationResidents(RESIDENTS, ASSIGNMENTS, BILLING_PROFILES, FACILITIES);
     const ids = result.map((r) => r.id);
     expect(ids).not.toContain("res_bedlease");
+  });
+
+  it("excludes a room-and-board resident with a NULL activation_score", () => {
+    const result = getPendingActivationResidents(RESIDENTS, ASSIGNMENTS, BILLING_PROFILES, FACILITIES);
+    const ids = result.map((r) => r.id);
+    expect(ids).not.toContain("res_rnb");
   });
 
   it("still includes a main-facility resident with the same NULL score (no over-reach)", () => {
@@ -120,7 +141,7 @@ function pipelineMemoMirror(residents, assignments, beds, rooms, facilities, bil
       const room = bed ? roomMap[bed.room_id] : null;
       const facility = room ? facilityMap[room.facility_id] : null;
       const resolvedFacility = facility || facilityMap[resident.assigned_facility_id];
-      if (resolvedFacility?.facility_type === "bed_lease") return null;
+      if (resolvedFacility?.facility_type === "bed_lease" || resolvedFacility?.facility_type === "room_and_board") return null;
       const activationScore = resident.activation_score ?? 0;
       return { resident, assignment: activeAssignment, bed, room, facility, activationScore };
     })
@@ -132,6 +153,12 @@ describe("Pipeline pendingActivationResidents memo — bed-lease exclusion", () 
     const result = pipelineMemoMirror(RESIDENTS, ASSIGNMENTS, BEDS, ROOMS, FACILITIES, BILLING_PROFILES);
     const ids = result.map((item) => item.resident.id);
     expect(ids).not.toContain("res_bedlease");
+  });
+
+  it("excludes a room-and-board resident with a NULL activation_score", () => {
+    const result = pipelineMemoMirror(RESIDENTS, ASSIGNMENTS, BEDS, ROOMS, FACILITIES, BILLING_PROFILES);
+    const ids = result.map((item) => item.resident.id);
+    expect(ids).not.toContain("res_rnb");
   });
 
   it("still includes a main-facility resident with the same NULL score (no over-reach)", () => {

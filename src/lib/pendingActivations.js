@@ -33,11 +33,13 @@ export function getPendingActivationResidents(residents = [], assignments = [], 
 
     if (!PRE_ACTIVATION_STATUSES.includes(resident.status)) return false;
 
-    // Bed-lease residents are never pending activation. Resolve the facility via
-    // the denormalized resident.assigned_facility_id (confirmed reachable for the
-    // affected residents). If facilities aren't supplied, this gate is a no-op.
+    // Bed-lease AND room-and-board residents are never pending activation — both
+    // are outside/alternate arrangements that run their own activation, not the
+    // wizard. Resolve the facility via the denormalized resident
+    // .assigned_facility_id (confirmed reachable for the affected residents). If
+    // facilities aren't supplied, this gate is a no-op.
     const facility = (facilities || []).find(f => f.id === resident.assigned_facility_id);
-    if (facility?.facility_type === "bed_lease") return false;
+    if (facility?.facility_type === "bed_lease" || facility?.facility_type === "room_and_board") return false;
 
     // Use activation_score from Resident record (calculated by backfill/sweep)
     // Treat null as incomplete (0) so they appear in the queue

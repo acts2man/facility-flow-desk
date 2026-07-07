@@ -8,13 +8,31 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import OccupancyBar from "@/components/facility/OccupancyBar";
+import { useAuth } from "@/lib/AuthContext";
 
-const emptyFacility = { name: "", address: "", administrator_name: "", administrator_contact: "" };
+const emptyFacility = { name: "", address: "", administrator_name: "", administrator_contact: "", facility_type: "main" };
+
+// facility_type is a free-text column (no DB constraint). These are the three
+// known arrangements: "main" care homes, "bed_lease" outside homes, and
+// "room_and_board". Legacy/unknown values are preserved on save (the Select just
+// won't pre-highlight them) — only an explicit staff change overwrites the type.
+const FACILITY_TYPE_OPTIONS = [
+  { value: "main", label: "Main" },
+  { value: "bed_lease", label: "Bed Lease" },
+  { value: "room_and_board", label: "Room and Board" },
+];
+
+// Changing a facility's type reshapes billing, occupancy, and roster behavior
+// (see the facility_type branch points), so editing it is exec-only. Gate on the
+// ACTUAL identity — never the impersonated effective role (AuthContext rule) —
+// mirroring the FULL_ACCESS_ROLES pattern in admin/BackfillCardReceiptsButton.jsx.
+const FACILITY_TYPE_EDIT_ROLES = new Set(["executive_director", "app_manager"]);
 
 export default function Facilities() {
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -24,6 +42,11 @@ export default function Facilities() {
   // "main" = our care homes; "bed_lease" = outside homes we rent beds in.
   const [activeTab, setActiveTab] = useState("main");
   const qc = useQueryClient();
+
+  // Exec-only gate for viewing/editing facility_type. Uses ACTUAL identity so an
+  // impersonating exec can't grant edit rights to the impersonated role.
+  const { actualUser, actualFunctionalRole } = useAuth();
+  const canEditFacilityType = actualUser?.role === "admin" || FACILITY_TYPE_EDIT_ROLES.has(actualFunctionalRole);
 
   const { data: facilities = [], isLoading } = useQuery({
     queryKey: ["facilities"],
@@ -104,8 +127,17 @@ export default function Facilities() {
   });
 
   const openNew = () => { setEditing(null); setForm(emptyFacility); setDialogOpen(true); };
-  const openEdit = (f) => { setEditing(f); setForm({ name: f.name, address: f.address || "", administrator_name: f.administrator_name || "", administrator_contact: f.administrator_contact || "" }); setDialogOpen(true); };
+  const openEdit = (f) => { setEditing(f); setForm({ name: f.name, address: f.address || "", administrator_name: f.administrator_name || "", administrator_contact: f.administrator_contact || "", facility_type: f.facility_type || "main" }); setDialogOpen(true); };
   const closeDialog = () => { setDialogOpen(false); setEditing(null); setForm(emptyFacility); };
+
+  // Non-exec users never see the facility_type control, so drop it from the save
+  // payload entirely — the partial update leaves the stored facility_type
+  // untouched (never blanked, never coerced), only exec edits can change it.
+  const handleSave = () => {
+    const payload = { ...form };
+    if (!canEditFacilityType) delete payload.facility_type;
+    saveMutation.mutate(payload);
+  };
 
   return (
     <div>
@@ -222,13 +254,24 @@ export default function Facilities() {
           <DialogHeader><DialogTitle>{editing ? "Edit Facility" : "New Facility"}</DialogTitle></DialogHeader>
           <div className="space-y-4">
             <div><Label>Name *</Label><Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Facility name" /></div>
+            {canEditFacilityType && (
+              <div>
+                <Label>Facility Type</Label>
+                <Select value={form.facility_type} onValueChange={(v) => setForm({ ...form, facility_type: v })}>
+                  <SelectTrigger><SelectValue placeholder="Select type" /></SelectTrigger>
+                  <SelectContent>
+                    {FACILITY_TYPE_OPTIONS.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
             <div><Label>Address</Label><Input value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} placeholder="Full address" /></div>
             <div><Label>Administrator Name</Label><Input value={form.administrator_name} onChange={(e) => setForm({ ...form, administrator_name: e.target.value })} /></div>
             <div><Label>Administrator Contact</Label><Input value={form.administrator_contact} onChange={(e) => setForm({ ...form, administrator_contact: e.target.value })} placeholder="Phone or email" /></div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={closeDialog}>Cancel</Button>
-            <Button onClick={() => saveMutation.mutate(form)} disabled={!form.name || saveMutation.isPending}>
+            <Button onClick={handleSave} disabled={!form.name || saveMutation.isPending}>
               {saveMutation.isPending ? "Saving..." : "Save"}
             </Button>
           </DialogFooter>
