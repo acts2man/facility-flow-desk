@@ -171,6 +171,16 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
 
   const asOfDate = asOf ? parseISO(asOf) : new Date();
 
+  // ── Profile-active rule (applies to charity worklist + the whole roster) ──
+  // A billing profile counts as active for the roster ONLY when it is actively
+  // billing, not flagged inactive, and not past its end_date. end_date is compared
+  // as a calendar day (string compare) so a profile ending *today* still counts.
+  const todayStr = asOf || format(new Date(), "yyyy-MM-dd");
+  const isProfileActive = (p) =>
+    p.billing_active === true &&
+    p.status !== "inactive" &&
+    (p.end_date == null || String(p.end_date).slice(0, 10) >= todayStr);
+
   // One row per (non-soft-deleted) billing profile whose resident survived the
   // scope/search filters. Resident-status gating is applied downstream.
   const allRows = useMemo(() => {
@@ -228,14 +238,22 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
         .sort()[0] || null;
       const recupStartDate = toDate(startStr);
 
-      // Recup end = latest end_date across recup profiles (null = still current).
-      const endStrs = recupProfiles.map(p => p.end_date).filter(Boolean).sort();
-      const recupEndDate = endStrs.length ? toDate(endStrs[endStrs.length - 1]) : null;
+      // Recup End Date column = recup start + 90 days (the 90-day recuperative cap),
+      // COMPUTED — never the raw billing_profile.end_date. Rendered for every recup
+      // row; currently-billing rows correctly show a future date.
+      const recupEndDate = recupStartDate ? addDays(recupStartDate, 90) : null;
 
+      // Days Expired = floor(today − computed end). <= 0 means not yet expired and
+      // renders "—"; > 0 renders the integer.
+      const daysPast = recupEndDate ? differenceInDays(today, recupEndDate) : null;
+      const daysExpired = daysPast != null && daysPast > 0 ? daysPast : null;
+
+      // Stage still reflects the real billing lifecycle (raw status / end_date),
+      // independent of the computed 90-day column above.
       const hasActiveRecup = recupProfiles.some(p => p.status === "active");
-      const ended = !hasActiveRecup && recupEndDate && recupEndDate < today;
-
-      const daysExpired = ended ? Math.max(0, differenceInDays(today, recupEndDate)) : null;
+      const rawEndStrs = recupProfiles.map(p => p.end_date).filter(Boolean).sort();
+      const rawEndDate = rawEndStrs.length ? toDate(rawEndStrs[rawEndStrs.length - 1]) : null;
+      const ended = !hasActiveRecup && rawEndDate && rawEndDate < today;
       const stage = ended ? "Ended" : hasActiveRecup ? "Active" : "Pending";
 
       rows.push({
@@ -298,16 +316,24 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
     () => allRows.filter(row =>
       isActiveResident(row.resident) &&
       isCharityProfile(row.profile) &&
+      isProfileActive(row.profile) &&        // exclude ended/converted charity profiles
       row.resident.income_setup_status !== "complete"
     ),
     [allRows],
   );
   const charityPendingCount = charityRows.length;
 
-  // Main table roster honors the "Show inactive / ended" toggle via the resident
-  // lifecycle. The two worklist chips are computed independently and always shown.
+  // Main table roster honors the "Show inactive / ended" toggle two ways: via the
+  // resident lifecycle AND via the per-payer profile-active rule. When the toggle
+  // is OFF, a resident's row for a given payer is hidden if that profile has ended
+  // (billing_active false, status 'inactive', or end_date past). When ON, ended /
+  // inactive profiles are shown too. The two worklist chips are computed
+  // independently and always shown.
   const rosterRows = useMemo(
-    () => allRows.filter(row => includeResidentInTable(row.resident)),
+    () => allRows.filter(row =>
+      includeResidentInTable(row.resident) &&
+      (showInactive || isProfileActive(row.profile))
+    ),
     [allRows, showInactive],
   );
 
