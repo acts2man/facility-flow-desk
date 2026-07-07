@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { ictBankMemo } from "@/lib/ictBankMemo";
+import { ictBankMemo, ictBankMemoMeta } from "@/lib/ictBankMemo";
 
 describe("ictBankMemo — prefix mapping", () => {
   it('"Paid into wrong bank account" → MC MISAPPLIED', () => {
@@ -152,5 +152,43 @@ describe("ictBankMemo — multi-resident (group) branch", () => {
       residentCount: 1,
     });
     expect(memo).toBe("MC MISAPPLIED - SMITH #13");
+  });
+});
+
+describe("ictBankMemoMeta", () => {
+  it("returns { text, wasTruncated:false } for a memo that fits", () => {
+    const meta = ictBankMemoMeta({ reasonLabel: "Paid into wrong bank account", lastName: "Smith", homeNumber: 13 });
+    expect(meta).toEqual({ text: "MC MISAPPLIED - SMITH #13", wasTruncated: false });
+  });
+
+  it("returns wasTruncated:true (text still ≤35) when an over-length reference is cut", () => {
+    const meta = ictBankMemoMeta({
+      reasonLabel: "Paid into wrong bank account",
+      groupReference: "CORRECTIVE-BATCH-2026-07",
+      residentCount: 5,
+    });
+    expect(meta.wasTruncated).toBe(true);
+    expect(meta.text).toBe("MC MISAPPLIED - CORRECTIVE-BATCH-20");
+    expect(meta.text.length).toBeLessThanOrEqual(35);
+  });
+
+  it("matches ictBankMemo()'s string for the same args", () => {
+    const args = { reasonLabel: "Internal deposit error (our mistake)", lastName: "Jones", homeNumber: 7 };
+    expect(ictBankMemoMeta(args).text).toBe(ictBankMemo(args));
+  });
+
+  it("returns { text:null, wasTruncated:false } when no memo applies", () => {
+    expect(ictBankMemoMeta({ reasonLabel: "Consulting Fees", lastName: "Smith" }))
+      .toEqual({ text: null, wasTruncated: false });
+  });
+
+  it("the default multi-mode reference 'ICT <date>' fits without truncation", () => {
+    // "MC MISAPPLIED - " (16) + "ICT 2026-07-07" (14) = 30 ≤ 35.
+    const meta = ictBankMemoMeta({
+      reasonLabel: "Paid into wrong bank account",
+      groupReference: "ICT 2026-07-07",
+      residentCount: 3,
+    });
+    expect(meta).toEqual({ text: "MC MISAPPLIED - ICT 2026-07-07", wasTruncated: false });
   });
 });

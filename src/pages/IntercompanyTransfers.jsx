@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Badge } from "@/components/ui/badge";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription,
 } from "@/components/ui/dialog";
@@ -13,7 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
-import { ArrowLeftRight, Download, Loader2, CheckCircle2, XCircle, Plus, Truck, Pencil } from "lucide-react";
+import { ArrowLeftRight, Download, Loader2, CheckCircle2, XCircle, Plus, Truck, Pencil, Layers, ChevronDown, ChevronRight } from "lucide-react";
 import { confirmIntercompanyTransfer, cancelIntercompanyTransfer, markIntercompanyTransferInTransit } from "@/lib/intercompanyTransfer";
 import { invoiceBalanceCap, isTransferOverCap } from "@/lib/intercompanyTransferCap";
 import { exportCSV } from "@/lib/reportExporters";
@@ -45,6 +46,8 @@ export default function IntercompanyTransfers() {
   // Balance-drift block — set when a pre-confirm re-fetch shows the ICT amount
   // now exceeds the target invoice's current balance. Blocking (no proceed).
   const [driftBlock, setDriftBlock] = useState(null); // { ict, amount, balance, number }
+  // Partial-failure message from a group confirm (which line stopped the loop).
+  const [groupConfirmError, setGroupConfirmError] = useState(null);
 
   const { data: transfers = [], isLoading } = useQuery({
     queryKey: ["intercompany-transfers"],
@@ -121,6 +124,47 @@ export default function IntercompanyTransfers() {
   const confirmed = useMemo(() => transfers.filter(t => t.status === "confirmed"), [transfers]);
   const canceled = useMemo(() => transfers.filter(t => t.status === "canceled"), [transfers]);
 
+  // Group pending transfers by check_group_id. A non-null shared id collapses its
+  // lines into ONE group (rendered as a card with a one-click "Confirm group");
+  // null-id transfers render as individual rows EXACTLY as before (no regression).
+  // Group order follows first appearance; lines keep list order (newest-first).
+  const pendingGroups = useMemo(() => {
+    const byGid = new Map();
+    const singles = [];
+    for (const t of pending) {
+      if (t.check_group_id) {
+        if (!byGid.has(t.check_group_id)) byGid.set(t.check_group_id, { gid: t.check_group_id, lines: [] });
+        byGid.get(t.check_group_id).lines.push(t);
+      } else {
+        singles.push(t);
+      }
+    }
+    return { groups: [...byGid.values()], singles };
+  }, [pending]);
+
+  // Invoice numbers for the grouped lines only (bounded, usually a handful) —
+  // the transfer row carries invoice_id, not the human number. Per-id filter is
+  // the adapter-safe read; Promise.all keeps it to one query hook.
+  const groupedInvoiceIds = useMemo(() => {
+    const s = new Set();
+    for (const g of pendingGroups.groups) for (const t of g.lines) if (t.invoice_id) s.add(t.invoice_id);
+    return [...s].sort();
+  }, [pendingGroups]);
+  const { data: groupInvoices = [] } = useQuery({
+    queryKey: ["ict-group-invoice-numbers", groupedInvoiceIds.join(",")],
+    queryFn: async () => {
+      const rows = await Promise.all(groupedInvoiceIds.map(id => base44.entities.AccountingInvoice.filter({ id })));
+      return rows.flat().filter(Boolean);
+    },
+    enabled: groupedInvoiceIds.length > 0,
+    staleTime: 30000,
+  });
+  const invoiceNumberById = useMemo(() => {
+    const m = {};
+    for (const inv of groupInvoices) m[inv.id] = inv.number;
+    return (id) => (id ? (m[id] || null) : null);
+  }, [groupInvoices]);
+
   const invalidateAll = (residentId) => {
     qc.invalidateQueries({ queryKey: ["intercompany-transfers"] });
     qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
@@ -195,6 +239,48 @@ export default function IntercompanyTransfers() {
     onError: (err) => toast({ title: "Mark failed", description: err.message, variant: "destructive" }),
   });
 
+  // Confirm every line in a group sequentially, REUSING the shipped per-line
+  // confirmIntercompanyTransfer (which stamps the shared check_group_id onto each
+  // payment and runs the service-side balance-drift guard). NOT atomic — on the
+  // first failure we STOP and report which lines confirmed vs which failed;
+  // confirmed lines stay confirmed, the rest remain pending. No new confirm RPC.
+  const confirmGroupMutation = useMutation({
+    mutationFn: async (group) => {
+      const label = (t) => `${residentName(t.resident_id)} (${fmt(t.amount)})`;
+      const confirmed = [];
+      for (const t of group.lines) {
+        // Defensive: skip a line already confirmed (e.g. re-running after a fix).
+        if (t.status === "confirmed" || t.confirmed_payment_id) { confirmed.push(t); continue; }
+        try {
+          await confirmIntercompanyTransfer({ ict: t });
+          confirmed.push(t);
+        } catch (err) {
+          const e = new Error(
+            `Confirmed ${confirmed.length} of ${group.lines.length}: ${confirmed.map(label).join(", ") || "none"}. `
+            + `STOPPED on ${label(t)}: ${err?.message || "unknown error"}. `
+            + `Remaining lines were NOT confirmed. Confirmed lines stay confirmed — fix or cancel the failed line, then Confirm group again.`
+          );
+          throw e;
+        }
+      }
+      return { group, confirmedCount: confirmed.length };
+    },
+    onMutate: () => setGroupConfirmError(null),
+    onSuccess: (res, group) => {
+      [...new Set(group.lines.map(t => t.resident_id))].forEach(rid => invalidateAll(rid));
+      toast({
+        title: "Group confirmed",
+        description: `${res.confirmedCount} transfer${res.confirmedCount === 1 ? "" : "s"} confirmed; the payments share one group id for single-card reconciliation.`,
+      });
+    },
+    onError: (err, group) => {
+      // Some lines may have confirmed before the stop — refresh every resident.
+      [...new Set((group?.lines || []).map(t => t.resident_id))].forEach(rid => invalidateAll(rid));
+      setGroupConfirmError(err.message);
+      toast({ title: "Group confirm stopped", description: err.message, variant: "destructive" });
+    },
+  });
+
   const handleExport = () => {
     exportCSV({
       filename: `intercompany-transfers-confirmed-${format(new Date(), "yyyy-MM-dd")}`,
@@ -241,54 +327,91 @@ export default function IntercompanyTransfers() {
               ) : pending.length === 0 ? (
                 <p className="text-sm text-muted-foreground py-6 text-center">No pending transfers.</p>
               ) : (
-                <Table className={compactCols}>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>From → To</TableHead>
-                      <TableHead>Resident</TableHead>
-                      <TableHead>Amount</TableHead>
-                      <TableHead>Expected By</TableHead>
-                      <TableHead>Reference</TableHead>
-                      <TableHead>Created by</TableHead>
-                      <TableHead className="text-right">Actions</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {pending.map(t => {
-                      const busy = (confirmMutation.isPending && confirmMutation.variables?.id === t.id) ||
-                        (cancelMutation.isPending && cancelMutation.variables?.ict?.id === t.id) ||
-                        (markMutation.isPending && markMutation.variables?.ict?.id === t.id);
-                      return (
-                        <TableRow key={t.id}>
-                          <TableCell className="text-sm whitespace-nowrap">
-                            <span className="font-medium">{llcWithAccount(t.from_llc_id, t.from_bank_account_id)}</span>
-                            <span className="text-muted-foreground"> → </span>
-                            <span className="font-medium">{llcWithAccount(t.to_llc_id, t.to_bank_account_id)}</span>
-                          </TableCell>
-                          <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
-                          <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
-                          <TableCell className="text-sm">{fmtDate(t.expected_by)}</TableCell>
-                          <TableCell className={refCell} title={t.reference || ""}>{t.reference || "—"}</TableCell>
-                          <TableCell className="text-sm whitespace-nowrap">{createdByName(t.created_by_email)}</TableCell>
-                          <TableCell className="text-right">
-                            <PendingRowActions
-                              busy={busy}
-                              confirming={busy && confirmMutation.variables?.id === t.id}
-                              onConfirm={() => confirmMutation.mutate(t)}
-                              onMark={() => {
-                                setMarkTarget(t);
-                                setStartedDate(format(new Date(), "yyyy-MM-dd"));
-                                setExpectedHit(t.expected_by || "");
-                              }}
-                              onEdit={() => setEditTarget(t)}
-                              onCancel={() => { setCancelTarget(t); setCancelReason(""); }}
-                            />
-                          </TableCell>
+                <div className="space-y-4">
+                  {/* Partial group-confirm result (which line stopped the loop). */}
+                  {groupConfirmError && (
+                    <div className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700 flex items-start justify-between gap-3">
+                      <div>
+                        <p className="font-medium">Group confirm stopped — remaining lines were not confirmed.</p>
+                        <p className="text-xs mt-0.5">{groupConfirmError}</p>
+                      </div>
+                      <Button variant="ghost" size="icon" className="h-6 w-6 shrink-0" onClick={() => setGroupConfirmError(null)}>
+                        <XCircle className="w-4 h-4" />
+                      </Button>
+                    </div>
+                  )}
+
+                  {/* Grouped transfers (shared check_group_id) → one card each. */}
+                  {pendingGroups.groups.length > 0 && (
+                    <div className="space-y-3">
+                      {pendingGroups.groups.map(g => (
+                        <PendingGroupCard
+                          key={g.gid}
+                          group={g}
+                          llcWithAccount={llcWithAccount}
+                          residentName={residentName}
+                          invoiceNumber={invoiceNumberById}
+                          confirming={confirmGroupMutation.isPending && confirmGroupMutation.variables?.gid === g.gid}
+                          onConfirmGroup={(grp) => confirmGroupMutation.mutate(grp)}
+                          onCancelLine={(t) => { setCancelTarget(t); setCancelReason(""); }}
+                          cancelBusyId={cancelMutation.isPending ? cancelMutation.variables?.ict?.id : null}
+                        />
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Ungrouped transfers (check_group_id null) — individual rows, unchanged. */}
+                  {pendingGroups.singles.length > 0 && (
+                    <Table className={compactCols}>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>From → To</TableHead>
+                          <TableHead>Resident</TableHead>
+                          <TableHead>Amount</TableHead>
+                          <TableHead>Expected By</TableHead>
+                          <TableHead>Reference</TableHead>
+                          <TableHead>Created by</TableHead>
+                          <TableHead className="text-right">Actions</TableHead>
                         </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
+                      </TableHeader>
+                      <TableBody>
+                        {pendingGroups.singles.map(t => {
+                          const busy = (confirmMutation.isPending && confirmMutation.variables?.id === t.id) ||
+                            (cancelMutation.isPending && cancelMutation.variables?.ict?.id === t.id) ||
+                            (markMutation.isPending && markMutation.variables?.ict?.id === t.id);
+                          return (
+                            <TableRow key={t.id}>
+                              <TableCell className="text-sm whitespace-nowrap">
+                                <span className="font-medium">{llcWithAccount(t.from_llc_id, t.from_bank_account_id)}</span>
+                                <span className="text-muted-foreground"> → </span>
+                                <span className="font-medium">{llcWithAccount(t.to_llc_id, t.to_bank_account_id)}</span>
+                              </TableCell>
+                              <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
+                              <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
+                              <TableCell className="text-sm">{fmtDate(t.expected_by)}</TableCell>
+                              <TableCell className={refCell} title={t.reference || ""}>{t.reference || "—"}</TableCell>
+                              <TableCell className="text-sm whitespace-nowrap">{createdByName(t.created_by_email)}</TableCell>
+                              <TableCell className="text-right">
+                                <PendingRowActions
+                                  busy={busy}
+                                  confirming={busy && confirmMutation.variables?.id === t.id}
+                                  onConfirm={() => confirmMutation.mutate(t)}
+                                  onMark={() => {
+                                    setMarkTarget(t);
+                                    setStartedDate(format(new Date(), "yyyy-MM-dd"));
+                                    setExpectedHit(t.expected_by || "");
+                                  }}
+                                  onEdit={() => setEditTarget(t)}
+                                  onCancel={() => { setCancelTarget(t); setCancelReason(""); }}
+                                />
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
+                      </TableBody>
+                    </Table>
+                  )}
+                </div>
               )}
             </CardContent>
           </Card>
@@ -627,5 +750,82 @@ function ConfirmCancelRowActions({ busy, confirming, onConfirm, onCancel }) {
       <span className="mx-1 h-4 w-px bg-border" aria-hidden="true" />
       <CancelIconButton busy={busy} onCancel={onCancel} />
     </div>
+  );
+}
+
+// ── Grouped pending card (Part B) ─────────────────────────────────────────────
+// One physical check → several pending ICTs sharing a check_group_id. This card
+// summarizes the group (shared reference, from→to, total, count), expands to its
+// lines, and offers a one-click "Confirm group" that loops each line through the
+// SAME per-line confirm mutation as an individual row (partial-failure aware,
+// handled by the parent). Each expanded line keeps a per-line cancel so the
+// operator can drop a bad line before confirming.
+function PendingGroupCard({ group, llcWithAccount, residentName, invoiceNumber, confirming, onConfirmGroup, onCancelLine, cancelBusyId }) {
+  const [open, setOpen] = useState(false);
+  const first = group.lines[0] || {};
+  const total = group.lines.reduce((s, t) => s + Number(t.amount || 0), 0);
+  const n = group.lines.length;
+  return (
+    <Card>
+      <CardContent className="p-3">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <Layers className="w-4 h-4 text-indigo-600 shrink-0" />
+              <span className="text-sm font-medium truncate">{first.reference || "Check group"}</span>
+              <Badge variant="secondary" className="shrink-0">{n} invoice{n === 1 ? "" : "s"}</Badge>
+            </div>
+            <div className="text-xs text-muted-foreground mt-1">
+              <span className="font-medium text-foreground">{llcWithAccount(first.from_llc_id, first.from_bank_account_id)}</span>
+              <span> → </span>
+              <span className="font-medium text-foreground">{llcWithAccount(first.to_llc_id, first.to_bank_account_id)}</span>
+              <span> · {fmt(total)}</span>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button variant="ghost" size="sm" className="h-8 px-2 gap-1 text-muted-foreground" onClick={() => setOpen(o => !o)}>
+              {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+              {open ? "Hide" : "Show"} {n}
+            </Button>
+            <Button
+              className="h-8 bg-indigo-600 hover:bg-indigo-700 text-white"
+              disabled={confirming}
+              onClick={() => onConfirmGroup(group)}
+            >
+              {confirming ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5 mr-1.5" />}
+              Confirm group ({n})
+            </Button>
+          </div>
+        </div>
+
+        {open && (
+          <div className="mt-3 border-t pt-3 space-y-1.5">
+            {group.lines.map(t => {
+              const num = invoiceNumber(t.invoice_id);
+              return (
+                <div key={t.id} className="flex items-center justify-between gap-2">
+                  <div className="min-w-0 text-sm">
+                    <span className="font-medium">{residentName(t.resident_id)}</span>
+                    <span className="text-muted-foreground"> · #{num || "—"}</span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-sm font-semibold">{fmt(t.amount)}</span>
+                    <Button
+                      variant="ghost" size="icon"
+                      className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                      title="Cancel this line (releases its invoice hold)"
+                      disabled={confirming || cancelBusyId === t.id}
+                      onClick={() => onCancelLine(t)}
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }
