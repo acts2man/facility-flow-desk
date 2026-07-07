@@ -145,6 +145,7 @@ const ID_FIELD_RENDERERS = {
  *
  *   "open"                            → "open"
  *   "open → paid"                     → "open → paid"   (idempotent)
+ *   { old: "open",    new: "paid" }   → "open → paid"
  *   { before: "open", after: "paid" } → "open → paid"
  *   { from: "open",   to: "paid" }    → "open → paid"
  *   null                              → "(null)"
@@ -158,6 +159,12 @@ export function formatChangeValue(value) {
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   if (typeof value === "string") return value;
   if (typeof value === "object") {
+    // {old, new} — the shape the universal audit_log recorder writes for updates.
+    if ("old" in value || "new" in value) {
+      const a = "old" in value ? formatChangeValue(value.old) : "(none)";
+      const b = "new" in value ? formatChangeValue(value.new) : "(none)";
+      return `${a} → ${b}`;
+    }
     // {before, after} or {from, to}
     if ("before" in value || "after" in value) {
       const a = "before" in value ? formatChangeValue(value.before) : "(none)";

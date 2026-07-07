@@ -21,7 +21,7 @@ import {
   UserCheck, Home, ArrowLeftRight, ArrowDownToLine, Shield, LinkIcon, Zap,
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
-  GraduationCap,
+  GraduationCap, History,
 } from "lucide-react";
 import { canAccess, canAccessSecurity } from "@/lib/permissions";
 
@@ -174,6 +174,12 @@ export const ALL_NAV_ITEMS = [
   { group: "System Settings", label: "Workflows",           path: "/WorkflowBuilder",        icon: Zap },
   { group: "System Settings", label: "Integrations",        path: "/AccountingIntegrations", icon: LinkIcon },
   { group: "System Settings", label: "Audit Logs",          path: "/AccountingAuditLog",     icon: FileText },
+  // Universal Audit Log viewer (Phase 4). Gated to the four-role audit tier via
+  // the AUDIT_LOG_PATHS block gate in permissions.canAccess, so this item shows
+  // ONLY for executive_director / app_manager / compliance_manager here (and for
+  // it_department via the security-sidebar injection in buildNavGroups). Distinct
+  // from "Audit Logs" above (/AccountingAuditLog = accounting-only trail).
+  { group: "System Settings", label: "Audit Log",           path: "/audit-log",              icon: History },
   // SLA Rules nav entry hidden until /SLAManagement page is built out (currently a stub).
   // { group: "System Settings", label: "SLA Rules",           path: "/SLAManagement",          icon: AlertTriangle },
   { group: "System Settings", label: "Dunning Templates",   path: "/DunningTemplates",       icon: FileText },
@@ -264,11 +270,21 @@ function buildSecurityGroup() {
   return { label: "Security", items: SECURITY_NAV_ITEMS.map(item => ({ ...item, built: true })) };
 }
 
+// Universal Audit Log viewer nav item. Placed in ALL_NAV_ITEMS (covers
+// executive_director / app_manager / compliance_manager) AND injected into
+// it_department's security sidebar below (it_department is not a blanket role and
+// never sees ALL_NAV_ITEMS). It is deliberately NOT in SECURITY_NAV_ITEMS, so
+// exec / app_manager — who render ALL_NAV_ITEMS plus the appended security group
+// — see it exactly once.
+const AUDIT_LOG_NAV_ITEM = { group: "Security", label: "Audit Log", path: "/audit-log", icon: History };
+
 export function buildNavGroups(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
   // it_department gets a security-focused sidebar + their own Communications group.
   if (functionalRole === "it_department") {
+    const security = buildSecurityGroup();
+    security.items.push({ ...AUDIT_LOG_NAV_ITEM, built: true });
     return [
-      buildSecurityGroup(),
+      security,
       { label: "Communications", items: IT_COMMUNICATIONS_NAV_ITEMS.map(item => ({ ...item, built: true })) },
     ];
   }

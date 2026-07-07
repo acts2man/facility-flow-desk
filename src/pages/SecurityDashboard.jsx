@@ -897,7 +897,7 @@ export default function SecurityDashboard() {
               iconColor="blue"
               title="Investigation Console"
               description="Cross-entity audit search · break-glass PHI access"
-              onClick={() => navigate("/data-audit")}
+              onClick={() => navigate("/audit-log")}
             />
             <ActionCard
               icon={Users}

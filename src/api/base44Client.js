@@ -737,6 +737,30 @@ const FUNCTION_ROUTES = {
     rpc: 'list_all_users',
     args: () => ({}),
   },
+
+  // list_audit_log(p_date_from timestamptz, p_date_to timestamptz, p_actor text,
+  //   p_resident_id uuid, p_entity_type text, p_action text, p_source text,
+  //   p_search text, p_limit int default 50, p_offset int default 0) returns jsonb
+  //   { total_count, rows: [...] }. SECURITY INVOKER — RLS (_can_read_audit_log)
+  //   restricts reads to executive_director / app_manager / it_department /
+  //   compliance_manager. Powers the Audit Log Viewer (/audit-log); read-only.
+  //   The invoke wrapper returns { data: <jsonb> } so the page reads
+  //   res.data.total_count / res.data.rows. Empty filters pass through as null.
+  listAuditLog: {
+    rpc: 'list_audit_log',
+    args: (p = {}) => ({
+      p_date_from: p.date_from ?? null,
+      p_date_to: p.date_to ?? null,
+      p_actor: p.actor ?? null,
+      p_resident_id: p.resident_id ?? null,
+      p_entity_type: p.entity_type ?? null,
+      p_action: p.action ?? null,
+      p_source: p.source ?? null,
+      p_search: p.search ?? null,
+      p_limit: p.limit ?? 50,
+      p_offset: p.offset ?? 0,
+    }),
+  },
   // list_internal_chat_users() returns { users: [...] } as jsonb; no role gate,
   // so internal chat works for every authenticated user. Read as res.data.users.
   listInternalChatUsers: { rpc: 'list_internal_chat_users', args: () => ({}) },
