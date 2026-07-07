@@ -93,3 +93,64 @@ describe("ictBankMemo — 35-char cap", () => {
     expect(/\s$/.test(memo)).toBe(false);
   });
 });
+
+describe("ictBankMemo — multi-resident (group) branch", () => {
+  it("uses the group reference when residentCount > 1 (no last name, no home #)", () => {
+    const memo = ictBankMemo({
+      reasonLabel: "Paid into wrong bank account",
+      groupReference: "Check 5567",
+      residentCount: 3,
+    });
+    expect(memo).toBe("MC MISAPPLIED - CHECK 5567");
+  });
+
+  it("falls to the group branch when there is no last name, even at residentCount 1", () => {
+    const memo = ictBankMemo({
+      reasonLabel: "Internal deposit error (our mistake)",
+      lastName: "",
+      groupReference: "grp-abc",
+      residentCount: 1,
+    });
+    expect(memo).toBe("INTERNAL ERR - GRP-ABC");
+  });
+
+  it("returns null in the group branch when the group reference is empty", () => {
+    expect(ictBankMemo({
+      reasonLabel: "Paid into wrong bank account",
+      groupReference: "   ",
+      residentCount: 4,
+    })).toBeNull();
+  });
+
+  it("returns null in the group branch when the reason maps to no prefix", () => {
+    expect(ictBankMemo({
+      reasonLabel: "Consulting Fees",
+      groupReference: "Check 5567",
+      residentCount: 3,
+    })).toBeNull();
+  });
+
+  it("truncates ONLY the group reference to stay ≤35 chars", () => {
+    // head "MC MISAPPLIED - " is 16 chars → 19-char budget for the middle.
+    const memo = ictBankMemo({
+      reasonLabel: "Paid into wrong bank account",
+      groupReference: "CORRECTIVE-BATCH-2026-07",
+      residentCount: 5,
+    });
+    expect(memo.length).toBeLessThanOrEqual(35);
+    expect(memo.startsWith("MC MISAPPLIED - ")).toBe(true);
+    expect(memo).toBe("MC MISAPPLIED - CORRECTIVE-BATCH-20");
+    expect(memo).toHaveLength(35);
+  });
+
+  it("prefers the single branch (last name + home #) at residentCount 1 with a last name", () => {
+    const memo = ictBankMemo({
+      reasonLabel: "Paid into wrong bank account",
+      lastName: "Smith",
+      homeNumber: 13,
+      groupReference: "ignored when single",
+      residentCount: 1,
+    });
+    expect(memo).toBe("MC MISAPPLIED - SMITH #13");
+  });
+});
