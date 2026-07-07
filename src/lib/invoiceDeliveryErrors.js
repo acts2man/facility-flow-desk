@@ -61,9 +61,16 @@ export function friendlyDeliveryError(err) {
     return FRIENDLY.EMAIL;
   }
 
-  // Email service / provider failures (Resend, SMTP, generic 4xx/5xx)
+  // Email service / provider failures (Resend, SMTP, generic 4xx/5xx).
+  // Match only GENUINE Resend provider markers — "resend error"/"resend key"
+  // (the strings send-invoices actually emits) or the provider domain — never a
+  // bare "resend" substring, which also appears in unrelated identifiers like the
+  // "resendInvoice" strangler-route error and would misclassify a config/routing
+  // failure as an email-service failure.
   if (
-    msg.includes("resend") ||
+    msg.includes("resend error") ||
+    msg.includes("resend key") ||
+    msg.includes("resend.com") ||
     msg.includes("rate limit") ||
     msg.includes("rate_limit") ||
     msg.includes("smtp") ||
