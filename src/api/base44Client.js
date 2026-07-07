@@ -618,6 +618,50 @@ const FUNCTION_ROUTES = {
     }),
   },
 
+  // Invoice send / resend. The app's "Send Now" and "Resend"/"Retry" buttons
+  // (InvoiceDeliveryActions, QueuedInvoiceFlush, ReportResultsTable) call
+  // invoke("resendInvoice", { invoice_id, sendNow }). The live sender is the
+  // `send-invoices` EDGE function — it builds the PDF via render-invoice-pdf on
+  // the fly (no pre-existing pdf_url required) and sends through Resend. That
+  // function has no dispatcher route of its own because it also runs on a
+  // schedule; resendInvoice is the on-demand port. Routed as `fn` (not a plain
+  // `edge`) because the two modes hit different backends:
+  //   sendNow:true  → immediate REAL send of this one invoice. Per the
+  //     send-invoices input contract, { invoice_id, force_real:true } targets a
+  //     single id and turns OFF the sandbox for it (a force_real sweep with no id
+  //     is refused server-side). It returns { ok, sent, failed, results:[{ number,
+  //     status, error?, resend_id? }] }; we normalize that to the { success, error }
+  //     shape the call sites read (res.data.success / res.data.error).
+  //   sendNow:false → reschedule for the scheduled sweep. The sweep selects
+  //     delivery_status='queued' with a due scheduled_send_at (<= now), so we set
+  //     exactly those columns; ~+15 min matches the "rescheduled for 15 minutes"
+  //     toast. Mirrors the direct-entity-update pattern in handleCancel.
+  resendInvoice: {
+    fn: async (p = {}) => {
+      if (!p.invoice_id) throw new Error('resendInvoice: invoice_id required');
+      if (p.sendNow) {
+        const { data, error } = await supabase.functions.invoke('send-invoices', {
+          body: { invoice_id: p.invoice_id, force_real: true },
+        });
+        if (error) throw error;
+        const result = Array.isArray(data?.results) ? data.results[0] : null;
+        if (data?.ok && (data.sent ?? 0) >= 1) {
+          return { success: true, resend_id: result?.resend_id ?? null };
+        }
+        return {
+          success: false,
+          error: result?.error || result?.status || data?.error || 'send failed',
+        };
+      }
+      const scheduled_send_at = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+      await supabaseEntities.AccountingInvoice.update(p.invoice_id, {
+        delivery_status: 'queued',
+        scheduled_send_at,
+      });
+      return { success: true, scheduled_send_at };
+    },
+  },
+
   // ── Resident-notes follow-up actions ──────────────────────────────────────
   // These RPCs return jsonb; business outcomes come back INSIDE the result as
   // { error: '...' } (e.g. manager_approval_required / max_snoozes) or as data
