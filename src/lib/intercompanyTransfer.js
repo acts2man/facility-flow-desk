@@ -54,7 +54,7 @@ async function fetchOne(entity, id) {
  */
 export async function createIntercompanyTransfer({
   fromLlcId, toLlcId, residentId, invoice, amount, expectedBy, reference, reason, reasonId,
-  fromBankAccountId, toBankAccountId,
+  fromBankAccountId, toBankAccountId, checkGroupId,
 }) {
   if (!invoice?.id) throw new Error("A target invoice is required.");
   if (!toLlcId) throw new Error("A receiving (to) LLC is required.");
@@ -88,6 +88,12 @@ export async function createIntercompanyTransfer({
     reason_id: reasonId || null,
     from_bank_account_id: fromBankAccountId || null,
     to_bank_account_id: toBankAccountId || null,
+    // Nullable grouping key: sibling ICTs from ONE physical check share a
+    // check_group_id so the payments they mint at confirm collapse into a single
+    // bank-reconciliation card. Real passthrough column (intercompany_transfer is
+    // not in the adapter's ENTITY_FIELD_MAP, so arbitrary columns write as-is).
+    // No UI sets this yet; defaults null → today's lone-card behavior is unchanged.
+    check_group_id: checkGroupId || null,
     status: "pending",
     payment_method: "intercompany",
     created_by_email: user?.email,
@@ -133,7 +139,7 @@ export async function createIntercompanyTransfer({
  */
 export async function updateIntercompanyTransfer({
   ict, fromLlcId, toLlcId, invoice, amount, expectedBy, reference, reason, reasonId, paymentMethod,
-  fromBankAccountId, toBankAccountId, actor,
+  fromBankAccountId, toBankAccountId, actor, checkGroupId,
 }) {
   const fresh = await fetchOne("IntercompanyTransfer", ict?.id);
   if (!fresh) throw new Error("Intercompany transfer not found.");
@@ -177,6 +183,11 @@ export async function updateIntercompanyTransfer({
     from_bank_account_id: fromBankAccountId || null,
     to_bank_account_id: toBankAccountId || null,
     payment_method: paymentMethod || fresh.payment_method || "intercompany",
+    // Passthrough grouping key. Only write it when the caller explicitly supplies
+    // one; otherwise preserve the existing value (mirrors payment_method's
+    // default-to-existing rule) so an ordinary edit can never wipe a check_group_id
+    // that was set at create. No dialog passes this yet.
+    check_group_id: checkGroupId !== undefined ? (checkGroupId || null) : (fresh.check_group_id ?? null),
   });
 
   // (2) Move / re-sync the collections hold. Wrapped — the hold is recoverable
@@ -342,6 +353,12 @@ export async function confirmIntercompanyTransfer({ ict }) {
     payment_date: today,
     method: "intercompany",
     reference_number: fresh.reference || undefined,
+    // Carry the transfer's grouping key onto the payment (mirrors the
+    // check-posting convention: check_group_id || undefined). Sibling ICTs from
+    // one physical check share a check_group_id, so their confirmed payments
+    // collapse into a single bank-reconciliation card. Null/absent → lone card,
+    // exactly as today. `fresh` is a full-row select("*"), so this is populated.
+    check_group_id: fresh.check_group_id || undefined,
     status: "completed",
     posted_by_email: user?.email,
     notes: `Intercompany transfer ${fresh.from_llc_id || "?"} → ${fresh.to_llc_id}${fresh.reference ? ` (Ref: ${fresh.reference})` : ""}.`,
