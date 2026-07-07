@@ -44,18 +44,31 @@ export function buildInvoicePdfBase64({ invoice, facility, billingEntity, reside
   const billingEntityDisplayName = billingEntity?.display_name || "";
   const cleanDisplayFacilityName = formatFacilityDisplayName(facilityName);
 
-  // Bed-lease detection uses facility_type from the facility record (the clean
-  // detector) — never inferred from the facility name. Bed-lease homes (LLC-0013)
-  // bill under the Sacramento Senior Care umbrella, so the letterhead shows the
-  // billing entity, not the physical home. The physical home still appears on the
-  // line-item description, so the home stays identifiable on the detail line.
-  const isBedLease = facility?.facility_type === "bed_lease";
-  const headerName = isBedLease
+  // Umbrella billing-identity masking covers TWO facility types, detected via
+  // facility_type from the facility record (the clean detector) — never inferred
+  // from the facility name. Both bill under the Sacramento Senior Care umbrella,
+  // so the letterhead/FROM/remit show the umbrella, not the physical home; the
+  // physical home still appears on the line-item description so it stays
+  // identifiable on the detail line. Mirrors the deployed render-invoice-pdf edge
+  // function (v25) so the in-app preview and the emailed PDF are identical:
+  //   • bed_lease      → "Sacramento Senior Care — Bed Lease"
+  //   • room_and_board → plain "Sacramento Senior Care" (no suffix)
+  const facType = facility?.facility_type || "";
+  const isBedLease = facType === "bed_lease";
+  const isRoomAndBoard = facType === "room_and_board";
+  const isUmbrella = isBedLease || isRoomAndBoard;
+  const umbrellaDisplay = isBedLease
     ? "Sacramento Senior Care — Bed Lease"
+    : isRoomAndBoard
+      ? "Sacramento Senior Care"
+      : "";
+  const headerName = isUmbrella
+    ? umbrellaDisplay
     : (cleanDisplayFacilityName || "Invoice");
-  // For bed-lease, suppress the physical home's street address. Use the billing
-  // entity's mailing address only if one exists; otherwise omit the line entirely.
-  const headerAddress = isBedLease
+  // For umbrella homes, suppress the physical home's street address. Use the
+  // billing entity's mailing address only if one exists; otherwise omit the line
+  // entirely (never fall back to the physical home's street).
+  const headerAddress = isUmbrella
     ? billingEntityMailingAddress(billingEntity)
     : facilityAddress;
   const residentName = resident
@@ -273,7 +286,12 @@ export function buildInvoicePdfBase64({ invoice, facility, billingEntity, reside
   yPos += 12;
 
   // ── Make checks payable to ────────────────────────────────────────────────
-  const payableTo = billingEntityDisplayName || cleanNameForPayable(facilityName);
+  // Remit mirrors the edge function's remitName: room_and_board is the hard
+  // literal "Sacramento Senior Care"; bed_lease keeps the billing-entity display
+  // name; everything else is the physical home's clean payable name.
+  const payableTo = isRoomAndBoard
+    ? "Sacramento Senior Care"
+    : (billingEntityDisplayName || cleanNameForPayable(facilityName));
   if (payableTo) {
     if (yPos > pageHeight - 30) {
       pdf.addPage();
