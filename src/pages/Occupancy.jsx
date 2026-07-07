@@ -12,6 +12,7 @@ import OccupancyBar from "@/components/facility/OccupancyBar";
 import { getFlagColorClass } from "@/lib/healthFlags";
 import { isASC, isILS, isKaiser, isMCRecup } from "@/lib/payerCanonical";
 import { getBedStatusColor, OCCUPIED_STATUSES } from "@/lib/bedStatusColor";
+import { countBookableOpenings } from "@/lib/bookableOpenings";
 
 // Paginated fetch-all: a bare base44.entities.X.list() returns only the first
 // page (~100 rows), so a single call silently under-counts once active
@@ -181,7 +182,10 @@ function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByB
     [activeAssignments, facilityIdByBedId, facility.id],
   );
   const total    = facilityBeds.length;
-  const vacant   = Math.max(total - occupied, 0);
+  // "Vacant" = bookable openings only: a vacant bed in an active, resident-type
+  // room. Empty caregiver/office beds are NOT openings (shared predicate).
+  const roomById = useMemo(() => new Map(rooms.map(r => [r.id, r])), [rooms]);
+  const vacant   = useMemo(() => countBookableOpenings(facilityBeds, roomById), [facilityBeds, roomById]);
   const pct      = total > 0 ? Math.round((occupied / total) * 100) : 0;
 
   const sortedRooms = useMemo(() =>
@@ -436,7 +440,11 @@ export default function Occupancy() {
     [activeAssignments, facilityIdByBedId, mainFacilityIds],
   );
   const totalBeds    = mainBeds.length;
-  const vacantBeds   = Math.max(totalBeds - occupiedBeds, 0);
+  // Summary "Vacant" = bookable openings only (vacant bed + active room +
+  // resident-type room_type). Excludes empty caregiver/office beds so the total
+  // matches the per-facility breakdown, which uses the same predicate.
+  const roomById     = useMemo(() => new Map(mainRooms.map(r => [r.id, r])), [mainRooms]);
+  const vacantBeds   = useMemo(() => countBookableOpenings(mainBeds, roomById), [mainBeds, roomById]);
   const pct          = totalBeds > 0 ? Math.round((occupiedBeds / totalBeds) * 100) : 0;
 
   const roomsByFacility = useMemo(() => {
@@ -466,10 +474,12 @@ export default function Occupancy() {
       // Occupied is assignment-driven (resolve assignment -> bed -> facility),
       // not an intersection with the facility's bed slice, so it stays correct.
       const fOccupied = activeAssignments.filter(a => facilityIdByBedId.get(a.bed_id) === f.id).length;
-      map[f.id] = { total: fBeds.length, occupied: fOccupied, vacant: Math.max(fBeds.length - fOccupied, 0) };
+      // vacant = bookable openings only, so "Homes with Vacancies Only" hides
+      // homes whose only empty beds are caregiver/office/inactive rooms.
+      map[f.id] = { total: fBeds.length, occupied: fOccupied, vacant: countBookableOpenings(fBeds, roomById) };
     }
     return map;
-  }, [mainFacilities, roomsByFacility, mainBeds, activeAssignments, facilityIdByBedId]);
+  }, [mainFacilities, roomsByFacility, mainBeds, activeAssignments, facilityIdByBedId, roomById]);
 
   const filteredFacilities = useMemo(() => {
     return sortedFacilities.filter(f => {

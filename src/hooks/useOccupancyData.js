@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
+import { countBookableOpenings } from "@/lib/bookableOpenings";
 
 // Paginated fetch-all: a bare base44.entities.X.list() returns only the first
 // page (~100 rows), so a single call silently under-counts once active
@@ -102,7 +103,11 @@ export function useOccupancyData(opts = {}) {
     [activeAssignments, filteredBedIdsSet],
   );
   const totalBeds = filteredBeds.length;
-  const vacantBeds = Math.max(totalBeds - occupiedBeds, 0);
+  // Openings ("Open Beds" on mobile) = bookable vacancies only: a vacant bed in
+  // an active, resident-type room. Empty caregiver/office/inactive-room beds do
+  // NOT count. Same predicate as the desktop Vacancy Tracker.
+  const roomById = useMemo(() => new Map(filteredRooms.map(r => [r.id, r])), [filteredRooms]);
+  const vacantBeds = useMemo(() => countBookableOpenings(filteredBeds, roomById), [filteredBeds, roomById]);
   const occupancyPct = totalBeds > 0 ? Math.round((occupiedBeds / totalBeds) * 100) : 0;
 
   const perFacility = useMemo(() => {
@@ -111,25 +116,27 @@ export function useOccupancyData(opts = {}) {
       if (!roomsByFacility.has(r.facility_id)) roomsByFacility.set(r.facility_id, []);
       roomsByFacility.get(r.facility_id).push(r.id);
     }
+    const facilityByRoom = new Map(filteredRooms.map(r => [r.id, r.facility_id]));
     const bedsByFacility = new Map();
     for (const b of filteredBeds) {
       // resolve facility via room
-      const roomFacility = filteredRooms.find(r => r.id === b.room_id)?.facility_id;
+      const roomFacility = facilityByRoom.get(b.room_id);
       if (!roomFacility) continue;
       if (!bedsByFacility.has(roomFacility)) bedsByFacility.set(roomFacility, []);
-      bedsByFacility.get(roomFacility).push(b.id);
+      bedsByFacility.get(roomFacility).push(b);
     }
     const out = filteredFacilities.map(f => {
-      const ids = bedsByFacility.get(f.id) || [];
-      const total = ids.length;
-      const idSet = new Set(ids);
+      const fBeds = bedsByFacility.get(f.id) || [];
+      const total = fBeds.length;
+      const idSet = new Set(fBeds.map(b => b.id));
       const occupied = activeAssignments.filter(a => idSet.has(a.bed_id)).length;
-      const vacant = Math.max(total - occupied, 0);
+      // vacant = bookable openings only (same predicate as summary total).
+      const vacant = countBookableOpenings(fBeds, roomById);
       const pct = total > 0 ? Math.round((occupied / total) * 100) : 0;
       return { facility: f, total, occupied, vacant, pct };
     });
     return out;
-  }, [filteredFacilities, filteredRooms, filteredBeds, activeAssignments]);
+  }, [filteredFacilities, filteredRooms, filteredBeds, activeAssignments, roomById]);
 
   const isLoading = facilitiesQ.isLoading || roomsQ.isLoading || bedsQ.isLoading || assignmentsQ.isLoading;
   const isError = facilitiesQ.isError || roomsQ.isError || bedsQ.isError || assignmentsQ.isError;
