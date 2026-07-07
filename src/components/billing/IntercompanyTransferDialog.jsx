@@ -8,11 +8,12 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/use-toast";
-import { Loader2, ArrowLeftRight, AlertCircle, Plus, Check, X, Copy } from "lucide-react";
+import { Loader2, ArrowLeftRight, AlertCircle, Plus, Check, X, Copy, Trash2, Layers } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { createIntercompanyTransfer, updateIntercompanyTransfer } from "@/lib/intercompanyTransfer";
 import { invoiceBalanceCap, isTransferOverCap, parseTransferAmount } from "@/lib/intercompanyTransferCap";
 import { ictBankMemo } from "@/lib/ictBankMemo";
+import { genCheckGroupId, needsCheckGroupId } from "@/lib/checkGroupPosting";
 
 // Reason categories are now a structured entity (intercompany_reason). The
 // picker below writes reason_id; the free-text `reason` column becomes an
@@ -56,6 +57,478 @@ function BankAccountField({ accounts, value, onChange }) {
   );
 }
 
+// Money formatter for the grouped create form.
+function fmtGroupAmount(n) {
+  return `$${Number(n || 0).toFixed(2)}`;
+}
+
+// ── Multi-invoice (grouped) create form ──────────────────────────────────────
+// CREATE-ONLY, opt-in. Builds ONE transfer group spanning multiple invoices
+// ACROSS MULTIPLE RESIDENTS, all sharing one destination LLC, one reason, one
+// reference, and one check_group_id — so the resulting payments collapse into a
+// single bank-reconciliation card. HARD RULE: one destination LLC per group,
+// enforced by construction (the line picker only offers open/overdue invoices at
+// the selected to_llc). Self-contained: it owns its own state + invoice query so
+// the single-invoice path above stays byte-unchanged when the toggle is OFF.
+function MultiInvoiceTransferForm({ llcs, accountsByLlc, activeReasons, residents, facilityMap, onCreated, onClose }) {
+  const { toast } = useToast();
+  const today = format(new Date(), "yyyy-MM-dd");
+
+  const [fromLlcId, setFromLlcId] = useState("");
+  const [toLlcId, setToLlcId] = useState("");
+  const [fromBankAccountId, setFromBankAccountId] = useState("");
+  const [toBankAccountId, setToBankAccountId] = useState("");
+  const [reasonId, setReasonId] = useState("");
+  const [reasonDetails, setReasonDetails] = useState("");
+  const [reference, setReference] = useState(`ICT GROUP ${today}`);
+  const [referenceDirty, setReferenceDirty] = useState(false);
+  const [expectedTotal, setExpectedTotal] = useState("");
+  // Each line: { invoiceId, amount } — amount kept as a string for the input.
+  const [lines, setLines] = useState([]);
+  const [addPick, setAddPick] = useState("");
+  const [memoCopied, setMemoCopied] = useState(false);
+  // Partial-failure record so the operator can see which lines were created.
+  const [partial, setPartial] = useState(null);
+
+  const fromAccounts = accountsByLlc[fromLlcId] || [];
+  const toAccounts = accountsByLlc[toLlcId] || [];
+
+  // Auto-set a side's bank account when its LLC has exactly one active account.
+  useEffect(() => {
+    if (fromAccounts.length === 1) setFromBankAccountId(prev => prev || fromAccounts[0].id);
+  }, [fromLlcId, fromAccounts]);
+  useEffect(() => {
+    if (toAccounts.length === 1) setToBankAccountId(prev => prev || toAccounts[0].id);
+  }, [toLlcId, toAccounts]);
+
+  // Default the shared reason to "Paid into wrong bank account" once reasons load.
+  useEffect(() => {
+    if (reasonId || activeReasons.length === 0) return;
+    const def = activeReasons.find(r => r.label === DEFAULT_REASON_LABEL);
+    if (def) setReasonId(def.id);
+  }, [reasonId, activeReasons]);
+
+  // Open/overdue invoices at the destination LLC, spanning ALL residents.
+  const { data: llcInvoices = [], isFetching: invoicesFetching } = useQuery({
+    queryKey: ["accounting-invoices", "by-llc", toLlcId, "ict-multi"],
+    queryFn: () => base44.entities.AccountingInvoice.filter({ llc_id: toLlcId }, "-date", 500),
+    staleTime: 30000,
+    enabled: !!toLlcId,
+  });
+  const openInvoices = useMemo(() => llcInvoices.filter(inv =>
+    ["open", "overdue"].includes(inv.status) &&
+    (inv.balance || 0) > 0 &&
+    inv.invoice_type !== "credit_memo" &&
+    inv.llc_id === toLlcId
+  ), [llcInvoices, toLlcId]);
+  const invoiceById = useMemo(() => Object.fromEntries(openInvoices.map(i => [i.id, i])), [openInvoices]);
+
+  // Switching the destination LLC invalidates every line (they belong to the old
+  // LLC's invoices) — clear them so a group can never mix destination LLCs.
+  useEffect(() => { setLines([]); setAddPick(""); setPartial(null); }, [toLlcId]);
+
+  const residentById = useMemo(() => Object.fromEntries(residents.map(r => [r.id, r])), [residents]);
+  const residentName = (rid) => {
+    const r = residentById[rid];
+    if (!r) return "Unknown resident";
+    return `${r.first_name || ""} ${r.last_name || ""}`.trim() || "Unnamed resident";
+  };
+
+  const addedIds = useMemo(() => new Set(lines.map(l => l.invoiceId)), [lines]);
+  const availableInvoices = useMemo(
+    () => openInvoices.filter(inv => !addedIds.has(inv.id)),
+    [openInvoices, addedIds]
+  );
+
+  const addLine = (invoiceId) => {
+    const inv = invoiceById[invoiceId];
+    if (!inv) return;
+    setLines(prev => [...prev, { invoiceId, amount: String(inv.balance ?? "") }]);
+    setAddPick("");
+    setPartial(null);
+  };
+  const setLineAmount = (invoiceId, amount) =>
+    setLines(prev => prev.map(l => (l.invoiceId === invoiceId ? { ...l, amount } : l)));
+  const removeLine = (invoiceId) =>
+    setLines(prev => prev.filter(l => l.invoiceId !== invoiceId));
+
+  const llcLabel = (code) => {
+    const llc = llcs.find(l => l.llc_id === code);
+    return llc ? `${llc.name}${llc.llc_id ? ` (${llc.llc_id})` : ""}` : code;
+  };
+
+  // Per-line validity, mirroring the single-path entry cap: amount > 0 and
+  // <= the invoice's CURRENT balance.
+  const lineState = (l) => {
+    const inv = invoiceById[l.invoiceId] || null;
+    const amt = parseTransferAmount(l.amount);
+    const cap = invoiceBalanceCap(inv);
+    const overCap = isTransferOverCap(l.amount, inv);
+    return { inv, amt, cap, overCap, valid: !!inv && amt > 0 && cap != null && !overCap };
+  };
+
+  const total = useMemo(
+    () => lines.reduce((s, l) => s + (parseTransferAmount(l.amount) || 0), 0),
+    [lines]
+  );
+  const expected = parseTransferAmount(expectedTotal);
+  const totalMismatch = expectedTotal.trim() !== "" && Math.abs(expected - total) >= 0.005;
+
+  const distinctResidentIds = useMemo(
+    () => [...new Set(lines.map(l => invoiceById[l.invoiceId]?.resident_id).filter(Boolean))],
+    [lines, invoiceById]
+  );
+  const distinctFacilityIds = useMemo(
+    () => [...new Set(lines.map(l => invoiceById[l.invoiceId]?.facility_id).filter(Boolean))],
+    [lines, invoiceById]
+  );
+
+  const selectedReasonLabel = useMemo(
+    () => activeReasons.find(r => r.id === reasonId)?.label || "",
+    [activeReasons, reasonId]
+  );
+
+  // Bank memo (DISPLAY ONLY). Single resident AND single facility → last name +
+  // home number; otherwise the shared reference anchors a group memo.
+  const bankMemo = useMemo(() => {
+    if (lines.length === 0) return null;
+    const singleShape = distinctResidentIds.length === 1 && distinctFacilityIds.length === 1;
+    if (singleShape) {
+      const rid = distinctResidentIds[0];
+      const fac = distinctFacilityIds[0] ? facilityMap[distinctFacilityIds[0]] : null;
+      let homeNumber = null;
+      if (fac) {
+        if (fac.home_number != null && String(fac.home_number).trim() !== "") homeNumber = fac.home_number;
+        else { const m = (fac.name || "").match(/^#(\d+)/); homeNumber = m ? m[1] : null; }
+      }
+      return ictBankMemo({
+        reasonLabel: selectedReasonLabel,
+        lastName: residentById[rid]?.last_name || "",
+        homeNumber,
+        residentCount: 1,
+      });
+    }
+    return ictBankMemo({
+      reasonLabel: selectedReasonLabel,
+      lastName: "",
+      groupReference: reference,
+      residentCount: distinctResidentIds.length,
+    });
+  }, [lines.length, distinctResidentIds, distinctFacilityIds, facilityMap, selectedReasonLabel, residentById, reference]);
+
+  const copyBankMemo = () => {
+    if (!bankMemo) return;
+    navigator.clipboard?.writeText(bankMemo);
+    setMemoCopied(true);
+    toast({ title: "Copied to clipboard" });
+    setTimeout(() => setMemoCopied(false), 1500);
+  };
+
+  const fromAccountValid = fromAccounts.length <= 1 || !!fromBankAccountId;
+  const toAccountValid = toAccounts.length <= 1 || !!toBankAccountId;
+  const allLinesValid = lines.length > 0 && lines.every(l => lineState(l).valid);
+
+  const canSubmit =
+    !!fromLlcId && !!toLlcId && fromLlcId !== toLlcId &&
+    allLinesValid &&
+    !!reasonId &&
+    reference.trim() !== "" &&
+    fromAccountValid && toAccountValid;
+
+  const saveMutation = useMutation({
+    mutationFn: async () => {
+      if (fromLlcId === toLlcId) throw new Error("The sending and receiving LLC must be different.");
+      if (lines.length === 0) throw new Error("Add at least one invoice.");
+      if (!reasonId) throw new Error("Select a reason category.");
+      if (reference.trim() === "") throw new Error("Enter a shared reference for the group.");
+      for (const l of lines) {
+        const st = lineState(l);
+        if (!st.valid) {
+          const inv = st.inv;
+          throw new Error(`Invoice #${inv?.number || "—"} amount must be greater than zero and no more than its balance ($${(st.cap ?? 0).toFixed(2)}).`);
+        }
+      }
+
+      // One shared group id for the whole check. A single-line group stays null
+      // → lone reconcile card, exactly like a normal single transfer today.
+      const gid = needsCheckGroupId({ paymentRowCount: lines.length, pniRowCount: 0 })
+        ? genCheckGroupId()
+        : null;
+
+      // Create sequentially. NOT atomic — no transactional RPC yet (deliberate
+      // follow-up). On a mid-group failure we STOP and report exactly which lines
+      // were created vs failed so the operator can delete the partial group or
+      // retry; each created transfer is independently valid and confirmable.
+      const created = [];
+      for (const l of lines) {
+        const inv = invoiceById[l.invoiceId];
+        try {
+          const res = await createIntercompanyTransfer({
+            fromLlcId,
+            toLlcId,
+            residentId: inv.resident_id,
+            invoice: inv,
+            amount: parseTransferAmount(l.amount),
+            reference,
+            reason: reasonDetails.trim(),
+            reasonId,
+            fromBankAccountId,
+            toBankAccountId,
+            checkGroupId: gid,
+          });
+          created.push({ number: inv.number, id: res?.ict?.id });
+        } catch (err) {
+          const e = new Error(
+            `Group partially created. Created: ${created.map(c => `#${c.number}`).join(", ") || "none"}. `
+            + `FAILED on invoice #${inv.number || "—"}: ${err?.message || "unknown error"}. `
+            + `Remaining lines were NOT created. Delete the created transfers on the Intercompany Transfers page, or retry the failed lines.`
+          );
+          e.created = created;
+          e.failedInvoice = inv.number;
+          throw e;
+        }
+      }
+      return { created, gid };
+    },
+    onSuccess: (res) => {
+      toast({
+        title: "Transfer group created",
+        description: `${res.created.length} transfer${res.created.length === 1 ? "" : "s"} created${res.gid ? " (grouped)" : ""} · ${llcLabel(fromLlcId)} → ${llcLabel(toLlcId)} · ${fmtGroupAmount(total)}.`,
+      });
+      onCreated?.();
+      onClose?.();
+    },
+    onError: (err) => {
+      if (err?.created) {
+        setPartial({ message: err.message, created: err.created, failedInvoice: err.failedInvoice });
+      }
+      toast({ title: "Could not create the group", description: err.message, variant: "destructive" });
+    },
+  });
+
+  return (
+    <div className="space-y-4">
+      {/* From / To LLC — shared by the whole group. */}
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <Label>From LLC (paid)</Label>
+          <Select value={fromLlcId} onValueChange={(v) => { setFromLlcId(v); setFromBankAccountId(""); }}>
+            <SelectTrigger className="mt-1.5"><SelectValue placeholder="Sending LLC..." /></SelectTrigger>
+            <SelectContent>
+              {llcs.map(l => (
+                <SelectItem key={l.id} value={l.llc_id}>{l.name}{l.llc_id ? ` (${l.llc_id})` : ""}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {fromAccounts.length > 1 && (
+            <BankAccountField accounts={fromAccounts} value={fromBankAccountId} onChange={setFromBankAccountId} />
+          )}
+        </div>
+        <div>
+          <Label>To LLC (owes)</Label>
+          <Select value={toLlcId} onValueChange={(v) => { setToLlcId(v); setToBankAccountId(""); }}>
+            <SelectTrigger className="mt-1.5"><SelectValue placeholder="Receiving LLC..." /></SelectTrigger>
+            <SelectContent>
+              {llcs.map(l => (
+                <SelectItem key={l.id} value={l.llc_id}>{l.name}{l.llc_id ? ` (${l.llc_id})` : ""}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {toAccounts.length > 1 && (
+            <BankAccountField accounts={toAccounts} value={toBankAccountId} onChange={setToBankAccountId} />
+          )}
+        </div>
+      </div>
+      {fromLlcId && toLlcId && fromLlcId === toLlcId && (
+        <p className="text-xs text-red-600 flex items-center gap-1.5">
+          <AlertCircle className="w-3.5 h-3.5" /> Sending and receiving LLC must differ.
+        </p>
+      )}
+
+      {/* Add invoice — any resident with an open/overdue invoice at the To LLC. */}
+      <div>
+        <Label>Add invoice {toLlcId ? "(open/overdue at receiving LLC — any resident)" : ""}</Label>
+        <Select value={addPick} onValueChange={addLine} disabled={!toLlcId || invoicesFetching}>
+          <SelectTrigger className="mt-1.5">
+            <SelectValue placeholder={
+              !toLlcId ? "Select the receiving LLC first..."
+                : invoicesFetching ? "Loading invoices..."
+                : availableInvoices.length === 0 ? "No more open invoices at that LLC"
+                : "Select an invoice to add..."
+            } />
+          </SelectTrigger>
+          <SelectContent>
+            {availableInvoices.map(inv => (
+              <SelectItem key={inv.id} value={inv.id}>
+                {residentName(inv.resident_id)} · {inv.number || (inv.id || "").slice(0, 8)} · ${Number(inv.balance || 0).toFixed(2)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+
+      {/* Line list */}
+      {lines.length > 0 && (
+        <div className="space-y-2">
+          {lines.map(l => {
+            const st = lineState(l);
+            const inv = st.inv;
+            return (
+              <div key={l.invoiceId} className="border rounded-md p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium truncate">{residentName(inv?.resident_id)}</div>
+                    <div className="text-xs text-muted-foreground truncate">
+                      #{inv?.number || "—"} · balance ${Number(inv?.balance || 0).toFixed(2)}
+                    </div>
+                  </div>
+                  <Button
+                    type="button" variant="ghost" size="icon"
+                    className="h-7 w-7 text-muted-foreground shrink-0"
+                    onClick={() => removeLine(l.invoiceId)}
+                    aria-label="Remove line"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </Button>
+                </div>
+                <div>
+                  <Label className="text-xs">Amount *</Label>
+                  <div className="flex items-center gap-2 mt-1">
+                    <span className="text-sm text-muted-foreground">$</span>
+                    <Input
+                      type="number" step="0.01" min="0.01"
+                      max={st.cap != null ? st.cap : undefined}
+                      value={l.amount}
+                      onChange={e => setLineAmount(l.invoiceId, e.target.value)}
+                      placeholder="0.00"
+                      className={st.overCap ? "border-red-400 focus-visible:ring-red-400 h-8" : "h-8"}
+                    />
+                  </div>
+                  {st.overCap && st.cap != null && (
+                    <p className="mt-1 text-xs text-red-600 flex items-center gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5" /> Can't exceed the invoice balance (${st.cap.toFixed(2)}).
+                    </p>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Shared reason */}
+      <div className="space-y-2">
+        <div>
+          <Label>Reason category * (shared by the group)</Label>
+          <Select value={reasonId} onValueChange={setReasonId}>
+            <SelectTrigger className="mt-1.5"><SelectValue placeholder="Select a category..." /></SelectTrigger>
+            <SelectContent>
+              {activeReasons.map(r => (
+                <SelectItem key={r.id} value={r.id}>{r.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div>
+          <Label>Details (optional)</Label>
+          <Input
+            value={reasonDetails}
+            onChange={e => setReasonDetails(e.target.value)}
+            placeholder="Details (optional)"
+            className="mt-1.5"
+          />
+        </div>
+      </div>
+
+      {/* Shared reference — the memo anchor for multi-resident groups. */}
+      <div>
+        <Label>Reference * (shared — the check/deposit reference)</Label>
+        <Input
+          value={reference}
+          onChange={e => { setReference(e.target.value); setReferenceDirty(true); }}
+          placeholder="Check / deposit reference"
+          className="mt-1.5"
+        />
+        {!referenceDirty && (
+          <p className="mt-1 text-xs text-muted-foreground">Suggested default — replace with the real check/deposit reference.</p>
+        )}
+      </div>
+
+      {/* Totals + optional expected check total */}
+      <div className="grid grid-cols-2 gap-3 items-start">
+        <div className="rounded-md border px-3 py-2 bg-muted/30">
+          <div className="text-xs text-muted-foreground">Group total ({lines.length} line{lines.length === 1 ? "" : "s"})</div>
+          <div className="text-sm font-semibold">{fmtGroupAmount(total)}</div>
+        </div>
+        <div>
+          <Label className="text-xs">Expected check total (optional)</Label>
+          <div className="flex items-center gap-2 mt-1">
+            <span className="text-sm text-muted-foreground">$</span>
+            <Input
+              type="number" step="0.01" min="0"
+              value={expectedTotal}
+              onChange={e => setExpectedTotal(e.target.value)}
+              placeholder="0.00"
+              className="h-8"
+            />
+          </div>
+          {totalMismatch && (
+            <p className="mt-1 text-xs text-amber-700 flex items-center gap-1.5">
+              <AlertCircle className="w-3.5 h-3.5" /> Lines total {fmtGroupAmount(total)}, expected {fmtGroupAmount(expected)}. (Not blocking.)
+            </p>
+          )}
+        </div>
+      </div>
+
+      {/* Bank memo — DISPLAY ONLY */}
+      {bankMemo && (
+        <div>
+          <Label>Bank memo (paste into Chase)</Label>
+          <div className="mt-1.5 flex items-center gap-2">
+            <div className="flex-1 font-mono text-sm px-3 py-2 rounded-md border bg-muted/40 select-all break-all">
+              {bankMemo}
+            </div>
+            <Button type="button" variant="outline" size="sm" className="h-9 shrink-0" onClick={copyBankMemo}>
+              {memoCopied ? <Check className="w-3.5 h-3.5 mr-1" /> : <Copy className="w-3.5 h-3.5 mr-1" />}
+              {memoCopied ? "Copied" : "Copy"}
+            </Button>
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Write this in the Chase transfer memo so reporting can trace it.
+          </p>
+        </div>
+      )}
+
+      {/* Partial-failure surface — keep the dialog open so nothing is lost. */}
+      {partial && (
+        <div className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700">
+          <p className="font-medium">Group only partially created — no remaining lines were created.</p>
+          <p className="text-xs mt-0.5">{partial.message}</p>
+        </div>
+      )}
+
+      <p className="text-xs text-muted-foreground bg-slate-50 border rounded px-3 py-2">
+        Creates one transfer per line, all sharing a reference and group id. Each is confirmed individually on the
+        Intercompany Transfers page; on confirm they mint payments that share the group id and collapse into one
+        bank-reconciliation card.
+      </p>
+
+      <DialogFooter>
+        <Button variant="outline" onClick={onClose}>Cancel</Button>
+        <Button
+          onClick={() => saveMutation.mutate()}
+          disabled={!canSubmit || saveMutation.isPending}
+          className="bg-indigo-600 hover:bg-indigo-700 text-white"
+        >
+          {saveMutation.isPending
+            ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Creating group...</>
+            : `Create group (${lines.length})`}
+        </Button>
+      </DialogFooter>
+    </div>
+  );
+}
+
 export default function IntercompanyTransferDialog({ open, onOpenChange, resident, editTarget, onCreated }) {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -88,6 +561,8 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
   const [paymentMethod, setPaymentMethod] = useState("intercompany");
   // Transient "Copied" affordance for the display-only Chase bank memo.
   const [memoCopied, setMemoCopied] = useState(false);
+  // Opt-in "this check paid multiple invoices" mode — CREATE-ONLY, OFF by default.
+  const [multiMode, setMultiMode] = useState(false);
 
   // Tracks the invoice the edit dialog opened with, so its pre-filled amount is
   // not clobbered when the invoice query resolves (mirror of referenceDirty).
@@ -134,6 +609,7 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
     setAddingReason(false);
     setNewReasonLabel("");
     setAddReasonError("");
+    setMultiMode(false); // always open in single mode
   }, [open, isEdit, editTarget, resident?.id]);
 
   const { data: llcs = [] } = useQuery({
@@ -562,10 +1038,34 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <ArrowLeftRight className="w-4 h-4 text-indigo-600" />
-            {isEdit ? "Edit Intercompany Transfer" : "New Intercompany Transfer"}
+            {isEdit ? "Edit Intercompany Transfer" : (multiMode ? "New Intercompany Transfer — Multiple Invoices" : "New Intercompany Transfer")}
           </DialogTitle>
         </DialogHeader>
 
+        {/* Opt-in multi-invoice toggle — CREATE-ONLY. OFF renders the single path
+            below, byte-unchanged; ON swaps in the grouped MultiInvoiceTransferForm. */}
+        {!isEdit && (
+          <label className="flex items-center gap-2 rounded-md border bg-slate-50 px-3 py-2 text-sm cursor-pointer">
+            <input type="checkbox" checked={multiMode} onChange={e => setMultiMode(e.target.checked)} />
+            <span className="flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5 text-indigo-600" />
+              This check paid multiple invoices
+            </span>
+          </label>
+        )}
+
+        {!isEdit && multiMode ? (
+          <MultiInvoiceTransferForm
+            llcs={llcs}
+            accountsByLlc={accountsByLlc}
+            activeReasons={activeReasons}
+            residents={residents}
+            facilityMap={facilityMap}
+            onCreated={onCreated}
+            onClose={() => onOpenChange(false)}
+          />
+        ) : (
+          <>
         <div className="space-y-4">
           {/* From / To LLC — LOCKED on edit (changing an LLC is cancel-and-recreate). */}
           {isEdit ? (
@@ -874,6 +1374,8 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
               : (isEdit ? "Save Changes" : "Create Transfer")}
           </Button>
         </DialogFooter>
+          </>
+        )}
       </DialogContent>
     </Dialog>
   );
