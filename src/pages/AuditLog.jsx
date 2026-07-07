@@ -51,6 +51,14 @@ function parseFieldChanges(fc) {
   return typeof fc === "object" ? fc : null;
 }
 
+// list_audit_log now returns `details` on insert/delete rows: a ready-to-render,
+// ordered array of { label, value } pairs (IDs resolved to names, money/dates
+// formatted, plumbing/null fields omitted). Null for update rows and for
+// entity_types the RPC does not curate yet. Guard the shape defensively.
+function getDetails(row) {
+  return Array.isArray(row?.details) ? row.details : null;
+}
+
 // Per-entity_type whitelist producing a short, readable summary of an
 // insert/delete full-row snapshot — so we never dump ~40 raw columns.
 const SNAPSHOT_SUMMARY = {
@@ -101,6 +109,16 @@ function changeToText(row, lookups) {
 }
 
 function exportText(row, lookups) {
+  // Insert/delete: flatten the curated `details` array into a human string for
+  // the exported file (auditor-facing), e.g. "Created payment — Amount: $6,000.00;
+  // Method: Credit Card; …". `details` already includes Notes, so we don't append
+  // row.notes separately. Falls back to the summary render when details is null.
+  const details = getDetails(row);
+  if ((row.action === "insert" || row.action === "delete") && details) {
+    const verb = row.action === "insert" ? "Created" : "Deleted";
+    const flat = details.map(d => `${d.label}: ${d.value}`).join("; ");
+    return `${verb} ${entityTypeLabel(row.entity_type)}${flat ? ` — ${flat}` : ""}`;
+  }
   const base = changeToText(row, lookups);
   return row.notes ? `${base} — ${row.notes}` : base;
 }
@@ -432,6 +450,8 @@ export default function AuditLog() {
                   {rows.map(row => {
                     const isSnapshot = row.action === "insert" || row.action === "delete";
                     const fc = parseFieldChanges(row.field_changes);
+                    const details = getDetails(row);
+                    const expandable = isSnapshot && (details || fc);
                     const expanded = expandedId === row.id;
                     return (
                       <tr key={row.id} className="border-b border-slate-100 last:border-0 align-top">
@@ -449,7 +469,7 @@ export default function AuditLog() {
                           {row.notes ? (
                             <div className="text-xs text-slate-400 mt-0.5">{row.notes}</div>
                           ) : null}
-                          {isSnapshot && fc ? (
+                          {expandable ? (
                             <>
                               <button
                                 type="button"
@@ -461,12 +481,19 @@ export default function AuditLog() {
                               </button>
                               {expanded ? (
                                 <div className="mt-1.5 rounded border border-slate-200 bg-slate-50 p-2 space-y-0.5">
-                                  {Object.entries(fc).map(([k, v]) => (
-                                    <div key={k} className="text-xs flex gap-2">
-                                      <span className="text-slate-500 font-mono shrink-0">{k}</span>
-                                      <span className="text-slate-800 break-all">{formatChangeValue(v)}</span>
-                                    </div>
-                                  ))}
+                                  {details
+                                    ? details.map((d, i) => (
+                                        <div key={i} className="text-xs flex gap-2">
+                                          <span className="text-slate-500 shrink-0 min-w-[130px]">{d.label}</span>
+                                          <span className="text-slate-800 break-all">{d.value}</span>
+                                        </div>
+                                      ))
+                                    : Object.entries(fc).map(([k, v]) => (
+                                        <div key={k} className="text-xs flex gap-2">
+                                          <span className="text-slate-500 font-mono shrink-0">{k}</span>
+                                          <span className="text-slate-800 break-all">{formatChangeValue(v)}</span>
+                                        </div>
+                                      ))}
                                 </div>
                               ) : null}
                             </>
