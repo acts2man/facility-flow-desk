@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
 import { format, parseISO } from "date-fns";
-import { Wallet, ArrowDownCircle, ArrowUpCircle, ExternalLink, Loader2, FileText, AlertCircle, Ban } from "lucide-react";
+import { Wallet, ArrowDownCircle, ArrowUpCircle, ExternalLink, Loader2, FileText, AlertCircle, Ban, Pencil } from "lucide-react";
 import { isPrivatePay, aliasForProfile } from "@/lib/payerCanonical";
 import { computeOwedCycle, buildPniStatementPdf, uploadPniStatementPdf } from "@/lib/pniStatement";
 import PniTransactionDialog from "./PniTransactionDialog";
@@ -50,6 +50,9 @@ export default function PniTab({ residentId, resident }) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogMode, setDialogMode] = useState("deposit");
   const [generating, setGenerating] = useState(false);
+  // Row being edited (opens the transaction dialog in edit mode). Separate from
+  // the Add flow above.
+  const [editEntry, setEditEntry] = useState(null);
 
   const { data: transactions = [], isLoading } = useQuery({
     queryKey: ["pni-transactions", residentId],
@@ -455,18 +458,33 @@ export default function PniTab({ residentId, resident }) {
                           )}
                         </td>
                         <td className="py-2 text-right whitespace-nowrap">
-                          {!isDeposit && !writtenOff ? (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              className="h-7 px-2 text-xs text-slate-600 hover:text-rose-700 hover:bg-rose-50"
-                              onClick={() => handleWriteOffRow(t)}
-                            >
-                              <Ban className="w-3 h-3 mr-1" />Write off
-                            </Button>
-                          ) : (
-                            <span className="text-muted-foreground text-xs">—</span>
-                          )}
+                          <div className="flex items-center justify-end gap-1">
+                            {/* Edit — all rows except written-off (frozen) ones. */}
+                            {!t.written_off_at && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 px-2 text-xs text-slate-600 hover:text-indigo-700 hover:bg-indigo-50"
+                                onClick={() => setEditEntry(t)}
+                              >
+                                <Pencil className="w-3 h-3 mr-1" />Edit
+                              </Button>
+                            )}
+                            {/* Write off — purchases that are not already written off. */}
+                            {!isDeposit && !writtenOff && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 px-2 text-xs text-slate-600 hover:text-rose-700 hover:bg-rose-50"
+                                onClick={() => handleWriteOffRow(t)}
+                              >
+                                <Ban className="w-3 h-3 mr-1" />Write off
+                              </Button>
+                            )}
+                            {t.written_off_at && (
+                              <span className="text-muted-foreground text-xs">—</span>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -535,6 +553,16 @@ export default function PniTab({ residentId, resident }) {
         mode={dialogMode}
         residentId={residentId}
         onRecorded={handleRecorded}
+      />
+
+      {/* Edit dialog — reuses the transaction dialog in edit mode. Balance is
+          computed-on-read, so an amount edit recomputes automatically on save. */}
+      <PniTransactionDialog
+        open={!!editEntry}
+        onOpenChange={(o) => { if (!o) setEditEntry(null); }}
+        mode={editEntry?.txn_type || "purchase"}
+        residentId={residentId}
+        editEntry={editEntry}
       />
     </div>
   );
