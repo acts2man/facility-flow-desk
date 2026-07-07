@@ -2,7 +2,7 @@ import React, { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useNavigate } from "react-router-dom";
-import { Search, Plus, Trash2, ExternalLink, Users } from "lucide-react";
+import { Search, Plus, Trash2, ExternalLink, Users, LayoutDashboard } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -234,6 +234,7 @@ function FacilityCard({ facility, onDelete, residentCount = 0 }) {
 }
 
 export default function BedLease() {
+  const navigate = useNavigate();
   const [statusTab, setStatusTab] = useState("all");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -356,6 +357,9 @@ export default function BedLease() {
   return (
     <div>
       <PageHeader title="Bed Lease" description="Manage outreach pipeline with outside facilities offering bed leases">
+        <Button size="sm" variant="outline" onClick={() => navigate("/bed-lease/payouts")}>
+          <LayoutDashboard className="w-3.5 h-3.5 mr-1.5" />Payout Dashboard
+        </Button>
         <Button size="sm" onClick={() => setAddOpen(true)}><Plus className="w-3.5 h-3.5 mr-1.5" />Add Facility</Button>
       </PageHeader>
 
