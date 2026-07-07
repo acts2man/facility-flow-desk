@@ -8,10 +8,11 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/use-toast";
-import { Loader2, ArrowLeftRight, AlertCircle, Plus, Check, X } from "lucide-react";
+import { Loader2, ArrowLeftRight, AlertCircle, Plus, Check, X, Copy } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { createIntercompanyTransfer, updateIntercompanyTransfer } from "@/lib/intercompanyTransfer";
 import { invoiceBalanceCap, isTransferOverCap, parseTransferAmount } from "@/lib/intercompanyTransferCap";
+import { ictBankMemo } from "@/lib/ictBankMemo";
 
 // Reason categories are now a structured entity (intercompany_reason). The
 // picker below writes reason_id; the free-text `reason` column becomes an
@@ -85,6 +86,8 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
   const [newReasonLabel, setNewReasonLabel] = useState("");
   const [addReasonError, setAddReasonError] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("intercompany");
+  // Transient "Copied" affordance for the display-only Chase bank memo.
+  const [memoCopied, setMemoCopied] = useState(false);
 
   // Tracks the invoice the edit dialog opened with, so its pre-filled amount is
   // not clobbered when the invoice query resolves (mirror of referenceDirty).
@@ -192,6 +195,19 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
     staleTime: 60000,
     enabled: open,
   });
+
+  // Facilities — loaded once to resolve the selected invoice's home number for the
+  // display-only Chase bank memo (mirrors the facilityMap pattern in DepositMatching).
+  const { data: facilities = [] } = useQuery({
+    queryKey: ["facilities", "ict-memo"],
+    queryFn: () => base44.entities.Facility.list("name", 200),
+    staleTime: 60000,
+    enabled: open,
+  });
+  const facilityMap = useMemo(
+    () => Object.fromEntries(facilities.map(f => [f.id, f])),
+    [facilities]
+  );
 
   // Open/overdue invoices at the receiving (To) LLC — the scope for both the
   // resident picker and the target-invoice picker.
@@ -371,6 +387,38 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
   // reason_id carries the category. Category is required in both modes.
   const reason = reasonDetails.trim();
   const reasonValid = !!reasonId;
+
+  // ── Chase bank memo (DISPLAY ONLY) ──────────────────────────────────────────
+  // A ready-to-paste memo derived live from the selected reason + resident +
+  // home number. Never persisted, never sent to create/confirm — a copy aid so
+  // reporting can trace the Chase transfer. Recomputes as reason/resident/invoice
+  // change. Home number: prefer Facility.home_number, else the "#NN" name prefix.
+  const selectedReasonLabel = useMemo(
+    () => reasons.find(r => r.id === reasonId)?.label || "",
+    [reasons, reasonId]
+  );
+  const homeNumber = useMemo(() => {
+    const fac = selectedInvoice?.facility_id ? facilityMap[selectedInvoice.facility_id] : null;
+    if (!fac) return null;
+    if (fac.home_number != null && String(fac.home_number).trim() !== "") return fac.home_number;
+    const m = (fac.name || "").match(/^#(\d+)/);
+    return m ? m[1] : null;
+  }, [selectedInvoice, facilityMap]);
+  const bankMemo = useMemo(
+    () => ictBankMemo({
+      reasonLabel: selectedReasonLabel,
+      lastName: activeResident?.last_name || "",
+      homeNumber,
+    }),
+    [selectedReasonLabel, activeResident, homeNumber]
+  );
+  const copyBankMemo = () => {
+    if (!bankMemo) return;
+    navigator.clipboard?.writeText(bankMemo);
+    setMemoCopied(true);
+    toast({ title: "Copied to clipboard" });
+    setTimeout(() => setMemoCopied(false), 1500);
+  };
 
   // A bank account is required only when its LLC has more than one active account
   // (the select is rendered). Single-account sides are auto-set and always valid.
@@ -705,6 +753,33 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
               className="mt-1.5"
             />
           </div>
+
+          {/* Bank memo — DISPLAY ONLY. Derived live from reason + resident + home
+              number; never persisted and never affects create/confirm. Shown only
+              when the selected reason maps to a memo prefix. */}
+          {bankMemo && (
+            <div>
+              <Label>Bank memo (paste into Chase)</Label>
+              <div className="mt-1.5 flex items-center gap-2">
+                <div className="flex-1 font-mono text-sm px-3 py-2 rounded-md border bg-muted/40 select-all break-all">
+                  {bankMemo}
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-9 shrink-0"
+                  onClick={copyBankMemo}
+                >
+                  {memoCopied ? <Check className="w-3.5 h-3.5 mr-1" /> : <Copy className="w-3.5 h-3.5 mr-1" />}
+                  {memoCopied ? "Copied" : "Copy"}
+                </Button>
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Write this in the Chase transfer memo so reporting can trace it.
+              </p>
+            </div>
+          )}
 
           {/* Reason — a structured category (writes reason_id) plus an optional
               free-text details note (writes the legacy `reason` column). */}
