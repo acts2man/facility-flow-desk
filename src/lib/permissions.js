@@ -173,7 +173,7 @@ export const ROLE_NAV_ACCESS = {
   it_department: [
     "/",
     "/security-dashboard", "/security-incidents", "/security-alerts",
-    "/access-reviews", "/hipaa",
+    "/access-reviews", "/hipaa", "/audit-log",
     "/AccountingAuditLog", "/AdminUsers", "/system-health", "/data-audit", "/AdminSettings",
     "/communications", "/ivr-system", "/call-recordings",
   ],
@@ -591,6 +591,22 @@ export function canAccessSecurity(functionalRole) {
   );
 }
 
+// Paths gated to the universal Audit Log read tier. This is canAccessSecurity
+// PLUS compliance_manager — and, critically, EXCLUDES office_manager, who
+// otherwise carries blanket access (see the block gate in canAccess).
+const AUDIT_LOG_PATHS = new Set([
+  "/audit-log",
+]);
+
+/**
+ * Returns true if the given functional role can read the universal audit log.
+ * Mirrors the backend RLS predicate (_can_read_audit_log): the three security
+ * roles plus compliance_manager.
+ */
+export function canReadAuditLog(functionalRole) {
+  return canAccessSecurity(functionalRole) || functionalRole === "compliance_manager";
+}
+
 /**
  * Returns true if the given functional role can access payroll data/pages.
  * app_manager, it_department, executive_director, and office_manager are allowed
@@ -810,6 +826,10 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (APP_MANAGER_ONLY_PATHS.has(path) && functionalRole !== "app_manager") return false;
   // Block security paths for everyone except it_department, app_manager, executive_director
   if (SECURITY_PATHS.has(path) && !canAccessSecurity(functionalRole)) return false;
+  // Block the audit log for everyone outside its four-role tier. This MUST run
+  // before the blanket-grant checks below, because office_manager gets blanket
+  // access there but is NOT in the audit-read tier.
+  if (AUDIT_LOG_PATHS.has(path) && !canReadAuditLog(functionalRole)) return false;
   // office_manager has access to system settings (same as executive_director)
   // Block bank-import paths for everyone except the explicitly-allowed finance roles.
   if (BANK_IMPORT_PATHS.has(path) && !canAccessBankImport(functionalRole)) return false;
