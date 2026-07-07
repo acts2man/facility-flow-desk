@@ -30,35 +30,21 @@ const PREFIX_BY_REASON = {
 // Assemble `${head}${middle}${suffix}`, hard-capped at 35 chars by truncating
 // ONLY the variable middle (last name or group reference) so the prefix and any
 // fixed suffix (the searchable anchors) always survive intact. Never leaves a
-// trailing space (e.g. a zero-budget clip with no suffix).
+// trailing space (e.g. a zero-budget clip with no suffix). Returns the string
+// plus whether the cap actually cut the middle.
 function capMiddle(head, middle, suffix) {
-  let full = `${head}${middle}${suffix}`;
-  if (full.length > MAX_LEN) {
-    const budget = MAX_LEN - head.length - suffix.length;
-    full = `${head}${middle.slice(0, Math.max(0, budget))}${suffix}`;
+  const full = `${head}${middle}${suffix}`;
+  if (full.length <= MAX_LEN) {
+    return { text: full.replace(/\s+$/, ""), wasTruncated: false };
   }
-  return full.replace(/\s+$/, "");
+  const budget = MAX_LEN - head.length - suffix.length;
+  const text = `${head}${middle.slice(0, Math.max(0, budget))}${suffix}`.replace(/\s+$/, "");
+  return { text, wasTruncated: true };
 }
 
-/**
- * Build the Chase bank memo, or null when no memo applies.
- *
- * Two shapes:
- *   - SINGLE resident: `${PREFIX} - ${LASTNAME}${ #HM}`  e.g. "MC MISAPPLIED - SMITH #13"
- *   - MULTI resident (a group check spanning residents): `${PREFIX} - ${GROUPREF}`
- *     — the shared group reference is the only stable anchor across residents, so
- *     there is no last name or home-number suffix.
- *
- * @param {object} args
- * @param {string} [args.reasonLabel]   The selected reason category's label text.
- * @param {string} [args.lastName]      Resident last name (single-resident case).
- * @param {string|number|null} [args.homeNumber]  Facility home number (single case).
- * @param {string} [args.groupReference]  Shared group reference (multi-resident case).
- * @param {number} [args.residentCount]   Distinct residents in the group (multi case).
- * @returns {string|null}  The memo (≤35 chars, no trailing space), or null when
- *   the reason maps to no prefix, or the branch's anchor value is empty.
- */
-export function ictBankMemo({ reasonLabel, lastName, homeNumber, groupReference, residentCount } = {}) {
+// Shared builder for both public exports. Returns { text, wasTruncated }, or null
+// when no memo applies (reason maps to no prefix, or the branch's anchor is empty).
+function buildMemo({ reasonLabel, lastName, homeNumber, groupReference, residentCount } = {}) {
   const prefix = PREFIX_BY_REASON[String(reasonLabel || "").trim().toLowerCase()] || null;
   if (!prefix) return null;
 
@@ -79,6 +65,41 @@ export function ictBankMemo({ reasonLabel, lastName, homeNumber, groupReference,
       ? ` #${String(homeNumber).trim()}`
       : "";
   return capMiddle(head, last, homeSuffix);
+}
+
+/**
+ * Build the Chase bank memo string, or null when no memo applies.
+ *
+ * Two shapes:
+ *   - SINGLE resident: `${PREFIX} - ${LASTNAME}${ #HM}`  e.g. "MC MISAPPLIED - SMITH #13"
+ *   - MULTI resident (a group check spanning residents): `${PREFIX} - ${GROUPREF}`
+ *     — the shared group reference is the only stable anchor across residents, so
+ *     there is no last name or home-number suffix.
+ *
+ * @param {object} args
+ * @param {string} [args.reasonLabel]   The selected reason category's label text.
+ * @param {string} [args.lastName]      Resident last name (single-resident case).
+ * @param {string|number|null} [args.homeNumber]  Facility home number (single case).
+ * @param {string} [args.groupReference]  Shared group reference (multi-resident case).
+ * @param {number} [args.residentCount]   Distinct residents in the group (multi case).
+ * @returns {string|null}  The memo (≤35 chars, no trailing space), or null when
+ *   the reason maps to no prefix, or the branch's anchor value is empty.
+ */
+export function ictBankMemo(args = {}) {
+  return buildMemo(args)?.text ?? null;
+}
+
+/**
+ * Same memo as ictBankMemo(), but returns metadata: { text, wasTruncated }.
+ * `wasTruncated` is true only when the 35-char cap actually cut the variable
+ * middle (last name or group reference). When no memo applies, returns
+ * { text: null, wasTruncated: false } so callers can read `.text` uniformly.
+ *
+ * @param {object} args  Same shape as ictBankMemo().
+ * @returns {{ text: string|null, wasTruncated: boolean }}
+ */
+export function ictBankMemoMeta(args = {}) {
+  return buildMemo(args) ?? { text: null, wasTruncated: false };
 }
 
 export default ictBankMemo;

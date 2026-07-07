@@ -7,12 +7,13 @@ import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
+import { Card, CardContent } from "@/components/ui/card";
 import { useToast } from "@/components/ui/use-toast";
 import { Loader2, ArrowLeftRight, AlertCircle, Plus, Check, X, Copy, Trash2, Layers } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { createIntercompanyTransfer, updateIntercompanyTransfer } from "@/lib/intercompanyTransfer";
 import { invoiceBalanceCap, isTransferOverCap, parseTransferAmount } from "@/lib/intercompanyTransferCap";
-import { ictBankMemo } from "@/lib/ictBankMemo";
+import { ictBankMemo, ictBankMemoMeta } from "@/lib/ictBankMemo";
 import { genCheckGroupId, needsCheckGroupId } from "@/lib/checkGroupPosting";
 
 // Reason categories are now a structured entity (intercompany_reason). The
@@ -80,7 +81,10 @@ function MultiInvoiceTransferForm({ llcs, accountsByLlc, activeReasons, resident
   const [toBankAccountId, setToBankAccountId] = useState("");
   const [reasonId, setReasonId] = useState("");
   const [reasonDetails, setReasonDetails] = useState("");
-  const [reference, setReference] = useState(`ICT GROUP ${today}`);
+  // Default kept SHORT so the auto-memo "MC MISAPPLIED - ICT <date>" (30 chars)
+  // fits Chase's 35-char cap without truncation. Operators replace it with the
+  // real check/deposit reference.
+  const [reference, setReference] = useState(`ICT ${today}`);
   const [referenceDirty, setReferenceDirty] = useState(false);
   const [expectedTotal, setExpectedTotal] = useState("");
   // Each line: { invoiceId, amount } — amount kept as a string for the input.
@@ -189,9 +193,10 @@ function MultiInvoiceTransferForm({ llcs, accountsByLlc, activeReasons, resident
   );
 
   // Bank memo (DISPLAY ONLY). Single resident AND single facility → last name +
-  // home number; otherwise the shared reference anchors a group memo.
-  const bankMemo = useMemo(() => {
-    if (lines.length === 0) return null;
+  // home number; otherwise the shared reference anchors a group memo. Uses the
+  // meta variant so the form can flag when the 35-char Chase cap trimmed it.
+  const bankMemoMeta = useMemo(() => {
+    if (lines.length === 0) return { text: null, wasTruncated: false };
     const singleShape = distinctResidentIds.length === 1 && distinctFacilityIds.length === 1;
     if (singleShape) {
       const rid = distinctResidentIds[0];
@@ -201,20 +206,21 @@ function MultiInvoiceTransferForm({ llcs, accountsByLlc, activeReasons, resident
         if (fac.home_number != null && String(fac.home_number).trim() !== "") homeNumber = fac.home_number;
         else { const m = (fac.name || "").match(/^#(\d+)/); homeNumber = m ? m[1] : null; }
       }
-      return ictBankMemo({
+      return ictBankMemoMeta({
         reasonLabel: selectedReasonLabel,
         lastName: residentById[rid]?.last_name || "",
         homeNumber,
         residentCount: 1,
       });
     }
-    return ictBankMemo({
+    return ictBankMemoMeta({
       reasonLabel: selectedReasonLabel,
       lastName: "",
       groupReference: reference,
       residentCount: distinctResidentIds.length,
     });
   }, [lines.length, distinctResidentIds, distinctFacilityIds, facilityMap, selectedReasonLabel, residentById, reference]);
+  const bankMemo = bankMemoMeta.text;
 
   const copyBankMemo = () => {
     if (!bankMemo) return;
@@ -306,6 +312,8 @@ function MultiInvoiceTransferForm({ llcs, accountsByLlc, activeReasons, resident
     },
   });
 
+  const groupReady = fromLlcId && toLlcId && fromLlcId !== toLlcId;
+
   return (
     <div className="space-y-4">
       {/* From / To LLC — shared by the whole group. */}
@@ -345,17 +353,84 @@ function MultiInvoiceTransferForm({ llcs, accountsByLlc, activeReasons, resident
         </p>
       )}
 
-      {/* Add invoice — any resident with an open/overdue invoice at the To LLC. */}
+      {/* From → To chip summary — one check lands in one destination LLC. */}
+      {groupReady && (
+        <div className="flex items-center gap-2 flex-wrap rounded-md border bg-muted/40 px-3 py-2">
+          <Badge variant="outline" className="font-medium">{llcLabel(fromLlcId)}</Badge>
+          <ArrowLeftRight className="w-3.5 h-3.5 text-muted-foreground" />
+          <Badge variant="outline" className="font-medium">{llcLabel(toLlcId)}</Badge>
+          <span className="ml-auto text-xs text-muted-foreground">One check → one destination LLC</span>
+        </div>
+      )}
+
+      {/* Invoice line-rows — resident + number + balance, amount, remove. */}
+      {lines.length > 0 && (
+        <div className="space-y-2">
+          {lines.map(l => {
+            const st = lineState(l);
+            const inv = st.inv;
+            return (
+              <Card key={l.invoiceId} className="overflow-hidden">
+                <CardContent className="p-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-medium truncate">{residentName(inv?.resident_id)}</span>
+                        <Badge variant="secondary" className="text-[10px] shrink-0">#{inv?.number || "—"}</Badge>
+                      </div>
+                      <div className="text-xs text-muted-foreground mt-0.5">
+                        Balance ${Number(inv?.balance || 0).toFixed(2)}
+                      </div>
+                    </div>
+                    <div className="w-36 shrink-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-sm text-muted-foreground">$</span>
+                        <Input
+                          type="number" step="0.01" min="0.01"
+                          max={st.cap != null ? st.cap : undefined}
+                          value={l.amount}
+                          onChange={e => setLineAmount(l.invoiceId, e.target.value)}
+                          placeholder="0.00"
+                          aria-label={`Amount for invoice ${inv?.number || ""}`}
+                          className={st.overCap ? "border-red-400 focus-visible:ring-red-400 h-8" : "h-8"}
+                        />
+                      </div>
+                    </div>
+                    <Button
+                      type="button" variant="ghost" size="icon"
+                      className="h-8 w-8 text-muted-foreground hover:text-destructive shrink-0"
+                      onClick={() => removeLine(l.invoiceId)}
+                      aria-label="Remove invoice from group"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </Button>
+                  </div>
+                  {st.overCap && st.cap != null && (
+                    <p className="mt-1.5 text-xs text-red-600 flex items-center gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5" /> Can't exceed the invoice balance (${st.cap.toFixed(2)}).
+                    </p>
+                  )}
+                </CardContent>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Add-another affordance — any resident with an open/overdue invoice at To LLC. */}
       <div>
-        <Label>Add invoice {toLlcId ? "(open/overdue at receiving LLC — any resident)" : ""}</Label>
         <Select value={addPick} onValueChange={addLine} disabled={!toLlcId || invoicesFetching}>
-          <SelectTrigger className="mt-1.5">
-            <SelectValue placeholder={
-              !toLlcId ? "Select the receiving LLC first..."
-                : invoicesFetching ? "Loading invoices..."
-                : availableInvoices.length === 0 ? "No more open invoices at that LLC"
-                : "Select an invoice to add..."
-            } />
+          <SelectTrigger className="h-9 border-dashed text-indigo-600">
+            <span className="flex items-center gap-1.5">
+              <Plus className="w-3.5 h-3.5" />
+              <SelectValue placeholder={
+                !toLlcId ? "Select the receiving LLC first…"
+                  : invoicesFetching ? "Loading invoices…"
+                  : availableInvoices.length === 0 ? "No more open invoices at that LLC"
+                  : lines.length === 0 ? "Add an invoice from this check…"
+                  : "Add another invoice from this check…"
+              } />
+            </span>
           </SelectTrigger>
           <SelectContent>
             {availableInvoices.map(inv => (
@@ -367,54 +442,34 @@ function MultiInvoiceTransferForm({ llcs, accountsByLlc, activeReasons, resident
         </Select>
       </div>
 
-      {/* Line list */}
-      {lines.length > 0 && (
-        <div className="space-y-2">
-          {lines.map(l => {
-            const st = lineState(l);
-            const inv = st.inv;
-            return (
-              <div key={l.invoiceId} className="border rounded-md p-3 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-sm font-medium truncate">{residentName(inv?.resident_id)}</div>
-                    <div className="text-xs text-muted-foreground truncate">
-                      #{inv?.number || "—"} · balance ${Number(inv?.balance || 0).toFixed(2)}
-                    </div>
-                  </div>
-                  <Button
-                    type="button" variant="ghost" size="icon"
-                    className="h-7 w-7 text-muted-foreground shrink-0"
-                    onClick={() => removeLine(l.invoiceId)}
-                    aria-label="Remove line"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </Button>
-                </div>
-                <div>
-                  <Label className="text-xs">Amount *</Label>
-                  <div className="flex items-center gap-2 mt-1">
-                    <span className="text-sm text-muted-foreground">$</span>
-                    <Input
-                      type="number" step="0.01" min="0.01"
-                      max={st.cap != null ? st.cap : undefined}
-                      value={l.amount}
-                      onChange={e => setLineAmount(l.invoiceId, e.target.value)}
-                      placeholder="0.00"
-                      className={st.overCap ? "border-red-400 focus-visible:ring-red-400 h-8" : "h-8"}
-                    />
-                  </div>
-                  {st.overCap && st.cap != null && (
-                    <p className="mt-1 text-xs text-red-600 flex items-center gap-1.5">
-                      <AlertCircle className="w-3.5 h-3.5" /> Can't exceed the invoice balance (${st.cap.toFixed(2)}).
-                    </p>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+      {/* Running total bar — must equal the real deposit. */}
+      <div className={`rounded-md border px-3 py-2.5 flex items-center justify-between gap-3 ${totalMismatch ? "border-amber-300 bg-amber-50" : "bg-muted/50"}`}>
+        <div>
+          <div className="text-xs text-muted-foreground">Transfer total — must equal the deposit</div>
+          <div className="text-lg font-semibold">{fmtGroupAmount(total)}</div>
         </div>
-      )}
+        <div className="text-right text-xs text-muted-foreground">
+          <div>{lines.length} line{lines.length === 1 ? "" : "s"}{distinctResidentIds.length > 0 ? ` · ${distinctResidentIds.length} resident${distinctResidentIds.length === 1 ? "" : "s"}` : ""}</div>
+          {totalMismatch && (
+            <div className="text-amber-700 mt-0.5">Expected {fmtGroupAmount(expected)} · off by {fmtGroupAmount(Math.abs(expected - total))} (not blocking)</div>
+          )}
+        </div>
+      </div>
+
+      {/* Optional expected check total */}
+      <div>
+        <Label className="text-xs">Expected check total (optional)</Label>
+        <div className="flex items-center gap-2 mt-1 max-w-[200px]">
+          <span className="text-sm text-muted-foreground">$</span>
+          <Input
+            type="number" step="0.01" min="0"
+            value={expectedTotal}
+            onChange={e => setExpectedTotal(e.target.value)}
+            placeholder="0.00"
+            className="h-8"
+          />
+        </div>
+      </div>
 
       {/* Shared reason */}
       <div className="space-y-2">
@@ -454,48 +509,26 @@ function MultiInvoiceTransferForm({ llcs, accountsByLlc, activeReasons, resident
         )}
       </div>
 
-      {/* Totals + optional expected check total */}
-      <div className="grid grid-cols-2 gap-3 items-start">
-        <div className="rounded-md border px-3 py-2 bg-muted/30">
-          <div className="text-xs text-muted-foreground">Group total ({lines.length} line{lines.length === 1 ? "" : "s"})</div>
-          <div className="text-sm font-semibold">{fmtGroupAmount(total)}</div>
-        </div>
-        <div>
-          <Label className="text-xs">Expected check total (optional)</Label>
-          <div className="flex items-center gap-2 mt-1">
-            <span className="text-sm text-muted-foreground">$</span>
-            <Input
-              type="number" step="0.01" min="0"
-              value={expectedTotal}
-              onChange={e => setExpectedTotal(e.target.value)}
-              placeholder="0.00"
-              className="h-8"
-            />
-          </div>
-          {totalMismatch && (
-            <p className="mt-1 text-xs text-amber-700 flex items-center gap-1.5">
-              <AlertCircle className="w-3.5 h-3.5" /> Lines total {fmtGroupAmount(total)}, expected {fmtGroupAmount(expected)}. (Not blocking.)
-            </p>
-          )}
-        </div>
-      </div>
-
-      {/* Bank memo — DISPLAY ONLY */}
+      {/* Bank memo — DISPLAY ONLY. Subtle accent panel with Copy. */}
       {bankMemo && (
         <div>
           <Label>Bank memo (paste into Chase)</Label>
-          <div className="mt-1.5 flex items-center gap-2">
-            <div className="flex-1 font-mono text-sm px-3 py-2 rounded-md border bg-muted/40 select-all break-all">
-              {bankMemo}
-            </div>
-            <Button type="button" variant="outline" size="sm" className="h-9 shrink-0" onClick={copyBankMemo}>
+          <div className="mt-1.5 flex items-center gap-2 rounded-md border border-l-4 border-l-indigo-500 bg-muted/40 px-3 py-2">
+            <span className="flex-1 font-mono text-sm select-all break-all">{bankMemo}</span>
+            <Button type="button" variant="outline" size="sm" className="h-8 shrink-0" onClick={copyBankMemo}>
               {memoCopied ? <Check className="w-3.5 h-3.5 mr-1" /> : <Copy className="w-3.5 h-3.5 mr-1" />}
               {memoCopied ? "Copied" : "Copy"}
             </Button>
           </div>
-          <p className="mt-1 text-xs text-muted-foreground">
-            Write this in the Chase transfer memo so reporting can trace it.
-          </p>
+          {bankMemoMeta.wasTruncated ? (
+            <p className="mt-1 text-xs text-amber-700 flex items-center gap-1.5">
+              <AlertCircle className="w-3.5 h-3.5" /> Trimmed to 35 characters for Chase — shorten the reference if this matters.
+            </p>
+          ) : (
+            <p className="mt-1 text-xs text-muted-foreground">
+              Write this in the Chase transfer memo so reporting can trace it.
+            </p>
+          )}
         </div>
       )}
 
@@ -507,8 +540,8 @@ function MultiInvoiceTransferForm({ llcs, accountsByLlc, activeReasons, resident
         </div>
       )}
 
-      <p className="text-xs text-muted-foreground bg-slate-50 border rounded px-3 py-2">
-        Creates one transfer per line, all sharing a reference and group id. Each is confirmed individually on the
+      <p className="text-xs text-muted-foreground bg-muted/40 border rounded px-3 py-2">
+        Creates one transfer per line, all sharing a reference and group id. Each is confirmed on the
         Intercompany Transfers page; on confirm they mint payments that share the group id and collapse into one
         bank-reconciliation card.
       </p>
