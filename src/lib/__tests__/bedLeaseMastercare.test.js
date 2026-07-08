@@ -6,6 +6,7 @@ import {
   liveMcInvoices,
   sumMc,
   mcByMonth,
+  matchedMargin,
 } from "@/lib/bedLeaseMastercare";
 
 // Mirror of the pages' monthIndex: collapse a date to year*12+month from the
@@ -85,5 +86,87 @@ describe("mcByMonth — bucket by period_start month", () => {
   it("skips invoices whose period_start does not resolve to a month", () => {
     const buckets = mcByMonth([{ period_start: "not-a-date", total: 100 }], monthIndex);
     expect(buckets.size).toBe(0);
+  });
+});
+
+describe("matchedMargin — INNER join MC invoices × payout obligations on (resident, month)", () => {
+  it("(a) counts a resident with MC billing AND a payout in the same month", () => {
+    const invoices = [{ resident_id: "r1", period_start: "2026-03-01", total: 5000 }];
+    const obligations = [{ resident_id: "r1", service_month: "2026-03-01", amount_owed: 3000 }];
+    const r = matchedMargin(invoices, obligations);
+    expect(r.mcBilled).toBe(5000);
+    expect(r.payoutOwed).toBe(3000);
+    expect(r.margin).toBe(2000);
+    expect(r.matchedMonths).toBe(1);
+  });
+
+  it("(b) excludes an R&B/PP resident who has a payout but no MC invoice", () => {
+    // r1 = MasterCare (matches), r2 = Edward Harrison-style R&B/PP (payout, no MC).
+    const invoices = [{ resident_id: "r1", period_start: "2026-03-01", total: 5000 }];
+    const obligations = [
+      { resident_id: "r1", service_month: "2026-03-01", amount_owed: 3000 },
+      { resident_id: "r2", service_month: "2026-03-01", amount_owed: 4000 },
+    ];
+    const r = matchedMargin(invoices, obligations);
+    // r2's payout never enters the total — only r1's matched month counts.
+    expect(r.mcBilled).toBe(5000);
+    expect(r.payoutOwed).toBe(3000);
+    expect(r.margin).toBe(2000);
+    expect(r.matchedMonths).toBe(1);
+  });
+
+  it("(c) excludes a month with an MC invoice but no matching payout", () => {
+    const invoices = [
+      { resident_id: "r1", period_start: "2026-03-01", total: 5000 }, // matched
+      { resident_id: "r1", period_start: "2026-04-01", total: 6000 }, // no payout yet
+    ];
+    const obligations = [{ resident_id: "r1", service_month: "2026-03-01", amount_owed: 3000 }];
+    const r = matchedMargin(invoices, obligations);
+    expect(r.mcBilled).toBe(5000); // April's 6000 is excluded
+    expect(r.payoutOwed).toBe(3000);
+    expect(r.margin).toBe(2000);
+    expect(r.matchedMonths).toBe(1);
+  });
+
+  it("(d) marginPct = margin / mcBilled * 100, and is 0 when nothing matches", () => {
+    const invoices = [
+      { resident_id: "r1", period_start: "2026-03-01", total: 8000 },
+      { resident_id: "r2", period_start: "2026-03-01", total: 2000 },
+    ];
+    const obligations = [
+      { resident_id: "r1", service_month: "2026-03-01", amount_owed: 3000 },
+      { resident_id: "r2", service_month: "2026-03-01", amount_owed: 500 },
+    ];
+    const r = matchedMargin(invoices, obligations);
+    expect(r.mcBilled).toBe(10000);
+    expect(r.payoutOwed).toBe(3500);
+    expect(r.margin).toBe(6500);
+    expect(r.marginPct).toBeCloseTo(65, 10);
+    expect(r.matchedMonths).toBe(2);
+
+    // No overlap → mcBilled 0 → marginPct guarded to 0 (no divide-by-zero NaN).
+    const none = matchedMargin(
+      [{ resident_id: "r1", period_start: "2026-03-01", total: 5000 }],
+      [{ resident_id: "r2", service_month: "2026-03-01", amount_owed: 3000 }],
+    );
+    expect(none.mcBilled).toBe(0);
+    expect(none.margin).toBe(0);
+    expect(none.marginPct).toBe(0);
+    expect(none.matchedMonths).toBe(0);
+  });
+
+  it("sums multiple invoices/obligations within the same (resident, month) bucket", () => {
+    const invoices = [
+      { resident_id: "r1", period_start: "2026-03-01", total: 2000 },
+      { resident_id: "r1", period_start: "2026-03-15", total: 1000 },
+    ];
+    const obligations = [
+      { resident_id: "r1", service_month: "2026-03-01", amount_owed: 1200 },
+      { resident_id: "r1", service_month: "2026-03-01", amount_owed: 800 },
+    ];
+    const r = matchedMargin(invoices, obligations);
+    expect(r.mcBilled).toBe(3000);
+    expect(r.payoutOwed).toBe(2000);
+    expect(r.matchedMonths).toBe(1);
   });
 });
