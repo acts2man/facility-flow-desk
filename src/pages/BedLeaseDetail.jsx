@@ -6,6 +6,7 @@ import { ArrowLeft, Building2, MapPin, Phone, User, Mail, FileText, BadgeCheck, 
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { mcInvoiceFilter, liveMcInvoices, sumMc, mcByMonth } from "@/lib/bedLeaseMastercare";
 
 // Mirror the outreach_status badge colors used on the Bed Lease list page.
 const STATUS_COLORS = {
@@ -215,6 +216,39 @@ export default function BedLeaseDetail() {
   const residentNameFor = (rid) =>
     residentsById[rid] || (rid ? `Resident ${String(rid).slice(0, 8)}` : "—");
   const [paidOpen, setPaidOpen] = useState(false);
+
+  // Real bed-lease MasterCare invoices for THIS home (read-only): the LLC-0013 +
+  // MC-payer-alias subset, scoped to this facility_id. Soft-deleted rows dropped
+  // in JS so NULL is_soft_deleted stays included (see bedLeaseMastercare.js).
+  const { data: mcInvoicesRaw = [] } = useQuery({
+    queryKey: ["bed-lease-mc-invoices", residentFacilityId],
+    queryFn: () =>
+      base44.entities.AccountingInvoice.filter(
+        mcInvoiceFilter({ facility_id: residentFacilityId }),
+        "-period_start",
+        2000,
+      ),
+    enabled: !!residentFacilityId,
+  });
+  const mcInvoices = useMemo(() => liveMcInvoices(mcInvoicesRaw), [mcInvoicesRaw]);
+  const mcTotals = useMemo(() => sumMc(mcInvoices), [mcInvoices]);
+
+  // Total payouts owed to this home across ALL obligations (every status) — the
+  // payout side of this home's MasterCare margin.
+  const homePayoutsOwed = useMemo(
+    () => obligations.reduce((s, o) => s + (Number(o.amount_owed) || 0), 0),
+    [obligations],
+  );
+  const homeMargin = mcTotals.billed - homePayoutsOwed;
+
+  // MC bucketed by month of period_start, so it sits alongside the per-month
+  // payout schedule. Descending (newest month first).
+  const mcMonthlyRows = useMemo(() => {
+    const buckets = mcByMonth(mcInvoices, monthIndex);
+    return [...buckets.entries()]
+      .map(([idx, v]) => ({ idx, ...v }))
+      .sort((a, b) => b.idx - a.idx);
+  }, [mcInvoices]);
 
   const backButton = (
     <Button size="sm" variant="outline" onClick={() => navigate("/bed-lease")}>
@@ -524,6 +558,70 @@ export default function BedLeaseDetail() {
                     </div>
                   );
                 })}
+              </div>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* MasterCare — real accounting_invoice data for this home (read-only) */}
+      <Card className="mt-4">
+        <CardContent className="p-6">
+          <div className="flex items-center gap-2 mb-4">
+            <Receipt className="w-4 h-4 text-muted-foreground" />
+            <p className="text-sm font-semibold">MasterCare</p>
+          </div>
+
+          {/* Summary stats */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-5">
+            <div className="rounded-lg border p-3">
+              <p className="text-xs text-muted-foreground">MC billed</p>
+              <p className="text-lg font-semibold text-blue-600">{usd.format(mcTotals.billed)}</p>
+            </div>
+            <div className="rounded-lg border p-3">
+              <p className="text-xs text-muted-foreground">MC paid us</p>
+              <p className="text-lg font-semibold text-emerald-600">{usd.format(mcTotals.paid)}</p>
+            </div>
+            <div className="rounded-lg border p-3">
+              <p className="text-xs text-muted-foreground">MC owes us</p>
+              <p className="text-lg font-semibold text-red-600">{usd.format(mcTotals.owes)}</p>
+            </div>
+            <div className="rounded-lg border p-3">
+              <p className="text-xs text-muted-foreground">Est. margin</p>
+              <p className={`text-lg font-semibold ${homeMargin >= 0 ? "text-blue-600" : "text-red-600"}`}>
+                {usd.format(homeMargin)}
+              </p>
+              <p className="text-[10px] text-muted-foreground mt-0.5">MC billed − payouts owed</p>
+            </div>
+          </div>
+
+          {/* MC by month (bucketed by period_start) */}
+          <div>
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">MasterCare by month</p>
+            {mcMonthlyRows.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No MasterCare invoices for this home.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b text-xs text-muted-foreground">
+                      <th className="text-left font-medium py-1.5">Month</th>
+                      <th className="text-right font-medium py-1.5">Billed</th>
+                      <th className="text-right font-medium py-1.5">Paid us</th>
+                      <th className="text-right font-medium py-1.5">Owes us</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {mcMonthlyRows.map(row => (
+                      <tr key={row.idx}>
+                        <td className="py-1.5">{formatMonth(row.idx)}</td>
+                        <td className="py-1.5 text-right">{usd.format(row.billed)}</td>
+                        <td className="py-1.5 text-right text-emerald-700">{usd.format(row.paid)}</td>
+                        <td className="py-1.5 text-right text-red-600">{usd.format(row.owes)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
           </div>
