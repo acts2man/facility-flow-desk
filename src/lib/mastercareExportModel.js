@@ -2,7 +2,7 @@ import * as XLSX from "xlsx";
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import { format } from "date-fns";
-import { formatCurrency, safeFormat } from "@/lib/financeUtils";
+import { formatCurrency, safeFormat, displayInvoiceNumber } from "@/lib/financeUtils";
 import { exportCSV } from "@/lib/reportExporters";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -288,7 +288,7 @@ export function buildMasterCareWorkbook(model) {
         aoa.push([
           home.home_name,
           res.resident_name,
-          inv.invoice_number,
+          displayInvoiceNumber(inv.invoice_number),
           safeFormat(inv.invoice_date),
           inv.memo,
           inv.total,
@@ -391,7 +391,7 @@ export function buildMasterCarePDFDoc(model) {
         if (inv.is_past_due) pastDueBodyIdx.add(body.length);
         body.push([
           inv.resident_name,
-          inv.invoice_number,
+          displayInvoiceNumber(inv.invoice_number),
           safeFormat(inv.invoice_date),
           inv.memo,
           formatCurrency(inv.total),
