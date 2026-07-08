@@ -519,6 +519,7 @@ const TAB_ACCESS_PATHS = {
     "/facilities/:id",
     "/care-home",
     "/bed-lease",
+    "/bed-lease/payouts",
     "/partner-facilities",
     "/rooms/:id",
   ],

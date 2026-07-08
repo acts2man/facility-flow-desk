@@ -103,6 +103,7 @@ import BillingProfiles from '@/pages/BillingProfiles';
 import CareHomeDetail from '@/pages/CareHomeDetail';
 import BedLease from '@/pages/BedLease';
 import BedLeaseDetail from '@/pages/BedLeaseDetail';
+import BedLeasePayoutDashboard from '@/pages/BedLeasePayoutDashboard';
 import PartnerFacilities from '@/pages/PartnerFacilities';
 import RatesAndFees from '@/pages/RatesAndFees';
 import PayerAliases from '@/pages/PayerAliases.jsx';
@@ -308,6 +309,7 @@ export default function AuthenticatedRoutes() {
         />
         <Route path="/care-home" element={<CareHomeDetail />} />
         <Route path="/bed-lease" element={<BedLease />} />
+        <Route path="/bed-lease/payouts" element={<BedLeasePayoutDashboard />} />
         <Route path="/bed-lease-detail" element={<BedLeaseDetail />} />
         <Route path="/partner-facilities" element={<PartnerFacilities />} />
         <Route path="/rooms/:id" element={<RoomDetail />} />
