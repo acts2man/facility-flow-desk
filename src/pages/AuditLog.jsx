@@ -51,12 +51,27 @@ function parseFieldChanges(fc) {
   return typeof fc === "object" ? fc : null;
 }
 
-// list_audit_log now returns `details` on insert/delete rows: a ready-to-render,
-// ordered array of { label, value } pairs (IDs resolved to names, money/dates
-// formatted, plumbing/null fields omitted). Null for update rows and for
-// entity_types the RPC does not curate yet. Guard the shape defensively.
+// list_audit_log returns `details` on update, insert, AND delete rows: a
+// ready-to-render, ordered array of { label, value } pairs. Values are already
+// humanized — IDs resolved to names, timestamps in Pacific, dates formatted,
+// booleans as Yes/No, "old → new" / "cleared (was X)" for updates, plumbing/null
+// fields omitted. Null only for an entity_type the RPC does not curate yet
+// (rare fallback). Guard the shape defensively.
 function getDetails(row) {
   return Array.isArray(row?.details) ? row.details : null;
+}
+
+// Humanized entity noun for the update lead-in. entityTypeLabel only strips
+// underscores ("accounting invoice"); this maps the common types to the noun an
+// operator expects. Falls back to entityTypeLabel for anything unlisted.
+const FRIENDLY_ENTITY = {
+  accounting_invoice: "invoice",
+  accounting_payment: "payment",
+  billing_profile: "billing profile",
+  resident: "resident",
+};
+function friendlyEntity(t) {
+  return FRIENDLY_ENTITY[t] || entityTypeLabel(t);
 }
 
 // Per-entity_type whitelist producing a short, readable summary of an
@@ -109,16 +124,23 @@ function changeToText(row, lookups) {
 }
 
 function exportText(row, lookups) {
-  // Insert/delete: flatten the curated `details` array into a human string for
-  // the exported file (auditor-facing), e.g. "Created payment — Amount: $6,000.00;
-  // Method: Credit Card; …". `details` already includes Notes, so we don't append
-  // row.notes separately. Falls back to the summary render when details is null.
+  // Every curated row flattens its `details` array into a human string for the
+  // exported file (auditor-facing), e.g. "Created payment — Amount: $6,000.00;
+  // Method: Credit Card; …" or "Updated resident — Wrap packet submitted: No → Yes; …".
   const details = getDetails(row);
   if ((row.action === "insert" || row.action === "delete") && details) {
+    // insert/delete `details` already includes Notes, so we don't append row.notes.
     const verb = row.action === "insert" ? "Created" : "Deleted";
     const flat = details.map(d => `${d.label}: ${d.value}`).join("; ");
     return `${verb} ${entityTypeLabel(row.entity_type)}${flat ? ` — ${flat}` : ""}`;
   }
+  if (row.action === "update" && details) {
+    // update `details` are the changed fields; row.notes is separate metadata, keep it.
+    const flat = details.map(d => `${d.label}: ${d.value}`).join("; ");
+    const s = `Updated ${friendlyEntity(row.entity_type)}${flat ? ` — ${flat}` : ""}`;
+    return row.notes ? `${s} — ${row.notes}` : s;
+  }
+  // Fallback (details === null): previous field_changes-derived string.
   const base = changeToText(row, lookups);
   return row.notes ? `${base} — ${row.notes}` : base;
 }
@@ -465,7 +487,21 @@ export default function AuditLog() {
                           ) : null}
                         </td>
                         <td className="py-3 pr-3 max-w-[420px]">
-                          <div className="text-[13px] text-slate-900">{changeToText(row, lookups)}</div>
+                          {row.action === "update" && details ? (
+                            <>
+                              <div className="text-[13px] text-slate-900">Updated {friendlyEntity(row.entity_type)}</div>
+                              <div className="mt-0.5 text-xs text-slate-600 space-y-0.5">
+                                {details.map((d, i) => (
+                                  <div key={i}>
+                                    <span className="text-slate-500">{d.label}:</span>{" "}
+                                    <span className="text-slate-800">{d.value}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            </>
+                          ) : (
+                            <div className="text-[13px] text-slate-900">{changeToText(row, lookups)}</div>
+                          )}
                           {row.notes ? (
                             <div className="text-xs text-slate-400 mt-0.5">{row.notes}</div>
                           ) : null}
