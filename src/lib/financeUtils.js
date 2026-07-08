@@ -63,6 +63,19 @@ export function generateUID() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
+// Strip the legacy "-<initials>" QuickBooks suffix from an invoice number for
+// DISPLAY ONLY. Legacy invoices were imported with a trailing dash + 1–4
+// resident initials (e.g. "1076-AF") to satisfy the CRM's unique-number
+// constraint; MasterCare's own records carry the bare number ("1076"). This is
+// display-only — never write the result back to accounting_invoice.number.
+//
+// It is a no-op when there is no trailing "-<1-4 letters>" suffix, so
+// CRM-native numbers that end in digits (e.g. "LLC-0001-0042") are returned
+// unchanged.
+export function displayInvoiceNumber(raw) {
+  return String(raw ?? "").replace(/-[A-Za-z]{1,4}$/, "");
+}
+
 // Classify an expense_category into 'income' | 'expense' | 'non_expense'.
 //
 // The canonical signal is the persisted `account_type` column. When that is
