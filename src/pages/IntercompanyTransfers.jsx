@@ -30,8 +30,27 @@ const fmtDateTime = (d) => { try { return d ? format(parseISO(d), "MMM d, yyyy h
 // Trim the cell padding a touch, let the Reference string wrap on its natural
 // break points, and truncate free-text Reason with a hover tooltip.
 const compactCols = "[&_th]:px-1.5 [&_td]:px-1.5";
-const refCell = "text-xs text-muted-foreground break-words max-w-[150px]";
+const refCell = "text-xs text-muted-foreground break-words max-w-[180px]";
 const reasonCell = "text-xs text-muted-foreground max-w-[220px] truncate";
+// Wide free-text columns (Resident, Created by): let long names wrap instead of
+// forcing the table wider than its card. Short values (Amount, Expected By,
+// Started) stay nowrap — they never overflow and read better on one line.
+const wrapCell = "text-sm break-words";
+const nowrapCell = "text-sm whitespace-nowrap";
+
+// From → To (#-ict-overflow): the single biggest space saver. Stack the two LLC
+// names vertically — source, a ↓ on its own line, destination — and let each
+// name wrap. Shared by all four tabs so every table gets the same narrow column.
+// align-top on the row keeps the stacked cell lined up with its neighbors.
+function FromToCell({ from, to }) {
+  return (
+    <div className="text-sm leading-tight max-w-[180px]">
+      <div className="font-medium break-words">{from}</div>
+      <div className="text-muted-foreground text-xs" aria-hidden="true">↓</div>
+      <div className="font-medium break-words">{to}</div>
+    </div>
+  );
+}
 
 export default function IntercompanyTransfers() {
   const qc = useQueryClient();
@@ -380,17 +399,18 @@ export default function IntercompanyTransfers() {
                             (cancelMutation.isPending && cancelMutation.variables?.ict?.id === t.id) ||
                             (markMutation.isPending && markMutation.variables?.ict?.id === t.id);
                           return (
-                            <TableRow key={t.id}>
-                              <TableCell className="text-sm whitespace-nowrap">
-                                <span className="font-medium">{llcWithAccount(t.from_llc_id, t.from_bank_account_id)}</span>
-                                <span className="text-muted-foreground"> → </span>
-                                <span className="font-medium">{llcWithAccount(t.to_llc_id, t.to_bank_account_id)}</span>
+                            <TableRow key={t.id} className="align-top">
+                              <TableCell>
+                                <FromToCell
+                                  from={llcWithAccount(t.from_llc_id, t.from_bank_account_id)}
+                                  to={llcWithAccount(t.to_llc_id, t.to_bank_account_id)}
+                                />
                               </TableCell>
-                              <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
-                              <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
-                              <TableCell className="text-sm">{fmtDate(t.expected_by)}</TableCell>
+                              <TableCell className={wrapCell}>{residentName(t.resident_id)}</TableCell>
+                              <TableCell className="text-sm font-semibold whitespace-nowrap">{fmt(t.amount)}</TableCell>
+                              <TableCell className={nowrapCell}>{fmtDate(t.expected_by)}</TableCell>
                               <TableCell className={refCell} title={t.reference || ""}>{t.reference || "—"}</TableCell>
-                              <TableCell className="text-sm whitespace-nowrap">{createdByName(t.created_by_email)}</TableCell>
+                              <TableCell className={wrapCell}>{createdByName(t.created_by_email)}</TableCell>
                               <TableCell className="text-right">
                                 <PendingRowActions
                                   busy={busy}
@@ -445,18 +465,19 @@ export default function IntercompanyTransfers() {
                       const busy = (confirmMutation.isPending && confirmMutation.variables?.id === t.id) ||
                         (cancelMutation.isPending && cancelMutation.variables?.ict?.id === t.id);
                       return (
-                        <TableRow key={t.id}>
-                          <TableCell className="text-sm whitespace-nowrap">
-                            <span className="font-medium">{llcWithAccount(t.from_llc_id, t.from_bank_account_id)}</span>
-                            <span className="text-muted-foreground"> → </span>
-                            <span className="font-medium">{llcWithAccount(t.to_llc_id, t.to_bank_account_id)}</span>
+                        <TableRow key={t.id} className="align-top">
+                          <TableCell>
+                            <FromToCell
+                              from={llcWithAccount(t.from_llc_id, t.from_bank_account_id)}
+                              to={llcWithAccount(t.to_llc_id, t.to_bank_account_id)}
+                            />
                           </TableCell>
-                          <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
-                          <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
-                          <TableCell className="text-sm">{fmtDate(t.transfer_started_date)}</TableCell>
-                          <TableCell className="text-sm">{fmtDate(t.expected_by)}</TableCell>
+                          <TableCell className={wrapCell}>{residentName(t.resident_id)}</TableCell>
+                          <TableCell className="text-sm font-semibold whitespace-nowrap">{fmt(t.amount)}</TableCell>
+                          <TableCell className={nowrapCell}>{fmtDate(t.transfer_started_date)}</TableCell>
+                          <TableCell className={nowrapCell}>{fmtDate(t.expected_by)}</TableCell>
                           <TableCell className={refCell} title={t.reference || ""}>{t.reference || "—"}</TableCell>
-                          <TableCell className="text-sm whitespace-nowrap">{createdByName(t.created_by_email)}</TableCell>
+                          <TableCell className={wrapCell}>{createdByName(t.created_by_email)}</TableCell>
                           <TableCell className="text-right">
                             <ConfirmCancelRowActions
                               busy={busy}
@@ -502,18 +523,19 @@ export default function IntercompanyTransfers() {
                   </TableHeader>
                   <TableBody>
                     {confirmed.map(t => (
-                      <TableRow key={t.id}>
-                        <TableCell className="text-sm">{fmtDateTime(t.confirmed_at)}</TableCell>
-                        <TableCell className="text-sm whitespace-nowrap">
-                          <span className="font-medium">{llcWithAccount(t.from_llc_id, t.from_bank_account_id)}</span>
-                          <span className="text-muted-foreground"> → </span>
-                          <span className="font-medium">{llcWithAccount(t.to_llc_id, t.to_bank_account_id)}</span>
+                      <TableRow key={t.id} className="align-top">
+                        <TableCell className={nowrapCell}>{fmtDateTime(t.confirmed_at)}</TableCell>
+                        <TableCell>
+                          <FromToCell
+                            from={llcWithAccount(t.from_llc_id, t.from_bank_account_id)}
+                            to={llcWithAccount(t.to_llc_id, t.to_bank_account_id)}
+                          />
                         </TableCell>
-                        <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
-                        <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
+                        <TableCell className={wrapCell}>{residentName(t.resident_id)}</TableCell>
+                        <TableCell className="text-sm font-semibold whitespace-nowrap">{fmt(t.amount)}</TableCell>
                         <TableCell className={refCell} title={t.reference || ""}>{t.reference || "—"}</TableCell>
-                        <TableCell className="text-sm">{t.confirmed_by || "—"}</TableCell>
-                        <TableCell className="text-sm whitespace-nowrap">{createdByName(t.created_by_email)}</TableCell>
+                        <TableCell className={wrapCell}>{t.confirmed_by || "—"}</TableCell>
+                        <TableCell className={wrapCell}>{createdByName(t.created_by_email)}</TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
@@ -544,13 +566,18 @@ export default function IntercompanyTransfers() {
                   </TableHeader>
                   <TableBody>
                     {canceled.map(t => (
-                      <TableRow key={t.id}>
-                        <TableCell className="text-sm">{fmtDateTime(t.canceled_at)}</TableCell>
-                        <TableCell className="text-sm whitespace-nowrap">{llcWithAccount(t.from_llc_id, t.from_bank_account_id)} → {llcWithAccount(t.to_llc_id, t.to_bank_account_id)}</TableCell>
-                        <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
-                        <TableCell className="text-sm font-semibold">{fmt(t.amount)}</TableCell>
+                      <TableRow key={t.id} className="align-top">
+                        <TableCell className={nowrapCell}>{fmtDateTime(t.canceled_at)}</TableCell>
+                        <TableCell>
+                          <FromToCell
+                            from={llcWithAccount(t.from_llc_id, t.from_bank_account_id)}
+                            to={llcWithAccount(t.to_llc_id, t.to_bank_account_id)}
+                          />
+                        </TableCell>
+                        <TableCell className={wrapCell}>{residentName(t.resident_id)}</TableCell>
+                        <TableCell className="text-sm font-semibold whitespace-nowrap">{fmt(t.amount)}</TableCell>
                         <TableCell className={reasonCell} title={t.cancel_reason || ""}>{t.cancel_reason || "—"}</TableCell>
-                        <TableCell className="text-sm whitespace-nowrap">{createdByName(t.created_by_email)}</TableCell>
+                        <TableCell className={wrapCell}>{createdByName(t.created_by_email)}</TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
