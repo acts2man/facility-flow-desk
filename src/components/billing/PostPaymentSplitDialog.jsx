@@ -265,12 +265,27 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     staleTime: 60000,
   });
 
-  // Fetch bank accounts for selected LLC
+  // Fetch ACTIVE bank accounts for the SELECTED LLC. The deposit lands in the
+  // bank account of the LLC that owns the invoices being paid, which the LLC
+  // selector below can point at a resident's PRIOR home — not their current one.
   const { data: bankAccounts = [] } = useQuery({
-    queryKey: ["bank-accounts", llcId],
-    queryFn: () => llcId ? base44.entities.BankAccount.filter({ llc_id: llcId }) : Promise.resolve([]),
+    queryKey: ["bank-accounts", llcId, "active-only"],
+    queryFn: () => llcId ? base44.entities.BankAccount.filter({ llc_id: llcId, active: true }) : Promise.resolve([]),
     enabled: !!llcId && method !== "cash_check_undeposited",
   });
+
+  // LLC names for the selector labels ("LLC-0003 — Golden Heritage Senior Care LLC").
+  const { data: llcList = [] } = useQuery({
+    queryKey: ["llcs", "post-payment-labels"],
+    queryFn: () => base44.entities.LLC.list("llc_id", 1000),
+    enabled: open,
+    staleTime: 60000,
+  });
+  const llcNameById = useMemo(() => {
+    const m = {};
+    for (const l of llcList) if (l?.llc_id) m[l.llc_id] = l.name;
+    return m;
+  }, [llcList]);
 
   // Fetch Chart of Accounts for GL Code dropdown
   const { data: coaCodes = [] } = useQuery({
@@ -286,12 +301,23 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   // (no separate subtotal field), keeping the single-resident experience intact.
   const subtotalOf = (sec) => (singleSection ? parsedTotal : (parseFloat(sec.subtotal) || 0));
 
-  // Auto-populate the header LLC from the FIRST section (invariant anchor).
+  // Auto-populate the header LLC from the FIRST section (invariant anchor) —
+  // the resident's CURRENT llc, the default on open. The user can then repoint
+  // the LLC selector (and the smart default below can) at a prior home's LLC.
   useEffect(() => {
     if (!open || llcId) return;
     if (firstSectionLlc) setLlcId(firstSectionLlc);
     else if (invoices?.find(i => i.llc_id)?.llc_id) setLlcId(invoices.find(i => i.llc_id).llc_id);
   }, [open, llcId, firstSectionLlc, invoices]);
+
+  // Re-filter the Bank Account when the selected LLC (hence the active-account
+  // list) changes: exactly one active account → auto-select it; otherwise keep a
+  // still-valid pick, else clear it so the user chooses.
+  useEffect(() => {
+    if (!llcId) { setBankAccountId(""); return; }
+    if (bankAccounts.length === 1) { setBankAccountId(bankAccounts[0].id); return; }
+    setBankAccountId(prev => (bankAccounts.some(ba => ba.id === prev) ? prev : ""));
+  }, [llcId, bankAccounts]);
 
   // Auto-suggest GL Code based on selected payer alias
   useEffect(() => {
@@ -361,6 +387,71 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   const totalAllocatedAll = sectionData.reduce((s, d) => s + d.allocated, 0);
   const totalPniAll = sectionData.reduce((s, d) => s + d.pni, 0);
   const totalRemainderAll = sectionData.reduce((s, d) => s + (d.split.hasRemainder ? d.split.remainder : 0), 0);
+
+  // ── LLC selector ─────────────────────────────────────────────────────────────
+  // The resident's CURRENT llc (source-of-truth chain, falling back to the
+  // denormalized copy) — the default and the first-sorted option.
+  const currentLlcId = firstSectionLlc || resident?.llc_id || null;
+
+  // Options = the DISTINCT set of llc_ids across every invoice loaded into this
+  // modal (a resident's invoices can span the homes they've lived in), plus the
+  // resident's current llc. Current llc sorts first; the rest by llc_id.
+  const llcOptions = useMemo(() => {
+    const set = new Set();
+    for (const d of sectionData) {
+      for (const inv of d.secInvoices) if (inv?.llc_id) set.add(inv.llc_id);
+    }
+    if (currentLlcId) set.add(currentLlcId);
+    return [...set].sort((a, b) => {
+      if (a === currentLlcId) return -1;
+      if (b === currentLlcId) return 1;
+      return a.localeCompare(b);
+    });
+  }, [sectionData, currentLlcId]);
+
+  // Smart default: the distinct set of llc_ids among invoices actually RECEIVING
+  // an allocation. Serialized so the effect fires only when that set changes.
+  const allocatedLlcKey = useMemo(() => {
+    const set = new Set();
+    for (const d of sectionData) {
+      for (const [invId, val] of Object.entries(d.sec.allocations)) {
+        if (parseFloat(val) > 0) {
+          const inv = d.secInvoices.find(i => i.id === invId);
+          if (inv?.llc_id) set.add(inv.llc_id);
+        }
+      }
+    }
+    return [...set].sort().join(",");
+  }, [sectionData]);
+
+  // When every allocated invoice belongs to a SINGLE llc, snap the LLC selector
+  // to it (which re-filters the bank account via the effect above). Keyed on the
+  // allocation set only, so a manual LLC override persists until allocations
+  // change again; spanning >1 llc leaves the selector untouched.
+  useEffect(() => {
+    const llcs = allocatedLlcKey ? allocatedLlcKey.split(",") : [];
+    if (llcs.length === 1) setLlcId(prev => (prev === llcs[0] ? prev : llcs[0]));
+  }, [allocatedLlcKey]);
+
+  // Facility for the SELECTED LLC context — the facility of the allocated
+  // invoices belonging to that llc (single), else any facility mapped to that
+  // llc. Used to stamp held cash-on-account rows under the selected llc rather
+  // than the resident's current facility.
+  const selectedLlcFacilityId = useMemo(() => {
+    if (!llcId) return null;
+    const facs = new Set();
+    for (const d of sectionData) {
+      for (const [invId, val] of Object.entries(d.sec.allocations)) {
+        if (parseFloat(val) > 0) {
+          const inv = d.secInvoices.find(i => i.id === invId);
+          if (inv?.llc_id === llcId && inv.facility_id) facs.add(inv.facility_id);
+        }
+      }
+    }
+    if (facs.size === 1) return [...facs][0];
+    const mapped = Object.values(facilityMap).find(f => f?.id && f.llc_id === llcId);
+    return mapped?.id || null;
+  }, [llcId, sectionData, facilityMap]);
 
   // ── Section mutators ────────────────────────────────────────────────────────
   const updateSection = (rid, patch) => {
@@ -490,14 +581,15 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   };
 
   // Facility a section's held remainder is attributed to — the single facility
-  // used across its allocations, else the resident's assigned facility.
+  // used across its allocations, else a facility of the SELECTED LLC (not the
+  // resident's current facility, which may belong to a different, later home).
   const sectionRemainderFacilityId = (d) => {
     const ids = Object.keys(d.sec.allocations).filter(id => parseFloat(d.sec.allocations[id]) > 0);
     const facs = [...new Set(
       ids.map(id => d.secInvoices.find(i => i.id === id)?.facility_id).filter(Boolean)
     )];
     if (facs.length === 1) return facs[0];
-    return d.sec.resident?.assigned_facility_id || null;
+    return selectedLlcFacilityId || null;
   };
 
   const submitMutation = useMutation({
@@ -632,7 +724,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
             const remainder = d.split.remainder;
             const facilityId = sectionRemainderFacilityId(d) || null;
             const firstInvoice = plan.activeAllocations[0]?.invoice;
-            const heldLlcId = firstInvoice?.llc_id || llcId || (facilityId ? facilityMap[facilityId]?.llc_id : null) || null;
+            // Stamp the held cash-on-account row from the SELECTED LLC context,
+            // falling back to the allocated invoice's llc / the facility's llc.
+            const heldLlcId = llcId || firstInvoice?.llc_id || (facilityId ? facilityMap[facilityId]?.llc_id : null) || null;
 
             const heldPayment = await base44.entities.AccountingPayment.create({
               invoice_id: null,
@@ -876,15 +970,22 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                 </Select>
               </div>
 
-              {/* LLC */}
+              {/* LLC — selectable across the LLCs that own this resident's
+                  invoices (a payment often settles a PRIOR home's invoices). */}
               <div>
                 <Label>LLC</Label>
-                <Input
-                  value={llcId}
-                  onChange={e => setLlcId(e.target.value)}
-                  placeholder="Auto-populated from resident assignment..."
-                  className="mt-1.5"
-                />
+                <Select value={llcId} onValueChange={setLlcId}>
+                  <SelectTrigger className="mt-1.5">
+                    <SelectValue placeholder="Select LLC..." />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {llcOptions.map(id => (
+                      <SelectItem key={id} value={id}>
+                        {id}{llcNameById[id] ? ` — ${llcNameById[id]}` : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
 
               {/* Bank Account */}
