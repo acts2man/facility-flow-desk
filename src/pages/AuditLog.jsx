@@ -475,6 +475,12 @@ export default function AuditLog() {
                     const details = getDetails(row);
                     const expandable = isSnapshot && (details || fc);
                     const expanded = expandedId === row.id;
+                    // A detail entry is an actual field change (vs. an identity/context
+                    // line) when its value carries the "old → new" arrow.
+                    const isChangeVal = (v) => typeof v === "string" && v.includes("→");
+                    const anyChanged = row.action === "update" && details
+                      ? details.some(d => isChangeVal(d.value))
+                      : false;
                     return (
                       <tr key={row.id} className="border-b border-slate-100 last:border-0 align-top">
                         <td className="py-3 pr-3 whitespace-nowrap">
@@ -490,13 +496,22 @@ export default function AuditLog() {
                           {row.action === "update" && details ? (
                             <>
                               <div className="text-[13px] text-slate-900">Updated {friendlyEntity(row.entity_type)}</div>
-                              <div className="mt-0.5 text-xs text-slate-600 space-y-0.5">
-                                {details.map((d, i) => (
-                                  <div key={i}>
-                                    <span className="text-slate-500">{d.label}:</span>{" "}
-                                    <span className="text-slate-800">{d.value}</span>
-                                  </div>
-                                ))}
+                              {/* Full detail: identity block + every changed field, one per
+                                  line, uncapped. Changed fields ("old → new") are emphasized
+                                  so they stand out from the identity/context lines. */}
+                              <div className="mt-0.5 text-xs space-y-0.5">
+                                {details.map((d, i) => {
+                                  const changed = isChangeVal(d.value);
+                                  return (
+                                    <div key={i} className="break-words">
+                                      <span className="text-slate-500">{d.label}:</span>{" "}
+                                      <span className={changed ? "text-slate-900 font-medium" : "text-slate-700"}>{d.value}</span>
+                                    </div>
+                                  );
+                                })}
+                                {!anyChanged ? (
+                                  <div className="text-slate-400 italic">(no field values changed)</div>
+                                ) : null}
                               </div>
                             </>
                           ) : (
