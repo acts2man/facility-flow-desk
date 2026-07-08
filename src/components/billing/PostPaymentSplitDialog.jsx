@@ -50,6 +50,13 @@ const GL_CODE_SUGGESTIONS = {
 const residentName = (r) =>
   `${r?.first_name || ""} ${r?.last_name || ""}`.trim() || r?.full_name || "Resident";
 
+// Short label for the bank account a section's deposit will hit, e.g.
+// "Golden Heritage Senior Care LLC ••7959".
+const bankAccountLabel = (ba) => {
+  const name = ba?.account_name || ba?.bank_name || "Account";
+  return ba?.last_four ? `${name} ••${ba.last_four}` : name;
+};
+
 /**
  * Resolve a resident's LLC via the SOURCE-OF-TRUTH chain
  * Assignment → Bed → Room → Facility → llc_id (CLAUDE.md §3), falling back to the
@@ -92,40 +99,38 @@ async function resolveResidentLlc(residentId, facilityMap = {}) {
 }
 
 /**
- * PostPaymentSplitDialog — post ONE physical check that may cover MULTIPLE
- * residents (e.g. a CEPS remittance: "$1,440 Echols, $2,145 Ferguson"), each with
- * their own invoice allocations and optional carved-out PNI deposit.
+ * PostPaymentSplitDialog — post ONE physical check across a resident's invoices.
  *
- * The dialog is organized around a shared check HEADER (total, date, method, GL,
- * bank account, reference, notes, proof) and 1..N RESIDENT SECTIONS. Each section
- * carries the resident's subtotal from the remittance, their open-invoice
- * allocation list, and an optional PNI portion. Reconciliation is two-level:
- *   check total  = Σ section subtotals
- *   section subtotal = allocated + PNI + remainder (remainder → this resident's
- *                       cash on account, never pooled across residents)
+ * TWO layouts, chosen by how the dialog was opened:
  *
- * INVARIANT: every section must resolve to the SAME llc_id — a multi-resident
- * check must be within one LLC. LLC is derived from the first resident section.
+ * 1. MANUAL "Post Payment — Check" (default; bankTransaction == null).
+ *    Invoices are grouped BY llc_id into sections. A resident's invoices can span
+ *    the homes/LLCs they have lived in, and each invoice's payment auto-routes to
+ *    the LLC (and that LLC's active bank account) that OWNS the invoice — there is
+ *    no manual LLC/bank picking. Each LLC section = one deposit to one bank
+ *    account, with its own optional Reference / Check Number. The header total is
+ *    a read-only computed grand total (Σ allocations + Σ PNI). Multi-resident
+ *    checks are still supported (Add Resident); every invoice row is labelled with
+ *    its resident, and each row is stamped with THAT invoice's own
+ *    llc_id/facility_id/resident_id on save. Per-resident PNI carve-outs are kept.
  *
- * One shared check_group_id links every row the check produces (payments + PNI
- * txns) when the check yields more than one row, so bank reconciliation can
- * exact-sum match the whole deposit. A lone single-invoice, no-PNI payment needs
- * no group (check_group_id stays null) — the single-resident degenerate case is
- * byte-identical to the pre-multi-resident behavior.
+ * 2. DEPOSIT MATCH (bankTransaction != null). Unchanged: a single bank deposit
+ *    lands in ONE account (one LLC), so the resident's subtotal must fully
+ *    reconcile (invoices + cash on account) and the deposit flips to reconciled on
+ *    success. This path is single-LLC by nature and is intentionally NOT affected
+ *    by the multi-LLC rebuild.
  *
- * The bank-deposit MATCH flow (bankTransaction prop) stays single-resident: the
- * full deposit must be accounted for and the deposit is flipped to reconciled on
- * success. That path's constraints are unchanged.
+ * One shared check_group_id links every row a single check produces (payments +
+ * PNI txns) when the check yields more than one linked row, so bank reconciliation
+ * can exact-sum match each per-account deposit. A lone single-invoice, no-PNI
+ * payment needs no group (check_group_id stays null).
  */
 export default function PostPaymentSplitDialog({ open, onOpenChange, residentId, resident, invoices = [], facilityMap = {}, payerAliases = [], bankTransaction = null, prefillInvoice = null }) {
   const isDepositMatch = !!bankTransaction;
   const qc = useQueryClient();
   const { toast } = useToast();
-  // Holds the live LLC-mismatch toast so repeat rejections REPLACE it instead of
-  // stacking (dismiss the previous before showing a new one).
-  const llcMismatchToastRef = useRef(null);
 
-  // Step: "entry" | "overpayment_prompt"
+  // Step: "entry" | "overpayment_prompt" (overpayment prompt is deposit-match only)
   const [step, setStep] = useState("entry");
 
   // ── Check HEADER (once per physical check) ─────────────────────────────────
@@ -136,8 +141,12 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   const [totalAmount, setTotalAmount] = useState("");
   const [notes, setNotes] = useState("");
   const [glCode, setGlCode] = useState("");
+  // Deposit-match only: the matched deposit's LLC + bank account.
   const [llcId, setLlcId] = useState("");
   const [bankAccountId, setBankAccountId] = useState("");
+  // Manual only: per-LLC Reference / Check Number (keyed by llc_id). Empty → falls
+  // back to the top-level referenceNumber on save.
+  const [sectionRefs, setSectionRefs] = useState({});
 
   // ── Resident SECTIONS ──────────────────────────────────────────────────────
   // { residentId, resident, subtotal(str), allocations {invoiceId: str}, pniEnabled, pniAmount(str) }
@@ -153,8 +162,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
 
   // Reset on open. Seed the first section from the resident this dialog was
   // opened for; prefill the row-level "Post Payment" fast path when an invoice
-  // was passed (its balance pre-allocated, payer preset, header total set so the
-  // user only needs method + reference + save).
+  // was passed (its balance pre-allocated, payer preset).
   useEffect(() => {
     if (!open) return;
     setStep("entry");
@@ -176,6 +184,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     setGlCode("");
     setLlcId("");
     setBankAccountId("");
+    setSectionRefs({});
     setShowPaid(false);
     setPickerOpen(false);
     setPickerQuery("");
@@ -192,8 +201,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       : []);
     // `resident` is intentionally excluded: residentId keys the section, and
     // including the prop object would reset the dialog (wiping added residents /
-    // allocations) whenever the parent refetches. resident is only read for the
-    // initial section's display name / assigned-facility fallback.
+    // allocations) whenever the parent refetches.
   }, [open, isDepositMatch, bankTransaction, residentId, prefillInvoice]);
 
   const sectionResidentIds = useMemo(
@@ -220,8 +228,8 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   });
   const invoicesForResident = (rid) => (rid === residentId ? invoices : (addedInvoicesMap[rid] || []));
 
-  // Derived LLC per section resident (source-of-truth chain) — drives the
-  // single-LLC invariant and the header LLC auto-population.
+  // Derived LLC per section resident (source-of-truth chain) — the resident's
+  // CURRENT llc, used to sort the current home's section first.
   const { data: sectionLlcMap = {} } = useQuery({
     queryKey: ["split-section-llcs", [...sectionResidentIds].sort().join(","), Object.keys(facilityMap).length],
     enabled: open && sectionResidentIds.length > 0,
@@ -234,47 +242,30 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     },
   });
 
-  // LLC anchor for the whole check — derived from the FIRST resident section.
-  // Every added resident must resolve to this same llc (single-LLC invariant).
+  // The opened resident's current llc (first section) — drives the deposit-match
+  // LLC anchor and the manual bucket sort (current home first).
   const firstSectionLlc = sectionLlcMap[sections[0]?.residentId] || null;
+  const currentLlcId = firstSectionLlc || resident?.llc_id || null;
 
-  // Facilities that belong to the check's LLC. The "Add Resident" picker lists
-  // only residents whose active assignment is in one of these facilities, so the
-  // candidate set is already LLC-correct. facilityMap carries the authoritative
-  // facility → llc_id; the assignment-chain guard in handlePickResident stays as
-  // a backstop for stale denormalized assigned_facility_id data.
-  const llcFacilityIds = useMemo(
-    () => Object.values(facilityMap)
-      .filter(f => f?.id && f.llc_id && f.llc_id === firstSectionLlc)
-      .map(f => f.id),
-    [facilityMap, firstSectionLlc]
-  );
-
-  // Residents for the picker — fetched lazily when it opens, filtered server-side
-  // to the check's LLC via the facility relationship (assigned_facility_id ∈ the
-  // LLC's facilities), sorted by last name. Already-added residents are excluded
-  // client-side (below). No arbitrary row cap.
+  // Residents for the "Add Resident" picker — any resident (a single check can
+  // pay invoices across LLCs, so the picker is not LLC-restricted), fetched
+  // lazily when the picker opens, sorted by last name. Already-added residents
+  // are excluded client-side (below).
   const { data: eligibleResidents = [], isFetching: pickerFetching } = useQuery({
-    queryKey: ["residents", "split-picker", firstSectionLlc, llcFacilityIds.length],
-    queryFn: () => base44.entities.Resident.filter(
-      { assigned_facility_id: { $in: llcFacilityIds } },
-      "last_name",
-      1000
-    ),
-    enabled: open && pickerOpen && !isDepositMatch && !!firstSectionLlc && llcFacilityIds.length > 0,
+    queryKey: ["residents", "split-picker-all"],
+    queryFn: () => base44.entities.Resident.filter({}, "last_name", 1000),
+    enabled: open && pickerOpen && !isDepositMatch,
     staleTime: 60000,
   });
 
-  // Fetch ACTIVE bank accounts for the SELECTED LLC. The deposit lands in the
-  // bank account of the LLC that owns the invoices being paid, which the LLC
-  // selector below can point at a resident's PRIOR home — not their current one.
+  // Deposit-match only: ACTIVE bank accounts for the matched deposit's LLC.
   const { data: bankAccounts = [] } = useQuery({
     queryKey: ["bank-accounts", llcId, "active-only"],
     queryFn: () => llcId ? base44.entities.BankAccount.filter({ llc_id: llcId, active: true }) : Promise.resolve([]),
-    enabled: !!llcId && method !== "cash_check_undeposited",
+    enabled: isDepositMatch && !!llcId && method !== "cash_check_undeposited",
   });
 
-  // LLC names for the selector labels ("LLC-0003 — Golden Heritage Senior Care LLC").
+  // LLC names for the section labels ("LLC-0003 — Golden Heritage Senior Care LLC").
   const { data: llcList = [] } = useQuery({
     queryKey: ["llcs", "post-payment-labels"],
     queryFn: () => base44.entities.LLC.list("llc_id", 1000),
@@ -287,37 +278,35 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     return m;
   }, [llcList]);
 
-  // Fetch Chart of Accounts for GL Code dropdown
+  // Fetch Chart of Accounts for GL Code dropdown (keyed on the current-home llc).
+  const coaLlcId = isDepositMatch ? llcId : currentLlcId;
   const { data: coaCodes = [] } = useQuery({
-    queryKey: ["chart-of-accounts", llcId],
-    queryFn: () => llcId ? base44.entities.ChartOfAccounts.filter({ llc_id: llcId, active: true }) : Promise.resolve([]),
-    enabled: !!llcId,
+    queryKey: ["chart-of-accounts", coaLlcId],
+    queryFn: () => coaLlcId ? base44.entities.ChartOfAccounts.filter({ llc_id: coaLlcId, active: true }) : Promise.resolve([]),
+    enabled: !!coaLlcId,
   });
 
   const parsedTotal = parseFloat(totalAmount) || 0;
   const singleSection = sections.length === 1;
 
-  // In the single-section case the resident subtotal IS the header check total
-  // (no separate subtotal field), keeping the single-resident experience intact.
+  // In the deposit-match single-section case the resident subtotal IS the header
+  // deposit total (no separate subtotal field).
   const subtotalOf = (sec) => (singleSection ? parsedTotal : (parseFloat(sec.subtotal) || 0));
 
-  // Auto-populate the header LLC from the FIRST section (invariant anchor) —
-  // the resident's CURRENT llc, the default on open. The user can then repoint
-  // the LLC selector (and the smart default below can) at a prior home's LLC.
+  // Deposit-match: auto-populate the header LLC from the resident's current llc.
   useEffect(() => {
-    if (!open || llcId) return;
+    if (!open || !isDepositMatch || llcId) return;
     if (firstSectionLlc) setLlcId(firstSectionLlc);
     else if (invoices?.find(i => i.llc_id)?.llc_id) setLlcId(invoices.find(i => i.llc_id).llc_id);
-  }, [open, llcId, firstSectionLlc, invoices]);
+  }, [open, isDepositMatch, llcId, firstSectionLlc, invoices]);
 
-  // Re-filter the Bank Account when the selected LLC (hence the active-account
-  // list) changes: exactly one active account → auto-select it; otherwise keep a
-  // still-valid pick, else clear it so the user chooses.
+  // Deposit-match: auto-select the lone active bank account for the LLC.
   useEffect(() => {
+    if (!isDepositMatch) return;
     if (!llcId) { setBankAccountId(""); return; }
     if (bankAccounts.length === 1) { setBankAccountId(bankAccounts[0].id); return; }
     setBankAccountId(prev => (bankAccounts.some(ba => ba.id === prev) ? prev : ""));
-  }, [llcId, bankAccounts]);
+  }, [isDepositMatch, llcId, bankAccounts]);
 
   // Auto-suggest GL Code based on selected payer alias
   useEffect(() => {
@@ -332,7 +321,8 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     }
   }, [payerAliasId, payerAliases, coaCodes]);
 
-  // ── Per-section derived data (used by BOTH render and submit — single source) ─
+  // ── Per-section derived data (used by the deposit-match render + submit, and
+  //    as the invoice source for the manual LLC buckets) ────────────────────────
   const sectionData = useMemo(() => {
     return sections.map((sec) => {
       const secInvoices = invoicesForResident(sec.residentId);
@@ -370,7 +360,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     });
   }, [sections, addedInvoicesMap, invoices, payerAliasId, isDepositMatch, parsedTotal, singleSection, sectionLlcMap]);
 
-  // Whole-check reconciliation and cross-section guards.
+  // ── Deposit-match whole-check reconciliation and guards ──────────────────────
   const reconciliation = computeCheckReconciliation({
     checkTotal: parsedTotal,
     sectionSplits: sectionData.map(d => d.split),
@@ -379,79 +369,99 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   const anyOverAllocated = sectionData.some(d => d.split.isOverAllocated);
   const hasAllocationErrors = sectionData.some(d => Object.keys(d.allocationErrors).length > 0);
   const hasPniInvalid = sectionData.some(d => d.sec.pniEnabled && !d.split.pniValid);
-  const llcConflict = useMemo(() => {
-    if (!firstSectionLlc) return false;
-    return sectionData.some(d => d.derivedLlc && d.derivedLlc !== firstSectionLlc);
-  }, [sectionData, firstSectionLlc]);
 
   const totalAllocatedAll = sectionData.reduce((s, d) => s + d.allocated, 0);
   const totalPniAll = sectionData.reduce((s, d) => s + d.pni, 0);
   const totalRemainderAll = sectionData.reduce((s, d) => s + (d.split.hasRemainder ? d.split.remainder : 0), 0);
 
-  // ── LLC selector ─────────────────────────────────────────────────────────────
-  // The resident's CURRENT llc (source-of-truth chain, falling back to the
-  // denormalized copy) — the default and the first-sorted option.
-  const currentLlcId = firstSectionLlc || resident?.llc_id || null;
+  // ── Manual path: active bank accounts for every LLC that owns a loaded invoice,
+  //    indexed by llc_id. Routing is per-invoice, so we need each LLC's account. ─
+  const manualInvoiceLlcIds = useMemo(() => {
+    if (isDepositMatch) return [];
+    const s = new Set();
+    for (const d of sectionData) for (const inv of d.secInvoices) if (inv?.llc_id) s.add(inv.llc_id);
+    return [...s].sort();
+  }, [isDepositMatch, sectionData]);
 
-  // Options = the DISTINCT set of llc_ids across every invoice loaded into this
-  // modal (a resident's invoices can span the homes they've lived in), plus the
-  // resident's current llc. Current llc sorts first; the rest by llc_id.
-  const llcOptions = useMemo(() => {
-    const set = new Set();
+  const { data: activeBankAccounts = [] } = useQuery({
+    queryKey: ["bank-accounts", "active-multi", manualInvoiceLlcIds.join(",")],
+    queryFn: () => manualInvoiceLlcIds.length
+      ? base44.entities.BankAccount.filter({ llc_id: { $in: manualInvoiceLlcIds }, active: true })
+      : Promise.resolve([]),
+    enabled: open && !isDepositMatch && manualInvoiceLlcIds.length > 0,
+    staleTime: 60000,
+  });
+  const bankAccountsByLlc = useMemo(() => {
+    const m = {};
+    for (const ba of activeBankAccounts) { (m[ba.llc_id] = m[ba.llc_id] || []).push(ba); }
+    return m;
+  }, [activeBankAccounts]);
+
+  // ── Manual path: the pooled invoices grouped BY llc_id ───────────────────────
+  // Each bucket is one deposit to one LLC's bank account. Rows carry their owning
+  // resident so a multi-resident check can label every line, and the flat
+  // allocation lives in that resident's section (keyed by invoice id).
+  const llcBuckets = useMemo(() => {
+    if (isDepositMatch) return [];
+    const byLlc = new Map();
+    const addRow = (inv, rid, resObj, kind) => {
+      const key = inv?.llc_id || "";
+      if (!byLlc.has(key)) byLlc.set(key, { eligible: [], settled: [] });
+      const sec = sections.find(s => s.residentId === rid);
+      const allocStr = sec?.allocations?.[inv.id] ?? "";
+      byLlc.get(key)[kind].push({ inv, rid, resident: resObj, allocStr });
+    };
     for (const d of sectionData) {
-      for (const inv of d.secInvoices) if (inv?.llc_id) set.add(inv.llc_id);
+      for (const inv of d.eligible) addRow(inv, d.sec.residentId, d.sec.resident, "eligible");
+      for (const inv of d.settled) addRow(inv, d.sec.residentId, d.sec.resident, "settled");
     }
-    if (currentLlcId) set.add(currentLlcId);
-    return [...set].sort((a, b) => {
-      if (a === currentLlcId) return -1;
-      if (b === currentLlcId) return 1;
-      return a.localeCompare(b);
+    const buckets = [];
+    for (const [key, grp] of byLlc) {
+      const bLlcId = key || null;
+      const accounts = bLlcId ? (bankAccountsByLlc[bLlcId] || []) : [];
+      let allocated = 0;
+      const allocationErrors = {};
+      for (const row of grp.eligible) {
+        const val = parseFloat(row.allocStr) || 0;
+        allocated += val;
+        if (val > (row.inv.balance || 0)) {
+          allocationErrors[row.inv.id] = `Exceeds balance of $${(row.inv.balance || 0).toFixed(2)}`;
+        }
+      }
+      buckets.push({
+        llcId: bLlcId,
+        name: bLlcId ? (llcNameById[bLlcId] || null) : null,
+        eligible: grp.eligible,
+        settled: grp.settled,
+        accounts,
+        allocated,
+        allocationErrors,
+      });
+    }
+    buckets.sort((a, b) => {
+      if (a.llcId === currentLlcId) return -1;
+      if (b.llcId === currentLlcId) return 1;
+      return (a.llcId || "￿").localeCompare(b.llcId || "￿");
     });
-  }, [sectionData, currentLlcId]);
+    return buckets;
+  }, [isDepositMatch, sectionData, sections, bankAccountsByLlc, llcNameById, currentLlcId]);
 
-  // Smart default: the distinct set of llc_ids among invoices actually RECEIVING
-  // an allocation. Serialized so the effect fires only when that set changes.
-  const allocatedLlcKey = useMemo(() => {
-    const set = new Set();
-    for (const d of sectionData) {
-      for (const [invId, val] of Object.entries(d.sec.allocations)) {
-        if (parseFloat(val) > 0) {
-          const inv = d.secInvoices.find(i => i.id === invId);
-          if (inv?.llc_id) set.add(inv.llc_id);
-        }
-      }
-    }
-    return [...set].sort().join(",");
-  }, [sectionData]);
-
-  // When every allocated invoice belongs to a SINGLE llc, snap the LLC selector
-  // to it (which re-filters the bank account via the effect above). Keyed on the
-  // allocation set only, so a manual LLC override persists until allocations
-  // change again; spanning >1 llc leaves the selector untouched.
-  useEffect(() => {
-    const llcs = allocatedLlcKey ? allocatedLlcKey.split(",") : [];
-    if (llcs.length === 1) setLlcId(prev => (prev === llcs[0] ? prev : llcs[0]));
-  }, [allocatedLlcKey]);
-
-  // Facility for the SELECTED LLC context — the facility of the allocated
-  // invoices belonging to that llc (single), else any facility mapped to that
-  // llc. Used to stamp held cash-on-account rows under the selected llc rather
-  // than the resident's current facility.
-  const selectedLlcFacilityId = useMemo(() => {
-    if (!llcId) return null;
-    const facs = new Set();
-    for (const d of sectionData) {
-      for (const [invId, val] of Object.entries(d.sec.allocations)) {
-        if (parseFloat(val) > 0) {
-          const inv = d.secInvoices.find(i => i.id === invId);
-          if (inv?.llc_id === llcId && inv.facility_id) facs.add(inv.facility_id);
-        }
-      }
-    }
-    if (facs.size === 1) return [...facs][0];
-    const mapped = Object.values(facilityMap).find(f => f?.id && f.llc_id === llcId);
-    return mapped?.id || null;
-  }, [llcId, sectionData, facilityMap]);
+  const manualAllocatedTotal = llcBuckets.reduce((s, b) => s + b.allocated, 0);
+  const manualPniTotal = sectionData.reduce((s, d) => s + d.pni, 0);
+  const manualGrandTotal = manualAllocatedTotal + manualPniTotal;
+  const manualHasAllocErrors = llcBuckets.some(b => Object.keys(b.allocationErrors).length > 0);
+  // An allocation in an LLC with no active bank account can't be routed.
+  const manualUnroutable = llcBuckets.some(b => b.allocated > 0 && b.accounts.length === 0);
+  const manualPniInvalid = sectionData.some(d => d.sec.pniEnabled && !(d.pni > 0.005));
+  const manualCanSubmit =
+    !isDepositMatch &&
+    manualGrandTotal > 0 &&
+    !!method &&
+    !!paymentDate &&
+    sections.length > 0 &&
+    !manualHasAllocErrors &&
+    !manualUnroutable &&
+    !manualPniInvalid;
 
   // ── Section mutators ────────────────────────────────────────────────────────
   const updateSection = (rid, patch) => {
@@ -466,6 +476,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     setSections(prev => prev.filter(s => s.residentId !== rid));
   };
 
+  // Deposit-match auto-fill (oldest first, up to the section's invoice budget).
   const handleAutoFillSection = (rid) => {
     const d = sectionData.find(x => x.sec.residentId === rid);
     if (!d) return;
@@ -481,26 +492,29 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     updateSection(rid, { allocations: newAllocations });
   };
 
+  // Manual auto-fill: pay every eligible invoice in this LLC section in full.
+  const handleAutoFillBucket = (bucket) => {
+    const byResident = {};
+    for (const row of bucket.eligible) {
+      (byResident[row.rid] = byResident[row.rid] || []).push(row);
+    }
+    setSections(prev => prev.map(s => {
+      const rows = byResident[s.residentId];
+      if (!rows || rows.length === 0) return s;
+      const next = { ...s.allocations };
+      for (const r of rows) next[r.inv.id] = (r.inv.balance || 0).toFixed(2);
+      return { ...s, allocations: next };
+    }));
+  };
+
   const handlePickResident = async (res) => {
     if (!res?.id) return;
     if (sections.some(s => s.residentId === res.id)) {
       toast({ title: "Already added", description: `${residentName(res)} is already on this check.` });
       return;
     }
-    // Enforce the single-LLC invariant BEFORE adding.
-    if (firstSectionLlc) {
-      const picked = await resolveResidentLlc(res.id, facilityMap);
-      if (picked.llcId && picked.llcId !== firstSectionLlc) {
-        // Replace any still-visible mismatch toast so repeats don't stack.
-        if (llcMismatchToastRef.current) llcMismatchToastRef.current.dismiss();
-        llcMismatchToastRef.current = toast({
-          title: "Different LLC",
-          description: "This resident is in a different LLC — multi-resident checks must be within one LLC (ask the payer to recut the check).",
-          variant: "destructive",
-        });
-        return;
-      }
-    }
+    // No single-LLC restriction: a check can pay invoices across LLCs and each
+    // invoice routes to its own LLC's bank account.
     setSections(prev => [...prev, {
       residentId: res.id,
       resident: res,
@@ -516,8 +530,6 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   const pickerResults = useMemo(() => {
     const q = pickerQuery.trim().toLowerCase();
     const added = new Set(sectionResidentIds);
-    // All eligible residents for the LLC (already last-name sorted server-side),
-    // minus those already on the check, searched within the eligible set. No cap.
     return eligibleResidents
       .filter(r => !added.has(r.id))
       .filter(r => !q || residentName(r).toLowerCase().includes(q));
@@ -555,6 +567,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     return results;
   };
 
+  // Deposit-match submit gate (full-amount reconcile).
   const canSubmit =
     parsedTotal > 0 &&
     method &&
@@ -562,16 +575,17 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     sections.length > 0 &&
     !hasAllocationErrors &&
     !hasPniInvalid &&
-    !llcConflict &&
     reconciliation.isBalanced;
 
   const handleSubmitClick = () => {
-    if (!canSubmit) return;
-    if (anyRemainder) {
-      setStep("overpayment_prompt");
-    } else {
-      submitMutation.mutate({ holdRemainders: false });
+    if (isDepositMatch) {
+      if (!canSubmit) return;
+      if (anyRemainder) setStep("overpayment_prompt");
+      else submitMutation.mutate({ holdRemainders: false });
+      return;
     }
+    if (!manualCanSubmit) return;
+    submitMutation.mutate({ holdRemainders: false });
   };
 
   const facilityLabel = (facilityId) => {
@@ -580,16 +594,165 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     return fac.home_number ? `#${fac.home_number} ${fac.name}` : fac.name;
   };
 
-  // Facility a section's held remainder is attributed to — the single facility
-  // used across its allocations, else a facility of the SELECTED LLC (not the
-  // resident's current facility, which may belong to a different, later home).
+  // Facility a deposit-match section's held remainder is attributed to — the
+  // single facility used across its allocations, else the resident's assigned
+  // facility (deposit-match is single-LLC by nature).
   const sectionRemainderFacilityId = (d) => {
     const ids = Object.keys(d.sec.allocations).filter(id => parseFloat(d.sec.allocations[id]) > 0);
     const facs = [...new Set(
       ids.map(id => d.secInvoices.find(i => i.id === id)?.facility_id).filter(Boolean)
     )];
     if (facs.length === 1) return facs[0];
-    return selectedLlcFacilityId || null;
+    return d.sec.resident?.assigned_facility_id || null;
+  };
+
+  // ── MANUAL posting: one accounting_payment per invoice, each stamped with the
+  //    invoice's OWN llc_id/facility_id/resident_id (via applyDepositAcrossInvoices),
+  //    grouped per LLC so each deposit carries its own reference / check number,
+  //    all sharing one check_group_id. Per-resident PNI carves share the group. ──
+  const runManualPost = async ({ user, attachmentUrls }) => {
+    // One posting plan per LLC bucket.
+    const bucketPlans = llcBuckets.map(b => {
+      const lines = b.eligible
+        .filter(r => parseFloat(r.allocStr) > 0)
+        .map(r => ({ invoice: r.inv, amount: parseFloat(r.allocStr) }));
+      return { bucket: b, lines };
+    }).filter(p => p.lines.length > 0);
+
+    // PNI carve rows — one per resident section that enabled a PNI deposit.
+    const pniSections = sectionData.filter(d => d.pni > 0);
+
+    const totalPaymentRows = bucketPlans.reduce((n, p) => n + p.lines.length, 0);
+    const totalPniRows = pniSections.length;
+    const checkGroupId = needsCheckGroupId({ paymentRowCount: totalPaymentRows, pniRowCount: totalPniRows })
+      ? genCheckGroupId()
+      : null;
+
+    const isMultiResident = new Set(sections.map(s => s.residentId)).size > 1;
+    const multiNote = isMultiResident
+      ? `Part of multi-resident check ${referenceNumber ? `#${referenceNumber}` : "(no ref)"}${checkGroupId ? ` (group ${checkGroupId})` : ""}.`
+      : "";
+
+    // ── ATOMICITY ──────────────────────────────────────────────────────────────
+    // No DB transaction spans these writes, so track every row created and, on any
+    // failure, undo them all (restore invoice balances, delete rows) so the check
+    // never lands half-posted across LLCs.
+    const createdPayments = []; // { id, invoice }
+    const createdPniTxns = [];  // txn id
+
+    const cleanup = async () => {
+      for (const rec of createdPayments.slice().reverse()) {
+        try {
+          if (rec.invoice) {
+            await base44.entities.AccountingInvoice.update(rec.invoice.id, {
+              balance: rec.invoice.balance ?? 0,
+              amount_paid: rec.invoice.amount_paid ?? 0,
+              status: rec.invoice.status,
+            });
+          }
+          await base44.entities.AccountingPayment.delete(rec.id);
+        } catch (e) {
+          console.warn("[PostPaymentSplitDialog] cleanup of payment row failed:", e?.message);
+        }
+      }
+      for (const tid of createdPniTxns.slice().reverse()) {
+        try {
+          await base44.entities.PniTransaction.delete(tid);
+        } catch (e) {
+          console.warn("[PostPaymentSplitDialog] cleanup of PNI txn failed:", e?.message);
+        }
+      }
+    };
+
+    try {
+      // PNI carves first (per resident) — carved out of that resident's portion.
+      for (const d of pniSections) {
+        const payerAlias = payerAliases.find(a => a.id === payerAliasId) || null;
+        const pniTxn = await base44.entities.PniTransaction.create({
+          resident_id: d.sec.residentId,
+          llc_id: null,
+          txn_type: "deposit",
+          amount: d.pni,
+          transaction_date: paymentDate,
+          description: `PNI portion of check${referenceNumber ? ` #${referenceNumber}` : ""}`,
+          source_name: payerAlias?.alias || undefined,
+          reference_number: referenceNumber || undefined,
+          payment_method: method,
+          check_group_id: checkGroupId,
+          created_by_email: user?.email ?? null,
+        });
+        createdPniTxns.push(pniTxn.id);
+      }
+
+      const pniGroupNote = totalPniRows > 0
+        ? `Check includes ${totalPniRows} PNI deposit${totalPniRows === 1 ? "" : "s"}${checkGroupId ? ` (group ${checkGroupId})` : ""}.`
+        : "";
+
+      // One deposit per LLC bucket → its own reference / check number.
+      for (const { bucket, lines } of bucketPlans) {
+        const bucketRef = (sectionRefs[bucket.llcId] || "").trim() || referenceNumber;
+        const groupAuditNote = [multiNote, pniGroupNote].filter(Boolean).join(" ");
+
+        const { payments: createdRows } = await applyDepositAcrossInvoices({
+          deposit: null,
+          lines,
+          method,
+          reference: bucketRef,
+          paymentDate,
+          user,
+          notes,
+          attachmentUrls,
+          reconcileDeposit: false,
+          checkGroupId,
+          groupAuditNote,
+        });
+        for (const r of createdRows) createdPayments.push({ id: r.id, invoice: r.invoice });
+
+        // Undeposited funds alert for cash/check undeposited payments.
+        if (method === "cash_check_undeposited") {
+          for (const r of createdRows) {
+            try {
+              await base44.functions.invoke("triggerUnpositedFundsAlert", {
+                payment_id: r.id,
+                llc_id: r.invoice.llc_id,
+                resident_id: r.resident_id,
+                amount: r.amount,
+                invoice_id: r.invoice.id,
+                facility_id: r.invoice.facility_id,
+              });
+            } catch (alertErr) {
+              console.warn("[PostPaymentSplitDialog] Undeposited funds alert failed (non-blocking):", alertErr.message);
+            }
+          }
+        }
+      }
+    } catch (postErr) {
+      await cleanup();
+      throw postErr;
+    }
+
+    // Sync each touched resident's CollectionCase balance (best-effort).
+    const distinctResidentIds = [...new Set(sections.map(s => s.residentId))];
+    let closedCount = 0;
+    for (const rid of distinctResidentIds) {
+      try {
+        const cs = await syncCollectionBalanceFromInvoices(rid);
+        closedCount += cs?.closedCount || 0;
+      } catch (syncErr) {
+        console.warn("[PostPaymentSplitDialog] collection balance sync failed:", syncErr?.message);
+      }
+    }
+
+    return {
+      holdRemainders: false,
+      residentCount: distinctResidentIds.length,
+      appliedTotal: manualAllocatedTotal,
+      heldTotal: 0,
+      pniTotal: manualPniTotal,
+      closedCount,
+      allocCount: totalPaymentRows,
+      llcCount: bucketPlans.length,
+    };
   };
 
   const submitMutation = useMutation({
@@ -597,9 +760,14 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       const user = await resolveCurrentActor(base44);
       const attachmentUrls = attachments.length > 0 ? await uploadAttachments() : [];
 
+      // ── MANUAL path (multi-LLC, per-invoice routing) ──────────────────────────
+      if (!isDepositMatch) {
+        return await runManualPost({ user, attachmentUrls });
+      }
+
+      // ── DEPOSIT-MATCH path (unchanged: single-LLC, full-amount reconcile) ─────
       const isMultiResident = sections.length > 1;
 
-      // Build a posting plan per section from the shared sectionData.
       const plans = sectionData.map((d) => {
         const activeAllocations = d.eligible
           .filter(inv => parseFloat(d.sec.allocations[inv.id]) > 0)
@@ -608,9 +776,6 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
         return { d, activeAllocations, willHold };
       });
 
-      // ── ONE check_group_id for the whole check ────────────────────────────────
-      // Needed when the check yields more than one linked row across ALL sections:
-      //   (Σ payment rows: invoice allocations + held remainders) + (Σ PNI rows).
       const totalPaymentRows = plans.reduce((n, p) => n + p.activeAllocations.length + (p.willHold ? 1 : 0), 0);
       const totalPniRows = plans.filter(p => p.d.pni > 0).length;
       const checkGroupId = needsCheckGroupId({ paymentRowCount: totalPaymentRows, pniRowCount: totalPniRows })
@@ -621,13 +786,6 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
         ? `Part of multi-resident check ${referenceNumber ? `#${referenceNumber}` : "(no ref)"}${checkGroupId ? ` (group ${checkGroupId})` : ""}.`
         : "";
 
-      // ── ATOMICITY ─────────────────────────────────────────────────────────────
-      // No DB transaction spans these entity writes, so we track EVERY row created
-      // (PNI txns, invoice payments, held remainders) and, on any failure, undo
-      // them all — restoring each touched invoice's balance from its pre-write
-      // snapshot and deleting the rows — so the check never lands half-posted
-      // across residents. This extends the single-resident compensating-cleanup
-      // pattern to every section.
       const createdPayments = []; // { id, invoice|null }
       const createdPniTxns = [];  // txn id
 
@@ -660,7 +818,6 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
           const { d } = plan;
           const rid = d.sec.residentId;
 
-          // PNI first for this section — carved out of the resident's subtotal.
           if (d.pni > 0) {
             const payerAlias = payerAliases.find(a => a.id === payerAliasId) || null;
             const pniTxn = await base44.entities.PniTransaction.create({
@@ -684,7 +841,6 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
             : "";
           const groupAuditNote = [multiNote, pniGroupNote].filter(Boolean).join(" ");
 
-          // Post one AccountingPayment per invoice allocation via the shared helper.
           const { payments: createdRows } = await applyDepositAcrossInvoices({
             deposit: bankTransaction,
             lines: plan.activeAllocations,
@@ -700,7 +856,6 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
           });
           for (const r of createdRows) createdPayments.push({ id: r.id, invoice: r.invoice });
 
-          // Undeposited funds alert for cash/check undeposited payments.
           if (method === "cash_check_undeposited") {
             for (const r of createdRows) {
               try {
@@ -718,15 +873,11 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
             }
           }
 
-          // This resident's remainder → held as THEIR cash on account (unapplied
-          // AccountingPayment, invoice_id null). Never pooled across residents.
           if (plan.willHold) {
             const remainder = d.split.remainder;
             const facilityId = sectionRemainderFacilityId(d) || null;
             const firstInvoice = plan.activeAllocations[0]?.invoice;
-            // Stamp the held cash-on-account row from the SELECTED LLC context,
-            // falling back to the allocated invoice's llc / the facility's llc.
-            const heldLlcId = llcId || firstInvoice?.llc_id || (facilityId ? facilityMap[facilityId]?.llc_id : null) || null;
+            const heldLlcId = firstInvoice?.llc_id || llcId || (facilityId ? facilityMap[facilityId]?.llc_id : null) || null;
 
             const heldPayment = await base44.entities.AccountingPayment.create({
               invoice_id: null,
@@ -762,8 +913,6 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
           }
         }
 
-        // Deposit match: every row is posted and stamped with bank_transaction_id —
-        // flip the originating deposit to reconciled (single-resident path only).
         if (isDepositMatch) {
           await markDepositReconciled(bankTransaction.id, user);
         }
@@ -772,8 +921,6 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
         throw postErr;
       }
 
-      // Sync each touched resident's CollectionCase balance (best-effort — a sync
-      // failure never rolls back the payment). Aggregate the auto-closed count.
       const distinctResidentIds = [...new Set(sections.map(s => s.residentId))];
       let closedCount = 0;
       for (const rid of distinctResidentIds) {
@@ -806,7 +953,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       if (res.pniTotal > 0) qc.invalidateQueries({ queryKey: ["pni-transactions"] });
 
       const parts = [];
-      if (res.allocCount > 0) parts.push(`$${res.appliedTotal.toFixed(2)} applied across ${res.allocCount} invoice(s).`);
+      if (res.allocCount > 0) parts.push(`$${res.appliedTotal.toFixed(2)} applied across ${res.allocCount} invoice(s)${res.llcCount > 1 ? ` in ${res.llcCount} LLCs` : ""}.`);
       if (res.heldTotal > 0) parts.push(`$${res.heldTotal.toFixed(2)} held as cash on account.`);
       if (res.pniTotal > 0) parts.push(`$${res.pniTotal.toFixed(2)} to PNI deposit.`);
       if (res.residentCount > 1) parts.push(`${res.residentCount} residents.`);
@@ -830,7 +977,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
           </DialogTitle>
         </DialogHeader>
 
-        {/* ── HOLD-REMAINDER CONFIRMATION ───────────────────────────────────── */}
+        {/* ── HOLD-REMAINDER CONFIRMATION (deposit-match only) ─────────────────── */}
         {step === "overpayment_prompt" && (
           <div className="space-y-4 py-2">
             <div className="flex items-start gap-3 p-4 bg-amber-50 border border-amber-200 rounded-lg">
@@ -903,27 +1050,42 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
               </div>
 
               {/* Total amount */}
-              <div>
-                <Label>{isDepositMatch ? "Deposit Amount (locked) *" : "Total Payment Amount *"}</Label>
-                <div className="flex items-center gap-2 mt-1.5">
-                  <span className="text-sm text-muted-foreground">$</span>
-                  <Input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    value={totalAmount}
-                    onChange={e => setTotalAmount(e.target.value)}
-                    placeholder="0.00"
-                    readOnly={isDepositMatch}
-                    className={isDepositMatch ? "bg-muted/50 cursor-not-allowed" : ""}
-                  />
-                </div>
-                {isDepositMatch && (
+              {isDepositMatch ? (
+                <div>
+                  <Label>Deposit Amount (locked) *</Label>
+                  <div className="flex items-center gap-2 mt-1.5">
+                    <span className="text-sm text-muted-foreground">$</span>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      value={totalAmount}
+                      onChange={e => setTotalAmount(e.target.value)}
+                      placeholder="0.00"
+                      readOnly
+                      className="bg-muted/50 cursor-not-allowed"
+                    />
+                  </div>
                   <p className="text-xs text-muted-foreground mt-1">
                     Matched to bank deposit — full amount must be accounted for (invoices + cash on account).
                   </p>
-                )}
-              </div>
+                </div>
+              ) : (
+                <div>
+                  <Label>Total Payment Amount (computed)</Label>
+                  <div className="flex items-center gap-2 mt-1.5">
+                    <span className="text-sm text-muted-foreground">$</span>
+                    <Input
+                      readOnly
+                      value={manualGrandTotal.toFixed(2)}
+                      className="bg-muted/50 cursor-not-allowed font-semibold"
+                    />
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Sum of all allocations{manualPniTotal > 0 ? " + PNI" : ""} across the LLC deposits below.
+                  </p>
+                </div>
+              )}
 
               {/* Payment date */}
               <div>
@@ -970,44 +1132,39 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                 </Select>
               </div>
 
-              {/* LLC — selectable across the LLCs that own this resident's
-                  invoices (a payment often settles a PRIOR home's invoices). */}
-              <div>
-                <Label>LLC</Label>
-                <Select value={llcId} onValueChange={setLlcId}>
-                  <SelectTrigger className="mt-1.5">
-                    <SelectValue placeholder="Select LLC..." />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {llcOptions.map(id => (
-                      <SelectItem key={id} value={id}>
-                        {id}{llcNameById[id] ? ` — ${llcNameById[id]}` : ""}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              {/* Bank Account */}
-              {method !== "cash_check_undeposited" && (
-                <div>
-                  <Label>Bank Account</Label>
-                  <Select value={bankAccountId} onValueChange={setBankAccountId} disabled={bankAccounts.length === 0}>
-                    <SelectTrigger className="mt-1.5">
-                      <SelectValue placeholder={bankAccounts.length === 0 ? "No bank accounts found for this LLC" : "Select bank account..."} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {bankAccounts.map(ba => (
-                        <SelectItem key={ba.id} value={ba.id}>
-                          {ba.account_name || ba.account_number || "Unknown"}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
+              {/* Deposit-match only: LLC + Bank Account (the matched deposit's account) */}
+              {isDepositMatch && (
+                <>
+                  <div>
+                    <Label>LLC</Label>
+                    <Input
+                      value={llcId ? `${llcId}${llcNameById[llcId] ? ` — ${llcNameById[llcId]}` : ""}` : ""}
+                      readOnly
+                      placeholder="From the matched deposit…"
+                      className="mt-1.5 bg-muted/50 cursor-not-allowed"
+                    />
+                  </div>
+                  {method !== "cash_check_undeposited" && (
+                    <div>
+                      <Label>Bank Account</Label>
+                      <Select value={bankAccountId} onValueChange={setBankAccountId} disabled={bankAccounts.length === 0}>
+                        <SelectTrigger className="mt-1.5">
+                          <SelectValue placeholder={bankAccounts.length === 0 ? "No bank accounts found for this LLC" : "Select bank account..."} />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {bankAccounts.map(ba => (
+                            <SelectItem key={ba.id} value={ba.id}>
+                              {bankAccountLabel(ba)}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
+                </>
               )}
 
-              {/* Reference number */}
+              {/* Reference number (top-level default for each LLC section) */}
               <div>
                 <Label>Reference / Check Number</Label>
                 <Input
@@ -1054,53 +1211,18 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
               </div>
             </div>
 
-            {/* LLC conflict banner */}
-            {llcConflict && (
-              <div className="flex items-start gap-2 p-3 bg-red-50 border border-red-200 rounded text-xs text-red-700">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>One or more residents are in a different LLC — multi-resident checks must be within one LLC (ask the payer to recut the check). Remove the mismatched resident to continue.</span>
-              </div>
-            )}
-
-            {/* ── Resident sections ──────────────────────────────────────────── */}
-            {sectionData.map((d) => {
+            {/* ══════════════════ DEPOSIT-MATCH LAYOUT (per resident) ══════════════════ */}
+            {isDepositMatch && sectionData.map((d) => {
               const rid = d.sec.residentId;
               const sec = d.sec;
-              const conflict = firstSectionLlc && d.derivedLlc && d.derivedLlc !== firstSectionLlc;
               return (
-                <div key={rid} className={`rounded-lg border p-3 space-y-3 ${conflict ? "border-red-300 bg-red-50/30" : "border-slate-200"}`}>
-                  {/* Section header */}
+                <div key={rid} className="rounded-lg border border-slate-200 p-3 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <User className="w-4 h-4 text-slate-500 shrink-0" />
                       <span className="font-semibold text-sm truncate">{residentName(sec.resident)}</span>
-                      {conflict && <Badge variant="outline" className="text-[10px] bg-red-100 text-red-700 border-red-200">Different LLC</Badge>}
                     </div>
-                    {!isDepositMatch && sections.length > 1 && (
-                      <Button type="button" variant="ghost" size="icon" className="h-6 w-6 text-muted-foreground hover:text-destructive" onClick={() => removeSection(rid)} title="Remove resident">
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </Button>
-                    )}
                   </div>
-
-                  {/* Subtotal (multi-resident only — single section uses the header total) */}
-                  {!singleSection && (
-                    <div className="flex items-center gap-2">
-                      <Label className="text-xs shrink-0">Resident subtotal (from remittance) *</Label>
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-sm text-muted-foreground">$</span>
-                        <Input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          value={sec.subtotal}
-                          onChange={e => updateSection(rid, { subtotal: e.target.value })}
-                          placeholder="0.00"
-                          className="w-32 text-right"
-                        />
-                      </div>
-                    </div>
-                  )}
 
                   {/* Allocation list */}
                   <div>
@@ -1170,73 +1292,24 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                           );
                         })}
 
-                        {showPaid && d.settled.map(inv => {
-                          return (
-                            <div key={inv.id} className="px-3 py-2.5 bg-muted/30 opacity-70">
-                              <div className="flex items-center gap-3">
-                                <div className="flex-1 min-w-0">
-                                  <div className="flex items-center gap-2 flex-wrap">
-                                    <span className="text-sm font-medium text-muted-foreground line-through">{inv.number || "—"}</span>
-                                    <Badge variant="outline" className="text-xs bg-emerald-50 text-emerald-700 border-emerald-200">
-                                      <CheckCircle2 className="w-3 h-3 mr-1" />Paid — $0 balance
-                                    </Badge>
-                                  </div>
+                        {showPaid && d.settled.map(inv => (
+                          <div key={inv.id} className="px-3 py-2.5 bg-muted/30 opacity-70">
+                            <div className="flex items-center gap-3">
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-sm font-medium text-muted-foreground line-through">{inv.number || "—"}</span>
+                                  <Badge variant="outline" className="text-xs bg-emerald-50 text-emerald-700 border-emerald-200">
+                                    <CheckCircle2 className="w-3 h-3 mr-1" />Paid — $0 balance
+                                  </Badge>
                                 </div>
-                                <div className="shrink-0"><span className="text-xs text-muted-foreground italic">Settled</span></div>
                               </div>
+                              <div className="shrink-0"><span className="text-xs text-muted-foreground italic">Settled</span></div>
                             </div>
-                          );
-                        })}
+                          </div>
+                        ))}
                       </div>
                     )}
                   </div>
-
-                  {/* PNI portion for this resident */}
-                  {!isDepositMatch && (
-                    <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3">
-                      <label className="flex items-start gap-2.5 cursor-pointer">
-                        <Checkbox
-                          checked={sec.pniEnabled}
-                          onCheckedChange={(v) => updateSection(rid, { pniEnabled: !!v, ...(v ? {} : { pniAmount: "" }) })}
-                          className="mt-0.5"
-                        />
-                        <span className="text-sm">
-                          <span className="font-medium flex items-center gap-1.5">
-                            <Wallet className="w-3.5 h-3.5 text-indigo-600" />
-                            This resident's portion includes a PNI deposit
-                          </span>
-                          <span className="text-xs text-muted-foreground">
-                            Carve a Personal &amp; Incidental deposit out of this resident's subtotal. It posts to their PNI ledger and stays linked to the check.
-                          </span>
-                        </span>
-                      </label>
-
-                      {sec.pniEnabled && (
-                        <div className="mt-3 space-y-2">
-                          <div>
-                            <Label className="text-xs">PNI portion (carved out of the subtotal) *</Label>
-                            <div className="flex items-center gap-2 mt-1.5">
-                              <span className="text-sm text-muted-foreground">$</span>
-                              <Input
-                                type="number"
-                                step="0.01"
-                                min="0.01"
-                                value={sec.pniAmount}
-                                onChange={e => updateSection(rid, { pniAmount: e.target.value })}
-                                placeholder="0.00"
-                                className="flex-1"
-                              />
-                            </div>
-                          </div>
-                          {d.pni > 0 && !d.split.pniValid && (
-                            <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-1.5">
-                              ✗ PNI portion must be more than $0 and less than this resident's subtotal (${d.subtotal.toFixed(2)}).
-                            </p>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
 
                   {/* Section status line: subtotal = allocated + PNI + remainder */}
                   <div className={`text-xs rounded-md px-3 py-2 border ${
@@ -1247,12 +1320,11 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                       <span>Subtotal ${d.subtotal.toFixed(2)}</span>
                       <span>
                         = ${d.allocated.toFixed(2)} allocated
-                        {d.pni > 0 && <> + ${d.pni.toFixed(2)} PNI</>}
                         {" "}+ ${Math.max(0, d.split.remainder).toFixed(2)} remainder
                       </span>
                     </div>
                     {d.split.isOverAllocated && (
-                      <p className="mt-1">✗ Over-allocated by ${Math.abs(d.split.remainder).toFixed(2)} — reduce allocations or PNI.</p>
+                      <p className="mt-1">✗ Over-allocated by ${Math.abs(d.split.remainder).toFixed(2)} — reduce allocations.</p>
                     )}
                     {!d.split.isOverAllocated && d.split.hasRemainder && (
                       <p className="mt-1 text-[11px]">Not sure of the breakdown? Leave unallocated — it will be held as this resident's cash on account.</p>
@@ -1262,96 +1334,335 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
               );
             })}
 
-            {/* Add resident */}
+            {/* ══════════════════ MANUAL LAYOUT (grouped by LLC) ══════════════════ */}
             {!isDepositMatch && (
-              <div>
-                {!pickerOpen ? (
-                  <Button type="button" variant="outline" size="sm" className="text-xs" onClick={() => setPickerOpen(true)}>
-                    <UserPlus className="w-3.5 h-3.5 mr-1.5" />Add Resident
-                  </Button>
-                ) : (
-                  <div className="border rounded-md p-3 space-y-2">
-                    <div className="flex items-center gap-2">
-                      <Search className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-                      <Input autoFocus value={pickerQuery} onChange={e => setPickerQuery(e.target.value)} placeholder="Search resident by name..." className="h-8 text-sm" />
-                      <Button type="button" variant="ghost" size="icon" className="h-7 w-7" onClick={() => { setPickerOpen(false); setPickerQuery(""); }}>
-                        <X className="w-3.5 h-3.5" />
-                      </Button>
-                    </div>
-                    <div className="divide-y max-h-56 overflow-y-auto">
-                      {pickerResults.length === 0 ? (
-                        <p className="text-xs text-muted-foreground py-3 text-center">
-                          {!firstSectionLlc
-                            ? "Establishing the check's LLC…"
-                            : pickerFetching
-                              ? "Loading residents…"
-                              : eligibleResidents.length === 0
-                                ? "No other residents found in this LLC."
-                                : "No matching residents."}
-                        </p>
-                      ) : pickerResults.map(r => (
-                        <button
-                          key={r.id}
-                          type="button"
-                          className="w-full text-left px-2 py-2 hover:bg-muted/50 flex items-center gap-2 text-sm"
-                          onClick={() => handlePickResident(r)}
-                        >
-                          <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          <span className="truncate">{residentName(r)}</span>
-                        </button>
-                      ))}
-                    </div>
-                    <p className="text-[11px] text-muted-foreground">All residents on one check must be in the same LLC.</p>
+              <>
+                {llcBuckets.length === 0 ? (
+                  <div className="text-xs text-muted-foreground text-center py-6 border rounded-md bg-muted/20">
+                    No invoices found for this resident.
                   </div>
-                )}
-              </div>
+                ) : llcBuckets.map((bucket) => {
+                  const noBank = bucket.accounts.length === 0;
+                  const acctLabel = bucket.accounts.map(bankAccountLabel).join(", ");
+                  const multiResident = sections.length > 1;
+                  return (
+                    <div
+                      key={bucket.llcId || "__none__"}
+                      className={`rounded-lg border p-3 space-y-3 ${noBank ? "border-amber-300 bg-amber-50/30" : "border-slate-200"}`}
+                    >
+                      {/* Section header: LLC + deposit account + running subtotal */}
+                      <div className="flex items-start justify-between gap-3 flex-wrap">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-sm flex items-center gap-1.5">
+                            <Building2 className="w-4 h-4 text-slate-500 shrink-0" />
+                            {bucket.llcId
+                              ? `${bucket.llcId}${bucket.name ? ` — ${bucket.name}` : ""}`
+                              : "No LLC on these invoices"}
+                          </div>
+                          <p className="text-xs mt-0.5">
+                            {noBank
+                              ? <span className="text-amber-700">No active bank account on file for {bucket.llcId || "this LLC"} — payment can't be routed.</span>
+                              : <span className="text-muted-foreground">→ {acctLabel}</span>}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="text-[11px] text-muted-foreground">Deposit to this account</div>
+                          <div className="font-semibold text-emerald-700">${bucket.allocated.toFixed(2)}</div>
+                        </div>
+                      </div>
+
+                      {/* Per-section Reference / Check Number (defaults to top-level) */}
+                      <div className="flex items-center gap-2">
+                        <Label className="text-xs shrink-0">Reference / Check #</Label>
+                        <Input
+                          value={sectionRefs[bucket.llcId] ?? ""}
+                          onChange={e => setSectionRefs(prev => ({ ...prev, [bucket.llcId]: e.target.value }))}
+                          placeholder={referenceNumber || "e.g. Check #1042"}
+                          disabled={noBank}
+                          className="h-8 text-sm"
+                        />
+                      </div>
+
+                      {/* Allocation list */}
+                      <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <Label className="text-xs font-semibold">Allocate to Invoices</Label>
+                          <div className="flex items-center gap-2">
+                            {bucket.settled.length > 0 && (
+                              <Button type="button" variant="ghost" size="sm" className="text-xs h-7 text-muted-foreground" onClick={() => setShowPaid(v => !v)}>
+                                {showPaid ? "Hide paid" : `Show paid (${bucket.settled.length})`}
+                              </Button>
+                            )}
+                            {!noBank && bucket.eligible.length > 0 && (
+                              <Button variant="outline" size="sm" className="text-xs h-7" onClick={() => handleAutoFillBucket(bucket)}>
+                                Auto-fill (full balance)
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+
+                        {bucket.eligible.length === 0 && !showPaid ? (
+                          <div className="text-xs text-muted-foreground text-center py-4 border rounded-md bg-muted/20">
+                            {payerAliasId ? "No open invoices for selected payer." : "No open invoices in this LLC."}
+                            {bucket.settled.length > 0 && " Use “Show paid” to view settled invoices."}
+                          </div>
+                        ) : (
+                          <div className="border rounded-md divide-y">
+                            {bucket.eligible.map(row => {
+                              const inv = row.inv;
+                              const facLabel = facilityLabel(inv.facility_id);
+                              const allocated = parseFloat(row.allocStr) || 0;
+                              const error = bucket.allocationErrors[inv.id];
+                              return (
+                                <div key={inv.id} className={`px-3 py-2.5 ${error ? "bg-red-50" : allocated > 0 ? "bg-emerald-50/50" : ""}`}>
+                                  <div className="flex items-center gap-3">
+                                    <div className="flex-1 min-w-0">
+                                      <div className="flex items-center gap-2 flex-wrap">
+                                        <span className="text-sm font-medium">{inv.number || "—"}</span>
+                                        <Badge variant="outline" className="text-xs bg-orange-50 text-orange-700 border-orange-200">
+                                          ${(inv.balance || 0).toFixed(2)} due
+                                        </Badge>
+                                        {multiResident && (
+                                          <span className="inline-flex items-center gap-1 text-xs text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">
+                                            <User className="w-3 h-3 shrink-0" />{residentName(row.resident)}
+                                          </span>
+                                        )}
+                                        {facLabel && (
+                                          <span className="inline-flex items-center gap-1 text-xs text-muted-foreground bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded">
+                                            <Building2 className="w-3 h-3 shrink-0" />{facLabel}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <p className="text-xs text-muted-foreground mt-0.5">
+                                        {inv.date ? format(new Date(inv.date), "MMM d, yyyy") : "—"}
+                                        {inv.period_start && inv.period_end && ` · Period: ${format(new Date(inv.period_start), "MMM d")} – ${format(new Date(inv.period_end), "MMM d")}`}
+                                      </p>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      <span className="text-sm text-muted-foreground">$</span>
+                                      <Input
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        max={inv.balance || 0}
+                                        value={row.allocStr || ""}
+                                        onChange={e => setSectionAllocation(row.rid, inv.id, e.target.value)}
+                                        placeholder="0.00"
+                                        disabled={noBank}
+                                        className={`w-28 text-right ${error ? "border-red-400" : allocated > 0 ? "border-emerald-400" : ""}`}
+                                      />
+                                    </div>
+                                  </div>
+                                  {error && <p className="text-xs text-red-600 mt-1">{error}</p>}
+                                </div>
+                              );
+                            })}
+
+                            {showPaid && bucket.settled.map(row => {
+                              const inv = row.inv;
+                              return (
+                                <div key={inv.id} className="px-3 py-2.5 bg-muted/30 opacity-70">
+                                  <div className="flex items-center gap-3">
+                                    <div className="flex-1 min-w-0">
+                                      <div className="flex items-center gap-2 flex-wrap">
+                                        <span className="text-sm font-medium text-muted-foreground line-through">{inv.number || "—"}</span>
+                                        <Badge variant="outline" className="text-xs bg-emerald-50 text-emerald-700 border-emerald-200">
+                                          <CheckCircle2 className="w-3 h-3 mr-1" />Paid — $0 balance
+                                        </Badge>
+                                        {multiResident && (
+                                          <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                                            <User className="w-3 h-3 shrink-0" />{residentName(row.resident)}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <div className="shrink-0"><span className="text-xs text-muted-foreground italic">Settled</span></div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {/* PNI carve-out(s) — one per resident on the check */}
+                {sectionData.map((d) => {
+                  const rid = d.sec.residentId;
+                  const sec = d.sec;
+                  const multiResident = sections.length > 1;
+                  return (
+                    <div key={`pni-${rid}`} className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3">
+                      <label className="flex items-start gap-2.5 cursor-pointer">
+                        <Checkbox
+                          checked={sec.pniEnabled}
+                          onCheckedChange={(v) => updateSection(rid, { pniEnabled: !!v, ...(v ? {} : { pniAmount: "" }) })}
+                          className="mt-0.5"
+                        />
+                        <span className="text-sm">
+                          <span className="font-medium flex items-center gap-1.5">
+                            <Wallet className="w-3.5 h-3.5 text-indigo-600" />
+                            {multiResident ? `${residentName(sec.resident)} — ` : ""}This check includes a PNI deposit
+                          </span>
+                          <span className="text-xs text-muted-foreground">
+                            Carve a Personal &amp; Incidental deposit for this resident. It posts to their PNI ledger and stays linked to the check.
+                          </span>
+                        </span>
+                      </label>
+
+                      {sec.pniEnabled && (
+                        <div className="mt-3">
+                          <Label className="text-xs">PNI deposit amount *</Label>
+                          <div className="flex items-center gap-2 mt-1.5">
+                            <span className="text-sm text-muted-foreground">$</span>
+                            <Input
+                              type="number"
+                              step="0.01"
+                              min="0.01"
+                              value={sec.pniAmount}
+                              onChange={e => updateSection(rid, { pniAmount: e.target.value })}
+                              placeholder="0.00"
+                              className="flex-1"
+                            />
+                          </div>
+                          {sec.pniEnabled && !(d.pni > 0.005) && (
+                            <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-1.5 mt-2">
+                              ✗ PNI deposit must be more than $0.
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {multiResident && (
+                        <div className="mt-2 flex justify-end">
+                          <Button type="button" variant="ghost" size="sm" className="h-6 text-xs text-muted-foreground hover:text-destructive" onClick={() => removeSection(rid)}>
+                            <Trash2 className="w-3.5 h-3.5 mr-1" />Remove {residentName(sec.resident)}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {/* Add resident (multi-resident check) */}
+                <div>
+                  {!pickerOpen ? (
+                    <Button type="button" variant="outline" size="sm" className="text-xs" onClick={() => setPickerOpen(true)}>
+                      <UserPlus className="w-3.5 h-3.5 mr-1.5" />Add Resident
+                    </Button>
+                  ) : (
+                    <div className="border rounded-md p-3 space-y-2">
+                      <div className="flex items-center gap-2">
+                        <Search className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                        <Input autoFocus value={pickerQuery} onChange={e => setPickerQuery(e.target.value)} placeholder="Search resident by name..." className="h-8 text-sm" />
+                        <Button type="button" variant="ghost" size="icon" className="h-7 w-7" onClick={() => { setPickerOpen(false); setPickerQuery(""); }}>
+                          <X className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
+                      <div className="divide-y max-h-56 overflow-y-auto">
+                        {pickerResults.length === 0 ? (
+                          <p className="text-xs text-muted-foreground py-3 text-center">
+                            {pickerFetching
+                              ? "Loading residents…"
+                              : pickerQuery
+                                ? "No matching residents."
+                                : "Type to search residents."}
+                          </p>
+                        ) : pickerResults.map(r => (
+                          <button
+                            key={r.id}
+                            type="button"
+                            className="w-full text-left px-2 py-2 hover:bg-muted/50 flex items-center gap-2 text-sm"
+                            onClick={() => handlePickResident(r)}
+                          >
+                            <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span className="truncate">{residentName(r)}</span>
+                          </button>
+                        ))}
+                      </div>
+                      <p className="text-[11px] text-muted-foreground">Each invoice routes to its own LLC's bank account — residents on one check may span LLCs.</p>
+                    </div>
+                  )}
+                </div>
+              </>
             )}
 
             {/* ── Footer reconciliation ──────────────────────────────────────── */}
-            {parsedTotal > 0 && (
-              <div className="border rounded-md divide-y text-sm">
-                <div className="flex justify-between px-3 py-2 text-muted-foreground">
-                  <span>Check total</span>
-                  <span className="font-medium text-foreground">${parsedTotal.toFixed(2)}</span>
-                </div>
-                {!singleSection && (
+            {isDepositMatch ? (
+              parsedTotal > 0 && (
+                <div className="border rounded-md divide-y text-sm">
                   <div className="flex justify-between px-3 py-2 text-muted-foreground">
-                    <span>Σ resident subtotals</span>
-                    <span className={`font-medium ${reconciliation.matchesTotal ? "text-foreground" : "text-red-700"}`}>${reconciliation.sumSubtotals.toFixed(2)}</span>
+                    <span>Check total</span>
+                    <span className="font-medium text-foreground">${parsedTotal.toFixed(2)}</span>
                   </div>
-                )}
-                {totalPniAll > 0 && (
+                  {!singleSection && (
+                    <div className="flex justify-between px-3 py-2 text-muted-foreground">
+                      <span>Σ resident subtotals</span>
+                      <span className={`font-medium ${reconciliation.matchesTotal ? "text-foreground" : "text-red-700"}`}>${reconciliation.sumSubtotals.toFixed(2)}</span>
+                    </div>
+                  )}
+                  {totalPniAll > 0 && (
+                    <div className="flex justify-between px-3 py-2 text-muted-foreground">
+                      <span>PNI deposits (all residents)</span>
+                      <span className="font-medium text-indigo-700">${totalPniAll.toFixed(2)}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between px-3 py-2 text-muted-foreground">
-                    <span>PNI deposits (all residents)</span>
-                    <span className="font-medium text-indigo-700">${totalPniAll.toFixed(2)}</span>
+                    <span>Allocated to invoices (all residents)</span>
+                    <span className={`font-medium ${totalAllocatedAll > 0 ? "text-emerald-700" : "text-foreground"}`}>${totalAllocatedAll.toFixed(2)}</span>
                   </div>
-                )}
-                <div className="flex justify-between px-3 py-2 text-muted-foreground">
-                  <span>Allocated to invoices (all residents)</span>
-                  <span className={`font-medium ${totalAllocatedAll > 0 ? "text-emerald-700" : "text-foreground"}`}>${totalAllocatedAll.toFixed(2)}</span>
+                  <div className={`flex justify-between px-3 py-2 font-semibold rounded-b-md
+                    ${anyOverAllocated || !reconciliation.matchesTotal ? "bg-red-50 text-red-700"
+                      : anyRemainder ? "bg-amber-50 text-amber-700"
+                      : "bg-emerald-50 text-emerald-700"}`}>
+                    <span className="flex items-center gap-1.5">
+                      {reconciliation.isBalanced && !anyRemainder && <CheckCircle2 className="w-3.5 h-3.5" />}
+                      {(anyOverAllocated || !reconciliation.matchesTotal) && <AlertTriangle className="w-3.5 h-3.5" />}
+                      {!reconciliation.matchesTotal ? "Check total ≠ Σ subtotals"
+                        : anyOverAllocated ? "A resident is over-allocated"
+                        : anyRemainder ? "Held as cash on account"
+                        : "Balanced"}
+                    </span>
+                    <span>
+                      {!reconciliation.matchesTotal ? `Δ $${Math.abs(reconciliation.difference).toFixed(2)}`
+                        : anyRemainder ? `$${totalRemainderAll.toFixed(2)}`
+                        : "$0.00"}
+                    </span>
+                  </div>
                 </div>
-                <div className={`flex justify-between px-3 py-2 font-semibold rounded-b-md
-                  ${anyOverAllocated || !reconciliation.matchesTotal ? "bg-red-50 text-red-700"
-                    : anyRemainder ? "bg-amber-50 text-amber-700"
-                    : "bg-emerald-50 text-emerald-700"}`}>
-                  <span className="flex items-center gap-1.5">
-                    {reconciliation.isBalanced && !anyRemainder && <CheckCircle2 className="w-3.5 h-3.5" />}
-                    {(anyOverAllocated || !reconciliation.matchesTotal) && <AlertTriangle className="w-3.5 h-3.5" />}
-                    {!reconciliation.matchesTotal ? "Check total ≠ Σ subtotals"
-                      : anyOverAllocated ? "A resident is over-allocated"
-                      : anyRemainder ? "Held as cash on account"
-                      : "Balanced"}
-                  </span>
-                  <span>
-                    {!reconciliation.matchesTotal ? `Δ $${Math.abs(reconciliation.difference).toFixed(2)}`
-                      : anyRemainder ? `$${totalRemainderAll.toFixed(2)}`
-                      : "$0.00"}
-                  </span>
+              )
+            ) : (
+              manualGrandTotal > 0 && (
+                <div className="border rounded-md divide-y text-sm">
+                  {llcBuckets.filter(b => b.allocated > 0).map(b => (
+                    <div key={`sum-${b.llcId || "__none__"}`} className="flex justify-between px-3 py-2 text-muted-foreground">
+                      <span>{b.llcId ? `${b.llcId}${b.name ? ` — ${b.name}` : ""}` : "No LLC"}</span>
+                      <span className="font-medium text-emerald-700">${b.allocated.toFixed(2)}</span>
+                    </div>
+                  ))}
+                  {manualPniTotal > 0 && (
+                    <div className="flex justify-between px-3 py-2 text-muted-foreground">
+                      <span>PNI deposit{sectionData.filter(d => d.pni > 0).length > 1 ? "s" : ""}</span>
+                      <span className="font-medium text-indigo-700">${manualPniTotal.toFixed(2)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between px-3 py-2 font-semibold bg-emerald-50 text-emerald-700 rounded-b-md">
+                    <span className="flex items-center gap-1.5"><DollarSign className="w-3.5 h-3.5" />Grand total</span>
+                    <span>${manualGrandTotal.toFixed(2)}</span>
+                  </div>
                 </div>
-              </div>
+              )
             )}
 
-            {!reconciliation.matchesTotal && parsedTotal > 0 && !singleSection && (
+            {!isDepositMatch && manualUnroutable && (
+              <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-1.5">
+                ✗ An allocation is in an LLC with no active bank account — clear it or add a bank account for that LLC before posting.
+              </p>
+            )}
+
+            {isDepositMatch && !reconciliation.matchesTotal && parsedTotal > 0 && !singleSection && (
               <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-1.5">
                 ✗ The check total must equal the sum of every resident's subtotal. Adjust the subtotals or the total.
               </p>
@@ -1363,14 +1674,16 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
               <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
               <Button
                 onClick={handleSubmitClick}
-                disabled={!canSubmit || submitMutation.isPending}
+                disabled={(isDepositMatch ? !canSubmit : !manualCanSubmit) || submitMutation.isPending}
                 className="bg-emerald-600 hover:bg-emerald-700 text-white"
               >
                 {submitMutation.isPending
                   ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Processing...</>
-                  : anyRemainder
-                    ? `Review — $${totalRemainderAll.toFixed(2)} to hold →`
-                    : `Post Payment — $${parsedTotal.toFixed(2)}`}
+                  : isDepositMatch
+                    ? (anyRemainder
+                        ? `Review — $${totalRemainderAll.toFixed(2)} to hold →`
+                        : `Post Payment — $${parsedTotal.toFixed(2)}`)
+                    : `Post Payment — $${manualGrandTotal.toFixed(2)}`}
               </Button>
             </DialogFooter>
           </div>
