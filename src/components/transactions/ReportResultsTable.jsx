@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useMemo, useEffect, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent } from "@/components/ui/card";
@@ -80,6 +80,92 @@ const STATUS_MAP = {
   failed:      "bg-red-50 text-red-700",
 };
 
+// ---------------------------------------------------------------------------
+// Client-side column sorting. Operates ONLY on the rows already in state — it
+// never touches the data fetch or the parent filter/Run Report flow. Each of
+// the 10 data columns declares the row field it sorts on and how to compare it.
+// ---------------------------------------------------------------------------
+const SORT_COLUMNS = {
+  date:      { field: "date",         type: "date" },
+  resident:  { field: "residentName", type: "string" },
+  payer:     { field: "payerName",    type: "string" },
+  facility:  { field: "facilityName", type: "string" },
+  llc:       { field: "llcName",      type: "string" },
+  type:      { field: "displayType",  type: "string" },
+  reference: { field: "reference",    type: "string" },
+  amount:    { field: "amount",       type: "number" },
+  balance:   { field: "balance",      type: "number" },
+  status:    { field: "status",       type: "string" },
+};
+
+// Parse an amount/balance value to a number, stripping "$" and thousands
+// commas if the value arrives as a formatted string. Row values are already
+// numeric, but this keeps the comparator correct either way.
+function toNumber(v) {
+  if (typeof v === "number") return v;
+  if (v == null) return NaN;
+  return parseFloat(String(v).replace(/[$,]/g, ""));
+}
+
+// Parse the underlying date value (ISO string) to a timestamp — chronological,
+// not the "MMM d, yyyy" display string.
+function toTime(v) {
+  if (!v) return NaN;
+  const d = parseISO(String(v));
+  return d.getTime();
+}
+
+// Null / empty / "—" values sort to the bottom regardless of direction.
+function isEmptyValue(v, type) {
+  if (type === "number") return Number.isNaN(toNumber(v));
+  if (type === "date") return Number.isNaN(toTime(v));
+  const s = v == null ? "" : String(v).trim();
+  return s === "" || s === "—";
+}
+
+function compareRows(a, b, field, type, dir) {
+  const av = a[field];
+  const bv = b[field];
+  const aEmpty = isEmptyValue(av, type);
+  const bEmpty = isEmptyValue(bv, type);
+  // Empties always go to the bottom, ignoring asc/desc.
+  if (aEmpty && bEmpty) return 0;
+  if (aEmpty) return 1;
+  if (bEmpty) return -1;
+
+  let cmp;
+  if (type === "number") {
+    cmp = toNumber(av) - toNumber(bv);
+  } else if (type === "date") {
+    cmp = toTime(av) - toTime(bv);
+  } else {
+    cmp = String(av).toLowerCase().localeCompare(String(bv).toLowerCase());
+  }
+  return dir === "desc" ? -cmp : cmp;
+}
+
+// A single clickable header. Cycles asc → desc → default (unsorted) and shows
+// the ▲ / ▼ indicator only on the active column.
+function SortableHead({ label, sortKey, sortConfig, onSort, className = "", align = "left" }) {
+  const active = sortConfig?.key === sortKey;
+  const arrow = active ? (sortConfig.dir === "asc" ? "▲" : "▼") : "";
+  return (
+    <TableHead
+      className={`text-xs ${className}`}
+      aria-sort={active ? (sortConfig.dir === "asc" ? "ascending" : "descending") : "none"}
+    >
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        className={`inline-flex items-center gap-1 select-none hover:text-foreground ${align === "right" ? "w-full justify-end" : ""}`}
+      >
+        <span>{label}</span>
+        {active && <span aria-hidden="true">{arrow}</span>}
+      </button>
+    </TableHead>
+  );
+}
+
 function TypeChip({ displayType }) {
   const cfg = TYPE_MAP[displayType] || TYPE_MAP.invoice;
   const Icon = cfg.Icon;
@@ -98,10 +184,35 @@ function StatusChip({ status }) {
   );
 }
 
-export default function ReportResultsTable({ rows, isLoading, hasRun }) {
+export default function ReportResultsTable({ rows, isLoading, hasRun, resetToken }) {
   const { toast } = useToast();
   const qc = useQueryClient();
   const navigate = useNavigate();
+
+  // Sort state is local to the loaded result set. null = default order (the
+  // date-desc order the parent already produced).
+  const [sortConfig, setSortConfig] = useState(null);
+
+  // Reset sort whenever a new report is run. `resetToken` is the parent's
+  // `applied` object, which gets a fresh reference on every Run Report / Reset.
+  useEffect(() => {
+    setSortConfig(null);
+  }, [resetToken]);
+
+  const handleSort = useCallback((key) => {
+    setSortConfig(prev => {
+      if (!prev || prev.key !== key) return { key, dir: "asc" };
+      if (prev.dir === "asc") return { key, dir: "desc" };
+      return null; // desc → back to default/unsorted
+    });
+  }, []);
+
+  const sortedRows = useMemo(() => {
+    if (!sortConfig) return rows;
+    const col = SORT_COLUMNS[sortConfig.key];
+    if (!col) return rows;
+    return [...rows].sort((a, b) => compareRows(a, b, col.field, col.type, sortConfig.dir));
+  }, [rows, sortConfig]);
 
   const deleteMutation = useMutation({
     mutationFn: async (row) => {
@@ -184,21 +295,21 @@ export default function ReportResultsTable({ rows, isLoading, hasRun }) {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className="text-xs">Date</TableHead>
-                <TableHead className="text-xs">Resident</TableHead>
-                <TableHead className="text-xs hidden md:table-cell">Payer</TableHead>
-                <TableHead className="text-xs hidden lg:table-cell">Facility</TableHead>
-                <TableHead className="text-xs hidden lg:table-cell">LLC</TableHead>
-                <TableHead className="text-xs">Type</TableHead>
-                <TableHead className="text-xs hidden sm:table-cell">Reference</TableHead>
-                <TableHead className="text-xs text-right">Amount</TableHead>
-                <TableHead className="text-xs text-right hidden md:table-cell">Balance</TableHead>
-                <TableHead className="text-xs">Status</TableHead>
+                <SortableHead label="Date"      sortKey="date"      sortConfig={sortConfig} onSort={handleSort} />
+                <SortableHead label="Resident"  sortKey="resident"  sortConfig={sortConfig} onSort={handleSort} />
+                <SortableHead label="Payer"     sortKey="payer"     sortConfig={sortConfig} onSort={handleSort} className="hidden md:table-cell" />
+                <SortableHead label="Facility"  sortKey="facility"  sortConfig={sortConfig} onSort={handleSort} className="hidden lg:table-cell" />
+                <SortableHead label="LLC"       sortKey="llc"       sortConfig={sortConfig} onSort={handleSort} className="hidden lg:table-cell" />
+                <SortableHead label="Type"      sortKey="type"      sortConfig={sortConfig} onSort={handleSort} />
+                <SortableHead label="Reference" sortKey="reference" sortConfig={sortConfig} onSort={handleSort} className="hidden sm:table-cell" />
+                <SortableHead label="Amount"    sortKey="amount"    sortConfig={sortConfig} onSort={handleSort} className="text-right" align="right" />
+                <SortableHead label="Balance"   sortKey="balance"   sortConfig={sortConfig} onSort={handleSort} className="text-right hidden md:table-cell" align="right" />
+                <SortableHead label="Status"    sortKey="status"    sortConfig={sortConfig} onSort={handleSort} />
                 <TableHead className="text-xs w-10" />
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map(row => (
+              {sortedRows.map(row => (
                 <TableRow key={`${row.source}-${row.id}`} className="text-xs">
                   <TableCell className="text-muted-foreground whitespace-nowrap">
                     {safeDate(row.date)}
