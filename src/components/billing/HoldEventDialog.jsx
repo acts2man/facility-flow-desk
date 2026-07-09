@@ -18,6 +18,7 @@ import {
   computeHoldBillingImpact,
   computeDaysOut,
   requiresDischargeUpload,
+  isMasterCareRecuperative,
 } from "@/lib/holdLogic";
 import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel, AlertDialogAction } from "@/components/ui/alert-dialog";
 
@@ -78,7 +79,22 @@ export default function HoldEventDialog({
 
   const payerCanonical = resolvedAlias?.canonical || "";
   const pauseLogicType = resolvedAlias?.pause_logic_type || "";
-  const needsDischarge = requiresDischargeUpload(payerCanonical, pauseLogicType);
+
+  // MasterCare Recuperative: the discharge document is OPTIONAL on return.
+  // Scope key — treat a hold as MC Recuperative when the hold event's canonical
+  // payer is "mastercare_recuperative" (fallback: the known MC Recuperative alias id),
+  // and — for the "place + already returned" path where no hold event exists yet —
+  // when the resolved active-profile payer is MC Recuperative.
+  const MC_RECUPERATIVE_ALIAS_ID = "4ed10c09-bb96-4097-a3a7-c1602e15a875";
+  const isMcRecuperativeHold =
+    isMasterCareRecuperative(payerCanonical, pauseLogicType) ||
+    (activeHoldEvent?.payer_alias_canonical || "").toLowerCase() === "mastercare_recuperative" ||
+    activeHoldEvent?.payer_alias_id === MC_RECUPERATIVE_ALIAS_ID;
+
+  // requiresDischargeUpload() only ever returned true for MC Recuperative, so excluding
+  // MC Recuperative here makes the discharge document optional for that payer while leaving
+  // MasterCare Long Term and every other payer exactly as they were.
+  const needsDischarge = requiresDischargeUpload(payerCanonical, pauseLogicType) && !isMcRecuperativeHold;
 
   const daysOut = mode === "place"
     ? 0
