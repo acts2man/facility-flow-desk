@@ -196,6 +196,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
           allocations: prefillInvoice ? { [prefillInvoice.id]: String(prefillBal) } : {},
           pniEnabled: false,
           pniAmount: "",
+          pniLlcId: "",
         }]
       : []);
     // `resident` is intentionally excluded: residentId keys the section, and
@@ -452,6 +453,79 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   // An allocation in an LLC with no active bank account can't be routed.
   const manualUnroutable = llcBuckets.some(b => b.allocated > 0 && b.accounts.length === 0);
   const manualPniInvalid = sectionData.some(d => d.sec.pniEnabled && !(d.pni > 0.005));
+
+  // ── PNI section resolution ───────────────────────────────────────────────────
+  // A resident's PNI carve must reconcile into the SAME LLC section's deposit it
+  // is carved from — i.e. the section where that resident's resident's-portion
+  // invoice is being paid — so per-account bank rec stays 1:1. (pni_transaction
+  // has an llc_id column but no facility_id; routing is by llc_id, one active bank
+  // account per LLC, exactly like accounting_payment.)
+  //
+  // Per resident, which llc do we attach the carve to?
+  //   • the LLC(s) where the resident has an allocation > 0 (their portion being
+  //     paid); if only one → that one.
+  //   • more than one → default to the resident's CURRENT-home llc when it is
+  //     among them; otherwise it is ambiguous and the user must pick (we never
+  //     silently grab the first section).
+  //   • no allocations yet → the single llc the resident has invoices in, else
+  //     the current-home llc when present, else ambiguous.
+  const residentLlcInfo = useMemo(() => {
+    if (isDepositMatch) return {};
+    const info = {};
+    const ensure = (rid) => (info[rid] = info[rid] || { withInvoices: new Set(), withAlloc: new Set() });
+    for (const bucket of llcBuckets) {
+      const llc = bucket.llcId;
+      for (const row of [...bucket.eligible, ...bucket.settled]) ensure(row.rid).withInvoices.add(llc);
+      for (const row of bucket.eligible) {
+        if (parseFloat(row.allocStr) > 0) ensure(row.rid).withAlloc.add(llc);
+      }
+    }
+    return info;
+  }, [isDepositMatch, llcBuckets]);
+
+  const pniTargets = useMemo(() => {
+    const out = {};
+    if (isDepositMatch) return out;
+    for (const d of sectionData) {
+      const rid = d.sec.residentId;
+      const info = residentLlcInfo[rid] || { withInvoices: new Set(), withAlloc: new Set() };
+      const allocLlcs = [...info.withAlloc];
+      const invoiceLlcs = [...info.withInvoices];
+      const currentLlc = sectionLlcMap[rid] || null;
+      const explicit = d.sec.pniLlcId || null;
+      // Where the resident's portion is being PAID; else where they have invoices.
+      const candidates = allocLlcs.length ? allocLlcs : invoiceLlcs;
+
+      let llcId = null;
+      let ambiguous = false;
+      if (explicit && candidates.includes(explicit)) {
+        llcId = explicit;
+      } else if (candidates.length === 1) {
+        llcId = candidates[0];
+      } else if (candidates.length > 1) {
+        if (currentLlc && candidates.includes(currentLlc)) llcId = currentLlc; // default current-home
+        else ambiguous = true;                                                 // must pick, never guess
+      } else {
+        // No invoices at all on the check for this resident — fall back to their
+        // current home; if that too is unknown it is ambiguous.
+        llcId = currentLlc || null;
+        if (!llcId) ambiguous = true;
+      }
+
+      const hasBank = !!llcId && (bankAccountsByLlc[llcId] || []).length > 0;
+      out[rid] = { llcId, ambiguous, resolved: !!llcId && !ambiguous, candidates, hasBank };
+    }
+    return out;
+  }, [isDepositMatch, sectionData, residentLlcInfo, sectionLlcMap, bankAccountsByLlc]);
+
+  // A PNI carve is unroutable if its target section is unresolved (ambiguous) or
+  // that LLC has no active bank account to deposit into.
+  const manualPniUnrouted = sectionData.some(d => {
+    if (!d.sec.pniEnabled || !(d.pni > 0.005)) return false;
+    const t = pniTargets[d.sec.residentId];
+    return !t || !t.resolved || !t.hasBank;
+  });
+
   const manualCanSubmit =
     !isDepositMatch &&
     manualGrandTotal > 0 &&
@@ -460,7 +534,8 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     sections.length > 0 &&
     !manualHasAllocErrors &&
     !manualUnroutable &&
-    !manualPniInvalid;
+    !manualPniInvalid &&
+    !manualPniUnrouted;
 
   // ── Section mutators ────────────────────────────────────────────────────────
   const updateSection = (rid, patch) => {
@@ -521,6 +596,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       allocations: {},
       pniEnabled: false,
       pniAmount: "",
+      pniLlcId: "",
     }]);
     setPickerOpen(false);
     setPickerQuery("");
@@ -667,18 +743,28 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     };
 
     try {
-      // PNI carves first (per resident) — carved out of that resident's portion.
+      // PNI carves first (per resident) — carved out of that resident's portion
+      // and stamped with the LLC of the SECTION it belongs to, so the carve
+      // deposits into the SAME LLC's bank account as the invoices it rode in with
+      // (pni_transaction routes by llc_id; there is no facility_id column). The
+      // per-resident reference follows that section's check number too.
       for (const d of pniSections) {
+        const rid = d.sec.residentId;
+        const target = pniTargets[rid];
+        if (!target || !target.llcId) {
+          throw new Error(`Cannot route ${residentName(d.sec.resident)}'s PNI deposit — no LLC section resolved. Allocate their resident's-portion invoice, or choose the LLC for the PNI deposit.`);
+        }
+        const pniRef = (sectionRefs[target.llcId] || "").trim() || referenceNumber;
         const payerAlias = payerAliases.find(a => a.id === payerAliasId) || null;
         const pniTxn = await base44.entities.PniTransaction.create({
-          resident_id: d.sec.residentId,
-          llc_id: null,
+          resident_id: rid,
+          llc_id: target.llcId,
           txn_type: "deposit",
           amount: d.pni,
           transaction_date: paymentDate,
-          description: `PNI portion of check${referenceNumber ? ` #${referenceNumber}` : ""}`,
+          description: `PNI portion of check${pniRef ? ` #${pniRef}` : ""}`,
           source_name: payerAlias?.alias || undefined,
-          reference_number: referenceNumber || undefined,
+          reference_number: pniRef || undefined,
           payment_method: method,
           check_group_id: checkGroupId,
           created_by_email: user?.email ?? null,
@@ -968,6 +1054,105 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       toast({ title: "Error posting payment", description: err.message, variant: "destructive" });
     },
   });
+
+  const llcOptionLabel = (id) => `${id}${llcNameById[id] ? ` — ${llcNameById[id]}` : ""}`;
+
+  // A resident's PNI carve control. Rendered INSIDE the LLC section it routes to
+  // when the target resolves, or — when it can't (the resident is paid across
+  // multiple LLCs with no current-home tiebreak) — in an attention callout with
+  // an explicit LLC picker so we never silently attach it to the wrong section.
+  const renderPniBlock = (d) => {
+    const rid = d.sec.residentId;
+    const sec = d.sec;
+    const t = pniTargets[rid] || {};
+    const multiResident = sections.length > 1;
+    const acctLabel = t.llcId ? (bankAccountsByLlc[t.llcId] || []).map(bankAccountLabel).join(", ") : "";
+    const emphasize = sec.pniEnabled && t.ambiguous;
+    return (
+      <div key={`pni-${rid}`} className={`rounded-lg border p-3 ${emphasize ? "border-amber-300 bg-amber-50/40" : "border-indigo-200 bg-indigo-50/40"}`}>
+        <label className="flex items-start gap-2.5 cursor-pointer">
+          <Checkbox
+            checked={sec.pniEnabled}
+            onCheckedChange={(v) => updateSection(rid, { pniEnabled: !!v, ...(v ? {} : { pniAmount: "" }) })}
+            className="mt-0.5"
+          />
+          <span className="text-sm">
+            <span className="font-medium flex items-center gap-1.5">
+              <Wallet className="w-3.5 h-3.5 text-indigo-600" />
+              {multiResident ? `${residentName(sec.resident)} — ` : ""}PNI deposit
+            </span>
+            <span className="text-xs text-muted-foreground">
+              Carve a Personal &amp; Incidental deposit for this resident. It deposits into this LLC's bank account and posts to their PNI ledger, linked to the check.
+            </span>
+          </span>
+        </label>
+
+        {sec.pniEnabled && (
+          <div className="mt-3 space-y-2">
+            <div>
+              <Label className="text-xs">PNI deposit amount *</Label>
+              <div className="flex items-center gap-2 mt-1.5">
+                <span className="text-sm text-muted-foreground">$</span>
+                <Input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={sec.pniAmount}
+                  onChange={e => updateSection(rid, { pniAmount: e.target.value })}
+                  placeholder="0.00"
+                  className="flex-1"
+                />
+              </div>
+              {!(d.pni > 0.005) && (
+                <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-1.5 mt-2">
+                  ✗ PNI deposit must be more than $0.
+                </p>
+              )}
+            </div>
+
+            {t.ambiguous ? (
+              <div>
+                <Label className="text-xs">Deposit to LLC *</Label>
+                {t.candidates && t.candidates.length > 0 ? (
+                  <Select value={sec.pniLlcId || ""} onValueChange={v => updateSection(rid, { pniLlcId: v })}>
+                    <SelectTrigger className="mt-1.5 h-8 text-sm">
+                      <SelectValue placeholder="Choose the LLC for this PNI deposit…" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {t.candidates.map(id => (
+                        <SelectItem key={id} value={id}>{llcOptionLabel(id)}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <p className="text-xs text-amber-700 mt-1.5">
+                    This resident has no invoice on this check to anchor the PNI deposit. Allocate one of their invoices so the PNI can route to that LLC's account.
+                  </p>
+                )}
+                <p className="text-[11px] text-amber-700 mt-1">
+                  This resident's portion is being paid across multiple LLCs — choose which LLC's account this PNI deposit belongs to.
+                </p>
+              </div>
+            ) : (
+              <p className="text-xs mt-1">
+                {t.hasBank
+                  ? <span className="text-muted-foreground">→ Deposits to {t.llcId ? llcOptionLabel(t.llcId) : ""}{acctLabel ? ` · ${acctLabel}` : ""}</span>
+                  : <span className="text-amber-700">No active bank account for {t.llcId} — this PNI deposit can't be routed.</span>}
+              </p>
+            )}
+          </div>
+        )}
+
+        {multiResident && (
+          <div className="mt-2 flex justify-end">
+            <Button type="button" variant="ghost" size="sm" className="h-6 text-xs text-muted-foreground hover:text-destructive" onClick={() => removeSection(rid)}>
+              <Trash2 className="w-3.5 h-3.5 mr-1" />Remove {residentName(sec.resident)}
+            </Button>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -1486,67 +1671,38 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                           </div>
                         )}
                       </div>
+
+                      {/* PNI carve(s) whose resolved section is THIS LLC — they
+                          deposit into this same account, linked by check_group_id. */}
+                      {sectionData
+                        .filter(d => {
+                          const t = pniTargets[d.sec.residentId];
+                          return t && t.resolved && t.llcId === bucket.llcId;
+                        })
+                        .map(d => renderPniBlock(d))}
                     </div>
                   );
                 })}
 
-                {/* PNI carve-out(s) — one per resident on the check */}
-                {sectionData.map((d) => {
-                  const rid = d.sec.residentId;
-                  const sec = d.sec;
-                  const multiResident = sections.length > 1;
+                {/* PNI carves whose LLC section could NOT be auto-resolved
+                    (resident paid across multiple LLCs with no current-home
+                    tiebreak, or no invoice on this check to anchor them). Shown
+                    here with an explicit LLC picker so we never silently attach
+                    the carve to the wrong section. Resolved carves render inside
+                    their LLC section above. */}
+                {(() => {
+                  const bucketLlcSet = new Set(llcBuckets.map(b => b.llcId));
+                  const unplaced = sectionData.filter(d => {
+                    const t = pniTargets[d.sec.residentId];
+                    return !t || !t.resolved || !bucketLlcSet.has(t.llcId);
+                  });
+                  if (unplaced.length === 0) return null;
                   return (
-                    <div key={`pni-${rid}`} className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3">
-                      <label className="flex items-start gap-2.5 cursor-pointer">
-                        <Checkbox
-                          checked={sec.pniEnabled}
-                          onCheckedChange={(v) => updateSection(rid, { pniEnabled: !!v, ...(v ? {} : { pniAmount: "" }) })}
-                          className="mt-0.5"
-                        />
-                        <span className="text-sm">
-                          <span className="font-medium flex items-center gap-1.5">
-                            <Wallet className="w-3.5 h-3.5 text-indigo-600" />
-                            {multiResident ? `${residentName(sec.resident)} — ` : ""}This check includes a PNI deposit
-                          </span>
-                          <span className="text-xs text-muted-foreground">
-                            Carve a Personal &amp; Incidental deposit for this resident. It posts to their PNI ledger and stays linked to the check.
-                          </span>
-                        </span>
-                      </label>
-
-                      {sec.pniEnabled && (
-                        <div className="mt-3">
-                          <Label className="text-xs">PNI deposit amount *</Label>
-                          <div className="flex items-center gap-2 mt-1.5">
-                            <span className="text-sm text-muted-foreground">$</span>
-                            <Input
-                              type="number"
-                              step="0.01"
-                              min="0.01"
-                              value={sec.pniAmount}
-                              onChange={e => updateSection(rid, { pniAmount: e.target.value })}
-                              placeholder="0.00"
-                              className="flex-1"
-                            />
-                          </div>
-                          {sec.pniEnabled && !(d.pni > 0.005) && (
-                            <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-1.5 mt-2">
-                              ✗ PNI deposit must be more than $0.
-                            </p>
-                          )}
-                        </div>
-                      )}
-
-                      {multiResident && (
-                        <div className="mt-2 flex justify-end">
-                          <Button type="button" variant="ghost" size="sm" className="h-6 text-xs text-muted-foreground hover:text-destructive" onClick={() => removeSection(rid)}>
-                            <Trash2 className="w-3.5 h-3.5 mr-1" />Remove {residentName(sec.resident)}
-                          </Button>
-                        </div>
-                      )}
+                    <div className="space-y-2">
+                      {unplaced.map(d => renderPniBlock(d))}
                     </div>
                   );
-                })}
+                })()}
 
                 {/* Add resident (multi-resident check) */}
                 <div>
