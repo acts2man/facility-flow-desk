@@ -295,6 +295,43 @@ export async function uploadCommunicationAttachment(file) {
 }
 
 /**
+ * Upload one or more payment-proof / check-image files to the public
+ * `billing-documents` bucket and return their public URLs.
+ *
+ * This is the ONE shared implementation of the payment-proof upload convention
+ * used by the Post Payment flow (PostPaymentSplitDialog) and the Edit Payment
+ * flow (EditPaymentDialog). Path convention (do NOT change — matches every
+ * previously posted proof):
+ *
+ *   payment-proofs/{scopeId}/{timestamp}-{index}.{ext}
+ *
+ * where `scopeId` is the payment id (edit flow) or resident id (post flow),
+ * `timestamp` is Date.now() at upload, and `index` disambiguates files uploaded
+ * in the same millisecond. Uploads with `upsert: false` and throws on a genuine
+ * upload error so the caller's try/catch + toast fires.
+ *
+ * @param {File[]|FileList} files - files to upload
+ * @param {string} scopeId - path scope (payment id or resident id)
+ * @param {number} [startIndex=0] - starting index for path uniqueness
+ * @returns {Promise<string[]>} public URLs in the same order as `files`
+ */
+export async function uploadPaymentProofs(files, scopeId, startIndex = 0) {
+  const list = Array.from(files || []);
+  const urls = [];
+  for (let i = 0; i < list.length; i++) {
+    const file = list[i];
+    const ext = (file?.name || 'file').split('.').pop();
+    const path = `payment-proofs/${scopeId}/${Date.now()}-${startIndex + i}.${ext}`;
+    const { error } = await supabase.storage
+      .from(BUCKETS.BILLING_DOCUMENTS)
+      .upload(path, file, { upsert: false });
+    if (error) throw new Error(error.message);
+    urls.push(getPublicFileUrl(BUCKETS.BILLING_DOCUMENTS, path));
+  }
+  return urls;
+}
+
+/**
  * Upload a Team Hub article image to the public `kb-images` bucket and return
  * its public URL, ready to drop into a markdown `![](url)` tag.
  *
@@ -347,4 +384,5 @@ export default {
   downloadFile,
   validateFileUrl,
   uploadFileToSupabase,
+  uploadPaymentProofs,
 };

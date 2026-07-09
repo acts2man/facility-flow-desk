@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -10,7 +10,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { syncCollectionBalanceFromInvoices } from "@/lib/syncCollectionBalanceFromInvoices";
-import { Loader2, Pencil, AlertCircle } from "lucide-react";
+import { uploadPaymentProofs } from "@/lib/supabaseStorageClient";
+import { Loader2, Pencil, AlertCircle, Paperclip, X, FileText } from "lucide-react";
+
+// Attachment thumbnails treat these extensions as displayable images; anything
+// else (pdf, etc.) shows a generic file icon.
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i;
 
 // Method options mirror PostPaymentDialog so the editable set matches what can
 // be posted.
@@ -57,6 +62,21 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
   const [notes, setNotes] = useState("");
   const [amountReason, setAmountReason] = useState("");
 
+  // Attachments / check images. `existingUrls` are the already-uploaded public
+  // URLs from payment.attachment_urls (removable); `newFiles` are freshly picked
+  // Files pending upload on Save. Both are reflected in the UI immediately.
+  const [existingUrls, setExistingUrls] = useState([]);
+  const [newFiles, setNewFiles] = useState([]);
+  const fileInputRef = useRef(null);
+
+  // Keep the latest newFiles reachable from the unmount cleanup so we can revoke
+  // object-URL previews without re-running the effect on every add/remove.
+  const newFilesRef = useRef(newFiles);
+  newFilesRef.current = newFiles;
+  useEffect(() => () => {
+    newFilesRef.current.forEach(f => f.preview && URL.revokeObjectURL(f.preview));
+  }, []);
+
   // Held cash-on-account (no invoice) can't have its amount edited in this
   // sub-slice — the RPC refuses it, so disable the field up front.
   const amountEditable = !!payment?.invoice_id;
@@ -76,8 +96,38 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
       setMethod(payment.method || "");
       setNotes(payment.notes || "");
       setAmountReason("");
+      setExistingUrls(Array.isArray(payment.attachment_urls) ? payment.attachment_urls : []);
+      // Revoke any lingering previews before clearing the pending list.
+      setNewFiles(prev => {
+        prev.forEach(f => f.preview && URL.revokeObjectURL(f.preview));
+        return [];
+      });
     }
   }, [open, payment]);
+
+  // ── Attachment handlers (reflected in the modal immediately) ────────────────
+  const addFiles = (files) => {
+    const list = Array.from(files || []);
+    if (!list.length) return;
+    setNewFiles(prev => [
+      ...prev,
+      ...list.map(file => ({
+        file,
+        preview: file.type?.startsWith("image/") ? URL.createObjectURL(file) : null,
+      })),
+    ]);
+  };
+  const removeNewFile = (idx) => {
+    setNewFiles(prev => {
+      const next = [...prev];
+      if (next[idx]?.preview) URL.revokeObjectURL(next[idx].preview);
+      next.splice(idx, 1);
+      return next;
+    });
+  };
+  const removeExistingUrl = (idx) => {
+    setExistingUrls(prev => prev.filter((_, i) => i !== idx));
+  };
 
   const editMutation = useMutation({
     mutationFn: async () => {
@@ -95,16 +145,31 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
         (payment.method || "") !== method ||
         (payment.notes || "") !== (notes || "");
 
-      // 1. Non-amount fields → plain update of the four safe fields. When the
-      //    amount is ALSO changing, do this FIRST so the RPC copies the fresh
-      //    method/reference/date/notes into the new (reposted) row before it
-      //    voids the old one.
-      if (nonAmountChanged) {
+      // Upload any freshly picked files first, then compose the final URL array
+      // (surviving existing URLs + newly uploaded). Uses the SAME payment-proof
+      // helper the Post Payment flow uses — bucket `billing-documents`, path
+      // `payment-proofs/{payment_id}/...`.
+      let uploadedUrls = [];
+      if (newFiles.length > 0) {
+        uploadedUrls = await uploadPaymentProofs(newFiles.map(f => f.file), payment.id);
+      }
+      const finalUrls = [...existingUrls, ...uploadedUrls];
+      const originalUrls = Array.isArray(payment.attachment_urls) ? payment.attachment_urls : [];
+      const attachmentsChanged =
+        finalUrls.length !== originalUrls.length ||
+        finalUrls.some((u, i) => u !== originalUrls[i]);
+
+      // 1. Non-amount / attachment fields → plain update of the safe fields.
+      //    When the amount is ALSO changing, do this FIRST so the RPC copies the
+      //    fresh method/reference/date/notes into the new (reposted) row before
+      //    it voids the old one.
+      if (nonAmountChanged || attachmentsChanged) {
         await base44.entities.AccountingPayment.update(payment.id, {
           payment_date: paymentDate,
           reference_number: referenceNumber || null,
           method,
           notes: notes || null,
+          attachment_urls: finalUrls,
         });
       }
 
@@ -118,6 +183,21 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
         });
         if (!res?.data?.ok) {
           throw new Error(res?.data?.error || "Amount edit failed.");
+        }
+
+        // The RPC voids the old row and reposts a NEW one (res.data.payment_id).
+        // The step-1 update wrote attachments onto the now-voided row, so mirror
+        // the final attachment list onto the reposted row too — this guarantees
+        // the surviving payment reflects the user's attachment edits regardless
+        // of whether the RPC copies attachment_urls forward. Non-fatal.
+        if (res.data.payment_id && res.data.payment_id !== payment.id) {
+          try {
+            await base44.entities.AccountingPayment.update(res.data.payment_id, {
+              attachment_urls: finalUrls,
+            });
+          } catch (attErr) {
+            console.warn("[EditPaymentDialog] carrying attachments to reposted row failed:", attErr?.message);
+          }
         }
 
         await logBillingAudit({
@@ -271,6 +351,66 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
               placeholder="Optional notes..."
               className="mt-1.5 h-20"
             />
+          </div>
+
+          {/* Attachments / Check Images */}
+          <div>
+            <Label className="flex items-center gap-1.5">
+              <Paperclip className="w-3.5 h-3.5" /> Attachments / Check Images
+            </Label>
+
+            {(existingUrls.length > 0 || newFiles.length > 0) && (
+              <div className="mt-2 space-y-1.5">
+                {/* Already-uploaded attachments — open in a new tab, removable. */}
+                {existingUrls.map((url, idx) => (
+                  <div key={`u-${idx}`} className="flex items-center gap-2 p-2 bg-muted/40 rounded-md border text-xs">
+                    <a href={url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 flex-1 min-w-0 text-blue-600 hover:text-blue-800 hover:underline">
+                      {IMAGE_EXT.test(url)
+                        ? <img src={url} alt="attachment" className="w-8 h-8 object-cover rounded border" />
+                        : <FileText className="w-6 h-6 text-muted-foreground shrink-0" />}
+                      <span className="truncate">{idx === 0 ? "Check Image" : idx === 1 ? "Receipt" : `File ${idx + 1}`}</span>
+                    </a>
+                    <Button type="button" variant="ghost" size="icon" className="h-5 w-5" onClick={() => removeExistingUrl(idx)} title="Remove attachment">
+                      <X className="w-2.5 h-2.5" />
+                    </Button>
+                  </div>
+                ))}
+                {/* Pending (not-yet-uploaded) files — local preview, removable. */}
+                {newFiles.map((item, idx) => (
+                  <div key={`n-${idx}`} className="flex items-center gap-2 p-2 bg-emerald-50 rounded-md border border-emerald-200 text-xs">
+                    {item.preview
+                      ? <img src={item.preview} alt="preview" className="w-8 h-8 object-cover rounded border" />
+                      : <FileText className="w-6 h-6 text-muted-foreground shrink-0" />}
+                    <span className="flex-1 truncate">{item.file.name}</span>
+                    <span className="text-[10px] text-emerald-700 shrink-0">pending</span>
+                    <Button type="button" variant="ghost" size="icon" className="h-5 w-5" onClick={() => removeNewFile(idx)} title="Remove file">
+                      <X className="w-2.5 h-2.5" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => fileInputRef.current?.click()}
+              className="mt-2 w-full text-xs"
+            >
+              <Paperclip className="w-3.5 h-3.5 mr-1.5" />Attach File(s)
+            </Button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*,application/pdf"
+              multiple
+              className="hidden"
+              onChange={e => { addFiles(e.target.files); e.target.value = ""; }}
+            />
+            <p className="text-xs text-muted-foreground mt-1">
+              Images or PDFs. New files upload when you Save Changes.
+            </p>
           </div>
         </div>
 
