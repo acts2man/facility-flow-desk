@@ -352,6 +352,7 @@ export default function Transactions() {
         rows={reportRows}
         isLoading={isLoading && hasRun}
         hasRun={hasRun}
+        resetToken={applied}
       />
     </div>
   );
