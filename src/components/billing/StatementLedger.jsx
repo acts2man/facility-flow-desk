@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 const TYPE_COLORS = {
   invoice: "bg-blue-50 text-blue-700 border-blue-200",
   payment: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  returned: "bg-red-50 text-red-700 border-red-200",
   credit_memo: "bg-purple-50 text-purple-700 border-purple-200",
   write_off: "bg-red-50 text-red-700 border-red-200",
 };
@@ -14,6 +15,7 @@ const TYPE_COLORS = {
 function getTypeLabel(row) {
   if (row.type === "invoice") return "Invoice";
   if (row.type === "payment") return "Payment";
+  if (row.type === "returned") return "Returned";
   if (row.type === "credit_memo") return "Credit Memo (Applied)";
   if (row.type === "write_off") {
     return row.write_off_reason === "bad_debt" || row.credit_reason === "bad_debt_write_off"
@@ -82,7 +84,7 @@ export default function StatementLedger({ rows, isLoading }) {
           </thead>
           <tbody>
             {rowsWithBalance.map((row, i) => (
-              <tr key={`${row.type}-${row.id}`} className="border-b hover:bg-muted/20 transition-colors">
+              <tr key={`${row.type}-${row.id}`} className={`border-b hover:bg-muted/20 transition-colors ${row.type === "returned" ? "opacity-70" : ""}`}>
                 <td className="px-4 py-2.5 whitespace-nowrap text-muted-foreground">{fmtDate(row.date)}</td>
                 <td className="px-4 py-2.5">
                   <Badge variant="outline" className={`text-xs ${TYPE_COLORS[row.type] || ""}`}>
@@ -94,10 +96,12 @@ export default function StatementLedger({ rows, isLoading }) {
                 <td className="px-4 py-2.5 text-right font-mono">
                   {row.type === "invoice" ? `$${row.amount.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "—"}
                 </td>
-                <td className="px-4 py-2.5 text-right font-mono text-emerald-600">
-                  {(row.type === "payment" || row.type === "credit_memo" || row.type === "write_off")
-                    ? `$${Math.abs(row.amount).toLocaleString("en-US", { minimumFractionDigits: 2 })}`
-                    : "—"}
+                <td className={`px-4 py-2.5 text-right font-mono ${row.type === "returned" ? "text-red-500/80" : "text-emerald-600"}`}>
+                  {row.type === "returned"
+                    ? `−$${Math.abs(row.returnedAmount || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}`
+                    : (row.type === "payment" || row.type === "credit_memo" || row.type === "write_off")
+                      ? `$${Math.abs(row.amount).toLocaleString("en-US", { minimumFractionDigits: 2 })}`
+                      : "—"}
                 </td>
                 <td className={`px-4 py-2.5 text-right font-mono font-semibold ${row.runningBalance > 0 ? "text-red-600" : "text-emerald-600"}`}>
                   ${Math.abs(row.runningBalance).toLocaleString("en-US", { minimumFractionDigits: 2 })}
