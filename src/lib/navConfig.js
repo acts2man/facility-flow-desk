@@ -21,7 +21,7 @@ import {
   UserCheck, Home, ArrowLeftRight, ArrowDownToLine, Shield, LinkIcon, Zap,
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
-  GraduationCap, History,
+  GraduationCap, History, PauseCircle,
 } from "lucide-react";
 import { canAccess, canAccessSecurity } from "@/lib/permissions";
 
@@ -47,6 +47,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Placement", label: "Backfill Planning",  path: "/backfill",          icon: CalendarCheck2 },
 
   { group: "Residents", label: "Resident Directory", path: "/residents",   icon: Users },
+  { group: "Residents", label: "Residents on Hold",  path: "/residents-on-hold", icon: PauseCircle },
   { group: "Residents", label: "Assignments",        path: "/assignments", icon: ArrowLeftRight },
   { group: "Residents", label: "Roster",             path: "/roster",      icon: ClipboardList },
   { group: "Residents", label: "Transfers",          path: "/transfers",   icon: ArrowLeftRight },
