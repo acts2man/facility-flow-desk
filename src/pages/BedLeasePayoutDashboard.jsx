@@ -6,7 +6,7 @@ import { ArrowLeft } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import PageHeader from "@/components/PageHeader";
-import { mcInvoiceFilter, liveMcInvoices, sumMc } from "@/lib/bedLeaseMastercare";
+import { mcInvoiceFilter, liveMcInvoices, sumMc, matchedMargin } from "@/lib/bedLeaseMastercare";
 
 // USD formatter shared with BedLease / BedLeaseDetail.
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
@@ -82,7 +82,8 @@ export default function BedLeasePayoutDashboard() {
     queryKey: ["bl-payout-dash-mc-invoices"],
     queryFn: () => base44.entities.AccountingInvoice.filter(mcInvoiceFilter(), "-period_start", 5000),
   });
-  const mcTotals = useMemo(() => sumMc(liveMcInvoices(mcInvoicesRaw)), [mcInvoicesRaw]);
+  const liveMcInvoicesRows = useMemo(() => liveMcInvoices(mcInvoicesRaw), [mcInvoicesRaw]);
+  const mcTotals = useMemo(() => sumMc(liveMcInvoicesRows), [liveMcInvoicesRows]);
 
   const now = new Date();
   const currentMonthIdx = now.getFullYear() * 12 + now.getMonth();
@@ -127,15 +128,15 @@ export default function BedLeasePayoutDashboard() {
     return { stillOwe, readyNow, paidToDate };
   }, [obligations, currentMonthIdx]);
 
-  // Total payouts owed across ALL obligations (every status, every month) — the
-  // payout side of the estimated MC margin. Kept separate from the month-bounded
-  // payout cards above, which are a current-through snapshot.
-  const totalPayoutsOwed = useMemo(
-    () => obligations.reduce((s, o) => s + (Number(o.amount_owed) || 0), 0),
-    [obligations],
+  // Matched MasterCare margin: INNER-join MC invoices and payout obligations on
+  // (resident_id, month) so only months billed to MasterCare AND carrying a payout
+  // count. This excludes R&B/PP residents (payout but no MC invoice) and payout
+  // months MasterCare hasn't invoiced yet — the two distortions of the old
+  // all-time subtraction.
+  const matched = useMemo(
+    () => matchedMargin(liveMcInvoicesRows, obligations),
+    [liveMcInvoicesRows, obligations],
   );
-  // Est. margin = real MasterCare billed − all bed-lease payouts owed.
-  const estMargin = mcTotals.billed - totalPayoutsOwed;
 
   // ── Grid: one row per home, one column per month (earliest → current) ─────
   const grid = useMemo(() => {
@@ -221,9 +222,9 @@ export default function BedLeasePayoutDashboard() {
           subtitle="Payments received from MC" />
         <SummaryCard label="MasterCare owes us" value={usd.format(mcTotals.owes)} color="text-red-600"
           subtitle="Open MC invoice balance" />
-        <SummaryCard label="Est. margin (MC billed − payouts owed)" value={usd.format(estMargin)}
-          color={estMargin >= 0 ? "text-blue-600" : "text-red-600"}
-          subtitle="MC billed − all payouts owed" />
+        <SummaryCard label="Margin (matched MC months)" value={usd.format(matched.margin)}
+          color={matched.margin >= 0 ? "text-blue-600" : "text-red-600"}
+          subtitle={`${matched.marginPct.toFixed(1)}% · ${matched.matchedMonths} matched resident-months`} />
       </div>
 
       {/* Per-home × per-month payout grid. */}

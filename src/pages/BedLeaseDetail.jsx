@@ -6,7 +6,7 @@ import { ArrowLeft, Building2, MapPin, Phone, User, Mail, FileText, BadgeCheck, 
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { mcInvoiceFilter, liveMcInvoices, sumMc, mcByMonth } from "@/lib/bedLeaseMastercare";
+import { mcInvoiceFilter, liveMcInvoices, sumMc, mcByMonth, matchedMargin } from "@/lib/bedLeaseMastercare";
 
 // Mirror the outreach_status badge colors used on the Bed Lease list page.
 const STATUS_COLORS = {
@@ -233,13 +233,14 @@ export default function BedLeaseDetail() {
   const mcInvoices = useMemo(() => liveMcInvoices(mcInvoicesRaw), [mcInvoicesRaw]);
   const mcTotals = useMemo(() => sumMc(mcInvoices), [mcInvoices]);
 
-  // Total payouts owed to this home across ALL obligations (every status) — the
-  // payout side of this home's MasterCare margin.
-  const homePayoutsOwed = useMemo(
-    () => obligations.reduce((s, o) => s + (Number(o.amount_owed) || 0), 0),
-    [obligations],
+  // This home's matched MasterCare margin: INNER-join this home's MC invoices and
+  // payout obligations on (resident_id, month) so only months billed to MasterCare
+  // AND carrying a payout count. Excludes R&B/PP residents and not-yet-invoiced
+  // payout months, same as the dashboard's top-level card.
+  const homeMatched = useMemo(
+    () => matchedMargin(mcInvoices, obligations),
+    [mcInvoices, obligations],
   );
-  const homeMargin = mcTotals.billed - homePayoutsOwed;
 
   // MC bucketed by month of period_start, so it sits alongside the per-month
   // payout schedule. Descending (newest month first).
@@ -587,11 +588,13 @@ export default function BedLeaseDetail() {
               <p className="text-lg font-semibold text-red-600">{usd.format(mcTotals.owes)}</p>
             </div>
             <div className="rounded-lg border p-3">
-              <p className="text-xs text-muted-foreground">Est. margin</p>
-              <p className={`text-lg font-semibold ${homeMargin >= 0 ? "text-blue-600" : "text-red-600"}`}>
-                {usd.format(homeMargin)}
+              <p className="text-xs text-muted-foreground">Margin (matched)</p>
+              <p className={`text-lg font-semibold ${homeMatched.margin >= 0 ? "text-blue-600" : "text-red-600"}`}>
+                {usd.format(homeMatched.margin)}
               </p>
-              <p className="text-[10px] text-muted-foreground mt-0.5">MC billed − payouts owed</p>
+              <p className="text-[10px] text-muted-foreground mt-0.5">
+                {homeMatched.marginPct.toFixed(1)}% · {homeMatched.matchedMonths} matched months
+              </p>
             </div>
           </div>
 
