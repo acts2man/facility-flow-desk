@@ -12,6 +12,7 @@ import FacilityDetail from '@/pages/FacilityDetail';
 import RoomDetail from '@/pages/RoomDetail';
 import Residents from '@/pages/Residents';
 import ResidentDetail from '@/pages/ResidentDetail';
+import ResidentsOnHold from '@/pages/ResidentsOnHold';
 import MobileResidents from '@/pages/MobileResidents';
 import MobileResidentDetail from '@/pages/MobileResidentDetail';
 import Assignments from '@/pages/Assignments';
@@ -322,6 +323,7 @@ export default function AuthenticatedRoutes() {
           element={<ResponsiveContainer mobileView={<MobileResidentDetail />} desktopView={<ResidentDetail />} />}
         />
         <Route path="/assignments" element={<Assignments />} />
+        <Route path="/residents-on-hold" element={<ResidentsOnHold />} />
         <Route path="/roster" element={<Roster />} />
         <Route path="/my-followups" element={<MyFollowUps />} />
         <Route
