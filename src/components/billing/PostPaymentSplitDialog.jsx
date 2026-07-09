@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { base44 } from "@/api/base44Client";
-import { supabase } from "@/lib/supabaseClient";
-import { BUCKETS } from "@/lib/supabaseStorageClient";
+import { uploadPaymentProofs } from "@/lib/supabaseStorageClient";
 import { useMutation, useQueryClient, useQuery } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -554,15 +553,18 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     });
   };
   const uploadAttachments = async () => {
+    // Already-uploaded items keep their URL; only fresh Files need uploading.
+    // Both go through the shared uploadPaymentProofs helper (same bucket + path
+    // convention the Edit Payment flow reuses).
     const results = [];
-    for (let i = 0; i < attachments.length; i++) {
-      const item = attachments[i];
-      if (item.url) { results.push(item.url); continue; }
-      const ext = (item.file?.name || "file").split(".").pop();
-      const path = `payment-proofs/${residentId}/${Date.now()}-${i}.${ext}`;
-      const { error } = await supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).upload(path, item.file, { upsert: false });
-      if (error) throw new Error(error.message);
-      results.push(supabase.storage.from(BUCKETS.BILLING_DOCUMENTS).getPublicUrl(path).data.publicUrl);
+    const pending = [];
+    for (const item of attachments) {
+      if (item.url) results.push(item.url);
+      else pending.push(item.file);
+    }
+    if (pending.length) {
+      const uploaded = await uploadPaymentProofs(pending, residentId);
+      results.push(...uploaded);
     }
     return results;
   };
