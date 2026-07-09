@@ -7,6 +7,7 @@ import { base44 } from "@/api/base44Client";
 import { useMobileTitle } from "@/contexts/MobileTitleContext";
 import { useToast } from "@/components/ui/use-toast";
 import MobileEmptyState from "@/components/mobile/MobileEmptyState";
+import { invoiceServiceMonth, classifyPayment } from "@/lib/statementDisplay";
 
 // Mobile resident statement — read-only view.
 //
@@ -40,14 +41,17 @@ export default function MobileResidentStatement() {
     queryFn: () => base44.entities.AccountingInvoice.filter({ resident_id: id }, "-date", 500),
     enabled: !!id,
   });
-  // Exclude soft-deleted (voided) payments — same rule as the desktop
-  // StatementsTab. Covers the on-screen ledger and the generateStatementDocument
-  // PDF payload, which is built from this array.
+  // Fetch ALL payments (including voided) — visibility is decided at the display
+  // layer by classifyPayment(), same as the desktop StatementsTab: internal
+  // voids are hidden, returned/bounced checks show as a "Returned" reversal. A
+  // dedicated query key keeps this superset out of the shared
+  // ["accounting-payments","by-resident"] cache. Feeds the on-screen ledger and
+  // the generateStatementDocument PDF payload built from this array.
   const { data: payments = [], isLoading: l2 } = useQuery({
-    queryKey: ["accounting-payments", "by-resident", id],
+    queryKey: ["accounting-payments", "by-resident", id, "statement-display"],
     queryFn: () => base44.entities.AccountingPayment
       .filter({ resident_id: id }, "-payment_date", 500)
-      .then(rows => (rows || []).filter(p => !p.is_soft_deleted)),
+      .then(rows => rows || []),
     enabled: !!id,
   });
 
@@ -65,7 +69,9 @@ export default function MobileResidentStatement() {
       events.push({
         date: inv.date || inv.created_date || null,
         type: "invoice",
-        label: inv.invoice_number || `Invoice ${inv.id?.slice(0, 8) || ""}`,
+        // Customer-facing description = service month ("Month YYYY"), never the
+        // stored invoice number / line-item memo.
+        label: invoiceServiceMonth(inv),
         amount: Number(inv.total) || Number(inv.amount) || 0,
         sign: +1,
       });
@@ -74,19 +80,34 @@ export default function MobileResidentStatement() {
         events.push({
           date: inv.date || inv.created_date || null,
           type: "write_off",
-          label: `Write-off · ${inv.invoice_number || ""}`,
+          label: "Write-off",
           amount: adj,
           sign: -1,
         });
       }
     }
     for (const pmt of payments) {
+      const cls = classifyPayment(pmt);
+      if (!cls.visible) continue; // internal void — hidden
+      if (cls.returned) {
+        // Returned check: shown as a reversal, does NOT reduce the balance
+        // (sign 0) and is excluded from Total Payments.
+        events.push({
+          date: pmt.payment_date || pmt.created_date || null,
+          type: "returned",
+          label: "Returned",
+          reference: cls.checkLabel,
+          amount: Number(pmt.amount) || 0,
+          sign: 0,
+        });
+        continue;
+      }
       events.push({
         date: pmt.payment_date || pmt.created_date || null,
         type: "payment",
-        label: pmt.method
-          ? `Payment · ${pmt.method.replace(/_/g, " ")}${pmt.reference_number ? ` · ${pmt.reference_number}` : ""}`
-          : "Payment",
+        // Reference normalized to a plain "Check {number}" — no method, ICT,
+        // LLC codes, or raw notes.
+        label: cls.checkLabel,
         amount: Number(pmt.amount) || 0,
         sign: -1,
       });
@@ -140,8 +161,11 @@ export default function MobileResidentStatement() {
         ledger_rows: rows.slice().reverse().map(r => ({
           date: r.date,
           type: r.type,
-          label: r.label,
+          // The PDF generator reads `description` (not `label`); returned rows
+          // carry `returnedAmount` and net 0 to the running balance.
+          description: r.label,
           amount: r.amount * r.sign,
+          returnedAmount: r.type === "returned" ? r.amount : undefined,
           balance: r.balance,
         })),
         statement_number: Math.abs(resident.id.split("").reduce((a, c) => a + c.charCodeAt(0), 0) % 10000)
@@ -247,10 +271,13 @@ export default function MobileResidentStatement() {
           ) : (
             <ul className="space-y-2">
               {rows.map((r, idx) => (
-                <li key={`${r.type}-${r.date}-${idx}`} className="bg-card border border-border rounded-xl p-3">
+                <li key={`${r.type}-${r.date}-${idx}`} className={`bg-card border border-border rounded-xl p-3 ${r.type === "returned" ? "opacity-70" : ""}`}>
                   <div className="flex items-start gap-2">
                     <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium text-foreground truncate">{r.label}</p>
+                      <p className="text-sm font-medium text-foreground truncate">
+                        {r.label}
+                        {r.type === "returned" && r.reference ? ` · ${r.reference}` : ""}
+                      </p>
                       <p className="text-[11px] text-muted-foreground mt-0.5">
                         {r.date ? format(parseISO(r.date), "MMM d, yyyy") : "—"}
                       </p>
@@ -258,7 +285,9 @@ export default function MobileResidentStatement() {
                     <div className="text-right shrink-0">
                       <p
                         className={`text-sm font-semibold tabular-nums ${
-                          r.sign > 0 ? "text-foreground" : "text-emerald-700"
+                          r.type === "returned"
+                            ? "text-red-500/80"
+                            : r.sign > 0 ? "text-foreground" : "text-emerald-700"
                         }`}
                       >
                         {r.sign > 0 ? "" : "−"}

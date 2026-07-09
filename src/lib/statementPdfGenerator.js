@@ -193,6 +193,15 @@ export function generateStatementPdf({
         style: "currency",
         currency: "USD",
       });
+    } else if (row.type === "returned") {
+      // Returned check — shown as a negative reversal in the Payment column so
+      // the customer sees why their balance did not go down. It does not move
+      // the running balance (row.amount is 0) and is not a payment applied.
+      paymentStr = "-" + Math.abs(row.returnedAmount || 0).toLocaleString("en-US", {
+        minimumFractionDigits: 2,
+        style: "currency",
+        currency: "USD",
+      });
     } else if (
       row.type === "payment" ||
       row.type === "credit_memo" ||

@@ -9,6 +9,7 @@ import StatementSummary from "./StatementSummary";
 import StatementLedger from "./StatementLedger";
 import EmailStatementDialog from "./EmailStatementDialog";
 import { format } from "date-fns";
+import { invoiceServiceMonth, classifyPayment } from "@/lib/statementDisplay";
 
 export default function StatementsTab({ resident }) {
   const residentId = resident?.id;
@@ -24,16 +25,18 @@ export default function StatementsTab({ resident }) {
     enabled: !!residentId,
   });
 
-  // Fetch payments. Soft-deleted (voided) payments must NEVER appear on a
-  // statement — they'd show as a phantom ledger row and skew the running
-  // balance / Total Payments / Ending Balance. Excluding them here covers the
-  // on-screen ledger, the summary cards, AND every export path (PDF / Print /
-  // Email), which all build their payload from this same array.
+  // Fetch ALL payments for the resident — including soft-deleted/voided rows —
+  // because visibility is now decided at the DISPLAY layer by classifyPayment():
+  // internal voids are hidden, but returned/bounced checks stay visible as a
+  // "Returned" reversal line. A dedicated query key (…, "statement-display")
+  // keeps this superset out of the shared ["accounting-payments","by-resident"]
+  // cache other tabs rely on. This array feeds the on-screen ledger, the summary
+  // cards, AND every export path (PDF / Print / Email).
   const { data: payments = [], isLoading: loadingPayments } = useQuery({
-    queryKey: ["accounting-payments", "by-resident", residentId],
+    queryKey: ["accounting-payments", "by-resident", residentId, "statement-display"],
     queryFn: () => base44.entities.AccountingPayment
       .filter({ resident_id: residentId }, "-payment_date", 200)
-      .then(rows => (rows || []).filter(p => !p.is_soft_deleted)),
+      .then(rows => rows || []),
     enabled: !!residentId,
   });
 
@@ -99,29 +102,38 @@ export default function StatementsTab({ resident }) {
   // Build invoice lookup map for payment facility derivation
   const invoiceMap = useMemo(() => Object.fromEntries(invoices.map(i => [i.id, i])), [invoices]);
 
-  // Expand a payment into one entry per facility it covers (derived from invoice_id)
-  // If payment.facility_id is set, use it directly (single entry).
-  // If invoice_id is set, look up the invoice to get facility_id.
-  // If neither, facilityKey = null (unattributed — included in "all", excluded by facility filter).
+  // Convert a payment into a customer-facing ledger entry.
+  //  - Hidden (internal void) → [] (dropped).
+  //  - Returned/bounced/unpaid check → a de-emphasized "Returned" reversal that
+  //    does NOT move the running balance (amount 0) and is excluded from Total
+  //    Payments; returnedAmount drives the red/negative display only.
+  //  - Normal payment → negative "payment" entry, reference normalized to a
+  //    plain "Check {number}" (no method, ICT, LLC codes, or raw notes).
+  // Facility attribution is unchanged: explicit facility_id, else via linked
+  // invoice, else unattributed (null → shown in "all", excluded by facility filter).
   const expandPaymentEntries = (pmt) => {
+    const cls = classifyPayment(pmt);
+    if (!cls.visible) return [];
+
     const payerKey = pmt.payer_alias_id || null;
-    const base = { date: pmt.payment_date, type: "payment", payerKey,
-                   id: pmt.id, description: pmt.notes || "Payment",
-                   reference: pmt.reference_number || pmt.transaction_id || "" };
+    const amountAbs = Math.abs(pmt.amount || 0);
+    const facilityKey = pmt.facility_id
+      ? pmt.facility_id
+      : (pmt.invoice_id ? (invoiceMap[pmt.invoice_id]?.facility_id || null) : null);
 
-    // Payment already has facility_id stored — single entry, no lookup needed
-    if (pmt.facility_id) {
-      return [{ ...base, amount: -(Math.abs(pmt.amount || 0)), facilityKey: pmt.facility_id }];
+    if (cls.returned) {
+      return [{
+        date: pmt.payment_date, type: "returned", payerKey, id: pmt.id,
+        description: "Returned", reference: cls.checkLabel,
+        amount: 0, returnedAmount: amountAbs, facilityKey,
+      }];
     }
 
-    // Derive from linked invoice
-    if (pmt.invoice_id) {
-      const inv = invoiceMap[pmt.invoice_id];
-      return [{ ...base, amount: -(Math.abs(pmt.amount || 0)), facilityKey: inv?.facility_id || null }];
-    }
-
-    // No facility attribution — unattributed payment
-    return [{ ...base, amount: -(Math.abs(pmt.amount || 0)), facilityKey: null }];
+    return [{
+      date: pmt.payment_date, type: "payment", payerKey, id: pmt.id,
+      description: "Payment", reference: cls.checkLabel,
+      amount: -amountAbs, facilityKey,
+    }];
   };
 
   // Calculate summary values and opening balance
@@ -130,7 +142,7 @@ export default function StatementsTab({ resident }) {
 
     // Build ALL entries (unfiltered for opening balance calculation)
     for (const inv of invoices) {
-      if (inv.status === "draft") continue;
+      if (inv.status === "draft" || inv.status === "void") continue;
       const isWriteOff = inv.invoice_type === "write_off" || inv.status === "write_off";
       const isCreditMemo = !isWriteOff && (inv.invoice_type === "credit_memo" || inv.status === "credit_memo");
       let amount = isCreditMemo || isWriteOff ? -(Math.abs(inv.total || 0)) : (inv.total || 0);
@@ -176,9 +188,9 @@ export default function StatementsTab({ resident }) {
   const ledgerRowsWithBalance = useMemo(() => {
     const entries = [];
 
-    // Process invoices — skip drafts and unapplied credit memos
+    // Process invoices — skip drafts, voids, and unapplied credit memos
     for (const inv of invoices) {
-      if (inv.status === "draft") continue;
+      if (inv.status === "draft" || inv.status === "void") continue;
 
       const isWriteOff = inv.invoice_type === "write_off" || inv.status === "write_off";
       const isCreditMemo = !isWriteOff && (inv.invoice_type === "credit_memo" || inv.status === "credit_memo");
@@ -201,7 +213,7 @@ export default function StatementsTab({ resident }) {
           ? "Credit Memo (Applied)"
           : isWriteOff
             ? (inv.credit_reason === "bad_debt_write_off" ? "Write-Off (Bad Debt)" : "Write-Off")
-            : "Invoice",
+            : invoiceServiceMonth(inv),
         reference: inv.number || "",
         amount,
         payerKey,
