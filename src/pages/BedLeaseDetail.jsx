@@ -154,14 +154,34 @@ export default function BedLeaseDetail() {
   });
 
   const activeRates = useMemo(() => payoutRates.filter(r => r.status === "active"), [payoutRates]);
-  // Residents with a recup rate we can convert to wrapped — flat_recup segments
-  // that are still active or have ended (at their 90-day expiry). Drives the
-  // per-resident "Mark as Wrapped" button.
+  // Residents whose CURRENT bed-lease arrangement is recup and who have NOT yet
+  // been wrapped — drives the per-resident "Mark as Wrapped" button. Recup rates
+  // are capped at their 90-day expiry and stored as 'ended' (or 'superseded'),
+  // rarely 'active', so keying off status hides the button for everyone actually
+  // in recup. Instead: show it when the resident's MOST-RECENT rate is
+  // flat_recup (any status), and hide it once an active (open-ended) wrapped rate
+  // exists — which also fixes the button lingering on already-wrapped residents.
   const recupResidentIds = useMemo(() => {
-    const s = new Set();
+    const WRAPPED_MODELS = new Set(["wrapped_loa", "wrapped_no_loa"]);
+    const byResident = new Map();
     for (const r of payoutRates) {
-      if (r.payout_model === "flat_recup" && (r.status === "active" || r.status === "ended")) {
-        s.add(r.resident_id);
+      if (!r.resident_id) continue;
+      const list = byResident.get(r.resident_id);
+      if (list) list.push(r);
+      else byResident.set(r.resident_id, [r]);
+    }
+    const s = new Set();
+    for (const [rid, list] of byResident) {
+      // Most-recent rate: latest effective_start, tie-broken by created_at.
+      const mostRecent = [...list].sort((a, b) =>
+        (b.effective_start || "").localeCompare(a.effective_start || "") ||
+        (b.created_at || "").localeCompare(a.created_at || ""),
+      )[0];
+      const hasActiveWrapped = list.some(
+        r => WRAPPED_MODELS.has(r.payout_model) && !r.effective_end,
+      );
+      if (mostRecent?.payout_model === "flat_recup" && !hasActiveWrapped) {
+        s.add(rid);
       }
     }
     return s;
