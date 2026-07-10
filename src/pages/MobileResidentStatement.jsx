@@ -7,23 +7,28 @@ import { base44 } from "@/api/base44Client";
 import { useMobileTitle } from "@/contexts/MobileTitleContext";
 import { useToast } from "@/components/ui/use-toast";
 import MobileEmptyState from "@/components/mobile/MobileEmptyState";
-import { invoiceServiceMonth, classifyPayment } from "@/lib/statementDisplay";
+import { buildAccountStatement } from "@/lib/statementDisplay";
 
 // Mobile resident statement — read-only view.
 //
 // The desktop `src/components/billing/StatementsTab.jsx` is the canonical
 // statement render and has payer / facility / date-range filters. Mobile
-// keeps it simple: shows the ENTIRE activity ledger for the resident with
-// a running balance, plus a "Generate PDF" button that invokes the same
-// `generateStatementDocument` backend function the desktop uses.
-//
-// Per CLAUDE.md statement architecture:
-//   - opening balance + charges + credits/write-offs + payments
-//   - facility for payments derives from payment.facility_id, then
-//     invoiceMap[payment.invoice_id]?.facility_id
-//   - facility names in PDFs strip the `#NN` prefix
+// keeps it simple: shows the ENTIRE activity ledger for the resident, plus a
+// "Generate PDF" button that invokes the same `generateStatementDocument`
+// backend shim the desktop uses. Both paths build their view with
+// buildAccountStatement so charges/payments/totals always agree.
 
 const USD2 = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+
+function fmtShort(str) {
+  if (!str) return "—";
+  try {
+    const d = parseISO(String(str));
+    return isNaN(d.getTime()) ? "—" : format(d, "MMM d, yyyy");
+  } catch {
+    return "—";
+  }
+}
 
 export default function MobileResidentStatement() {
   const { id } = useParams();
@@ -42,11 +47,10 @@ export default function MobileResidentStatement() {
     enabled: !!id,
   });
   // Fetch ALL payments (including voided) — visibility is decided at the display
-  // layer by classifyPayment(), same as the desktop StatementsTab: internal
-  // voids are hidden, returned/bounced checks show as a "Returned" reversal. A
-  // dedicated query key keeps this superset out of the shared
-  // ["accounting-payments","by-resident"] cache. Feeds the on-screen ledger and
-  // the generateStatementDocument PDF payload built from this array.
+  // layer by classifyPayment inside buildAccountStatement: internal voids are
+  // hidden, returned/bounced checks show as a "Returned" reversal. A dedicated
+  // query key keeps this superset out of the shared
+  // ["accounting-payments","by-resident"] cache.
   const { data: payments = [], isLoading: l2 } = useQuery({
     queryKey: ["accounting-payments", "by-resident", id, "statement-display"],
     queryFn: () => base44.entities.AccountingPayment
@@ -60,84 +64,37 @@ export default function MobileResidentStatement() {
     : "Statement";
   useMobileTitle("Statement");
 
-  // Build the unified ledger (charges + payments) sorted ascending by date,
-  // then layer a running balance on top.
-  const { rows, totals } = useMemo(() => {
-    const events = [];
-    for (const inv of invoices) {
-      if (inv.status === "void") continue;
-      events.push({
-        date: inv.date || inv.created_date || null,
-        type: "invoice",
-        // Customer-facing description = service month ("Month YYYY"), never the
-        // stored invoice number / line-item memo.
-        label: invoiceServiceMonth(inv),
-        amount: Number(inv.total) || Number(inv.amount) || 0,
-        sign: +1,
-      });
-      const adj = Number(inv.write_off_amount) || 0;
-      if (adj > 0) {
-        events.push({
-          date: inv.date || inv.created_date || null,
-          type: "write_off",
-          label: "Write-off",
-          amount: adj,
-          sign: -1,
-        });
-      }
-    }
-    for (const pmt of payments) {
-      const cls = classifyPayment(pmt);
-      if (!cls.visible) continue; // internal void — hidden
-      if (cls.returned) {
-        // Returned check: shown as a reversal, does NOT reduce the balance
-        // (sign 0) and is excluded from Total Payments.
-        events.push({
-          date: pmt.payment_date || pmt.created_date || null,
-          type: "returned",
-          label: "Returned",
-          reference: cls.checkLabel,
-          amount: Number(pmt.amount) || 0,
-          sign: 0,
-        });
-        continue;
-      }
-      events.push({
-        date: pmt.payment_date || pmt.created_date || null,
-        type: "payment",
-        // Reference normalized to a plain "Check {number}" — no method, ICT,
-        // LLC codes, or raw notes.
-        label: cls.checkLabel,
-        amount: Number(pmt.amount) || 0,
-        sign: -1,
+  // Shared statement view model (charges / payments / outstanding / totals).
+  const statement = useMemo(() => buildAccountStatement(invoices, payments), [invoices, payments]);
+
+  // Flatten to a single newest-first activity list for the mobile card layout.
+  const activity = useMemo(() => {
+    const rows = [];
+    for (const c of statement.charges) {
+      rows.push({
+        key: `c-${c.id}`, date: c.date, kind: "charge",
+        label: c.description, sub: c.number ? `Invoice ${c.number} · ${c.status}` : c.status,
+        amount: c.amount,
       });
     }
-    events.sort((a, b) => (a.date || "").localeCompare(b.date || ""));
-
-    let runningBalance = 0;
-    let totalCharges = 0;
-    let totalPayments = 0;
-    let totalAdjustments = 0;
-    const annotated = events.map(e => {
-      const delta = e.sign * e.amount;
-      runningBalance += delta;
-      if (e.type === "invoice") totalCharges += e.amount;
-      else if (e.type === "payment") totalPayments += e.amount;
-      else if (e.type === "write_off") totalAdjustments += e.amount;
-      return { ...e, balance: runningBalance };
-    });
-
-    return {
-      rows: annotated.reverse(), // newest first for display
-      totals: {
-        openingBalance: 0, // simple view: full history → opening is 0
-        totalCharges,
-        totalPayments,
-        totalAdjustments,
-        endingBalance: runningBalance,
-      },
-    };
-  }, [invoices, payments]);
+    for (const p of statement.payments) {
+      rows.push(
+        p.returned
+          ? {
+              key: `p-${p.id}`, date: p.date, kind: "returned",
+              label: `Returned · ${p.reference}`,
+              sub: `${p.appliedTo} — unpaid ${fmtShort(p.returnedDate)}`,
+              amount: p.amount,
+            }
+          : {
+              key: `p-${p.id}`, date: p.date, kind: "payment",
+              label: p.reference, sub: `Applied to ${p.appliedTo}`, amount: p.amount,
+            },
+      );
+    }
+    rows.sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+    return rows;
+  }, [statement]);
 
   const isLoading = !resident || l1 || l2;
 
@@ -147,30 +104,9 @@ export default function MobileResidentStatement() {
     try {
       const payload = {
         resident_id: resident.id,
-        facility_id: resident.assigned_facility_id || null,
-        payer_alias_id: null,
-        facility_filter_id: null,
-        facility_filter_label: null,
-        payer_filter_label: null,
-        date_range_label: null,
-        opening_balance: totals.openingBalance,
-        total_charges: totals.totalCharges,
-        total_payments: totals.totalPayments,
-        total_adjustments: totals.totalAdjustments,
-        ending_balance: totals.endingBalance,
-        ledger_rows: rows.slice().reverse().map(r => ({
-          date: r.date,
-          type: r.type,
-          // The PDF generator reads `description` (not `label`); returned rows
-          // carry `returnedAmount` and net 0 to the running balance.
-          description: r.label,
-          amount: r.amount * r.sign,
-          returnedAmount: r.type === "returned" ? r.amount : undefined,
-          balance: r.balance,
-        })),
-        statement_number: Math.abs(resident.id.split("").reduce((a, c) => a + c.charCodeAt(0), 0) % 10000)
-          .toString()
-          .padStart(4, "0"),
+        statement,
+        account_label: null,
+        statement_date: new Date().toISOString(),
       };
       const res = await base44.functions.invoke("generateStatementDocument", payload);
       const pdfBase64 = res?.data?.pdf_base64;
@@ -221,28 +157,21 @@ export default function MobileResidentStatement() {
         <div className="space-y-3">
           {/* Totals summary */}
           <div className="bg-card border border-border rounded-xl p-4">
-            <p className="text-[11px] uppercase tracking-wider text-muted-foreground">Account summary</p>
-            <p className="text-3xl font-bold text-foreground tabular-nums mt-1">
-              {USD2.format(totals.endingBalance)}
+            <p className="text-[11px] uppercase tracking-wider text-muted-foreground">Balance Due</p>
+            <p className="text-3xl font-bold tabular-nums mt-1" style={{ color: "#b02a2a" }}>
+              {USD2.format(statement.totals.balanceDue)}
             </p>
-            <p className="text-xs text-muted-foreground mt-0.5">Current balance</p>
-            <dl className="mt-3 grid grid-cols-3 gap-2 text-center">
+            <dl className="mt-3 grid grid-cols-2 gap-2 text-center">
               <div>
-                <dt className="text-[10px] uppercase tracking-wider text-muted-foreground">Charges</dt>
+                <dt className="text-[10px] uppercase tracking-wider text-muted-foreground">Total Charges</dt>
                 <dd className="text-xs font-semibold text-foreground tabular-nums">
-                  {USD2.format(totals.totalCharges)}
+                  {USD2.format(statement.totals.totalCharges)}
                 </dd>
               </div>
               <div>
-                <dt className="text-[10px] uppercase tracking-wider text-muted-foreground">Payments</dt>
+                <dt className="text-[10px] uppercase tracking-wider text-muted-foreground">Payments Applied</dt>
                 <dd className="text-xs font-semibold text-emerald-700 tabular-nums">
-                  {USD2.format(totals.totalPayments)}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-[10px] uppercase tracking-wider text-muted-foreground">Write-offs</dt>
-                <dd className="text-xs font-semibold text-foreground tabular-nums">
-                  {USD2.format(totals.totalAdjustments)}
+                  {USD2.format(statement.totals.totalPaymentsApplied)}
                 </dd>
               </div>
             </dl>
@@ -258,9 +187,27 @@ export default function MobileResidentStatement() {
             </button>
           </div>
 
-          {/* Ledger */}
+          {/* Outstanding by month */}
+          {statement.outstanding.length > 0 && (
+            <div className="bg-card border border-border rounded-xl p-4">
+              <p className="text-[11px] uppercase tracking-wider text-muted-foreground mb-2">Outstanding by month</p>
+              <ul className="space-y-1.5">
+                {statement.outstanding.map((row, i) => (
+                  <li key={i} className="flex justify-between items-baseline text-sm">
+                    <span className="text-foreground">
+                      {row.month}
+                      {row.note && <span className="ml-1.5 text-[11px] text-muted-foreground">({row.note})</span>}
+                    </span>
+                    <span className="tabular-nums text-foreground">{USD2.format(row.balance)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* Activity */}
           <p className="text-[11px] uppercase tracking-wider text-muted-foreground px-1">Activity</p>
-          {rows.length === 0 ? (
+          {activity.length === 0 ? (
             <div className="bg-card border border-border rounded-xl p-6">
               <MobileEmptyState
                 icon={Receipt}
@@ -270,31 +217,25 @@ export default function MobileResidentStatement() {
             </div>
           ) : (
             <ul className="space-y-2">
-              {rows.map((r, idx) => (
-                <li key={`${r.type}-${r.date}-${idx}`} className={`bg-card border border-border rounded-xl p-3 ${r.type === "returned" ? "opacity-70" : ""}`}>
+              {activity.map((r) => (
+                <li key={r.key} className={`bg-card border border-border rounded-xl p-3 ${r.kind === "returned" ? "opacity-80" : ""}`}>
                   <div className="flex items-start gap-2">
                     <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium text-foreground truncate">
-                        {r.label}
-                        {r.type === "returned" && r.reference ? ` · ${r.reference}` : ""}
-                      </p>
-                      <p className="text-[11px] text-muted-foreground mt-0.5">
-                        {r.date ? format(parseISO(r.date), "MMM d, yyyy") : "—"}
-                      </p>
+                      <p className="text-sm font-medium text-foreground truncate">{r.label}</p>
+                      <p className="text-[11px] text-muted-foreground mt-0.5 truncate">{r.sub}</p>
+                      <p className="text-[11px] text-muted-foreground mt-0.5">{fmtShort(r.date)}</p>
                     </div>
                     <div className="text-right shrink-0">
                       <p
                         className={`text-sm font-semibold tabular-nums ${
-                          r.type === "returned"
-                            ? "text-red-500/80"
-                            : r.sign > 0 ? "text-foreground" : "text-emerald-700"
+                          r.kind === "returned"
+                            ? "text-red-600"
+                            : r.kind === "charge" ? "text-foreground" : "text-emerald-700"
                         }`}
                       >
-                        {r.sign > 0 ? "" : "−"}
-                        {USD2.format(r.amount)}
-                      </p>
-                      <p className="text-[10px] text-muted-foreground tabular-nums mt-0.5">
-                        bal {USD2.format(r.balance)}
+                        {r.kind === "returned" ? `(–${USD2.format(r.amount).replace(/^\$/, "")})`
+                          : r.kind === "charge" ? USD2.format(r.amount)
+                          : `− ${USD2.format(r.amount)}`}
                       </p>
                     </div>
                   </div>

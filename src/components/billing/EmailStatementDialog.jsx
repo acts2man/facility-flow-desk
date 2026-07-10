@@ -15,12 +15,8 @@ export default function EmailStatementDialog({
   resident,
   selectedPayer,
   dateRange,
-  openingBalance,
-  totalCharges,
-  totalPayments,
-  totalAdjustments,
-  endingBalance,
-  ledgerRows,
+  statement,
+  accountLabel,
   billingProfiles = [],
 }) {
   const { toast } = useToast();
@@ -77,18 +73,12 @@ Billing Department`);
         throw new Error("Recipient email is required");
       }
 
-      // Generate PDF
+      // Generate PDF from the pre-built statement view model.
       const pdf = generateStatementPdf({
         resident,
-        selectedPayer,
-        dateRange,
-        openingBalance,
-        totalCharges,
-        totalPayments,
-        totalAdjustments,
-        endingBalance,
-        ledgerRows,
-        facilityName: "Care Facility",
+        accountLabel: accountLabel || selectedPayer?.label || null,
+        statementDate: new Date().toISOString(),
+        statement,
       });
 
       const pdfBlob = pdf.output("blob");

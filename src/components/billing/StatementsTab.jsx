@@ -5,11 +5,10 @@ import { useToast } from "@/components/ui/use-toast";
 import { Button } from "@/components/ui/button";
 import { Download, Printer, Mail } from "lucide-react";
 import StatementFilters from "./StatementFilters";
-import StatementSummary from "./StatementSummary";
 import StatementLedger from "./StatementLedger";
 import EmailStatementDialog from "./EmailStatementDialog";
 import { format } from "date-fns";
-import { invoiceServiceMonth, classifyPayment } from "@/lib/statementDisplay";
+import { buildAccountStatement } from "@/lib/statementDisplay";
 
 export default function StatementsTab({ resident }) {
   const residentId = resident?.id;
@@ -53,12 +52,8 @@ export default function StatementsTab({ resident }) {
     enabled: !!residentId,
   });
 
-  // Fetch facility data
-  const { data: facility = null } = useQuery({
-    queryKey: ["facility", resident?.assigned_facility_id],
-    queryFn: () => base44.entities.Facility.filter({ id: resident?.assigned_facility_id }).then(f => f[0] || null),
-    enabled: !!resident?.assigned_facility_id,
-  });
+  // NOTE: the statement letterhead is the billing ORGANISATION, not the
+  // resident's facility, so no per-resident facility record is fetched here.
 
   // All facilities for filter options (derived from invoices)
   const { data: allFacilities = [] } = useQuery({
@@ -99,168 +94,46 @@ export default function StatementsTab({ resident }) {
     return options;
   }, [billingProfiles, payerAliases]);
 
-  // Build invoice lookup map for payment facility derivation
-  const invoiceMap = useMemo(() => Object.fromEntries(invoices.map(i => [i.id, i])), [invoices]);
+  // Resolved filter labels for UI badge + PDF header
+  const selectedPayer = payerFilter === "all" ? null : payerOptions.find(p => p.id === payerFilter);
+  const selectedFacility = facilityFilter === "all" ? null : facilityOptions.find(f => f.id === facilityFilter);
 
-  // Convert a payment into a customer-facing ledger entry.
-  //  - Hidden (internal void) → [] (dropped).
-  //  - Returned/bounced/unpaid check → a de-emphasized "Returned" reversal that
-  //    does NOT move the running balance (amount 0) and is excluded from Total
-  //    Payments; returnedAmount drives the red/negative display only.
-  //  - Normal payment → negative "payment" entry, reference normalized to a
-  //    plain "Check {number}" (no method, ICT, LLC codes, or raw notes).
-  // Facility attribution is unchanged: explicit facility_id, else via linked
-  // invoice, else unattributed (null → shown in "all", excluded by facility filter).
-  const expandPaymentEntries = (pmt) => {
-    const cls = classifyPayment(pmt);
-    if (!cls.visible) return [];
-
-    const payerKey = pmt.payer_alias_id || null;
-    const amountAbs = Math.abs(pmt.amount || 0);
-    const facilityKey = pmt.facility_id
-      ? pmt.facility_id
-      : (pmt.invoice_id ? (invoiceMap[pmt.invoice_id]?.facility_id || null) : null);
-
-    if (cls.returned) {
-      return [{
-        date: pmt.payment_date, type: "returned", payerKey, id: pmt.id,
-        description: "Returned", reference: cls.checkLabel,
-        amount: 0, returnedAmount: amountAbs, facilityKey,
-      }];
-    }
-
-    return [{
-      date: pmt.payment_date, type: "payment", payerKey, id: pmt.id,
-      description: "Payment", reference: cls.checkLabel,
-      amount: -amountAbs, facilityKey,
-    }];
-  };
-
-  // Calculate summary values and opening balance
-  const { openingBalance, totalCharges, totalPayments, totalAdjustments, endingBalance } = useMemo(() => {
-    const allEntries = [];
-
-    // Build ALL entries (unfiltered for opening balance calculation)
-    for (const inv of invoices) {
-      if (inv.status === "draft" || inv.status === "void") continue;
-      const isWriteOff = inv.invoice_type === "write_off" || inv.status === "write_off";
-      const isCreditMemo = !isWriteOff && (inv.invoice_type === "credit_memo" || inv.status === "credit_memo");
-      let amount = isCreditMemo || isWriteOff ? -(Math.abs(inv.total || 0)) : (inv.total || 0);
-      const payerKey = inv.payer_alias_id || null;
-      allEntries.push({ date: inv.date, amount, type: isWriteOff ? "write_off" : isCreditMemo ? "credit_memo" : "invoice", payerKey, facilityKey: inv.facility_id || null });
-    }
-
-    for (const pmt of payments) {
-      allEntries.push(...expandPaymentEntries(pmt));
-    }
-
-    // Apply payer + facility filters
-    let filteredEntries = allEntries;
-    if (payerFilter !== "all") filteredEntries = filteredEntries.filter(e => e.payerKey === payerFilter);
-    if (facilityFilter !== "all") filteredEntries = filteredEntries.filter(e => e.facilityKey === facilityFilter);
-
-    // Split entries into before and within date range
-    let beforeRange = [];
-    let withinRange = filteredEntries;
-
-    if (dateRange.mode !== "all" && dateRange.startDate) {
-      const startMs = new Date(dateRange.startDate).getTime();
-      beforeRange = filteredEntries.filter(e => new Date(e.date).getTime() < startMs);
-      withinRange = filteredEntries.filter(e => new Date(e.date).getTime() >= startMs);
-    }
-
-    const opening = beforeRange.reduce((s, e) => s + e.amount, 0);
-    const charges = withinRange.filter(e => e.type === "invoice").reduce((s, e) => s + e.amount, 0);
-    const pmts = Math.abs(withinRange.filter(e => e.type === "payment").reduce((s, e) => s + e.amount, 0));
-    const adj = Math.abs(withinRange.filter(e => ["credit_memo", "write_off"].includes(e.type)).reduce((s, e) => s + e.amount, 0));
-    const ending = opening + charges - pmts - adj;
-
-    return {
-      openingBalance: opening,
-      totalCharges: charges,
-      totalPayments: pmts,
-      totalAdjustments: adj,
-      endingBalance: ending,
+  // Build the customer-facing statement view (charges / payments / outstanding /
+  // totals) from invoices + payments AFTER applying the payer / facility / date
+  // filters. Payment facility derives from payment.facility_id, else the linked
+  // invoice's facility (invoiceMap). buildAccountStatement handles void
+  // exclusion, check labels, returned reversals, status, and the rollup.
+  const statement = useMemo(() => {
+    const invMap = Object.fromEntries(invoices.map(i => [i.id, i]));
+    const inRange = (dstr) => {
+      if (dateRange.mode === "all" || !dateRange.startDate) return true;
+      const t = new Date(dstr).getTime();
+      const start = new Date(dateRange.startDate).getTime();
+      const end = dateRange.endDate ? new Date(dateRange.endDate).getTime() + 86400000 : Infinity;
+      return t >= start && t < end;
     };
-  }, [invoices, payments, payerFilter, facilityFilter, dateRange, invoiceMap]);
+    const fInvoices = invoices.filter(inv => {
+      if (payerFilter !== "all" && (inv.payer_alias_id || null) !== payerFilter) return false;
+      if (facilityFilter !== "all" && (inv.facility_id || null) !== facilityFilter) return false;
+      return inRange(inv.date);
+    });
+    const fPayments = payments.filter(pmt => {
+      if (payerFilter !== "all" && (pmt.payer_alias_id || null) !== payerFilter) return false;
+      const facKey = pmt.facility_id || invMap[pmt.invoice_id]?.facility_id || null;
+      if (facilityFilter !== "all" && facKey !== facilityFilter) return false;
+      return inRange(pmt.payment_date);
+    });
+    return buildAccountStatement(fInvoices, fPayments);
+  }, [invoices, payments, payerFilter, facilityFilter, dateRange]);
 
-  // Build ledger rows with running balance starting from opening balance
-  const ledgerRowsWithBalance = useMemo(() => {
-    const entries = [];
-
-    // Process invoices — skip drafts, voids, and unapplied credit memos
-    for (const inv of invoices) {
-      if (inv.status === "draft" || inv.status === "void") continue;
-
-      const isWriteOff = inv.invoice_type === "write_off" || inv.status === "write_off";
-      const isCreditMemo = !isWriteOff && (inv.invoice_type === "credit_memo" || inv.status === "credit_memo");
-
-      // Skip unapplied credit memos (no applied_to_invoice_id)
-      if (isCreditMemo && !inv.applied_to_invoice_id) continue;
-
-      let type = "invoice";
-      if (isWriteOff) type = "write_off";
-      else if (isCreditMemo) type = "credit_memo";
-
-      const amount = (isCreditMemo || isWriteOff) ? -(Math.abs(inv.total || 0)) : (inv.total || 0);
-      const payerKey = inv.payer_alias_id || null;
-
-      entries.push({
-        id: inv.id,
-        date: inv.date,
-        type,
-        description: isCreditMemo
-          ? "Credit Memo (Applied)"
-          : isWriteOff
-            ? (inv.credit_reason === "bad_debt_write_off" ? "Write-Off (Bad Debt)" : "Write-Off")
-            : invoiceServiceMonth(inv),
-        reference: inv.number || "",
-        amount,
-        payerKey,
-        facilityKey: inv.facility_id || null,
-        credit_reason: inv.credit_reason,
-      });
-    }
-
-    // Process payments — expand into facility-attributed entries
-    for (const pmt of payments) {
-      entries.push(...expandPaymentEntries(pmt));
-    }
-
-    // Filter by payer + facility
-    let filtered = entries;
-    if (payerFilter !== "all") filtered = filtered.filter(e => e.payerKey === payerFilter);
-    if (facilityFilter !== "all") filtered = filtered.filter(e => e.facilityKey === facilityFilter);
-
-    // Filter by date range
-    if (dateRange.mode !== "all" && dateRange.startDate && dateRange.endDate) {
-      const startMs = new Date(dateRange.startDate).getTime();
-      const endMs = new Date(dateRange.endDate).getTime() + 86400000;
-      filtered = filtered.filter(e => {
-        const rowMs = new Date(e.date).getTime();
-        return rowMs >= startMs && rowMs < endMs;
-      });
-    }
-
-    // Sort chronologically
-    filtered = filtered.sort((a, b) => new Date(a.date) - new Date(b.date));
-
-    // Calculate running balance
-    let runningBalance = openingBalance;
-    return filtered.map(entry => ({
-      ...entry,
-      balance: (runningBalance += entry.amount),
-    }));
-  }, [invoices, payments, payerFilter, facilityFilter, dateRange, openingBalance, invoiceMap]);
+  // Account label for the statement header ("Account: …").
+  const accountLabel = selectedPayer?.label
+    || (payerOptions.length === 1 ? payerOptions[0].label : "Room & Board (Private Pay)");
 
   const isLoading = loadingInvoices || loadingPayments;
 
   // Email dialog state
   const [emailDialogOpen, setEmailDialogOpen] = useState(false);
-
-  // Resolved filter labels for UI badge + PDF header
-  const selectedPayer = payerFilter === "all" ? null : payerOptions.find(p => p.id === payerFilter);
-  const selectedFacility = facilityFilter === "all" ? null : facilityOptions.find(f => f.id === facilityFilter);
 
   // Build a human-readable "Showing:" label
   const showingParts = [];
@@ -271,24 +144,13 @@ export default function StatementsTab({ resident }) {
   }
   const showingLabel = showingParts.length > 0 ? showingParts.join(" • ") : null;
 
-  // Shared PDF payload builder
+  // Shared PDF payload builder — sends the PRE-BUILT statement view model plus
+  // header display fields. No totals/ledger recomputation happens downstream.
   const buildPdfPayload = () => ({
     resident_id: resident.id,
-    facility_id: facility?.id,
-    payer_alias_id: payerFilter !== "all" ? payerFilter : null,
-    facility_filter_id: facilityFilter !== "all" ? facilityFilter : null,
-    facility_filter_label: selectedFacility ? selectedFacility.label.replace(/^#\d+\s*/, '').trim() : null,
-    payer_filter_label: selectedPayer?.label || null,
-    date_range_label: (dateRange.mode !== "all" && dateRange.startDate && dateRange.endDate)
-      ? `${format(new Date(dateRange.startDate), "MMM d")}–${format(new Date(dateRange.endDate), "MMM d, yyyy")}`
-      : null,
-    opening_balance: openingBalance,
-    total_charges: totalCharges,
-    total_payments: totalPayments,
-    total_adjustments: totalAdjustments,
-    ending_balance: endingBalance,
-    ledger_rows: ledgerRowsWithBalance,
-    statement_number: Math.abs(resident.id.split("").reduce((a, c) => a + c.charCodeAt(0), 0) % 10000).toString().padStart(4, "0"),
+    statement,
+    account_label: accountLabel,
+    statement_date: new Date().toISOString(),
   });
 
   // Helper to invoke PDF generation and return base64
@@ -358,21 +220,13 @@ export default function StatementsTab({ resident }) {
         onDateRangeChange={setDateRange}
       />
 
-      <StatementSummary
-        openingBalance={openingBalance}
-        totalCharges={totalCharges}
-        totalPayments={totalPayments}
-        totalAdjustments={totalAdjustments}
-        endingBalance={endingBalance}
-      />
-
       {showingLabel && (
         <p className="text-xs text-muted-foreground bg-blue-50 border border-blue-200 rounded px-3 py-1.5">
           <span className="font-semibold text-blue-700">Showing:</span> {showingLabel}
         </p>
       )}
 
-      <StatementLedger rows={ledgerRowsWithBalance} isLoading={isLoading} />
+      <StatementLedger statement={statement} isLoading={isLoading} />
 
       {/* Email Dialog */}
       <EmailStatementDialog
@@ -381,12 +235,8 @@ export default function StatementsTab({ resident }) {
         resident={resident}
         selectedPayer={selectedPayer}
         dateRange={dateRange}
-        openingBalance={openingBalance}
-        totalCharges={totalCharges}
-        totalPayments={totalPayments}
-        totalAdjustments={totalAdjustments}
-        endingBalance={endingBalance}
-        ledgerRows={ledgerRowsWithBalance}
+        statement={statement}
+        accountLabel={accountLabel}
         billingProfiles={billingProfiles}
       />
     </div>

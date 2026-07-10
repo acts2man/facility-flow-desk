@@ -1,288 +1,375 @@
 import { jsPDF } from "jspdf";
-import { format, differenceInDays, subDays } from "date-fns";
+import { format, parseISO } from "date-fns";
 
-/**
- * Calculate aging buckets from statement data
- */
-function calculateAging(ledgerRows, endingBalance) {
-  const today = new Date();
-  let current = 0, days1_30 = 0, days31_60 = 0, days61_90 = 0, days90plus = 0;
+// ---------------------------------------------------------------------------
+// Resident Account Statement PDF.
+//
+// Renders the customer-facing statement from a pre-built view model
+// (buildAccountStatement in src/lib/statementDisplay.js): charges, payments,
+// outstanding-by-month, and totals. Display only — no fetching, no DB writes,
+// no balance recomputation. The letterhead is the billing ORGANISATION
+// ("Sacramento Senior Care"), never the resident's physical facility.
+// ---------------------------------------------------------------------------
 
-  // Group invoices by age
-  for (const row of ledgerRows) {
-    if (row.type === "invoice") {
-      const invoiceDate = new Date(row.date);
-      const daysOld = differenceInDays(today, invoiceDate);
-      const invoiceAmount = row.amount;
+// Palette (matches the approved reference design).
+const NAVY = [31, 58, 82];        // #1f3a52
+const TEAL = [44, 110, 106];      // #2c6e6a
+const ROW_ALT = [238, 242, 244];  // #eef2f4
+const GREY = [107, 114, 128];     // #6b7280
+const RED = [176, 42, 42];        // #b02a2a
+const AMBER = [183, 121, 31];     // #b7791f
+const LINE = [208, 215, 221];     // #d0d7dd
+const RETURNED_BG = [251, 238, 238]; // #fbeeee
+const WHITE = [255, 255, 255];
+const DARK = [31, 41, 55];        // slate-800 body text
 
-      if (daysOld <= 0) current += invoiceAmount;
-      else if (daysOld <= 30) days1_30 += invoiceAmount;
-      else if (daysOld <= 60) days31_60 += invoiceAmount;
-      else if (daysOld <= 90) days61_90 += invoiceAmount;
-      else days90plus += invoiceAmount;
-    }
+const STATUS_COLOR = { Paid: TEAL, Partial: AMBER, Open: GREY };
+
+const ORG_NAME = "Sacramento Senior Care";
+const ORG_TAGLINE = "Residential Care for the Elderly";
+const BILLING_EMAIL = "billing@sacseniorcarecrm.com";
+
+// Page geometry (points).
+const MARGIN = 36;            // 0.5 in
+const PAGE_W = 612;           // US Letter
+const RIGHT = PAGE_W - MARGIN; // 576
+const CONTENT_W = PAGE_W - 2 * MARGIN; // 540
+const ROW_H = 16;
+
+const usd = (n) =>
+  "$" + Math.abs(Number(n || 0)).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+function fmtShort(str, fb = "—") {
+  if (!str) return fb;
+  try {
+    const d = parseISO(String(str));
+    return isNaN(d.getTime()) ? fb : format(d, "MM/dd/yyyy");
+  } catch {
+    return fb;
   }
-
-  return {
-    current: Math.max(0, current),
-    days1_30: Math.max(0, days1_30),
-    days31_60: Math.max(0, days31_60),
-    days61_90: Math.max(0, days61_90),
-    days90plus: Math.max(0, days90plus),
-  };
 }
 
-/**
- * Generate PDF statement from statement data
- * Matches professional statement design with facility header, aging table, and detailed ledger
- */
+function resolveStatementDate(statementDate) {
+  if (statementDate instanceof Date) return statementDate;
+  if (typeof statementDate === "string") {
+    try {
+      const d = parseISO(statementDate);
+      if (!isNaN(d.getTime())) return d;
+    } catch { /* fall through */ }
+  }
+  return new Date();
+}
+
+// Best-effort Bill To address from the resident record — resident schemas vary,
+// so we probe a few common field names and simply omit any line we can't build.
+function deriveBillTo(resident, billTo) {
+  const name =
+    billTo?.name ||
+    (resident ? `${resident.first_name || ""} ${resident.last_name || ""}`.trim() : "") ||
+    resident?.full_name ||
+    "Resident";
+  if (Array.isArray(billTo?.addressLines)) {
+    return { name, addressLines: billTo.addressLines.filter(Boolean) };
+  }
+  const line1 = resident?.mailing_address || resident?.address || resident?.street_address || "";
+  const cityStateZip = [
+    resident?.city,
+    [resident?.state, resident?.zip || resident?.zip_code || resident?.postal_code].filter(Boolean).join(" "),
+  ]
+    .filter(Boolean)
+    .join(", ");
+  return { name, addressLines: [line1, cityStateZip].filter((l) => l && String(l).trim()) };
+}
+
+function sectionHeading(doc, text, y, color = NAVY) {
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(10);
+  doc.setTextColor(...color);
+  doc.text(text, MARGIN, y);
+}
+
+function tableHeaderRow(doc, y, bg, cells) {
+  doc.setFillColor(...bg);
+  doc.rect(MARGIN, y, CONTENT_W, ROW_H, "F");
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(8.5);
+  doc.setTextColor(...WHITE);
+  const ty = y + 11;
+  for (const c of cells) doc.text(c.text, c.x, ty, c.align ? { align: c.align } : undefined);
+  return y + ROW_H;
+}
+
+// Right-aligned "label value" where the value is bold. Returns nothing.
+function rightLabelValue(doc, label, value, y, size, valueColor = DARK) {
+  doc.setFontSize(size);
+  doc.setFont("helvetica", "bold");
+  doc.setTextColor(...valueColor);
+  const vw = doc.getTextWidth(value);
+  doc.text(value, RIGHT, y, { align: "right" });
+  doc.setFont("helvetica", "normal");
+  doc.setTextColor(...GREY);
+  doc.text(label, RIGHT - vw - 4, y, { align: "right" });
+}
+
 export function generateStatementPdf({
   resident,
-  selectedPayer,
-  dateRange,
-  openingBalance,
-  totalCharges,
-  totalPayments,
-  totalAdjustments,
-  endingBalance,
-  ledgerRows,
-  facilityName = "Care Facility",
-  facilityAddress = "Mailing Address",
-  facilityEmail = "contact@facility.com",
-  globalBookkeepingEmail = "bookkeeping.department02@gmail.com",
-}) {
-  // Generate statement number from resident ID hash
-  const statementNum = Math.abs(resident?.id.split("").reduce((a, c) => a + c.charCodeAt(0), 0) % 10000).toString().padStart(4, "0");
+  billTo,
+  accountLabel,
+  statementDate,
+  statement,
+} = {}) {
+  const view = statement || { charges: [], payments: [], outstanding: [], totals: {} };
+  const charges = view.charges || [];
+  const payments = view.payments || [];
+  const outstanding = view.outstanding || [];
+  const totals = view.totals || {};
+  const totalCharges = Number(totals.totalCharges || 0);
+  const totalPaymentsApplied = Number(totals.totalPaymentsApplied || 0);
+  const balanceDue = Number(totals.balanceDue || 0);
 
-  const doc = new jsPDF({
-    orientation: "portrait",
-    unit: "mm",
-    format: "letter",
+  const stmtDate = resolveStatementDate(statementDate);
+  const stmtDateLong = format(stmtDate, "MMMM d, yyyy");
+  const account = accountLabel || "Room & Board (Private Pay)";
+  const bill = deriveBillTo(resident, billTo);
+
+  const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "letter" });
+
+  // ── HEADER ────────────────────────────────────────────────────────────────
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(18);
+  doc.setTextColor(...NAVY);
+  doc.text(ORG_NAME, MARGIN, 54);
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8.5);
+  doc.setTextColor(...GREY);
+  doc.text(ORG_TAGLINE, MARGIN, 66);
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(13);
+  doc.setTextColor(...TEAL);
+  doc.text("RESIDENT ACCOUNT STATEMENT", RIGHT, 50, { align: "right" });
+  rightLabelValue(doc, "Statement Date: ", stmtDateLong, 65, 9);
+  rightLabelValue(doc, "Account: ", account, 78, 9);
+
+  // Navy rule under the header.
+  doc.setDrawColor(...NAVY);
+  doc.setLineWidth(2);
+  doc.line(MARGIN, 90, RIGHT, 90);
+
+  // ── BILL TO / AMOUNT DUE ────────────────────────────────────────────────────
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(8);
+  doc.setTextColor(...GREY);
+  doc.text("BILL TO", MARGIN, 110);
+  doc.text("AMOUNT DUE", RIGHT, 110, { align: "right" });
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(10.5);
+  doc.setTextColor(...DARK);
+  doc.text(bill.name, MARGIN, 125);
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(9.5);
+  doc.setTextColor(...DARK);
+  let addrY = 138;
+  for (const ln of bill.addressLines) {
+    doc.text(String(ln), MARGIN, addrY);
+    addrY += 12;
+  }
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(18);
+  doc.setTextColor(...RED);
+  doc.text(usd(balanceDue), RIGHT, 132, { align: "right" });
+
+  let y = Math.max(addrY + 10, 165);
+
+  // ── CHARGES ─────────────────────────────────────────────────────────────────
+  sectionHeading(doc, "Charges", y);
+  y += 6;
+  const cDate = MARGIN + 6, cInv = 130, cDesc = 220, cStatus = 400, cAmt = RIGHT - 6;
+  y = tableHeaderRow(doc, y, NAVY, [
+    { text: "Date", x: cDate },
+    { text: "Invoice", x: cInv },
+    { text: "Description", x: cDesc },
+    { text: "Status", x: cStatus },
+    { text: "Amount", x: cAmt, align: "right" },
+  ]);
+
+  charges.forEach((row, i) => {
+    if (i % 2 === 1) {
+      doc.setFillColor(...ROW_ALT);
+      doc.rect(MARGIN, y, CONTENT_W, ROW_H, "F");
+    }
+    const ty = y + 11;
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9);
+    doc.setTextColor(...DARK);
+    doc.text(fmtShort(row.date), cDate, ty);
+    doc.text(String(row.number || "—"), cInv, ty);
+    doc.text(String(row.description || "—"), cDesc, ty);
+    doc.setFont("helvetica", "bold");
+    doc.setTextColor(...(STATUS_COLOR[row.status] || GREY));
+    doc.text(String(row.status || ""), cStatus, ty);
+    doc.setFont("helvetica", "normal");
+    doc.setTextColor(...DARK);
+    doc.text(usd(row.amount), cAmt, ty, { align: "right" });
+    y += ROW_H;
   });
 
-  const pageHeight = doc.internal.pageSize.getHeight();
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const margin = 12;
-  const contentWidth = pageWidth - 2 * margin;
-  let yPos = margin;
+  // Total Charges (navy top border).
+  doc.setDrawColor(...NAVY);
+  doc.setLineWidth(0.8);
+  doc.line(360, y, RIGHT, y);
+  y += 14;
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9.5);
+  doc.setTextColor(...DARK);
+  doc.text("Total Charges", 470, y, { align: "right" });
+  doc.text(usd(totalCharges), cAmt, y, { align: "right" });
+  y += 20;
 
-  // Strip hashtag and number from facility name (e.g., "#23 Vita Bella" → "Vita Bella")
-  const cleanFacilityName = facilityName.replace(/^#\d+\s+/, '');
+  // ── PAYMENTS RECEIVED ────────────────────────────────────────────────────────
+  sectionHeading(doc, "Payments Received", y);
+  y += 6;
+  const pDate = MARGIN + 6, pRef = 130, pApplied = 260, pAmt = RIGHT - 6;
+  y = tableHeaderRow(doc, y, TEAL, [
+    { text: "Date", x: pDate },
+    { text: "Reference", x: pRef },
+    { text: "Applied To", x: pApplied },
+    { text: "Amount", x: pAmt, align: "right" },
+  ]);
 
-  // Helper function to add new page if needed
-  function checkPageBreak(spaceNeeded) {
-    doc.setFontSize(9);
-    doc.setFont(undefined, "normal");
-    const aging = calculateAging(ledgerRows, endingBalance);
-    const agingText = [
-      `Current Due: $${aging.current.toLocaleString("en-US", { minimumFractionDigits: 2 })}`,
-      `1-30 Days Past Due: $${aging.days1_30.toLocaleString("en-US", { minimumFractionDigits: 2 })}`,
-      `31-60 Days Past Due: $${aging.days31_60.toLocaleString("en-US", { minimumFractionDigits: 2 })}`,
-      `61-90 Days Past Due: $${aging.days61_90.toLocaleString("en-US", { minimumFractionDigits: 2 })}`,
-      `90+ Days Past Due: $${aging.days90plus.toLocaleString("en-US", { minimumFractionDigits: 2 })}`,
-      `Amount Due: $${endingBalance.toLocaleString("en-US", { minimumFractionDigits: 2 })}`,
-    ];
-    let headerY = 8;
-    agingText.forEach((text) => {
-      doc.text(text, pageWidth - 60, headerY, { fontSize: 8 });
-      headerY += 4;
-    });
-  }
-
-
-
-  // FACILITY HEADER SECTION
-  doc.setFontSize(11);
-  doc.setFont(undefined, "bold");
-  doc.text(cleanFacilityName, margin, yPos);
-  yPos += 5;
-
-  doc.setFontSize(9);
-  doc.setFont(undefined, "normal");
-  doc.text(facilityAddress, margin, yPos);
-  yPos += 4;
-  doc.text(facilityEmail, margin, yPos);
-  yPos += 3;
-  doc.text(globalBookkeepingEmail, margin, yPos);
-  yPos += 8;
-
-  // STATEMENT TITLE
-  doc.setFontSize(24);
-  doc.setFont(undefined, "bold");
-  doc.text("Statement", margin, yPos);
-  yPos += 12;
-
-  // RECIPIENT & STATEMENT INFO BOX
-  doc.setFontSize(10);
-  doc.setFont(undefined, "normal");
-  doc.text("TO", margin, yPos);
-  yPos += 5;
-
-  doc.setFont(undefined, "bold");
-  doc.text(
-    `${resident?.first_name} ${resident?.last_name}${
-      selectedPayer?.label ? ` (${selectedPayer.label})` : ""
-    }`,
-    margin,
-    yPos
-  );
-  yPos += 4;
-
-  doc.setFont(undefined, "normal");
-  const payerLabel = selectedPayer?.label || "All Payers";
-  doc.text(payerLabel, margin, yPos);
-  yPos += 8;
-
-  // Right-aligned statement info
-  const infoX = margin + contentWidth - 50;
-  doc.setFont(undefined, "bold");
-  doc.setFontSize(9);
-  doc.text("STATEMENT NO.", infoX, yPos);
-  doc.setFont(undefined, "normal");
-  doc.text(statementNum, infoX + 35, yPos);
-  yPos += 4;
-
-  doc.setFont(undefined, "bold");
-  doc.text("DATE", infoX, yPos);
-  doc.setFont(undefined, "normal");
-  doc.text(format(new Date(), "MM/dd/yyyy"), infoX + 35, yPos);
-  yPos += 4;
-
-  doc.setFont(undefined, "bold");
-  doc.text("TOTAL DUE", infoX, yPos);
-  doc.setFont(undefined, "bold");
-  doc.setTextColor(200, 0, 0);
-  doc.text(
-    `$${endingBalance.toLocaleString("en-US", { minimumFractionDigits: 2 })}`,
-    infoX + 35,
-    yPos
-  );
-  doc.setTextColor(0, 0, 0);
-  yPos += 6;
-
-  // LEDGER TABLE HEADER
-  doc.setFont(undefined, "bold");
-  doc.setFillColor(200, 200, 200);
-  const headerY = yPos;
-  doc.rect(margin, yPos - 3, contentWidth, 6, "F");
-
-  doc.setFontSize(9);
-  doc.text("DATE", margin + 2, yPos);
-  doc.text("DESCRIPTION", margin + 28, yPos);
-  doc.text("INVOICE AMOUNT", margin + contentWidth - 70, yPos, { align: "right" });
-  doc.text("PAYMENT", margin + contentWidth - 35, yPos, { align: "right" });
-  doc.text("BALANCE", margin + contentWidth - 5, yPos, { align: "right" });
-  yPos += 7;
-
-  // LEDGER ROWS
-  doc.setFont(undefined, "normal");
-  doc.setFontSize(8);
-
-  for (const row of ledgerRows) {
-    checkPageBreak(5);
-
-    const dateStr = row.date ? format(new Date(row.date), "MM/dd/yyyy") : "—";
-    const descStr = (row.description || "—").padStart(2);
-
-    let amountStr = "";
-    let paymentStr = "";
-
-    if (row.type === "invoice") {
-      amountStr = row.amount.toLocaleString("en-US", {
-        minimumFractionDigits: 2,
-        style: "currency",
-        currency: "USD",
-      });
-    } else if (row.type === "returned") {
-      // Returned check — shown as a negative reversal in the Payment column so
-      // the customer sees why their balance did not go down. It does not move
-      // the running balance (row.amount is 0) and is not a payment applied.
-      paymentStr = "-" + Math.abs(row.returnedAmount || 0).toLocaleString("en-US", {
-        minimumFractionDigits: 2,
-        style: "currency",
-        currency: "USD",
-      });
-    } else if (
-      row.type === "payment" ||
-      row.type === "credit_memo" ||
-      row.type === "write_off"
-    ) {
-      paymentStr = Math.abs(row.amount).toLocaleString("en-US", {
-        minimumFractionDigits: 2,
-        style: "currency",
-        currency: "USD",
-      });
+  payments.forEach((row, i) => {
+    const ty = y + 11;
+    if (row.returned) {
+      doc.setFillColor(...RETURNED_BG);
+      doc.rect(MARGIN, y, CONTENT_W, ROW_H, "F");
+      doc.setFont("helvetica", "italic");
+      doc.setFontSize(9);
+      doc.setTextColor(...RED);
+      const appliedTxt = `${row.appliedTo} — Returned unpaid ${fmtShort(row.returnedDate)}`;
+      doc.text(fmtShort(row.date), pDate, ty);
+      doc.text(String(row.reference || "—"), pRef, ty);
+      doc.text(appliedTxt, pApplied, ty);
+      doc.text(`(–${usd(row.amount).replace(/^\$/, "")})`, pAmt, ty, { align: "right" });
+    } else {
+      if (i % 2 === 1) {
+        doc.setFillColor(...ROW_ALT);
+        doc.rect(MARGIN, y, CONTENT_W, ROW_H, "F");
+      }
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(9);
+      doc.setTextColor(...DARK);
+      doc.text(fmtShort(row.date), pDate, ty);
+      doc.text(String(row.reference || "—"), pRef, ty);
+      doc.text(String(row.appliedTo || "—"), pApplied, ty);
+      doc.text(usd(row.amount), pAmt, ty, { align: "right" });
     }
+    y += ROW_H;
+  });
 
-    const balanceStr = `$${Math.abs(row.balance || 0).toLocaleString("en-US", {
-      minimumFractionDigits: 2,
-    })}`;
+  // Total Payments Applied (teal top border).
+  doc.setDrawColor(...TEAL);
+  doc.setLineWidth(0.8);
+  doc.line(360, y, RIGHT, y);
+  y += 14;
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9.5);
+  doc.setTextColor(...DARK);
+  doc.text("Total Payments Applied", 470, y, { align: "right" });
+  doc.text(usd(totalPaymentsApplied), pAmt, y, { align: "right" });
+  y += 26;
 
-    doc.text(dateStr, margin + 2, yPos);
-    doc.text(descStr, margin + 28, yPos);
-    doc.text(amountStr, margin + contentWidth - 70, yPos, { align: "right" });
-    doc.text(paymentStr, margin + contentWidth - 35, yPos, { align: "right" });
-    doc.text(balanceStr, margin + contentWidth - 5, yPos, { align: "right" });
+  // ── BOTTOM ROW: Outstanding by Month (left) + Balance Summary (right) ─────────
+  const bottomTop = y;
 
-    yPos += 4;
+  // Left — Outstanding by Month.
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(8);
+  doc.setTextColor(...GREY);
+  doc.text("OUTSTANDING BY MONTH", MARGIN, bottomTop);
+  const obmAmtRight = MARGIN + 250;
+  let oy = bottomTop + 16;
+  for (const row of outstanding) {
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9.5);
+    doc.setTextColor(...DARK);
+    doc.text(String(row.month), MARGIN, oy);
+    if (row.note) {
+      const mw = doc.getTextWidth(String(row.month));
+      doc.setFontSize(8);
+      doc.setTextColor(...GREY);
+      doc.text(`(${row.note})`, MARGIN + mw + 5, oy);
+    }
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9.5);
+    doc.setTextColor(...DARK);
+    doc.text(usd(row.balance), obmAmtRight, oy, { align: "right" });
+    doc.setDrawColor(...LINE);
+    doc.setLineWidth(0.5);
+    doc.line(MARGIN, oy + 5, obmAmtRight, oy + 5);
+    oy += 20;
   }
 
-  yPos += 3;
+  // Right — Balance Summary.
+  const sX = 320;
+  const sLabelX = sX + 10;
+  let sy = bottomTop + 8;
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(9.5);
+  doc.setTextColor(...DARK);
+  doc.text("Total Charges", sLabelX, sy);
+  doc.text(usd(totalCharges), RIGHT, sy, { align: "right" });
+  doc.setDrawColor(...LINE);
+  doc.setLineWidth(0.5);
+  doc.line(sX, sy + 8, RIGHT, sy + 8);
+  sy += 24;
 
-  // AGING TABLE
-  const aging = calculateAging(ledgerRows, endingBalance);
-  doc.setFont(undefined, "bold");
-  doc.setFillColor(200, 200, 200);
-  doc.rect(margin, yPos - 3, contentWidth, 6, "F");
+  doc.text("Total Payments Applied", sLabelX, sy);
+  doc.text(`– ${usd(totalPaymentsApplied)}`, RIGHT, sy, { align: "right" });
+  doc.line(sX, sy + 8, RIGHT, sy + 8);
+  sy += 20;
 
-  doc.setFontSize(9);
-  doc.setFont(undefined, "normal");
-  doc.text("Current Due", margin + 2, yPos);
-  doc.text("1-30 Days Past Due", margin + 30, yPos);
-  doc.text("31-60 Days Past Due", margin + 60, yPos);
-  doc.text("61-90 Days Past Due", margin + 90, yPos);
-  doc.text("90+ Days Past Due", margin + 120, yPos);
-  doc.setFont(undefined, "bold");
-  doc.text("Amount Due", margin + contentWidth - 25, yPos);
-  yPos += 7;
+  // Red Balance Due bar.
+  doc.setFillColor(...RED);
+  doc.rect(sX, sy, RIGHT - sX, 26, "F");
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(12);
+  doc.setTextColor(...WHITE);
+  doc.text("Balance Due", sLabelX, sy + 17);
+  doc.text(usd(balanceDue), RIGHT - 6, sy + 17, { align: "right" });
 
-  doc.setFont(undefined, "normal");
-  doc.text(
-    `$${aging.current.toLocaleString("en-US", { minimumFractionDigits: 2 })}`,
-    margin + 2,
-    yPos
-  );
-  doc.text(
-    `$${aging.days1_30.toLocaleString("en-US", { minimumFractionDigits: 2 })}`,
-    margin + 30,
-    yPos
-  );
-  doc.text(
-    `$${aging.days31_60.toLocaleString("en-US", { minimumFractionDigits: 2 })}`,
-    margin + 60,
-    yPos
-  );
-  doc.text(
-    `$${aging.days61_90.toLocaleString("en-US", { minimumFractionDigits: 2 })}`,
-    margin + 90,
-    yPos
-  );
-  doc.text(
-    `$${aging.days90plus.toLocaleString("en-US", { minimumFractionDigits: 2 })}`,
-    margin + 120,
-    yPos
-  );
+  // ── FOOTER ───────────────────────────────────────────────────────────────────
+  const footerTop = Math.max(oy, sy + 26) + 24;
+  doc.setDrawColor(...LINE);
+  doc.setLineWidth(0.5);
+  doc.line(MARGIN, footerTop, RIGHT, footerTop);
 
-  doc.setFont(undefined, "bold");
-  doc.setTextColor(200, 0, 0);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8);
+  doc.setTextColor(...GREY);
+  let fy = footerTop + 14;
   doc.text(
-    `$${endingBalance.toLocaleString("en-US", { minimumFractionDigits: 2 })}`,
-    margin + contentWidth - 25,
-    yPos
+    `Please make checks payable to ${ORG_NAME}. Billing questions: ${BILLING_EMAIL}`,
+    MARGIN,
+    fy,
   );
-  doc.setTextColor(0, 0, 0);
+  fy += 12;
 
-  yPos += 6;
+  // Data-driven arrears note(s), then the standard clearance sentence.
+  const arrearsSentences = charges
+    .filter((c) => c.arrears)
+    .map((c) => `The ${c.description} charge was billed on ${fmtShort(c.date)}.`);
+  const clearance =
+    (arrearsSentences.length ? arrearsSentences.join(" ") + " " : "") +
+    "Recently received payments are shown as applied and are subject to bank clearance.";
+  for (const ln of doc.splitTextToSize(clearance, CONTENT_W)) {
+    doc.text(ln, MARGIN, fy);
+    fy += 11;
+  }
+  doc.text(`Reflects account activity through ${stmtDateLong}.`, MARGIN, fy);
 
   return doc;
 }
@@ -293,7 +380,7 @@ export function generateStatementPdf({
 export function downloadStatement(pdf, resident) {
   const filename = `Statement_${resident?.last_name || "Resident"}_${format(
     new Date(),
-    "yyyy-MM-dd"
+    "yyyy-MM-dd",
   )}.pdf`;
   pdf.save(filename);
 }
