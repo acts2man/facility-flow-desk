@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { mcInvoiceFilter, liveMcInvoices, sumMc, mcByMonth, mcByResidentMonth, matchedMargin } from "@/lib/bedLeaseMastercare";
 import { ledgerToCsv, ledgerFilename, ledgerPrintHtml } from "@/lib/bedLeaseLedger";
+import RecordPayoutModal from "@/components/bedlease/RecordPayoutModal";
 
 // Mirror the outreach_status badge colors used on the Bed Lease list page.
 const STATUS_COLORS = {
@@ -272,6 +273,15 @@ export default function BedLeaseDetail() {
     return m;
   }, [ledgerResidents]);
 
+  // Resolve any obligation resident id (incl. moved-out) to a real name — used
+  // by the ledger and the Record Payout modal's resident dropdown.
+  const residentDisplayName = useCallback(
+    (rid) => ledgerResidentsById[rid] || residentsById[rid] || (rid ? `Resident ${String(rid).slice(0, 8)}` : "—"),
+    [ledgerResidentsById, residentsById],
+  );
+
+  const [recordOpen, setRecordOpen] = useState(false);
+
   // Payment lookup (obligation.payout_payment_id → payment) and per-resident-month
   // MC billed/paid, so each ledger row can carry its linked check + MC figures.
   const paymentsById = useMemo(() => {
@@ -411,6 +421,14 @@ export default function BedLeaseDetail() {
               )}
             </div>
             <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                onClick={() => setRecordOpen(true)}
+                disabled={!residentFacilityId}
+                title="Record a payout to this home"
+              >
+                <DollarSign className="w-3.5 h-3.5 mr-1" /> Record Payout
+              </Button>
               <Button
                 size="sm"
                 variant="outline"
@@ -761,6 +779,16 @@ export default function BedLeaseDetail() {
             <p className="text-sm text-muted-foreground whitespace-pre-wrap">{facility.notes}</p>
           </CardContent>
         </Card>
+      )}
+
+      {recordOpen && (
+        <RecordPayoutModal
+          facilityId={residentFacilityId}
+          homeName={cleanHomeName}
+          obligations={obligations}
+          residentNameFor={residentDisplayName}
+          onClose={() => setRecordOpen(false)}
+        />
       )}
     </div>
   );
