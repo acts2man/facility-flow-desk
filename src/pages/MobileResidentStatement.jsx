@@ -64,8 +64,12 @@ export default function MobileResidentStatement() {
     : "Statement";
   useMobileTitle("Statement");
 
-  // Shared statement view model (charges / payments / outstanding / totals).
-  const statement = useMemo(() => buildAccountStatement(invoices, payments), [invoices, payments]);
+  // Shared statement view model (charges / payments / outstanding / totals),
+  // scoped to the current statement year by default (matches the desktop view).
+  const statement = useMemo(
+    () => buildAccountStatement(invoices, payments, { year: new Date().getFullYear() }),
+    [invoices, payments],
+  );
 
   // Flatten to a single newest-first activity list for the mobile card layout.
   const activity = useMemo(() => {
