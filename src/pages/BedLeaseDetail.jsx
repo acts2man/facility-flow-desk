@@ -2,7 +2,7 @@ import React, { useCallback, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
-import { ArrowLeft, Building2, MapPin, Phone, User, Mail, FileText, BadgeCheck, Users, Receipt, DollarSign, ChevronDown, ChevronRight, Download, Printer, Repeat, UserPlus } from "lucide-react";
+import { ArrowLeft, Building2, MapPin, Phone, User, Mail, FileText, BadgeCheck, Users, Receipt, DollarSign, ChevronDown, ChevronRight, Download, Printer, Repeat, UserPlus, StopCircle } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -11,6 +11,7 @@ import { ledgerToCsv, ledgerFilename, ledgerPrintHtml } from "@/lib/bedLeaseLedg
 import RecordPayoutModal from "@/components/bedlease/RecordPayoutModal";
 import WrapResidentModal from "@/components/bedlease/WrapResidentModal";
 import PlacementModal from "@/components/bedlease/PlacementModal";
+import StopPayoutModal from "@/components/bedlease/StopPayoutModal";
 
 // Mirror the outreach_status badge colors used on the Bed Lease list page.
 const STATUS_COLORS = {
@@ -171,6 +172,17 @@ export default function BedLeaseDetail() {
     () => new Set(activeRates.map(r => r.resident_id)),
     [activeRates],
   );
+  // Residents with an active payout rate we can stop (move-out). Matches the
+  // stop_bed_lease_payouts RPC's guard exactly (status='active' AND no
+  // effective_end) so the button never shows for a rate the RPC would reject.
+  // First active rate per resident drives the per-resident "Stop Payouts" button.
+  const activeRateByResident = useMemo(() => {
+    const m = {};
+    for (const r of payoutRates) {
+      if (r.status === "active" && !r.effective_end && !m[r.resident_id]) m[r.resident_id] = r;
+    }
+    return m;
+  }, [payoutRates]);
   const monthlyOwed = useMemo(
     () => activeRates.reduce((s, r) => s + (Number(r.monthly_payout) || 0), 0),
     [activeRates],
@@ -304,6 +316,8 @@ export default function BedLeaseDetail() {
   const [placementOpen, setPlacementOpen] = useState(false);
   // Resident being wrapped ({ id, name }), or null when the modal is closed.
   const [wrapResident, setWrapResident] = useState(null);
+  // Resident whose payouts are being stopped ({ id, name, rate }), or null.
+  const [stopResident, setStopResident] = useState(null);
 
   // Current residents at this home without an active bed-lease rate — the
   // eligible placements for the "Add Resident" modal, named and sorted.
@@ -574,6 +588,21 @@ export default function BedLeaseDetail() {
                           title="Convert this recup resident to a wrapped payout"
                         >
                           <Repeat className="w-3.5 h-3.5 mr-1" /> Mark as Wrapped
+                        </Button>
+                      )}
+                      {activeRateByResident[r.id] && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs text-red-600 hover:text-red-700"
+                          onClick={() => setStopResident({
+                            id: r.id,
+                            name: `${r.first_name || ""} ${r.last_name || ""}`.trim(),
+                            rate: activeRateByResident[r.id],
+                          })}
+                          title="Stop payouts for this resident (move-out)"
+                        >
+                          <StopCircle className="w-3.5 h-3.5 mr-1" /> Stop Payouts
                         </Button>
                       )}
                       <Link
@@ -859,6 +888,15 @@ export default function BedLeaseDetail() {
           homeName={cleanHomeName}
           resident={wrapResident}
           onClose={() => setWrapResident(null)}
+        />
+      )}
+
+      {stopResident && (
+        <StopPayoutModal
+          homeName={cleanHomeName}
+          resident={{ id: stopResident.id, name: stopResident.name }}
+          rate={stopResident.rate}
+          onClose={() => setStopResident(null)}
         />
       )}
     </div>
