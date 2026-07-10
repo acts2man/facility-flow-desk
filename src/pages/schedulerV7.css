@@ -271,3 +271,26 @@
 .ssc-sched-v7 .toast .tic{width:22px;height:22px;border-radius:7px;display:flex;align-items:center;justify-content:center;font-size:11px;flex-shrink:0}
 .ssc-sched-v7 .foot{margin-top:18px;font-size:11px;color:var(--ink-3);text-align:center;line-height:1.8;font-weight:500}
 .ssc-sched-v7 kbd.k{font-size:9.5px;border:1px solid var(--line);border-radius:4px;padding:1px 5px;color:var(--ink-3)}
+
+/* ============================================================================
+   SSC Care Scheduler (v7) — live-wiring additions (PR 2).
+   Editable-name affordance (✎) + the name-editor popover + Month "no data"
+   cells. All scoped under .ssc-sched-v7; matches the card/drawer visual
+   language (reuses .pop/.sug/.badge tokens). No global CSS leaks.
+   ============================================================================ */
+.ssc-sched-v7 .editbtn{margin-left:auto;flex-shrink:0;font-size:11px;line-height:1;color:var(--ink-3);cursor:pointer;opacity:0;transition:.14s;padding:2px 3px;border-radius:6px}
+.ssc-sched-v7 .chip:hover .editbtn,.ssc-sched-v7 .crow:hover .editbtn{opacity:1}
+.ssc-sched-v7 .editbtn:hover{color:var(--teal);background:var(--panel-3)}
+.ssc-sched-v7 .crow .editbtn{margin-left:8px;opacity:0}
+.ssc-sched-v7 #editpop{width:300px}
+.ssc-sched-v7 .editcur{font-size:11.5px;color:var(--ink-2);margin:0 4px 10px;line-height:1.45}
+.ssc-sched-v7 .editcur b{color:var(--ink);font-weight:700;word-break:break-word}
+.ssc-sched-v7 .editsearch{width:100%;background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:9px 11px;color:var(--ink);font:inherit;font-size:12.5px;outline:none;margin-bottom:8px}
+.ssc-sched-v7 .editsearch:focus{border-color:var(--teal)}
+.ssc-sched-v7 .editlist{max-height:300px;overflow:auto;display:flex;flex-direction:column;gap:2px}
+.ssc-sched-v7 .sug .badge{margin-left:auto;font-size:8.5px;font-weight:800;text-transform:uppercase;letter-spacing:.3px;padding:2px 8px;border-radius:11px;flex-shrink:0}
+.ssc-sched-v7 .sug .badge.act{background:var(--ok-bg);color:var(--ok)}
+.ssc-sched-v7 .sug .badge.ina{background:var(--gap-bg);color:var(--gap)}
+.ssc-sched-v7 .sug.cur{box-shadow:inset 0 0 0 1.5px var(--teal)}
+.ssc-sched-v7 .sug.unlink{border-bottom:1px solid var(--line-2);border-radius:11px 11px 0 0;margin-bottom:2px}
+.ssc-sched-v7 .mday.nodata{opacity:.6}
