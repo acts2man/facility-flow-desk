@@ -26,6 +26,8 @@ import { canAccessSSN, hasPermission, canVerifyInsuranceAddress } from "@/lib/pe
 const POLICY_OPTIONS = [
   "Anthem Blue Cross (Medi-Cal)",
   "Health Net (Medi-Cal)",
+  "Molina",
+  "United Healthcare",
   "Medicare",
   "Kaiser",
   "Other",
