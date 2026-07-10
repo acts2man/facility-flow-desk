@@ -38,14 +38,15 @@ async function fetchAll(build) {
   return out;
 }
 
-// One-time bootstrap: full staff directory, facility lookup, loaded date range.
+// One-time bootstrap: full staff directory, facility lookup, canonical home
+// list (the 29 schedulable care homes), and the loaded date range.
 export async function getBootstrap() {
   const [staffR, facR] = await Promise.all([
     supabase
       .from('staff')
       .select('id,first_name,last_name,role,status,contact_phone,contact_email')
       .order('first_name', { ascending: true }),
-    supabase.from('facility').select('id,home_number,name,capacity,llc_id,status'),
+    supabase.from('facility').select('id,home_number,name,capacity,llc_id,status,facility_type'),
   ]);
   if (staffR.error) throw staffR.error;
   if (facR.error) throw facR.error;
@@ -80,9 +81,18 @@ export async function getBootstrap() {
     };
   });
 
+  // Canonical schedulable homes: active "main" care homes with a numeric
+  // home_number (exactly the 29 that carry assignments). These render on the
+  // board even for empty/future weeks so any week is a full, fillable grid.
+  const homes = (facR.data || [])
+    .filter((f) => f.facility_type === 'main' && f.status === 'active' && /^[0-9]+$/.test(f.home_number || ''))
+    .map((f) => ({ id: f.id, n: parseInt(f.home_number, 10), name: stripHash(f.name), llc: (f.llc_id || '').replace(/^LLC-/, ''), cap: f.capacity || 0, status: f.status }))
+    .sort((a, b) => a.n - b.n);
+
   return {
     staff,
     facById,
+    homes,
     range: { min: minR.data?.[0]?.service_date || null, max: maxR.data?.[0]?.service_date || null },
   };
 }
@@ -92,7 +102,7 @@ export async function getWeek(startISO, endISO) {
   return fetchAll(() =>
     supabase
       .from('schedule_assignment')
-      .select('service_date,slot,source_name,staff_id,facility_id')
+      .select('id,service_date,slot,source_name,staff_id,facility_id')
       .gte('service_date', startISO)
       .lte('service_date', endISO)
   );
@@ -107,6 +117,59 @@ export async function getMonthAssignments(startISO, endISO) {
       .gte('service_date', startISO)
       .lte('service_date', endISO)
   );
+}
+
+// Build a UTC ISO timestamp for `hour` (local wall-clock) on `dateISO` in
+// America/Los_Angeles, honouring PST/PDT. e.g. laTimestamp('2026-07-25', 7)
+// → the instant that is 07:00 in Sacramento that day.
+function laOffsetMinutesAt(utcMs) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles', hour12: false,
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }).formatToParts(new Date(utcMs)).reduce((a, p) => { a[p.type] = p.value; return a; }, {});
+  const asUTC = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour % 24, +parts.minute, +parts.second);
+  return Math.round((asUTC - utcMs) / 60000);
+}
+export function laTimestamp(dateISO, hour) {
+  const [Y, M, D] = dateISO.split('-').map(Number);
+  const wall = Date.UTC(Y, M - 1, D, hour, 0, 0);
+  // Two passes converge across DST boundaries.
+  let utc = wall - laOffsetMinutesAt(wall) * 60000;
+  utc = wall - laOffsetMinutesAt(utc) * 60000;
+  return new Date(utc).toISOString();
+}
+
+// Create a single manual assignment (07:00–19:00 Pacific). Returns the new row.
+export async function createAssignment({ facility_id, service_date, slot, staff_id, source_name }) {
+  const row = {
+    facility_id, service_date, slot,
+    staff_id: staff_id || null,
+    source_name: source_name || null,
+    source: 'manual', status: 'scheduled', match_confidence: 'manual',
+    shift_start: laTimestamp(service_date, 7),
+    shift_end: laTimestamp(service_date, 19),
+  };
+  const { data, error } = await supabase.from('schedule_assignment').insert(row).select().single();
+  if (error) throw error;
+  return data;
+}
+
+// Delete a single assignment.
+export async function removeAssignment(id) {
+  const { error } = await supabase.from('schedule_assignment').delete().eq('id', id);
+  if (error) throw error;
+  return true;
+}
+
+// Correct ONE assignment cell: re-point its staff_id + source_name. Distinct
+// from the switchboard relinkName (which affects every occurrence of a name).
+export async function changeAssignmentStaff(id, staffId, sourceName) {
+  const { error } = await supabase
+    .from('schedule_assignment')
+    .update({ staff_id: staffId || null, source_name: sourceName, match_confidence: 'manual' })
+    .eq('id', id);
+  if (error) throw error;
+  return true;
 }
 
 // Time-off rows overlapping a week (starts on/before the week end AND has no
