@@ -237,13 +237,44 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
           performed_by: displayActor(user),
         });
       }
-      return { amountChanged: false };
+      // The row id is unchanged on a non-amount edit, so hand the exact saved
+      // values back to onSuccess for an in-place cache patch (see below).
+      return {
+        amountChanged: false,
+        saved: {
+          attachment_urls: finalUrls,
+          payment_date: paymentDate,
+          reference_number: referenceNumber || null,
+          method,
+          notes: notes || null,
+        },
+      };
     },
-    onSuccess: ({ amountChanged: didAmount } = {}) => {
-      qc.invalidateQueries({ queryKey: ["accounting-payments"] });
+    onSuccess: ({ amountChanged: didAmount, saved } = {}) => {
       if (didAmount) {
+        // Amount edit VOIDS the old row and reposts a NEW one (new id), so an
+        // in-place patch can't express it — refetch to pick up the reposted row
+        // and the recomputed balances.
+        qc.invalidateQueries({ queryKey: ["accounting-payments"] });
         qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
         qc.invalidateQueries({ queryKey: ["collection-cases"] });
+      } else if (saved && residentId) {
+        // Non-amount edit keeps the SAME row id. Patch that row in the payments
+        // cache with the exact saved values so the Payments-tab list reflects
+        // the change immediately — the attachment chip appears (or disappears
+        // when all images are removed), and edited date/method/reference/notes
+        // update too. We deliberately do NOT force an immediate refetch here:
+        // Base44 reads can be briefly behind a just-committed write, and a
+        // refetch that returned the pre-write row would clobber this patch. The
+        // patched values are authoritative (we just wrote them); mark the query
+        // stale so the next natural refetch reconciles without a flicker.
+        qc.setQueryData(
+          ["accounting-payments", "by-resident", residentId],
+          (old) => (Array.isArray(old)
+            ? old.map((p) => (p.id === payment.id ? { ...p, ...saved } : p))
+            : old),
+        );
+        qc.invalidateQueries({ queryKey: ["accounting-payments"], refetchType: "none" });
       }
       toast({ title: didAmount ? "Payment amount updated" : "Payment updated" });
       onOpenChange(false);
