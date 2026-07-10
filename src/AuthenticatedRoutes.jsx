@@ -28,7 +28,9 @@ import BackfillPlanDetail from '@/pages/BackfillPlanDetail';
 import Revenue from '@/pages/Revenue';
 import Staff from '@/pages/Staff';
 import StaffDetail from '@/pages/StaffDetail';
-import Scheduling from '@/pages/Scheduling';
+// SchedulerV7 is the SSC Care Scheduler (v7) shell. The previous shift-table
+// UI is preserved unrouted at '@/pages/SchedulingLegacy' as a fallback.
+import Scheduling from '@/pages/SchedulerV7';
 import TimeLogs from '@/pages/TimeLogs';
 import TimecardApproval from '@/pages/TimecardApproval';
 import TimeOff from '@/pages/TimeOff';

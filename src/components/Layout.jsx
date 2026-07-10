@@ -6,9 +6,11 @@ import {
 } from "lucide-react";
 
 // Routes that get the collapsed icon-rail sidebar (workspace takeover mode).
-// Currently only Communications opts in — Phase 1 of the email workspace
-// redesign reclaims that 240px → 64px for the three-column mail client.
-const WORKSPACE_TAKEOVER_PATHS = new Set(["/communications"]);
+// Communications was Phase 1 of the email workspace redesign; the SSC Care
+// Scheduler (v7) reuses the exact same mechanism so it can run full-width.
+// Both reclaim that 240px → 64px rail. Collapse/restore is derived from the
+// pathname, so leaving /scheduling restores the sidebar automatically.
+const WORKSPACE_TAKEOVER_PATHS = new Set(["/communications", "/scheduling"]);
 const RAIL_COLLAPSED_WIDTH = "4rem"; // 64px
 const RAIL_EXPANDED_WIDTH = "15rem"; // 240px
 const RAIL_ACCENT = "#d4a23b";
