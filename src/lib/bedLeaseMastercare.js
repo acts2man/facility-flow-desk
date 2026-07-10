@@ -75,6 +75,28 @@ export function mcByMonth(invoices, monthOf) {
   return buckets;
 }
 
+// Bucket MC invoices by (resident_id, month-of-period_start) — the per-resident
+// granularity the ledger export needs (mcByMonth collapses residents together).
+// `monthOf` maps a date to the caller's month-index space so keys line up with
+// the payout obligations. Key format: `${resident_id}|${monthIdx}`. Invoices with
+// a null resident_id or an unparseable period_start are skipped.
+// Returns Map<key, { billed, paid, owes }>.
+export function mcByResidentMonth(invoices, monthOf) {
+  const buckets = new Map();
+  for (const inv of invoices || []) {
+    if (inv?.resident_id == null) continue;
+    const idx = monthOf(inv?.period_start);
+    if (idx == null) continue;
+    const key = `${inv.resident_id}|${idx}`;
+    const b = buckets.get(key) || { billed: 0, paid: 0, owes: 0 };
+    b.billed += Number(inv?.total) || 0;
+    b.paid += Number(inv?.amount_paid) || 0;
+    b.owes += Number(inv?.balance) || 0;
+    buckets.set(key, b);
+  }
+  return buckets;
+}
+
 // Collapse a date-ish value to a year*12+month integer, parsed from the YYYY-MM
 // prefix so it is timezone-safe; null on unparseable input. Mirrors the
 // `monthIndex` helper on BedLeasePayoutDashboard/BedLeaseDetail so the month keys

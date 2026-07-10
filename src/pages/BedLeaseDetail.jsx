@@ -2,11 +2,12 @@ import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
-import { ArrowLeft, Building2, MapPin, Phone, User, Mail, FileText, BadgeCheck, Users, Receipt, DollarSign, ChevronDown, ChevronRight } from "lucide-react";
+import { ArrowLeft, Building2, MapPin, Phone, User, Mail, FileText, BadgeCheck, Users, Receipt, DollarSign, ChevronDown, ChevronRight, Download, Printer } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { mcInvoiceFilter, liveMcInvoices, sumMc, mcByMonth, matchedMargin } from "@/lib/bedLeaseMastercare";
+import { mcInvoiceFilter, liveMcInvoices, sumMc, mcByMonth, mcByResidentMonth, matchedMargin } from "@/lib/bedLeaseMastercare";
+import { ledgerToCsv, ledgerFilename, ledgerPrintHtml } from "@/lib/bedLeaseLedger";
 
 // Mirror the outreach_status badge colors used on the Bed Lease list page.
 const STATUS_COLORS = {
@@ -251,6 +252,102 @@ export default function BedLeaseDetail() {
       .sort((a, b) => b.idx - a.idx);
   }, [mcInvoices]);
 
+  // ── Ledger export ─────────────────────────────────────────────────────────
+  // Obligations can reference residents who have since moved out (their
+  // assigned_facility_id no longer points here), so the current-resident list
+  // won't name them. Load every resident referenced by this home's obligations
+  // so the ledger never prints a raw id like "Resident 5a1f95e3".
+  const obligationResidentIds = useMemo(
+    () => [...new Set(obligations.map(o => o.resident_id).filter(Boolean))],
+    [obligations],
+  );
+  const { data: ledgerResidents = [] } = useQuery({
+    queryKey: ["bed-lease-ledger-residents", obligationResidentIds],
+    queryFn: () => base44.entities.Resident.filter({ id: { $in: obligationResidentIds } }),
+    enabled: obligationResidentIds.length > 0,
+  });
+  const ledgerResidentsById = useMemo(() => {
+    const m = {};
+    for (const r of ledgerResidents) m[r.id] = `${r.first_name || ""} ${r.last_name || ""}`.trim();
+    return m;
+  }, [ledgerResidents]);
+
+  // Payment lookup (obligation.payout_payment_id → payment) and per-resident-month
+  // MC billed/paid, so each ledger row can carry its linked check + MC figures.
+  const paymentsById = useMemo(() => {
+    const m = new Map();
+    for (const p of payoutPayments) m.set(p.id, p);
+    return m;
+  }, [payoutPayments]);
+  const mcByResMonth = useMemo(() => mcByResidentMonth(mcInvoices, monthIndex), [mcInvoices]);
+
+  // Clean facility name for external docs (strip the UI-only "#NN " prefix).
+  const cleanHomeName = (facility?.name || "").replace(/^#\d+\s*/, "").trim();
+
+  // One row per resident-month, sorted by resident then month. Footer totals use
+  // the true cash paid to the home (counts===true payments) so "Balance owed" is
+  // the honest owed − paid for a dispute — not a sum of per-row (shared) checks.
+  const ledger = useMemo(() => {
+    const nameFor = (rid) =>
+      ledgerResidentsById[rid] || residentsById[rid] || (rid ? `Resident ${String(rid).slice(0, 8)}` : "—");
+
+    const rows = obligations.map(o => {
+      const idx = monthIndex(o.service_month);
+      const pay = o.payout_payment_id ? paymentsById.get(o.payout_payment_id) : null;
+      const mc = mcByResMonth.get(`${o.resident_id}|${idx}`) || { billed: 0, paid: 0 };
+      const resident = nameFor(o.resident_id);
+      return {
+        home: cleanHomeName,
+        resident,
+        serviceMonth: formatMonth(idx),
+        payoutOwed: Number(o.amount_owed) || 0,
+        status: o.status === "paid" ? "Paid" : "Pending",
+        paidDate: o.paid_date || pay?.send_date || "",
+        paymentAmount: pay ? (Number(pay.amount) || 0) : null,
+        paymentReference: (pay?.memo || pay?.notes || "").trim(),
+        mcBilled: Number(mc.billed) || 0,
+        mcPaidUs: Number(mc.paid) || 0,
+        _sortName: resident.toLowerCase(),
+        _sortIdx: idx ?? -Infinity,
+      };
+    }).sort((a, b) => a._sortName.localeCompare(b._sortName) || a._sortIdx - b._sortIdx);
+
+    const totalOwed = rows.reduce((s, r) => s + r.payoutOwed, 0);
+    const totalPaid = paidToDate;
+    return { rows, totals: { totalOwed, totalPaid, balance: totalOwed - totalPaid } };
+  }, [obligations, paymentsById, mcByResMonth, ledgerResidentsById, residentsById, cleanHomeName, paidToDate]);
+
+  const todayStr = () => {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  };
+
+  const handleDownloadLedger = () => {
+    const csv = ledgerToCsv(ledger.rows, ledger.totals);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = ledgerFilename(cleanHomeName, todayStr());
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handlePrintLedger = () => {
+    const html = ledgerPrintHtml(ledger.rows, ledger.totals, cleanHomeName, todayStr());
+    const w = window.open("", "_blank");
+    if (!w) return; // popup blocked — nothing to clean up
+    w.document.open();
+    w.document.write(html);
+    w.document.close();
+    w.focus();
+    // Let the fresh document lay out before invoking the print dialog.
+    setTimeout(() => { try { w.print(); } catch { /* user closed window */ } }, 300);
+  };
+
   const backButton = (
     <Button size="sm" variant="outline" onClick={() => navigate("/bed-lease")}>
       <ArrowLeft className="w-3.5 h-3.5 mr-1" /> Back to Bed Lease
@@ -302,15 +399,37 @@ export default function BedLeaseDetail() {
               {cityLine && <p className="text-sm text-muted-foreground mt-0.5">{cityLine}</p>}
             </div>
           </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            {facility.outreach_status && (
-              <Badge className={`text-xs ${STATUS_COLORS[facility.outreach_status] || ""}`}>
-                {titleCase(facility.outreach_status)}
-              </Badge>
-            )}
-            {facility.arrangement_type && (
-              <Badge variant="outline" className="text-xs">{titleCase(facility.arrangement_type)}</Badge>
-            )}
+          <div className="flex flex-col items-end gap-2">
+            <div className="flex items-center gap-2 flex-wrap justify-end">
+              {facility.outreach_status && (
+                <Badge className={`text-xs ${STATUS_COLORS[facility.outreach_status] || ""}`}>
+                  {titleCase(facility.outreach_status)}
+                </Badge>
+              )}
+              {facility.arrangement_type && (
+                <Badge variant="outline" className="text-xs">{titleCase(facility.arrangement_type)}</Badge>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={handleDownloadLedger}
+                disabled={ledger.rows.length === 0}
+                title="Download this home's full payout record as a CSV"
+              >
+                <Download className="w-3.5 h-3.5 mr-1" /> Download ledger
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={handlePrintLedger}
+                disabled={ledger.rows.length === 0}
+                title="Open a clean printable payout ledger"
+              >
+                <Printer className="w-3.5 h-3.5 mr-1" /> Print
+              </Button>
+            </div>
           </div>
         </div>
       </div>
