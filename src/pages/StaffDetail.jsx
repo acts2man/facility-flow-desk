@@ -5,7 +5,6 @@ import { useParams, Link, useNavigate } from "react-router-dom";
 import { useAuth } from "@/lib/AuthContext";
 import { canAccessPayroll, canAccess } from "@/lib/permissions";
 import { provisionVendorFromStaff } from "@/lib/provisionVendorFromStaff";
-import { CONTRACTOR_WELFARE_GIFT_CARD_CODE } from "@/lib/contractorWelfare";
 import { STAFF_ROLE_COLORS, normalizeStaffRole, staffRoleLabel } from "@/lib/staffRoles";
 import { useToast } from "@/components/ui/use-toast";
 import { ArrowLeft, Clock, Camera, Loader2, UserPlus } from "lucide-react";
@@ -25,6 +24,16 @@ const SHIFT_COLORS = {
   missed:    "bg-red-100 text-red-600",
 };
 
+// Worker payment method (staff.payment_method). Values are the stored codes;
+// labels stay human-readable in the UI.
+const PAYMENT_METHODS = [
+  { value: "direct_deposit", label: "Direct Deposit" },
+  { value: "live_check", label: "Live Check" },
+];
+
+// Humanize a disbursement pay_basis code (e.g. "fixed_per_shift") for display.
+const payBasisLabel = (b) => (b ? String(b).replace(/_/g, " ") : "—");
+
 export default function StaffDetail() {
   const { id } = useParams();
   const qc = useQueryClient();
@@ -38,6 +47,7 @@ export default function StaffDetail() {
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [creatingVendor, setCreatingVendor] = useState(false);
   const [existingVendor, setExistingVendor] = useState(null);
+  const [savingPaymentMethod, setSavingPaymentMethod] = useState(false);
   const photoInputRef = useRef();
 
   const { data: staff, isLoading } = useQuery({
@@ -63,122 +73,79 @@ export default function StaffDetail() {
     enabled: !!id,
   });
 
-  // 1099 / Payouts YTD — payroll-restricted. Find the staff member's linked
-  // Vendor, then sum this calendar year's payments to it (checks + coded/
-  // reconciled bank transactions), grouped by LLC.
-  const { data: payoutVendor = null } = useQuery({
-    queryKey: ["payout-vendor-for-staff", id],
-    queryFn: () => base44.entities.Vendor.filter({ staff_id: id }, "", 1).then(r => r[0] || null),
+  // Payout history — payroll-restricted, read-only. The real payout ledger is
+  // disbursement_entry (staff-keyed), joined to disbursement_batch for the
+  // period dates. (PayrollEntry/PayrollBatch are the entity aliases for those
+  // tables — see supabaseEntities.js.) This replaces the old check_register /
+  // Vendor-keyed source, which never carried this staff member's payouts.
+  const { data: payoutEntries = [] } = useQuery({
+    queryKey: ["staff-payout-entries", id],
+    queryFn: () => base44.entities.PayrollEntry.filter({ staff_id: id }, "-created_at", 2000),
     enabled: !!id && showPayroll,
   });
-  const { data: payoutChecks = [] } = useQuery({
-    queryKey: ["payout-checks", payoutVendor?.id],
-    queryFn: () => base44.entities.CheckRegister.filter({ vendor_id: payoutVendor.id }),
-    enabled: !!payoutVendor?.id && showPayroll,
-  });
-  const { data: payoutBankTxns = [] } = useQuery({
-    queryKey: ["payout-bank-txns", payoutVendor?.id],
-    // payee_vendor_id may be unpopulated (or absent) until bank rec runs; never
-    // let that break the card — fall back to an empty list on any error.
-    queryFn: () =>
-      base44.entities.BankTransaction
-        .filter({ payee_vendor_id: payoutVendor.id })
-        .catch(() => []),
-    enabled: !!payoutVendor?.id && showPayroll,
-  });
-  const { data: llcs = [] } = useQuery({
-    queryKey: ["llcs"],
-    queryFn: () => base44.entities.LLC.list(),
-    enabled: showPayroll,
-  });
-
-  // Gift-card / cash (1099-reportable) allocations coded to this worker also feed
-  // their 1099 total. Resolve the category by its fixed code, then pull this
-  // worker's allocations and the linked bank transactions (for the date + LLC).
-  // If the category doesn't exist yet (SQL not run), these resolve empty and the
-  // rollup simply contributes $0.
-  const { data: giftCardCategory = null } = useQuery({
-    queryKey: ["gift-card-1099-category"],
-    queryFn: () =>
-      base44.entities.ExpenseCategory.filter({ code: CONTRACTOR_WELFARE_GIFT_CARD_CODE }, "", 1).then(r => r[0] || null),
-    enabled: showPayroll,
-  });
-  const { data: giftCardAllocs = [] } = useQuery({
-    queryKey: ["gift-card-allocs", id, giftCardCategory?.id],
-    queryFn: () =>
-      base44.entities.TransactionAllocation.filter({ staff_id: id, expense_category_id: giftCardCategory.id }),
-    enabled: !!id && !!giftCardCategory?.id && showPayroll,
-  });
-  const giftCardTxnIds = React.useMemo(
-    () => [...new Set(giftCardAllocs.map(a => a.bank_transaction_id).filter(Boolean))],
-    [giftCardAllocs],
+  const payoutBatchIds = React.useMemo(
+    () => [...new Set(payoutEntries.map(e => e.batch_id).filter(Boolean))],
+    [payoutEntries],
   );
-  const { data: giftCardTxns = [] } = useQuery({
-    queryKey: ["gift-card-txns", giftCardTxnIds],
-    // Need transaction_date (current-year filter) + llc_id (grouping) per alloc.
-    queryFn: () =>
-      base44.entities.BankTransaction.filter({ id: { $in: giftCardTxnIds } }).catch(() => []),
-    enabled: giftCardTxnIds.length > 0 && showPayroll,
+  const { data: payoutBatches = [] } = useQuery({
+    queryKey: ["staff-payout-batches", payoutBatchIds],
+    queryFn: () => base44.entities.PayrollBatch.filter({ id: { $in: payoutBatchIds } }, "", 2000),
+    enabled: payoutBatchIds.length > 0 && showPayroll,
   });
 
   const facility = facilities.find(f => f.id === staff?.assigned_facility_id);
 
-  // Per-LLC YTD payout totals for the linked vendor (current calendar year).
-  // Checks are positive; bank-transaction expense amounts may be negative, so
-  // sum magnitudes. One 1099-NEC is owed per vendor+LLC once YTD >= $600.
-  const currentYear = String(new Date().getFullYear());
-  const llcNameByKey = React.useMemo(() => {
-    const m = {};
-    for (const l of llcs) {
-      if (l.llc_id) m[l.llc_id] = l.name;
-      if (l.id) m[l.id] = l.name;
-    }
-    return m;
-  }, [llcs]);
-  const payoutSummary = React.useMemo(() => {
-    if (!payoutVendor) return { rows: [], grandTotal: 0 };
-    const totals = {}; // llc_id -> YTD paid
-    for (const c of payoutChecks) {
-      if ((c.status || "") === "void") continue;
-      if (!(c.check_date || "").startsWith(currentYear)) continue;
-      const key = c.llc_id || "—";
-      totals[key] = (totals[key] || 0) + Math.abs(Number(c.amount) || 0);
-    }
-    for (const t of payoutBankTxns) {
-      if (!["coded", "reconciled"].includes(t.status)) continue;
-      if (!(t.transaction_date || "").startsWith(currentYear)) continue;
-      const key = t.llc_id || "—";
-      totals[key] = (totals[key] || 0) + Math.abs(Number(t.amount) || 0);
-    }
-    // Gift-card / cash (1099-reportable) allocations coded to this worker. Date
-    // comes from the linked bank transaction; LLC from the allocation's facility
-    // (same-LLC is enforced at coding time), falling back to the transaction's LLC.
+  // Join each disbursement entry to its batch (for period dates) and facility
+  // (for the name), then sort newest-first and roll up a per-year total grouped
+  // by the year of the batch's period_start.
+  const payoutHistory = React.useMemo(() => {
+    const batchById = {};
+    for (const b of payoutBatches) batchById[b.id] = b;
     const facById = {};
     for (const f of facilities) facById[f.id] = f;
-    const txById = {};
-    for (const t of giftCardTxns) txById[t.id] = t;
-    let giftCardTotal = 0;
-    for (const a of giftCardAllocs) {
-      const tx = txById[a.bank_transaction_id];
-      if (!(tx?.transaction_date || "").startsWith(currentYear)) continue;
-      const key = facById[a.facility_id]?.llc_id || tx?.llc_id || "—";
-      const amt = Math.abs(Number(a.amount) || 0);
-      totals[key] = (totals[key] || 0) + amt;
-      giftCardTotal += amt;
+    const rows = payoutEntries.map(e => {
+      const b = batchById[e.batch_id] || {};
+      const fac = facById[e.facility_id];
+      return {
+        id: e.id,
+        periodStart: b.period_start || null,
+        periodEnd: b.period_end || null,
+        facilityName: fac?.name || "—",
+        gross: Number(e.gross_disbursement) || 0,
+        payBasis: e.pay_basis || null,
+        year: (b.period_start || "").slice(0, 4),
+      };
+    });
+    // Newest first by period_start (fall back to period_end when absent).
+    rows.sort((a, b) =>
+      String(b.periodStart || b.periodEnd || "").localeCompare(String(a.periodStart || a.periodEnd || "")),
+    );
+    const byYear = {};
+    for (const r of rows) {
+      if (!r.year) continue;
+      byYear[r.year] = (byYear[r.year] || 0) + r.gross;
     }
-    const is1099 = payoutVendor.payee_type === "1099_contractor";
-    const rows = Object.entries(totals)
-      .map(([llcKey, ytd]) => ({
-        llcKey,
-        llcName: llcNameByKey[llcKey] || llcKey,
-        ytd,
-        needs1099: is1099 && ytd >= 600,
-      }))
-      .sort((a, b) => b.ytd - a.ytd);
-    const grandTotal = rows.reduce((sum, r) => sum + r.ytd, 0);
-    return { rows, grandTotal, giftCardTotal };
-  }, [payoutVendor, payoutChecks, payoutBankTxns, giftCardAllocs, giftCardTxns, facilities, currentYear, llcNameByKey]);
+    const yearTotals = Object.entries(byYear)
+      .map(([year, total]) => ({ year, total }))
+      .sort((a, b) => b.year.localeCompare(a.year));
+    const grandTotal = rows.reduce((sum, r) => sum + r.gross, 0);
+    return { rows, yearTotals, grandTotal };
+  }, [payoutEntries, payoutBatches, facilities]);
   const fmtUSD = (n) => `$${Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  const handleSetPaymentMethod = async (value) => {
+    if (!staff || savingPaymentMethod || staff.payment_method === value) return;
+    setSavingPaymentMethod(true);
+    try {
+      await base44.entities.Staff.update(staff.id, { payment_method: value });
+      await qc.invalidateQueries({ queryKey: ["staff", id] });
+      toast({ title: "Payment method updated" });
+    } catch (err) {
+      toast({ title: "Update failed", description: err.message, variant: "destructive" });
+    } finally {
+      setSavingPaymentMethod(false);
+    }
+  };
 
   // Check whether a Vendor record already exists for this staff member.
   React.useEffect(() => {
@@ -374,60 +341,87 @@ export default function StaffDetail() {
         </Card>
       )}
 
-      {/* 1099 / Payouts YTD — payroll-restricted; only when a Vendor is linked */}
-      {showPayroll && payoutVendor && (
+      {/* Payment Method — payroll-restricted, editable */}
+      {showPayroll && (
         <Card className="mb-4">
-          <CardHeader className="pb-3">
-            <CardTitle className="text-sm text-muted-foreground flex items-center justify-between gap-2">
-              <span>1099 / Payouts YTD ({currentYear})</span>
-              {payoutVendor.payee_type === "1099_contractor" && (
-                <Badge variant="outline" className="text-xs bg-amber-100 text-amber-700">1099 contractor</Badge>
+          <CardHeader className="pb-3"><CardTitle className="text-sm text-muted-foreground">Payment Method</CardTitle></CardHeader>
+          <CardContent>
+            <div className="inline-flex rounded-md border border-border p-0.5">
+              {PAYMENT_METHODS.map(opt => {
+                const selected = staff.payment_method === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    disabled={savingPaymentMethod}
+                    onClick={() => handleSetPaymentMethod(opt.value)}
+                    className={`px-3 py-1.5 text-sm rounded transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
+                      selected
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:text-foreground hover:bg-muted"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+              {!staff.payment_method && <span>No payment method selected yet.</span>}
+              {savingPaymentMethod && (
+                <span className="inline-flex items-center gap-1"><Loader2 className="w-3 h-3 animate-spin" /> Saving…</span>
               )}
-            </CardTitle>
-          </CardHeader>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Payout History — payroll-restricted, read-only; sourced from the
+          disbursement ledger (disbursement_entry × disbursement_batch). */}
+      {showPayroll && (
+        <Card className="mb-4">
+          <CardHeader className="pb-3"><CardTitle className="text-sm text-muted-foreground">Payout History</CardTitle></CardHeader>
           <CardContent className="p-0">
-            {payoutSummary.rows.length === 0 ? (
-              <p className="text-sm text-muted-foreground text-center py-6">No payments recorded this year.</p>
+            {payoutHistory.rows.length === 0 ? (
+              <p className="text-sm text-muted-foreground text-center py-6">No payouts recorded.</p>
             ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>LLC</TableHead>
-                    <TableHead className="text-right">YTD Paid</TableHead>
-                    <TableHead className="text-right">1099?</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {payoutSummary.rows.map(r => (
-                    <TableRow key={r.llcKey}>
-                      <TableCell className="text-sm">{r.llcName}</TableCell>
-                      <TableCell className="text-sm text-right tabular-nums">{fmtUSD(r.ytd)}</TableCell>
-                      <TableCell className="text-right">
-                        {r.needs1099 ? (
-                          <Badge variant="outline" className="text-xs bg-emerald-100 text-emerald-700">Yes</Badge>
-                        ) : (
-                          <span className="text-xs text-muted-foreground">—</span>
-                        )}
-                      </TableCell>
-                    </TableRow>
+              <>
+                {/* Per-year YTD totals (grouped by year of the batch period start) */}
+                <div className="flex flex-wrap gap-2 px-4 pb-3">
+                  {payoutHistory.yearTotals.map(y => (
+                    <div key={y.year} className="flex items-baseline gap-1.5 rounded-md border border-border px-2.5 py-1">
+                      <span className="text-xs text-muted-foreground">{y.year} YTD</span>
+                      <span className="text-sm font-semibold tabular-nums">{fmtUSD(y.total)}</span>
+                    </div>
                   ))}
-                  <TableRow className="border-t-2">
-                    <TableCell className="text-sm font-semibold">Total</TableCell>
-                    <TableCell className="text-sm text-right font-semibold tabular-nums">{fmtUSD(payoutSummary.grandTotal)}</TableCell>
-                    <TableCell />
-                  </TableRow>
-                </TableBody>
-              </Table>
-            )}
-            {payoutSummary.giftCardTotal > 0 && (
-              <p className="text-xs text-muted-foreground px-4 pt-3">
-                Includes {fmtUSD(payoutSummary.giftCardTotal)} in gift-card/cash allocations coded to this worker.
-              </p>
-            )}
-            {payoutVendor.payee_type === "1099_contractor" && (
-              <p className="text-xs text-muted-foreground px-4 py-3">
-                A 1099-NEC is owed per LLC once the vendor's YTD total reaches $600.
-              </p>
+                </div>
+                <div className="max-h-80 overflow-y-auto border-t border-border">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Period</TableHead>
+                        <TableHead>Facility</TableHead>
+                        <TableHead>Basis</TableHead>
+                        <TableHead className="text-right">Gross</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {payoutHistory.rows.map(r => (
+                        <TableRow key={r.id}>
+                          <TableCell className="text-sm whitespace-nowrap">
+                            {r.periodStart || r.periodEnd
+                              ? `${formatDateOnly(r.periodStart)} – ${formatDateOnly(r.periodEnd)}`
+                              : "—"}
+                          </TableCell>
+                          <TableCell className="text-sm">{r.facilityName}</TableCell>
+                          <TableCell className="text-sm text-muted-foreground capitalize">{payBasisLabel(r.payBasis)}</TableCell>
+                          <TableCell className="text-sm text-right tabular-nums">{fmtUSD(r.gross)}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              </>
             )}
           </CardContent>
         </Card>
