@@ -123,7 +123,11 @@ export default function StatementsTab({ resident }) {
       if (facilityFilter !== "all" && facKey !== facilityFilter) return false;
       return inRange(pmt.payment_date);
     });
-    return buildAccountStatement(fInvoices, fPayments);
+    // Default (no explicit date range) scopes to the current statement year so
+    // prior-year history doesn't inflate the statement; an explicit date range
+    // takes over and shows exactly what was picked.
+    const year = dateRange.mode === "all" ? new Date().getFullYear() : null;
+    return buildAccountStatement(fInvoices, fPayments, { year });
   }, [invoices, payments, payerFilter, facilityFilter, dateRange]);
 
   // Account label for the statement header ("Account: …").

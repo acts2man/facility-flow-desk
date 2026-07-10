@@ -3,11 +3,11 @@ import { format, parseISO } from "date-fns";
 // ---------------------------------------------------------------------------
 // Customer-facing statement display helpers (pure, no I/O, no DB writes).
 //
-// These collapse the internal bookkeeping model (voids, intercompany
-// re-applications, ICT/LLC references, stored line-item memos) down to what a
-// resident/payer should actually see on their Resident Account Statement. Used
-// by the desktop StatementsTab, the on-screen StatementLedger, the mobile
-// statement page, and the PDF generator so all four stay consistent.
+// These collapse the internal bookkeeping model (voids, reinstatements,
+// intercompany re-applications, ICT/LLC references, stored line-item memos) down
+// to what a resident/payer should actually see on their Resident Account
+// Statement. Used by the desktop StatementsTab, the on-screen StatementLedger,
+// the mobile statement page, and the PDF generator so all four stay consistent.
 // ---------------------------------------------------------------------------
 
 // Service-month label for an invoice, derived from period_start and formatted
@@ -73,50 +73,88 @@ export function isBilledInArrears(inv) {
   }
 }
 
-const VOID_TOKEN = "[VOIDED";
 // A returned / bounced / unpaid check is the ONE kind of void a customer should
 // still see (as a reversal). Every other void is an internal correction.
 const RETURNED_RE = /return|bounce|unpaid/i;
-// The void note is written as "[VOIDED <ISO-datetime> by <who>: <reason>]";
-// pull the date the check was returned out of that stamp for the statement line.
-const VOID_DATE_RE = /\[VOIDED\s+(\d{4}-\d{2}-\d{2})/i;
 
-// Date (YYYY-MM-DD) a returned check was voided, parsed from its void note.
-// null when no stamp is present.
+// The payment lifecycle is recorded as appended note markers:
+//   "[VOIDED <when> by <who>: <reason>]"      → payment voided
+//   "[Reinstated <when> by <who>: <reason>]"  → a prior void undone
+// The LAST marker in the note is the current state, and it is authoritative over
+// the is_soft_deleted flag (which can be left stale after a reinstatement — e.g.
+// an intercompany check erroneously voided during cleanup, then reinstated).
+const MARKER_RE = /\[(VOIDED|Reinstated)\b([^\]]*)\]/gi;
+
+function lastLifecycleMarker(notes) {
+  let m;
+  let last = null;
+  MARKER_RE.lastIndex = 0;
+  while ((m = MARKER_RE.exec(notes)) !== null) {
+    last = { voided: /^v/i.test(m[1]), body: m[2] || "" };
+  }
+  return last;
+}
+
+// Date (YYYY-MM-DD) a returned check was returned. Prefer an explicit MM/DD/YYYY
+// date written in the void reason (the true return date, e.g. "returned unpaid
+// (bounced) 07/06/2026"); fall back to the [VOIDED <ISO>] timestamp.
 export function returnedCheckDate(pmt) {
-  const m = String(pmt?.notes || "").match(VOID_DATE_RE);
-  return m ? m[1] : null;
+  const notes = String(pmt?.notes || "");
+  const md = notes.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (md) return `${md[3]}-${md[1].padStart(2, "0")}-${md[2].padStart(2, "0")}`;
+  const iso = notes.match(/\[VOIDED\s+(\d{4}-\d{2}-\d{2})/i);
+  return iso ? iso[1] : null;
 }
 
 // Collapse any physical check reference to a plain "Check {number}" label.
 //   - "ICT CHK1006500 1039-EH Harrison" → "Check 1006500"  (via /CHK0*(\d+)/)
-//   - "0001234" / "Check #1234"          → "Check 1234"     (strip non-digits,
-//                                                             then leading zeros)
+//   - "0001006733" / "Check #1234"       → "Check 1006733" / "Check 1234"
+//                                          (strip non-digits, then leading zeros)
+//   - a truncated/blank reference ("6686", null) falls back to an explicit
+//     "check #NNNNN" written in the notes → "Check 1006686".
 // This is purely a LABEL for one physical check. It NEVER dedupes or merges
-// rows: two distinct checks (e.g. 1006500 and 1006501) resolve to two distinct
-// labels and stay two separate lines.
+// rows: two distinct checks (1006500 vs 1006501) resolve to two distinct labels
+// and stay two separate lines.
 export function checkNumberLabel(pmt) {
   const ref = String(pmt?.reference_number || "");
   const chk = ref.match(/CHK0*(\d+)/i);
-  const digits = chk ? chk[1] : ref.replace(/\D/g, "").replace(/^0+/, "");
+  if (chk) return `Check ${chk[1]}`;
+  let digits = ref.replace(/\D/g, "").replace(/^0+/, "");
+  // A full check number here is 5+ digits; if the reference is shorter/blank
+  // (truncated or unrecorded), recover it from an explicit "check #NNNNN" note.
+  if (digits.length < 5) {
+    const m = String(pmt?.notes || "").match(/check\s*#?\s*0*(\d{5,})/i);
+    if (m) digits = m[1];
+  }
   return digits ? `Check ${digits}` : "Check";
+}
+
+// Bare digits of a payment's check number (or "") — used to key the
+// earliest-deposit-date lookup so an intercompany re-application shows the date
+// the check was received, not the internal ICT date.
+function rawCheckNumber(pmt) {
+  const m = checkNumberLabel(pmt).match(/Check (\d+)/);
+  return m ? m[1] : "";
 }
 
 // Classify a payment for the customer-facing statement.
 //   → { visible, returned, checkLabel }
-// - Internal voids (is_soft_deleted, or notes containing "[VOIDED") are HIDDEN.
-// - EXCEPT returned/bounced/unpaid checks, which stay VISIBLE as a reversal so
+// - A payment whose current lifecycle state is VOIDED is HIDDEN…
+// - …EXCEPT returned/bounced/unpaid checks, which stay VISIBLE as a reversal so
 //   the customer sees why their balance did not go down.
-// - Everything else is a normal, visible payment.
+// - A REINSTATED payment (last marker "[Reinstated …]") is active and visible,
+//   even if is_soft_deleted is still true.
 //
 // Because internal voids are hidden here, each PHYSICAL check ends up with
 // exactly one visible record — so there is no need to (and we must not) collapse
 // or merge payment rows downstream.
 export function classifyPayment(pmt) {
   const notes = pmt?.notes || "";
-  const voided = pmt?.is_soft_deleted === true || notes.includes(VOID_TOKEN);
+  const marker = lastLifecycleMarker(notes);
+  const voided = marker ? marker.voided : pmt?.is_soft_deleted === true;
   if (voided) {
-    if (RETURNED_RE.test(notes)) {
+    const reason = marker ? marker.body : notes;
+    if (RETURNED_RE.test(reason)) {
       return { visible: true, returned: true, checkLabel: checkNumberLabel(pmt) };
     }
     return { visible: false, returned: false, checkLabel: "" };
@@ -159,21 +197,45 @@ export function outstandingByMonth(invoices = [], payments = []) {
 }
 
 // Build the entire customer-facing Resident Account Statement view model from
-// raw (already filtered) invoices + payments. Pure and JSON-serialisable so the
-// desktop tables, mobile view, and PDF generator all render from ONE source.
+// raw invoices + payments. Pure and JSON-serialisable so the desktop tables,
+// mobile view, and PDF generator all render from ONE source.
+//
+// opts.year (e.g. 2026) scopes the statement to a single service year — charges
+// to invoices whose service month is in that year, and payments to those applied
+// to an in-scope invoice (unattached payments by payment_date). Pass null for
+// full history.
 //
 //   {
-//     charges:  [{ id, date, number, monthKey, description, status, amount, balance }]  // service month asc
-//     payments: [{ id, date, reference, appliedTo, appliedMonthKey, amount, returned, returnedDate }]  // applied first, returned last
+//     charges:  [{ id, date, number, monthKey, description, status, amount, balance, arrears }]  // service month asc
+//     payments: [{ id, date, checkNumber, reference, appliedTo, appliedMonthKey, amount, returned, returnedDate }]  // applied first, returned last
 //     outstanding: [{ monthKey, month, balance, note }]
 //     totals: { totalCharges, totalPaymentsApplied, balanceDue }
 //   }
-export function buildAccountStatement(invoices = [], payments = []) {
+export function buildAccountStatement(invoices = [], payments = [], opts = {}) {
+  const year = opts.year != null ? String(opts.year) : null;
+
+  const scopedInvoices = invoices.filter((inv) => year == null || serviceMonthKey(inv).startsWith(year));
   const invMap = {};
-  for (const inv of invoices) if (inv?.id != null) invMap[inv.id] = inv;
+  for (const inv of scopedInvoices) if (inv?.id != null) invMap[inv.id] = inv;
+
+  const scopedPayments = payments.filter((pmt) => {
+    if (pmt?.invoice_id != null) return !!invMap[pmt.invoice_id];
+    return year == null || String(pmt?.payment_date || "").startsWith(year);
+  });
+
+  // Earliest deposit date per physical check — across ALL scoped payments,
+  // including the hidden originals — so an intercompany re-application shows the
+  // date the check was actually received, not the internal ICT transfer date.
+  const earliestByCheck = {};
+  for (const pmt of scopedPayments) {
+    const num = rawCheckNumber(pmt);
+    const d = pmt?.payment_date || null;
+    if (!num || !d) continue;
+    if (!earliestByCheck[num] || String(d) < String(earliestByCheck[num])) earliestByCheck[num] = d;
+  }
 
   // CHARGES — every non-void invoice, sorted by service month ascending.
-  const charges = invoices
+  const charges = scopedInvoices
     .filter((inv) => inv?.status !== "void")
     .map((inv) => ({
       id: inv.id,
@@ -197,13 +259,15 @@ export function buildAccountStatement(invoices = [], payments = []) {
   // checks render as a reversal and are appended after the applied rows.
   const applied = [];
   const returned = [];
-  for (const pmt of payments) {
+  for (const pmt of scopedPayments) {
     const cls = classifyPayment(pmt);
     if (!cls.visible) continue;
     const inv = pmt?.invoice_id != null ? invMap[pmt.invoice_id] : null;
+    const num = rawCheckNumber(pmt);
     const row = {
       id: pmt.id,
-      date: pmt.payment_date || pmt.created_date || null,
+      date: (num && earliestByCheck[num]) || pmt.payment_date || pmt.created_date || null,
+      checkNumber: num,
       reference: cls.checkLabel,
       appliedTo: inv ? invoiceServiceMonth(inv) : "—",
       appliedMonthKey: inv ? serviceMonthKey(inv) : "",
@@ -213,9 +277,11 @@ export function buildAccountStatement(invoices = [], payments = []) {
     };
     (cls.returned ? returned : applied).push(row);
   }
-  const byDate = (a, b) => String(a.date || "").localeCompare(String(b.date || ""));
-  applied.sort(byDate);
-  returned.sort(byDate);
+  const sortRows = (a, b) =>
+    String(a.date || "").localeCompare(String(b.date || "")) ||
+    (Number(a.checkNumber || 0) - Number(b.checkNumber || 0));
+  applied.sort(sortRows);
+  returned.sort(sortRows);
 
   // TOTALS. Total Payments Applied excludes returned checks. Balance Due is the
   // headline: Total Charges − Total Payments Applied.
@@ -226,7 +292,7 @@ export function buildAccountStatement(invoices = [], payments = []) {
   return {
     charges,
     payments: [...applied, ...returned],
-    outstanding: outstandingByMonth(invoices, payments),
+    outstanding: outstandingByMonth(scopedInvoices, scopedPayments),
     totals: { totalCharges, totalPaymentsApplied, balanceDue },
   };
 }
