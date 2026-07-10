@@ -186,10 +186,8 @@ export default function Transactions() {
 
     const paymentRows = payments.map(pmt => {
       const resident = residentMap[pmt.resident_id];
-      const customer = customerMap[pmt.customer_id];
       const facility = facilityMap[pmt.facility_id];
       const llc = llcMap[pmt.llc_id];
-      const payer = resolveResidentPayer(pmt.resident_id);
       return {
         id: pmt.id,
         source: "payment",
@@ -197,11 +195,21 @@ export default function Transactions() {
         date: pmt.payment_date,
         resident_id: pmt.resident_id,
         customer_id: pmt.customer_id,
-        payer_alias_id: payer.payerAliasId,
+        // A payment's payer is its OWN payer_alias_id — the source of truth on
+        // the AccountingPayment row, which already matches the payer_alias_id of
+        // the invoice each payment is applied to. Do NOT inherit a single
+        // resident-level / billing-profile payer: a resident can pay under two
+        // aliases in the same month (e.g. Avis Moore — Private Pay resident's
+        // portion AND MasterCare Long-Term), and the old resolveResidentPayer()
+        // path forced every one of her payment rows into one bucket. Both the
+        // Payer column and the Payer filter read this same per-row key, so they
+        // can never disagree. Null → neutral (rendered as "—"), never forced
+        // into any payer bucket.
+        payer_alias_id: pmt.payer_alias_id || null,
         facility_id: pmt.facility_id,
         llc_id: pmt.llc_id,
         residentName: resident ? `${resident.first_name} ${resident.last_name}` : null,
-        payerName: payer.payerName || customer?.name || null,
+        payerName: aliasMap[pmt.payer_alias_id]?.alias || null,
         facilityName: facility?.name || null,
         llcName: llc?.name || null,
         reference: pmt.transaction_id,
