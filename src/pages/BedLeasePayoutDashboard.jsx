@@ -1,12 +1,13 @@
-import React, { useMemo } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useNavigate } from "react-router-dom";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, ChevronDown, ChevronRight, DollarSign, CheckCircle2 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import PageHeader from "@/components/PageHeader";
-import { mcInvoiceFilter, liveMcInvoices, sumMc, matchedMargin } from "@/lib/bedLeaseMastercare";
+import { mcInvoiceFilter, liveMcInvoices, sumMc, matchedMargin, readyToPay } from "@/lib/bedLeaseMastercare";
+import RecordPayoutModal from "@/components/bedlease/RecordPayoutModal";
 
 // USD formatter shared with BedLease / BedLeaseDetail.
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
@@ -26,11 +27,13 @@ function formatMonth(idx) {
     .toLocaleDateString("en-US", { month: "short", year: "numeric" });
 }
 
-// Home-month cell status → color precedence: all paid → green, any payable →
-// amber, otherwise (only pending_mc) → gray.
-function cellStatus(obs) {
+// Home-month cell status → color precedence: all paid → green; any unpaid
+// obligation that MasterCare has cleared → amber ("ready to pay"); otherwise
+// (unpaid, MC not cleared) → gray ("pending MasterCare"). `isCleared(o)` reuses
+// the same derivation as the Ready-to-Pay queue.
+function cellStatus(obs, isCleared) {
   if (obs.every(o => o.status === "paid")) return "paid";
-  if (obs.some(o => o.status === "payable")) return "payable";
+  if (obs.some(o => o.status !== "paid" && isCleared(o))) return "payable";
   return "pending";
 }
 const CELL_STYLE = {
@@ -113,7 +116,6 @@ export default function BedLeasePayoutDashboard() {
   // ── Payout summary cards (service_month <= current month only) ────────────
   const summary = useMemo(() => {
     let stillOwe = 0;
-    let readyNow = 0;
     let paidToDate = 0;
 
     for (const o of obligations) {
@@ -122,10 +124,9 @@ export default function BedLeasePayoutDashboard() {
       const amt = Number(o.amount_owed) || 0;
 
       if (o.status === "paid") paidToDate += amt;
-      else if (o.status === "payable") { readyNow += amt; stillOwe += amt; }
-      else if (o.status === "pending_mc") stillOwe += amt;
+      else stillOwe += amt; // pending_mc or payable — anything not yet paid to the home
     }
-    return { stillOwe, readyNow, paidToDate };
+    return { stillOwe, paidToDate };
   }, [obligations, currentMonthIdx]);
 
   // Matched MasterCare margin: INNER-join MC invoices and payout obligations on
@@ -137,6 +138,52 @@ export default function BedLeasePayoutDashboard() {
     () => matchedMargin(liveMcInvoicesRows, obligations),
     [liveMcInvoicesRows, obligations],
   );
+
+  // ── Ready to Pay (derived live) ───────────────────────────────────────────
+  // Unpaid obligations whose (resident_id, service_month) MasterCare has fully
+  // paid us for. clearedKeys is reused by the grid so cell colors match the queue.
+  const ready = useMemo(
+    () => readyToPay(liveMcInvoicesRows, obligations, (fid) => homeForFacilityId(fid).name),
+    [liveMcInvoicesRows, obligations, homeForFacilityId],
+  );
+
+  // Resolve every obligation resident id (incl. moved-out) to a real name — for
+  // the queue rows and the Record Payout modal's dropdown. Never show a raw id.
+  const obligationResidentIds = useMemo(
+    () => [...new Set(obligations.map(o => o.resident_id).filter(Boolean))],
+    [obligations],
+  );
+  const { data: obligationResidents = [] } = useQuery({
+    queryKey: ["bl-payout-dash-obligation-residents", obligationResidentIds],
+    queryFn: () => base44.entities.Resident.filter({ id: { $in: obligationResidentIds } }),
+    enabled: obligationResidentIds.length > 0,
+  });
+  const residentNameById = useMemo(() => {
+    const m = {};
+    for (const r of obligationResidents) m[r.id] = `${r.first_name || ""} ${r.last_name || ""}`.trim();
+    return m;
+  }, [obligationResidents]);
+  const residentNameFor = useCallback(
+    (rid) => residentNameById[rid] || (rid ? `Resident ${String(rid).slice(0, 8)}` : "—"),
+    [residentNameById],
+  );
+
+  const [expandedHomes, setExpandedHomes] = useState({});
+  const toggleHome = (fid) => setExpandedHomes(prev => ({ ...prev, [fid]: !prev[fid] }));
+
+  // Record Payout modal context (opened from a queue home row).
+  const [payoutCtx, setPayoutCtx] = useState(null);
+  const openRecordPayout = (home) => {
+    const residentIds = [...new Set(home.residentMonths.map(rm => rm.resident_id))];
+    const single = residentIds.length === 1;
+    setPayoutCtx({
+      facilityId: home.facility_id,
+      homeName: home.home,
+      obligations: obligations.filter(o => o.facility_id === home.facility_id),
+      initialResidentId: single ? residentIds[0] : "",
+      initialSelectedIds: single ? home.residentMonths.map(rm => rm.obligation_id) : [],
+    });
+  };
 
   // ── Grid: one row per home, one column per month (earliest → current) ─────
   const grid = useMemo(() => {
@@ -164,6 +211,7 @@ export default function BedLeasePayoutDashboard() {
     const months = [];
     for (let i = minIdx; i <= currentMonthIdx; i++) months.push(i);
 
+    const isCleared = (o) => ready.clearedKeys.has(`${o.resident_id}|${monthIndex(o.service_month)}`);
     const rows = [...homes.values()]
       .map(h => ({
         fid: h.fid,
@@ -173,13 +221,13 @@ export default function BedLeasePayoutDashboard() {
           const obs = h.cells.get(idx);
           if (!obs || obs.length === 0) return null;
           const total = obs.reduce((s, o) => s + (Number(o.amount_owed) || 0), 0);
-          return { total, status: cellStatus(obs) };
+          return { total, status: cellStatus(obs, isCleared) };
         }),
       }))
       .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
 
     return { months, rows };
-  }, [obligations, currentMonthIdx, homeForFacilityId]);
+  }, [obligations, currentMonthIdx, homeForFacilityId, ready]);
 
   const backButton = (
     <Button size="sm" variant="outline" onClick={() => navigate("/bed-lease")}>
@@ -208,8 +256,8 @@ export default function BedLeasePayoutDashboard() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 mb-3">
         <SummaryCard label="Still owe" value={usd.format(summary.stillOwe)} color="text-red-600"
           subtitle="Pending MasterCare + payable" />
-        <SummaryCard label="Ready to pay now" value={usd.format(summary.readyNow)} color="text-amber-600"
-          subtitle="Payable obligations" />
+        <SummaryCard label="Ready to pay now" value={usd.format(ready.grandTotal)} color="text-amber-600"
+          subtitle="MC-cleared, unpaid to home" />
         <SummaryCard label="Paid to date" value={usd.format(summary.paidToDate)} color="text-emerald-600"
           subtitle="Obligations marked paid" />
       </div>
@@ -226,6 +274,67 @@ export default function BedLeasePayoutDashboard() {
           color={matched.margin >= 0 ? "text-blue-600" : "text-red-600"}
           subtitle={`${matched.marginPct.toFixed(1)}% · ${matched.matchedMonths} matched resident-months`} />
       </div>
+
+      {/* Ready to Pay queue — obligations MasterCare has cleared but we haven't paid. */}
+      <Card className="mb-4">
+        <CardContent className="p-0">
+          <div className="flex items-center justify-between gap-3 px-4 py-3 border-b">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-amber-600" />
+              <p className="text-sm font-semibold">Ready to Pay</p>
+            </div>
+            <span className="text-sm font-semibold text-amber-700">{usd.format(ready.grandTotal)}</span>
+          </div>
+
+          {ready.homes.length === 0 ? (
+            <p className="text-sm text-muted-foreground p-6 text-center">
+              Nothing ready to pay — you're current. 🎉
+            </p>
+          ) : (
+            <div className="divide-y">
+              {ready.homes.map(home => {
+                const open = !!expandedHomes[home.facility_id];
+                return (
+                  <div key={home.facility_id ?? "unknown"}>
+                    <div className="flex items-center gap-3 px-4 py-3">
+                      <button
+                        onClick={() => toggleHome(home.facility_id)}
+                        className="flex items-center gap-2 min-w-0 flex-1 text-left hover:text-primary transition-colors"
+                      >
+                        {open ? <ChevronDown className="w-4 h-4 shrink-0" /> : <ChevronRight className="w-4 h-4 shrink-0" />}
+                        <span className="text-sm font-medium truncate">{home.home}</span>
+                        <span className="text-xs text-muted-foreground shrink-0">
+                          ({home.residentMonths.length} month{home.residentMonths.length === 1 ? "" : "s"})
+                        </span>
+                      </button>
+                      <span className="text-sm font-semibold shrink-0">{usd.format(home.totalReady)}</span>
+                      <Button size="sm" onClick={() => openRecordPayout(home)}>
+                        <DollarSign className="w-3.5 h-3.5 mr-1" /> Record Payout
+                      </Button>
+                    </div>
+                    {open && (
+                      <div className="px-4 pb-3 pl-10">
+                        <div className="rounded-md border divide-y">
+                          {home.residentMonths
+                            .slice()
+                            .sort((a, b) => (monthIndex(a.service_month) ?? 0) - (monthIndex(b.service_month) ?? 0))
+                            .map(rm => (
+                              <div key={rm.obligation_id} className="flex items-center justify-between gap-3 px-3 py-1.5 text-sm">
+                                <span className="min-w-0 truncate">{residentNameFor(rm.resident_id)}</span>
+                                <span className="text-xs text-muted-foreground shrink-0">{formatMonth(monthIndex(rm.service_month))}</span>
+                                <span className="font-medium shrink-0">{usd.format(Number(rm.amount_owed) || 0)}</span>
+                              </div>
+                            ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       {/* Per-home × per-month payout grid. */}
       <Card>
@@ -305,6 +414,18 @@ export default function BedLeasePayoutDashboard() {
           <span className={`inline-block w-3 h-3 rounded border ${CELL_STYLE.pending}`} /> Pending MasterCare
         </span>
       </div>
+
+      {payoutCtx && (
+        <RecordPayoutModal
+          facilityId={payoutCtx.facilityId}
+          homeName={payoutCtx.homeName}
+          obligations={payoutCtx.obligations}
+          residentNameFor={residentNameFor}
+          initialResidentId={payoutCtx.initialResidentId}
+          initialSelectedIds={payoutCtx.initialSelectedIds}
+          onClose={() => setPayoutCtx(null)}
+        />
+      )}
     </div>
   );
 }

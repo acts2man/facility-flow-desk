@@ -37,12 +37,20 @@ function todayStr() {
 // Record a payout to a bed-lease home. One resident per submission; multiple
 // months are fine (e.g. an advance covering May + June). Every write goes
 // through the record_bed_lease_payout RPC — no direct table writes here.
-export default function RecordPayoutModal({ facilityId, homeName, obligations, residentNameFor, onClose }) {
+export default function RecordPayoutModal({
+  facilityId,
+  homeName,
+  obligations,
+  residentNameFor,
+  initialResidentId = "",
+  initialSelectedIds = [],
+  onClose,
+}) {
   const qc = useQueryClient();
   const { toast } = useToast();
 
-  const [residentId, setResidentId] = useState("");
-  const [selectedIds, setSelectedIds] = useState([]);
+  const [residentId, setResidentId] = useState(initialResidentId || "");
+  const [selectedIds, setSelectedIds] = useState(initialSelectedIds || []);
   const [amount, setAmount] = useState("");
   const [amountEdited, setAmountEdited] = useState(false);
   const [sendDate, setSendDate] = useState(() => todayStr());

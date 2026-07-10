@@ -164,3 +164,75 @@ export function matchedMargin(invoices, obligations) {
   const marginPct = mcBilled ? (margin / mcBilled) * 100 : 0;
   return { mcBilled, payoutOwed, margin, marginPct, matchedMonths };
 }
+
+// Ready-to-pay queue — derived live, no stored status or trigger.
+//
+// A resident-month is "MC-cleared" when MasterCare has FULLY paid us for it:
+// across that (resident_id, month-of-period_start)'s MC invoices,
+//   SUM(balance) === 0  AND  SUM(amount_paid) > 0.
+// An obligation is READY TO PAY when it is not yet paid to the home
+// (status !== 'paid') AND its (resident_id, service_month) is MC-cleared.
+//
+// `homeName(facility_id)` (optional) maps a facility_id to a display name; it
+// falls back to the raw id when omitted.
+//
+// Returns:
+//   {
+//     homes: [ { facility_id, home, residentMonths: [
+//                 { resident_id, service_month, amount_owed, obligation_id } ],
+//               totalReady } ],           // sorted by home name
+//     grandTotal,                          // sum of every ready obligation
+//     clearedKeys,                         // Set<`${resident_id}|${monthIdx}`>
+//   }
+// clearedKeys is exposed so the caller (the grid) colors cells from the SAME
+// derivation the queue uses, keeping the two consistent.
+export function readyToPay(invoices, obligations, homeName) {
+  // Aggregate MC paid/balance per (resident_id, month).
+  const agg = new Map();
+  for (const inv of invoices || []) {
+    if (inv?.resident_id == null) continue;
+    const idx = monthOfDate(inv?.period_start);
+    if (idx == null) continue;
+    const k = `${inv.resident_id}|${idx}`;
+    const a = agg.get(k) || { paid: 0, balance: 0 };
+    a.paid += Number(inv?.amount_paid) || 0;
+    a.balance += Number(inv?.balance) || 0;
+    agg.set(k, a);
+  }
+  const clearedKeys = new Set();
+  for (const [k, a] of agg) {
+    if (a.balance === 0 && a.paid > 0) clearedKeys.add(k);
+  }
+
+  const byFacility = new Map();
+  let grandTotal = 0;
+  for (const o of obligations || []) {
+    if (!o || o.status === "paid" || o.resident_id == null) continue;
+    const idx = monthOfDate(o?.service_month);
+    if (idx == null) continue;
+    if (!clearedKeys.has(`${o.resident_id}|${idx}`)) continue;
+
+    const fid = o.facility_id ?? null;
+    const amt = Number(o.amount_owed) || 0;
+    const g = byFacility.get(fid) || {
+      facility_id: fid,
+      home: homeName ? homeName(fid) : (fid ?? "Unknown home"),
+      residentMonths: [],
+      totalReady: 0,
+    };
+    g.residentMonths.push({
+      resident_id: o.resident_id,
+      service_month: o.service_month,
+      amount_owed: amt,
+      obligation_id: o.id,
+    });
+    g.totalReady += amt;
+    byFacility.set(fid, g);
+    grandTotal += amt;
+  }
+
+  const homes = [...byFacility.values()].sort((a, b) =>
+    String(a.home || "").localeCompare(String(b.home || "")),
+  );
+  return { homes, grandTotal, clearedKeys };
+}

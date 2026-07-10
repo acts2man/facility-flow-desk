@@ -7,6 +7,7 @@ import {
   sumMc,
   mcByMonth,
   matchedMargin,
+  readyToPay,
 } from "@/lib/bedLeaseMastercare";
 
 // Mirror of the pages' monthIndex: collapse a date to year*12+month from the
@@ -168,5 +169,78 @@ describe("matchedMargin — INNER join MC invoices × payout obligations on (res
     expect(r.mcBilled).toBe(3000);
     expect(r.payoutOwed).toBe(2000);
     expect(r.matchedMonths).toBe(1);
+  });
+});
+
+describe("readyToPay — MC-cleared AND not yet paid to home", () => {
+  // A resident-month is MC-cleared when SUM(balance)===0 AND SUM(amount_paid)>0.
+  const cleared = { resident_id: "r1", period_start: "2026-03-01", amount_paid: 6000, balance: 0 };
+
+  it("(a) surfaces a cleared + unpaid obligation", () => {
+    const invoices = [cleared];
+    const obligations = [
+      { id: "o1", facility_id: "f1", resident_id: "r1", service_month: "2026-03-01", amount_owed: 4200, status: "pending_mc" },
+    ];
+    const r = readyToPay(invoices, obligations, (fid) => (fid === "f1" ? "Sunrise Villa" : fid));
+    expect(r.grandTotal).toBe(4200);
+    expect(r.homes).toHaveLength(1);
+    expect(r.homes[0]).toMatchObject({ facility_id: "f1", home: "Sunrise Villa", totalReady: 4200 });
+    expect(r.homes[0].residentMonths).toEqual([
+      { resident_id: "r1", service_month: "2026-03-01", amount_owed: 4200, obligation_id: "o1" },
+    ]);
+    expect(r.clearedKeys.has(`r1|${monthIndex("2026-03-01")}`)).toBe(true);
+  });
+
+  it("(b) excludes an unpaid month MasterCare has NOT paid (balance > 0, no payment)", () => {
+    const invoices = [{ resident_id: "r1", period_start: "2026-03-01", amount_paid: 0, balance: 6000 }];
+    const obligations = [
+      { id: "o1", facility_id: "f1", resident_id: "r1", service_month: "2026-03-01", amount_owed: 4200, status: "pending_mc" },
+    ];
+    const r = readyToPay(invoices, obligations);
+    expect(r.grandTotal).toBe(0);
+    expect(r.homes).toHaveLength(0);
+  });
+
+  it("(c) excludes an obligation already paid to the home", () => {
+    const invoices = [cleared];
+    const obligations = [
+      { id: "o1", facility_id: "f1", resident_id: "r1", service_month: "2026-03-01", amount_owed: 4200, status: "paid" },
+    ];
+    const r = readyToPay(invoices, obligations);
+    expect(r.grandTotal).toBe(0);
+    expect(r.homes).toHaveLength(0);
+  });
+
+  it("(d) excludes a partially-paid MC month (amount_paid > 0 but balance > 0)", () => {
+    const invoices = [{ resident_id: "r1", period_start: "2026-03-01", amount_paid: 3000, balance: 3000 }];
+    const obligations = [
+      { id: "o1", facility_id: "f1", resident_id: "r1", service_month: "2026-03-01", amount_owed: 4200, status: "pending_mc" },
+    ];
+    const r = readyToPay(invoices, obligations);
+    expect(r.grandTotal).toBe(0);
+    expect(r.clearedKeys.size).toBe(0);
+  });
+
+  it("(e) groups by facility and totals per home + grand total", () => {
+    // Two invoices in the SAME resident-month sum to a zero balance → cleared.
+    const invoices = [
+      { resident_id: "r1", period_start: "2026-03-01", amount_paid: 3000, balance: 3000 },
+      { resident_id: "r1", period_start: "2026-03-20", amount_paid: 3000, balance: -3000 },
+      { resident_id: "r2", period_start: "2026-04-01", amount_paid: 5000, balance: 0 },
+      { resident_id: "r3", period_start: "2026-04-01", amount_paid: 2000, balance: 0 },
+    ];
+    const obligations = [
+      { id: "o1", facility_id: "f1", resident_id: "r1", service_month: "2026-03-01", amount_owed: 4200, status: "pending_mc" },
+      { id: "o2", facility_id: "f1", resident_id: "r2", service_month: "2026-04-01", amount_owed: 3500, status: "payable" },
+      { id: "o3", facility_id: "f2", resident_id: "r3", service_month: "2026-04-01", amount_owed: 1500, status: "pending_mc" },
+    ];
+    const r = readyToPay(invoices, obligations, (fid) => fid.toUpperCase());
+    expect(r.grandTotal).toBe(9200);
+    expect(r.homes.map(h => h.facility_id)).toEqual(["f1", "f2"]); // sorted by home name F1 < F2
+    const f1 = r.homes.find(h => h.facility_id === "f1");
+    expect(f1.totalReady).toBe(7700);
+    expect(f1.residentMonths).toHaveLength(2);
+    const f2 = r.homes.find(h => h.facility_id === "f2");
+    expect(f2.totalReady).toBe(1500);
   });
 });
