@@ -294,3 +294,22 @@
 .ssc-sched-v7 .sug.cur{box-shadow:inset 0 0 0 1.5px var(--teal)}
 .ssc-sched-v7 .sug.unlink{border-bottom:1px solid var(--line-2);border-radius:11px 11px 0 0;margin-bottom:2px}
 .ssc-sched-v7 .mday.nodata{opacity:.6}
+
+/* ============================================================================
+   SSC Care Scheduler (v7) — assignment-writes additions (PR 3).
+   Per-card remove (×), the subtle over-staff "+ add" slot, the editor scope
+   toggle, and the free-text add row. All scoped under .ssc-sched-v7.
+   ============================================================================ */
+.ssc-sched-v7 .rmbtn{flex-shrink:0;margin-left:4px;font-size:13px;line-height:1;color:var(--ink-3);cursor:pointer;opacity:0;transition:.14s;padding:0 3px;border-radius:6px}
+.ssc-sched-v7 .chip:hover .rmbtn,.ssc-sched-v7 .crow:hover .rmbtn{opacity:1}
+.ssc-sched-v7 .rmbtn:hover{color:var(--clash);background:var(--clash-bg)}
+.ssc-sched-v7 .crow .rmbtn{opacity:0}
+.ssc-sched-v7 .chip .editbtn{margin-left:auto}
+.ssc-sched-v7 .slot.addmore,.ssc-sched-v7 .dslot.addmore{border-style:dotted;border-color:var(--line);color:var(--ink-3);background:transparent}
+.ssc-sched-v7 .slot.addmore:hover,.ssc-sched-v7 .dslot.addmore:hover{border-color:var(--teal);color:var(--teal);filter:none}
+.ssc-sched-v7 .editscope{display:flex;gap:6px;margin:0 0 10px}
+.ssc-sched-v7 .editscope button{flex:1;border:1px solid var(--line);background:var(--panel);color:var(--ink-2);font:inherit;font-size:11px;font-weight:700;padding:7px 8px;border-radius:10px;cursor:pointer;transition:.14s;line-height:1.2}
+.ssc-sched-v7 .editscope button:hover{border-color:var(--teal)}
+.ssc-sched-v7 .editscope button.on{background:linear-gradient(140deg,var(--teal),var(--teal-2));color:var(--teal-ink);border-color:transparent}
+.ssc-sched-v7 .sug.freetext{border:1px dashed var(--line);border-radius:11px}
+.ssc-sched-v7 .sug.freetext .why{color:var(--gold)}
