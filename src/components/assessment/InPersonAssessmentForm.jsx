@@ -34,7 +34,7 @@ const PAYER_OPTIONS = ["MasterCare_NFT", "MasterCare_Recup", "MediCal", "Kaiser"
 const TAB_FIELDS = [
   ["weight_lbs", "height", "ssn", "responsible_hospital", "aps_involvement", "dnr_status", "dnr_form_on_file", "religious_preference", "primary_language", "interpreter_needed", "payee_name", "payee_phone", "payee_email"],
   ["hospital_treatment_for", "hospitalizations_6mo", "recent_hospitalizations", "previous_living_situation", "prior_contact_person", "cannot_return_reason"],
-  ["ambulatory_status", "transfer_ability", "fall_history", "fall_count", "fall_circumstances", "fall_risk", "grip_strength", "skin_integrity", "adl_bathing", "adl_dressing", "adl_grooming", "adl_toileting", "adl_eating", "adl_meal_prep", "adl_medication_mgmt", "adl_continence", "adl_continence_type"],
+  ["ambulatory_status", "transfer_ability", "fall_history", "fall_count", "fall_circumstances", "grip_strength", "skin_integrity", "adl_bathing", "adl_dressing", "adl_grooming", "adl_toileting", "adl_eating", "adl_meal_prep", "adl_medication_mgmt", "adl_continence", "adl_continence_type"],
   ["cognitive_status", "cognition_diagnosis", "short_term_memory", "long_term_memory", "communication_ability", "orientation_person", "orientation_place", "orientation_time", "orientation_situation"],
   ["current_diagnoses", "medications_list", "medical_allergies", "physician_name", "physician_phone", "pcp_established_duration", "next_appointment_details", "chca_referral", "other_providers", "other_upcoming_appointments"],
   ["mental_health_history", "mental_health_diagnosis", "suicidal_ideation", "suicidal_attempts", "psych_most_recent_episode", "suicide_risk", "psych_behaviors_symptoms", "psych_meds_prescribed", "psych_prn_medications", "mental_health_agency_linked", "mental_health_agency_name", "psychiatrist_name", "psychiatrist_phone", "case_manager_name", "case_manager_phone", "psych_next_appointment", "emotional_status", "elopement_risk", "behavior_wandering", "behavior_aggression_verbal", "behavior_aggression_physical", "behavior_other"],
@@ -114,7 +114,7 @@ const emptyForm = {
   previous_living_situation: "", prior_contact_person: "", cannot_return_reason: "",
   // Mobility, transfer & ADLs
   ambulatory_status: "", transfer_ability: "", fall_history: "", fall_count: "", fall_circumstances: "",
-  fall_risk: "", grip_strength: "", skin_integrity: "",
+  grip_strength: "", skin_integrity: "",
   adl_bathing: "", adl_dressing: "", adl_grooming: "", adl_toileting: "", adl_eating: "",
   adl_meal_prep: "", adl_medication_mgmt: "", adl_continence: "", adl_continence_type: "",
   // Cognition
@@ -466,7 +466,6 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
                 </div>
                 {Plain({ label: "Fall count", field: "fall_count", type: "number" })}
                 {T({ label: "Fall circumstances", field: "fall_circumstances" })}
-                {Chips({ label: "Fall risk", field: "fall_risk", options: RISK_OPTIONS })}
                 {Chips({ label: "Grip strength", field: "grip_strength", options: ["Normal", "Reduced", "Significantly impaired"] })}
                 {Chips({ label: "Skin integrity", field: "skin_integrity", options: ["Intact", "Minor breakdown", "Active wounds"] })}
               </SectionCard>
