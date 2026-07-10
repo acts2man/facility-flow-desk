@@ -2,13 +2,14 @@ import React, { useCallback, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
-import { ArrowLeft, Building2, MapPin, Phone, User, Mail, FileText, BadgeCheck, Users, Receipt, DollarSign, ChevronDown, ChevronRight, Download, Printer } from "lucide-react";
+import { ArrowLeft, Building2, MapPin, Phone, User, Mail, FileText, BadgeCheck, Users, Receipt, DollarSign, ChevronDown, ChevronRight, Download, Printer, Repeat } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { mcInvoiceFilter, liveMcInvoices, sumMc, mcByMonth, mcByResidentMonth, matchedMargin } from "@/lib/bedLeaseMastercare";
 import { ledgerToCsv, ledgerFilename, ledgerPrintHtml } from "@/lib/bedLeaseLedger";
 import RecordPayoutModal from "@/components/bedlease/RecordPayoutModal";
+import WrapResidentModal from "@/components/bedlease/WrapResidentModal";
 
 // Mirror the outreach_status badge colors used on the Bed Lease list page.
 const STATUS_COLORS = {
@@ -151,6 +152,18 @@ export default function BedLeaseDetail() {
   });
 
   const activeRates = useMemo(() => payoutRates.filter(r => r.status === "active"), [payoutRates]);
+  // Residents with a recup rate we can convert to wrapped — flat_recup segments
+  // that are still active or have ended (at their 90-day expiry). Drives the
+  // per-resident "Mark as Wrapped" button.
+  const recupResidentIds = useMemo(() => {
+    const s = new Set();
+    for (const r of payoutRates) {
+      if (r.payout_model === "flat_recup" && (r.status === "active" || r.status === "ended")) {
+        s.add(r.resident_id);
+      }
+    }
+    return s;
+  }, [payoutRates]);
   const monthlyOwed = useMemo(
     () => activeRates.reduce((s, r) => s + (Number(r.monthly_payout) || 0), 0),
     [activeRates],
@@ -281,6 +294,8 @@ export default function BedLeaseDetail() {
   );
 
   const [recordOpen, setRecordOpen] = useState(false);
+  // Resident being wrapped ({ id, name }), or null when the modal is closed.
+  const [wrapResident, setWrapResident] = useState(null);
 
   // Payment lookup (obligation.payout_payment_id → payment) and per-resident-month
   // MC billed/paid, so each ledger row can carry its linked check + MC figures.
@@ -523,6 +538,17 @@ export default function BedLeaseDetail() {
                           <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-red-100 text-red-700">Expired</span>
                         )}
                       </div>
+                      {recupResidentIds.has(r.id) && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs"
+                          onClick={() => setWrapResident({ id: r.id, name: `${r.first_name || ""} ${r.last_name || ""}`.trim() })}
+                          title="Convert this recup resident to a wrapped payout"
+                        >
+                          <Repeat className="w-3.5 h-3.5 mr-1" /> Mark as Wrapped
+                        </Button>
+                      )}
                       <Link
                         to={`/residents/${r.id}`}
                         className="text-xs text-primary hover:underline flex items-center gap-1 whitespace-nowrap"
@@ -788,6 +814,15 @@ export default function BedLeaseDetail() {
           obligations={obligations}
           residentNameFor={residentDisplayName}
           onClose={() => setRecordOpen(false)}
+        />
+      )}
+
+      {wrapResident && (
+        <WrapResidentModal
+          facilityId={residentFacilityId}
+          homeName={cleanHomeName}
+          resident={wrapResident}
+          onClose={() => setWrapResident(null)}
         />
       )}
     </div>
