@@ -2,7 +2,7 @@ import React, { useCallback, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
-import { ArrowLeft, Building2, MapPin, Phone, User, Mail, FileText, BadgeCheck, Users, Receipt, DollarSign, ChevronDown, ChevronRight, Download, Printer, Repeat } from "lucide-react";
+import { ArrowLeft, Building2, MapPin, Phone, User, Mail, FileText, BadgeCheck, Users, Receipt, DollarSign, ChevronDown, ChevronRight, Download, Printer, Repeat, UserPlus } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -10,6 +10,7 @@ import { mcInvoiceFilter, liveMcInvoices, sumMc, mcByMonth, mcByResidentMonth, m
 import { ledgerToCsv, ledgerFilename, ledgerPrintHtml } from "@/lib/bedLeaseLedger";
 import RecordPayoutModal from "@/components/bedlease/RecordPayoutModal";
 import WrapResidentModal from "@/components/bedlease/WrapResidentModal";
+import PlacementModal from "@/components/bedlease/PlacementModal";
 
 // Mirror the outreach_status badge colors used on the Bed Lease list page.
 const STATUS_COLORS = {
@@ -164,6 +165,12 @@ export default function BedLeaseDetail() {
     }
     return s;
   }, [payoutRates]);
+  // Resident ids that already carry an active bed-lease payout rate — excluded
+  // from the "Add Resident" placement dropdown so we never double-place.
+  const activeRateResidentIds = useMemo(
+    () => new Set(activeRates.map(r => r.resident_id)),
+    [activeRates],
+  );
   const monthlyOwed = useMemo(
     () => activeRates.reduce((s, r) => s + (Number(r.monthly_payout) || 0), 0),
     [activeRates],
@@ -294,8 +301,20 @@ export default function BedLeaseDetail() {
   );
 
   const [recordOpen, setRecordOpen] = useState(false);
+  const [placementOpen, setPlacementOpen] = useState(false);
   // Resident being wrapped ({ id, name }), or null when the modal is closed.
   const [wrapResident, setWrapResident] = useState(null);
+
+  // Current residents at this home without an active bed-lease rate — the
+  // eligible placements for the "Add Resident" modal, named and sorted.
+  const placementResidentOptions = useMemo(
+    () =>
+      residents
+        .filter(r => !activeRateResidentIds.has(r.id))
+        .map(r => ({ id: r.id, name: `${r.first_name || ""} ${r.last_name || ""}`.trim() || `Resident ${String(r.id).slice(0, 8)}` }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [residents, activeRateResidentIds],
+  );
 
   // Payment lookup (obligation.payout_payment_id → payment) and per-resident-month
   // MC billed/paid, so each ledger row can carry its linked check + MC figures.
@@ -436,6 +455,14 @@ export default function BedLeaseDetail() {
               )}
             </div>
             <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                onClick={() => setPlacementOpen(true)}
+                disabled={!residentFacilityId}
+                title="Place a resident at this home with a bed-lease rate"
+              >
+                <UserPlus className="w-3.5 h-3.5 mr-1" /> Add Resident
+              </Button>
               <Button
                 size="sm"
                 onClick={() => setRecordOpen(true)}
@@ -814,6 +841,15 @@ export default function BedLeaseDetail() {
           obligations={obligations}
           residentNameFor={residentDisplayName}
           onClose={() => setRecordOpen(false)}
+        />
+      )}
+
+      {placementOpen && (
+        <PlacementModal
+          facilityId={residentFacilityId}
+          homeName={cleanHomeName}
+          residents={placementResidentOptions}
+          onClose={() => setPlacementOpen(false)}
         />
       )}
 
