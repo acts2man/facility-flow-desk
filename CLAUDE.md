@@ -3,27 +3,38 @@
 
 ---
 
-## 0. READ FIRST — Base44 Platform Reference
+## 0. READ FIRST — Current Platform (Supabase + Lovable)
 
-**Authoritative platform reference:** [`docs/BASE44_PLATFORM_GUIDE.md`](docs/BASE44_PLATFORM_GUIDE.md). Read this before any bulk operation, schema change, or destructive function call.
+> **⚠️ Base44 is RETIRED.** This app no longer runs on Base44. The live backend is **Supabase**, and the app is built/deployed through **Lovable**. All Base44-specific text below and in `docs/BASE44_PLATFORM_GUIDE.md` is **historical context only** — do NOT follow it as current instructions. It is kept for archaeology (old incidents, migration provenance), not operation.
 
-Three rules dominate everything below:
+**Current stack in one line:** React + Tailwind + shadcn/ui frontend, data layer on **Supabase (Postgres)**, edited and deployed via **Lovable**.
 
-1. **Schemas live in Base44's internal database, not in this repo.** Two deployment paths exist:
-   - **Base44 AI `write_file` tool** — proven. Address by path `entities/EntityName.json` (Base44's metadata convention); the AI updates the internal record directly and the change is live immediately.
-   - **GitHub commit to `entities/EntityName.json` at repo root** — per Base44, a two-way sync should propagate this to the platform. **Unverified for this app** — no `entities/` directory has ever existed in our git history. Phase 1a (Vendor + CheckRegister) will be the first real test. If schemas don't appear in Base44 after a merge, fall back to the AI `write_file` path. See FU-28.
-2. **The `base44/entities/*.jsonc` files are dead documentation.** Neither read by Base44 nor part of any sync. Every JSONC schema edit committed there since project inception has been ignored. Fate of the 115+ dead JSONC files is tracked as FU-24 in `docs/followups.md`.
-3. **Base44 has three data environments:**
-   - **Production** — `environment: null`, persistent (30-day soft-delete recovery), where every app-UI action and every running automation lands.
-   - **Test** — separate persistent DB, enabled via Dashboard → Settings → Test Data toggle.
-   - **Dev shard** — **ephemeral**, destroyed at session end. Where Base44 AI lands data when `data_env="dev"` is passed. **Never use for data you intend to keep.** (See FU-23 and the May 14 2026 incident log in the platform guide.)
+Rules that apply today:
 
-**Before any bulk operation or destructive action**, consult `docs/BASE44_PLATFORM_GUIDE.md`. Verify Production by reading any record and confirming `environment: null`. Dry-run destructive functions first. CSV-export the affected entities before mutating.
+1. **The data layer is Supabase.** All entity reads/writes go through [`src/api/supabaseEntities.js`](src/api/supabaseEntities.js), which wraps the Supabase client. Tables are Postgres tables (snake_case, e.g. `accounting_payment`, `accounting_invoice`).
+2. **`@/api/base44Client` is a LEGACY ALIAS.** The import name is historical — it now points at the **Supabase** client, not Base44. `base44.entities.*` calls in the codebase resolve to Supabase reads/writes. Treat the `base44` name purely as an alias; the backend is Supabase.
+3. **There is no separate "internal schema database."** Schemas are Postgres — managed in Supabase (migrations / the Supabase dashboard), not via a Base44 `write_file` tool or an `entities/*.json` sync. The `base44/entities/*.jsonc` files remain **dead documentation** (never read by anything; retained only for reference).
+4. **Deployment is via Lovable — merge ≠ live.** See **Section 11**. Merging a PR to `main` does not update the live site by itself; Lovable syncs the commit and rebuilds, and the site goes live only on **Publish/Update in Lovable**.
+
+**Before any bulk operation or destructive action:** back up first (CSV/SQL export of the affected Supabase tables), dry-run any destructive function, and confirm you are pointed at the intended Supabase project/environment before mutating.
 
 **Before any work on payments, vendors, CheckRegister, staff payouts, or 1099 reporting, read [`docs/PAYMENT_1099_ARCHITECTURE.md`](docs/PAYMENT_1099_ARCHITECTURE.md).** It defines the single source of truth (the sacred quad on payment records) and the non-negotiable rules. **Do not add stored derived totals.**
 
-**Conversational rule for every Base44 AI session:**
-> "This session is read-only for Production. Any write you want to make must be explicitly confirmed by me first."
+**Conversational rule for every working session:**
+> "This session is read-only for the live Supabase data. Any write you want to make must be explicitly confirmed by me first."
+
+<details>
+<summary><strong>Historical (RETIRED) — Base44 platform reference</strong></summary>
+
+The following described the retired Base44 backend. Kept for historical context; **not current guidance.**
+
+- **Authoritative platform reference (historical):** `docs/BASE44_PLATFORM_GUIDE.md`.
+- Schemas lived in Base44's internal database, deployed via the Base44 AI `write_file` tool (`entities/EntityName.json`) or an unverified GitHub two-way sync (see FU-28).
+- The `base44/entities/*.jsonc` files were dead documentation even then (FU-24).
+- Base44 had three data environments — Production (`environment: null`), a separate persistent Test DB, and an ephemeral Dev shard (`data_env="dev"`). See FU-23 and the May 14 2026 incident log in the platform guide.
+- The old rule was to verify Production by reading any record and confirming `environment: null`. This no longer applies — data now lives in Supabase Postgres.
+
+</details>
 
 ---
 
@@ -31,10 +42,10 @@ Three rules dominate everything below:
 
 A **Senior Care / RCFE (Residential Care Facility for the Elderly) Operations & Finance CRM** built for a multi-facility, multi-LLC senior care organization operating in California. It manages the full business lifecycle: prospect intake → clinical assessment → resident placement → daily care operations → workforce management → multi-entity billing → AR/collections → executive reporting.
 
-**Platform:** Base44 (React + Tailwind CSS + shadcn/ui + Deno serverless backend functions)
+**Platform:** Lovable (build/deploy) + Supabase (Postgres data layer) — React + Tailwind CSS + shadcn/ui frontend. _(Retired: Base44 + Deno serverless backend functions.)_
 **Domain:** https://sacseniorcarecrm.com
-**GitHub Repo:** sac-senior-care-crm-v2
-**External Services:** Supabase (file storage), Telnyx (IVR phone), Resend (inbound email), Pingram (SMS/email), Base44 LLM
+**GitHub Repo:** acts2man/facility-flow-desk _(historical name: sac-senior-care-crm-v2)_
+**External Services:** Supabase (Postgres database + file storage), Telnyx (IVR phone), Resend (inbound email), Pingram (SMS/email)
 **Data Model:** 100+ entities, 80+ pages, 90+ backend functions
 
 ---
@@ -144,21 +155,22 @@ If a fix cannot be fully verified (e.g. no network to run tests), say so explici
 
 ```
 Frontend:  React + Tailwind CSS + shadcn/ui + Framer Motion + TanStack React Query + React Router
-Backend:   Base44 serverless Deno functions
-Database:  Base44 entity system (base44.entities.*)
+Backend:   Supabase (Postgres). Data access wrapped by src/api/supabaseEntities.js
+Database:  Supabase Postgres (accessed via base44.entities.* — LEGACY ALIAS; see below)
 Storage:   Supabase (photos, docs, PDFs, audio)
 SMS/Email: Pingram
 Inbound Email: Resend (inbox.sacseniorcarecrm.com)
 IVR:       Telnyx
-Import:    base44 from "@/api/base44Client"
+Build/Deploy: Lovable (syncs from GitHub main, rebuilds, publishes to the live site)
+Import:    base44 from "@/api/base44Client"  (legacy alias — resolves to the Supabase client)
 UI Kit:    @/components/ui/* (shadcn components)
 Icons:     lucide-react
 Dates:     date-fns
 ```
 
-**Import pattern used throughout codebase:**
+**Import pattern used throughout codebase** — note `base44Client` is a **legacy alias for the Supabase client** (name is historical; the backend is Supabase). `base44.entities.*` calls read/write Supabase Postgres tables:
 ```javascript
-import base44 from "@/api/base44Client";
+import base44 from "@/api/base44Client"; // legacy alias → Supabase client
 import { Button } from "@/components/ui/button";
 import { format, parseISO } from "date-fns";
 ```
@@ -333,17 +345,19 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 
 ---
 
-## 11. BASE44 DEPLOYMENT
+## 11. DEPLOYMENT (Lovable)
 
-- Base44 reads from the `main` branch
-- After merging a PR to main, go to Base44 and click **Publish** to deploy
-- Changes merged to main do NOT auto-deploy — manual Publish always required
-- Base44 app ID: `69c4c32065e536b51efb03db`
+The live site deploys through **Lovable**, synced from GitHub. **Merging to `main` does NOT make changes live by itself.**
+
+1. Open a PR against `main` in `acts2man/facility-flow-desk` and get it merged (manual review — see Section 1).
+2. Lovable syncs the merged commit from `main` and rebuilds the app.
+3. The live site (**https://sacseniorcarecrm.com**) updates only when the change is **Published/Updated in Lovable**. Merge ≠ live until published.
+
+> **Retired:** the old Base44 flow ("go to Base44 and click Publish"; Base44 app ID `69c4c32065e536b51efb03db`) no longer applies — Base44 is decommissioned.
 
 ### Authentication Notes
-- External webhook functions use direct API key auth
-- The Base44 API key is stored as an environment secret — never hardcode in committed files
-- `asServiceRole` does NOT work for external webhook functions
+- Secrets (Supabase keys, external service API keys) are stored as environment secrets / Supabase config — **never hardcode in committed files**.
+- _(Historical, Base44 era:) External webhook functions used direct API key auth, and `asServiceRole` did not work for them. This described Base44's Deno functions and is retained only as historical context._
 
 ---
 

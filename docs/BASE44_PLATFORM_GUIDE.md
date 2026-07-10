@@ -1,8 +1,10 @@
 # Base44 Platform Reference Guide
 
+> **⚠️ RETIRED — HISTORICAL CONTEXT ONLY.** Base44 is decommissioned. This app now runs on **Supabase (Postgres)** with build/deploy via **Lovable**. Nothing in this document is current operational guidance — it is retained only for historical/archaeological reference (old incidents, migration provenance). For the current stack and deployment flow, see `CLAUDE.md` §0 and §11.
+
 **Source:** Base44 AI direct response, May 14, 2026
-**Status:** Authoritative reference — verify against live platform if anything contradicts experience
-**Purpose:** Prevent data loss and environment confusion. Read before any bulk operation.
+**Status:** RETIRED (historical). Was: authoritative reference for the Base44 backend, now decommissioned.
+**Purpose (historical):** Prevented data loss and environment confusion during the Base44 era. Read before any bulk operation — _on Base44, which no longer applies._
 
 ---
 

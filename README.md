@@ -1,39 +1,40 @@
-**Welcome to your Base44 project** 
+# Sacramento Senior Care CRM
 
-**About**
+A Senior Care / RCFE Operations & Finance CRM for a multi-facility, multi-LLC senior care organization.
 
-View and Edit  your app on [Base44.com](http://Base44.com) 
+> **Stack:** React + Tailwind CSS + shadcn/ui frontend, **Supabase (Postgres)** data layer, built and deployed via **Lovable**.
+> _(Base44 is **retired** — the app no longer runs on it. See `CLAUDE.md` §0 for details.)_
 
-This project contains everything you need to run your app locally.
+**Live site:** https://sacseniorcarecrm.com
 
-**Edit the code in your local development environment**
+## View & edit your app
 
-Any change pushed to the repo will also be reflected in the Base44 Builder.
+This project is built with [Lovable](https://lovable.dev). You can view and edit the app there, or work locally against this repository and let Lovable sync from GitHub.
 
-**Prerequisites:** 
+## Edit the code locally
 
-1. Clone the repository using the project's Git URL 
-2. Navigate to the project directory
+Any change pushed to `main` is synced by Lovable and rebuilt.
+
+**Prerequisites**
+
+1. Clone the repository using the project's Git URL.
+2. Navigate to the project directory.
 3. Install dependencies: `npm install`
-4. Create an `.env.local` file and set the right environment variables
+4. Run the app: `npm run dev`
 
-```
-VITE_BASE44_APP_ID=your_app_id
-VITE_BASE44_APP_BASE_URL=your_backend_url
+The Supabase client (URL + public anon key) is configured in `src/lib/supabaseClient.js`, so no `.env.local` is required for local development against the Supabase backend.
 
-e.g.
-VITE_BASE44_APP_ID=cbef744a8545c389ef439ea6
-VITE_BASE44_APP_BASE_URL=https://my-to-do-list-81bfaad7.base44.app
-```
+**Backend notes**
 
-Run the app: `npm run dev`
+- The data layer is **Supabase (Postgres)**, accessed through `src/api/supabaseEntities.js`.
+- `@/api/base44Client` is a **legacy alias** — `base44.entities.*` / `base44.auth.*` / `base44.functions.*` calls are routed to Supabase (entities, Supabase Auth, and Supabase RPC/Edge Functions). The `base44` name is historical; the backend is Supabase.
 
-**Publish your changes**
+## Publish your changes
 
-Open [Base44.com](http://Base44.com) and click on Publish.
+Changes go live via **Lovable**: merge to `main` on GitHub, then Lovable syncs the commit, rebuilds, and publishes. **Merging alone does not update the live site** — it is live only after Publish/Update in Lovable.
 
-**Docs & Support**
+## Docs & support
 
-Documentation: [https://docs.base44.com/Integrations/Using-GitHub](https://docs.base44.com/Integrations/Using-GitHub)
-
-Support: [https://app.base44.com/support](https://app.base44.com/support)
+- Project briefing for contributors and AI agents: [`CLAUDE.md`](CLAUDE.md)
+- Lovable documentation: https://docs.lovable.dev
+- Supabase documentation: https://supabase.com/docs
