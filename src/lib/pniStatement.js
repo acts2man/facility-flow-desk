@@ -258,12 +258,200 @@ export async function buildPniStatementPdf({
 }
 
 /**
- * Upload a generated PNI statement PDF Blob to Supabase storage and return the
- * public URL. Reuses the canonical uploadFileToSupabase helper.
+ * Build the PNI ACCOUNT LEDGER PDF. Returns { doc, blob }.
+ *
+ * This is an INFORMATIONAL statement of account — distinct from the
+ * reimbursement statement (buildPniStatementPdf) above. It lists EVERY
+ * transaction chronologically (all deposits AND all purchases) with a running
+ * balance, and closes with Total Deposited / Total Spent / Current Balance —
+ * never "Total Owed". It creates no pni_statement row and is available for any
+ * resident regardless of whether anything is owed (CEPS requires a ledger for
+ * every resident). Reuses the same letterhead / recipient plumbing as the
+ * reimbursement statement so branding stays consistent.
+ *
+ * The deposits-only / $0-spent case renders cleanly (deposits + running balance
+ * + current balance, no purchase rows); an empty transaction list renders a
+ * "No PNI activity" line rather than erroring.
  */
-export async function uploadPniStatementPdf(blob, { residentId, resident }) {
+export async function buildPniLedgerPdf({
+  resident,
+  facility,
+  transactions = [],
+  statementDate,
+  recipientEmail,
+  recipientName,
+}) {
+  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "letter" });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 12;
+  const contentWidth = pageWidth - 2 * margin;
+  let y = margin;
+
+  const facilityName = (facility?.name || "Care Facility").replace(/^#\d+\s*/, "").trim();
+  const facilityAddress = facility?.address || "Mailing Address";
+  const facilityEmail = facility?.email || "contact@facility.com";
+
+  // FACILITY HEADER (letterhead) — mirrors buildPniStatementPdf
+  doc.setFontSize(11);
+  doc.setFont(undefined, "bold");
+  doc.text(facilityName, margin, y);
+  y += 5;
+  doc.setFontSize(9);
+  doc.setFont(undefined, "normal");
+  doc.text(facilityAddress, margin, y);
+  y += 4;
+  doc.text(facilityEmail, margin, y);
+  y += 3;
+  doc.text(BOOKKEEPING_EMAIL, margin, y);
+  y += 9;
+
+  // TITLE — account ledger, NOT a reimbursement statement/bill.
+  doc.setFontSize(20);
+  doc.setFont(undefined, "bold");
+  doc.text("PNI Account Ledger", margin, y);
+  y += 9;
+
+  // RESIDENT + DATE
+  const residentName = [resident?.first_name, resident?.last_name].filter(Boolean).join(" ") || "Resident";
+  doc.setFontSize(11);
+  doc.setFont(undefined, "bold");
+  doc.text(residentName, margin, y);
+  doc.setFont(undefined, "normal");
+  doc.setFontSize(9);
+  const dateStr = statementDate
+    ? format(new Date(statementDate), "MM/dd/yyyy")
+    : format(new Date(), "MM/dd/yyyy");
+  doc.text(`Statement Date: ${dateStr}`, pageWidth - margin, y, { align: "right" });
+  y += 6;
+
+  // PREPARED-FOR / CONTACT (informational — no remittance instruction)
+  doc.setFontSize(9);
+  doc.text(
+    `Prepared for: ${recipientName || "Private-Pay Billing Contact"}${recipientEmail ? ` <${recipientEmail}>` : ""}`,
+    margin,
+    y,
+  );
+  y += 4;
+  doc.text(
+    "Informational account ledger of all personal-needs (PNI) deposits and purchases. Not a reimbursement request.",
+    margin,
+    y,
+  );
+  y += 8;
+
+  // Running balance, oldest-first. Written-off (non-reimbursable) purchases stay
+  // visible but do not move the balance and carry no per-row balance ("—") —
+  // matching the on-screen PNI ledger in PniTab.
+  const oldestFirst = [...transactions].sort((a, b) => txnTime(a) - txnTime(b));
+  let run = 0, totalDeposited = 0, totalSpent = 0;
+  const ledgerRows = oldestFirst.map((t) => {
+    const amt = Number(t.amount) || 0;
+    const isDeposit = t.txn_type === "deposit";
+    const writtenOff = t.txn_type === "purchase" && t.reimbursable === false;
+    if (isDeposit) { run += amt; totalDeposited += amt; }
+    else if (t.txn_type === "purchase" && t.reimbursable !== false) { run -= amt; totalSpent += amt; }
+    return { t, amt, isDeposit, writtenOff, running: writtenOff ? null : run };
+  });
+  const currentBalance = totalDeposited - totalSpent;
+
+  // Column anchors (two right-aligned numeric columns at the right edge).
+  const colDate = margin + 2;
+  const colType = margin + 22;
+  const colDesc = margin + 44;
+  const colSrc = margin + 96;
+  const colAmtR = margin + contentWidth - 34;
+  const colBalR = margin + contentWidth - 2;
+
+  const drawHeader = () => {
+    doc.setFont(undefined, "bold");
+    doc.setFillColor(220, 220, 220);
+    doc.rect(margin, y - 4, contentWidth, 6, "F");
+    doc.setFontSize(8);
+    doc.text("DATE", colDate, y);
+    doc.text("TYPE", colType, y);
+    doc.text("DESCRIPTION", colDesc, y);
+    doc.text("SOURCE / REF", colSrc, y);
+    doc.text("AMOUNT", colAmtR, y, { align: "right" });
+    doc.text("BALANCE", colBalR, y, { align: "right" });
+    y += 6;
+    doc.setFont(undefined, "normal");
+  };
+  drawHeader();
+
+  doc.setFontSize(8);
+  if (ledgerRows.length === 0) {
+    doc.text("No PNI activity on file.", colDate, y);
+    y += 5;
+  }
+  for (const r of ledgerRows) {
+    if (y > pageHeight - margin - 24) { doc.addPage(); y = margin; drawHeader(); doc.setFontSize(8); }
+    const t = r.t;
+    const d = t.transaction_date ? format(parseISO(t.transaction_date), "MM/dd/yyyy") : "—";
+    const typeLabel = r.isDeposit ? "Deposit" : (r.writtenOff ? "Purchase (WO)" : "Purchase");
+    const desc = doc.splitTextToSize(t.description || "—", colSrc - colDesc - 2)[0] || "—";
+    const srcRaw = r.isDeposit
+      ? ([t.source_name, t.reference_number ? `#${t.reference_number}` : null].filter(Boolean).join(" · ") || "—")
+      : "—";
+    const src = doc.splitTextToSize(srcRaw, colAmtR - colSrc - 4)[0] || "—";
+
+    doc.text(d, colDate, y);
+    doc.text(typeLabel, colType, y);
+    doc.text(desc, colDesc, y);
+    doc.text(src, colSrc, y);
+
+    // Amount — color-coded (deposit green, purchase red, written-off grey).
+    if (r.writtenOff) doc.setTextColor(120, 120, 120);
+    else if (r.isDeposit) doc.setTextColor(5, 150, 105);
+    else doc.setTextColor(225, 29, 72);
+    doc.text(`${r.isDeposit ? "+" : "−"}${USD(r.amt)}`, colAmtR, y, { align: "right" });
+    doc.setTextColor(0, 0, 0);
+
+    doc.text(r.running == null ? "—" : USD(r.running), colBalR, y, { align: "right" });
+    y += 5;
+  }
+
+  y += 2;
+  doc.setDrawColor(180);
+  doc.line(margin, y, margin + contentWidth, y);
+  y += 6;
+
+  // TOTALS — account summary (never "owed").
+  doc.setFont(undefined, "normal");
+  doc.setFontSize(9);
+  doc.text("Total Deposited", colSrc, y);
+  doc.setTextColor(5, 150, 105);
+  doc.text(USD(totalDeposited), colBalR, y, { align: "right" });
+  doc.setTextColor(0, 0, 0);
+  y += 5;
+  doc.text("Total Spent", colSrc, y);
+  doc.setTextColor(225, 29, 72);
+  doc.text(USD(totalSpent), colBalR, y, { align: "right" });
+  doc.setTextColor(0, 0, 0);
+  y += 6;
+  doc.setFont(undefined, "bold");
+  doc.setFontSize(12);
+  doc.text("Current Balance", colSrc, y);
+  doc.text(USD(currentBalance), colBalR, y, { align: "right" });
+  y += 10;
+
+  doc.setFont(undefined, "normal");
+  doc.setFontSize(8);
+  doc.text(`Questions: ${facilityEmail} · ${BOOKKEEPING_EMAIL}`, margin, y);
+
+  return { doc, blob: doc.output("blob") };
+}
+
+/**
+ * Upload a generated PNI PDF Blob to Supabase storage and return the public URL.
+ * Reuses the canonical uploadFileToSupabase helper. `label` distinguishes the
+ * document kind in the filename ("Statement" for reimbursement statements,
+ * "Ledger" for the informational account ledger) and defaults to "Statement" so
+ * existing callers are unchanged.
+ */
+export async function uploadPniStatementPdf(blob, { residentId, resident, label = "Statement" }) {
   const safeLast = (resident?.last_name || "Resident").replace(/[^a-zA-Z0-9._-]/g, "_");
-  const filename = `PNI_Statement_${safeLast}_${format(new Date(), "yyyy-MM-dd")}.pdf`;
+  const filename = `PNI_${label}_${safeLast}_${format(new Date(), "yyyy-MM-dd")}.pdf`;
   const file = new File([blob], filename, { type: "application/pdf" });
   const res = await uploadFileToSupabase(file, "uploadResidentDocument", { resident_id: residentId });
   if (!res.success || !res.publicUrl) throw new Error(res.error || "PDF upload failed");

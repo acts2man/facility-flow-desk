@@ -9,7 +9,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { format, parseISO } from "date-fns";
 import { Wallet, ArrowDownCircle, ArrowUpCircle, ExternalLink, Loader2, FileText, AlertCircle, Ban, Pencil } from "lucide-react";
 import { isPrivatePay, aliasForProfile } from "@/lib/payerCanonical";
-import { computeOwedCycle, buildPniStatementPdf, uploadPniStatementPdf } from "@/lib/pniStatement";
+import { computeOwedCycle, buildPniStatementPdf, buildPniLedgerPdf, uploadPniStatementPdf } from "@/lib/pniStatement";
 import PniTransactionDialog from "./PniTransactionDialog";
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
@@ -50,6 +50,9 @@ export default function PniTab({ residentId, resident }) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogMode, setDialogMode] = useState("deposit");
   const [generating, setGenerating] = useState(false);
+  // Informational ledger view (owed <= 0 case) — renders a PDF but creates no
+  // pni_statement record. Separate from the reimbursement `generating` flag.
+  const [viewingLedger, setViewingLedger] = useState(false);
   // Row being edited (opens the transaction dialog in edit mode). Separate from
   // the Add flow above.
   const [editEntry, setEditEntry] = useState(null);
@@ -186,6 +189,33 @@ export default function PniTab({ residentId, resident }) {
       toast({ title: "Error generating statement", description: e.message, variant: "destructive" });
     } finally {
       setGenerating(false);
+    }
+  };
+
+  // "View PNI Ledger" — informational account ledger for the owed <= 0 case
+  // (deposits-only or fully-reimbursed residents). Renders the SAME data as a
+  // PDF via buildPniLedgerPdf, but is NOT a reimbursement request: it creates NO
+  // pni_statement row and sets no recipient / status / ready_to_send state. CEPS
+  // requires a ledger for every resident regardless of balance.
+  const handleViewLedger = async () => {
+    setViewingLedger(true);
+    try {
+      const txns = await base44.entities.PniTransaction.filter({ resident_id: residentId }, "-transaction_date");
+      const { blob } = await buildPniLedgerPdf({
+        resident,
+        facility,
+        transactions: txns,
+        statementDate: format(new Date(), "yyyy-MM-dd"),
+        recipientEmail: recipient.email,
+        recipientName: recipient.name,
+      });
+      const pdf_url = await uploadPniStatementPdf(blob, { residentId, resident, label: "Ledger" });
+      window.open(pdf_url, "_blank", "noopener,noreferrer");
+      toast({ title: "PNI ledger generated", description: "Informational account ledger — no reimbursement record created." });
+    } catch (e) {
+      toast({ title: "Error generating ledger", description: e.message, variant: "destructive" });
+    } finally {
+      setViewingLedger(false);
     }
   };
 
@@ -362,6 +392,16 @@ export default function PniTab({ residentId, resident }) {
                   {generating
                     ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Generating...</>
                     : <><FileText className="w-3.5 h-3.5 mr-1.5" />Generate PNI Statement</>}
+                </Button>
+              )}
+              {/* Owed <= 0: informational account ledger (no reimbursement record).
+                  Shown exactly when "Generate PNI Statement" is hidden, so one of
+                  the two is always available. */}
+              {owed <= 0 && (
+                <Button size="sm" variant="outline" onClick={handleViewLedger} disabled={viewingLedger} className="text-indigo-700 border-indigo-200 hover:bg-indigo-50">
+                  {viewingLedger
+                    ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Generating...</>
+                    : <><FileText className="w-3.5 h-3.5 mr-1.5" />View PNI Ledger</>}
                 </Button>
               )}
               {owed > 0 && (
