@@ -42,7 +42,7 @@ export const ALL_NAV_ITEMS = [
 
   { group: "Placement", label: "Placement Pipeline", path: "/pipeline",          icon: Kanban },
   { group: "Placement", label: "Pending Activations", path: "/pending-activations", icon: AlertTriangle },
-  { group: "Placement", label: "Vacancy Tracker",     path: "/occupancy",         icon: Bed },
+  { group: "Placement", label: "Vacancy Tracker",     path: "/vacancy-tracker",   icon: Bed },
   { group: "Placement", label: "Facility Matching",  path: "/facility-matching", icon: Home },
   { group: "Placement", label: "Backfill Planning",  path: "/backfill",          icon: CalendarCheck2 },
 
