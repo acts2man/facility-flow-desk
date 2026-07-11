@@ -40,6 +40,27 @@ export const isCalAIM = (a) => getCanonical(a) === PAYER_CANONICAL.CALAIM;
 export const isAlta = (a) => getCanonical(a) === PAYER_CANONICAL.ALTA;
 export const isCharity = (a) => getCanonical(a) === PAYER_CANONICAL.CHARITY;
 
+// Short customer-facing BRAND label for a payer, dispatched off the canonical
+// (the same signal invoices use) — never the raw alias variant. Both MasterCare
+// Long-Term and Recuperative read "MasterCare"; both Private Pay aliases read
+// "Private Pay". Used by the resident statement's payer disambiguation.
+export function payerBrandLabel(alias) {
+  if (isMasterCare(alias)) return "MasterCare";
+  if (isPrivatePay(alias)) return "Private Pay";
+  if (isCalAIM(alias)) return "CalAIM";
+  if (isASC(alias)) return "ASC";
+  if (isILS(alias)) return "ILS";
+  if (isKaiser(alias)) return "Kaiser";
+  if (isSutter(alias)) return "Sutter";
+  if (isAlta(alias)) return "Alta";
+  if (isCharity(alias)) return "Charity";
+  // Unknown payer: clean the raw alias (drop any "(variant)" parenthetical).
+  return String(alias?.alias || "")
+    .replace(/\s*\(.*?\)\s*/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 // Single source of truth for rate_type stamping (mirrors ActivationWizard).
 // Only MasterCare Recuperative bills on a true DAILY rate. EVERY other payer —
 // including CalAIM, MC Long-Term, Kaiser, Sutter, ILS, Alta, Private Pay, and

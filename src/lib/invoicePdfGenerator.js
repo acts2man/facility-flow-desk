@@ -1,4 +1,5 @@
 import { jsPDF } from "jspdf";
+import { formatFacilityDisplayName, cleanNameForPayable } from "@/lib/facilityNames";
 
 /**
  * Client-side invoice PDF generator.
@@ -7,21 +8,10 @@ import { jsPDF } from "jspdf";
  * string (no network, no fetching here). Ported faithfully from the canonical
  * Base44 generateInvoiceDocument layout (Deno → browser): data is passed in,
  * and the only dependency is jsPDF — same style as statementPdfGenerator.js.
+ *
+ * Home-name helpers (formatFacilityDisplayName / cleanNameForPayable) are shared
+ * with the resident statement via src/lib/facilityNames.js.
  */
-
-// Strip the UI-only "#NN " home-number prefix; PDFs/external docs use clean names.
-function formatFacilityDisplayName(raw) {
-  return (raw || "").replace(/^#\d+\s*/, "").trim();
-}
-
-// For "make checks payable to": strip the "#NN " prefix AND any trailing roman
-// numerals (e.g. "Maple House II" → "Maple House").
-function cleanNameForPayable(raw) {
-  return (raw || "")
-    .replace(/^#\d+\s*/, "")
-    .replace(/\s+[IVXLCDM]+$/i, "")
-    .trim();
-}
 
 const money = (n) => `$${Number(n || 0).toFixed(2)}`;
 

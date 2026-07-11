@@ -133,10 +133,10 @@ export function generateStatementPdf({ resident, billTo, statementDate, statemen
   const stmtDateLong = format(stmtDate, "MMMM d, yyyy");
   const bill = deriveBillTo(resident, billTo);
 
-  // Top letterhead: the shared billing entity when all homes agree, else the
-  // first section's entity (each section still restates its own home + payee).
-  const letterheadName = view.letterhead?.name || sections[0]?.entityName || ORG_NAME;
-  const letterheadAddr = view.letterhead?.address || sections[0]?.entityAddress || "";
+  // Top letterhead: the resident's HOME display name (never the LLC). A single
+  // home's display name, or the shared payable name across homes.
+  const letterheadName = view.letterhead?.name || sections[0]?.displayName || ORG_NAME;
+  const letterheadAddr = view.letterhead?.address || sections[0]?.homeAddress || "";
   const subtitle = letterheadName === ORG_NAME ? ORG_TAGLINE : letterheadAddr;
   const accountLabels = [...new Set(sections.map((s) => s.accountLabel).filter(Boolean))];
   const topAccount = accountLabels.length === 1 ? accountLabels[0] : "Board and Care";
@@ -388,7 +388,7 @@ export function generateStatementPdf({ resident, billTo, statementDate, statemen
     // Home band — shown for a named home, or whenever there is more than one
     // home (so each is labelled). A single umbrella home (no home name) matches
     // the classic single-entity reference and shows no band.
-    const bandLabel = section.homeName || (multiHome ? section.entityName : "");
+    const bandLabel = section.homeName || (multiHome ? section.displayName : "");
     if (bandLabel) {
       newPageIfNeeded(ROW_H * 3);
       doc.setFillColor(...BAND_BG);
@@ -400,7 +400,7 @@ export function generateStatementPdf({ resident, billTo, statementDate, statemen
       doc.setFont("helvetica", "normal");
       doc.setFontSize(8);
       doc.setTextColor(...GREY);
-      doc.text(`Billed by ${section.entityName} · ${section.accountLabel}`, RIGHT - 6, y + 12, { align: "right" });
+      doc.text(section.accountLabel, RIGHT - 6, y + 12, { align: "right" });
       y += 26;
     }
 
@@ -435,7 +435,7 @@ export function generateStatementPdf({ resident, billTo, statementDate, statemen
   }
 
   // ── FOOTER ────────────────────────────────────────────────────────────────────
-  const payees = [...new Set(sections.map((s) => s.entityName).filter(Boolean))];
+  const payees = [...new Set(sections.map((s) => s.payableName).filter(Boolean))];
   const payableLine = payees.length === 1
     ? `Please make checks payable to ${payees[0]}. Billing questions: ${BILLING_EMAIL}`
     : `Please make checks payable to the billing entity shown in each home section. Billing questions: ${BILLING_EMAIL}`;

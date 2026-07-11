@@ -63,9 +63,9 @@ export default function MobileResidentStatement() {
     queryKey: ["facilities-list"],
     queryFn: () => base44.entities.Facility.list(),
   });
-  const { data: llcs = [] } = useQuery({
-    queryKey: ["llc-list"],
-    queryFn: () => base44.entities.LLC.list(),
+  const { data: billingEntities = [] } = useQuery({
+    queryKey: ["billing-entities"],
+    queryFn: () => base44.entities.BillingEntity.list(),
   });
   const { data: payerAliases = [] } = useQuery({
     queryKey: ["payer-aliases"],
@@ -79,7 +79,7 @@ export default function MobileResidentStatement() {
 
   // Shared statement view model — grouped by home (sections), scoped to the
   // current statement year by default (matches the desktop view).
-  const facilityMeta = useMemo(() => buildFacilityMeta(facilities, llcs), [facilities, llcs]);
+  const facilityMeta = useMemo(() => buildFacilityMeta(facilities, billingEntities), [facilities, billingEntities]);
   const payerLabels = useMemo(() => buildPayerLabels(payerAliases), [payerAliases]);
   const statement = useMemo(
     () => buildAccountStatement(invoices, payments, { year: new Date().getFullYear(), facilityMeta, payerLabels }),
@@ -221,7 +221,7 @@ export default function MobileResidentStatement() {
                 {(section.homeName || statement.multiHome) && (
                   <div className="flex items-baseline justify-between px-1 pt-1">
                     <p className="text-sm font-semibold text-foreground truncate">
-                      {section.homeName || section.entityName}
+                      {section.homeName || section.displayName}
                     </p>
                     <p className="text-[11px] text-muted-foreground tabular-nums shrink-0">
                       {USD2.format(section.subtotal.balance)}

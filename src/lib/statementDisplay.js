@@ -1,4 +1,6 @@
 import { format, parseISO } from "date-fns";
+import { formatFacilityDisplayName, cleanNameForPayable } from "@/lib/facilityNames";
+import { payerBrandLabel } from "@/lib/payerCanonical";
 
 // ---------------------------------------------------------------------------
 // Customer-facing statement display helpers (pure, no I/O, no DB writes).
@@ -85,19 +87,6 @@ export function accountLabelForFacilityType(facilityType) {
 // bed_lease) render from that org rather than an individual LLC.
 export function isUmbrellaFacilityType(facilityType) {
   return facilityType === "room_and_board" || facilityType === "bed_lease";
-}
-
-// Short, disambiguating payer label for Outstanding-by-Month rows that share a
-// service month (e.g. "MasterCare Long-Term" → "MasterCare LT",
-// "Private Pay (Resident's Portion)" → "Private Pay"). Data-driven from the alias.
-export function payerShortLabel(alias) {
-  if (!alias) return "";
-  return String(alias)
-    .replace(/\s*\(.*?\)\s*/g, " ")
-    .replace(/long[\s-]?term/i, "LT")
-    .replace(/recuperative/i, "Recup")
-    .replace(/\s+/g, " ")
-    .trim();
 }
 
 // A returned / bounced / unpaid check is the ONE kind of void a customer should
@@ -319,14 +308,15 @@ function buildSectionView(invoices, payments, invMapAll, earliestByCheck, payerL
 //
 // opts.year        — scope to a single service year (charges by service month,
 //                    payments by their applied invoice). null = full history.
-// opts.facilityMeta — { [facility_id]: { homeName, homeNumber, facilityType,
-//                    entityName, entityAddress, accountLabel, isUmbrella, llcId } }
-// opts.payerLabels  — { [payer_alias_id]: short label } for OBM disambiguation.
+// opts.facilityMeta — { [facility_id]: { displayName, homeName, payableName,
+//                    homeAddress, homeNumber, facilityType, isUmbrella,
+//                    accountLabel } }  (see buildFacilityMeta)
+// opts.payerLabels  — { [payer_alias_id]: brand label } for OBM disambiguation.
 //
 //   {
-//     sections: [{ facilityId, homeName, homeNumber, isUmbrella, entityName,
-//                  entityAddress, accountLabel, charges, payments, outstanding,
-//                  subtotal:{ totalCharges, totalPaymentsApplied, balance } }],
+//     sections: [{ facilityId, displayName, homeName, payableName, homeAddress,
+//                  homeNumber, isUmbrella, accountLabel, charges, payments,
+//                  outstanding, subtotal:{ totalCharges, totalPaymentsApplied, balance } }],
 //     totals: { totalCharges, totalPaymentsApplied, balanceDue },
 //     letterhead: { name, address } | null,   // present when all homes share an entity
 //     multiHome: boolean,
@@ -379,11 +369,12 @@ export function buildAccountStatement(invoices = [], payments = [], opts = {}) {
     const view = buildSectionView(invByFac[fid] || [], payByFac[fid] || [], invMap, earliestByCheck, payerLabels);
     return {
       facilityId: fid === "__none__" ? null : fid,
+      displayName: meta.displayName || "",
       homeName: meta.homeName || "",
+      payableName: meta.payableName || "",
+      homeAddress: meta.homeAddress || "",
       homeNumber: meta.homeNumber != null ? Number(meta.homeNumber) : null,
       isUmbrella: meta.isUmbrella != null ? !!meta.isUmbrella : isUmbrellaFacilityType(meta.facilityType),
-      entityName: meta.entityName || "",
-      entityAddress: meta.entityAddress || "",
       accountLabel: meta.accountLabel || accountLabelForFacilityType(meta.facilityType),
       ...view,
     };
@@ -393,16 +384,24 @@ export function buildAccountStatement(invoices = [], payments = [], opts = {}) {
   sections.sort((a, b) => {
     const an = a.homeNumber == null ? Infinity : a.homeNumber;
     const bn = b.homeNumber == null ? Infinity : b.homeNumber;
-    return an - bn || String(a.homeName).localeCompare(String(b.homeName));
+    return an - bn || String(a.displayName).localeCompare(String(b.displayName));
   });
 
   const totalCharges = sections.reduce((s, sec) => s + sec.subtotal.totalCharges, 0);
   const totalPaymentsApplied = sections.reduce((s, sec) => s + sec.subtotal.totalPaymentsApplied, 0);
   const balanceDue = totalCharges - totalPaymentsApplied;
 
-  const entities = [...new Set(sections.map((s) => s.entityName).filter(Boolean))];
-  const letterhead = entities.length === 1
-    ? { name: entities[0], address: sections.find((s) => s.entityName)?.entityAddress || "" }
+  // Letterhead is the HOME display name (never the LLC): a single home's display
+  // name, or — across homes sharing one billing entity — that shared payable
+  // name (e.g. "Golden Heritage Senior Care" for the #13 + #17 homes).
+  const payables = [...new Set(sections.map((s) => s.payableName).filter(Boolean))];
+  const letterhead = sections.length
+    ? {
+        name: sections.length === 1
+          ? sections[0].displayName
+          : payables.length === 1 ? payables[0] : sections[0].displayName,
+        address: sections.length === 1 ? sections[0].homeAddress : "",
+      }
     : null;
 
   return {
@@ -413,43 +412,43 @@ export function buildAccountStatement(invoices = [], payments = [], opts = {}) {
   };
 }
 
-// payer_alias_id → short disambiguating label, from the PayerAlias list.
+// payer_alias_id → short customer-facing BRAND label ("MasterCare", "Private
+// Pay"), from the PayerAlias list — the same canonical dispatch invoices use.
 export function buildPayerLabels(payerAliases = []) {
   const map = {};
-  for (const a of payerAliases) if (a?.id) map[a.id] = payerShortLabel(a.alias || a.name || "");
+  for (const a of payerAliases) if (a?.id) map[a.id] = payerBrandLabel(a);
   return map;
 }
 
-// facility_id → statement metadata (home name/number, billing entity, account
-// label), from the Facility + LLC lists. Umbrella homes (room_and_board /
-// bed_lease) bill under "Sacramento Senior Care" and suppress the physical home
-// name; every other home shows "#NN Name" and bills under its LLC.
-export function buildFacilityMeta(facilities = [], llcs = []) {
-  const llcByCode = {};
-  for (const l of llcs) if (l?.llc_id) llcByCode[l.llc_id] = l;
+// facility_id → statement metadata, derived with the SAME name logic invoices
+// use (src/lib/facilityNames.js + billing_entity.display_name) — never the LLC:
+//   displayName  — home name shown on the letterhead / section header (strip #NN)
+//   homeName     — section-band label (blank for an umbrella home, so a single
+//                  umbrella statement matches the classic reference)
+//   payableName  — the "make checks payable to" short name (billing_entity
+//                  display_name, e.g. "Golden Heritage Senior Care" for the "II"
+//                  home too), fallback cleanNameForPayable(name)
+// Umbrella homes (room_and_board / bed_lease) render + pay to "Sacramento Senior
+// Care".
+export function buildFacilityMeta(facilities = [], billingEntities = []) {
+  const beById = {};
+  for (const be of billingEntities) if (be?.id) beById[be.id] = be;
   const meta = {};
   for (const f of facilities) {
     if (!f?.id) continue;
     const ft = f.facility_type || "";
     const umbrella = isUmbrellaFacilityType(ft);
-    const llc = llcByCode[f.llc_id] || null;
-    const cleanName = String(f.name || "").replace(/^#\d+\s*/, "").trim();
-    const homeName = umbrella
-      ? ""
-      : String(f.name || "").startsWith("#")
-        ? String(f.name)
-        : f.home_number != null && f.home_number !== ""
-          ? `#${f.home_number} ${cleanName}`
-          : cleanName;
+    const display = formatFacilityDisplayName(f.name);
+    const be = f.billing_entity_id ? beById[f.billing_entity_id] : null;
     meta[f.id] = {
-      homeName,
+      displayName: umbrella ? "Sacramento Senior Care" : display,
+      homeName: umbrella ? "" : display,
+      payableName: umbrella ? "Sacramento Senior Care" : be?.display_name || cleanNameForPayable(f.name),
+      homeAddress: umbrella ? "" : f.address || "",
       homeNumber: f.home_number != null && f.home_number !== "" ? Number(f.home_number) : null,
       facilityType: ft,
       isUmbrella: umbrella,
-      entityName: umbrella ? "Sacramento Senior Care" : llc?.name || cleanName || "Sacramento Senior Care",
-      entityAddress: umbrella ? "" : llc?.principal_address || "",
       accountLabel: accountLabelForFacilityType(ft),
-      llcId: f.llc_id || null,
     };
   }
   return meta;

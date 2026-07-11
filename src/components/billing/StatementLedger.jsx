@@ -34,11 +34,9 @@ function Section({ section, showHeader }) {
       {showHeader && (
         <div className="flex items-baseline justify-between border-l-4 pl-2" style={{ borderColor: NAVY }}>
           <h3 className="text-sm font-bold" style={{ color: NAVY }}>
-            {section.homeName || section.entityName}
+            {section.homeName || section.displayName}
           </h3>
-          <span className="text-[11px]" style={{ color: GREY }}>
-            Billed by {section.entityName} · {section.accountLabel}
-          </span>
+          <span className="text-[11px]" style={{ color: GREY }}>{section.accountLabel}</span>
         </div>
       )}
 

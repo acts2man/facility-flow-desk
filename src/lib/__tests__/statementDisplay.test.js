@@ -11,10 +11,10 @@ import {
   buildAccountStatement,
   accountLabelForFacilityType,
   isUmbrellaFacilityType,
-  payerShortLabel,
   buildFacilityMeta,
   buildPayerLabels,
 } from "@/lib/statementDisplay";
+import { payerBrandLabel } from "@/lib/payerCanonical";
 
 describe("invoiceServiceMonth", () => {
   it("formats period_start as 'Month YYYY'", () => {
@@ -132,43 +132,72 @@ describe("Board & Care wording (data-driven by facility_type)", () => {
   });
 });
 
-describe("payerShortLabel", () => {
-  it("shortens known payer aliases", () => {
-    expect(payerShortLabel("MasterCare Long-Term")).toBe("MasterCare LT");
-    expect(payerShortLabel("MasterCare Recuperative")).toBe("MasterCare Recup");
-    expect(payerShortLabel("Private Pay (Resident's Portion)")).toBe("Private Pay");
+describe("payerBrandLabel (invoice canonical form)", () => {
+  it("both MasterCare variants read 'MasterCare'; both Private Pay read 'Private Pay'", () => {
+    expect(payerBrandLabel({ canonical: "mastercare_long_term", alias: "MasterCare Long-Term" })).toBe("MasterCare");
+    expect(payerBrandLabel({ canonical: "mastercare_recuperative", alias: "MasterCare Recuperative" })).toBe("MasterCare");
+    expect(payerBrandLabel({ canonical: "private_pay", alias: "Private Pay (Resident's Portion)" })).toBe("Private Pay");
+    expect(payerBrandLabel({ canonical: "private_pay_full_private_pay", alias: "Private Pay (Full Private Pay)" })).toBe("Private Pay");
   });
 });
 
-describe("buildFacilityMeta", () => {
-  const llcs = [{ llc_id: "LLC-0003", name: "Golden Heritage Senior Care LLC", principal_address: "7000 Franklin Blvd" }];
-  it("main home → LLC entity, #NN home name, Board and Care", () => {
+describe("buildFacilityMeta (invoice name derivations)", () => {
+  const billingEntities = [
+    { id: "be3", display_name: "Golden Heritage Senior Care" },
+    { id: "be31", display_name: "Abundant Peace" },
+  ];
+  it("main home → display name is the facility name minus #NN; payable is the billing entity", () => {
     const meta = buildFacilityMeta(
-      [{ id: "f13", name: "#13 Golden Heritage Senior Care", home_number: "13", facility_type: "main", llc_id: "LLC-0003" }],
-      llcs,
-    ).f13;
-    expect(meta.entityName).toBe("Golden Heritage Senior Care LLC");
-    expect(meta.entityAddress).toBe("7000 Franklin Blvd");
-    expect(meta.homeName).toBe("#13 Golden Heritage Senior Care");
-    expect(meta.accountLabel).toBe("Board and Care");
-    expect(meta.isUmbrella).toBe(false);
+      [
+        { id: "f13", name: "#13 Golden Heritage Senior Care", home_number: "13", facility_type: "main", billing_entity_id: "be3" },
+        { id: "f17", name: "#17 Golden Heritage Senior Care II", home_number: "17", facility_type: "main", billing_entity_id: "be3" },
+      ],
+      billingEntities,
+    );
+    expect(meta.f13.displayName).toBe("Golden Heritage Senior Care");
+    expect(meta.f13.homeName).toBe("Golden Heritage Senior Care");
+    expect(meta.f13.payableName).toBe("Golden Heritage Senior Care");
+    // The "II" home still pays to the non-II billing entity, never the LLC.
+    expect(meta.f17.displayName).toBe("Golden Heritage Senior Care II");
+    expect(meta.f17.payableName).toBe("Golden Heritage Senior Care");
+    expect(meta.f13.accountLabel).toBe("Board and Care");
+  });
+  it("no leading '#NN' survives, and LLC name never appears", () => {
+    const meta = buildFacilityMeta(
+      [{ id: "f31", name: "#31 Abundant Peace", home_number: "31", facility_type: "main", billing_entity_id: "be31" }],
+      billingEntities,
+    ).f31;
+    expect(meta.displayName).toBe("Abundant Peace");
+    expect(meta.payableName).toBe("Abundant Peace");
+    expect(meta.displayName).not.toMatch(/#|LLC/);
+  });
+  it("payable falls back to cleanNameForPayable (strip #NN + roman numeral) when no billing entity", () => {
+    const meta = buildFacilityMeta(
+      [{ id: "f", name: "#17 Golden Heritage Senior Care II", home_number: "17", facility_type: "main" }],
+      [],
+    ).f;
+    expect(meta.payableName).toBe("Golden Heritage Senior Care");
   });
   it("room_and_board home → Sacramento Senior Care umbrella, no home name, Room and Board", () => {
     const meta = buildFacilityMeta(
-      [{ id: "eh", name: "Dorothy Hisatake - Room and Board", facility_type: "room_and_board", llc_id: "LLC-0013" }],
-      llcs,
+      [{ id: "eh", name: "Dorothy Hisatake - Room and Board", facility_type: "room_and_board" }],
+      [],
     ).eh;
-    expect(meta.entityName).toBe("Sacramento Senior Care");
+    expect(meta.displayName).toBe("Sacramento Senior Care");
     expect(meta.homeName).toBe("");
+    expect(meta.payableName).toBe("Sacramento Senior Care");
     expect(meta.accountLabel).toBe("Room and Board");
     expect(meta.isUmbrella).toBe(true);
   });
 });
 
 describe("buildPayerLabels", () => {
-  it("maps alias ids to short labels", () => {
-    const m = buildPayerLabels([{ id: "a", alias: "MasterCare Long-Term" }, { id: "b", alias: "Private Pay (Resident's Portion)" }]);
-    expect(m).toEqual({ a: "MasterCare LT", b: "Private Pay" });
+  it("maps alias ids to invoice brand labels", () => {
+    const m = buildPayerLabels([
+      { id: "a", canonical: "mastercare_long_term", alias: "MasterCare Long-Term" },
+      { id: "b", canonical: "private_pay", alias: "Private Pay (Resident's Portion)" },
+    ]);
+    expect(m).toEqual({ a: "MasterCare", b: "Private Pay" });
   });
 });
 
@@ -187,7 +216,7 @@ function harrisonFixture() {
     { id: "p501i", invoice_id: "feb", payment_date: "2026-07-09", reference_number: "ICT CHK1006501 1039-EH Harrison", amount: 749, notes: "Intercompany." },
     { id: "p586", invoice_id: "apr", payment_date: "2026-05-06", reference_number: "1006586", amount: 3751, notes: "Check #1006586." },
   ];
-  const facilityMeta = { eh: { facilityType: "room_and_board", isUmbrella: true, entityName: "Sacramento Senior Care", homeName: "", accountLabel: "Room and Board" } };
+  const facilityMeta = { eh: { facilityType: "room_and_board", isUmbrella: true, displayName: "Sacramento Senior Care", homeName: "", payableName: "Sacramento Senior Care", accountLabel: "Room and Board" } };
   return { invoices, payments, facilityMeta };
 }
 
@@ -198,10 +227,11 @@ describe("buildAccountStatement — single umbrella home", () => {
     expect(s.sections).toHaveLength(1);
     expect(s.multiHome).toBe(false);
     const sec = s.sections[0];
-    expect(sec.entityName).toBe("Sacramento Senior Care");
+    expect(sec.displayName).toBe("Sacramento Senior Care");
+    expect(sec.payableName).toBe("Sacramento Senior Care");
     expect(sec.accountLabel).toBe("Room and Board");
     expect(sec.homeName).toBe("");
-    expect(s.letterhead).toEqual({ name: "Sacramento Senior Care", address: "" });
+    expect(s.letterhead.name).toBe("Sacramento Senior Care");
   });
   it("scopes out 2025, keeps the reinstated check, never merges distinct checks", () => {
     const { invoices, payments, facilityMeta } = harrisonFixture();
@@ -224,32 +254,36 @@ function multiHomeFixture() {
     { id: "i13jul", facility_id: "f13", number: "LLC0003-INV-2026-0008", period_start: "2026-07-01", date: "2026-07-01", total: 571.50, amount_paid: 0, status: "open", payer_alias_id: "pp" },
   ];
   const facilityMeta = {
-    f13: { homeName: "#13 Golden Heritage Senior Care", homeNumber: 13, facilityType: "main", entityName: "Golden Heritage Senior Care LLC", accountLabel: "Board and Care", isUmbrella: false },
-    f17: { homeName: "#17 Golden Heritage Senior Care II", homeNumber: 17, facilityType: "main", entityName: "Golden Heritage Senior Care LLC", accountLabel: "Board and Care", isUmbrella: false },
+    f13: { displayName: "Golden Heritage Senior Care", homeName: "Golden Heritage Senior Care", payableName: "Golden Heritage Senior Care", homeNumber: 13, facilityType: "main", accountLabel: "Board and Care", isUmbrella: false },
+    f17: { displayName: "Golden Heritage Senior Care II", homeName: "Golden Heritage Senior Care II", payableName: "Golden Heritage Senior Care", homeNumber: 17, facilityType: "main", accountLabel: "Board and Care", isUmbrella: false },
   };
-  const payerLabels = { mcLT: "MasterCare LT", pp: "Private Pay" };
+  const payerLabels = { mcLT: "MasterCare", pp: "Private Pay" };
   return { invoices, payments: [], facilityMeta, payerLabels };
 }
 
 describe("buildAccountStatement — multi-home grouping", () => {
-  it("groups into a section per home, ordered by home number", () => {
+  it("groups into a section per home (home display name, no #NN, no LLC), ordered by home number", () => {
     const { invoices, facilityMeta, payerLabels } = multiHomeFixture();
     const s = buildAccountStatement(invoices, [], { year: 2026, facilityMeta, payerLabels });
     expect(s.multiHome).toBe(true);
-    expect(s.sections.map(x => x.homeName)).toEqual([
-      "#13 Golden Heritage Senior Care",
-      "#17 Golden Heritage Senior Care II",
+    expect(s.sections.map(x => x.displayName)).toEqual([
+      "Golden Heritage Senior Care",
+      "Golden Heritage Senior Care II",
     ]);
-    // Shared entity → single letterhead.
-    expect(s.letterhead.name).toBe("Golden Heritage Senior Care LLC");
+    // No "#" and no "LLC" anywhere in the section names.
+    for (const sec of s.sections) expect(sec.displayName).not.toMatch(/#|LLC/);
+    // Shared billing entity → the letterhead is the home display name, not the LLC.
+    expect(s.letterhead.name).toBe("Golden Heritage Senior Care");
+    // The "II" home still pays to the non-II billing entity.
+    expect(s.sections.find(x => x.displayName.endsWith("II")).payableName).toBe("Golden Heritage Senior Care");
   });
 
-  it("disambiguates two invoices sharing a month within a home", () => {
+  it("disambiguates two invoices sharing a month within a home, in invoice payer form", () => {
     const { invoices, facilityMeta, payerLabels } = multiHomeFixture();
     const s = buildAccountStatement(invoices, [], { year: 2026, facilityMeta, payerLabels });
-    const h13 = s.sections.find(x => x.homeName.startsWith("#13"));
+    const h13 = s.sections.find(x => x.displayName === "Golden Heritage Senior Care");
     const juneLabels = h13.outstanding.filter(r => r.month === "June 2026").map(r => r.label).sort();
-    expect(juneLabels).toEqual(["June 2026 — MasterCare LT", "June 2026 — Private Pay"]);
+    expect(juneLabels).toEqual(["June 2026 — MasterCare", "June 2026 — Private Pay"]);
     // July is unique → not disambiguated.
     expect(h13.outstanding.find(r => r.month === "July 2026").label).toBe("July 2026");
   });
@@ -267,8 +301,8 @@ describe("buildAccountStatement — multi-home grouping", () => {
     const { invoices, facilityMeta, payerLabels } = multiHomeFixture();
     const s = buildAccountStatement(invoices, [], { year: 2026, facilityMeta, payerLabels });
     expect(Number(s.totals.balanceDue.toFixed(2))).toBe(6271.50);
-    const h13 = s.sections.find(x => x.homeName.startsWith("#13"));
-    const h17 = s.sections.find(x => x.homeName.startsWith("#17"));
+    const h13 = s.sections.find(x => x.displayName === "Golden Heritage Senior Care");
+    const h17 = s.sections.find(x => x.displayName === "Golden Heritage Senior Care II");
     expect(Number(h13.subtotal.balance.toFixed(2))).toBe(5929.60);
     expect(Number(h17.subtotal.balance.toFixed(2))).toBe(341.90);
   });
