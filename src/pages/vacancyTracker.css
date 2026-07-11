@@ -1,0 +1,152 @@
+/* ===========================================================================
+   Vacancy Tracker — Resident Snapshot scoped stylesheet.
+
+   Follows the SchedulerV7 precedent: ALL custom-property blocks and selectors
+   are attached to the component's OWN wrapper class (.vt-snapshot) and its
+   [data-theme="…"] variants — NEVER to :root / html — so nothing leaks into the
+   rest of the app. Light/dark is driven by the data-theme attribute the
+   component sets on its wrapper (local state, default "dark").
+
+   Tokens are ported verbatim from the approved mockup's :root (dark) and
+   [data-theme="light"] blocks, with ONE deliberate change: --gold is the app's
+   existing brand gold (#d4a23b, RAIL_ACCENT), not the mockup's #d9b25f/#b0842b.
+
+   Fraunces is referenced only through --vt-serif; Inter is the default face.
+   ======================================================================== */
+
+/* ---------- DARK (default) ---------- */
+.vt-snapshot,
+.vt-snapshot[data-theme="dark"] {
+  --mc:#3ddc84;   --mc-d:#0e3a24;
+  --rec:#ff5cc8;  --rec-d:#3d1030;
+  --ils:#5b9dff;  --ils-d:#0f2647;
+  --kai:#5b9dff;  --kai-d:#0f2647;
+  --asc:#7bd88f;  --asc-d:#123320;
+  --alt:#ffb454;  --alt-d:#3d2a0e;
+  --pp:#ffd76a;   --pp-d:#3a2f0d;
+  --oth:#8b98a8;  --oth-d:#20262f;
+
+  --bg:#0b0f14; --panel:#111721; --panel-2:#0e141d;
+  --card:#151c27; --card-hi:#1b2431;
+  --stroke:rgba(255,255,255,.07); --stroke-2:rgba(255,255,255,.12);
+  --ink:#eef2f7; --ink-2:#9aa7b8; --ink-3:#6b7889;
+  --gold:#d4a23b; /* app brand gold (RAIL_ACCENT) — replaces mockup #d9b25f */
+
+  --glow-a:rgba(91,157,255,.10); --glow-b:rgba(255,92,200,.07);
+  --row-grad:linear-gradient(180deg,rgba(255,255,255,.025),transparent);
+  --row-grad-h:linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,.01));
+  --nm:var(--ink);
+  --flag:#ffd9d9; --flag-bg:rgba(220,60,60,.16); --flag-bd:rgba(220,60,60,.4);
+  --flagS:#e7d3ff; --flagS-bg:rgba(150,90,220,.16); --flagS-bd:rgba(150,90,220,.4);
+  --flagD:#cfe0ff; --flagD-bg:rgba(70,120,220,.16); --flagD-bd:rgba(70,120,220,.4);
+  --shadow-card:0 24px 48px -34px rgba(0,0,0,.9), 0 1px 0 rgba(255,255,255,.04) inset;
+  --shadow-shell:0 40px 80px -40px rgba(0,0,0,.8), 0 2px 0 rgba(255,255,255,.03) inset;
+
+  --vt-serif:'Fraunces', serif;
+}
+
+/* ---------- LIGHT ---------- */
+.vt-snapshot[data-theme="light"] {
+  --mc:#16a34a;   --mc-d:#dcfce7;
+  --rec:#c026a3;  --rec-d:#fbe4f5;
+  --ils:#2563eb;  --ils-d:#dbeafe;
+  --kai:#2563eb;  --kai-d:#dbeafe;
+  --asc:#3f9142;  --asc-d:#e4f4e5;
+  --alt:#c77a12;  --alt-d:#fbead2;
+  --pp:#b07d0a;   --pp-d:#faf2cf;
+  --oth:#64748b;  --oth-d:#eef1f5;
+
+  --bg:#e9edf3; --panel:#ffffff; --panel-2:#f7f9fc;
+  --card:#ffffff; --card-hi:#ffffff;
+  --stroke:rgba(15,23,32,.09); --stroke-2:rgba(15,23,32,.16);
+  --ink:#16202c; --ink-2:#586675; --ink-3:#8a95a3;
+  --gold:#d4a23b; /* app brand gold (RAIL_ACCENT) — replaces mockup #b0842b */
+
+  --glow-a:rgba(37,99,235,.07); --glow-b:rgba(192,38,163,.05);
+  --row-grad:linear-gradient(180deg,#ffffff,#fbfcfe);
+  --row-grad-h:linear-gradient(180deg,#f5f8ff,#eef4ff);
+  --nm:var(--ink);
+  --flag:#b91c1c; --flag-bg:rgba(220,60,60,.10); --flag-bd:rgba(220,60,60,.32);
+  --flagS:#7c3aed; --flagS-bg:rgba(124,58,237,.10); --flagS-bd:rgba(124,58,237,.30);
+  --flagD:#1d4ed8; --flagD-bg:rgba(29,78,216,.10); --flagD-bd:rgba(29,78,216,.30);
+  --shadow-card:0 18px 40px -28px rgba(20,40,80,.35), 0 1px 0 #fff inset;
+  --shadow-shell:0 40px 90px -50px rgba(20,40,80,.30);
+}
+
+/* ---------- base / wrapper (was body in the mockup) ---------- */
+.vt-snapshot { box-sizing:border-box; color:var(--ink); font-family:'Inter',system-ui,sans-serif;
+  background:radial-gradient(1200px 600px at 80% -10%,var(--glow-a),transparent 60%),
+             radial-gradient(1000px 500px at -10% 20%,var(--glow-b),transparent 55%),var(--bg);
+  padding:22px; -webkit-font-smoothing:antialiased; border-radius:20px; transition:background .35s; }
+.vt-snapshot *{ box-sizing:border-box; margin:0; padding:0; }
+
+.vt-snapshot .shell{ background:linear-gradient(180deg,var(--panel),var(--panel-2)); border:1px solid var(--stroke); border-radius:20px; box-shadow:var(--shadow-shell); padding:26px 26px 30px; transition:background .35s,box-shadow .35s; }
+
+.vt-snapshot .head{ display:flex; justify-content:space-between; align-items:flex-start; gap:20px; flex-wrap:wrap; margin-bottom:22px; }
+.vt-snapshot .eyebrow{ font-size:11px; font-weight:600; letter-spacing:2.5px; text-transform:uppercase; color:var(--gold); margin-bottom:8px; }
+.vt-snapshot h1{ font-family:var(--vt-serif); font-weight:600; font-size:32px; line-height:1.05; letter-spacing:-.5px; }
+.vt-snapshot h1 em{ font-style:italic; color:var(--ink-2); font-weight:400; }
+.vt-snapshot .sub{ color:var(--ink-3); font-size:13.5px; margin-top:8px; max-width:520px; line-height:1.5; }
+.vt-snapshot .head-right{ display:flex; align-items:center; gap:14px; }
+.vt-snapshot .stat{ text-align:right; padding:14px 20px; border:1px solid var(--stroke); border-radius:14px; background:linear-gradient(180deg,rgba(127,127,127,.04),transparent); min-width:130px; }
+.vt-snapshot .stat .n{ font-family:var(--vt-serif); font-size:30px; font-weight:600; line-height:1; }
+.vt-snapshot .stat .l{ font-size:11px; letter-spacing:.8px; text-transform:uppercase; color:var(--ink-3); margin-top:6px; }
+
+/* theme toggle */
+.vt-snapshot .toggle{ display:flex; align-items:center; gap:0; border:1px solid var(--stroke); border-radius:22px; padding:3px; background:rgba(127,127,127,.06); }
+.vt-snapshot .toggle button{ border:none; background:transparent; cursor:pointer; width:34px; height:30px; border-radius:18px; display:grid; place-items:center; color:var(--ink-3); transition:.2s; }
+.vt-snapshot .toggle button svg{ width:16px; height:16px; stroke:currentColor; fill:none; stroke-width:2; }
+.vt-snapshot .toggle button.on{ background:var(--gold); color:#1a1408; }
+.vt-snapshot[data-theme="light"] .toggle button.on{ color:#fff; }
+
+.vt-snapshot .searchwrap{ position:relative; margin-bottom:16px; }
+.vt-snapshot .searchwrap svg{ position:absolute; left:20px; top:50%; transform:translateY(-50%); width:20px; height:20px; stroke:var(--ink-3); fill:none; stroke-width:2; stroke-linecap:round; pointer-events:none; transition:.25s; }
+.vt-snapshot .search{ width:100%; padding:18px 20px 18px 54px; font-size:16px; font-family:inherit; color:var(--ink); background:linear-gradient(180deg,var(--card-hi),var(--card)); border:1px solid var(--stroke-2); border-radius:16px; outline:none; transition:.25s; box-shadow:0 20px 40px -30px rgba(0,0,0,.5); }
+.vt-snapshot .search::placeholder{ color:var(--ink-3); }
+.vt-snapshot .search:focus{ border-color:rgba(212,162,59,.55); box-shadow:0 0 0 4px rgba(212,162,59,.12),0 24px 50px -30px rgba(0,0,0,.5); }
+.vt-snapshot .search:focus + svg{ stroke:var(--gold); }
+
+.vt-snapshot .filters{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:24px; }
+.vt-snapshot .fl{ font-size:10.5px; font-weight:600; letter-spacing:1.5px; text-transform:uppercase; color:var(--ink-3); margin-right:4px; }
+.vt-snapshot .chip{ font-size:12.5px; font-weight:500; padding:7px 15px; border-radius:22px; cursor:pointer; user-select:none; color:var(--ink-2); background:rgba(127,127,127,.05); border:1px solid var(--stroke); transition:.18s; display:inline-flex; align-items:center; gap:7px; }
+.vt-snapshot .chip .swatch{ width:8px; height:8px; border-radius:50%; }
+.vt-snapshot .chip:hover{ color:var(--ink); border-color:var(--stroke-2); }
+.vt-snapshot .chip.on{ color:var(--panel); background:var(--ink); border-color:var(--ink); font-weight:600; }
+
+.vt-snapshot .grid{ display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:16px; }
+.vt-snapshot .fac{ border:1px solid var(--stroke); border-radius:18px; overflow:hidden; background:linear-gradient(180deg,var(--card-hi),var(--card)); box-shadow:var(--shadow-card); opacity:0; transform:translateY(14px); animation:vt-rise .5s cubic-bezier(.2,.7,.2,1) forwards; }
+@keyframes vt-rise{ to{ opacity:1; transform:none; } }
+.vt-snapshot .fac-h{ padding:15px 18px 13px; border-bottom:1px solid var(--stroke); background:linear-gradient(180deg,rgba(212,162,59,.08),transparent); display:flex; align-items:baseline; justify-content:space-between; gap:10px; }
+.vt-snapshot .fac-h .num{ font-family:var(--vt-serif); font-size:13px; font-weight:600; color:var(--gold); letter-spacing:.5px; }
+.vt-snapshot .fac-h .fn{ font-family:var(--vt-serif); font-size:16.5px; font-weight:600; letter-spacing:-.2px; line-height:1.15; margin-top:2px; }
+.vt-snapshot .fac-h .loc{ font-size:11px; color:var(--ink-3); margin-top:4px; letter-spacing:.3px; }
+.vt-snapshot .fac-h .occ{ font-size:11px; font-weight:600; color:var(--ink-2); white-space:nowrap; padding:4px 9px; border:1px solid var(--stroke); border-radius:20px; background:rgba(127,127,127,.05); }
+
+.vt-snapshot .beds{ padding:10px; display:flex; flex-direction:column; gap:7px; }
+.vt-snapshot .bed{ --acc:var(--oth); --accd:var(--oth-d); position:relative; display:flex; align-items:center; gap:11px; padding:11px 13px 11px 15px; border-radius:12px; background:var(--row-grad); border:1px solid var(--stroke); overflow:hidden; transition:.16s; }
+.vt-snapshot .bed::before{ content:""; position:absolute; left:0; top:0; bottom:0; width:3px; background:var(--acc); box-shadow:0 0 14px var(--acc); }
+.vt-snapshot .bed:hover{ transform:translateX(3px); border-color:var(--stroke-2); background:var(--row-grad-h); }
+.vt-snapshot .bed .avatar{ width:30px; height:30px; border-radius:9px; flex:none; display:grid; place-items:center; font-size:11px; font-weight:700; letter-spacing:.3px; color:var(--acc); background:var(--accd); border:1px solid color-mix(in srgb,var(--acc) 35%,transparent); }
+.vt-snapshot .bed .nm{ flex:1; font-size:14px; font-weight:600; letter-spacing:-.1px; min-width:0; color:var(--nm); }
+.vt-snapshot .bed .py{ font-size:10px; font-weight:700; letter-spacing:.4px; text-transform:uppercase; padding:3px 8px; border-radius:6px; color:var(--acc); background:var(--accd); border:1px solid color-mix(in srgb,var(--acc) 30%,transparent); white-space:nowrap; }
+.vt-snapshot .bed .flag{ font-size:9.5px; font-weight:700; letter-spacing:.4px; text-transform:uppercase; white-space:nowrap; padding:3px 8px; border-radius:6px; color:var(--flag); background:var(--flag-bg); border:1px solid var(--flag-bd); }
+.vt-snapshot .bed .flag.soft{ color:var(--flagS); background:var(--flagS-bg); border-color:var(--flagS-bd); }
+.vt-snapshot .bed .flag.date{ color:var(--flagD); background:var(--flagD-bg); border-color:var(--flagD-bd); }
+
+.vt-snapshot .b-MC{ --acc:var(--mc); --accd:var(--mc-d); } .vt-snapshot .b-REC{ --acc:var(--rec); --accd:var(--rec-d); }
+.vt-snapshot .b-ILS{ --acc:var(--ils); --accd:var(--ils-d); } .vt-snapshot .b-KAI{ --acc:var(--kai); --accd:var(--kai-d); }
+.vt-snapshot .b-ASC{ --acc:var(--asc); --accd:var(--asc-d); } .vt-snapshot .b-ALT{ --acc:var(--alt); --accd:var(--alt-d); }
+.vt-snapshot .b-PP{ --acc:var(--pp); --accd:var(--pp-d); }
+
+.vt-snapshot mark{ background:linear-gradient(180deg,rgba(212,162,59,.9),rgba(212,162,59,.65)); color:#1a1408; border-radius:3px; padding:0 2px; font-weight:700; }
+.vt-snapshot .empty{ text-align:center; padding:70px 20px; color:var(--ink-3); font-size:15px; }
+.vt-snapshot .empty .big{ font-family:var(--vt-serif); font-size:22px; color:var(--ink-2); margin-bottom:6px; }
+.vt-snapshot .foot{ margin-top:26px; padding-top:16px; border-top:1px solid var(--stroke); font-size:11.5px; color:var(--ink-3); text-align:center; line-height:1.6; }
+
+/* loading skeleton */
+.vt-snapshot .sk-card{ border:1px solid var(--stroke); border-radius:18px; overflow:hidden; background:linear-gradient(180deg,var(--card-hi),var(--card)); box-shadow:var(--shadow-card); }
+.vt-snapshot .sk-h{ height:64px; border-bottom:1px solid var(--stroke); background:linear-gradient(180deg,rgba(212,162,59,.05),transparent); }
+.vt-snapshot .sk-row{ height:52px; margin:7px 10px; border-radius:12px; background:var(--row-grad); border:1px solid var(--stroke); }
+.vt-snapshot .sk-shimmer{ position:relative; overflow:hidden; }
+.vt-snapshot .sk-shimmer::after{ content:""; position:absolute; inset:0; transform:translateX(-100%); background:linear-gradient(90deg,transparent,rgba(127,127,127,.10),transparent); animation:vt-shimmer 1.3s infinite; }
+@keyframes vt-shimmer{ to{ transform:translateX(100%); } }

@@ -4,6 +4,8 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import Occupancy from "@/pages/Occupancy";
 import BedLease from "@/pages/BedLease";
 import Pipeline from "@/pages/Pipeline";
+import ResidentSnapshot from "@/components/vacancy/ResidentSnapshot";
+import "@/pages/vacancyTracker.css";
 
 /**
  * Vacancy Tracker
@@ -46,7 +48,7 @@ export default function VacancyTracker() {
       </Tabs>
 
       {activeTab === "business" && <Occupancy />}
-      {activeTab === "snapshot" && <div>Resident Snapshot — building next</div>}
+      {activeTab === "snapshot" && <ResidentSnapshot />}
       {activeTab === "bed-lease" && <BedLease />}
       {activeTab === "leads" && <Pipeline />}
     </div>
