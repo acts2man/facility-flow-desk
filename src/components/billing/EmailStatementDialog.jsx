@@ -16,7 +16,6 @@ export default function EmailStatementDialog({
   selectedPayer,
   dateRange,
   statement,
-  accountLabel,
   billingProfiles = [],
 }) {
   const { toast } = useToast();
@@ -76,7 +75,6 @@ Billing Department`);
       // Generate PDF from the pre-built statement view model.
       const pdf = generateStatementPdf({
         resident,
-        accountLabel: accountLabel || selectedPayer?.label || null,
         statementDate: new Date().toISOString(),
         statement,
       });

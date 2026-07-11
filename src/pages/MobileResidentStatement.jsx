@@ -7,7 +7,7 @@ import { base44 } from "@/api/base44Client";
 import { useMobileTitle } from "@/contexts/MobileTitleContext";
 import { useToast } from "@/components/ui/use-toast";
 import MobileEmptyState from "@/components/mobile/MobileEmptyState";
-import { buildAccountStatement } from "@/lib/statementDisplay";
+import { buildAccountStatement, buildFacilityMeta, buildPayerLabels } from "@/lib/statementDisplay";
 
 // Mobile resident statement — read-only view.
 //
@@ -58,30 +58,45 @@ export default function MobileResidentStatement() {
       .then(rows => rows || []),
     enabled: !!id,
   });
+  // Home metadata (name / billing entity) + payer labels for grouping.
+  const { data: facilities = [] } = useQuery({
+    queryKey: ["facilities-list"],
+    queryFn: () => base44.entities.Facility.list(),
+  });
+  const { data: llcs = [] } = useQuery({
+    queryKey: ["llc-list"],
+    queryFn: () => base44.entities.LLC.list(),
+  });
+  const { data: payerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases"],
+    queryFn: () => base44.entities.PayerAlias.list(),
+  });
 
   const fullName = resident
     ? (resident.full_name || `${resident.first_name || ""} ${resident.last_name || ""}`.trim() || "Statement")
     : "Statement";
   useMobileTitle("Statement");
 
-  // Shared statement view model (charges / payments / outstanding / totals),
-  // scoped to the current statement year by default (matches the desktop view).
+  // Shared statement view model — grouped by home (sections), scoped to the
+  // current statement year by default (matches the desktop view).
+  const facilityMeta = useMemo(() => buildFacilityMeta(facilities, llcs), [facilities, llcs]);
+  const payerLabels = useMemo(() => buildPayerLabels(payerAliases), [payerAliases]);
   const statement = useMemo(
-    () => buildAccountStatement(invoices, payments, { year: new Date().getFullYear() }),
-    [invoices, payments],
+    () => buildAccountStatement(invoices, payments, { year: new Date().getFullYear(), facilityMeta, payerLabels }),
+    [invoices, payments, facilityMeta, payerLabels],
   );
 
-  // Flatten to a single newest-first activity list for the mobile card layout.
-  const activity = useMemo(() => {
+  // Per-section newest-first activity list for the mobile card layout.
+  const sectionActivity = (section) => {
     const rows = [];
-    for (const c of statement.charges) {
+    for (const c of section.charges) {
       rows.push({
         key: `c-${c.id}`, date: c.date, kind: "charge",
         label: c.description, sub: c.number ? `Invoice ${c.number} · ${c.status}` : c.status,
         amount: c.amount,
       });
     }
-    for (const p of statement.payments) {
+    for (const p of section.payments) {
       rows.push(
         p.returned
           ? {
@@ -98,7 +113,8 @@ export default function MobileResidentStatement() {
     }
     rows.sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
     return rows;
-  }, [statement]);
+  };
+  const hasActivity = statement.sections.some((s) => s.charges.length || s.payments.length);
 
   const isLoading = !resident || l1 || l2;
 
@@ -109,7 +125,6 @@ export default function MobileResidentStatement() {
       const payload = {
         resident_id: resident.id,
         statement,
-        account_label: null,
         statement_date: new Date().toISOString(),
       };
       const res = await base44.functions.invoke("generateStatementDocument", payload);
@@ -191,27 +206,8 @@ export default function MobileResidentStatement() {
             </button>
           </div>
 
-          {/* Outstanding by month */}
-          {statement.outstanding.length > 0 && (
-            <div className="bg-card border border-border rounded-xl p-4">
-              <p className="text-[11px] uppercase tracking-wider text-muted-foreground mb-2">Outstanding by month</p>
-              <ul className="space-y-1.5">
-                {statement.outstanding.map((row, i) => (
-                  <li key={i} className="flex justify-between items-baseline text-sm">
-                    <span className="text-foreground">
-                      {row.month}
-                      {row.note && <span className="ml-1.5 text-[11px] text-muted-foreground">({row.note})</span>}
-                    </span>
-                    <span className="tabular-nums text-foreground">{USD2.format(row.balance)}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {/* Activity */}
-          <p className="text-[11px] uppercase tracking-wider text-muted-foreground px-1">Activity</p>
-          {activity.length === 0 ? (
+          {/* Per-home sections */}
+          {!hasActivity ? (
             <div className="bg-card border border-border rounded-xl p-6">
               <MobileEmptyState
                 icon={Receipt}
@@ -220,32 +216,64 @@ export default function MobileResidentStatement() {
               />
             </div>
           ) : (
-            <ul className="space-y-2">
-              {activity.map((r) => (
-                <li key={r.key} className={`bg-card border border-border rounded-xl p-3 ${r.kind === "returned" ? "opacity-80" : ""}`}>
-                  <div className="flex items-start gap-2">
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium text-foreground truncate">{r.label}</p>
-                      <p className="text-[11px] text-muted-foreground mt-0.5 truncate">{r.sub}</p>
-                      <p className="text-[11px] text-muted-foreground mt-0.5">{fmtShort(r.date)}</p>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <p
-                        className={`text-sm font-semibold tabular-nums ${
-                          r.kind === "returned"
-                            ? "text-red-600"
-                            : r.kind === "charge" ? "text-foreground" : "text-emerald-700"
-                        }`}
-                      >
-                        {r.kind === "returned" ? `(–${USD2.format(r.amount).replace(/^\$/, "")})`
-                          : r.kind === "charge" ? USD2.format(r.amount)
-                          : `− ${USD2.format(r.amount)}`}
-                      </p>
-                    </div>
+            statement.sections.map((section) => (
+              <div key={section.facilityId || "none"} className="space-y-2">
+                {(section.homeName || statement.multiHome) && (
+                  <div className="flex items-baseline justify-between px-1 pt-1">
+                    <p className="text-sm font-semibold text-foreground truncate">
+                      {section.homeName || section.entityName}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground tabular-nums shrink-0">
+                      {USD2.format(section.subtotal.balance)}
+                    </p>
                   </div>
-                </li>
-              ))}
-            </ul>
+                )}
+
+                {section.outstanding.length > 0 && (
+                  <div className="bg-card border border-border rounded-xl p-4">
+                    <p className="text-[11px] uppercase tracking-wider text-muted-foreground mb-2">Outstanding by month</p>
+                    <ul className="space-y-1.5">
+                      {section.outstanding.map((row, i) => (
+                        <li key={i} className="flex justify-between items-baseline text-sm">
+                          <span className="text-foreground">
+                            {row.label || row.month}
+                            {row.note && <span className="ml-1.5 text-[11px] text-muted-foreground">({row.note})</span>}
+                          </span>
+                          <span className="tabular-nums text-foreground">{USD2.format(row.balance)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <ul className="space-y-2">
+                  {sectionActivity(section).map((r) => (
+                    <li key={r.key} className={`bg-card border border-border rounded-xl p-3 ${r.kind === "returned" ? "opacity-80" : ""}`}>
+                      <div className="flex items-start gap-2">
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm font-medium text-foreground truncate">{r.label}</p>
+                          <p className="text-[11px] text-muted-foreground mt-0.5 truncate">{r.sub}</p>
+                          <p className="text-[11px] text-muted-foreground mt-0.5">{fmtShort(r.date)}</p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p
+                            className={`text-sm font-semibold tabular-nums ${
+                              r.kind === "returned"
+                                ? "text-red-600"
+                                : r.kind === "charge" ? "text-foreground" : "text-emerald-700"
+                            }`}
+                          >
+                            {r.kind === "returned" ? `(–${USD2.format(r.amount).replace(/^\$/, "")})`
+                              : r.kind === "charge" ? USD2.format(r.amount)
+                              : `− ${USD2.format(r.amount)}`}
+                          </p>
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))
           )}
 
           <p className="text-[11px] text-muted-foreground px-1 leading-relaxed">

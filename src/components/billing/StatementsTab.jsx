@@ -8,7 +8,7 @@ import StatementFilters from "./StatementFilters";
 import StatementLedger from "./StatementLedger";
 import EmailStatementDialog from "./EmailStatementDialog";
 import { format } from "date-fns";
-import { buildAccountStatement } from "@/lib/statementDisplay";
+import { buildAccountStatement, buildFacilityMeta, buildPayerLabels } from "@/lib/statementDisplay";
 
 export default function StatementsTab({ resident }) {
   const residentId = resident?.id;
@@ -61,6 +61,12 @@ export default function StatementsTab({ resident }) {
     queryFn: () => base44.entities.Facility.list(),
   });
 
+  // LLCs resolve each home's billing entity (letterhead + "make checks payable to").
+  const { data: llcs = [] } = useQuery({
+    queryKey: ["llc-list"],
+    queryFn: () => base44.entities.LLC.list(),
+  });
+
   // Build facility options from invoices (only facilities that appear on this resident's invoices)
   const facilityOptions = useMemo(() => {
     const facilityMap = Object.fromEntries(allFacilities.map(f => [f.id, f]));
@@ -98,11 +104,17 @@ export default function StatementsTab({ resident }) {
   const selectedPayer = payerFilter === "all" ? null : payerOptions.find(p => p.id === payerFilter);
   const selectedFacility = facilityFilter === "all" ? null : facilityOptions.find(f => f.id === facilityFilter);
 
-  // Build the customer-facing statement view (charges / payments / outstanding /
-  // totals) from invoices + payments AFTER applying the payer / facility / date
-  // filters. Payment facility derives from payment.facility_id, else the linked
-  // invoice's facility (invoiceMap). buildAccountStatement handles void
-  // exclusion, check labels, returned reversals, status, and the rollup.
+  // Home metadata (name / billing entity / account label) + payer labels for the
+  // statement builder.
+  const facilityMeta = useMemo(() => buildFacilityMeta(allFacilities, llcs), [allFacilities, llcs]);
+  const payerLabels = useMemo(() => buildPayerLabels(payerAliases), [payerAliases]);
+
+  // Build the customer-facing statement view (grouped by home: charges /
+  // payments / outstanding / subtotal per home + a combined Balance Due) AFTER
+  // applying the payer / facility / date filters. Selecting a specific home
+  // narrows to a single-home statement; "all" produces the grouped multi-home
+  // statement. Payment facility derives from payment.facility_id, else the linked
+  // invoice's facility (invoiceMap).
   const statement = useMemo(() => {
     const invMap = Object.fromEntries(invoices.map(i => [i.id, i]));
     const inRange = (dstr) => {
@@ -127,12 +139,8 @@ export default function StatementsTab({ resident }) {
     // prior-year history doesn't inflate the statement; an explicit date range
     // takes over and shows exactly what was picked.
     const year = dateRange.mode === "all" ? new Date().getFullYear() : null;
-    return buildAccountStatement(fInvoices, fPayments, { year });
-  }, [invoices, payments, payerFilter, facilityFilter, dateRange]);
-
-  // Account label for the statement header ("Account: …").
-  const accountLabel = selectedPayer?.label
-    || (payerOptions.length === 1 ? payerOptions[0].label : "Room & Board (Private Pay)");
+    return buildAccountStatement(fInvoices, fPayments, { year, facilityMeta, payerLabels });
+  }, [invoices, payments, payerFilter, facilityFilter, dateRange, facilityMeta, payerLabels]);
 
   const isLoading = loadingInvoices || loadingPayments;
 
@@ -153,7 +161,6 @@ export default function StatementsTab({ resident }) {
   const buildPdfPayload = () => ({
     resident_id: resident.id,
     statement,
-    account_label: accountLabel,
     statement_date: new Date().toISOString(),
   });
 
@@ -240,7 +247,6 @@ export default function StatementsTab({ resident }) {
         selectedPayer={selectedPayer}
         dateRange={dateRange}
         statement={statement}
-        accountLabel={accountLabel}
         billingProfiles={billingProfiles}
       />
     </div>
