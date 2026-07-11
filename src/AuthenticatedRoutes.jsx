@@ -173,6 +173,7 @@ import ExportDownload from '@/pages/ExportDownload';
 import IntercompanyTransfers from '@/pages/IntercompanyTransfers';
 import MastercareOutstandingReport from '@/pages/MastercareOutstandingReport';
 import AuditLog from '@/pages/AuditLog';
+import VacancyTracker from '@/pages/VacancyTracker';
 
 const AuthLoadErrorScreen = ({ message, onRetry }) => (
   <div className="fixed inset-0 flex items-center justify-center bg-background">
@@ -392,6 +393,7 @@ export default function AuthenticatedRoutes() {
           path="/occupancy"
           element={<ResponsiveContainer mobileView={<MobileOccupancy />} desktopView={<Occupancy />} />}
         />
+        <Route path="/vacancy-tracker" element={<VacancyTracker />} />
         <Route path="/facility-matching" element={<FacilityMatching />} />
         <Route path="/backfill" element={<BackfillPlanning />} />
         <Route path="/transfers" element={<ResidentTransfers />} />

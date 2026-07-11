@@ -249,6 +249,7 @@ export const ROLE_NAV_ACCESS = {
     "/intake-queue/compliance",
     "/activation/:residentId",
     "/occupancy",
+    "/vacancy-tracker",
     "/facility-matching",
     "/backfill",
     "/backfill/:id",
@@ -327,6 +328,7 @@ export const ROLE_NAV_ACCESS = {
     "/roster",
     "/assignments",
     "/occupancy",
+    "/vacancy-tracker",
     "/facility-matching",
     "/backfill",
     "/backfill/:id",
@@ -507,6 +509,7 @@ const TAB_ACCESS_PATHS = {
     "/backfill/:id",
     "/leads/:id",
     "/occupancy",
+    "/vacancy-tracker",
     "/facility-matching",
   ],
   "Residents": [
