@@ -61,10 +61,11 @@ export default function StatementsTab({ resident }) {
     queryFn: () => base44.entities.Facility.list(),
   });
 
-  // LLCs resolve each home's billing entity (letterhead + "make checks payable to").
-  const { data: llcs = [] } = useQuery({
-    queryKey: ["llc-list"],
-    queryFn: () => base44.entities.LLC.list(),
+  // Billing entities resolve each home's short "make checks payable to" name —
+  // the same source the invoice PDF uses.
+  const { data: billingEntities = [] } = useQuery({
+    queryKey: ["billing-entities"],
+    queryFn: () => base44.entities.BillingEntity.list(),
   });
 
   // Build facility options from invoices (only facilities that appear on this resident's invoices)
@@ -106,7 +107,7 @@ export default function StatementsTab({ resident }) {
 
   // Home metadata (name / billing entity / account label) + payer labels for the
   // statement builder.
-  const facilityMeta = useMemo(() => buildFacilityMeta(allFacilities, llcs), [allFacilities, llcs]);
+  const facilityMeta = useMemo(() => buildFacilityMeta(allFacilities, billingEntities), [allFacilities, billingEntities]);
   const payerLabels = useMemo(() => buildPayerLabels(payerAliases), [payerAliases]);
 
   // Build the customer-facing statement view (grouped by home: charges /
