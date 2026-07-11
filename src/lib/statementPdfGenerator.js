@@ -5,10 +5,13 @@ import { format, parseISO } from "date-fns";
 // Resident Account Statement PDF.
 //
 // Renders the customer-facing statement from a pre-built view model
-// (buildAccountStatement in src/lib/statementDisplay.js): charges, payments,
-// outstanding-by-month, and totals. Display only — no fetching, no DB writes,
-// no balance recomputation. The letterhead is the billing ORGANISATION
-// ("Sacramento Senior Care"), never the resident's physical facility.
+// (buildAccountStatement in src/lib/statementDisplay.js): a set of home SECTIONS
+// (one per facility), each with its own billing entity, Charges table, Payments
+// table, and Outstanding-by-Month — plus a single combined Balance Due. Display
+// only — no fetching, no DB writes, no balance recomputation. Each home's
+// letterhead / "make checks payable to" is that home's billing entity (an
+// umbrella home — room_and_board / bed_lease — renders from "Sacramento Senior
+// Care").
 // ---------------------------------------------------------------------------
 
 // Palette (matches the approved reference design).
@@ -20,6 +23,7 @@ const RED = [176, 42, 42];        // #b02a2a
 const AMBER = [183, 121, 31];     // #b7791f
 const LINE = [208, 215, 221];     // #d0d7dd
 const RETURNED_BG = [251, 238, 238]; // #fbeeee
+const BAND_BG = [235, 240, 243];  // section band
 const WHITE = [255, 255, 255];
 const DARK = [31, 41, 55];        // slate-800 body text
 
@@ -30,11 +34,13 @@ const ORG_TAGLINE = "Residential Care for the Elderly";
 const BILLING_EMAIL = "billing@sacseniorcarecrm.com";
 
 // Page geometry (points).
-const MARGIN = 36;            // 0.5 in
-const PAGE_W = 612;           // US Letter
-const RIGHT = PAGE_W - MARGIN; // 576
+const MARGIN = 36;             // 0.5 in
+const PAGE_W = 612;            // US Letter
+const PAGE_H = 792;
+const RIGHT = PAGE_W - MARGIN;  // 576
 const CONTENT_W = PAGE_W - 2 * MARGIN; // 540
-const ROW_H = 16;
+const ROW_H = 15;
+const BOTTOM_LIMIT = PAGE_H - 54;
 
 const usd = (n) =>
   "$" + Math.abs(Number(n || 0)).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -81,25 +87,24 @@ function deriveBillTo(resident, billTo) {
   return { name, addressLines: [line1, cityStateZip].filter((l) => l && String(l).trim()) };
 }
 
-function sectionHeading(doc, text, y, color = NAVY) {
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(10);
-  doc.setTextColor(...color);
-  doc.text(text, MARGIN, y);
+// Draw text shrunk (down to minSize) then ellipsised to never exceed maxWidth —
+// keeps long invoice numbers ("LLC0003-INV-2026-0032") from colliding with the
+// next column.
+function fittedText(doc, text, x, y, maxWidth, baseSize, minSize = 7) {
+  let str = String(text ?? "");
+  let size = baseSize;
+  doc.setFontSize(size);
+  while (doc.getTextWidth(str) > maxWidth && size > minSize) {
+    size -= 0.5;
+    doc.setFontSize(size);
+  }
+  while (str.length > 1 && doc.getTextWidth(str) > maxWidth) {
+    str = str.slice(0, -2) + "…";
+  }
+  doc.text(str, x, y);
+  doc.setFontSize(baseSize);
 }
 
-function tableHeaderRow(doc, y, bg, cells) {
-  doc.setFillColor(...bg);
-  doc.rect(MARGIN, y, CONTENT_W, ROW_H, "F");
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(8.5);
-  doc.setTextColor(...WHITE);
-  const ty = y + 11;
-  for (const c of cells) doc.text(c.text, c.x, ty, c.align ? { align: c.align } : undefined);
-  return y + ROW_H;
-}
-
-// Right-aligned "label value" where the value is bold. Returns nothing.
 function rightLabelValue(doc, label, value, y, size, valueColor = DARK) {
   doc.setFontSize(size);
   doc.setFont("helvetica", "bold");
@@ -111,53 +116,56 @@ function rightLabelValue(doc, label, value, y, size, valueColor = DARK) {
   doc.text(label, RIGHT - vw - 4, y, { align: "right" });
 }
 
-export function generateStatementPdf({
-  resident,
-  billTo,
-  accountLabel,
-  statementDate,
-  statement,
-} = {}) {
-  const view = statement || { charges: [], payments: [], outstanding: [], totals: {} };
-  const charges = view.charges || [];
-  const payments = view.payments || [];
-  const outstanding = view.outstanding || [];
+// Column geometry (Invoice widened; Description pushed right to avoid overlap).
+const C = { date: MARGIN + 6, inv: 116, invW: 128, desc: 250, status: 432, amt: RIGHT - 6 };
+const P = { date: MARGIN + 6, ref: 116, applied: 250, amt: RIGHT - 6 };
+
+export function generateStatementPdf({ resident, billTo, statementDate, statement } = {}) {
+  const view = statement || {};
+  const sections = view.sections || [];
   const totals = view.totals || {};
   const totalCharges = Number(totals.totalCharges || 0);
   const totalPaymentsApplied = Number(totals.totalPaymentsApplied || 0);
   const balanceDue = Number(totals.balanceDue || 0);
+  const multiHome = sections.length > 1;
 
   const stmtDate = resolveStatementDate(statementDate);
   const stmtDateLong = format(stmtDate, "MMMM d, yyyy");
-  const account = accountLabel || "Room & Board (Private Pay)";
   const bill = deriveBillTo(resident, billTo);
+
+  // Top letterhead: the shared billing entity when all homes agree, else the
+  // first section's entity (each section still restates its own home + payee).
+  const letterheadName = view.letterhead?.name || sections[0]?.entityName || ORG_NAME;
+  const letterheadAddr = view.letterhead?.address || sections[0]?.entityAddress || "";
+  const subtitle = letterheadName === ORG_NAME ? ORG_TAGLINE : letterheadAddr;
+  const accountLabels = [...new Set(sections.map((s) => s.accountLabel).filter(Boolean))];
+  const topAccount = accountLabels.length === 1 ? accountLabels[0] : "Board and Care";
 
   const doc = new jsPDF({ orientation: "portrait", unit: "pt", format: "letter" });
 
-  // ── HEADER ────────────────────────────────────────────────────────────────
+  // ── HEADER ──────────────────────────────────────────────────────────────────
   doc.setFont("helvetica", "bold");
   doc.setFontSize(18);
   doc.setTextColor(...NAVY);
-  doc.text(ORG_NAME, MARGIN, 54);
-
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(8.5);
-  doc.setTextColor(...GREY);
-  doc.text(ORG_TAGLINE, MARGIN, 66);
-
+  doc.text(letterheadName, MARGIN, 54);
+  if (subtitle) {
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8.5);
+    doc.setTextColor(...GREY);
+    doc.text(subtitle, MARGIN, 66);
+  }
   doc.setFont("helvetica", "bold");
   doc.setFontSize(13);
   doc.setTextColor(...TEAL);
   doc.text("RESIDENT ACCOUNT STATEMENT", RIGHT, 50, { align: "right" });
   rightLabelValue(doc, "Statement Date: ", stmtDateLong, 65, 9);
-  rightLabelValue(doc, "Account: ", account, 78, 9);
+  rightLabelValue(doc, "Account: ", topAccount, 78, 9);
 
-  // Navy rule under the header.
   doc.setDrawColor(...NAVY);
   doc.setLineWidth(2);
   doc.line(MARGIN, 90, RIGHT, 90);
 
-  // ── BILL TO / AMOUNT DUE ────────────────────────────────────────────────────
+  // ── BILL TO / AMOUNT DUE ──────────────────────────────────────────────────────
   doc.setFont("helvetica", "bold");
   doc.setFontSize(8);
   doc.setTextColor(...GREY);
@@ -168,10 +176,8 @@ export function generateStatementPdf({
   doc.setFontSize(10.5);
   doc.setTextColor(...DARK);
   doc.text(bill.name, MARGIN, 125);
-
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9.5);
-  doc.setTextColor(...DARK);
   let addrY = 138;
   for (const ln of bill.addressLines) {
     doc.text(String(ln), MARGIN, addrY);
@@ -183,192 +189,278 @@ export function generateStatementPdf({
   doc.setTextColor(...RED);
   doc.text(usd(balanceDue), RIGHT, 132, { align: "right" });
 
-  let y = Math.max(addrY + 10, 165);
+  let y = Math.max(addrY + 8, 160);
 
-  // ── CHARGES ─────────────────────────────────────────────────────────────────
-  sectionHeading(doc, "Charges", y);
-  y += 6;
-  const cDate = MARGIN + 6, cInv = 130, cDesc = 220, cStatus = 400, cAmt = RIGHT - 6;
-  y = tableHeaderRow(doc, y, NAVY, [
-    { text: "Date", x: cDate },
-    { text: "Invoice", x: cInv },
-    { text: "Description", x: cDesc },
-    { text: "Status", x: cStatus },
-    { text: "Amount", x: cAmt, align: "right" },
-  ]);
-
-  charges.forEach((row, i) => {
-    if (i % 2 === 1) {
-      doc.setFillColor(...ROW_ALT);
-      doc.rect(MARGIN, y, CONTENT_W, ROW_H, "F");
+  const newPageIfNeeded = (need) => {
+    if (y + need > BOTTOM_LIMIT) {
+      doc.addPage();
+      y = MARGIN + 8;
     }
-    const ty = y + 11;
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(9);
-    doc.setTextColor(...DARK);
-    doc.text(fmtShort(row.date), cDate, ty);
-    doc.text(String(row.number || "—"), cInv, ty);
-    doc.text(String(row.description || "—"), cDesc, ty);
+  };
+
+  const chargesHeader = () => {
+    doc.setFillColor(...NAVY);
+    doc.rect(MARGIN, y, CONTENT_W, ROW_H, "F");
     doc.setFont("helvetica", "bold");
-    doc.setTextColor(...(STATUS_COLOR[row.status] || GREY));
-    doc.text(String(row.status || ""), cStatus, ty);
-    doc.setFont("helvetica", "normal");
-    doc.setTextColor(...DARK);
-    doc.text(usd(row.amount), cAmt, ty, { align: "right" });
+    doc.setFontSize(8.5);
+    doc.setTextColor(...WHITE);
+    const ty = y + 10;
+    doc.text("Date", C.date, ty);
+    doc.text("Invoice", C.inv, ty);
+    doc.text("Description", C.desc, ty);
+    doc.text("Status", C.status, ty);
+    doc.text("Amount", C.amt, ty, { align: "right" });
     y += ROW_H;
-  });
+  };
 
-  // Total Charges (navy top border).
-  doc.setDrawColor(...NAVY);
-  doc.setLineWidth(0.8);
-  doc.line(360, y, RIGHT, y);
-  y += 14;
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(9.5);
-  doc.setTextColor(...DARK);
-  doc.text("Total Charges", 470, y, { align: "right" });
-  doc.text(usd(totalCharges), cAmt, y, { align: "right" });
-  y += 20;
+  const paymentsHeader = () => {
+    doc.setFillColor(...TEAL);
+    doc.rect(MARGIN, y, CONTENT_W, ROW_H, "F");
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8.5);
+    doc.setTextColor(...WHITE);
+    const ty = y + 10;
+    doc.text("Date", P.date, ty);
+    doc.text("Reference", P.ref, ty);
+    doc.text("Applied To", P.applied, ty);
+    doc.text("Amount", P.amt, ty, { align: "right" });
+    y += ROW_H;
+  };
 
-  // ── PAYMENTS RECEIVED ────────────────────────────────────────────────────────
-  sectionHeading(doc, "Payments Received", y);
-  y += 6;
-  const pDate = MARGIN + 6, pRef = 130, pApplied = 260, pAmt = RIGHT - 6;
-  y = tableHeaderRow(doc, y, TEAL, [
-    { text: "Date", x: pDate },
-    { text: "Reference", x: pRef },
-    { text: "Applied To", x: pApplied },
-    { text: "Amount", x: pAmt, align: "right" },
-  ]);
+  const drawChargesTable = (section) => {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(10);
+    doc.setTextColor(...NAVY);
+    newPageIfNeeded(ROW_H * 2 + 24);
+    doc.text("Charges", MARGIN, y);
+    y += 6;
+    chargesHeader();
+    section.charges.forEach((row, i) => {
+      if (y + ROW_H > BOTTOM_LIMIT) { doc.addPage(); y = MARGIN + 8; chargesHeader(); }
+      if (i % 2 === 1) { doc.setFillColor(...ROW_ALT); doc.rect(MARGIN, y, CONTENT_W, ROW_H, "F"); }
+      const ty = y + 10;
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(9);
+      doc.setTextColor(...DARK);
+      doc.text(fmtShort(row.date), C.date, ty);
+      fittedText(doc, row.number || "—", C.inv, ty, C.invW, 9);
+      doc.text(String(row.description || "—"), C.desc, ty);
+      doc.setFont("helvetica", "bold");
+      doc.setTextColor(...(STATUS_COLOR[row.status] || GREY));
+      doc.text(String(row.status || ""), C.status, ty);
+      doc.setFont("helvetica", "normal");
+      doc.setTextColor(...DARK);
+      doc.text(usd(row.amount), C.amt, ty, { align: "right" });
+      y += ROW_H;
+    });
+    doc.setDrawColor(...NAVY);
+    doc.setLineWidth(0.8);
+    doc.line(360, y, RIGHT, y);
+    y += 13;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(9.5);
+    doc.setTextColor(...DARK);
+    doc.text("Total Charges", 470, y, { align: "right" });
+    doc.text(usd(section.subtotal.totalCharges), C.amt, y, { align: "right" });
+    y += 16;
+  };
 
-  payments.forEach((row, i) => {
-    const ty = y + 11;
-    if (row.returned) {
-      doc.setFillColor(...RETURNED_BG);
-      doc.rect(MARGIN, y, CONTENT_W, ROW_H, "F");
+  const drawPaymentsTable = (section) => {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(10);
+    doc.setTextColor(...NAVY);
+    newPageIfNeeded(ROW_H * 2 + 24);
+    doc.text("Payments Received", MARGIN, y);
+    y += 6;
+    paymentsHeader();
+    if (section.payments.length === 0) {
       doc.setFont("helvetica", "italic");
       doc.setFontSize(9);
-      doc.setTextColor(...RED);
-      const appliedTxt = `${row.appliedTo} — Returned unpaid ${fmtShort(row.returnedDate)}`;
-      doc.text(fmtShort(row.date), pDate, ty);
-      doc.text(String(row.reference || "—"), pRef, ty);
-      doc.text(appliedTxt, pApplied, ty);
-      doc.text(`(–${usd(row.amount).replace(/^\$/, "")})`, pAmt, ty, { align: "right" });
-    } else {
-      if (i % 2 === 1) {
-        doc.setFillColor(...ROW_ALT);
+      doc.setTextColor(...GREY);
+      doc.text("No payments received.", P.date, y + 10);
+      y += ROW_H;
+    }
+    section.payments.forEach((row, i) => {
+      if (y + ROW_H > BOTTOM_LIMIT) { doc.addPage(); y = MARGIN + 8; paymentsHeader(); }
+      const ty = y + 10;
+      if (row.returned) {
+        doc.setFillColor(...RETURNED_BG);
         doc.rect(MARGIN, y, CONTENT_W, ROW_H, "F");
+        doc.setFont("helvetica", "italic");
+        doc.setFontSize(9);
+        doc.setTextColor(...RED);
+        doc.text(fmtShort(row.date), P.date, ty);
+        doc.text(String(row.reference || "—"), P.ref, ty);
+        doc.text(`${row.appliedTo} — Returned unpaid ${fmtShort(row.returnedDate)}`, P.applied, ty);
+        doc.text(`(–${usd(row.amount).replace(/^\$/, "")})`, P.amt, ty, { align: "right" });
+      } else {
+        if (i % 2 === 1) { doc.setFillColor(...ROW_ALT); doc.rect(MARGIN, y, CONTENT_W, ROW_H, "F"); }
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(9);
+        doc.setTextColor(...DARK);
+        doc.text(fmtShort(row.date), P.date, ty);
+        doc.text(String(row.reference || "—"), P.ref, ty);
+        doc.text(String(row.appliedTo || "—"), P.applied, ty);
+        doc.text(usd(row.amount), P.amt, ty, { align: "right" });
+      }
+      y += ROW_H;
+    });
+    doc.setDrawColor(...TEAL);
+    doc.setLineWidth(0.8);
+    doc.line(360, y, RIGHT, y);
+    y += 13;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(9.5);
+    doc.setTextColor(...DARK);
+    doc.text("Total Payments Applied", 470, y, { align: "right" });
+    doc.text(usd(section.subtotal.totalPaymentsApplied), P.amt, y, { align: "right" });
+    y += 18;
+  };
+
+  // Outstanding-by-Month block anchored at (x, top); returns the y it ended at.
+  const drawOutstanding = (rows, x, top, widthRight) => {
+    let oy = top;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8);
+    doc.setTextColor(...GREY);
+    doc.text("OUTSTANDING BY MONTH", x, oy);
+    oy += 15;
+    if (rows.length === 0) {
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(9);
+      doc.setTextColor(...GREY);
+      doc.text("Nothing outstanding.", x, oy);
+      return oy + 6;
+    }
+    for (const row of rows) {
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(9);
+      doc.setTextColor(...DARK);
+      doc.text(String(row.label || row.month), x, oy);
+      if (row.note) {
+        const w = doc.getTextWidth(String(row.label || row.month));
+        doc.setFontSize(7.5);
+        doc.setTextColor(...GREY);
+        doc.text(`(${row.note})`, x + w + 5, oy);
       }
       doc.setFont("helvetica", "normal");
       doc.setFontSize(9);
       doc.setTextColor(...DARK);
-      doc.text(fmtShort(row.date), pDate, ty);
-      doc.text(String(row.reference || "—"), pRef, ty);
-      doc.text(String(row.appliedTo || "—"), pApplied, ty);
-      doc.text(usd(row.amount), pAmt, ty, { align: "right" });
+      doc.text(usd(row.balance), widthRight, oy, { align: "right" });
+      doc.setDrawColor(...LINE);
+      doc.setLineWidth(0.5);
+      doc.line(x, oy + 4, widthRight, oy + 4);
+      oy += 17;
     }
-    y += ROW_H;
-  });
+    return oy;
+  };
 
-  // Total Payments Applied (teal top border).
-  doc.setDrawColor(...TEAL);
-  doc.setLineWidth(0.8);
-  doc.line(360, y, RIGHT, y);
-  y += 14;
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(9.5);
-  doc.setTextColor(...DARK);
-  doc.text("Total Payments Applied", 470, y, { align: "right" });
-  doc.text(usd(totalPaymentsApplied), pAmt, y, { align: "right" });
-  y += 26;
-
-  // ── BOTTOM ROW: Outstanding by Month (left) + Balance Summary (right) ─────────
-  const bottomTop = y;
-
-  // Left — Outstanding by Month.
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(8);
-  doc.setTextColor(...GREY);
-  doc.text("OUTSTANDING BY MONTH", MARGIN, bottomTop);
-  const obmAmtRight = MARGIN + 250;
-  let oy = bottomTop + 16;
-  for (const row of outstanding) {
+  // Balance Summary block anchored at (x, top); returns the y it ended at.
+  const drawBalanceSummary = (top) => {
+    const sX = 320;
+    const labelX = sX + 10;
+    let sy = top;
     doc.setFont("helvetica", "normal");
     doc.setFontSize(9.5);
     doc.setTextColor(...DARK);
-    doc.text(String(row.month), MARGIN, oy);
-    if (row.note) {
-      const mw = doc.getTextWidth(String(row.month));
-      doc.setFontSize(8);
-      doc.setTextColor(...GREY);
-      doc.text(`(${row.note})`, MARGIN + mw + 5, oy);
-    }
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(9.5);
-    doc.setTextColor(...DARK);
-    doc.text(usd(row.balance), obmAmtRight, oy, { align: "right" });
+    doc.text("Total Charges", labelX, sy);
+    doc.text(usd(totalCharges), RIGHT, sy, { align: "right" });
     doc.setDrawColor(...LINE);
     doc.setLineWidth(0.5);
-    doc.line(MARGIN, oy + 5, obmAmtRight, oy + 5);
-    oy += 20;
+    doc.line(sX, sy + 7, RIGHT, sy + 7);
+    sy += 22;
+    doc.text("Total Payments Applied", labelX, sy);
+    doc.text(`– ${usd(totalPaymentsApplied)}`, RIGHT, sy, { align: "right" });
+    doc.line(sX, sy + 7, RIGHT, sy + 7);
+    sy += 18;
+    doc.setFillColor(...RED);
+    doc.rect(sX, sy, RIGHT - sX, 26, "F");
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(12);
+    doc.setTextColor(...WHITE);
+    doc.text("Balance Due", labelX, sy + 17);
+    doc.text(usd(balanceDue), RIGHT - 6, sy + 17, { align: "right" });
+    return sy + 26;
+  };
+
+  // ── SECTIONS ──────────────────────────────────────────────────────────────────
+  sections.forEach((section) => {
+    // Home band — shown for a named home, or whenever there is more than one
+    // home (so each is labelled). A single umbrella home (no home name) matches
+    // the classic single-entity reference and shows no band.
+    const bandLabel = section.homeName || (multiHome ? section.entityName : "");
+    if (bandLabel) {
+      newPageIfNeeded(ROW_H * 3);
+      doc.setFillColor(...BAND_BG);
+      doc.rect(MARGIN, y, CONTENT_W, 18, "F");
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(10.5);
+      doc.setTextColor(...NAVY);
+      doc.text(bandLabel, MARGIN + 6, y + 12);
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(8);
+      doc.setTextColor(...GREY);
+      doc.text(`Billed by ${section.entityName} · ${section.accountLabel}`, RIGHT - 6, y + 12, { align: "right" });
+      y += 26;
+    }
+
+    drawChargesTable(section);
+    drawPaymentsTable(section);
+
+    if (multiHome) {
+      // Per-home Outstanding-by-Month + a home-balance line.
+      newPageIfNeeded(60);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(9.5);
+      doc.setTextColor(...DARK);
+      doc.text("Home Balance", 470, y, { align: "right" });
+      doc.text(usd(section.subtotal.balance), C.amt, y, { align: "right" });
+      y += 16;
+      y = drawOutstanding(section.outstanding, MARGIN, y, MARGIN + 300) + 8;
+    }
+  });
+
+  // ── BOTTOM ─────────────────────────────────────────────────────────────────────
+  if (multiHome) {
+    newPageIfNeeded(90);
+    drawBalanceSummary(y);
+    y += 90;
+  } else {
+    const section = sections[0] || { outstanding: [] };
+    newPageIfNeeded(120);
+    const top = y;
+    const oEnd = drawOutstanding(section.outstanding, MARGIN, top + 4, MARGIN + 250);
+    const sEnd = drawBalanceSummary(top + 8);
+    y = Math.max(oEnd, sEnd);
   }
 
-  // Right — Balance Summary.
-  const sX = 320;
-  const sLabelX = sX + 10;
-  let sy = bottomTop + 8;
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(9.5);
-  doc.setTextColor(...DARK);
-  doc.text("Total Charges", sLabelX, sy);
-  doc.text(usd(totalCharges), RIGHT, sy, { align: "right" });
-  doc.setDrawColor(...LINE);
-  doc.setLineWidth(0.5);
-  doc.line(sX, sy + 8, RIGHT, sy + 8);
-  sy += 24;
+  // ── FOOTER ────────────────────────────────────────────────────────────────────
+  const payees = [...new Set(sections.map((s) => s.entityName).filter(Boolean))];
+  const payableLine = payees.length === 1
+    ? `Please make checks payable to ${payees[0]}. Billing questions: ${BILLING_EMAIL}`
+    : `Please make checks payable to the billing entity shown in each home section. Billing questions: ${BILLING_EMAIL}`;
 
-  doc.text("Total Payments Applied", sLabelX, sy);
-  doc.text(`– ${usd(totalPaymentsApplied)}`, RIGHT, sy, { align: "right" });
-  doc.line(sX, sy + 8, RIGHT, sy + 8);
-  sy += 20;
+  const arrears = [];
+  for (const section of sections) {
+    for (const c of section.charges) {
+      if (c.arrears) arrears.push(`The ${c.description} charge was billed on ${fmtShort(c.date)}.`);
+    }
+  }
+  const clearance =
+    (arrears.length ? arrears.join(" ") + " " : "") +
+    "Recently received payments are shown as applied and are subject to bank clearance.";
 
-  // Red Balance Due bar.
-  doc.setFillColor(...RED);
-  doc.rect(sX, sy, RIGHT - sX, 26, "F");
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(12);
-  doc.setTextColor(...WHITE);
-  doc.text("Balance Due", sLabelX, sy + 17);
-  doc.text(usd(balanceDue), RIGHT - 6, sy + 17, { align: "right" });
-
-  // ── FOOTER ───────────────────────────────────────────────────────────────────
-  const footerTop = Math.max(oy, sy + 26) + 24;
+  newPageIfNeeded(60);
+  const footerTop = Math.max(y + 20, BOTTOM_LIMIT - 42);
   doc.setDrawColor(...LINE);
   doc.setLineWidth(0.5);
   doc.line(MARGIN, footerTop, RIGHT, footerTop);
-
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);
   doc.setTextColor(...GREY);
   let fy = footerTop + 14;
-  doc.text(
-    `Please make checks payable to ${ORG_NAME}. Billing questions: ${BILLING_EMAIL}`,
-    MARGIN,
-    fy,
-  );
-  fy += 12;
-
-  // Data-driven arrears note(s), then the standard clearance sentence.
-  const arrearsSentences = charges
-    .filter((c) => c.arrears)
-    .map((c) => `The ${c.description} charge was billed on ${fmtShort(c.date)}.`);
-  const clearance =
-    (arrearsSentences.length ? arrearsSentences.join(" ") + " " : "") +
-    "Recently received payments are shown as applied and are subject to bank clearance.";
-  for (const ln of doc.splitTextToSize(clearance, CONTENT_W)) {
-    doc.text(ln, MARGIN, fy);
-    fy += 11;
-  }
+  for (const ln of doc.splitTextToSize(payableLine, CONTENT_W)) { doc.text(ln, MARGIN, fy); fy += 11; }
+  for (const ln of doc.splitTextToSize(clearance, CONTENT_W)) { doc.text(ln, MARGIN, fy); fy += 11; }
   doc.text(`Reflects account activity through ${stmtDateLong}.`, MARGIN, fy);
 
   return doc;

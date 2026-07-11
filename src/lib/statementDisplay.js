@@ -6,8 +6,9 @@ import { format, parseISO } from "date-fns";
 // These collapse the internal bookkeeping model (voids, reinstatements,
 // intercompany re-applications, ICT/LLC references, stored line-item memos) down
 // to what a resident/payer should actually see on their Resident Account
-// Statement. Used by the desktop StatementsTab, the on-screen StatementLedger,
-// the mobile statement page, and the PDF generator so all four stay consistent.
+// Statement — grouped by HOME (facility), each home carrying its own billing
+// entity. Used by the desktop StatementsTab, the on-screen StatementLedger, the
+// mobile statement page, and the PDF generator so all four stay consistent.
 // ---------------------------------------------------------------------------
 
 // Service-month label for an invoice, derived from period_start and formatted
@@ -73,6 +74,32 @@ export function isBilledInArrears(inv) {
   }
 }
 
+// Board & Care wording, driven by facility_type — never by resident name.
+// A genuine room_and_board home keeps "Room and Board"; everything else
+// (main, bed_lease, …) reads "Board and Care".
+export function accountLabelForFacilityType(facilityType) {
+  return facilityType === "room_and_board" ? "Room and Board" : "Board and Care";
+}
+
+// Homes billed under the Sacramento Senior Care umbrella (room_and_board and
+// bed_lease) render from that org rather than an individual LLC.
+export function isUmbrellaFacilityType(facilityType) {
+  return facilityType === "room_and_board" || facilityType === "bed_lease";
+}
+
+// Short, disambiguating payer label for Outstanding-by-Month rows that share a
+// service month (e.g. "MasterCare Long-Term" → "MasterCare LT",
+// "Private Pay (Resident's Portion)" → "Private Pay"). Data-driven from the alias.
+export function payerShortLabel(alias) {
+  if (!alias) return "";
+  return String(alias)
+    .replace(/\s*\(.*?\)\s*/g, " ")
+    .replace(/long[\s-]?term/i, "LT")
+    .replace(/recuperative/i, "Recup")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 // A returned / bounced / unpaid check is the ONE kind of void a customer should
 // still see (as a reversal). Every other void is an internal correction.
 const RETURNED_RE = /return|bounce|unpaid/i;
@@ -109,7 +136,6 @@ export function returnedCheckDate(pmt) {
 // Collapse any physical check reference to a plain "Check {number}" label.
 //   - "ICT CHK1006500 1039-EH Harrison" → "Check 1006500"  (via /CHK0*(\d+)/)
 //   - "0001006733" / "Check #1234"       → "Check 1006733" / "Check 1234"
-//                                          (strip non-digits, then leading zeros)
 //   - a truncated/blank reference ("6686", null) falls back to an explicit
 //     "check #NNNNN" written in the notes → "Check 1006686".
 // This is purely a LABEL for one physical check. It NEVER dedupes or merges
@@ -137,6 +163,23 @@ function rawCheckNumber(pmt) {
   return m ? m[1] : "";
 }
 
+// Customer-facing Reference label for a payment row. A real check number →
+// "Check NNNN"; otherwise fall back to the payment method (ACH / EFT / card /
+// cash) so a non-check payment never shows a bogus "Check".
+export function paymentReferenceLabel(pmt) {
+  const label = checkNumberLabel(pmt);
+  if (/^Check \d/.test(label)) return label;
+  const method = String(pmt?.method || "").toLowerCase();
+  if (method === "ach") return "ACH Payment";
+  if (method === "eft") return "EFT";
+  if (method === "wire") return "Wire Transfer";
+  if (method === "card" || method === "credit_card") return "Card Payment";
+  if (method === "cash") return "Cash";
+  const ref = String(pmt?.reference_number || "").trim();
+  if (ref && !/^check$/i.test(ref) && !/^0+$/.test(ref)) return ref;
+  return "Payment";
+}
+
 // Classify a payment for the customer-facing statement.
 //   → { visible, returned, checkLabel }
 // - A payment whose current lifecycle state is VOIDED is HIDDEN…
@@ -162,16 +205,16 @@ export function classifyPayment(pmt) {
   return { visible: true, returned: false, checkLabel: checkNumberLabel(pmt) };
 }
 
-// Outstanding-by-Month rollup — derived from the SAME charge data as the Charges
-// table (never a separate list). One row per non-void invoice with a remaining
-// balance > 0: { monthKey, month, balance, note }, sorted by service month asc.
+// Outstanding-by-Month rollup for ONE home section — derived from the SAME
+// charge data as the section's Charges table (never a separate list). One row
+// per non-void invoice with a remaining balance > 0.
 //
-// `payments` is used ONLY to annotate rows (not to build them): a month whose
-// shortfall is a returned/bounced check gets "(replacement check pending)";
-// otherwise an arrears charge gets "(billed in arrears)". These rows always sum
-// to Balance Due because Balance Due = Σ(total) − Σ(applied payments) and each
-// invoice's amount_paid already nets out its applied payments.
-export function outstandingByMonth(invoices = [], payments = []) {
+// `payments` annotates rows (returned/bounced check → "replacement check
+// pending"; otherwise an arrears charge → "billed in arrears"). `payerLabels`
+// (payer_alias_id → short label) disambiguates rows that share a service month
+// within the section: each such row gets a `label` of "June 2026 — MasterCare LT"
+// vs "June 2026 — Private Pay". Rows always sum to the section balance.
+export function outstandingByMonth(invoices = [], payments = [], payerLabels = {}) {
   const invMap = {};
   for (const inv of invoices) if (inv?.id != null) invMap[inv.id] = inv;
 
@@ -184,35 +227,114 @@ export function outstandingByMonth(invoices = [], payments = []) {
     if (key) returnedMonths.add(key);
   }
 
-  return invoices
+  const rows = invoices
     .filter((inv) => inv?.status !== "void" && invoiceBalance(inv) > 0)
     .map((inv) => {
       const key = serviceMonthKey(inv);
       let note = "";
       if (returnedMonths.has(key)) note = "replacement check pending";
       else if (isBilledInArrears(inv)) note = "billed in arrears";
-      return { monthKey: key, month: invoiceServiceMonth(inv), balance: invoiceBalance(inv), note };
+      return {
+        monthKey: key,
+        month: invoiceServiceMonth(inv),
+        balance: invoiceBalance(inv),
+        payer: payerLabels[inv.payer_alias_id] || "",
+        note,
+      };
     })
     .sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+
+  // Disambiguate duplicate service months within the section by appending the
+  // payer to each colliding row's label.
+  const counts = {};
+  for (const r of rows) counts[r.monthKey] = (counts[r.monthKey] || 0) + 1;
+  for (const r of rows) {
+    r.label = counts[r.monthKey] > 1 && r.payer ? `${r.month} — ${r.payer}` : r.month;
+  }
+  return rows;
 }
 
-// Build the entire customer-facing Resident Account Statement view model from
-// raw invoices + payments. Pure and JSON-serialisable so the desktop tables,
+// Build one home section's view (charges / payments / outstanding / subtotal).
+function buildSectionView(invoices, payments, invMapAll, earliestByCheck, payerLabels) {
+  const charges = invoices
+    .filter((inv) => inv?.status !== "void")
+    .map((inv) => ({
+      id: inv.id,
+      date: inv.date || inv.created_date || null,
+      number: inv.number || "",
+      monthKey: serviceMonthKey(inv),
+      description: invoiceServiceMonth(inv),
+      status: invoiceStatus(inv),
+      amount: Number(inv.total || 0),
+      balance: invoiceBalance(inv),
+      arrears: isBilledInArrears(inv),
+      payerId: inv.payer_alias_id || null,
+    }))
+    .sort(
+      (a, b) =>
+        a.monthKey.localeCompare(b.monthKey) ||
+        String(a.date || "").localeCompare(String(b.date || "")),
+    );
+
+  const applied = [];
+  const returned = [];
+  for (const pmt of payments) {
+    const cls = classifyPayment(pmt);
+    if (!cls.visible) continue;
+    const inv = pmt?.invoice_id != null ? invMapAll[pmt.invoice_id] : null;
+    const num = rawCheckNumber(pmt);
+    const row = {
+      id: pmt.id,
+      date: (num && earliestByCheck[num]) || pmt.payment_date || pmt.created_date || null,
+      checkNumber: num,
+      reference: paymentReferenceLabel(pmt),
+      appliedTo: inv ? invoiceServiceMonth(inv) : "—",
+      appliedMonthKey: inv ? serviceMonthKey(inv) : "",
+      amount: Math.abs(Number(pmt.amount || 0)),
+      returned: cls.returned,
+      returnedDate: cls.returned ? returnedCheckDate(pmt) : null,
+    };
+    (cls.returned ? returned : applied).push(row);
+  }
+  const sortRows = (a, b) =>
+    String(a.date || "").localeCompare(String(b.date || "")) ||
+    (Number(a.checkNumber || 0) - Number(b.checkNumber || 0));
+  applied.sort(sortRows);
+  returned.sort(sortRows);
+
+  const totalCharges = charges.reduce((s, c) => s + c.amount, 0);
+  const totalPaymentsApplied = applied.reduce((s, p) => s + p.amount, 0);
+
+  return {
+    charges,
+    payments: [...applied, ...returned],
+    outstanding: outstandingByMonth(invoices, payments, payerLabels),
+    subtotal: { totalCharges, totalPaymentsApplied, balance: totalCharges - totalPaymentsApplied },
+  };
+}
+
+// Build the entire customer-facing Resident Account Statement view model,
+// GROUPED BY HOME (facility). Pure and JSON-serialisable so the desktop tables,
 // mobile view, and PDF generator all render from ONE source.
 //
-// opts.year (e.g. 2026) scopes the statement to a single service year — charges
-// to invoices whose service month is in that year, and payments to those applied
-// to an in-scope invoice (unattached payments by payment_date). Pass null for
-// full history.
+// opts.year        — scope to a single service year (charges by service month,
+//                    payments by their applied invoice). null = full history.
+// opts.facilityMeta — { [facility_id]: { homeName, homeNumber, facilityType,
+//                    entityName, entityAddress, accountLabel, isUmbrella, llcId } }
+// opts.payerLabels  — { [payer_alias_id]: short label } for OBM disambiguation.
 //
 //   {
-//     charges:  [{ id, date, number, monthKey, description, status, amount, balance, arrears }]  // service month asc
-//     payments: [{ id, date, checkNumber, reference, appliedTo, appliedMonthKey, amount, returned, returnedDate }]  // applied first, returned last
-//     outstanding: [{ monthKey, month, balance, note }]
-//     totals: { totalCharges, totalPaymentsApplied, balanceDue }
+//     sections: [{ facilityId, homeName, homeNumber, isUmbrella, entityName,
+//                  entityAddress, accountLabel, charges, payments, outstanding,
+//                  subtotal:{ totalCharges, totalPaymentsApplied, balance } }],
+//     totals: { totalCharges, totalPaymentsApplied, balanceDue },
+//     letterhead: { name, address } | null,   // present when all homes share an entity
+//     multiHome: boolean,
 //   }
 export function buildAccountStatement(invoices = [], payments = [], opts = {}) {
   const year = opts.year != null ? String(opts.year) : null;
+  const facilityMeta = opts.facilityMeta || {};
+  const payerLabels = opts.payerLabels || {};
 
   const scopedInvoices = invoices.filter((inv) => year == null || serviceMonthKey(inv).startsWith(year));
   const invMap = {};
@@ -234,65 +356,101 @@ export function buildAccountStatement(invoices = [], payments = [], opts = {}) {
     if (!earliestByCheck[num] || String(d) < String(earliestByCheck[num])) earliestByCheck[num] = d;
   }
 
-  // CHARGES — every non-void invoice, sorted by service month ascending.
-  const charges = scopedInvoices
-    .filter((inv) => inv?.status !== "void")
-    .map((inv) => ({
-      id: inv.id,
-      date: inv.date || inv.created_date || null,
-      number: inv.number || "",
-      monthKey: serviceMonthKey(inv),
-      description: invoiceServiceMonth(inv),
-      status: invoiceStatus(inv),
-      amount: Number(inv.total || 0),
-      balance: invoiceBalance(inv),
-      arrears: isBilledInArrears(inv),
-    }))
-    .sort(
-      (a, b) =>
-        a.monthKey.localeCompare(b.monthKey) ||
-        String(a.date || "").localeCompare(String(b.date || "")),
-    );
-
-  // PAYMENTS — visible only; internal voids already dropped by classifyPayment.
-  // Each physical check is exactly one visible row (no merging/dedupe). Returned
-  // checks render as a reversal and are appended after the applied rows.
-  const applied = [];
-  const returned = [];
-  for (const pmt of scopedPayments) {
-    const cls = classifyPayment(pmt);
-    if (!cls.visible) continue;
-    const inv = pmt?.invoice_id != null ? invMap[pmt.invoice_id] : null;
-    const num = rawCheckNumber(pmt);
-    const row = {
-      id: pmt.id,
-      date: (num && earliestByCheck[num]) || pmt.payment_date || pmt.created_date || null,
-      checkNumber: num,
-      reference: cls.checkLabel,
-      appliedTo: inv ? invoiceServiceMonth(inv) : "—",
-      appliedMonthKey: inv ? serviceMonthKey(inv) : "",
-      amount: Math.abs(Number(pmt.amount || 0)),
-      returned: cls.returned,
-      returnedDate: cls.returned ? returnedCheckDate(pmt) : null,
-    };
-    (cls.returned ? returned : applied).push(row);
+  // Group invoices + payments by home (facility_id). Payments follow their
+  // applied invoice's home; unattached payments fall back to their own facility.
+  const facilityOrder = [];
+  const invByFac = {};
+  const payByFac = {};
+  const seen = (fid) => { if (!facilityOrder.includes(fid)) facilityOrder.push(fid); };
+  for (const inv of scopedInvoices) {
+    const fid = inv.facility_id || "__none__";
+    (invByFac[fid] ||= []).push(inv);
+    seen(fid);
   }
-  const sortRows = (a, b) =>
-    String(a.date || "").localeCompare(String(b.date || "")) ||
-    (Number(a.checkNumber || 0) - Number(b.checkNumber || 0));
-  applied.sort(sortRows);
-  returned.sort(sortRows);
+  for (const pmt of scopedPayments) {
+    const inv = pmt.invoice_id != null ? invMap[pmt.invoice_id] : null;
+    const fid = (inv && inv.facility_id) || pmt.facility_id || "__none__";
+    (payByFac[fid] ||= []).push(pmt);
+    seen(fid);
+  }
 
-  // TOTALS. Total Payments Applied excludes returned checks. Balance Due is the
-  // headline: Total Charges − Total Payments Applied.
-  const totalCharges = charges.reduce((s, c) => s + c.amount, 0);
-  const totalPaymentsApplied = applied.reduce((s, p) => s + p.amount, 0);
+  const sections = facilityOrder.map((fid) => {
+    const meta = facilityMeta[fid] || {};
+    const view = buildSectionView(invByFac[fid] || [], payByFac[fid] || [], invMap, earliestByCheck, payerLabels);
+    return {
+      facilityId: fid === "__none__" ? null : fid,
+      homeName: meta.homeName || "",
+      homeNumber: meta.homeNumber != null ? Number(meta.homeNumber) : null,
+      isUmbrella: meta.isUmbrella != null ? !!meta.isUmbrella : isUmbrellaFacilityType(meta.facilityType),
+      entityName: meta.entityName || "",
+      entityAddress: meta.entityAddress || "",
+      accountLabel: meta.accountLabel || accountLabelForFacilityType(meta.facilityType),
+      ...view,
+    };
+  });
+
+  // Order homes by home number ascending; umbrella / unnumbered homes last.
+  sections.sort((a, b) => {
+    const an = a.homeNumber == null ? Infinity : a.homeNumber;
+    const bn = b.homeNumber == null ? Infinity : b.homeNumber;
+    return an - bn || String(a.homeName).localeCompare(String(b.homeName));
+  });
+
+  const totalCharges = sections.reduce((s, sec) => s + sec.subtotal.totalCharges, 0);
+  const totalPaymentsApplied = sections.reduce((s, sec) => s + sec.subtotal.totalPaymentsApplied, 0);
   const balanceDue = totalCharges - totalPaymentsApplied;
 
+  const entities = [...new Set(sections.map((s) => s.entityName).filter(Boolean))];
+  const letterhead = entities.length === 1
+    ? { name: entities[0], address: sections.find((s) => s.entityName)?.entityAddress || "" }
+    : null;
+
   return {
-    charges,
-    payments: [...applied, ...returned],
-    outstanding: outstandingByMonth(scopedInvoices, scopedPayments),
+    sections,
     totals: { totalCharges, totalPaymentsApplied, balanceDue },
+    letterhead,
+    multiHome: sections.length > 1,
   };
+}
+
+// payer_alias_id → short disambiguating label, from the PayerAlias list.
+export function buildPayerLabels(payerAliases = []) {
+  const map = {};
+  for (const a of payerAliases) if (a?.id) map[a.id] = payerShortLabel(a.alias || a.name || "");
+  return map;
+}
+
+// facility_id → statement metadata (home name/number, billing entity, account
+// label), from the Facility + LLC lists. Umbrella homes (room_and_board /
+// bed_lease) bill under "Sacramento Senior Care" and suppress the physical home
+// name; every other home shows "#NN Name" and bills under its LLC.
+export function buildFacilityMeta(facilities = [], llcs = []) {
+  const llcByCode = {};
+  for (const l of llcs) if (l?.llc_id) llcByCode[l.llc_id] = l;
+  const meta = {};
+  for (const f of facilities) {
+    if (!f?.id) continue;
+    const ft = f.facility_type || "";
+    const umbrella = isUmbrellaFacilityType(ft);
+    const llc = llcByCode[f.llc_id] || null;
+    const cleanName = String(f.name || "").replace(/^#\d+\s*/, "").trim();
+    const homeName = umbrella
+      ? ""
+      : String(f.name || "").startsWith("#")
+        ? String(f.name)
+        : f.home_number != null && f.home_number !== ""
+          ? `#${f.home_number} ${cleanName}`
+          : cleanName;
+    meta[f.id] = {
+      homeName,
+      homeNumber: f.home_number != null && f.home_number !== "" ? Number(f.home_number) : null,
+      facilityType: ft,
+      isUmbrella: umbrella,
+      entityName: umbrella ? "Sacramento Senior Care" : llc?.name || cleanName || "Sacramento Senior Care",
+      entityAddress: umbrella ? "" : llc?.principal_address || "",
+      accountLabel: accountLabelForFacilityType(ft),
+      llcId: f.llc_id || null,
+    };
+  }
+  return meta;
 }

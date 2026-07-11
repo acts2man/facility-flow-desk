@@ -934,7 +934,6 @@ const FUNCTION_ROUTES = {
       const doc = generateStatementPdf({
         resident,
         billTo: p.bill_to || null,
-        accountLabel: p.account_label || null,
         statementDate: p.statement_date || null,
         statement: p.statement,
       });
