@@ -17,10 +17,11 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
 import {
-  Plus, RefreshCw, Search, ShieldAlert, AlertCircle, Ban, ChevronDown,
-  Link2, CheckCircle2, AlertTriangle, ArrowRight, Pencil,
+  Plus, Minus, RefreshCw, Search, ShieldAlert, AlertCircle, Ban, ChevronDown,
+  Link2, CheckCircle2, AlertTriangle, ArrowRight, Pencil, RotateCcw,
 } from "lucide-react";
 import { findCheckClearingMatches, clearCheck, findNullCheckCandidates, stampAndClear } from "@/lib/checkClearingMatch";
+import { accountTypeOf } from "@/lib/financeUtils";
 
 const STATUS_LABEL = {
   outstanding: "Outstanding",
@@ -173,6 +174,37 @@ export default function CheckRegister() {
   const { data: categories = [] } = useQuery({
     queryKey: ["expense-categories"],
     queryFn: () => base44.entities.ExpenseCategory.list("name", 1000),
+    enabled: allowed,
+  });
+
+  // Sources needed by the Add Check allocation grid + refund payee picker.
+  // Facilities feed the per-row facility dropdown (constrained to the check's
+  // LLC in the dialog); residents feed the optional per-row resident tag and the
+  // refund payee union; payer aliases + billing contacts round out the refund
+  // payee union; invoices back the optional "link to invoice" for refunds.
+  const { data: facilities = [] } = useQuery({
+    queryKey: ["facilities"],
+    queryFn: () => base44.entities.Facility.list(),
+    enabled: allowed,
+  });
+  const { data: residents = [] } = useQuery({
+    queryKey: ["residents", "all"],
+    queryFn: () => base44.entities.Resident.list(),
+    enabled: allowed,
+  });
+  const { data: payerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases"],
+    queryFn: () => base44.entities.PayerAlias.list("alias"),
+    enabled: allowed,
+  });
+  const { data: billingContacts = [] } = useQuery({
+    queryKey: ["billing-contacts"],
+    queryFn: () => base44.entities.BillingContact.list("name"),
+    enabled: allowed,
+  });
+  const { data: invoices = [] } = useQuery({
+    queryKey: ["accounting-invoices", "for-check-register"],
+    queryFn: () => base44.entities.AccountingInvoice.list("-date", 2000),
     enabled: allowed,
   });
 
@@ -341,6 +373,13 @@ export default function CheckRegister() {
                   const v = vendorById[e.vendor_id];
                   const b = bankAccountById[e.bank_account_id];
                   const c = categoryById[e.category_id];
+                  const isRefund = e.check_type === "refund";
+                  // Non-vendor refund payees have no vendor_id column to point at,
+                  // so their name rides in memo (see AddCheckDialog). Surface it as
+                  // the payee line, and suppress the memo sub-line when it IS the payee.
+                  const payeeName = v?.display_name || (isRefund && e.memo ? e.memo : "") || "—";
+                  const showMemoSub = e.memo && e.memo !== payeeName;
+                  const allocCount = Array.isArray(e.allocations) ? e.allocations.length : 0;
                   return (
                     <TableRow key={e.id}>
                       <TableCell className="font-mono text-xs">{e.check_number}</TableCell>
@@ -348,15 +387,25 @@ export default function CheckRegister() {
                         {e.check_date ? format(parseISO(e.check_date), "MMM d, yyyy") : "—"}
                       </TableCell>
                       <TableCell>
-                        <div className="font-medium text-sm">{v?.display_name || "—"}</div>
-                        {e.memo && <div className="text-xs text-muted-foreground">{e.memo}</div>}
+                        <div className="font-medium text-sm flex items-center gap-1.5">
+                          <span className="truncate max-w-[200px]">{payeeName}</span>
+                          {isRefund && (
+                            <Badge variant="outline" className="text-[10px] bg-violet-50 text-violet-700 border-violet-200 gap-0.5 shrink-0">
+                              <RotateCcw className="w-2.5 h-2.5" /> Refund
+                            </Badge>
+                          )}
+                        </div>
+                        {showMemoSub && <div className="text-xs text-muted-foreground">{e.memo}</div>}
                       </TableCell>
                       <TableCell className="text-xs">
                         {b ? <>{b.account_name} {b.last_four ? <span className="font-mono text-muted-foreground">••{b.last_four}</span> : null}</> : "—"}
                       </TableCell>
                       <TableCell className="font-mono text-xs">{e.llc_id || "—"}</TableCell>
                       <TableCell className="text-right text-sm">{fmtMoney(e.amount)}</TableCell>
-                      <TableCell className="text-xs">{c?.name || "—"}</TableCell>
+                      <TableCell className="text-xs">
+                        {c?.name || "—"}
+                        {allocCount > 1 && <span className="text-muted-foreground"> (split {allocCount})</span>}
+                      </TableCell>
                       <TableCell>
                         <Badge variant="outline" className={`text-[10px] ${STATUS_BADGE[e.status] || ""}`}>
                           {STATUS_LABEL[e.status] || e.status}
@@ -403,6 +452,11 @@ export default function CheckRegister() {
           bankAccounts={bankAccounts}
           vendors={vendors}
           categories={categories}
+          facilities={facilities}
+          residents={residents}
+          payerAliases={payerAliases}
+          billingContacts={billingContacts}
+          invoices={invoices}
           existingEntries={entries}
           onCreated={() => qc.invalidateQueries({ queryKey: ["check-register-all"] })}
         />
@@ -807,24 +861,248 @@ function NullCheckDebitsPanel({ vendorById, bankAccountById, invalidate }) {
   );
 }
 
-function AddCheckDialog({ open, onOpenChange, bankAccounts, vendors, categories, existingEntries, onCreated }) {
+/**
+ * Generic searchable single-select combobox (same popover mechanics as
+ * VendorPicker). options: [{ value, label, sublabel? }]. Backs the refund payee
+ * union picker and the optional invoice link.
+ */
+function SearchCombo({ options, value, onChange, placeholder = "Select…", searchPlaceholder = "Search…", disabled }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const ref = useRef(null);
+
+  useEffect(() => {
+    const handler = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, []);
+
+  const selected = options.find(o => o.value === value);
+  const q = query.trim().toLowerCase();
+  const filtered = useMemo(() => {
+    if (!q) return options.slice(0, 50);
+    return options.filter(o => `${o.label} ${o.sublabel || ""}`.toLowerCase().includes(q)).slice(0, 50);
+  }, [options, q]);
+
+  return (
+    <div className="relative" ref={ref}>
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => setOpen(o => !o)}
+        className="w-full flex items-center justify-between border rounded-md px-3 py-2 text-sm bg-background hover:bg-accent disabled:opacity-50"
+      >
+        <span className={selected ? "truncate" : "text-muted-foreground truncate"}>
+          {selected ? selected.label : placeholder}
+        </span>
+        <ChevronDown className="w-4 h-4 text-muted-foreground shrink-0" />
+      </button>
+      {open && (
+        <div className="absolute z-50 mt-1 w-full bg-popover border rounded-md shadow-lg">
+          <div className="p-2 border-b">
+            <Input autoFocus placeholder={searchPlaceholder} value={query} onChange={(e) => setQuery(e.target.value)} className="h-8" />
+          </div>
+          <div className="max-h-60 overflow-y-auto">
+            {filtered.length === 0 ? (
+              <div className="px-3 py-4 text-sm text-muted-foreground text-center">No matches</div>
+            ) : (
+              filtered.map(o => (
+                <button
+                  type="button"
+                  key={o.value}
+                  onClick={() => { onChange(o.value); setOpen(false); setQuery(""); }}
+                  className={`w-full text-left px-3 py-2 text-sm hover:bg-accent ${o.value === value ? "bg-accent/50" : ""}`}
+                >
+                  <div className="font-medium">{o.label}</div>
+                  {o.sublabel && <div className="text-xs text-muted-foreground">{o.sublabel}</div>}
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One line of the Add Check allocation split — a trimmed mirror of ExpenseCoding
+ * AllocationRow: facility + category + optional resident + amount + notes, with
+ * NO staff/contractor column this phase (PR 2 of 4). `facilities` is already
+ * constrained to the check's LLC and `categories` already filtered by
+ * account_type (expense for payment, income for refund) and deduped. The row
+ * shape {facility_id, expense_category_id, resident_id, amount, notes} matches
+ * what a manual coding produces, so PR 4 can replay it onto the bank row.
+ */
+function CheckAllocationRow({ alloc, categories, facilities, residents, onChange, onRemove, canRemove }) {
+  const sortedResidents = useMemo(
+    () => [...residents].sort((a, b) =>
+      `${a.first_name || ""} ${a.last_name || ""}`.localeCompare(`${b.first_name || ""} ${b.last_name || ""}`)),
+    [residents]
+  );
+
+  return (
+    <div className="space-y-3 p-3 border border-border rounded-md bg-muted/20">
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label className="text-xs mb-1 block font-semibold">Facility *</label>
+          <Select value={alloc.facility_id || ""} onValueChange={v => onChange({ ...alloc, facility_id: v })}>
+            <SelectTrigger className="h-9 text-sm">
+              <SelectValue placeholder={facilities.length ? "Select facility" : "Pick a bank account first"} />
+            </SelectTrigger>
+            <SelectContent>
+              {facilities.map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
+        <div>
+          <label className="text-xs mb-1 block font-semibold">Category *</label>
+          <Select value={alloc.expense_category_id || ""} onValueChange={v => onChange({ ...alloc, expense_category_id: v })}>
+            <SelectTrigger className="h-9 text-sm"><SelectValue placeholder="Select category" /></SelectTrigger>
+            <SelectContent>
+              {categories.map(c => (
+                <SelectItem key={c.id} value={c.id}>{c.code ? `${c.code} - ${c.name}` : c.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label className="text-xs mb-1 block font-semibold">Resident (optional)</label>
+          <Select value={alloc.resident_id || "none"} onValueChange={v => onChange({ ...alloc, resident_id: v === "none" ? null : v })}>
+            <SelectTrigger className="h-9 text-sm"><SelectValue placeholder="None" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none">None</SelectItem>
+              {sortedResidents.map(r => <SelectItem key={r.id} value={r.id}>{r.first_name} {r.last_name}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>
+        <div>
+          <label className="text-xs mb-1 block font-semibold">Amount *</label>
+          <Input
+            type="number"
+            step="0.01"
+            min="0"
+            inputMode="decimal"
+            className="h-9 text-sm"
+            value={alloc.amount === 0 ? "" : alloc.amount}
+            onChange={e => onChange({ ...alloc, amount: e.target.value === "" ? 0 : parseFloat(e.target.value) || 0 })}
+            placeholder="0.00"
+          />
+        </div>
+      </div>
+
+      <div>
+        <label className="text-xs mb-1 block font-semibold">Notes (optional)</label>
+        <Input className="h-9 text-sm" value={alloc.notes || ""} onChange={e => onChange({ ...alloc, notes: e.target.value })} placeholder="Who / what / why" />
+      </div>
+
+      {canRemove && (
+        <div className="flex justify-end">
+          <Button size="sm" variant="outline" className="gap-1 text-destructive hover:text-destructive h-7 text-xs" onClick={onRemove}>
+            <Minus className="w-3 h-3" /> Remove line
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Add Check / Add Refund. Captures a forward-recorded check AND its coding up
+ * front: a Payment/Refund type toggle plus a multi-row allocation split
+ * (facility + category + optional resident + amount). Everything is STORED on
+ * the check_register row (allocations jsonb, check_type, invoice_id); this PR
+ * (2 of 4) does NOT replay the coding onto the bank row or touch clearing — that
+ * is PR 4.
+ */
+function AddCheckDialog({
+  open, onOpenChange, bankAccounts, vendors, categories,
+  facilities, residents, payerAliases, billingContacts, invoices,
+  existingEntries, onCreated,
+}) {
   const { toast } = useToast();
   const [saving, setSaving] = useState(false);
+  const [checkType, setCheckType] = useState("payment"); // "payment" | "refund"
   const [form, setForm] = useState({
     bank_account_id: "",
     check_number: "",
     check_date: todayISO(),
-    vendor_id: "",
+    vendor_id: "",        // payment payee
+    refund_payee: "",     // refund payee combo value ("kind:id")
+    invoice_id: "",       // refund only, optional
     amount: "",
-    category_id: "",
     memo: "",
   });
+  const [allocations, setAllocations] = useState([
+    { facility_id: "", expense_category_id: "", resident_id: null, amount: 0, notes: "" },
+  ]);
 
   const set = (k, v) => setForm(prev => ({ ...prev, [k]: v }));
 
   const bankAccount = bankAccounts.find(b => b.id === form.bank_account_id);
   const derivedLlc = bankAccount?.llc_id || "";
   const selectedVendor = vendors.find(v => v.id === form.vendor_id);
+  const isRefund = checkType === "refund";
+  const amountNum = Number(form.amount) || 0;
+
+  // Facilities constrained to the check's LLC (derived from the bank account),
+  // mirroring how a coded transaction's allocations are scoped to its
+  // BankAccount's LLC in ExpenseCoding.
+  const llcFacilities = useMemo(
+    () => [...facilities]
+      .filter(f => derivedLlc && f.llc_id === derivedLlc)
+      .sort((a, b) => (a.name || "").localeCompare(b.name || "")),
+    [facilities, derivedLlc]
+  );
+
+  // Allocation category vocabulary: expense categories for a payment, income
+  // (refund) categories for a refund. Active only; deduped by code+name; ordered
+  // by numeric code (mirrors ExpenseCoding AllocationRow).
+  const catType = isRefund ? "income" : "expense";
+  const gridCategories = useMemo(() => {
+    const deduped = new Map();
+    categories
+      .filter(c => c.active !== false && accountTypeOf(c) === catType)
+      .forEach(c => {
+        const key = `${c.code}-${c.name}`.toLowerCase();
+        if (!deduped.has(key)) deduped.set(key, c);
+      });
+    return Array.from(deduped.values()).sort((a, b) => (Number(a.code) || 0) - (Number(b.code) || 0));
+  }, [categories, catType]);
+
+  const refundCategory970 = useMemo(
+    () => gridCategories.find(c => String(c.code).trim() === "970") || null,
+    [gridCategories]
+  );
+
+  // Refund payee union: vendors + payer aliases + residents + billing contacts,
+  // each tagged by kind. Vendors route to vendor_id; the rest have no FK column
+  // on check_register, so their name is recorded in memo on save.
+  const refundPayeeOptions = useMemo(() => {
+    const opts = [];
+    vendors.forEach(v => opts.push({ value: `vendor:${v.id}`, label: v.display_name || v.legal_name || "Vendor", sublabel: "Vendor" }));
+    payerAliases.forEach(p => opts.push({ value: `payer_alias:${p.id}`, label: p.alias || "Payer", sublabel: "Payer / insurer" }));
+    residents.forEach(r => opts.push({ value: `resident:${r.id}`, label: `${r.first_name || ""} ${r.last_name || ""}`.trim() || "Resident", sublabel: "Resident" }));
+    billingContacts.forEach(bc => opts.push({ value: `billing_contact:${bc.id}`, label: bc.name || "Billing contact", sublabel: bc.type ? `Billing contact · ${bc.type}` : "Billing contact" }));
+    return opts;
+  }, [vendors, payerAliases, residents, billingContacts]);
+
+  const selectedRefundPayee = refundPayeeOptions.find(o => o.value === form.refund_payee) || null;
+
+  // Optional invoice link (refund only), constrained to the check's LLC.
+  const invoiceOptions = useMemo(() => (
+    invoices
+      .filter(inv => !derivedLlc || inv.llc_id === derivedLlc)
+      .slice(0, 500)
+      .map(inv => ({
+        value: inv.id,
+        label: `${inv.number || inv.id} · ${fmtMoney(inv.total)}`,
+        sublabel: [inv.date ? `Dated ${inv.date}` : null, inv.balance != null ? `Balance ${fmtMoney(inv.balance)}` : null].filter(Boolean).join(" · "),
+      }))
+  ), [invoices, derivedLlc]);
 
   // Suggest next check number when a bank account is picked (and field is empty).
   useEffect(() => {
@@ -834,40 +1112,134 @@ function AddCheckDialog({ open, onOpenChange, bankAccounts, vendors, categories,
     if (next) setForm(prev => ({ ...prev, check_number: next }));
   }, [form.bank_account_id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Pre-fill category from Vendor.default_expense_category_id when picked.
+  // Pre-fill the single default row's category from Vendor.default_expense_category_id
+  // (payment mode only, single-row, still-empty category).
   useEffect(() => {
-    if (selectedVendor?.default_expense_category_id && !form.category_id) {
-      setForm(prev => ({ ...prev, category_id: selectedVendor.default_expense_category_id }));
+    if (isRefund) return;
+    if (selectedVendor?.default_expense_category_id && allocations.length === 1 && !allocations[0].expense_category_id) {
+      setAllocations(prev => prev.map((a, i) => i === 0 ? { ...a, expense_category_id: selectedVendor.default_expense_category_id } : a));
     }
   }, [form.vendor_id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Keep the single default row's amount synced to the check amount, so a simple
+  // one-category check needs no manual per-row amount entry.
+  useEffect(() => {
+    if (allocations.length === 1) {
+      setAllocations(prev => prev.map((a, i) => i === 0 ? { ...a, amount: amountNum } : a));
+    }
+  }, [form.amount]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Changing bank account changes the LLC → clear facility picks no longer in it.
+  useEffect(() => {
+    setAllocations(prev => prev.map(a =>
+      a.facility_id && !llcFacilities.some(f => f.id === a.facility_id) ? { ...a, facility_id: "" } : a
+    ));
+  }, [derivedLlc]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Toggling type flips the category vocabulary → drop now-invalid category picks
+  // and default a refund's first row to 970 (Customer Refunds & Allowances).
+  useEffect(() => {
+    setAllocations(prev => prev.map((a, i) => {
+      const stillValid = a.expense_category_id && gridCategories.some(c => c.id === a.expense_category_id);
+      let expense_category_id = stillValid ? a.expense_category_id : "";
+      if (isRefund && i === 0 && !expense_category_id && refundCategory970) {
+        expense_category_id = refundCategory970.id;
+      }
+      return { ...a, expense_category_id };
+    }));
+  }, [checkType]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const totalAllocated = allocations.reduce((s, a) => s + (Number(a.amount) || 0), 0);
+  const remaining = Math.round((amountNum - totalAllocated) * 100) / 100;
+  const balanced = Math.abs(remaining) <= 0.01;
+
+  const addRow = () => setAllocations(prev => [...prev, {
+    facility_id: "", expense_category_id: "", resident_id: null,
+    amount: remaining > 0 ? remaining : 0, notes: "",
+  }]);
 
   const handleSave = async () => {
     if (!form.bank_account_id) return toast({ title: "Bank account is required", variant: "destructive" });
     if (!derivedLlc) return toast({ title: "Selected bank account has no LLC — cannot record check", variant: "destructive" });
     if (!form.check_number?.trim()) return toast({ title: "Check number is required", variant: "destructive" });
     if (!form.check_date) return toast({ title: "Check date is required", variant: "destructive" });
-    if (!form.vendor_id) return toast({ title: "Payee is required", variant: "destructive" });
-    const amt = Number(form.amount);
-    if (!(amt > 0)) return toast({ title: "Amount must be a positive number", variant: "destructive" });
+    if (!isRefund && !form.vendor_id) return toast({ title: "Payee (vendor) is required", variant: "destructive" });
+    if (isRefund && !form.refund_payee) return toast({ title: "Refund payee is required", variant: "destructive" });
+    if (!(amountNum > 0)) return toast({ title: "Amount must be a positive number", variant: "destructive" });
+
+    // Allocation split validation: each line needs a facility + category +
+    // positive amount, and the lines must sum to the check amount.
+    for (const a of allocations) {
+      if (!a.facility_id) return toast({ title: "Every coding line needs a facility", variant: "destructive" });
+      if (!a.expense_category_id) return toast({ title: "Every coding line needs a category", variant: "destructive" });
+      if (!(Number(a.amount) > 0)) return toast({ title: "Every coding line needs a positive amount", variant: "destructive" });
+    }
+    if (!balanced) {
+      return toast({
+        title: remaining > 0
+          ? `Coding is ${fmtMoney(remaining)} under the check amount`
+          : `Coding is ${fmtMoney(Math.abs(remaining))} over the check amount`,
+        variant: "destructive",
+      });
+    }
+    if (isRefund) {
+      const badCat = allocations.find(a => {
+        const c = gridCategories.find(gc => gc.id === a.expense_category_id);
+        return !c || accountTypeOf(c) !== "income";
+      });
+      if (badCat) return toast({ title: "Refund lines must use an income/refund category", variant: "destructive" });
+    }
 
     setSaving(true);
     try {
       const me = await base44.auth.me().catch(() => null);
+
+      // Payee routing. Vendors (a payment, or a vendor chosen as refund payee)
+      // use vendor_id. Non-vendor refund payees (payer alias / resident / billing
+      // contact) have no FK column on check_register, so their name rides in memo
+      // — documented fallback: no dedicated payee-name column exists.
+      let vendor_id;
+      let memo = form.memo?.trim() || "";
+      if (isRefund) {
+        const [kind, id] = String(form.refund_payee).split(":");
+        if (kind === "vendor") {
+          vendor_id = id;
+        } else {
+          vendor_id = undefined;
+          const label = selectedRefundPayee?.label || "Refund payee";
+          memo = memo ? `Refund to ${label} — ${memo}` : `Refund to ${label}`;
+        }
+      } else {
+        vendor_id = form.vendor_id;
+      }
+
+      const cleanAllocations = allocations.map(a => ({
+        facility_id: a.facility_id,
+        expense_category_id: a.expense_category_id,
+        resident_id: a.resident_id || null,
+        amount: Number(a.amount) || 0,
+        notes: a.notes?.trim() || "",
+      }));
+
       const payload = {
         check_number: form.check_number.trim(),
         bank_account_id: form.bank_account_id,
         llc_id: derivedLlc,
-        vendor_id: form.vendor_id,
-        category_id: form.category_id || undefined,
-        amount: amt,
+        vendor_id: vendor_id || undefined,
+        // Back-compat single-category display: the first allocation's category.
+        category_id: cleanAllocations[0]?.expense_category_id || undefined,
+        amount: amountNum,
         check_date: form.check_date,
-        memo: form.memo?.trim() || undefined,
+        memo: memo || undefined,
         status: "outstanding",
+        check_type: checkType,
+        allocations: cleanAllocations,
+        invoice_id: isRefund && form.invoice_id ? form.invoice_id : undefined,
         created_at: new Date().toISOString(),
         created_by_user_id: me?.id || undefined,
       };
       await base44.entities.CheckRegister.create(payload);
-      toast({ title: `Check #${payload.check_number} recorded` });
+      toast({ title: `${isRefund ? "Refund" : "Check"} #${payload.check_number} recorded` });
       onCreated?.();
       onOpenChange(false);
     } catch (err) {
@@ -879,13 +1251,31 @@ function AddCheckDialog({ open, onOpenChange, bankAccounts, vendors, categories,
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
+      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Add Check</DialogTitle>
-          <DialogDescription>Forward-record a check as you write it. Status starts as Outstanding.</DialogDescription>
+          <DialogTitle>Add {isRefund ? "Refund" : "Check"}</DialogTitle>
+          <DialogDescription>Forward-record a check with its coding. Status starts as Outstanding.</DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4">
+          <div>
+            <label className="text-sm font-medium">Type</label>
+            <div className="mt-1 inline-flex rounded-md border p-0.5 bg-muted/40">
+              {[["payment", "Payment"], ["refund", "Refund"]].map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setCheckType(val)}
+                  className={`px-4 py-1.5 text-sm rounded-[5px] transition-colors ${
+                    checkType === val ? "bg-background shadow-sm font-medium" : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div>
             <label className="text-sm font-medium">Bank Account *</label>
             <Select value={form.bank_account_id} onValueChange={(v) => set("bank_account_id", v)}>
@@ -929,35 +1319,96 @@ function AddCheckDialog({ open, onOpenChange, bankAccounts, vendors, categories,
           </div>
 
           <div>
-            <label className="text-sm font-medium">Payee *</label>
+            <label className="text-sm font-medium">{isRefund ? "Refund payee *" : "Payee *"}</label>
             <div className="mt-1">
-              <VendorPicker vendors={vendors} value={form.vendor_id} onChange={(id) => set("vendor_id", id)} />
+              {isRefund ? (
+                <SearchCombo
+                  options={refundPayeeOptions}
+                  value={form.refund_payee}
+                  onChange={(v) => set("refund_payee", v)}
+                  placeholder="Select payer…"
+                  searchPlaceholder="Search vendors, payers, residents, contacts…"
+                />
+              ) : (
+                <VendorPicker vendors={vendors} value={form.vendor_id} onChange={(id) => set("vendor_id", id)} />
+              )}
             </div>
+            {isRefund && (
+              <p className="text-[11px] text-muted-foreground mt-1">
+                Vendors, payers/insurers, residents, and billing contacts. Non-vendor payers are recorded in the memo.
+              </p>
+            )}
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          {isRefund && (
             <div>
-              <label className="text-sm font-medium">Amount *</label>
-              <Input
-                type="number"
-                step="0.01"
-                min="0"
-                inputMode="decimal"
-                value={form.amount}
-                onChange={(e) => set("amount", e.target.value)}
-                className="mt-1"
-                placeholder="0.00"
-              />
+              <label className="text-sm font-medium">Link to invoice (optional)</label>
+              <div className="mt-1 flex items-center gap-2">
+                <div className="flex-1">
+                  <SearchCombo
+                    options={invoiceOptions}
+                    value={form.invoice_id}
+                    onChange={(v) => set("invoice_id", v)}
+                    placeholder={derivedLlc ? "Select invoice…" : "Pick a bank account first"}
+                    searchPlaceholder="Search invoice #…"
+                    disabled={!derivedLlc}
+                  />
+                </div>
+                {form.invoice_id && (
+                  <Button variant="ghost" size="sm" className="h-8" onClick={() => set("invoice_id", "")}>Clear</Button>
+                )}
+              </div>
             </div>
-            <div>
-              <label className="text-sm font-medium">Category</label>
-              <Select value={form.category_id || "__none__"} onValueChange={(v) => set("category_id", v === "__none__" ? "" : v)}>
-                <SelectTrigger className="mt-1"><SelectValue placeholder="—" /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="__none__">—</SelectItem>
-                  {categories.map(c => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
-                </SelectContent>
-              </Select>
+          )}
+
+          <div>
+            <label className="text-sm font-medium">Amount *</label>
+            <Input
+              type="number"
+              step="0.01"
+              min="0"
+              inputMode="decimal"
+              value={form.amount}
+              onChange={(e) => set("amount", e.target.value)}
+              className="mt-1"
+              placeholder="0.00"
+            />
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <label className="text-sm font-medium">Coding — {isRefund ? "income/refund" : "expense"} allocations *</label>
+              <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={addRow}>
+                <Plus className="w-3 h-3" /> Add line
+              </Button>
+            </div>
+            {!derivedLlc && (
+              <p className="text-[11px] text-amber-600 mb-2">Select a bank account to load its LLC's facilities.</p>
+            )}
+            <div className="space-y-2">
+              {allocations.map((a, i) => (
+                <CheckAllocationRow
+                  key={i}
+                  alloc={a}
+                  categories={gridCategories}
+                  facilities={llcFacilities}
+                  residents={residents}
+                  onChange={updated => setAllocations(prev => prev.map((x, j) => j === i ? updated : x))}
+                  onRemove={() => setAllocations(prev => prev.filter((_, j) => j !== i))}
+                  canRemove={allocations.length > 1}
+                />
+              ))}
+            </div>
+            <div className={`mt-2 flex items-center justify-between p-2.5 rounded-md text-xs font-medium ${balanced ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
+              {balanced ? (
+                <span className="flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> Balanced</span>
+              ) : (
+                <span className="flex items-center gap-1">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  {remaining > 0 ? `Remaining ${fmtMoney(remaining)}` : `Over by ${fmtMoney(Math.abs(remaining))}`}
+                </span>
+              )}
+              <span>Check total: {fmtMoney(amountNum)}</span>
             </div>
           </div>
 
@@ -974,7 +1425,7 @@ function AddCheckDialog({ open, onOpenChange, bankAccounts, vendors, categories,
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
-          <Button onClick={handleSave} disabled={saving}>{saving ? "Saving…" : "Create Check"}</Button>
+          <Button onClick={handleSave} disabled={saving}>{saving ? "Saving…" : `Create ${isRefund ? "Refund" : "Check"}`}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
