@@ -417,7 +417,16 @@ export default function Layout() {
   // the page can run a Gmail/Outlook-style multi-column layout without
   // fighting the global nav for horizontal real estate. Caregivers keep
   // their custom sidebar (the takeover is for the standard nav only).
-  const isWorkspaceTakeover = !isCaregiver && WORKSPACE_TAKEOVER_PATHS.has(location.pathname);
+  // Resident Snapshot lives at /vacancy-tracker?tab=snapshot (a sub-tab, same
+  // pathname as the other Vacancy Tracker tabs), so it can't join
+  // WORKSPACE_TAKEOVER_PATHS by pathname alone — that would collapse the rail
+  // for Business/Bed Lease/Leads too. Gate it on the tab query param so only the
+  // Snapshot tab takes over; switching tabs restores the sidebar automatically.
+  const isSnapshotTab =
+    location.pathname === "/vacancy-tracker" &&
+    new URLSearchParams(location.search).get("tab") === "snapshot";
+  const isWorkspaceTakeover =
+    !isCaregiver && (WORKSPACE_TAKEOVER_PATHS.has(location.pathname) || isSnapshotTab);
   const [railHoverExpanded, setRailHoverExpanded] = useState(false);
   const hoverTimerRef = useRef(null);
   // Reset hover state any time we leave a workspace route, so the overlay
