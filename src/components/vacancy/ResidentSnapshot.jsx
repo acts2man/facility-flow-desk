@@ -58,6 +58,21 @@ function cleanFacilityName(name) {
   return (name || "").replace(/^#\d+\s*/, "").trim();
 }
 
+// Single-line street / city / state / zip for the card header. Any missing
+// part is skipped so a facility with only a city still renders cleanly. State
+// falls back to CA (the org is California-only, mirroring the prior "city, CA").
+function facilityAddress(f) {
+  const cityState = f.city ? `${f.city}, ${f.state || "CA"}` : (f.state || "");
+  return [f.address, cityState, f.zip].filter(Boolean).join(" · ");
+}
+
+// Digits-only tel: href; null when there's no dialable number.
+function telHref(phone) {
+  if (!phone) return null;
+  const digits = String(phone).replace(/[^\d+]/g, "");
+  return digits ? `tel:${digits}` : null;
+}
+
 function initials(name) {
   const parts = (name || "").trim().split(/\s+/);
   const first = (parts[0] || "")[0] || "";
@@ -291,10 +306,15 @@ export default function ResidentSnapshot() {
               {cards.map(({ facility, facName, list, occLabel }, i) => (
                 <div className="fac" key={facility.id} style={{ animationDelay: `${i * 30}ms` }}>
                   <div className="fac-h">
-                    <div>
+                    <div className="fac-id">
                       <div className="num">HOME #{facility.home_number}</div>
                       <div className="fn">{facName}</div>
-                      <div className="loc">{facility.city ? `${facility.city}, CA` : " "}</div>
+                      <div className="loc">{facilityAddress(facility) || " "}</div>
+                      {facility.phone && (
+                        telHref(facility.phone)
+                          ? <a className="tel" href={telHref(facility.phone)}>{facility.phone}</a>
+                          : <div className="tel">{facility.phone}</div>
+                      )}
                     </div>
                     <div className="occ">{occLabel}</div>
                   </div>
@@ -302,11 +322,13 @@ export default function ResidentSnapshot() {
                     {list.map((r) => (
                       <div className={`bed b-${r.code}`} key={r.id}>
                         <div className="avatar">{initials(r.name)}</div>
-                        <div className="nm"><Highlighted text={r.name} q={q} /></div>
-                        {r.flags.map((fl, k) => (
-                          <span className={flagClass(fl)} key={k}>{fl}</span>
-                        ))}
-                        {PAYER_NAME[r.code] && <div className="py">{PAYER_NAME[r.code]}</div>}
+                        <div className="vt-nm"><Highlighted text={r.name} q={q} /></div>
+                        <div className="vt-chips">
+                          {r.flags.map((fl, k) => (
+                            <span className={flagClass(fl)} key={k}>{fl}</span>
+                          ))}
+                          {PAYER_NAME[r.code] && <span className="py">{PAYER_NAME[r.code]}</span>}
+                        </div>
                       </div>
                     ))}
                   </div>
