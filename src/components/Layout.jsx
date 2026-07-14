@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from "react";
 import { Outlet, Link, useLocation, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
+import { AssistantProvider } from "@/components/assistant/AssistantContext";
+import DockedAssistant from "@/components/assistant/DockedAssistant";
 import {
   Menu, ChevronRight, Shield, LogOut, GraduationCap,
 } from "lucide-react";
@@ -312,7 +314,7 @@ function NavGroup({ group, location, onNavigate, openDropdowns, toggleDropdown }
   );
 }
 
-export default function Layout() {
+function LayoutShell() {
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [user, setUser] = useState(null);
@@ -799,5 +801,18 @@ export default function Layout() {
       />
       <ImpersonationRouteLogger />
     </>
+  );
+}
+
+// The AI assistant lives at the layout level so its conversation persists
+// across route changes, and it sits inside the Router (useNavigate works for
+// co-navigation). The DockedAssistant is a fixed-position overlay rendered as a
+// sibling of the shell — it doesn't reflow the page.
+export default function Layout() {
+  return (
+    <AssistantProvider>
+      <LayoutShell />
+      <DockedAssistant />
+    </AssistantProvider>
   );
 }
