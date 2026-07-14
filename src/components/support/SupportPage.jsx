@@ -7,6 +7,7 @@ import NewTicketForm from "./NewTicketForm";
 import MyTicketsList from "./MyTicketsList";
 import TicketDetail from "./TicketDetail";
 import ManageQueue from "./ManageQueue";
+import AskAI from "./AskAI";
 import { useSupportAdmin } from "./supportAdmin";
 
 export default function SupportPage() {
@@ -24,9 +25,10 @@ export default function SupportPage() {
   }
 
   const requestedTab = searchParams.get("tab");
-  // Only admins can land on the queue tab (even via a hand-typed URL).
-  const validTabs = isAdmin ? ["new", "mine", "queue"] : ["new", "mine"];
-  const activeTab = validTabs.includes(requestedTab) ? requestedTab : "new";
+  // "Ask AI" is the first / default tab. Only admins can land on the queue tab
+  // (even via a hand-typed URL).
+  const validTabs = isAdmin ? ["ai", "new", "mine", "queue"] : ["ai", "new", "mine"];
+  const activeTab = validTabs.includes(requestedTab) ? requestedTab : "ai";
   const setTab = (value) => {
     const next = new URLSearchParams(searchParams);
     next.set("tab", value);
@@ -42,15 +44,19 @@ export default function SupportPage() {
             Help &amp; Support
           </span>
         }
-        description="Open a support ticket or track the ones you've already submitted."
+        description="Ask the AI assistant, open a support ticket, or track the ones you've already submitted."
       />
 
       <Tabs value={activeTab} onValueChange={setTab} className="w-full">
         <TabsList className="mb-6">
+          <TabsTrigger value="ai">Ask AI</TabsTrigger>
           <TabsTrigger value="new">New Ticket</TabsTrigger>
           <TabsTrigger value="mine">My Tickets</TabsTrigger>
           {isAdmin && <TabsTrigger value="queue">Manage Queue</TabsTrigger>}
         </TabsList>
+        <TabsContent value="ai">
+          <AskAI onOpenTicket={() => setTab("new")} />
+        </TabsContent>
         <TabsContent value="new">
           <NewTicketForm />
         </TabsContent>
