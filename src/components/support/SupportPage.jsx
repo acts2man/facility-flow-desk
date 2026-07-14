@@ -6,10 +6,13 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import NewTicketForm from "./NewTicketForm";
 import MyTicketsList from "./MyTicketsList";
 import TicketDetail from "./TicketDetail";
+import ManageQueue from "./ManageQueue";
+import { useSupportAdmin } from "./supportAdmin";
 
 export default function SupportPage() {
   const { ticketId } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
+  const isAdmin = useSupportAdmin();
 
   // Detail view — /support/:ticketId
   if (ticketId) {
@@ -20,7 +23,10 @@ export default function SupportPage() {
     );
   }
 
-  const activeTab = searchParams.get("tab") === "mine" ? "mine" : "new";
+  const requestedTab = searchParams.get("tab");
+  // Only admins can land on the queue tab (even via a hand-typed URL).
+  const validTabs = isAdmin ? ["new", "mine", "queue"] : ["new", "mine"];
+  const activeTab = validTabs.includes(requestedTab) ? requestedTab : "new";
   const setTab = (value) => {
     const next = new URLSearchParams(searchParams);
     next.set("tab", value);
@@ -43,6 +49,7 @@ export default function SupportPage() {
         <TabsList className="mb-6">
           <TabsTrigger value="new">New Ticket</TabsTrigger>
           <TabsTrigger value="mine">My Tickets</TabsTrigger>
+          {isAdmin && <TabsTrigger value="queue">Manage Queue</TabsTrigger>}
         </TabsList>
         <TabsContent value="new">
           <NewTicketForm />
@@ -50,6 +57,11 @@ export default function SupportPage() {
         <TabsContent value="mine">
           <MyTicketsList />
         </TabsContent>
+        {isAdmin && (
+          <TabsContent value="queue">
+            <ManageQueue />
+          </TabsContent>
+        )}
       </Tabs>
     </div>
   );
