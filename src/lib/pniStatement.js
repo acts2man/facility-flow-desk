@@ -28,7 +28,11 @@ function txnTime(t) {
  * account balance should use max(0, totalSpent − totalDeposited).
  */
 export function computeOwedCycle(transactions = []) {
-  const sorted = [...transactions].sort((a, b) => {
+  // Voided or soft-deleted entries are removed from the account entirely — they
+  // never affect the owed cycle, the reset points, or which transactions land on
+  // a statement.
+  const active = transactions.filter((t) => !t.voided_at && !t.deleted_at);
+  const sorted = [...active].sort((a, b) => {
     const ta = txnTime(a), tb = txnTime(b);
     if (ta !== tb) return ta - tb;
     return new Date(a.created_date || a.created_at || 0) - new Date(b.created_date || b.created_at || 0);
