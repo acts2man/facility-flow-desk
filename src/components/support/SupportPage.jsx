@@ -7,7 +7,7 @@ import NewTicketForm from "./NewTicketForm";
 import MyTicketsList from "./MyTicketsList";
 import TicketDetail from "./TicketDetail";
 import ManageQueue from "./ManageQueue";
-import AskAI from "./AskAI";
+import AskAILauncher from "./AskAILauncher";
 import { useSupportAdmin } from "./supportAdmin";
 
 export default function SupportPage() {
@@ -55,7 +55,7 @@ export default function SupportPage() {
           {isAdmin && <TabsTrigger value="queue">Manage Queue</TabsTrigger>}
         </TabsList>
         <TabsContent value="ai">
-          <AskAI onOpenTicket={() => setTab("new")} />
+          <AskAILauncher />
         </TabsContent>
         <TabsContent value="new">
           <NewTicketForm />
