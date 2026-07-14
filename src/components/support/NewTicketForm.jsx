@@ -12,7 +12,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { TICKET_CATEGORIES, TICKET_PRIORITIES } from "./supportConstants";
-import { createTicket } from "./supportApi";
+import { createTicket, notifySupport } from "./supportApi";
 
 export default function NewTicketForm() {
   const navigate = useNavigate();
@@ -43,6 +43,11 @@ export default function NewTicketForm() {
         priority,
         role: functionalRole,
       });
+
+      // Fire-and-forget: notify managers of the new ticket. Never awaited,
+      // never blocks routing, never surfaces errors — the ticket is already
+      // created at this point.
+      notifySupport("manager_new_ticket", ticket.id);
 
       if (openingMessageError) {
         // Ticket was created; the thread's first message failed. Let the user

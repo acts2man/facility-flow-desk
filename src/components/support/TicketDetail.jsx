@@ -12,7 +12,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { StatusBadge, PriorityBadge } from "./TicketBadges";
 import { categoryLabel, formatPacific } from "./supportConstants";
-import { fetchTicket, fetchTicketMessages, postReply, postStaffMessage } from "./supportApi";
+import { fetchTicket, fetchTicketMessages, postReply, postStaffMessage, notifySupport } from "./supportApi";
 import { useSupportAdmin } from "./supportAdmin";
 import AdminControlBar from "./AdminControlBar";
 
@@ -164,6 +164,9 @@ export default function TicketDetail() {
       if (isAdmin) {
         // Staff reply to the reporter (public).
         await postStaffMessage({ ticketId, user, body, isInternal: false });
+        // Notify the reporter of the staff reply (fire-and-forget). Only for
+        // public staff replies — never for internal notes or reporter replies.
+        notifySupport("reporter_update", ticketId);
       } else {
         await postReply({ ticketId, user, body });
       }

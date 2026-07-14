@@ -10,7 +10,7 @@ import {
   Dialog, DialogContent, DialogHeader, DialogFooter, DialogTitle, DialogDescription,
 } from "@/components/ui/dialog";
 import { STATUS_CONFIG, TICKET_PRIORITIES } from "./supportConstants";
-import { updateTicketFields } from "./supportApi";
+import { updateTicketFields, notifySupport } from "./supportApi";
 
 const STATUS_OPTIONS = Object.entries(STATUS_CONFIG).map(([value, cfg]) => ({
   value,
@@ -25,11 +25,14 @@ export default function AdminControlBar({ ticket, user, onUpdated, toast }) {
 
   const assignedToMe = ticket.assigned_to && ticket.assigned_to === user?.id;
 
-  const runUpdate = async (fields, fieldKey, successMsg) => {
+  const runUpdate = async (fields, fieldKey, successMsg, onSuccess) => {
     setSavingField(fieldKey);
     try {
       await updateTicketFields(ticket.id, fields);
       if (successMsg) toast({ title: successMsg });
+      // Fire notifications only after the update actually succeeds. These are
+      // fire-and-forget — not awaited, no error surfaced.
+      if (onSuccess) onSuccess();
       await onUpdated();
     } catch (err) {
       toast({
@@ -42,6 +45,14 @@ export default function AdminControlBar({ ticket, user, onUpdated, toast }) {
     }
   };
 
+  // Status changes notify the reporter; escalations additionally ping managers.
+  // Priority and assignment changes deliberately send nothing.
+  const handleStatusChange = (v) =>
+    runUpdate({ status: v }, "status", "Status updated", () => {
+      notifySupport("reporter_update", ticket.id);
+      if (v === "escalated") notifySupport("manager_escalation", ticket.id);
+    });
+
   const handleResolve = async () => {
     setResolving(true);
     try {
@@ -51,6 +62,8 @@ export default function AdminControlBar({ ticket, user, onUpdated, toast }) {
         resolution_summary: resolutionSummary.trim() || null,
       });
       toast({ title: "Ticket marked resolved" });
+      // Resolving is a status change → notify the reporter (fire-and-forget).
+      notifySupport("reporter_update", ticket.id);
       setResolveOpen(false);
       await onUpdated();
     } catch (err) {
@@ -71,7 +84,7 @@ export default function AdminControlBar({ ticket, user, onUpdated, toast }) {
           <Label className="text-xs text-muted-foreground">Status</Label>
           <Select
             value={ticket.status}
-            onValueChange={(v) => runUpdate({ status: v }, "status", "Status updated")}
+            onValueChange={handleStatusChange}
             disabled={savingField === "status"}
           >
             <SelectTrigger className="w-full sm:w-44">
