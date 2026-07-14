@@ -121,16 +121,106 @@ export async function fetchTicket(ticketId) {
   return data;
 }
 
-// Public (non-internal) thread messages for a ticket, oldest first.
-export async function fetchTicketMessages(ticketId) {
-  const { data, error } = await supabase
+// Thread messages for a ticket, oldest first. By default only public
+// (non-internal) messages are returned — that's what reporters see. Admin
+// surfaces pass { includeInternal: true } to also pull staff-only notes.
+export async function fetchTicketMessages(ticketId, { includeInternal = false } = {}) {
+  let query = supabase
     .from("ticket_message")
     .select("*")
-    .eq("ticket_id", ticketId)
-    .eq("is_internal", false)
-    .order("created_at", { ascending: true });
+    .eq("ticket_id", ticketId);
+  if (!includeInternal) {
+    query = query.eq("is_internal", false);
+  }
+  const { data, error } = await query.order("created_at", { ascending: true });
   if (error) throw error;
   return data || [];
+}
+
+// ── Admin queue ────────────────────────────────────────────────────────────
+
+// All tickets across all reporters. Priority (urgent → low) then most-recent
+// activity. The priority ordering is a custom enum rank, so we sort it
+// client-side after pulling ordered by updated_at.
+const PRIORITY_RANK = { urgent: 0, high: 1, normal: 2, low: 3 };
+
+export async function fetchAllTickets() {
+  const { data, error } = await supabase
+    .from("support_ticket")
+    .select("*")
+    .order("updated_at", { ascending: false });
+  if (error) throw error;
+  const rows = data || [];
+  return rows
+    .map((t, i) => ({ t, i }))
+    .sort((a, b) => {
+      const pa = PRIORITY_RANK[a.t.priority] ?? 99;
+      const pb = PRIORITY_RANK[b.t.priority] ?? 99;
+      if (pa !== pb) return pa - pb;
+      return a.i - b.i; // preserve updated_at-desc order within a priority
+    })
+    .map(({ t }) => t);
+}
+
+// Resolve display names for a set of user_profile ids (e.g. ticket assignees).
+// Returns a map of id → { full_name, email }.
+export async function fetchUserProfilesByIds(ids) {
+  const unique = [...new Set((ids || []).filter(Boolean))];
+  if (unique.length === 0) return {};
+  const { data, error } = await supabase
+    .from("user_profile")
+    .select("id, first_name, last_name, email")
+    .in("id", unique);
+  if (error) throw error;
+  const map = {};
+  (data || []).forEach((row) => {
+    const fullName =
+      [row.first_name, row.last_name].filter(Boolean).join(" ").trim() || row.email || null;
+    map[row.id] = { full_name: fullName, email: row.email };
+  });
+  return map;
+}
+
+// Update whitelisted ticket fields. Deliberately restricted to the fields the
+// admin UI owns — status, priority, assigned_to, resolution_summary. The DB
+// triggers own ticket lifecycle timestamps (resolved_at, closed_at,
+// first_response_at) and the auto status_change thread entries, so we never
+// write those here.
+const UPDATABLE_FIELDS = new Set(["status", "priority", "assigned_to", "resolution_summary"]);
+
+export async function updateTicketFields(ticketId, fields) {
+  const patch = {};
+  Object.entries(fields || {}).forEach(([k, v]) => {
+    if (UPDATABLE_FIELDS.has(k)) patch[k] = v;
+  });
+  if (Object.keys(patch).length === 0) return;
+  const { error } = await supabase
+    .from("support_ticket")
+    .update(patch)
+    .eq("id", ticketId);
+  if (error) throw error;
+}
+
+// Post a staff message (reply to reporter) or an internal note. author_kind is
+// always 'staff'; kind + is_internal flip based on the note type.
+export async function postStaffMessage({ ticketId, user, body, isInternal = false }) {
+  const authorName =
+    user?.full_name ||
+    [user?.first_name, user?.last_name].filter(Boolean).join(" ") ||
+    user?.email ||
+    null;
+
+  const { error } = await supabase.from("ticket_message").insert({
+    ticket_id: ticketId,
+    author_kind: "staff",
+    author_id: user?.id || null,
+    author_email: user?.email || null,
+    author_name: authorName,
+    kind: isInternal ? "internal_note" : "message",
+    body,
+    is_internal: isInternal,
+  });
+  if (error) throw error;
 }
 
 // Post a user reply onto a ticket thread.

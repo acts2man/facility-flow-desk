@@ -1,19 +1,23 @@
 import React, { useEffect, useState, useCallback } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import {
-  Loader2, ArrowLeft, AlertTriangle, RefreshCw, Send, Bot, User as UserIcon, Headset,
+  Loader2, ArrowLeft, AlertTriangle, RefreshCw, Send, StickyNote, Lock,
+  Bot, User as UserIcon, Headset,
 } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { useToast } from "@/components/ui/use-toast";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { Label } from "@/components/ui/label";
 import { StatusBadge, PriorityBadge } from "./TicketBadges";
 import { categoryLabel, formatPacific } from "./supportConstants";
-import { fetchTicket, fetchTicketMessages, postReply } from "./supportApi";
+import { fetchTicket, fetchTicketMessages, postReply, postStaffMessage } from "./supportApi";
+import { useSupportAdmin } from "./supportAdmin";
+import AdminControlBar from "./AdminControlBar";
 
 // Author-kind → bubble styling + icon. status_change / system rows are handled
-// separately as centered system lines.
+// separately as centered system lines; internal notes as their own block.
 const AUTHOR_STYLES = {
   user: {
     align: "items-end",
@@ -50,6 +54,23 @@ function SystemLine({ message }) {
   );
 }
 
+// Internal note — staff-only, visually distinct (amber). Only ever rendered for
+// admin viewers, since non-internal fetches exclude these rows entirely.
+function InternalNote({ message }) {
+  return (
+    <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3">
+      <div className="flex items-center gap-1.5 text-xs font-medium text-amber-800 mb-1">
+        <Lock className="w-3.5 h-3.5" />
+        Internal note — staff only
+        <span className="mx-1 text-amber-600">·</span>
+        <span className="font-normal text-amber-700">{message.author_name || "Staff"}</span>
+      </div>
+      <div className="text-sm text-amber-900 whitespace-pre-wrap break-words">{message.body}</div>
+      <div className="text-[11px] text-amber-700 mt-1">{formatPacific(message.created_at)}</div>
+    </div>
+  );
+}
+
 function MessageBubble({ message }) {
   const kind = message.author_kind === "system" ? "system" : message.author_kind;
   const style = AUTHOR_STYLES[kind] || AUTHOR_STYLES.staff;
@@ -72,18 +93,30 @@ function MessageBubble({ message }) {
   );
 }
 
+function renderMessage(m) {
+  if (m.is_internal) return <InternalNote key={m.id} message={m} />;
+  if (SYSTEM_KINDS.has(m.kind)) return <SystemLine key={m.id} message={m} />;
+  return <MessageBubble key={m.id} message={m} />;
+}
+
 export default function TicketDetail() {
   const { ticketId } = useParams();
   const navigate = useNavigate();
   const { toast } = useToast();
   const { user } = useAuth();
+  const isAdmin = useSupportAdmin();
 
   const [ticket, setTicket] = useState(null);
   const [messages, setMessages] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+
+  // Reporter reply (non-admin path + admin "reply to reporter")
   const [reply, setReply] = useState("");
-  const [posting, setPosting] = useState(false);
+  const [postingReply, setPostingReply] = useState(false);
+  // Admin internal note
+  const [note, setNote] = useState("");
+  const [postingNote, setPostingNote] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -91,7 +124,7 @@ export default function TicketDetail() {
     try {
       const [t, msgs] = await Promise.all([
         fetchTicket(ticketId),
-        fetchTicketMessages(ticketId),
+        fetchTicketMessages(ticketId, { includeInternal: isAdmin }),
       ]);
       setTicket(t);
       setMessages(msgs);
@@ -100,30 +133,42 @@ export default function TicketDetail() {
     } finally {
       setLoading(false);
     }
-  }, [ticketId]);
+  }, [ticketId, isAdmin]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  const refreshThread = useCallback(async () => {
+  // Quiet refetch of ticket + thread — used after status/priority/assignment
+  // changes and message posts so the auto-generated status_change lines and the
+  // updated badges appear without blanking the page.
+  const refresh = useCallback(async () => {
     try {
-      const msgs = await fetchTicketMessages(ticketId);
+      const [t, msgs] = await Promise.all([
+        fetchTicket(ticketId),
+        fetchTicketMessages(ticketId, { includeInternal: isAdmin }),
+      ]);
+      setTicket(t);
       setMessages(msgs);
     } catch {
-      /* keep existing thread on refresh failure */
+      /* keep existing view on refresh failure */
     }
-  }, [ticketId]);
+  }, [ticketId, isAdmin]);
 
   const handleReply = async (e) => {
     e.preventDefault();
     const body = reply.trim();
     if (!body) return;
-    setPosting(true);
+    setPostingReply(true);
     try {
-      await postReply({ ticketId, user, body });
+      if (isAdmin) {
+        // Staff reply to the reporter (public).
+        await postStaffMessage({ ticketId, user, body, isInternal: false });
+      } else {
+        await postReply({ ticketId, user, body });
+      }
       setReply("");
-      await refreshThread();
+      await refresh();
     } catch (err) {
       toast({
         title: "Couldn't send your reply",
@@ -131,7 +176,27 @@ export default function TicketDetail() {
         variant: "destructive",
       });
     } finally {
-      setPosting(false);
+      setPostingReply(false);
+    }
+  };
+
+  const handleNote = async (e) => {
+    e.preventDefault();
+    const body = note.trim();
+    if (!body) return;
+    setPostingNote(true);
+    try {
+      await postStaffMessage({ ticketId, user, body, isInternal: true });
+      setNote("");
+      await refresh();
+    } catch (err) {
+      toast({
+        title: "Couldn't save internal note",
+        description: err?.message || "Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setPostingNote(false);
     }
   };
 
@@ -184,6 +249,7 @@ export default function TicketDetail() {
               </div>
               <h2 className="text-xl font-semibold text-foreground break-words">{ticket.subject}</h2>
               <p className="text-xs text-muted-foreground mt-1">
+                {ticket.reporter_name ? `${ticket.reporter_name} · ` : ""}
                 Opened {formatPacific(ticket.created_at)}
               </p>
             </div>
@@ -195,6 +261,13 @@ export default function TicketDetail() {
         </CardContent>
       </Card>
 
+      {/* Admin control bar */}
+      {isAdmin && (
+        <div className="mb-4">
+          <AdminControlBar ticket={ticket} user={user} onUpdated={refresh} toast={toast} />
+        </div>
+      )}
+
       {/* Thread */}
       <Card>
         <CardContent className="py-5">
@@ -202,34 +275,68 @@ export default function TicketDetail() {
             {messages.length === 0 ? (
               <p className="text-sm text-muted-foreground text-center py-6">No messages yet.</p>
             ) : (
-              messages.map((m) =>
-                SYSTEM_KINDS.has(m.kind) ? (
-                  <SystemLine key={m.id} message={m} />
-                ) : (
-                  <MessageBubble key={m.id} message={m} />
-                )
-              )
+              messages.map((m) => renderMessage(m))
             )}
           </div>
 
-          {/* Reply box */}
-          <form onSubmit={handleReply} className="mt-6 border-t border-border pt-4">
-            <Textarea
-              value={reply}
-              onChange={(e) => setReply(e.target.value)}
-              placeholder={isClosed ? "This ticket is closed — replying will re-open the conversation." : "Write a reply…"}
-              rows={3}
-              onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") handleReply(e);
-              }}
-            />
-            <div className="flex justify-end mt-3">
-              <Button type="submit" disabled={posting || !reply.trim()}>
-                {posting ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Send className="w-4 h-4 mr-2" />}
-                Send Reply
-              </Button>
-            </div>
-          </form>
+          {/* Inputs */}
+          <div className="mt-6 border-t border-border pt-4 space-y-5">
+            <form onSubmit={handleReply}>
+              {isAdmin && (
+                <Label className="text-xs text-muted-foreground mb-1.5 block">Reply to reporter</Label>
+              )}
+              <Textarea
+                value={reply}
+                onChange={(e) => setReply(e.target.value)}
+                placeholder={
+                  isAdmin
+                    ? "Write a reply the reporter will see…"
+                    : isClosed
+                    ? "This ticket is closed — replying will re-open the conversation."
+                    : "Write a reply…"
+                }
+                rows={3}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") handleReply(e);
+                }}
+              />
+              <div className="flex justify-end mt-3">
+                <Button type="submit" disabled={postingReply || !reply.trim()}>
+                  {postingReply ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Send className="w-4 h-4 mr-2" />}
+                  Send Reply
+                </Button>
+              </div>
+            </form>
+
+            {isAdmin && (
+              <form onSubmit={handleNote} className="rounded-lg border border-amber-200 bg-amber-50/50 p-3">
+                <Label className="text-xs font-medium text-amber-800 mb-1.5 flex items-center gap-1.5">
+                  <StickyNote className="w-3.5 h-3.5" /> Internal note (staff only — reporter can't see this)
+                </Label>
+                <Textarea
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="Add a private note for the support team…"
+                  rows={2}
+                  className="bg-white"
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") handleNote(e);
+                  }}
+                />
+                <div className="flex justify-end mt-2">
+                  <Button
+                    type="submit"
+                    variant="outline"
+                    className="border-amber-300 text-amber-900 hover:bg-amber-100"
+                    disabled={postingNote || !note.trim()}
+                  >
+                    {postingNote ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <StickyNote className="w-4 h-4 mr-2" />}
+                    Add Internal Note
+                  </Button>
+                </div>
+              </form>
+            )}
+          </div>
         </CardContent>
       </Card>
     </div>
