@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import {
   Loader2, ArrowLeft, AlertTriangle, RefreshCw, Send, StickyNote, Lock,
@@ -6,6 +6,8 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { useToast } from "@/components/ui/use-toast";
+import { supabase } from "@/lib/supabaseClient";
+import { useSupportNotifications } from "./SupportNotificationsProvider";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -105,6 +107,7 @@ export default function TicketDetail() {
   const { toast } = useToast();
   const { user } = useAuth();
   const isAdmin = useSupportAdmin();
+  const { markSeen, setActiveTicket } = useSupportNotifications();
 
   const [ticket, setTicket] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -154,6 +157,69 @@ export default function TicketDetail() {
       /* keep existing view on refresh failure */
     }
   }, [ticketId, isAdmin]);
+
+  // The viewer is the reporter when the ticket's reporter_id matches them. Only
+  // reporters have "unread" state to clear (staff/admin read via the queue).
+  const isReporter = !!(ticket && user?.id && ticket.reporter_id === user.id);
+
+  // Register this ticket as the "active" one for as long as the detail view is
+  // mounted so the app-wide notifier suppresses toasts for the thread the user
+  // is already reading.
+  useEffect(() => {
+    setActiveTicket(ticketId);
+    return () => setActiveTicket(null);
+  }, [ticketId, setActiveTicket]);
+
+  // Mark the ticket seen once it's loaded and we know the viewer is the
+  // reporter — clears the Help & Support badge for this ticket on open.
+  useEffect(() => {
+    if (isReporter) markSeen(ticketId);
+  }, [isReporter, ticketId, markSeen]);
+
+  // Live thread updates: when a new public message lands on this ticket while
+  // it's open, pull it into the thread and (for the reporter) re-mark it seen so
+  // the badge doesn't tick up for a reply they're looking at. Best-effort —
+  // subscription failures are swallowed and never crash the view.
+  const liveRef = useRef({ refresh, isReporter, markSeen });
+  useEffect(() => {
+    liveRef.current = { refresh, isReporter, markSeen };
+  }, [refresh, isReporter, markSeen]);
+
+  useEffect(() => {
+    if (!ticketId) return undefined;
+    let channel;
+    try {
+      channel = supabase
+        .channel(`ticket-thread-${ticketId}`)
+        .on(
+          "postgres_changes",
+          {
+            event: "INSERT",
+            schema: "public",
+            table: "ticket_message",
+            filter: `ticket_id=eq.${ticketId}`,
+          },
+          (payload) => {
+            const m = payload?.new;
+            if (!m || m.is_internal === true) return;
+            liveRef.current.refresh?.();
+            if (liveRef.current.isReporter) liveRef.current.markSeen?.(ticketId);
+          }
+        )
+        .subscribe();
+    } catch (e) {
+      console.warn("ticket thread realtime subscribe failed", e);
+    }
+    return () => {
+      if (channel) {
+        try {
+          supabase.removeChannel(channel);
+        } catch (e) {
+          console.warn("ticket thread realtime cleanup failed", e);
+        }
+      }
+    };
+  }, [ticketId]);
 
   const handleReply = async (e) => {
     e.preventDefault();

@@ -3,6 +3,7 @@ import { Outlet, Link, useLocation, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { AssistantProvider } from "@/components/assistant/AssistantContext";
 import DockedAssistant from "@/components/assistant/DockedAssistant";
+import { SupportNotificationsProvider, SupportNavBadge } from "@/components/support/SupportNotificationsProvider";
 import {
   Menu, ChevronRight, Shield, LogOut, GraduationCap,
 } from "lucide-react";
@@ -178,6 +179,11 @@ function NavItem({ item, onNavigate, iconOnly = false }) {
             <AlertBadge category={item.badge === "all" ? null : item.badge} />
           </span>
         )}
+        {item.supportBadge && (
+          <span style={{ position: "absolute", top: 3, right: 3 }}>
+            <SupportNavBadge />
+          </span>
+        )}
       </Link>
     );
   }
@@ -206,6 +212,7 @@ function NavItem({ item, onNavigate, iconOnly = false }) {
       <Icon style={{ width: "0.875rem", height: "0.875rem", flexShrink: 0, color: "rgba(255,255,255,0.9)" }} />
       <span style={{ flex: 1 }}>{item.label}</span>
       {item.badge && <AlertBadge category={item.badge === "all" ? null : item.badge} />}
+      {item.supportBadge && <SupportNavBadge />}
       {item.deliveryBadge && <DeliveryQueueBadge deliveryStatus={item.deliveryBadge} />}
     </Link>
   );
@@ -810,9 +817,11 @@ function LayoutShell() {
 // sibling of the shell — it doesn't reflow the page.
 export default function Layout() {
   return (
-    <AssistantProvider>
-      <LayoutShell />
-      <DockedAssistant />
-    </AssistantProvider>
+    <SupportNotificationsProvider>
+      <AssistantProvider>
+        <LayoutShell />
+        <DockedAssistant />
+      </AssistantProvider>
+    </SupportNotificationsProvider>
   );
 }
