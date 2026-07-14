@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -75,6 +75,20 @@ export default function ResidentDetail() {
     }
     return notesHidden ? "documents" : "notes";
   });
+  // Keep the visible outer tab in sync with ?tab so deep-links / assistant
+  // co-navigation select the right tab even when this page is ALREADY mounted
+  // (the useState initializer above only runs on first mount). Display-only:
+  // no data or billing logic is touched. When ?tab is absent we keep whatever
+  // tab is currently active (preserves the default and any manual selection).
+  const tabParam = searchParams.get("tab");
+  useEffect(() => {
+    if (!tabParam) return;
+    if (tabParam === "notes" && notesHidden) {
+      setActiveTab("documents");
+      return;
+    }
+    setActiveTab(tabParam);
+  }, [tabParam, notesHidden]);
   const [uploading, setUploading] = useState(false);
   // Drives the Billing tab's inner sub-tab focus. Carries a nonce so repeated
   // "View hold history" clicks re-fire the effect in ResidentBillingTab even
