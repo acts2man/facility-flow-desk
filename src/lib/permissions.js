@@ -847,6 +847,12 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // Covers the landing (/team-hub) and article routes (/team-hub/article/:slug).
   if (path === "/team-hub" || path.startsWith("/team-hub/")) return true;
 
+  // Help & Support (in-app help desk) is available to EVERY authenticated role,
+  // including caregivers and it_department. Grant it before the role-specific
+  // logic so no role is excluded. Covers the landing (/support) and the ticket
+  // detail routes (/support/:ticketId).
+  if (path === "/support" || path.startsWith("/support/")) return true;
+
   // Functional role always wins for nav filtering.
   // Platform "admin" alone does NOT bypass nav — only app_manager functional role does.
   // it_department is intentionally NOT a blanket-grant role: it is restricted to

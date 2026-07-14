@@ -21,7 +21,7 @@ import {
   UserCheck, Home, ArrowLeftRight, ArrowDownToLine, Shield, LinkIcon, Zap,
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
-  GraduationCap, History, PauseCircle,
+  GraduationCap, History, PauseCircle, LifeBuoy,
 } from "lucide-react";
 import { canAccess, canAccessSecurity } from "@/lib/permissions";
 
@@ -31,6 +31,10 @@ export const ALL_NAV_ITEMS = [
   // visible to every authenticated role via the universal /team-hub grant in
   // permissions.canAccess.
   { group: null, label: "Team Hub", path: "/team-hub", icon: GraduationCap },
+  // Help & Support — in-app help desk / ticketing. Ungrouped (top-level, like
+  // Dashboard / Team Hub); visible to every authenticated role via the
+  // universal /support grant in permissions.canAccess.
+  { group: null, label: "Help & Support", path: "/support", icon: LifeBuoy },
 
   { group: "Alerts", label: "All Alerts", path: "/alerts", icon: Bell, badge: "all" },
   { group: "Alerts", label: "Billing Alerts", path: "/alerts?category=billing", icon: AlertTriangle, badge: "billing" },
@@ -287,6 +291,9 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
     return [
       security,
       { label: "Communications", items: IT_COMMUNICATIONS_NAV_ITEMS.map(item => ({ ...item, built: true })) },
+      // Help & Support is universal — surface it in it_department's restricted
+      // sidebar too (their allow-list otherwise excludes ungrouped items).
+      { label: null, items: [{ group: null, label: "Help & Support", path: "/support", icon: LifeBuoy, built: true }] },
     ];
   }
 
