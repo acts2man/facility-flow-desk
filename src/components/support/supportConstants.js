@@ -61,6 +61,21 @@ export function statusConfig(value) {
   return STATUS_CONFIG[value] || { label: value || "—", className: "bg-slate-100 text-slate-700 border-slate-200" };
 }
 
+// Display label for a support message author. Staff and AI replies are surfaced
+// to the requester under a single "Help Desk" identity — real staff names are
+// never shown in the requester-facing thread. The stored author_name/author_id
+// are left intact for audit; this is display-only. Requester ('user') messages
+// keep their own name; system rows keep their existing label. Use this helper
+// everywhere a support message author is displayed — do NOT read author_name
+// directly for staff/ai messages.
+export function supportAuthorDisplay(message = {}) {
+  const kind = message?.author_kind;
+  if (kind === "user") return message?.author_name || "You";
+  if (kind === "system") return message?.author_name || "System";
+  // staff, ai, and any unknown kind → one Help Desk identity (never leak names)
+  return "Help Desk";
+}
+
 // Render a timestamptz in Pacific (the org's operating timezone), matching the
 // app-wide normalization pattern (append Z when the string lacks an offset).
 export function formatPacific(value, opts) {

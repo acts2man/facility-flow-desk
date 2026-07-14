@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { StatusBadge, PriorityBadge } from "./TicketBadges";
-import { categoryLabel, formatPacific } from "./supportConstants";
+import { categoryLabel, formatPacific, supportAuthorDisplay } from "./supportConstants";
 import { fetchTicket, fetchTicketMessages, postReply, postStaffMessage, notifySupport } from "./supportApi";
 import { useSupportAdmin } from "./supportAdmin";
 import AdminControlBar from "./AdminControlBar";
@@ -80,7 +80,7 @@ function MessageBubble({ message }) {
     <div className={`flex flex-col ${style.align} gap-1`}>
       <div className="flex items-center gap-1.5 text-xs text-muted-foreground px-1">
         {!isUser && <Icon className="w-3.5 h-3.5" />}
-        <span>{message.author_name || style.label}</span>
+        <span>{supportAuthorDisplay(message)}</span>
         {isUser && <Icon className="w-3.5 h-3.5" />}
       </div>
       <div className={`max-w-[80%] rounded-2xl px-4 py-2.5 text-sm whitespace-pre-wrap break-words ${style.bubble}`}>
