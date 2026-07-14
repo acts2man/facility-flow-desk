@@ -315,14 +315,16 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
     enabled: !!deposit,
   });
 
-  // Live PNI deposits are the other half. PNI rows have NO is_soft_deleted and no
-  // reliable llc_id, so liveness = written_off_at IS NULL and they are NOT
-  // LLC-scoped — the shared check_group_id is what ties a PNI row to its sibling
-  // payment rows on the same physical check. Both nulls -> `.is(col, null)`.
+  // Live PNI deposits are the other half. PNI rows have no reliable llc_id, so
+  // they are NOT LLC-scoped — the shared check_group_id is what ties a PNI row to
+  // its sibling payment rows on the same physical check. Liveness = not written
+  // off AND not removed: written_off_at / voided_at / deleted_at all NULL, so a
+  // voided or soft-deleted deposit is never offered as a reconciliation
+  // candidate (matching the PNI ledger/statement exclusion). Nulls -> `.is(col, null)`.
   const { data: pniRows = [], isLoading: loadingPni } = useQuery({
     queryKey: ["reconcile-pni-candidates", deposit?.id],
     queryFn: () => base44.entities.PniTransaction.filter(
-      { bank_transaction_id: null, written_off_at: null },
+      { bank_transaction_id: null, written_off_at: null, voided_at: null, deleted_at: null },
       "-transaction_date",
       1000,
     ),

@@ -7,10 +7,15 @@ import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
 import { format, parseISO } from "date-fns";
-import { Wallet, ArrowDownCircle, ArrowUpCircle, ExternalLink, Loader2, FileText, AlertCircle, Ban, Pencil } from "lucide-react";
+import { Wallet, ArrowDownCircle, ArrowUpCircle, ExternalLink, Loader2, FileText, AlertCircle, Ban, Pencil, Trash2 } from "lucide-react";
 import { isPrivatePay, aliasForProfile } from "@/lib/payerCanonical";
 import { computeOwedCycle, buildPniStatementPdf, buildPniLedgerPdf, uploadPniStatementPdf } from "@/lib/pniStatement";
 import PniTransactionDialog from "./PniTransactionDialog";
+import PniRemoveEntryDialog from "./PniRemoveEntryDialog";
+
+// A voided or soft-deleted entry is removed from the account entirely — it never
+// counts toward any balance/owed total or lands on a statement.
+const isRemoved = (t) => !!t?.voided_at || !!t?.deleted_at;
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 
@@ -24,6 +29,7 @@ function fmtDate(d) {
 function computeCurrentOwed(txns = []) {
   let dep = 0, spent = 0;
   for (const t of txns) {
+    if (isRemoved(t)) continue; // voided/soft-deleted never count
     const a = Number(t.amount) || 0;
     if (t.txn_type === "deposit") dep += a;
     else if (t.txn_type === "purchase" && t.reimbursable !== false) spent += a;
@@ -56,6 +62,8 @@ export default function PniTab({ residentId, resident }) {
   // Row being edited (opens the transaction dialog in edit mode). Separate from
   // the Add flow above.
   const [editEntry, setEditEntry] = useState(null);
+  // Row being voided/deleted (opens the remove-entry dialog).
+  const [removeEntry, setRemoveEntry] = useState(null);
 
   const { data: transactions = [], isLoading } = useQuery({
     queryKey: ["pni-transactions", residentId],
@@ -95,6 +103,7 @@ export default function PniTab({ residentId, resident }) {
   const { totalDeposited, totalSpent, balance } = useMemo(() => {
     let dep = 0, spent = 0;
     for (const t of transactions) {
+      if (isRemoved(t)) continue; // voided/soft-deleted never count toward totals
       const amt = Number(t.amount) || 0;
       if (t.txn_type === "deposit") dep += amt;
       // Written-off (non-reimbursable) purchases don't count toward spent/owed.
@@ -107,21 +116,26 @@ export default function PniTab({ residentId, resident }) {
   // Authoritative amount owed = how far the account is negative.
   const owed = Math.max(0, totalSpent - totalDeposited);
 
-  // Running balance per row, displayed newest-first.
+  // Running balance per row, displayed newest-first. Soft-deleted entries are
+  // hidden from the ledger entirely; voided and written-off entries stay visible
+  // but do not move the running balance and carry no per-row balance ("—").
   const rows = useMemo(() => {
-    const oldestFirst = [...transactions].reverse();
+    const visible = transactions.filter(t => !t.deleted_at);
+    const oldestFirst = [...visible].reverse();
     let run = 0;
     const balById = {};
     for (const t of oldestFirst) {
       const amt = Number(t.amount) || 0;
+      const voided = !!t.voided_at;
       const writtenOff = t.txn_type === "purchase" && t.reimbursable === false;
-      // Written-off purchases stay visible but do not move the running balance,
-      // and carry no per-row balance of their own (rendered as "—").
-      if (t.txn_type === "deposit") run += amt;
-      else if (t.txn_type === "purchase" && t.reimbursable !== false) run -= amt;
-      balById[t.id] = writtenOff ? null : run;
+      const inactive = voided || writtenOff;
+      if (!inactive) {
+        if (t.txn_type === "deposit") run += amt;
+        else if (t.txn_type === "purchase" && t.reimbursable !== false) run -= amt;
+      }
+      balById[t.id] = inactive ? null : run;
     }
-    return transactions.map(t => ({ ...t, runningBalance: balById[t.id] }));
+    return visible.map(t => ({ ...t, runningBalance: balById[t.id] }));
   }, [transactions]);
 
   // Private-pay billing contact (recipient of the reimbursement statement).
@@ -277,6 +291,23 @@ export default function PniTab({ residentId, resident }) {
       console.warn("[PniTab] post write-off recompute failed (non-blocking):", e?.message);
     }
   }, [residentId, qc, closeActiveStatements, toast]);
+
+  // Fired after the remove-entry dialog voids/deletes a transaction. Refetch the
+  // ledger + statements, and if the entry sat on draft statements, prompt to
+  // regenerate them (the entry no longer counts toward any total).
+  const handleEntryRemoved = useCallback(({ action, affectedDraftStatements }) => {
+    qc.invalidateQueries({ queryKey: ["pni-transactions", residentId] });
+    qc.invalidateQueries({ queryKey: ["pni-statements", residentId] });
+    toast({ title: action === "delete" ? "Entry deleted" : "Entry voided" });
+    const n = (affectedDraftStatements || []).length;
+    if (n > 0) {
+      toast({
+        title: "Draft statement affected",
+        description: `This entry appears on ${n} draft statement${n === 1 ? "" : "s"} — regenerate ${n === 1 ? "it" : "them"} before sending.`,
+        variant: "destructive",
+      });
+    }
+  }, [qc, residentId, toast]);
 
   // Write off a single purchase as non-reimbursable (confirm + capture reason).
   const handleWriteOffRow = useCallback(async (txn) => {
@@ -442,9 +473,12 @@ export default function PniTab({ residentId, resident }) {
                   {rows.map(t => {
                     const isDeposit = t.txn_type === "deposit";
                     const amt = Number(t.amount) || 0;
+                    const voided = !!t.voided_at;
                     const writtenOff = t.reimbursable === false;
+                    // Voided or written-off entries render struck-through / greyed.
+                    const struck = voided || writtenOff;
                     return (
-                      <tr key={t.id} className="border-b last:border-0 align-top">
+                      <tr key={t.id} className={`border-b last:border-0 align-top ${voided ? "opacity-60" : ""}`}>
                         <td className="py-2 pr-3 whitespace-nowrap">{fmtDate(t.transaction_date)}</td>
                         <td className="py-2 pr-3">
                           <div className="flex flex-col items-start gap-1">
@@ -453,7 +487,15 @@ export default function PniTab({ residentId, resident }) {
                             ) : (
                               <Badge variant="outline" className="text-xs bg-rose-50 text-rose-700 border-rose-200">Purchase</Badge>
                             )}
-                            {writtenOff && (
+                            {voided ? (
+                              <Badge
+                                variant="outline"
+                                className="text-xs bg-red-50 text-red-700 border-red-200"
+                                title={t.void_reason || "Voided — removed from all balances"}
+                              >
+                                <Ban className="w-3 h-3 mr-1" />Voided
+                              </Badge>
+                            ) : writtenOff && (
                               <Badge
                                 variant="outline"
                                 className="text-xs bg-slate-100 text-slate-600 border-slate-300"
@@ -465,8 +507,13 @@ export default function PniTab({ residentId, resident }) {
                           </div>
                         </td>
                         <td className="py-2 pr-3">
-                          {t.description || "—"}
-                          {writtenOff && t.write_off_reason && (
+                          <span className={struck ? "line-through text-muted-foreground" : ""}>{t.description || "—"}</span>
+                          {voided && t.void_reason && (
+                            <span className="block text-xs text-muted-foreground italic mt-0.5">
+                              Voided: {t.void_reason}
+                            </span>
+                          )}
+                          {!voided && writtenOff && t.write_off_reason && (
                             <span className="block text-xs text-muted-foreground italic mt-0.5">
                               Write-off: {t.write_off_reason}
                             </span>
@@ -477,7 +524,7 @@ export default function PniTab({ residentId, resident }) {
                             ? [t.source_name, t.reference_number ? `#${t.reference_number}` : null].filter(Boolean).join(" · ") || "—"
                             : "—"}
                         </td>
-                        <td className={`py-2 pr-3 text-right font-medium whitespace-nowrap ${writtenOff ? "text-muted-foreground line-through" : isDeposit ? "text-emerald-600" : "text-rose-600"}`}>
+                        <td className={`py-2 pr-3 text-right font-medium whitespace-nowrap ${struck ? "text-muted-foreground line-through" : isDeposit ? "text-emerald-600" : "text-rose-600"}`}>
                           {isDeposit ? "+" : "−"}{USD.format(amt)}
                         </td>
                         <td className="py-2 pr-3 text-right whitespace-nowrap">
@@ -499,30 +546,43 @@ export default function PniTab({ residentId, resident }) {
                         </td>
                         <td className="py-2 text-right whitespace-nowrap">
                           <div className="flex items-center justify-end gap-1">
-                            {/* Edit — all rows except written-off (frozen) ones. */}
-                            {!t.written_off_at && (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-7 px-2 text-xs text-slate-600 hover:text-indigo-700 hover:bg-indigo-50"
-                                onClick={() => setEditEntry(t)}
-                              >
-                                <Pencil className="w-3 h-3 mr-1" />Edit
-                              </Button>
-                            )}
-                            {/* Write off — purchases that are not already written off. */}
-                            {!isDeposit && !writtenOff && (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-7 px-2 text-xs text-slate-600 hover:text-rose-700 hover:bg-rose-50"
-                                onClick={() => handleWriteOffRow(t)}
-                              >
-                                <Ban className="w-3 h-3 mr-1" />Write off
-                              </Button>
-                            )}
-                            {t.written_off_at && (
+                            {voided ? (
+                              // Voided entries are terminal — no further actions.
                               <span className="text-muted-foreground text-xs">—</span>
+                            ) : (
+                              <>
+                                {/* Edit — all rows except written-off (frozen) ones. */}
+                                {!t.written_off_at && (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 px-2 text-xs text-slate-600 hover:text-indigo-700 hover:bg-indigo-50"
+                                    onClick={() => setEditEntry(t)}
+                                  >
+                                    <Pencil className="w-3 h-3 mr-1" />Edit
+                                  </Button>
+                                )}
+                                {/* Write off — purchases that are not already written off. */}
+                                {!isDeposit && !writtenOff && (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 px-2 text-xs text-slate-600 hover:text-rose-700 hover:bg-rose-50"
+                                    onClick={() => handleWriteOffRow(t)}
+                                  >
+                                    <Ban className="w-3 h-3 mr-1" />Write off
+                                  </Button>
+                                )}
+                                {/* Remove entry — void (any) or soft-delete (untouched entries). */}
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-7 px-2 text-xs text-slate-600 hover:text-red-700 hover:bg-red-50"
+                                  onClick={() => setRemoveEntry(t)}
+                                >
+                                  <Trash2 className="w-3 h-3 mr-1" />Remove
+                                </Button>
+                              </>
                             )}
                           </div>
                         </td>
@@ -603,6 +663,16 @@ export default function PniTab({ residentId, resident }) {
         mode={editEntry?.txn_type || "purchase"}
         residentId={residentId}
         editEntry={editEntry}
+      />
+
+      {/* Void / Delete a PNI entry — separate from the reimbursable/write-off
+          control, which is left as-is. */}
+      <PniRemoveEntryDialog
+        open={!!removeEntry}
+        onOpenChange={(o) => { if (!o) setRemoveEntry(null); }}
+        entry={removeEntry}
+        actorEmail={actualUser?.email ?? null}
+        onDone={handleEntryRemoved}
       />
     </div>
   );
