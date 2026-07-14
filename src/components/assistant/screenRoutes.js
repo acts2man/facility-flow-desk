@@ -10,15 +10,14 @@
 //   /residents            → residents list
 //   /residents/:id        → resident detail (default tab)
 //   /residents/:id?tab=billing → resident detail, Billing tab
+//   /residents/:id?tab=billing&sub=invoices → Billing tab, Invoices sub-view
 //   /scheduling           → scheduler
 //   /billing-profiles     → billing area
 //   /transactions         → "Invoices & Payments"
 //   /support              → Help Desk
 //
-// resident_invoices maps to the resident's Billing tab (its Invoices sub-tab
-// lives inside that tab and isn't reachable via a URL param without editing
-// the protected billing component, so the Billing tab is the closest honest
-// target).
+// resident_invoices now deep-links straight to the Invoices sub-view inside the
+// resident's Billing tab (?tab drives the outer tab, ?sub the billing sub-tab).
 export function resolveScreenPath(action) {
   if (!action || action.type !== "navigate" || !action.screen) return null;
   const { screen, resident_id: residentId } = action;
@@ -29,7 +28,7 @@ export function resolveScreenPath(action) {
     case "resident_billing":
       return residentId ? `/residents/${residentId}?tab=billing` : null;
     case "resident_invoices":
-      return residentId ? `/residents/${residentId}?tab=billing` : null;
+      return residentId ? `/residents/${residentId}?tab=billing&sub=invoices` : null;
     case "residents":
       return "/residents";
     case "scheduler":

@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { Building2 } from "lucide-react";
@@ -30,7 +31,12 @@ import { computeIntakeChecklist } from "@/lib/computeIntakeChecklist";
 export default function ResidentBillingTab({ resident, focusSubTab, onFocusSubTabHandled }) {
   const residentId = resident?.id;
   const qc = useQueryClient();
-  const [activeTab, setActiveTab] = useState("profiles");
+  // ?sub deep-links a billing sub-view (e.g. ?sub=invoices). Initialize from it
+  // on mount, defaulting to "profiles" when absent. Display-only — this only
+  // chooses which existing sub-tab is initially visible.
+  const [searchParams] = useSearchParams();
+  const subParam = searchParams.get("sub");
+  const [activeTab, setActiveTab] = useState(() => searchParams.get("sub") || "profiles");
   // Billing-checklist item click → jump to the Billing Profiles sub-tab and tell
   // BillingProfileSection which editor to open/scroll to.
   const [focusTarget, setFocusTarget] = useState(null);
@@ -51,6 +57,13 @@ export default function ResidentBillingTab({ resident, focusSubTab, onFocusSubTa
       onFocusSubTabHandled?.();
     }
   }, [focusSubTab, onFocusSubTabHandled]);
+  // Keep the visible sub-tab in sync with ?sub so deep-links / assistant
+  // co-navigation select the right sub-view even when this component is already
+  // mounted (the initializer above only runs once). No-op when ?sub is absent,
+  // so manual sub-tab clicks and the parent focus mechanism are unaffected.
+  useEffect(() => {
+    if (subParam) setActiveTab(subParam);
+  }, [subParam]);
   const [ictOpen, setIctOpen] = useState(false);
   const [pendingLogInvoice, setPendingLogInvoice] = useState(null);
   const [pendingPTPInvoice, setPendingPTPInvoice] = useState(null);
