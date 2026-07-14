@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
 import { computePTPStatus } from "@/lib/reportLogic";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { differenceInDays, parseISO, format, isPast } from "date-fns";
@@ -50,19 +51,22 @@ function LogActivityDialog({ residentId, collectionCase, onClose, payerAliases }
       const user = await resolveCurrentActor(base44);
       let caseId = collectionCase?.id;
 
-      // Create case if none exists for this resident
+      // Get-or-create the resident's open case through the idempotent, race-safe
+      // ensure_collection_case RPC. The old direct CollectionCase.create was not
+      // idempotent and could fire more than once per save, colliding with the
+      // partial unique index uq_open_case_per_resident and rolling back the whole
+      // save. The RPC returns the existing open case id or atomically creates
+      // exactly one. Pass the resident's own llc_id (text code, e.g. 'LLC-0006'),
+      // or null when unknown — never derive it from anything else here.
       if (!caseId) {
         const residents = await base44.entities.Resident.filter({ id: residentId });
         const resident = residents[0];
-        const newCase = await base44.entities.CollectionCase.create({
-          llc_id: resident?.llc_id || "",
-          facility_id: resident?.assigned_facility_id || undefined,
-          resident_id: residentId,
-          payer_alias_id: collectionCase?.payer_alias_id,
-          payer_name: collectionCase?.payer_name,
-          status: "active",
+        const { data: ensuredCaseId, error: ensureError } = await supabase.rpc("ensure_collection_case", {
+          p_resident_id: residentId,
+          p_llc_id: resident?.llc_id || null,
         });
-        caseId = newCase.id;
+        if (ensureError) throw new Error(ensureError.message);
+        caseId = ensuredCaseId;
       }
 
       await base44.entities.CollectionEffort.create({
@@ -136,8 +140,8 @@ function LogActivityDialog({ residentId, collectionCase, onClose, payerAliases }
           </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" size="sm" onClick={onClose}>Cancel</Button>
-          <Button size="sm" onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>
+          <Button variant="outline" size="sm" onClick={onClose} disabled={saveMutation.isPending}>Cancel</Button>
+          <Button size="sm" onClick={() => { if (!saveMutation.isPending) saveMutation.mutate(); }} disabled={saveMutation.isPending}>
             {saveMutation.isPending ? "Saving..." : "Log Activity"}
           </Button>
         </DialogFooter>

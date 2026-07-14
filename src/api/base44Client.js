@@ -449,17 +449,21 @@ const FUNCTION_ROUTES = {
     }),
   },
 
-  // log_collection_effort(p_case_id, p_method, p_outcome, p_amount_collected,
-  //   p_promised_amount, p_follow_up_date, p_contact_name, p_performed_by,
-  //   p_invoice_id, p_notes, p_contact_date, p_dry_run). Call sites pass
+  // log_collection_effort(p_collection_case_id, p_contact_method, p_outcome,
+  //   p_amount_collected, p_promised_amount, p_follow_up_date, p_contact_name,
+  //   p_performed_by, p_invoice_id, p_notes, p_contact_date, p_dry_run).
+  //   NOTE: PostgREST resolves overloads by exact named-argument set — these two
+  //   names (p_collection_case_id / p_contact_method) must match the function
+  //   signature exactly, or the whole call fails as "function not found."
+  //   Call sites pass
   //   action_type (mapped to method) plus many extra fields the RPC doesn't
   //   take (contact_phone/email, payment_method, dispute_reason, ...) — those
   //   are dropped here; some are patched separately via entities.CollectionEffort.
   logCollectionEffort: {
     rpc: 'log_collection_effort',
     args: (p = {}) => ({
-      p_case_id: p.collection_case_id,
-      p_method: p.contact_method ?? p.action_type ?? null,
+      p_collection_case_id: p.collection_case_id,
+      p_contact_method: p.contact_method ?? p.action_type ?? null,
       p_outcome: p.outcome ?? null,
       p_amount_collected: p.amount_collected ?? null,
       p_promised_amount: p.amount_promised ?? null,
