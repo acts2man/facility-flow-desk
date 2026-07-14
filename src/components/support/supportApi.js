@@ -6,6 +6,23 @@
 // The client ONLY inserts columns it owns; never set ticket_number here.
 import { supabase } from "@/lib/supabaseClient";
 
+// Fire-and-forget notification trigger. Invokes the already-deployed
+// `send-support-notification` Edge Function, which loads the ticket
+// server-side and emails via Resend (it has its own server-side on/off
+// switch). This is ALWAYS best-effort: it never throws, never blocks the UI,
+// and never surfaces errors to the user — the user-facing insert/update must
+// succeed regardless of email outcome. Callers should NOT await this.
+//   type: 'manager_new_ticket' | 'manager_escalation' | 'reporter_update'
+export async function notifySupport(type, ticketId) {
+  try {
+    await supabase.functions.invoke("send-support-notification", {
+      body: { type, ticket_id: ticketId },
+    });
+  } catch (e) {
+    console.warn("support notify failed", e);
+  }
+}
+
 // Best-effort app version for the environment snapshot. Never throws; returns
 // undefined when nothing is exposed by the build.
 function readAppVersion() {
