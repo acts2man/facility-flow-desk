@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
+import { resolveLoggedEffort } from "@/lib/collectionEffort";
 import { format } from "date-fns";
 import { Paperclip, X, AlertTriangle } from "lucide-react";
 
@@ -195,11 +196,13 @@ export default function LogContactDialog({ open, onOpenChange, collectionCase, r
         payload.dispute_reason = form.dispute_reason;
       }
 
+      // Commit (not a preview): p_dry_run:false makes the RPC actually insert the
+      // effort. Without it the function defaults to dry_run:true and returns no
+      // effort_id, so the save silently records nothing.
+      payload.dry_run = false;
+
       const resp = await base44.functions.invoke("logCollectionEffort", payload);
-      const effort = resp?.data?.effort || resp?.effort;
-      if (!effort?.id) {
-        throw new Error(resp?.data?.error || resp?.error || "Effort creation failed");
-      }
+      const { effortId, effort } = resolveLoggedEffort(resp);
 
       // 3. Patch fields the backend doesn't take directly. attachment_urls is
       //    schema-new (PR-1); contact_method override is needed when the
@@ -210,7 +213,7 @@ export default function LogContactDialog({ open, onOpenChange, collectionCase, r
       if (attachmentUrls.length > 0) patch.attachment_urls = attachmentUrls;
       if (effort.contact_method !== form.contact_method) patch.contact_method = form.contact_method;
       if (Object.keys(patch).length > 0) {
-        await base44.entities.CollectionEffort.update(effort.id, patch);
+        await base44.entities.CollectionEffort.update(effortId, patch);
       }
 
       // 4. If disposition implies a PTP, create one (mirrors InlineCollectionsPanel's PTP path)

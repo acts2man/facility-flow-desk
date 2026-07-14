@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
+import { resolveLoggedEffort } from "@/lib/collectionEffort";
 import { AlertTriangle } from "lucide-react";
 
 /**
@@ -68,17 +69,18 @@ export default function LogEscalationDialog({ open, onOpenChange, collectionCase
       // Route the canonical effort write through logCollectionEffort so the
       // case attempt counters and last_activity_at update server-side just
       // like any other contact effort.
+      // Commit (not a preview): p_dry_run:false so the RPC actually inserts the
+      // effort. Omitting it defaults to dry_run:true — validates and returns no
+      // effort_id, recording nothing.
       const resp = await base44.functions.invoke("logCollectionEffort", {
         collection_case_id: collectionCase.id,
         action_type: "other",
         outcome: "escalated",
         notes: form.escalation_reason,
         follow_up_date: form.follow_up_date || undefined,
+        dry_run: false,
       });
-      const effort = resp?.data?.effort || resp?.effort;
-      if (!effort?.id) {
-        throw new Error(resp?.data?.error || resp?.error || "Escalation effort creation failed");
-      }
+      const { effortId } = resolveLoggedEffort(resp);
 
       // The backend doesn't take escalated_to_* fields, so patch them on.
       // Phase 2 (PR-3-B): a follow-up triggerCollectionEscalation call below
@@ -90,14 +92,14 @@ export default function LogEscalationDialog({ open, onOpenChange, collectionCase
         escalation_reason: form.escalation_reason,
       };
       if (form.escalated_to_user) patch.escalated_to_user = form.escalated_to_user;
-      await base44.entities.CollectionEffort.update(effort.id, patch);
+      await base44.entities.CollectionEffort.update(effortId, patch);
 
       // Phase 2 trigger: create the CollectionEscalation + SystemAlert and
       // dispatch any email. Wrapped so a routing failure does NOT roll back
       // the effort — the workspace timeline + effort row remain the source
       // of truth, and the operator can retry routing manually later.
       const triggerResp = await base44.functions
-        .invoke("triggerCollectionEscalation", { collection_effort_id: effort.id })
+        .invoke("triggerCollectionEscalation", { collection_effort_id: effortId })
         .catch((err) => ({ data: { success: false, error: err?.message || String(err) } }));
       return triggerResp?.data || triggerResp || { success: false };
     },
