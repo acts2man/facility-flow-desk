@@ -10,6 +10,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useToast } from '@/components/ui/use-toast';
+import { resolveLoggedEffort } from '@/lib/collectionEffort';
 
 const RELATIONSHIP_OPTIONS = [
   { value: 'resident', label: 'Resident' },
@@ -153,9 +154,15 @@ export default function CollectionCaseActionModal({ open, onOpenChange, collecti
         payment_method: paymentMethod,
         payment_reference: paymentReference,
         follow_up_date: followUpDate,
+        // Commit (not a preview): p_dry_run:false so the RPC actually inserts the
+        // effort. Omitting it defaults to dry_run:true and records nothing.
+        dry_run: false,
       };
 
       const response = await base44.functions.invoke('logCollectionEffort', payload);
+      // Confirm the effort was actually written (not a dry-run / error) before
+      // reporting success.
+      resolveLoggedEffort(response);
       return response.data;
     },
     onSuccess: (data) => {

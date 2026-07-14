@@ -19,6 +19,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
 import { displayActor, resolveCurrentActor } from "@/lib/billingAudit";
+import { resolveLoggedEffort } from "@/lib/collectionEffort";
 
 const METHOD_LABELS = { phone: "Phone", text: "Text", email: "Email", in_person: "In Person", mail: "Mail", other: "Other" };
 const OUTCOME_LABELS = {
@@ -69,26 +70,28 @@ function LogActivityDialog({ residentId, collectionCase, onClose, payerAliases }
         caseId = ensuredCaseId;
       }
 
-      await base44.entities.CollectionEffort.create({
+      // Route the effort write through logCollectionEffort (matching the other
+      // collections dialogs) so the case counters (attempt_count, last_attempt_*,
+      // last_activity_at) and next_follow_up_date all update server-side, and the
+      // row is created consistently. p_dry_run:false commits the insert — omitting
+      // it defaults to dry_run:true and records nothing ("Effort creation failed").
+      //
+      // form.contact_method and form.outcome are already the DB's canonical values
+      // (the Select options use the exact enum strings — phone|text|email|in_person|
+      // mail|other and no_answer|left_voicemail|spoke_to_rp|payment_promised|
+      // payment_received|disputed|other), so no label→value remap is needed.
+      const resp = await base44.functions.invoke("logCollectionEffort", {
         collection_case_id: caseId,
-        llc_id: collectionCase?.llc_id || "unknown",
-        resident_id: residentId,
-        contact_date: form.contact_date,
         contact_method: form.contact_method,
         outcome: form.outcome,
-        amount_collected: form.amount_collected ? parseFloat(form.amount_collected) : 0,
+        amount_collected: form.amount_collected ? parseFloat(form.amount_collected) : undefined,
+        follow_up_date: form.follow_up_date || undefined,
+        contact_date: form.contact_date,
         notes: form.notes || undefined,
         performed_by: displayActor(user),
+        dry_run: false,
       });
-
-      if (form.follow_up_date && caseId) {
-        await base44.entities.CollectionCase.update(caseId, {
-          next_follow_up_date: form.follow_up_date,
-          last_attempt_date: form.contact_date,
-          last_attempt_method: form.contact_method,
-          attempt_count: (collectionCase?.attempt_count || 0) + 1,
-        });
-      }
+      resolveLoggedEffort(resp);
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["collection-cases"] });
