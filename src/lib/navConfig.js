@@ -34,7 +34,7 @@ export const ALL_NAV_ITEMS = [
   // Help & Support — in-app help desk / ticketing. Ungrouped (top-level, like
   // Dashboard / Team Hub); visible to every authenticated role via the
   // universal /support grant in permissions.canAccess.
-  { group: null, label: "Help & Support", path: "/support", icon: LifeBuoy },
+  { group: null, label: "Help & Support", path: "/support", icon: LifeBuoy, supportBadge: true },
 
   { group: "Alerts", label: "All Alerts", path: "/alerts", icon: Bell, badge: "all" },
   { group: "Alerts", label: "Billing Alerts", path: "/alerts?category=billing", icon: AlertTriangle, badge: "billing" },
@@ -293,7 +293,7 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
       { label: "Communications", items: IT_COMMUNICATIONS_NAV_ITEMS.map(item => ({ ...item, built: true })) },
       // Help & Support is universal — surface it in it_department's restricted
       // sidebar too (their allow-list otherwise excludes ungrouped items).
-      { label: null, items: [{ group: null, label: "Help & Support", path: "/support", icon: LifeBuoy, built: true }] },
+      { label: null, items: [{ group: null, label: "Help & Support", path: "/support", icon: LifeBuoy, supportBadge: true, built: true }] },
     ];
   }
 
