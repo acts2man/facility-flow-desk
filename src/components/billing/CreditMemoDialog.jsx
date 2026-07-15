@@ -10,7 +10,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
 import { format } from "date-fns";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
-import { deriveInvoiceStatus } from "@/lib/invoiceStatus";
+import { recomputeInvoiceBalance } from "@/lib/invoiceBalance";
 import { getPrimaryProfile } from "@/lib/payerCanonical";
 import { Loader2 } from "lucide-react";
 
@@ -271,10 +271,23 @@ export default function CreditMemoDialog({
           created_by_email: user?.email,
         });
 
-        // Update original invoice balance
-        const newBalance = Math.max(0, (invoice.balance || 0) - creditAmount);
-        const newStatus = deriveInvoiceStatus(newBalance, "write_off", null, invoice.status);
-        await base44.entities.AccountingInvoice.update(invoice.id, { balance: newBalance, status: newStatus });
+        // Record the amount written off in write_offs_applied and recompute the
+        // balance canonically. A FULL write-off (covers the whole balance) marks the
+        // invoice status 'write_off' and the helper forces balance = $0; a PARTIAL
+        // write-off leaves the status alone and the canonical formula reduces the
+        // balance by the written-off amount without stranding prior payments/credits.
+        const newWriteOffsApplied = (invoice.write_offs_applied || 0) + creditAmount;
+        const isFullWriteOff = creditAmount >= (invoice.balance || 0) - 0.005;
+        const { balance: newBalance, status: newStatus } = recomputeInvoiceBalance({
+          ...invoice,
+          write_offs_applied: newWriteOffsApplied,
+          status: isFullWriteOff ? "write_off" : invoice.status,
+        });
+        await base44.entities.AccountingInvoice.update(invoice.id, {
+          balance: newBalance,
+          status: newStatus,
+          write_offs_applied: newWriteOffsApplied,
+        });
 
         // Close any associated collection cases
         const cases = await base44.entities.CollectionCase.filter({ resident_id: residentId, invoice_id: invoice.id });
@@ -310,10 +323,13 @@ export default function CreditMemoDialog({
         });
 
         if (applyToInvoice) {
-          // Immediately reduce invoice balance
+          // Immediately apply the credit: bump credits_applied and recompute the
+          // balance canonically (never delta-patched) so prior payments/credits stay intact.
           const newCreditsApplied = (invoice.credits_applied || 0) + creditAmount;
-          const newBalance = Math.max(0, (invoice.balance || 0) - creditAmount);
-          const newStatus = deriveInvoiceStatus(newBalance, "credit_memo", reason, invoice.status);
+          const { balance: newBalance, status: newStatus } = recomputeInvoiceBalance({
+            ...invoice,
+            credits_applied: newCreditsApplied,
+          });
           await base44.entities.AccountingInvoice.update(invoice.id, {
             balance: newBalance,
             credits_applied: newCreditsApplied,

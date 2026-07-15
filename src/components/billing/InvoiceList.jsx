@@ -24,6 +24,7 @@ import AdjustInvoiceDialog from "./AdjustInvoiceDialog";
 import ApplyCreditDialog from "./ApplyCreditDialog";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { getPaymentStatus, PAYMENT_STATUS_LABELS, PAYMENT_STATUS_COLORS } from "@/lib/reportLogic";
+import { recomputeInvoiceBalance } from "@/lib/invoiceBalance";
 import DeliveryStatusBadge from "@/components/invoice/DeliveryStatusBadge";
 import InvoiceDeliveryActions from "@/components/invoice/InvoiceDeliveryActions";
 
@@ -43,9 +44,16 @@ const TERMS_LABELS = {
   net_30: "Net 30", net_45: "Net 45", net_60: "Net 60", net_90: "Net 90",
 };
 
-function getAgingBadge(dueDateStr, status, invoiceCreatedDate, gracePeriodDays = 0) {
-  if (!dueDateStr || status === "paid" || status === "void") return null;
-  
+function getAgingBadge(dueDateStr, status, invoiceCreatedDate, gracePeriodDays = 0, balance = null, invoiceType = null) {
+  // Overdue is derived only for invoices that actually still owe money. Exclude
+  // settled / non-collectible states — paid, void, write-off, credit memo — and
+  // any invoice with a zero-or-negative balance. Without this, a written-off or
+  // fully-paid $0-balance invoice keeps showing "Nd overdue" and pollutes aging.
+  if (!dueDateStr) return null;
+  if (["paid", "void", "write_off", "credit_memo"].includes(status)) return null;
+  if (invoiceType === "write_off" || invoiceType === "credit_memo") return null;
+  if (balance !== null && (balance || 0) <= 0) return null;
+
   // Calculate true due date: invoice_created_date + grace_period_days
   // For MC Recuperative: grace period is typically 5 days after terms (net_45 + 5 = 50 days total)
   const createdDate = invoiceCreatedDate ? parseISO(invoiceCreatedDate) : parseISO(dueDateStr);
@@ -163,8 +171,14 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
   const voidMutation = useMutation({
     mutationFn: async ({ invoice, reason }) => {
       const user = await resolveCurrentActor(base44);
+      // A voided invoice owes nothing — force balance to $0 (via the shared
+      // recompute helper's terminal-state rule) so it can never re-enter aging,
+      // outstanding-AR, or collections.
+      const { balance: voidBalance, status: voidStatus } =
+        recomputeInvoiceBalance({ ...invoice, status: "void" });
       await base44.entities.AccountingInvoice.update(invoice.id, {
-        status: "void",
+        status: voidStatus,
+        balance: voidBalance,
         void_reason: reason,
         voided_by_email: user?.email,
         voided_at: new Date().toISOString(),
@@ -528,7 +542,7 @@ function InvoiceRow({ inv, facilityMap, pdfLoading, onViewPDF, availableCredit, 
   // Get grace period from payer alias (e.g., MC Recup: net_45 + 5 day grace = 50 total)
   const payerAlias = payerAliases.find(a => a.id === inv.payer_alias_id);
   const gracePeriodDays = (payerAlias?.grace_period_days || payerAlias?.payment_terms_days || 30) + (payerAlias?.grace_period_days || 5);
-  const aging = getAgingBadge(inv.due_date, inv.status, inv.date, gracePeriodDays);
+  const aging = getAgingBadge(inv.due_date, inv.status, inv.date, gracePeriodDays, inv.balance, inv.invoice_type);
   const isCreditMemoItself = inv.invoice_type === "credit_memo" || inv.status === "credit_memo";
   const isWriteOffItself = inv.invoice_type === "write_off" || inv.status === "write_off";
 

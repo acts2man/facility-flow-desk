@@ -14,8 +14,8 @@
  *
  * Per line it: creates one AccountingPayment (resident_id/llc_id/facility_id/
  * customer_id/payer_alias_id taken from THAT line's invoice — never a fixed
- * prop), reduces invoice.balance, bumps amount_paid, flips status via the shared
- * deriveInvoiceStatus, and writes a billing-audit row.
+ * prop), bumps amount_paid, recomputes invoice.balance + status canonically via
+ * the shared recomputeInvoiceBalance helper, and writes a billing-audit row.
  *
  * The deposit reconcile flip is centralized in markDepositReconciled() so the
  * exact field set lives in one place and both callers stay byte-identical.
@@ -23,7 +23,7 @@
 
 import { base44 } from "@/api/base44Client";
 import { logBillingAudit, displayActor } from "@/lib/billingAudit";
-import { deriveInvoiceStatus } from "@/lib/invoiceStatus";
+import { recomputeInvoiceBalance } from "@/lib/invoiceBalance";
 
 /**
  * Flip a bank deposit to fully reconciled. Mirrors the block that previously
@@ -118,13 +118,17 @@ export async function applyDepositAcrossInvoices({
       attachment_urls: attachmentUrls.length > 0 ? attachmentUrls : undefined,
     });
 
-    // Reduce the invoice. Use the shared deriveInvoiceStatus helper so this
-    // surface flips status identically to PostPaymentDialog / applyPaymentsToInvoice.
-    const newBalance = Math.max(0, (invoice.balance || 0) - amount);
-    const newStatus = deriveInvoiceStatus(newBalance, "payment", null, invoice.status);
+    // Reduce the invoice — bump amount_paid and recompute the balance canonically
+    // via the shared recomputeInvoiceBalance helper (never delta-patched), so this
+    // surface flips balance + status identically to every other apply path.
+    const newAmountPaid = (invoice.amount_paid || 0) + amount;
+    const { balance: newBalance, status: newStatus } = recomputeInvoiceBalance({
+      ...invoice,
+      amount_paid: newAmountPaid,
+    });
     await base44.entities.AccountingInvoice.update(invoice.id, {
       balance: newBalance,
-      amount_paid: (invoice.amount_paid || 0) + amount,
+      amount_paid: newAmountPaid,
       status: newStatus,
     });
 

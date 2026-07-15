@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
+import { recomputeInvoiceBalance } from "@/lib/invoiceBalance";
 import { Loader2 } from "lucide-react";
 
 /**
@@ -32,10 +33,14 @@ export default function AdjustInvoiceDialog({ open, onOpenChange, invoice, resid
       if (isNaN(adj) || adj <= 0) throw new Error("Enter a valid adjustment amount");
 
       const user = await resolveCurrentActor(base44);
-      const currentBalance = invoice?.balance || 0;
-      const newBalance = Math.max(0, currentBalance - adj);
+      // A direct adjustment is an applied credit — it bumps credits_applied and
+      // the balance is recomputed canonically from scratch (never delta-patched),
+      // so it can never strand a prior payment or credit.
       const newCreditsApplied = (invoice?.credits_applied || 0) + adj;
-      const newStatus = newBalance === 0 ? "paid" : (invoice?.status === "overdue" ? "overdue" : "open");
+      const { balance: newBalance, status: newStatus } = recomputeInvoiceBalance({
+        ...invoice,
+        credits_applied: newCreditsApplied,
+      });
 
       await base44.entities.AccountingInvoice.update(invoice.id, {
         balance: newBalance,

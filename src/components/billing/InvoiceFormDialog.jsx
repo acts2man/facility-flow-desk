@@ -23,6 +23,7 @@ import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, A
 import BillingContactSelector from "@/components/billing/BillingContactSelector";
 import ValidatedDateInput from "@/components/ui/ValidatedDateInput";
 import { validateInvoiceDate } from "@/lib/dateValidation";
+import { recomputeInvoiceBalance } from "@/lib/invoiceBalance";
 
 const CHARGE_TYPES = [
   { value: "room_and_board", label: "Room & Board" },
@@ -550,35 +551,25 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
         // three keys entirely so the stored values are preserved untouched.
         const hasLineItems = existingLineItems.length > 0;
 
-        // Balance moves with the total DELTA-BASED, never recomputed from scratch.
-        //
-        // A from-scratch formula (total - amount_paid - credits_applied) would
-        // DOUBLE-COUNT prior Direct Adjustments: an adjustment reduces `balance`
-        // and increments `credits_applied` WITHOUT changing `total`. Subtracting
-        // credits_applied again off the new total would remove that adjustment a
-        // second time. Applying only the change in total (existingTotal - oldTotal)
-        // to the existing balance preserves every prior payment, credit, and
-        // adjustment. A date/period-only edit has delta 0 → balance is untouched.
+        // Balance is ALWAYS recomputed from scratch (canonical), never delta-patched.
+        //   balance = round(total - amount_paid - credits_applied - write_offs_applied, 2)
+        // Editing the total on an invoice that already has payments/credits/write-offs
+        // therefore keeps every prior application in the math — the old delta rule
+        // (oldBalance + (newTotal - oldTotal)) ignored amount_paid/credits and stranded
+        // them (a paid $4,500 invoice edited to $4,000 wrongly showed ~$5 instead of a
+        // -$500 credit). recomputeInvoiceBalance derives balance + status in one place.
         const oldTotal = parseFloat(editingInvoice.total) || 0;
         const oldBalance = parseFloat(editingInvoice.balance) || 0;
-        const newBalance = hasLineItems
-          ? Math.max(0, +(oldBalance + (existingTotal - oldTotal)).toFixed(2))
-          : oldBalance;
+        const { balance: recomputedBalance, status: recomputedStatus } =
+          recomputeInvoiceBalance({ ...editingInvoice, total: existingTotal });
 
-        // Status follows the recomputed balance (line-item invoices only):
-        //   balance hits 0 with money already applied → paid
-        //   balance reopens (was paid, now > 0)        → open
-        //   otherwise keep whatever the form selected.
-        const priorApplied = (parseFloat(editingInvoice.amount_paid) || 0)
-          + (parseFloat(editingInvoice.credits_applied) || 0);
-        let resolvedStatus = form.status;
-        if (hasLineItems) {
-          if (newBalance === 0 && priorApplied > 0) {
-            resolvedStatus = "paid";
-          } else if (newBalance > 0 && editingInvoice.status === "paid") {
-            resolvedStatus = "open";
-          }
-        }
+        // Legacy-zero-line-item invoices keep their stored balance/status untouched
+        // (their totals are omitted below). For line-item invoices, honor an explicit
+        // 'draft' selection; otherwise use the canonically-derived status.
+        const newBalance = hasLineItems ? recomputedBalance : oldBalance;
+        const resolvedStatus = hasLineItems
+          ? (form.status === "draft" ? "draft" : recomputedStatus)
+          : form.status;
 
         const totalsFields = hasLineItems
           ? {

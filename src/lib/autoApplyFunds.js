@@ -1,4 +1,4 @@
-import { deriveInvoiceStatus } from "@/lib/invoiceStatus";
+import { recomputeInvoiceBalance } from "@/lib/invoiceBalance";
 import { logBillingAudit, displayActor } from "@/lib/billingAudit";
 
 // Shared apply-funds math — the SINGLE source of truth for applying a resident's
@@ -80,10 +80,13 @@ export async function applyCreditsToInvoice({ base44, invoice, credits, user }) 
     }
   }
 
-  // Reduce invoice balance
+  // Reduce invoice balance — bump credits_applied and recompute the balance
+  // canonically (never delta-patched) so prior payments/credits are never stranded.
   const newCreditsApplied = (invoice.credits_applied || 0) + totalApplied;
-  const newBalance = Math.max(0, invoiceBalance - totalApplied);
-  const newStatus = deriveInvoiceStatus(newBalance, "credit_memo", null, invoice.status);
+  const { balance: newBalance, status: newStatus } = recomputeInvoiceBalance({
+    ...invoice,
+    credits_applied: newCreditsApplied,
+  });
   await base44.entities.AccountingInvoice.update(invoice.id, {
     balance: newBalance,
     credits_applied: newCreditsApplied,
@@ -171,11 +174,15 @@ export async function applyPaymentsToInvoice({ base44, invoice, payments, user, 
     }
   }
 
-  // Update the target invoice with PAYMENT math (not credits_applied).
-  const newBalance = Math.max(0, invoiceBalance - totalApplied);
-  const newStatus = deriveInvoiceStatus(newBalance, "payment", null, invoice.status);
+  // Update the target invoice with PAYMENT math — bump amount_paid and recompute
+  // the balance canonically (never delta-patched).
+  const newAmountPaid = (invoice.amount_paid || 0) + totalApplied;
+  const { balance: newBalance, status: newStatus } = recomputeInvoiceBalance({
+    ...invoice,
+    amount_paid: newAmountPaid,
+  });
   await base44.entities.AccountingInvoice.update(invoice.id, {
-    amount_paid: (invoice.amount_paid || 0) + totalApplied,
+    amount_paid: newAmountPaid,
     balance: newBalance,
     status: newStatus,
   });
