@@ -39,6 +39,10 @@ export default function MyTicketsList() {
     load();
   }, [load]);
 
+  // Archived tickets are hidden from the reporter's list by default (an admin
+  // archives resolved/closed tickets to tuck them away).
+  const visibleTickets = tickets.filter((t) => !t.archived_at);
+
   if (loading) {
     return (
       <div className="flex items-center justify-center py-16 text-muted-foreground">
@@ -63,7 +67,7 @@ export default function MyTicketsList() {
     );
   }
 
-  if (tickets.length === 0) {
+  if (visibleTickets.length === 0) {
     return (
       <Card>
         <CardContent className="flex flex-col items-center justify-center py-14 text-center">
@@ -93,7 +97,7 @@ export default function MyTicketsList() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {tickets.map((t) => (
+              {visibleTickets.map((t) => (
                 <TableRow
                   key={t.id}
                   className="cursor-pointer"

@@ -2,13 +2,14 @@ import React, { useEffect, useState, useCallback, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import {
   Loader2, ArrowLeft, AlertTriangle, RefreshCw, Send, StickyNote, Lock,
-  Bot, User as UserIcon, Headset,
+  Bot, User as UserIcon, Headset, Archive,
 } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { useToast } from "@/components/ui/use-toast";
 import { supabase } from "@/lib/supabaseClient";
 import { useSupportNotifications } from "./SupportNotificationsProvider";
 import { Card, CardContent } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
@@ -337,6 +338,11 @@ export default function TicketDetail() {
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
+              {ticket.archived_at && (
+                <Badge variant="outline" className="bg-slate-100 text-slate-600 border-slate-300">
+                  <Archive className="w-3 h-3 mr-1" />Archived
+                </Badge>
+              )}
               <PriorityBadge priority={ticket.priority} />
               <StatusBadge status={ticket.status} />
             </div>
@@ -347,7 +353,13 @@ export default function TicketDetail() {
       {/* Admin control bar */}
       {isAdmin && (
         <div className="mb-4">
-          <AdminControlBar ticket={ticket} user={user} onUpdated={refresh} toast={toast} />
+          <AdminControlBar
+            ticket={ticket}
+            user={user}
+            onUpdated={refresh}
+            onDeleted={() => navigate("/support?tab=queue")}
+            toast={toast}
+          />
         </div>
       )}
 
