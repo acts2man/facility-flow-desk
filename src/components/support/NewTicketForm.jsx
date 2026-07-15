@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { Loader2, LifeBuoy } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
@@ -12,7 +12,8 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { TICKET_CATEGORIES, TICKET_PRIORITIES } from "./supportConstants";
-import { createTicket, notifySupport, triggerAiTriage } from "./supportApi";
+import { createTicket, notifySupport, triggerAiTriage, uploadTicketAttachment } from "./supportApi";
+import AttachmentPicker from "./AttachmentPicker";
 
 export default function NewTicketForm() {
   const navigate = useNavigate();
@@ -24,6 +25,7 @@ export default function NewTicketForm() {
   const [description, setDescription] = useState("");
   const [priority, setPriority] = useState("normal");
   const [submitting, setSubmitting] = useState(false);
+  const pickerRef = useRef(null);
 
   const canSubmit = subject.trim().length > 0 && !submitting;
 
@@ -48,6 +50,26 @@ export default function NewTicketForm() {
       // never blocks routing, never surfaces errors — the ticket is already
       // created at this point.
       notifySupport("manager_new_ticket", ticket.id);
+
+      // Upload any pending attachments onto the new ticket (opening files —
+      // message_id null). A failed upload never blocks ticket creation; we just
+      // surface a small non-blocking warning. Done BEFORE triggerAiTriage.
+      const pendingFiles = pickerRef.current?.getFiles?.() || [];
+      let attachFailures = 0;
+      for (const file of pendingFiles) {
+        try {
+          await uploadTicketAttachment({ ticketId: ticket.id, file });
+        } catch {
+          attachFailures += 1;
+        }
+      }
+      if (attachFailures > 0) {
+        toast({
+          title: "Some attachments didn't upload",
+          description: `${attachFailures} file${attachFailures === 1 ? "" : "s"} couldn't be attached, but your ticket was created.`,
+          variant: "destructive",
+        });
+      }
 
       // Fire-and-forget: kick off AI triage on the new ticket. Runs ~15-40s
       // server-side and writes ai_diagnosis. Deliberately NOT awaited and fully
@@ -93,7 +115,11 @@ export default function NewTicketForm() {
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <form onSubmit={handleSubmit} className="space-y-5">
+        <form
+          onSubmit={handleSubmit}
+          onPaste={(e) => pickerRef.current?.handlePaste(e)}
+          className="space-y-5"
+        >
           <div className="space-y-2">
             <Label htmlFor="ticket-category">Category</Label>
             <Select value={category} onValueChange={setCategory}>
@@ -130,6 +156,15 @@ export default function NewTicketForm() {
               onChange={(e) => setDescription(e.target.value)}
               placeholder="What happened? What did you expect? Steps to reproduce, resident/invoice numbers, etc."
               rows={6}
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Label>Attachments</Label>
+            <AttachmentPicker
+              ref={pickerRef}
+              disabled={submitting}
+              onReject={(msg) => toast({ title: "Attachment skipped", description: msg, variant: "destructive" })}
             />
           </div>
 
