@@ -23,6 +23,23 @@ export async function notifySupport(type, ticketId) {
   }
 }
 
+// Fire-and-forget AI triage. Invokes the already-deployed `ai-triage-ticket`
+// Edge Function, which investigates the ticket read-only and writes
+// support_ticket.ai_diagnosis (+ ai_handled + an internal AI note) server-side.
+// It runs ~15-40s. This is best-effort: it never throws and never surfaces
+// errors — the ticket create/update that precedes it must succeed regardless.
+// The triage panel awaits this (to show a spinner) before refetching; the
+// new-ticket auto-run must NOT await it.
+export async function triggerAiTriage(ticketId) {
+  try {
+    await supabase.functions.invoke("ai-triage-ticket", {
+      body: { ticket_id: ticketId },
+    });
+  } catch (e) {
+    console.warn("ai triage invoke failed", e);
+  }
+}
+
 // Best-effort app version for the environment snapshot. Never throws; returns
 // undefined when nothing is exposed by the build.
 function readAppVersion() {

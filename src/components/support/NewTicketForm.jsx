@@ -12,7 +12,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { TICKET_CATEGORIES, TICKET_PRIORITIES } from "./supportConstants";
-import { createTicket, notifySupport } from "./supportApi";
+import { createTicket, notifySupport, triggerAiTriage } from "./supportApi";
 
 export default function NewTicketForm() {
   const navigate = useNavigate();
@@ -48,6 +48,12 @@ export default function NewTicketForm() {
       // never blocks routing, never surfaces errors — the ticket is already
       // created at this point.
       notifySupport("manager_new_ticket", ticket.id);
+
+      // Fire-and-forget: kick off AI triage on the new ticket. Runs ~15-40s
+      // server-side and writes ai_diagnosis. Deliberately NOT awaited and fully
+      // swallowed (triggerAiTriage never throws) — the ticket save is already
+      // done and must complete regardless of triage outcome.
+      triggerAiTriage(ticket.id);
 
       if (openingMessageError) {
         // Ticket was created; the thread's first message failed. Let the user
