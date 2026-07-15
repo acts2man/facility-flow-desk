@@ -17,6 +17,7 @@ import { categoryLabel, formatPacific, supportAuthorDisplay } from "./supportCon
 import { fetchTicket, fetchTicketMessages, postReply, postStaffMessage, notifySupport } from "./supportApi";
 import { useSupportAdmin } from "./supportAdmin";
 import AdminControlBar from "./AdminControlBar";
+import AiTriagePanel from "./AiTriagePanel";
 
 // Author-kind → bubble styling + icon. status_change / system rows are handled
 // separately as centered system lines; internal notes as their own block.
@@ -117,6 +118,19 @@ export default function TicketDetail() {
   // Reporter reply (non-admin path + admin "reply to reporter")
   const [reply, setReply] = useState("");
   const [postingReply, setPostingReply] = useState(false);
+  const replyRef = useRef(null);
+
+  // Populate the admin reply composer with the AI's drafted reply (admin edits
+  // before sending — never auto-sent). Focus + scroll so the edit is obvious.
+  const handleUseDraftedReply = useCallback((text) => {
+    setReply(text || "");
+    requestAnimationFrame(() => {
+      const el = replyRef.current;
+      if (!el) return;
+      el.focus();
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  }, []);
   // Admin internal note
   const [note, setNote] = useState("");
   const [postingNote, setPostingNote] = useState(false);
@@ -337,6 +351,12 @@ export default function TicketDetail() {
         </div>
       )}
 
+      {/* AI triage review — admin only. Renders the diagnosis when present, or a
+          diagnosing placeholder / manual run fallback when not. */}
+      {isAdmin && (
+        <AiTriagePanel ticket={ticket} onRefetch={refresh} onUseReply={handleUseDraftedReply} />
+      )}
+
       {/* Thread */}
       <Card>
         <CardContent className="py-5">
@@ -355,6 +375,7 @@ export default function TicketDetail() {
                 <Label className="text-xs text-muted-foreground mb-1.5 block">Reply to reporter</Label>
               )}
               <Textarea
+                ref={replyRef}
                 value={reply}
                 onChange={(e) => setReply(e.target.value)}
                 placeholder={
