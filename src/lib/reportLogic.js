@@ -34,7 +34,10 @@ export function isOverdue(dueDateStr, asOf) {
 
 export function getPaymentStatus(invoice) {
   const { status, total = 0, balance = 0, amount_paid = 0 } = invoice;
-  if (status === "void" || status === "draft" || status === "credit_memo") return status;
+  // Terminal / non-collectible states never derive as overdue — pass them through
+  // (write_off/void/credit_memo/draft) so a written-off or voided invoice is never
+  // shown as "overdue" and never pollutes aging.
+  if (status === "void" || status === "draft" || status === "credit_memo" || status === "write_off") return status;
   if (balance <= 0 || status === "paid") return "paid";
   if (amount_paid > 0 && balance > 0) return "partial";
   if (isOverdue(invoice.due_date)) return "overdue";
@@ -49,6 +52,7 @@ export const PAYMENT_STATUS_COLORS = {
   void:        "bg-gray-100 text-gray-400",
   draft:       "bg-gray-100 text-gray-500",
   credit_memo: "bg-purple-100 text-purple-700",
+  write_off:   "bg-red-100 text-red-800",
 };
 
 export const PAYMENT_STATUS_LABELS = {
@@ -59,6 +63,7 @@ export const PAYMENT_STATUS_LABELS = {
   void:        "Void",
   draft:       "Draft",
   credit_memo: "Credit Memo",
+  write_off:   "Bad Debt Write-Off",
 };
 
 // ─── PTP Status ───────────────────────────────────────────────────────────────

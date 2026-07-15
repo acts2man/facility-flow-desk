@@ -10,6 +10,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { useMobileTitle } from "@/contexts/MobileTitleContext";
 import { useToast } from "@/components/ui/use-toast";
 import { logBillingAudit, displayActor } from "@/lib/billingAudit";
+import { recomputeInvoiceBalance } from "@/lib/invoiceBalance";
 import CameraCapture from "@/components/billing/CameraCapture";
 import MobileEmptyState from "@/components/mobile/MobileEmptyState";
 
@@ -162,12 +163,16 @@ export default function MobilePostPayment() {
       }
 
       // Update invoice balance + status (CLAUDE.md: payments reduce balance).
-      const currentBalance = invoice.balance ?? invoice.total ?? 0;
-      const newBalance = Math.max(0, currentBalance - paymentAmount);
-      const newStatus = newBalance === 0 ? "paid" : "open";
+      // Bump amount_paid and recompute the balance canonically via the shared
+      // helper (never delta-patched), identical to the desktop payment paths.
+      const newAmountPaid = (invoice.amount_paid || 0) + paymentAmount;
+      const { balance: newBalance, status: newStatus } = recomputeInvoiceBalance({
+        ...invoice,
+        amount_paid: newAmountPaid,
+      });
       await base44.entities.AccountingInvoice.update(invoice.id, {
         balance: newBalance,
-        amount_paid: (invoice.amount_paid || 0) + paymentAmount,
+        amount_paid: newAmountPaid,
         status: newStatus,
       });
 
