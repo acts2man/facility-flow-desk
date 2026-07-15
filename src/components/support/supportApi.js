@@ -370,3 +370,50 @@ export async function getAttachmentUrl(storagePath) {
     return null;
   }
 }
+
+// ── Archive / Delete (admin-only) ────────────────────────────────────────────
+
+// Archive a ticket — reversible. Sets archived_at/archived_by. Admin-only in the
+// UI; the queue/list views hide archived tickets by default.
+export async function archiveTicket(ticketId) {
+  const { data: authData } = await supabase.auth.getUser();
+  const { error } = await supabase
+    .from("support_ticket")
+    .update({ archived_at: new Date().toISOString(), archived_by: authData?.user?.id || null })
+    .eq("id", ticketId);
+  if (error) throw error;
+}
+
+// Reverse an archive — clears both archive columns.
+export async function unarchiveTicket(ticketId) {
+  const { error } = await supabase
+    .from("support_ticket")
+    .update({ archived_at: null, archived_by: null })
+    .eq("id", ticketId);
+  if (error) throw error;
+}
+
+// Permanently delete a ticket (destructive; for test tickets). The
+// delete_support_ticket RPC hard-deletes the ticket + its messages / attachments
+// / seen rows and enforces admin server-side — but it does NOT remove the storage
+// objects, so we delete those first. Storage cleanup is best-effort: a hiccup
+// there shouldn't strand the (intended) row delete. Returns the ticket_number.
+export async function deleteTicket(ticketId) {
+  try {
+    const { data: atts } = await supabase
+      .from("ticket_attachment")
+      .select("storage_path")
+      .eq("ticket_id", ticketId);
+    const paths = (atts || []).map((a) => a.storage_path).filter(Boolean);
+    if (paths.length) {
+      const { error: rmError } = await supabase.storage.from("support-attachments").remove(paths);
+      if (rmError) console.warn("deleteTicket: storage cleanup reported an error (continuing)", rmError);
+    }
+  } catch (e) {
+    console.warn("deleteTicket: attachment cleanup failed (continuing to RPC)", e);
+  }
+
+  const { data, error } = await supabase.rpc("delete_support_ticket", { p_ticket_id: ticketId });
+  if (error) throw error;
+  return data; // ticket_number
+}

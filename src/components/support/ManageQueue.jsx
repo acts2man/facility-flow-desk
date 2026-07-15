@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
-import { Loader2, AlertTriangle, RefreshCw, Inbox, Search, ListFilter, X } from "lucide-react";
+import { Loader2, AlertTriangle, RefreshCw, Inbox, Search, ListFilter, X, Archive } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -83,6 +84,8 @@ export default function ManageQueue() {
   const [statusFilter, setStatusFilter] = useState(DEFAULT_STATUSES);
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [searchText, setSearchText] = useState("");
+  // Archived tickets are hidden by default; switch to the "Archived" view to see them.
+  const [view, setView] = useState("active"); // 'active' | 'archived'
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -104,9 +107,13 @@ export default function ManageQueue() {
     load();
   }, [load]);
 
+  const archivedCount = useMemo(() => tickets.filter((t) => t.archived_at).length, [tickets]);
+
   const filtered = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     return tickets.filter((t) => {
+      // Archived is hidden by default; the "Archived" view shows only archived.
+      if (view === "archived" ? !t.archived_at : !!t.archived_at) return false;
       if (statusFilter.length > 0 && !statusFilter.includes(t.status)) return false;
       if (categoryFilter !== "all" && t.category !== categoryFilter) return false;
       if (q) {
@@ -118,7 +125,7 @@ export default function ManageQueue() {
       }
       return true;
     });
-  }, [tickets, statusFilter, categoryFilter, searchText]);
+  }, [tickets, view, statusFilter, categoryFilter, searchText]);
 
   const assigneeName = (t) => {
     if (!t.assigned_to) return null;
@@ -139,6 +146,26 @@ export default function ManageQueue() {
 
   return (
     <div className="space-y-4">
+      {/* Active / Archived segmented control */}
+      <div className="inline-flex rounded-md border border-border p-0.5 bg-muted/30">
+        {[
+          { key: "active", label: "Active" },
+          { key: "archived", label: `Archived${archivedCount ? ` (${archivedCount})` : ""}` },
+        ].map((seg) => (
+          <button
+            key={seg.key}
+            type="button"
+            onClick={() => setView(seg.key)}
+            className={`flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-[5px] transition-colors ${
+              view === seg.key ? "bg-background shadow-sm font-medium" : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {seg.key === "archived" && <Archive className="w-3.5 h-3.5" />}
+            {seg.label}
+          </button>
+        ))}
+      </div>
+
       {/* Filter bar */}
       <div className="flex flex-col sm:flex-row sm:items-center gap-3">
         <StatusFilter selected={statusFilter} onChange={setStatusFilter} />
@@ -232,7 +259,14 @@ export default function ManageQueue() {
                         onClick={() => navigate(`/support/${t.id}`)}
                       >
                         <TableCell className="font-medium whitespace-nowrap">
-                          {t.ticket_number || "—"}
+                          <span className="inline-flex items-center gap-1.5">
+                            {t.ticket_number || "—"}
+                            {t.archived_at && (
+                              <Badge variant="outline" className="bg-slate-100 text-slate-600 border-slate-300 text-[10px] px-1 py-0">
+                                <Archive className="w-2.5 h-2.5 mr-0.5" />Archived
+                              </Badge>
+                            )}
+                          </span>
                         </TableCell>
                         <TableCell className="whitespace-nowrap">{t.reporter_name || "—"}</TableCell>
                         <TableCell className="max-w-xs truncate">{t.subject}</TableCell>

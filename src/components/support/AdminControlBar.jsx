@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Loader2, UserCheck, CheckCircle2 } from "lucide-react";
+import { Loader2, UserCheck, CheckCircle2, Archive, ArchiveRestore, Trash2, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -10,20 +10,24 @@ import {
   Dialog, DialogContent, DialogHeader, DialogFooter, DialogTitle, DialogDescription,
 } from "@/components/ui/dialog";
 import { STATUS_CONFIG, TICKET_PRIORITIES } from "./supportConstants";
-import { updateTicketFields, notifySupport } from "./supportApi";
+import { updateTicketFields, notifySupport, archiveTicket, unarchiveTicket, deleteTicket } from "./supportApi";
 
 const STATUS_OPTIONS = Object.entries(STATUS_CONFIG).map(([value, cfg]) => ({
   value,
   label: cfg.label,
 }));
 
-export default function AdminControlBar({ ticket, user, onUpdated, toast }) {
+export default function AdminControlBar({ ticket, user, onUpdated, onDeleted, toast }) {
   const [savingField, setSavingField] = useState(null); // 'status' | 'priority' | 'assign'
   const [resolveOpen, setResolveOpen] = useState(false);
   const [resolutionSummary, setResolutionSummary] = useState(ticket.resolution_summary || "");
   const [resolving, setResolving] = useState(false);
+  const [archiving, setArchiving] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const assignedToMe = ticket.assigned_to && ticket.assigned_to === user?.id;
+  const isArchived = !!ticket.archived_at;
 
   const runUpdate = async (fields, fieldKey, successMsg, onSuccess) => {
     setSavingField(fieldKey);
@@ -74,6 +78,48 @@ export default function AdminControlBar({ ticket, user, onUpdated, toast }) {
       });
     } finally {
       setResolving(false);
+    }
+  };
+
+  const handleArchiveToggle = async () => {
+    setArchiving(true);
+    try {
+      if (isArchived) {
+        await unarchiveTicket(ticket.id);
+        toast({ title: "Ticket unarchived" });
+      } else {
+        await archiveTicket(ticket.id);
+        toast({ title: "Ticket archived" });
+      }
+      await onUpdated();
+    } catch (err) {
+      toast({
+        title: isArchived ? "Couldn't unarchive ticket" : "Couldn't archive ticket",
+        description: err?.message || "Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setArchiving(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    setDeleting(true);
+    try {
+      await deleteTicket(ticket.id);
+      toast({ title: `Ticket ${ticket.ticket_number || ""} deleted`.trim() });
+      setDeleteOpen(false);
+      onDeleted?.();
+    } catch (err) {
+      // The RPC enforces admin server-side; surface an auth/other failure clearly.
+      const msg = err?.message || "Please try again.";
+      toast({
+        title: /permission|not.?authorized|denied|allowed/i.test(msg) ? "Not authorized to delete this ticket" : "Couldn't delete ticket",
+        description: msg,
+        variant: "destructive",
+      });
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -142,6 +188,64 @@ export default function AdminControlBar({ ticket, user, onUpdated, toast }) {
           </Button>
         </div>
       </div>
+
+      {/* Archive + Delete row — separated from the primary controls. */}
+      <div className="flex flex-wrap items-center gap-2 mt-3 pt-3 border-t border-border">
+        <Button variant="outline" onClick={handleArchiveToggle} disabled={archiving}>
+          {archiving ? (
+            <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+          ) : isArchived ? (
+            <ArchiveRestore className="w-4 h-4 mr-2" />
+          ) : (
+            <Archive className="w-4 h-4 mr-2" />
+          )}
+          {isArchived ? "Unarchive" : "Archive"}
+        </Button>
+        {isArchived && (
+          <span className="text-xs text-muted-foreground">
+            Hidden from the queue by default.
+          </span>
+        )}
+
+        <Button
+          variant="outline"
+          className="sm:ml-auto text-destructive border-destructive/40 hover:bg-destructive/10 hover:text-destructive"
+          onClick={() => setDeleteOpen(true)}
+          disabled={deleting}
+        >
+          <Trash2 className="w-4 h-4 mr-2" />
+          Delete ticket
+        </Button>
+      </div>
+
+      {/* Delete confirmation — destructive, irreversible. */}
+      <Dialog open={deleteOpen} onOpenChange={(o) => { if (!deleting) setDeleteOpen(o); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-destructive">
+              <AlertTriangle className="w-5 h-5" />
+              Delete ticket {ticket.ticket_number || ""}?
+            </DialogTitle>
+            <DialogDescription>
+              This permanently deletes ticket <strong>{ticket.ticket_number || "this ticket"}</strong>,
+              all of its messages, and its attachments. This cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleteOpen(false)} disabled={deleting}>
+              Cancel
+            </Button>
+            <Button
+              onClick={handleDelete}
+              disabled={deleting}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {deleting ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Trash2 className="w-4 h-4 mr-2" />}
+              Permanently delete
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={resolveOpen} onOpenChange={setResolveOpen}>
         <DialogContent>
