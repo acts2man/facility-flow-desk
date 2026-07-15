@@ -244,7 +244,7 @@ export async function postStaffMessage({ ticketId, user, body, isInternal = fals
     user?.email ||
     null;
 
-  const { error } = await supabase.from("ticket_message").insert({
+  const { data, error } = await supabase.from("ticket_message").insert({
     ticket_id: ticketId,
     author_kind: "staff",
     author_id: user?.id || null,
@@ -253,8 +253,9 @@ export async function postStaffMessage({ ticketId, user, body, isInternal = fals
     kind: isInternal ? "internal_note" : "message",
     body,
     is_internal: isInternal,
-  });
+  }).select().single();
   if (error) throw error;
+  return data;
 }
 
 // Post a user reply onto a ticket thread.
@@ -265,7 +266,7 @@ export async function postReply({ ticketId, user, body }) {
     user?.email ||
     null;
 
-  const { error } = await supabase.from("ticket_message").insert({
+  const { data, error } = await supabase.from("ticket_message").insert({
     ticket_id: ticketId,
     author_kind: "user",
     author_id: user?.id || null,
@@ -274,6 +275,98 @@ export async function postReply({ ticketId, user, body }) {
     kind: "message",
     body,
     is_internal: false,
-  });
+  }).select().single();
   if (error) throw error;
+  return data;
+}
+
+// ── Attachments ──────────────────────────────────────────────────────────────
+// Private "support-attachments" bucket (25MB/file). Files are read back via
+// short-lived signed URLs; rows live in public.ticket_attachment.
+
+export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024; // 25 MB — matches the bucket limit
+const ATTACHMENT_BUCKET = "support-attachments";
+
+function sanitizeAttachmentName(name) {
+  return (name || "file").replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 120) || "file";
+}
+
+// Upload one file to the support-attachments bucket and record a
+// ticket_attachment row. Throws on failure (callers upload per-file and surface
+// a non-blocking warning) but never leaves an orphaned row without an object.
+export async function uploadTicketAttachment({ ticketId, messageId = null, file }) {
+  try {
+    if (!file) throw new Error("No file provided");
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      throw new Error(
+        `"${file.name}" is ${(file.size / 1024 / 1024).toFixed(1)} MB — the limit is 25 MB.`,
+      );
+    }
+
+    const { data: authData } = await supabase.auth.getUser();
+    const uid = authData?.user?.id || null;
+    const uemail = authData?.user?.email || null;
+
+    const safeName = sanitizeAttachmentName(file.name);
+    const storagePath = `${ticketId}/${crypto.randomUUID()}_${safeName}`;
+
+    const { error: uploadError } = await supabase.storage
+      .from(ATTACHMENT_BUCKET)
+      .upload(storagePath, file, {
+        contentType: file.type || "application/octet-stream",
+        upsert: false,
+      });
+    if (uploadError) throw uploadError;
+
+    const { data, error } = await supabase
+      .from("ticket_attachment")
+      .insert({
+        ticket_id: ticketId,
+        ticket_message_id: messageId,
+        uploaded_by: uid,
+        uploaded_by_email: uemail,
+        file_name: file.name || safeName,
+        storage_path: storagePath,
+        content_type: file.type || null,
+        size_bytes: file.size,
+      })
+      .select()
+      .single();
+    if (error) throw error;
+    return data;
+  } catch (e) {
+    console.warn("uploadTicketAttachment failed", e);
+    throw e;
+  }
+}
+
+// All attachment rows for a ticket, oldest first. Returns [] on error.
+export async function listTicketAttachments(ticketId) {
+  try {
+    const { data, error } = await supabase
+      .from("ticket_attachment")
+      .select("*")
+      .eq("ticket_id", ticketId)
+      .order("created_at", { ascending: true });
+    if (error) throw error;
+    return data || [];
+  } catch (e) {
+    console.warn("listTicketAttachments failed", e);
+    return [];
+  }
+}
+
+// Short-lived signed URL for a stored attachment. Returns null on error.
+export async function getAttachmentUrl(storagePath) {
+  try {
+    if (!storagePath) return null;
+    const { data, error } = await supabase.storage
+      .from(ATTACHMENT_BUCKET)
+      .createSignedUrl(storagePath, 3600);
+    if (error) throw error;
+    return data?.signedUrl || null;
+  } catch (e) {
+    console.warn("getAttachmentUrl failed", e);
+    return null;
+  }
 }
