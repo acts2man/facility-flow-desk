@@ -21,6 +21,9 @@ import {
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
+} from "@/components/ui/tooltip";
 import PageHeader from "@/components/PageHeader";
 import { formatCurrency, safeFormat } from "@/lib/financeUtils";
 import {
@@ -32,6 +35,8 @@ import {
   masterCareXLSXBase64,
   masterCarePDFFilename,
   masterCareXLSXFilename,
+  paymentBadge,
+  paymentSummaryLine,
 } from "@/lib/mastercareExportModel";
 
 const MASTERCARE_DEFAULT_RECIPIENT = "billing@mastercareplan.com";
@@ -89,6 +94,51 @@ const STATUS_CLASS = {
 };
 function StatusPill({ label }) {
   return <Badge variant="outline" className={STATUS_CLASS[label] || ""}>{label}</Badge>;
+}
+
+// Explicit per-invoice payment-status sub-row. Rendered under an invoice row
+// (both internal + external views) ONLY when payments have been applied, so a
+// reader sees the payment status directly instead of inferring it from a smaller
+// balance. `inv` accepts the raw RPC row OR the masked model invoice — the shared
+// paymentBadge/paymentSummaryLine helpers handle both shapes. In the external/
+// print view the itemized payment_detail is rendered inline (not just in the
+// tooltip) so MasterCare sees every individual payment and date. colSpan spans
+// the full 9-column invoice table.
+function PaymentStatusRow({ inv, external, colSpan = 9 }) {
+  if (num(inv.payment_count) <= 0) return null;
+  const badge = paymentBadge(inv);
+  const summary = paymentSummaryLine(inv);
+  const detail = inv.payment_detail || "";
+  return (
+    <TableRow className="border-0 hover:bg-transparent">
+      <TableCell colSpan={colSpan} className="py-1.5">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {badge && (
+            detail ? (
+              <TooltipProvider delayDuration={100}>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span>
+                      <Badge variant="outline" className={`${badge.className} cursor-help`}>{badge.label}</Badge>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent className="max-w-xs whitespace-pre-wrap break-words">{detail}</TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
+            ) : (
+              <Badge variant="outline" className={badge.className}>{badge.label}</Badge>
+            )
+          )}
+          {summary && <span className="text-muted-foreground">{summary}</span>}
+        </div>
+        {external && detail && (
+          <p className="mt-1 text-xs text-muted-foreground">
+            <span className="font-medium text-foreground/70">Payments received:</span> {detail}
+          </p>
+        )}
+      </TableCell>
+    </TableRow>
+  );
 }
 
 // Segmented control built from plain buttons (matches the app's shadcn button look).
@@ -477,17 +527,20 @@ export default function MastercareOutstandingReport() {
             const rowCls =
               s.key === "past_due" ? "bg-red-50" : s.key === "due_soon" ? "bg-amber-50" : "";
             return (
-              <TableRow key={r.invoice_id} className={rowCls}>
-                <TableCell>{safeFormat(r.invoice_date)}</TableCell>
-                <TableCell className="font-mono text-xs">{r.invoice_number}</TableCell>
-                <TableCell className="max-w-[260px] truncate" title={r.memo || ""}>{r.memo}</TableCell>
-                <TableCell className="text-right">{formatCurrency(num(r.total))}</TableCell>
-                <TableCell className="text-right">{formatCurrency(num(r.amount_paid))}</TableCell>
-                <TableCell className="text-right font-medium">{formatCurrency(num(r.balance))}</TableCell>
-                <TableCell>{r.due_date ? safeFormat(r.due_date) : "—"}</TableCell>
-                <TableCell className="text-right">{r.is_past_due ? r.days_past_due : "—"}</TableCell>
-                <TableCell><StatusPill label={s.label} /></TableCell>
-              </TableRow>
+              <React.Fragment key={r.invoice_id}>
+                <TableRow className={rowCls}>
+                  <TableCell>{safeFormat(r.invoice_date)}</TableCell>
+                  <TableCell className="font-mono text-xs">{r.invoice_number}</TableCell>
+                  <TableCell className="max-w-[260px] truncate" title={r.memo || ""}>{r.memo}</TableCell>
+                  <TableCell className="text-right">{formatCurrency(num(r.total))}</TableCell>
+                  <TableCell className="text-right">{formatCurrency(num(r.amount_paid))}</TableCell>
+                  <TableCell className="text-right font-medium">{formatCurrency(num(r.balance))}</TableCell>
+                  <TableCell>{r.due_date ? safeFormat(r.due_date) : "—"}</TableCell>
+                  <TableCell className="text-right">{r.is_past_due ? r.days_past_due : "—"}</TableCell>
+                  <TableCell><StatusPill label={s.label} /></TableCell>
+                </TableRow>
+                <PaymentStatusRow inv={r} external={false} />
+              </React.Fragment>
             );
           })}
           <TableRow className="bg-muted/20">
@@ -687,17 +740,20 @@ export default function MastercareOutstandingReport() {
                                     inv.status === "Past Due" ? "bg-red-50"
                                       : inv.status === "Due Soon" ? "bg-amber-50" : "";
                                   return (
-                                    <TableRow key={`${inv.invoice_number}-${i}`} className={rowCls}>
-                                      <TableCell>{safeFormat(inv.invoice_date)}</TableCell>
-                                      <TableCell className="font-mono text-xs">{inv.invoice_number}</TableCell>
-                                      <TableCell className="max-w-[260px] truncate" title={inv.memo}>{inv.memo}</TableCell>
-                                      <TableCell className="text-right">{formatCurrency(inv.total)}</TableCell>
-                                      <TableCell className="text-right">{formatCurrency(inv.paid)}</TableCell>
-                                      <TableCell className="text-right font-medium">{formatCurrency(inv.balance)}</TableCell>
-                                      <TableCell>{inv.due_date ? safeFormat(inv.due_date) : "—"}</TableCell>
-                                      <TableCell className="text-right">{inv.days_past_due === "" ? "—" : inv.days_past_due}</TableCell>
-                                      <TableCell><StatusPill label={inv.status} /></TableCell>
-                                    </TableRow>
+                                    <React.Fragment key={`${inv.invoice_number}-${i}`}>
+                                      <TableRow className={rowCls}>
+                                        <TableCell>{safeFormat(inv.invoice_date)}</TableCell>
+                                        <TableCell className="font-mono text-xs">{inv.invoice_number}</TableCell>
+                                        <TableCell className="max-w-[260px] truncate" title={inv.memo}>{inv.memo}</TableCell>
+                                        <TableCell className="text-right">{formatCurrency(inv.total)}</TableCell>
+                                        <TableCell className="text-right">{formatCurrency(inv.paid)}</TableCell>
+                                        <TableCell className="text-right font-medium">{formatCurrency(inv.balance)}</TableCell>
+                                        <TableCell>{inv.due_date ? safeFormat(inv.due_date) : "—"}</TableCell>
+                                        <TableCell className="text-right">{inv.days_past_due === "" ? "—" : inv.days_past_due}</TableCell>
+                                        <TableCell><StatusPill label={inv.status} /></TableCell>
+                                      </TableRow>
+                                      <PaymentStatusRow inv={inv} external />
+                                    </React.Fragment>
                                   );
                                 })}
                                 <TableRow className="bg-muted/20">

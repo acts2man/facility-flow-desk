@@ -72,6 +72,59 @@ export function maskedStatus(r) {
   return "Current";
 }
 
+// ── Per-invoice payment status (display-only) ────────────────────────────────
+// The RPC returns four payment fields per invoice row (payment_status,
+// payment_count, last_payment_date, payment_detail). These helpers are the
+// single source of truth for how those fields render on screen AND in every
+// export, so MasterCare always sees the payments already applied to an invoice
+// and never double-pays. They accept BOTH the raw RPC row (uses `amount_paid`)
+// and the masked model invoice (uses `paid`) so the internal + external views
+// share one implementation.
+
+// Timezone-safe 'YYYY-MM-DD' -> 'MM/DD/YYYY' (see fmtPeriod — do NOT route a
+// date-only value through new Date(), which shifts a day in Pacific time).
+export function fmtMDY(d) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d || ""));
+  return m ? `${m[2]}/${m[3]}/${m[1]}` : "";
+}
+
+// Human label for the raw payment_status enum ('unpaid' | 'partial' |
+// 'overpaid'). Used in the CSV/Excel "Payment Status" column.
+export function paymentStatusLabel(status) {
+  switch (String(status || "")) {
+    case "partial": return "Partial";
+    case "overpaid": return "Overpaid";
+    case "unpaid": return "Unpaid";
+    default: return status ? String(status) : "";
+  }
+}
+
+// Badge descriptor for the on-screen row, or null when nothing should be
+// badged (no payments applied). Amber = partial payment, blue = overpaid.
+export function paymentBadge(inv) {
+  if (num(inv.payment_count) <= 0) return null;
+  if (inv.payment_status === "partial") {
+    return { label: "PARTIAL PAYMENT", className: "bg-amber-100 text-amber-800 border-amber-200" };
+  }
+  if (inv.payment_status === "overpaid") {
+    return { label: "OVERPAID", className: "bg-blue-100 text-blue-800 border-blue-200" };
+  }
+  return null;
+}
+
+// Short per-invoice payment summary shown next to the badge:
+// "$X received (N payment(s), last MM/DD/YYYY) · $Y remaining". "" when no
+// payments are applied.
+export function paymentSummaryLine(inv) {
+  const count = num(inv.payment_count);
+  if (count <= 0) return "";
+  const paid = num(inv.amount_paid ?? inv.paid);
+  const last = fmtMDY(inv.last_payment_date);
+  const plural = count === 1 ? "payment" : "payments";
+  const lastPart = last ? `, last ${last}` : "";
+  return `${formatCurrency(paid)} received (${count} ${plural}${lastPart}) · ${formatCurrency(num(inv.balance))} remaining`;
+}
+
 /**
  * Build the masked MasterCare export model. Grouped by HOME (facility_id),
  * then resident, then invoices in incoming (chronological) order.
@@ -146,6 +199,11 @@ export function buildMasterCareExportModel(rows = [], ytd = null, monthly = [], 
       days_past_due: r.is_past_due ? (r.days_past_due ?? "") : "",
       status: maskedStatus(r),
       is_past_due: !!r.is_past_due,
+      // Payment status fields (display-only; masking-safe — no LLC/owner/# info).
+      payment_status: r.payment_status || "unpaid",
+      payment_count: num(r.payment_count),
+      last_payment_date: r.last_payment_date || null,
+      payment_detail: r.payment_detail || "",
     };
     res.invoices.push(invoice);
 
@@ -208,6 +266,8 @@ const baseFilename = (model) => `MasterCare_Outstanding_${model.reportDate}`;
 const CSV_HEADERS = [
   "Home", "Resident", "Invoice #", "Invoice Date", "Memo",
   "Total", "Paid", "Balance", "Due Date", "Days Past Due", "Status",
+  "Payment Status", "Amount Received", "Payments Applied", "Last Payment Date",
+  "Payment Detail", "Balance Remaining",
 ];
 
 function csvRows(model) {
@@ -227,6 +287,12 @@ function csvRows(model) {
           inv.due_date ? safeFormat(inv.due_date) : "",
           inv.days_past_due === "" ? "" : inv.days_past_due,
           inv.status,
+          paymentStatusLabel(inv.payment_status),
+          inv.paid.toFixed(2),
+          inv.payment_count,
+          inv.last_payment_date ? safeFormat(inv.last_payment_date) : "",
+          inv.payment_detail,
+          inv.balance.toFixed(2),
         ]);
       }
     }
@@ -273,18 +339,22 @@ export function buildMasterCareWorkbook(model) {
   const header = [
     "Home", "Resident", "Invoice #", "Invoice Date", "Memo",
     "Total", "Paid", "Balance", "Due Date", "Days Past Due", "Status",
+    "Payment Status", "Amount Received", "Payments Applied", "Last Payment Date",
+    "Payment Detail", "Balance Remaining",
   ];
   const aoa = [header];
   const boldRowIdx = [];
-  const tintRowIdx = [];
+  const tintRowIdx = [];   // past-due rows (red tint)
+  const amberRowIdx = [];  // partial-payment rows (amber tint) — red wins if both
   const blankRow = () => aoa.push([]);
 
   for (const home of model.homes) {
     boldRowIdx.push(aoa.length);
-    aoa.push([`Home: ${home.home_name}`, "", "", "", "", "", "", "", "", "", ""]);
+    aoa.push([`Home: ${home.home_name}`]);
     for (const res of home.residents) {
       for (const inv of res.invoices) {
         if (inv.is_past_due) tintRowIdx.push(aoa.length);
+        else if (inv.payment_status === "partial" && num(inv.payment_count) > 0) amberRowIdx.push(aoa.length);
         aoa.push([
           home.home_name,
           res.resident_name,
@@ -297,6 +367,12 @@ export function buildMasterCareWorkbook(model) {
           inv.due_date ? safeFormat(inv.due_date) : "",
           inv.days_past_due === "" ? "" : inv.days_past_due,
           inv.status,
+          paymentStatusLabel(inv.payment_status),
+          inv.paid,
+          num(inv.payment_count),
+          inv.last_payment_date ? safeFormat(inv.last_payment_date) : "",
+          inv.payment_detail,
+          inv.balance,
         ]);
       }
     }
@@ -311,15 +387,18 @@ export function buildMasterCareWorkbook(model) {
   ws["!cols"] = [
     { wch: 26 }, { wch: 22 }, { wch: 18 }, { wch: 12 }, { wch: 30 },
     { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 16 }, { wch: 12 },
+    { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 42 }, { wch: 16 },
   ];
 
   const range = XLSX.utils.decode_range(ws["!ref"]);
   const boldSet = new Set(boldRowIdx);
   const tintSet = new Set(tintRowIdx);
+  const amberSet = new Set(amberRowIdx);
   for (let R = range.s.r; R <= range.e.r; R++) {
     const isBold = boldSet.has(R);
     const isTint = tintSet.has(R);
-    if (!isBold && !isTint) continue;
+    const isAmber = !isTint && amberSet.has(R);
+    if (!isBold && !isTint && !isAmber) continue;
     for (let C = range.s.c; C <= range.e.c; C++) {
       const addr = XLSX.utils.encode_cell({ r: R, c: C });
       const cell = ws[addr];
@@ -327,6 +406,7 @@ export function buildMasterCareWorkbook(model) {
       cell.s = cell.s || {};
       if (isBold) cell.s.font = { bold: true };
       if (isTint) cell.s.fill = { patternType: "solid", fgColor: { rgb: "FFF1F0" } };
+      else if (isAmber) cell.s.fill = { patternType: "solid", fgColor: { rgb: "FEF3C7" } };
     }
   }
   XLSX.utils.book_append_sheet(wb, ws, "Outstanding Detail");
@@ -401,6 +481,22 @@ export function buildMasterCarePDFDoc(model) {
           inv.days_past_due === "" ? "—" : String(inv.days_past_due),
           inv.status,
         ]);
+        // Key line MasterCare reads to avoid duplicate payments: an itemized
+        // sub-line spanning the full width under any invoice that has payments.
+        if (num(inv.payment_count) > 0) {
+          body.push([
+            {
+              content: `Payments received: ${inv.payment_detail || "—"} — ${formatCurrency(inv.balance)} remaining`,
+              colSpan: 10,
+              styles: {
+                fontStyle: "italic",
+                fontSize: 6.5,
+                textColor: [120, 80, 0],
+                fillColor: [255, 249, 235],
+              },
+            },
+          ]);
+        }
       }
     }
     // Per-home subtotal row.
