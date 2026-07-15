@@ -18,13 +18,24 @@ function Metric({ label, value, color = "text-foreground", sub }) {
   );
 }
 
-function computeAgingBuckets(rows) {
-  const today = new Date();
+// Days an open invoice has been outstanding: today - (due_date, else the
+// billing period start, else the invoice date). due_date is null on many
+// legacy/imported invoices, so the fallbacks keep those balances in a real
+// bucket instead of collapsing to 0 days.
+function invoiceAgeDays(r, today) {
+  const basis = r.due_date || r.period_start || r.date;
+  if (!basis) return 0;
+  const d = parseISO(basis);
+  return isNaN(d.getTime()) ? 0 : differenceInDays(today, d);
+}
+
+// AR aging: SUM(balance) of OPEN invoices bucketed by days outstanding.
+function computeAgingBuckets(invoiceRows, today) {
   const buckets = { current: 0, d30: 0, d60: 0, d90: 0, over90: 0 };
-  rows
-    .filter(r => r.source === "invoice" && (r.status === "open" || r.status === "overdue") && (r.balance || 0) > 0)
+  invoiceRows
+    .filter(r => (r.status === "open" || r.status === "overdue") && (r.balance || 0) > 0)
     .forEach(r => {
-      const days = r.date ? differenceInDays(today, parseISO(r.date)) : 0;
+      const days = invoiceAgeDays(r, today);
       if (days <= 30) buckets.current += r.balance || 0;
       else if (days <= 60) buckets.d30 += r.balance || 0;
       else if (days <= 90) buckets.d60 += r.balance || 0;
@@ -34,26 +45,42 @@ function computeAgingBuckets(rows) {
   return buckets;
 }
 
+// `rows` is the FULL filtered invoice cohort — every invoice matching the active
+// filters, fetched independently of the table's page cap (see Transactions.jsx
+// `summaryInvoiceRows`). Every metric below is therefore computed over the whole
+// result set, not the one page the backend returns. All figures are invoice-
+// derived; the component defensively re-filters to invoice, non-soft-deleted
+// rows so it is correct even if handed a mixed array.
 export default function ReportSummaryMetrics({ rows, scope, scopeLabel }) {
-  const totalInvoiced  = rows.filter(r => r.source === "invoice" && r.invoice_type !== "credit_memo" && r.status !== "void").reduce((s, r) => s + (r.total || 0), 0);
-  const totalCollected = rows.filter(r => r.source === "payment" && r.status === "completed").reduce((s, r) => s + (r.amount || 0), 0);
-  const totalVoided    = rows.filter(r => r.status === "void").reduce((s, r) => s + (r.total || 0), 0);
-  const totalCredited  = rows.filter(r => r.invoice_type === "credit_memo").reduce((s, r) => s + Math.abs(r.total || 0), 0);
-  const outstanding    = rows.filter(r => r.source === "invoice" && (r.status === "open" || r.status === "overdue")).reduce((s, r) => s + (r.balance || 0), 0);
+  const invoiceRows = rows.filter(r => r.source === "invoice" && !r.is_soft_deleted);
 
-  // Collection rate must be cohort-consistent: numerator and denominator both
-  // come from the SAME invoices in the result set. The numerator is each
-  // invoice's amount_paid (payments applied TO that invoice), NOT the separate
-  // payment/transaction rows in the date window — those may pay down invoices
-  // outside the set (or be dateless legacy payments), which produced the
-  // impossible >100% rate. Denominator is the invoiced total over that same
-  // cohort. Guarded against divide-by-zero; rounded to 1 decimal.
-  const collectedAgainstSet = rows
-    .filter(r => r.source === "invoice" && r.invoice_type !== "credit_memo" && r.status !== "void")
-    .reduce((s, r) => s + (r.amount_paid || 0), 0);
-  const collectionRate = totalInvoiced > 0 ? ((collectedAgainstSet / totalInvoiced) * 100).toFixed(1) : "0.0";
+  // Billable cohort for Invoiced/Collected/Rate excludes voided invoices and
+  // credit memos (cancelled / negative documents are not "invoiced revenue").
+  const billableRows = invoiceRows.filter(r => r.status !== "void" && r.invoice_type !== "credit_memo");
 
-  const aging = computeAgingBuckets(rows);
+  // Total Invoiced = SUM(total) over filtered invoices.
+  const totalInvoiced  = billableRows.reduce((s, r) => s + (r.total || 0), 0);
+  // Total Collected = SUM(amount_paid) over the SAME invoice cohort (payments
+  // applied to these invoices), NOT the separate payment/transaction rows —
+  // those may pay down invoices outside the set, which produced the wrong
+  // (often $0 / 0.0%) figure off the page-capped array.
+  const totalCollected = billableRows.reduce((s, r) => s + (r.amount_paid || 0), 0);
+  // Outstanding (AR) = SUM(balance) over filtered invoices (paid/void rows carry
+  // a 0 balance and so contribute nothing).
+  const outstanding    = invoiceRows.reduce((s, r) => s + (r.balance || 0), 0);
+
+  const totalVoided    = invoiceRows.filter(r => r.status === "void").reduce((s, r) => s + (r.total || 0), 0);
+  const totalCredited  = invoiceRows.filter(r => r.invoice_type === "credit_memo").reduce((s, r) => s + Math.abs(r.total || 0), 0);
+
+  // Collection Rate = Total Collected / Total Invoiced * 100, guarded against
+  // divide-by-zero. Numerator and denominator are the SAME billable cohort, so
+  // the rate is always in [0, 100].
+  const collectionRate = totalInvoiced > 0 ? ((totalCollected / totalInvoiced) * 100).toFixed(1) : "0.0";
+
+  // Full count of filtered invoices (never the page size).
+  const invoiceCount = invoiceRows.length;
+
+  const aging = computeAgingBuckets(invoiceRows, new Date());
 
   return (
     <div className="space-y-3 mb-5">
@@ -68,7 +95,7 @@ export default function ReportSummaryMetrics({ rows, scope, scopeLabel }) {
         <Metric label="Outstanding (AR)"   value={fmt(outstanding)}    color={outstanding > 0 ? "text-orange-600" : "text-emerald-600"} />
         <Metric label="Total Voided"       value={fmt(totalVoided)}    color="text-red-600" />
         <Metric label="Total Credited"     value={fmt(totalCredited)}  color="text-purple-600" />
-        <Metric label="Collection Rate"    value={`${collectionRate}%`} color={parseFloat(collectionRate) >= 85 ? "text-emerald-600" : "text-orange-600"} sub={`${rows.filter(r=>r.source==="invoice").length} invoices`} />
+        <Metric label="Collection Rate"    value={`${collectionRate}%`} color={parseFloat(collectionRate) >= 85 ? "text-emerald-600" : "text-orange-600"} sub={`${invoiceCount} invoices`} />
       </div>
 
       {/* AR Aging */}

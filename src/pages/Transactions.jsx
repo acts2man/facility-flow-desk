@@ -36,6 +36,28 @@ function inDateRange(dateStr, from, to) {
   return true;
 }
 
+// Fetch EVERY row of an entity, paging past the backend's per-request row cap.
+// A single `list(sort, 2000)` does NOT return 2000 rows — PostgREST caps one
+// response (~1000 rows), so a plain list silently returns only the most-recent
+// page and drops the rest. The summary metrics MUST see the whole result set,
+// so we page by a STABLE unique key (id asc) — successive .range() windows never
+// overlap or skip on tie dates — until a short page signals the end. Callers
+// re-sort for display; order here is irrelevant because the summary only
+// aggregates.
+async function fetchAllPages(entity) {
+  const PAGE = 1000;
+  const out = [];
+  let offset = 0;
+  // Loop while each page is full; a short (or empty) page means we're done.
+  for (;;) {
+    const page = await entity.list("id", PAGE, offset);
+    out.push(...page);
+    if (!page || page.length < PAGE) break;
+    offset += PAGE;
+  }
+  return out;
+}
+
 export default function Transactions() {
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
   const [applied, setApplied] = useState(null); // null = not yet run
@@ -45,6 +67,15 @@ export default function Transactions() {
   const { data: invoices = [], isLoading: loadingI } = useQuery({
     queryKey: ["accounting-invoices", "all"],
     queryFn: () => base44.entities.AccountingInvoice.list("-date", 2000),
+  });
+  // Summary-metrics data source: the COMPLETE invoice set (paged past the
+  // backend row cap), independent of the capped fetch above that feeds the
+  // table row list. The summary cards, AR aging, and collection rate are all
+  // invoice-derived, so this is the only table that must be fetched in full for
+  // the numbers to reflect the whole filtered result set rather than one page.
+  const { data: summaryInvoices = [] } = useQuery({
+    queryKey: ["accounting-invoices", "summary-full"],
+    queryFn: () => fetchAllPages(base44.entities.AccountingInvoice),
   });
   const { data: payments = [], isLoading: loadingP } = useQuery({
     queryKey: ["accounting-payments", "all"],
@@ -128,61 +159,76 @@ export default function Transactions() {
     };
   }, [profilesByResident, payerAliases]);
 
+  // Invoice -> unified-row mapper. SHARED by the table's `allRows` and the
+  // summary's full-set cohort so a row is built identically in both paths (the
+  // two only ever differ in completeness, never in shape or filter semantics).
+  const mapInvoiceRow = useCallback((inv) => {
+    const resident = residentMap[inv.resident_id];
+    const customer = customerMap[inv.customer_id];
+    const facility = facilityMap[inv.facility_id];
+    const llc = llcMap[inv.llc_id];
+    const payer = resolveResidentPayer(inv.resident_id);
+    let displayType = "invoice";
+    if (inv.status === "void") displayType = "void";
+    else if (inv.invoice_type === "credit_memo") displayType = "credit_memo";
+    return {
+      id: inv.id,
+      source: "invoice",
+      displayType,
+      date: inv.date,
+      // AR-aging basis: age each open invoice by today - (due_date, else the
+      // billing period start, else the invoice date). due_date is null on many
+      // legacy/imported invoices, so the fallbacks keep aging from collapsing
+      // those balances into the wrong (or a zero-day) bucket.
+      due_date: inv.due_date || null,
+      period_start: inv.period_start || null,
+      // Soft-deleted invoices are excluded from the summary metrics per the
+      // reporting spec; carry the flag so the summary cohort can drop them.
+      is_soft_deleted: inv.is_soft_deleted || false,
+      resident_id: inv.resident_id,
+      customer_id: inv.customer_id,
+      // Filter key — prefer the invoice's OWN payer_alias_id so the Payer
+      // filter matches the same payer the column displays. The billing-profile
+      // chain (payer.payerAliasId) returns null for ended/inactive profiles,
+      // which made MC Recup invoices for ended residents (e.g. Vickie Simmons,
+      // Deborah Jones) invisible to the Payer filter even though they display
+      // correctly. Fall back to the profile chain for legacy invoices that
+      // have no payer_alias_id of their own.
+      payer_alias_id: inv.payer_alias_id || payer.payerAliasId,
+      facility_id: inv.facility_id,
+      llc_id: inv.llc_id,
+      residentName: resident ? `${resident.first_name} ${resident.last_name}` : null,
+      // Resolve payer DIRECTLY from the invoice's own payer_alias_id first, so
+      // invoices on residents with ended/inactive billing profiles still show
+      // their payer (e.g. Vickie Simmons / Deborah Jones MC Recup invoices) —
+      // the billing-profile chain (payer.payerName) returns nothing for ended
+      // profiles. Then fall back to the resident's active-profile payer, the
+      // AccountingCustomer name, the denormalized payer_name, then null.
+      payerName: aliasMap[inv.payer_alias_id]?.alias || payer.payerName || customer?.name || inv.payer_name || null,
+      facilityName: facility?.name || null,
+      llcName: llc?.name || null,
+      reference: inv.number,
+      amount: inv.total || 0,
+      total: inv.total || 0,
+      balance: inv.balance || 0,
+      // Payments applied TO this invoice — the summary's Total Collected and
+      // collection rate sum amount_paid across the invoice cohort so numerator
+      // and denominator stay on the same set (never cross-referenced against
+      // window payment rows).
+      amount_paid: inv.amount_paid || 0,
+      status: inv.status,
+      invoice_type: inv.invoice_type,
+      notes: inv.notes,
+      // Delivery fields drive the per-row "Send Now" action in
+      // ReportResultsTable (mirrors the resident-detail billing screen).
+      delivery_status: inv.delivery_status,
+      delivery_email: inv.delivery_email,
+    };
+  }, [residentMap, customerMap, facilityMap, llcMap, resolveResidentPayer, aliasMap]);
+
   // Normalize all source records into a unified row shape
   const allRows = useMemo(() => {
-    const invoiceRows = invoices.map(inv => {
-      const resident = residentMap[inv.resident_id];
-      const customer = customerMap[inv.customer_id];
-      const facility = facilityMap[inv.facility_id];
-      const llc = llcMap[inv.llc_id];
-      const payer = resolveResidentPayer(inv.resident_id);
-      let displayType = "invoice";
-      if (inv.status === "void") displayType = "void";
-      else if (inv.invoice_type === "credit_memo") displayType = "credit_memo";
-      return {
-        id: inv.id,
-        source: "invoice",
-        displayType,
-        date: inv.date,
-        resident_id: inv.resident_id,
-        customer_id: inv.customer_id,
-        // Filter key — prefer the invoice's OWN payer_alias_id so the Payer
-        // filter matches the same payer the column displays. The billing-profile
-        // chain (payer.payerAliasId) returns null for ended/inactive profiles,
-        // which made MC Recup invoices for ended residents (e.g. Vickie Simmons,
-        // Deborah Jones) invisible to the Payer filter even though they display
-        // correctly. Fall back to the profile chain for legacy invoices that
-        // have no payer_alias_id of their own.
-        payer_alias_id: inv.payer_alias_id || payer.payerAliasId,
-        facility_id: inv.facility_id,
-        llc_id: inv.llc_id,
-        residentName: resident ? `${resident.first_name} ${resident.last_name}` : null,
-        // Resolve payer DIRECTLY from the invoice's own payer_alias_id first, so
-        // invoices on residents with ended/inactive billing profiles still show
-        // their payer (e.g. Vickie Simmons / Deborah Jones MC Recup invoices) —
-        // the billing-profile chain (payer.payerName) returns nothing for ended
-        // profiles. Then fall back to the resident's active-profile payer, the
-        // AccountingCustomer name, the denormalized payer_name, then null.
-        payerName: aliasMap[inv.payer_alias_id]?.alias || payer.payerName || customer?.name || inv.payer_name || null,
-        facilityName: facility?.name || null,
-        llcName: llc?.name || null,
-        reference: inv.number,
-        amount: inv.total || 0,
-        total: inv.total || 0,
-        balance: inv.balance || 0,
-        // Payments applied TO this invoice — used by the Summary Metrics
-        // collection rate so numerator and denominator stay on the same
-        // invoice cohort (never cross-referenced against window payment rows).
-        amount_paid: inv.amount_paid || 0,
-        status: inv.status,
-        invoice_type: inv.invoice_type,
-        notes: inv.notes,
-        // Delivery fields drive the per-row "Send Now" action in
-        // ReportResultsTable (mirrors the resident-detail billing screen).
-        delivery_status: inv.delivery_status,
-        delivery_email: inv.delivery_email,
-      };
-    });
+    const invoiceRows = invoices.map(mapInvoiceRow);
 
     const paymentRows = payments.map(pmt => {
       const resident = residentMap[pmt.resident_id];
@@ -253,60 +299,79 @@ export default function Transactions() {
 
     return [...invoiceRows, ...paymentRows, ...deletionRows]
       .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
-  }, [invoices, payments, auditLogs, residentMap, customerMap, facilityMap, llcMap, resolveResidentPayer, aliasMap]);
+  }, [invoices, payments, auditLogs, mapInvoiceRow, residentMap, facilityMap, llcMap, aliasMap]);
 
-  // Apply filters only when Run Report is clicked
+  // The row-filter predicate — the SINGLE source of truth for "does this row
+  // match the current filters". Both the table's `reportRows` and the summary's
+  // full-set cohort call it, so the summary can never drift from the table on
+  // which rows count.
+  const rowPassesFilters = useCallback((row, f) => {
+    // Transaction type
+    if (f.tx_type !== "all") {
+      if (f.tx_type === "invoices"     && row.displayType !== "invoice")     return false;
+      if (f.tx_type === "payments"     && row.displayType !== "payment")     return false;
+      if (f.tx_type === "credit_memos" && row.displayType !== "credit_memo") return false;
+      if (f.tx_type === "voids"        && row.displayType !== "void")        return false;
+      if (f.tx_type === "deletions"    && row.displayType !== "deleted")     return false;
+    }
+
+    // Scope / dimension filters
+    if (f.resident_id !== "all" && row.resident_id !== f.resident_id) return false;
+    // Payer filter — match on the resolved PayerAlias.id (resident → active
+    // billing profile → payer alias). This is the SAME key the dropdown
+    // options use and the SAME resolution that populates row.payerName, so
+    // the filter can never disagree with what the Payer column displays.
+    if (f.payer_alias_id !== "all" && row.payer_alias_id !== f.payer_alias_id) return false;
+    if (f.facility_id !== "all" && row.facility_id !== f.facility_id) return false;
+
+    // LLC filter — handle both id and llc_id format
+    if (f.llc_id !== "all") {
+      const rowLlc = row.llc_id;
+      if (rowLlc !== f.llc_id) return false;
+    }
+
+    // Scope filter auto-narrows if a specific facility/LLC is selected
+    if (f.scope === "facility" && f.facility_id === "all") {
+      // show all facilities but still require a facility on the row
+      if (!row.facility_id) return false;
+    }
+    if (f.scope === "llc" && f.llc_id === "all") {
+      if (!row.llc_id) return false;
+    }
+
+    // Date range
+    if (!inDateRange(row.date, f.date_from, f.date_to)) return false;
+
+    // Search
+    if (f.search) {
+      const q = f.search.toLowerCase();
+      return [row.residentName, row.payerName, row.reference, row.notes, row.facilityName, row.llcName]
+        .some(v => v?.toLowerCase().includes(q));
+    }
+
+    return true;
+  }, []);
+
+  // Apply filters only when Run Report is clicked (table row list — fed by the
+  // capped fetch, unchanged).
   const reportRows = useMemo(() => {
     if (!applied) return [];
-    const f = applied;
+    return allRows.filter(row => rowPassesFilters(row, applied));
+  }, [applied, allRows, rowPassesFilters]);
 
-    return allRows.filter(row => {
-      // Transaction type
-      if (f.tx_type !== "all") {
-        if (f.tx_type === "invoices"     && row.displayType !== "invoice")     return false;
-        if (f.tx_type === "payments"     && row.displayType !== "payment")     return false;
-        if (f.tx_type === "credit_memos" && row.displayType !== "credit_memo") return false;
-        if (f.tx_type === "voids"        && row.displayType !== "void")        return false;
-        if (f.tx_type === "deletions"    && row.displayType !== "deleted")     return false;
-      }
-
-      // Scope / dimension filters
-      if (f.resident_id !== "all" && row.resident_id !== f.resident_id) return false;
-      // Payer filter — match on the resolved PayerAlias.id (resident → active
-      // billing profile → payer alias). This is the SAME key the dropdown
-      // options use and the SAME resolution that populates row.payerName, so
-      // the filter can never disagree with what the Payer column displays.
-      if (f.payer_alias_id !== "all" && row.payer_alias_id !== f.payer_alias_id) return false;
-      if (f.facility_id !== "all" && row.facility_id !== f.facility_id) return false;
-
-      // LLC filter — handle both id and llc_id format
-      if (f.llc_id !== "all") {
-        const rowLlc = row.llc_id;
-        if (rowLlc !== f.llc_id) return false;
-      }
-
-      // Scope filter auto-narrows if a specific facility/LLC is selected
-      if (f.scope === "facility" && f.facility_id === "all") {
-        // show all facilities but still require a facility on the row
-        if (!row.facility_id) return false;
-      }
-      if (f.scope === "llc" && f.llc_id === "all") {
-        if (!row.llc_id) return false;
-      }
-
-      // Date range
-      if (!inDateRange(row.date, f.date_from, f.date_to)) return false;
-
-      // Search
-      if (f.search) {
-        const q = f.search.toLowerCase();
-        return [row.residentName, row.payerName, row.reference, row.notes, row.facilityName, row.llcName]
-          .some(v => v?.toLowerCase().includes(q));
-      }
-
-      return true;
-    });
-  }, [applied, allRows]);
+  // FULL filtered invoice cohort for the summary metrics — every invoice that
+  // matches the active filters, built from the COMPLETE invoice fetch with the
+  // same mapper + predicate the table uses, minus soft-deleted rows. This is
+  // what decouples Total Invoiced / Total Collected / Outstanding / Collection
+  // Rate / AR Aging / invoice count from the table's page cap so they reflect
+  // the whole result set instead of the most-recent page.
+  const summaryInvoiceRows = useMemo(() => {
+    if (!applied) return [];
+    return summaryInvoices
+      .filter(inv => !inv.is_soft_deleted)
+      .map(mapInvoiceRow)
+      .filter(row => rowPassesFilters(row, applied));
+  }, [applied, summaryInvoices, mapInvoiceRow, rowPassesFilters]);
 
   const handleRun = useCallback(() => {
     setApplied({ ...filters });
@@ -348,9 +413,9 @@ export default function Transactions() {
         isLoading={isLoading}
       />
 
-      {hasRun && reportRows.length > 0 && (
+      {hasRun && summaryInvoiceRows.length > 0 && (
         <ReportSummaryMetrics
-          rows={reportRows}
+          rows={summaryInvoiceRows}
           scope={applied?.scope}
           scopeLabel={scopeLabel}
         />
