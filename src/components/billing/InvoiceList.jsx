@@ -342,7 +342,13 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
     return Object.entries(groups).map(([fid, invs]) => {
       const fac = facilityMap[fid];
       const label = fac ? fac.name : "No Facility";
-      const subtotal = invs.reduce((s, i) => s + (i.total || 0), 0);
+      // Voided / soft-deleted invoices are dead — never count toward the facility
+      // subtotal (they contribute no real revenue). Excluded from the sum only;
+      // the rows themselves still render (struck through) below.
+      const subtotal = invs.reduce(
+        (s, i) => (i.status === "void" || i.is_soft_deleted === true) ? s : s + (i.total || 0),
+        0,
+      );
       // Sort invoices within facility: date DESC, then created_at DESC
       const sortedInvs = [...invs].sort((a, b) => {
         const dateDiff = new Date(b.date) - new Date(a.date);
@@ -545,6 +551,9 @@ function InvoiceRow({ inv, facilityMap, pdfLoading, onViewPDF, availableCredit, 
   const aging = getAgingBadge(inv.due_date, inv.status, inv.date, gracePeriodDays, inv.balance, inv.invoice_type);
   const isCreditMemoItself = inv.invoice_type === "credit_memo" || inv.status === "credit_memo";
   const isWriteOffItself = inv.invoice_type === "write_off" || inv.status === "write_off";
+  // Voided invoices are dead: struck through + muted so they read as inert at a
+  // glance. The grey "Void" badge (via getPaymentStatus) still renders alongside.
+  const isVoid = inv.status === "void";
 
   // Payment-status badge — write-offs are handled by the dedicated Write-Off /
   // Bad Debt Write-Off badge below, so we suppress this badge for them. For
@@ -567,7 +576,7 @@ function InvoiceRow({ inv, facilityMap, pdfLoading, onViewPDF, availableCredit, 
       <FileText className="w-4 h-4 text-muted-foreground shrink-0 mt-0.5" />
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2 flex-wrap">
-           <button onClick={() => onViewPDF(inv)} disabled={pdfLoading === inv.id} className="text-sm font-medium text-primary hover:underline disabled:opacity-50 cursor-pointer" title="Click to view PDF">
+           <button onClick={() => onViewPDF(inv)} disabled={pdfLoading === inv.id} className={`text-sm font-medium text-primary hover:underline disabled:opacity-50 cursor-pointer ${isVoid ? "line-through text-muted-foreground" : ""}`} title="Click to view PDF">
              {pdfLoading === inv.id ? "Loading..." : inv.number || "Draft"}
            </button>
            {inv.is_legacy_import && (
@@ -613,7 +622,7 @@ function InvoiceRow({ inv, facilityMap, pdfLoading, onViewPDF, availableCredit, 
         <InvoiceAttachmentsButton invoice={inv} residentId={residentId} />
         <InvoiceDeliveryActions invoice={inv} onActionComplete={() => qc.invalidateQueries({ queryKey: ["accounting-invoices"] })} />
         <div className="text-right">
-          <p className="text-sm font-semibold">${(inv.total || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>
+          <p className={`text-sm font-semibold ${isVoid ? "line-through text-muted-foreground" : ""}`}>${(inv.total || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>
           {inv.balance !== undefined && inv.balance !== inv.total && <p className={`text-xs ${paymentStatus === "partial" ? "text-blue-700 font-medium" : paymentStatus === "overdue" ? "text-red-600 font-medium" : "text-muted-foreground"}`}>Bal: ${(inv.balance || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>}
           {(inv.credits_applied || 0) > 0 && <p className="text-xs text-purple-600">Credits: -${(inv.credits_applied).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>}
           {(inv.write_offs_applied || 0) > 0 && <p className="text-xs text-red-600">Write-Off: -${(inv.write_offs_applied).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>}
