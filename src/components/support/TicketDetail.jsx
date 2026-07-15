@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { StatusBadge, PriorityBadge } from "./TicketBadges";
-import { categoryLabel, formatPacific, supportAuthorDisplay } from "./supportConstants";
+import { categoryLabel, formatPacific, supportAuthorDisplay, statusLabelForViewer } from "./supportConstants";
 import { fetchTicket, fetchTicketMessages, postReply, postStaffMessage, notifySupport } from "./supportApi";
 import { useSupportAdmin } from "./supportAdmin";
 import AdminControlBar from "./AdminControlBar";
@@ -338,7 +338,10 @@ export default function TicketDetail() {
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <PriorityBadge priority={ticket.priority} />
-              <StatusBadge status={ticket.status} />
+              <StatusBadge
+                status={ticket.status}
+                label={statusLabelForViewer(ticket.status, { isAdmin, isReporter })}
+              />
             </div>
           </div>
         </CardContent>

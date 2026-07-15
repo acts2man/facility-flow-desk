@@ -61,6 +61,22 @@ export function statusConfig(value) {
   return STATUS_CONFIG[value] || { label: value || "—", className: "bg-slate-100 text-slate-700 border-slate-200" };
 }
 
+// Perspective-aware display label. Only `waiting_on_user` is viewer-dependent —
+// "Waiting on You" is ambiguous, so we phrase it from the reader's side. This is
+// DISPLAY ONLY: the stored status value / enum and all logic are unchanged.
+//   isAdmin    — staff/admin viewer (useSupportAdmin). Takes precedence.
+//   isReporter — the viewer is the ticket's reporter (viewer.id === reporter_id).
+// waiting_on_user →
+//   admin (or any non-reporter fallback) → "Waiting on reporter"
+//   reporter (and not admin)             → "Waiting on your reply"
+// Every other status keeps its canonical statusConfig label.
+export function statusLabelForViewer(value, { isAdmin = false, isReporter = false } = {}) {
+  if (value === "waiting_on_user") {
+    return isReporter && !isAdmin ? "Waiting on your reply" : "Waiting on reporter";
+  }
+  return statusConfig(value).label;
+}
+
 // Display label for a support message author. Staff and AI replies are surfaced
 // to the requester under a single "Help Desk" identity — real staff names are
 // never shown in the requester-facing thread. The stored author_name/author_id

@@ -13,7 +13,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { StatusBadge, PriorityBadge } from "./TicketBadges";
-import { categoryLabel, formatPacific, STATUS_CONFIG, TICKET_CATEGORIES } from "./supportConstants";
+import { categoryLabel, formatPacific, statusLabelForViewer, STATUS_CONFIG, TICKET_CATEGORIES } from "./supportConstants";
 import { fetchAllTickets, fetchUserProfilesByIds } from "./supportApi";
 
 const ALL_STATUSES = Object.keys(STATUS_CONFIG);
@@ -64,7 +64,7 @@ function StatusFilter({ selected, onChange }) {
                 checked={selected.includes(status)}
                 onCheckedChange={() => toggle(status)}
               />
-              <span className="text-sm">{STATUS_CONFIG[status].label}</span>
+              <span className="text-sm">{statusLabelForViewer(status, { isAdmin: true })}</span>
             </label>
           ))}
         </div>
@@ -239,7 +239,9 @@ export default function ManageQueue() {
                         <TableCell className="whitespace-nowrap text-muted-foreground">
                           {categoryLabel(t.category)}
                         </TableCell>
-                        <TableCell><StatusBadge status={t.status} /></TableCell>
+                        <TableCell>
+                          <StatusBadge status={t.status} label={statusLabelForViewer(t.status, { isAdmin: true })} />
+                        </TableCell>
                         <TableCell><PriorityBadge priority={t.priority} /></TableCell>
                         <TableCell className="whitespace-nowrap">
                           {name ? (

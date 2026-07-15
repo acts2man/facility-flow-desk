@@ -8,12 +8,14 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { StatusBadge, PriorityBadge } from "./TicketBadges";
-import { categoryLabel, formatPacific } from "./supportConstants";
+import { categoryLabel, formatPacific, statusLabelForViewer } from "./supportConstants";
 import { fetchMyTickets } from "./supportApi";
+import { useSupportAdmin } from "./supportAdmin";
 
 export default function MyTicketsList() {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const isAdmin = useSupportAdmin();
   const [tickets, setTickets] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -106,7 +108,12 @@ export default function MyTicketsList() {
                   <TableCell className="whitespace-nowrap text-muted-foreground">
                     {categoryLabel(t.category)}
                   </TableCell>
-                  <TableCell><StatusBadge status={t.status} /></TableCell>
+                  <TableCell>
+                    <StatusBadge
+                      status={t.status}
+                      label={statusLabelForViewer(t.status, { isAdmin, isReporter: user?.id === t.reporter_id })}
+                    />
+                  </TableCell>
                   <TableCell><PriorityBadge priority={t.priority} /></TableCell>
                   <TableCell className="whitespace-nowrap text-muted-foreground">
                     {formatPacific(t.updated_at)}

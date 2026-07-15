@@ -235,6 +235,36 @@ export async function updateTicketFields(ticketId, fields) {
   if (error) throw error;
 }
 
+// Active admins/staff who can own a ticket. Filters user_profile to active rows
+// that are admins by any of the app's admin markers (is_admin, or role in the
+// admin roles). Returns [{ id, name }] sorted by name, where name prefers
+// display_name and falls back to first+last, then email.
+export async function fetchAssignableAdmins() {
+  const { data, error } = await supabase
+    .from("user_profile")
+    .select("id, display_name, first_name, last_name, email, is_active, is_admin, role")
+    .eq("is_active", true)
+    .or("is_admin.eq.true,role.in.(admin,app_manager)");
+  if (error) throw error;
+  return (data || [])
+    .map((r) => ({
+      id: r.id,
+      name:
+        (r.display_name && r.display_name.trim()) ||
+        [r.first_name, r.last_name].filter(Boolean).join(" ").trim() ||
+        r.email ||
+        "Unnamed admin",
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// Assign (or unassign) a ticket. Reuses updateTicketFields so the field
+// whitelist and the DB-side triggers (audit log, timestamps) stay intact.
+// Pass null/undefined for userId to clear the assignee.
+export async function assignTicket(ticketId, userId) {
+  await updateTicketFields(ticketId, { assigned_to: userId ?? null });
+}
+
 // Post a staff message (reply to reporter) or an internal note. author_kind is
 // always 'staff'; kind + is_internal flip based on the note type.
 export async function postStaffMessage({ ticketId, user, body, isInternal = false }) {
