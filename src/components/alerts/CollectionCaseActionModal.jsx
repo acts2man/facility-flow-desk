@@ -42,6 +42,34 @@ const DELIVERY_METHODS = [
   { value: 'emailed_pdf', label: 'Emailed PDF' },
 ];
 
+// This modal's Action Type + Outcome vocabularies are richer than the columns
+// they're written to. logCollectionEffort ultimately inserts collection_effort,
+// whose contact_method and outcome are guarded by DB check constraints — so the
+// UI values must be mapped to the allowed enum before submitting. Labels and the
+// modal's own control logic keep their existing values; only the submitted
+// values change.
+//
+// contact_method ∈ phone | text | email | in_person | mail | other | system
+const CONTACT_METHOD_BY_ACTION = {
+  called: 'phone',
+  emailed: 'email',
+  sent_letter: 'mail',
+  in_person: 'in_person',
+  ptp_received: 'phone',      // a promise to pay is normally taken over a call
+  payment_received: 'other',  // "payment received" isn't a contact channel
+};
+
+// outcome ∈ no_answer | left_voicemail | spoke_to_rp | payment_promised |
+//          payment_received | disputed | refused | escalated | bad_contact | other
+const OUTCOME_ENUM_BY_MODAL = {
+  no_commitment: 'other',           // reached out, no promise — no exact enum
+  ptp: 'payment_promised',
+  partial_payment: 'payment_received',
+  disputed: 'disputed',
+  referred: 'other',                // "referred to responsible party" — no enum
+  other: 'other',
+};
+
 export default function CollectionCaseActionModal({ open, onOpenChange, collectionCase, resident, billingContact, responsibleParty, invoiceNumber, outstandingBalance }) {
   const { toast } = useToast();
   const [actionType, setActionType] = useState(null);
@@ -140,12 +168,16 @@ export default function CollectionCaseActionModal({ open, onOpenChange, collecti
       const payload = {
         collection_case_id: collectionCase.id,
         action_type: actionType,
+        // Send an explicit, constraint-valid contact_method so the RPC never
+        // falls back to the raw action_type (which isn't a valid method).
+        contact_method: CONTACT_METHOD_BY_ACTION[actionType] || 'other',
         sub_type: subType,
         contact_name: contactName,
         contact_relationship: contactRelationship,
         contact_phone: contactPhone,
         contact_email: contactEmail,
-        outcome: outcome,
+        // Map the modal's outcome to the DB outcome enum; null stays null.
+        outcome: outcome ? (OUTCOME_ENUM_BY_MODAL[outcome] || 'other') : null,
         dispute_reason: disputeReason,
         notes: notes,
         amount_promised: amountPromised ? parseFloat(amountPromised) : null,
