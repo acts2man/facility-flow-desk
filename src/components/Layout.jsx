@@ -4,6 +4,7 @@ import { base44 } from "@/api/base44Client";
 import { AssistantProvider } from "@/components/assistant/AssistantContext";
 import DockedAssistant from "@/components/assistant/DockedAssistant";
 import { SupportNotificationsProvider, SupportNavBadge } from "@/components/support/SupportNotificationsProvider";
+import { SupportAdminNotificationsProvider, SupportAdminNavBadge } from "@/components/support/SupportAdminNotificationsProvider";
 import {
   Menu, ChevronRight, Shield, LogOut, GraduationCap,
 } from "lucide-react";
@@ -182,6 +183,7 @@ function NavItem({ item, onNavigate, iconOnly = false }) {
         {item.supportBadge && (
           <span style={{ position: "absolute", top: 3, right: 3 }}>
             <SupportNavBadge />
+            <SupportAdminNavBadge />
           </span>
         )}
       </Link>
@@ -213,6 +215,7 @@ function NavItem({ item, onNavigate, iconOnly = false }) {
       <span style={{ flex: 1 }}>{item.label}</span>
       {item.badge && <AlertBadge category={item.badge === "all" ? null : item.badge} />}
       {item.supportBadge && <SupportNavBadge />}
+      {item.supportBadge && <SupportAdminNavBadge />}
       {item.deliveryBadge && <DeliveryQueueBadge deliveryStatus={item.deliveryBadge} />}
     </Link>
   );
@@ -818,10 +821,12 @@ function LayoutShell() {
 export default function Layout() {
   return (
     <SupportNotificationsProvider>
-      <AssistantProvider>
-        <LayoutShell />
-        <DockedAssistant />
-      </AssistantProvider>
+      <SupportAdminNotificationsProvider>
+        <AssistantProvider>
+          <LayoutShell />
+          <DockedAssistant />
+        </AssistantProvider>
+      </SupportAdminNotificationsProvider>
     </SupportNotificationsProvider>
   );
 }

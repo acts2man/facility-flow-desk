@@ -25,6 +25,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { useToast } from "@/components/ui/use-toast";
 import { ToastAction } from "@/components/ui/toast";
 import { Badge } from "@/components/ui/badge";
+import { useSupportAdmin } from "./supportAdmin";
 
 const SupportNotificationsContext = createContext(null);
 
@@ -208,7 +209,11 @@ export function SupportNotificationsProvider({ children }) {
  * Alerts badge (see AlertBadge.jsx). Renders nothing when there's no unread.
  */
 export function SupportNavBadge() {
+  const isAdmin = useSupportAdmin();
   const { unreadCount } = useSupportNotifications();
+  // Admins see the admin-unread badge (SupportAdminNavBadge) instead of the
+  // reporter count, so this reporter badge hides for them.
+  if (isAdmin) return null;
   if (!unreadCount || unreadCount <= 0) return null;
   return (
     <Badge className="text-xs border-0 ml-auto bg-blue-100 text-blue-700">
