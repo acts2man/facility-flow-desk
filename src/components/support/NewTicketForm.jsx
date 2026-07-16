@@ -14,6 +14,7 @@ import {
 import { TICKET_CATEGORIES, TICKET_PRIORITIES } from "./supportConstants";
 import { createTicket, notifySupport, triggerAiTriage, uploadTicketAttachment } from "./supportApi";
 import AttachmentPicker from "./AttachmentPicker";
+import ComposeToolbar from "./ComposeToolbar";
 
 export default function NewTicketForm() {
   const navigate = useNavigate();
@@ -26,6 +27,7 @@ export default function NewTicketForm() {
   const [priority, setPriority] = useState("normal");
   const [submitting, setSubmitting] = useState(false);
   const pickerRef = useRef(null);
+  const descriptionRef = useRef(null);
 
   const canSubmit = subject.trim().length > 0 && !submitting;
 
@@ -151,12 +153,22 @@ export default function NewTicketForm() {
           <div className="space-y-2">
             <Label htmlFor="ticket-description">Description</Label>
             <Textarea
+              ref={descriptionRef}
               id="ticket-description"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="What happened? What did you expect? Steps to reproduce, resident/invoice numbers, etc."
               rows={6}
             />
+            <div className="flex items-center justify-between">
+              <ComposeToolbar
+                textareaRef={descriptionRef}
+                value={description}
+                onChange={setDescription}
+                disabled={submitting}
+              />
+              <span className="text-[11px] text-muted-foreground">Markdown supported — **bold**, *italic*</span>
+            </div>
           </div>
 
           <div className="space-y-2">

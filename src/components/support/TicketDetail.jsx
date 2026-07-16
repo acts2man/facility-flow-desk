@@ -22,6 +22,8 @@ import AdminControlBar from "./AdminControlBar";
 import AiTriagePanel from "./AiTriagePanel";
 import AttachmentPicker from "./AttachmentPicker";
 import AttachmentList from "./AttachmentList";
+import ComposeToolbar from "./ComposeToolbar";
+import SupportMarkdown from "./SupportMarkdown";
 
 // Author-kind → bubble styling + icon. status_change / system rows are handled
 // separately as centered system lines; internal notes as their own block.
@@ -72,7 +74,7 @@ function InternalNote({ message, attachments }) {
         <span className="mx-1 text-amber-600">·</span>
         <span className="font-normal text-amber-700">{message.author_name || "Staff"}</span>
       </div>
-      <div className="text-sm text-amber-900 whitespace-pre-wrap break-words">{message.body}</div>
+      <SupportMarkdown className="text-amber-900">{message.body}</SupportMarkdown>
       {attachments?.length > 0 && <AttachmentList attachments={attachments} className="mt-2" />}
       <div className="text-[11px] text-amber-700 mt-1">{formatPacific(message.created_at)}</div>
     </div>
@@ -91,8 +93,8 @@ function MessageBubble({ message, attachments }) {
         <span>{supportAuthorDisplay(message)}</span>
         {isUser && <Icon className="w-3.5 h-3.5" />}
       </div>
-      <div className={`max-w-[80%] rounded-2xl px-4 py-2.5 text-sm whitespace-pre-wrap break-words ${style.bubble}`}>
-        {message.body}
+      <div className={`max-w-[80%] rounded-2xl px-4 py-2.5 ${style.bubble}`}>
+        <SupportMarkdown>{message.body}</SupportMarkdown>
       </div>
       {attachments?.length > 0 && (
         <div className={`max-w-[80%] ${isUser ? "self-end" : "self-start"}`}>
@@ -474,6 +476,14 @@ export default function TicketDetail() {
                   if ((e.metaKey || e.ctrlKey) && e.key === "Enter") handleReply(e);
                 }}
               />
+              <div className="mt-1.5">
+                <ComposeToolbar
+                  textareaRef={replyRef}
+                  value={reply}
+                  onChange={setReply}
+                  disabled={postingReply}
+                />
+              </div>
               <div className="mt-2">
                 <AttachmentPicker
                   ref={replyPickerRef}
