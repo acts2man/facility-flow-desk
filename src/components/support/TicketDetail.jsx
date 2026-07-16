@@ -8,6 +8,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { useToast } from "@/components/ui/use-toast";
 import { supabase } from "@/lib/supabaseClient";
 import { useSupportNotifications } from "./SupportNotificationsProvider";
+import { useSupportAdminNotifications } from "./SupportAdminNotificationsProvider";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -118,6 +119,7 @@ export default function TicketDetail() {
   const { user } = useAuth();
   const isAdmin = useSupportAdmin();
   const { markSeen, setActiveTicket } = useSupportNotifications();
+  const { markSeen: markAdminSeen, setActiveTicket: setAdminActiveTicket } = useSupportAdminNotifications();
 
   const [ticket, setTicket] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -208,23 +210,29 @@ export default function TicketDetail() {
   // is already reading.
   useEffect(() => {
     setActiveTicket(ticketId);
-    return () => setActiveTicket(null);
-  }, [ticketId, setActiveTicket]);
+    setAdminActiveTicket(ticketId);
+    return () => {
+      setActiveTicket(null);
+      setAdminActiveTicket(null);
+    };
+  }, [ticketId, setActiveTicket, setAdminActiveTicket]);
 
-  // Mark the ticket seen once it's loaded and we know the viewer is the
-  // reporter — clears the Help & Support badge for this ticket on open.
+  // Mark the ticket seen on open so the unread badge clears for this ticket.
+  // Reporters clear the reporter badge; admins clear the admin badge (each
+  // markSeen is a no-op for the other role).
   useEffect(() => {
     if (isReporter) markSeen(ticketId);
-  }, [isReporter, ticketId, markSeen]);
+    if (isAdmin) markAdminSeen(ticketId);
+  }, [isReporter, isAdmin, ticketId, markSeen, markAdminSeen]);
 
   // Live thread updates: when a new public message lands on this ticket while
   // it's open, pull it into the thread and (for the reporter) re-mark it seen so
   // the badge doesn't tick up for a reply they're looking at. Best-effort —
   // subscription failures are swallowed and never crash the view.
-  const liveRef = useRef({ refresh, isReporter, markSeen });
+  const liveRef = useRef({ refresh, isReporter, isAdmin, markSeen, markAdminSeen });
   useEffect(() => {
-    liveRef.current = { refresh, isReporter, markSeen };
-  }, [refresh, isReporter, markSeen]);
+    liveRef.current = { refresh, isReporter, isAdmin, markSeen, markAdminSeen };
+  }, [refresh, isReporter, isAdmin, markSeen, markAdminSeen]);
 
   useEffect(() => {
     if (!ticketId) return undefined;
@@ -244,7 +252,10 @@ export default function TicketDetail() {
             const m = payload?.new;
             if (!m || m.is_internal === true) return;
             liveRef.current.refresh?.();
+            // Re-mark seen for whichever role is reading, so the badge doesn't
+            // tick up for a message they're already looking at.
             if (liveRef.current.isReporter) liveRef.current.markSeen?.(ticketId);
+            if (liveRef.current.isAdmin) liveRef.current.markAdminSeen?.(ticketId);
           }
         )
         .subscribe();
@@ -279,6 +290,10 @@ export default function TicketDetail() {
         notifySupport("reporter_update", ticketId);
       } else {
         created = await postReply({ ticketId, user, body });
+        // Reporter (author_kind 'user') replied → email the ticket's admin.
+        // Fire-and-forget; notifySupport swallows its own errors. Never fired for
+        // admin/staff replies (those send reporter_update to the reporter above).
+        notifySupport("manager_reporter_reply", ticketId);
       }
 
       // Upload any pending attachments under the new message (message_id when we

@@ -13,6 +13,7 @@ import { supabase } from "@/lib/supabaseClient";
 // and never surfaces errors to the user — the user-facing insert/update must
 // succeed regardless of email outcome. Callers should NOT await this.
 //   type: 'manager_new_ticket' | 'manager_escalation' | 'reporter_update'
+//       | 'manager_reporter_reply'  (emails the ticket's admin when a reporter replies)
 export async function notifySupport(type, ticketId) {
   try {
     await supabase.functions.invoke("send-support-notification", {
