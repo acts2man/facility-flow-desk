@@ -972,7 +972,11 @@ export function canAccessNoteType(role, noteType, action = "read") {
 }
 
 /** Roles that MUST be scoped to their assigned facilities */
-export const FACILITY_SCOPED_ROLES = new Set(["caregiver", "care_home_staff", "care_home_admin", "care_home_director", "home_admin", "home_director"]);
+// home_director / care_home_director intentionally NOT scoped: they are treated
+// as ordinary back-office roles with all-facility access (allowedFacilityIds =
+// null at bootstrap). Removing them here also drops the CaregiverPortal
+// "No facility assigned" gate. Their behavioral role-permissions are unchanged.
+export const FACILITY_SCOPED_ROLES = new Set(["caregiver", "care_home_staff", "care_home_admin", "home_admin"]);
 
 /**
  * Human-readable DISPLAY labels for functional roles.
