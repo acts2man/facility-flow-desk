@@ -12,6 +12,15 @@
  *   accounting_manager, placement_agent
  */
 
+import { TAB_CHILDREN } from "@/lib/tabAccessConfig";
+
+// Flatten a granular group's child paths into the single path list used by
+// TAB_ACCESS_PATHS. Deriving the Facilities/Workforce entries from TAB_CHILDREN
+// (rather than re-listing them here) guarantees the two files can never drift.
+function flattenChildPaths(group) {
+  return (TAB_CHILDREN[group] || []).flatMap(c => c.paths);
+}
+
 // ── Role permissions (what each role CAN DO) ─────────────────────────────────
 export const ROLE_PERMISSIONS = {
   caregiver: [
@@ -385,19 +394,10 @@ function canAccessBankImport(functionalRole) {
 
 // Tab access path mappings — which routes are unlocked by each tab grant
 const TAB_ACCESS_PATHS = {
-  "Workforce": [
-    "/staff",
-    "/staff/:id",
-    "/staff-import",
-    "/scheduling",
-    "/timelogs",
-    "/timecard-approval",
-    "/time-off",
-    "/pto-balances",
-    "/contractor-portal",
-    "/training-dashboard",
-    "/attendance-exceptions",
-  ],
+  // Derived from TAB_CHILDREN (union of child paths) so the granular child
+  // registry and the route gate cannot drift. Same paths as before, sourced
+  // from one place.
+  "Workforce": flattenChildPaths("Workforce"),
   // Phase 1A nav restructure: the old "Finance" tab group was dismantled into
   // Bank Activity + Setup, with some pages pulled into Billing / Reports. The
   // legacy "Finance" key below is RETAINED (union of all moved paths) so users
@@ -520,15 +520,8 @@ const TAB_ACCESS_PATHS = {
     "/roster",
     "/transfers",
   ],
-  "Facilities": [
-    "/facilities",
-    "/facilities/:id",
-    "/care-home",
-    "/bed-lease",
-    "/bed-lease/payouts",
-    "/partner-facilities",
-    "/rooms/:id",
-  ],
+  // Derived from TAB_CHILDREN (union of child paths) — see Workforce note above.
+  "Facilities": flattenChildPaths("Facilities"),
   "System": [
     "/infrastructure-import",
     "/bed-cleanup",
@@ -570,6 +563,24 @@ const TAB_ACCESS_PATHS = {
     "/facility-directory",
   ],
 };
+
+/**
+ * Expand one stored tab_access token into the route patterns it unlocks.
+ *   • A bare group key present in TAB_ACCESS_PATHS ("Facilities", "Finance",
+ *     "Bank Activity", …) => that group's full path list (unchanged behavior).
+ *   • A "Group:child-key" token whose child exists in TAB_CHILDREN => only that
+ *     child's paths.
+ * Anything unrecognized expands to [] (no access granted).
+ */
+function expandTabToken(token) {
+  if (TAB_ACCESS_PATHS[token]) return TAB_ACCESS_PATHS[token];
+  const idx = token.indexOf(":");
+  if (idx === -1) return [];
+  const group = token.slice(0, idx);
+  const key = token.slice(idx + 1);
+  const child = (TAB_CHILDREN[group] || []).find(c => c.key === key);
+  return child ? child.paths : [];
+}
 
 // Paths that are restricted to App Manager only (not Executive Director).
 const APP_MANAGER_ONLY_PATHS = new Set([
@@ -870,7 +881,7 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
 
   // Check tab_access grants — if user has explicit tab access, check if path is in that tab
   if (Array.isArray(tabAccess) && tabAccess.length > 0) {
-    const tabPaths = tabAccess.flatMap(tab => TAB_ACCESS_PATHS[tab] || []);
+    const tabPaths = tabAccess.flatMap(expandTabToken);
     const pathIsInTab = tabPaths.some(allowedPath => {
       if (allowedPath === path) return true;
       const pattern = allowedPath.replace(/:[^/]+/g, "[^/]+");
