@@ -98,7 +98,7 @@ const supabaseAuth = {
       role: profile.role || 'staff',
       is_active: profile.is_active ?? true,
       profile_completed: true,
-      tab_access: [],
+      tab_access: Array.isArray(profile.tab_access) ? profile.tab_access : [],
       profile_picture_url: profile.profile_picture_url ?? null,
       // Communications: the inbox access filter (lib/threadAccess.js
       // getUserDepartments) and the From-address selector read these
