@@ -8,9 +8,9 @@ import { useMobileDrawer } from "@/contexts/MobileDrawerContext";
 
 // Approved role mapping (Phase 2):
 //   caregiver                                            -> Caregiver tabs
-//   home_admin, home_director                            -> Administrator tabs
+//   home_admin                                           -> Administrator tabs
 //   placement_agent, resident_services_coordinator       -> Placement tabs
-//   accounting_manager, office_manager                   -> Accounting tabs
+//   accounting_manager, office_manager, home_director    -> Accounting tabs
 //   app_manager, executive_director, compliance_manager,
 //     it_department                                      -> Executive tabs
 //   null / unrecognized                                  -> Administrator tabs (safe default)
@@ -64,6 +64,7 @@ function tabsForRole(functionalRole) {
       return PLACEMENT_TABS;
     case "accounting_manager":
     case "office_manager":
+    case "home_director":
       return ACCOUNTING_TABS;
     case "app_manager":
     case "executive_director":
@@ -71,7 +72,6 @@ function tabsForRole(functionalRole) {
     case "it_department":
       return EXECUTIVE_TABS;
     case "home_admin":
-    case "home_director":
       return ADMINISTRATOR_TABS;
     default:
       // Per Phase 2 brief: unknown / null functionalRole falls back to the

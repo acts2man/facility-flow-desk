@@ -22,9 +22,9 @@ import ExecutiveHome from "@/components/mobile/home/ExecutiveHome";
 //
 // Role mapping (matches the approved Phase 2 + Phase 3 mapping):
 //   caregiver                                                       -> CaregiverHome
-//   home_admin, home_director                                       -> AdministratorHome
+//   home_admin                                                      -> AdministratorHome
 //   placement_agent, resident_services_coordinator                  -> PlacementHome
-//   accounting_manager, office_manager                              -> AccountingHome
+//   accounting_manager, office_manager, home_director               -> AccountingHome
 //   app_manager, executive_director, compliance_manager, it_dept    -> ExecutiveHome
 //   null / unrecognized                                             -> AdministratorHome (safe default)
 
@@ -37,6 +37,7 @@ function pickVariant(functionalRole) {
       return { key: "placement", Component: PlacementHome, fabVariant: "placement", label: "Placement" };
     case "accounting_manager":
     case "office_manager":
+    case "home_director":
       return { key: "accounting", Component: AccountingHome, fabVariant: "accounting", label: "Accounting" };
     case "app_manager":
     case "executive_director":
@@ -44,7 +45,6 @@ function pickVariant(functionalRole) {
     case "it_department":
       return { key: "executive", Component: ExecutiveHome, fabVariant: "executive", label: "Executive" };
     case "home_admin":
-    case "home_director":
       return { key: "administrator", Component: AdministratorHome, fabVariant: "administrator", label: "Administrator" };
     default:
       return { key: "administrator", Component: AdministratorHome, fabVariant: "administrator", label: "Administrator" };

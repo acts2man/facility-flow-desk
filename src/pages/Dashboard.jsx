@@ -99,9 +99,10 @@ const ROLE_DASHBOARDS = {
   caregiver:                      CaregiverPortal,
   care_home_staff:                CaregiverPortal,
   care_home_admin:                CaregiverPortal,
-  care_home_director:             CaregiverPortal,
   home_admin:                     CaregiverPortal,
-  home_director:                  CaregiverPortal,
+  // home_director / care_home_director intentionally omitted: they fall through
+  // to the default all-facility "Operations Command Center" dashboard below,
+  // like other back-office roles.
   executive_director:             ExecutiveDirectorDashboard,
   compliance_manager:             ExecutiveDirectorDashboard,
   office_manager:                 OfficeManagerDashboard,

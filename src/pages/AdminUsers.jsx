@@ -19,7 +19,9 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { roleDisplayName } from "@/lib/permissions";
 
 // Roles that require facility assignment
-const FACILITY_SCOPED_ROLES = new Set(["caregiver", "home_admin", "home_director", "care_home_admin", "care_home_director"]);
+// home_director / care_home_director removed: they are all-facility back-office
+// roles now, so the "Facility Access" picker no longer shows for them.
+const FACILITY_SCOPED_ROLES = new Set(["caregiver", "home_admin", "care_home_admin"]);
 
 const FUNCTIONAL_ROLES = [
   "caregiver", "home_admin", "home_director",

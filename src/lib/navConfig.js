@@ -243,13 +243,14 @@ export const CAREGIVER_NAV = [
 
 // Functional roles that get the caregiver-specific sidebar / drawer instead
 // of the operational nav.
+// home_director / care_home_director intentionally excluded: they render the
+// standard operational sidebar (buildNavGroups, i.e. tab_access-driven) like
+// other back-office roles.
 export const CARE_HOME_ROLES = new Set([
   "caregiver",
   "care_home_staff",
   "home_admin",
   "care_home_admin",
-  "home_director",
-  "care_home_director",
 ]);
 
 export const GROUP_ORDER = [
