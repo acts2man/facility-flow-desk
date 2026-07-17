@@ -85,9 +85,38 @@ describe("route gate (canAccess)", () => {
     expect(asUser("/partner-facilities", grant)).toBe(false);
   });
 
-  it("payroll stays blocked even with a bare Workforce grant", () => {
-    // /payroll-dashboard is deliberately outside TAB_CHILDREN and hard-gated.
-    expect(asUser("/payroll-dashboard", ["Workforce"])).toBe(false);
+  it("bare Workforce grant now covers payroll + disbursement (tab grant opens role-locked pages)", () => {
+    // Payroll Dashboard + Disbursement Export are now Workforce children, so a
+    // bare Workforce grant expands to include them (intended).
+    expect(asUser("/payroll-dashboard", ["Workforce"])).toBe(true);
+    expect(asUser("/contractor-disbursement-export", ["Workforce"])).toBe(true);
+  });
+
+  it("granular payroll/disbursement child grant opens only that path for a non-payroll-tier user", () => {
+    expect(asUser("/payroll-dashboard", ["Workforce:payroll-dashboard"])).toBe(true);
+    expect(asUser("/contractor-disbursement-export", ["Workforce:payroll-dashboard"])).toBe(false);
+    expect(asUser("/contractor-disbursement-export", ["Workforce:disbursement-export"])).toBe(true);
+    expect(asUser("/payroll-dashboard", ["Workforce:disbursement-export"])).toBe(false);
+  });
+
+  it("payroll stays blocked for a non-tier user with no covering grant", () => {
+    expect(asUser("/payroll-dashboard", ["Workforce:scheduling"])).toBe(false);
+    expect(asUser("/payroll-dashboard", ["Residents"])).toBe(false);
+    expect(asUser("/contractor-disbursement-export", [])).toBe(false);
+  });
+
+  it("payroll role-tier access is unchanged (office_manager) and it_department stays denied", () => {
+    expect(canAccess("office_manager", "user", "/payroll-dashboard", [], [])).toBe(true);
+    // it_department is in canAccessPayroll's list but has no downstream grant —
+    // must remain denied (no regression from the deny-guard augmentation).
+    expect(canAccess("it_department", "user", "/payroll-dashboard", [], [])).toBe(false);
+  });
+
+  it("PTO split: pto grant opens /time-off only; pto-balances grant opens /pto-balances only", () => {
+    expect(asUser("/time-off", ["Workforce:pto"])).toBe(true);
+    expect(asUser("/pto-balances", ["Workforce:pto"])).toBe(false);
+    expect(asUser("/pto-balances", ["Workforce:pto-balances"])).toBe(true);
+    expect(asUser("/time-off", ["Workforce:pto-balances"])).toBe(false);
   });
 
   it("other groups behave exactly as before (bare-only)", () => {
@@ -129,6 +158,20 @@ describe("nav visibility (buildNavGroups)", () => {
   it("findChildKeyForPath maps nav paths to their child", () => {
     expect(findChildKeyForPath("Facilities", "/facilities")).toBe("care-homes");
     expect(findChildKeyForPath("Workforce", "/timelogs")).toBe("time-clock");
-    expect(findChildKeyForPath("Workforce", "/payroll-dashboard")).toBe(null);
+    // Payroll Dashboard / Disbursement Export / PTO Balances are now their own children.
+    expect(findChildKeyForPath("Workforce", "/payroll-dashboard")).toBe("payroll-dashboard");
+    expect(findChildKeyForPath("Workforce", "/contractor-disbursement-export")).toBe("disbursement-export");
+    expect(findChildKeyForPath("Workforce", "/pto-balances")).toBe("pto-balances");
+    expect(findChildKeyForPath("Workforce", "/time-off")).toBe("pto");
+  });
+
+  it("granular payroll/disbursement/pto-balances children surface their nav items", () => {
+    const groups = buildNavGroups("caregiver", "user", [], ["Workforce:payroll-dashboard", "Workforce:pto-balances"]);
+    const labels = labelsFor(groups, "Workforce");
+    expect(labels).toContain("Payroll Dashboard");
+    expect(labels).toContain("PTO Balances");
+    expect(labels).not.toContain("Disbursement Export");
+    expect(labels).not.toContain("PTO");
+    expect(labels).not.toContain("Staff Directory");
   });
 });
