@@ -838,8 +838,21 @@ export function canManageExpenseCategories(functionalRole) {
  * @param {string[]} tabAccess - tab names the user has explicit access to
  */
 export function canAccess(functionalRole, platformRole, path, additionalRoles = [], tabAccess = []) {
-  // Block payroll paths for everyone except app_manager and executive_director
-  if (PAYROLL_PATHS.has(path) && !canAccessPayroll(functionalRole)) return false;
+  // Block payroll paths for everyone except the payroll role-tier
+  // (canAccessPayroll) OR a user whose tab grant explicitly covers the path.
+  // This is a DENY-GUARD: it only prevents access; the positive grant for a tab
+  // is produced by the tab_access block below (unchanged). canAccessPayroll and
+  // its callers are untouched — so it_department (in the tier but with no
+  // downstream grant) still resolves to no-access, exactly as before.
+  if (
+    PAYROLL_PATHS.has(path) &&
+    !canAccessPayroll(functionalRole) &&
+    !(Array.isArray(tabAccess) && tabAccess.flatMap(expandTabToken).some(allowedPath => {
+      if (allowedPath === path) return true;
+      const pattern = allowedPath.replace(/:[^/]+/g, "[^/]+");
+      return new RegExp(`^${pattern}$`).test(path);
+    }))
+  ) return false;
   // Block app-manager-only paths for everyone else (incl. executive_director).
   if (APP_MANAGER_ONLY_PATHS.has(path) && functionalRole !== "app_manager") return false;
   // Block security paths for everyone except it_department, app_manager, executive_director
