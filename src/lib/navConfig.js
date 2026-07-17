@@ -24,6 +24,7 @@ import {
   GraduationCap, History, PauseCircle, LifeBuoy,
 } from "lucide-react";
 import { canAccess, canAccessSecurity } from "@/lib/permissions";
+import { childToken, findChildKeyForPath } from "@/lib/tabAccessConfig";
 
 export const ALL_NAV_ITEMS = [
   { group: null, label: "Dashboard", path: "/", icon: LayoutDashboard },
@@ -283,6 +284,21 @@ function buildSecurityGroup() {
 // — see it exactly once.
 const AUDIT_LOG_NAV_ITEM = { group: "Security", label: "Audit Log", path: "/audit-log", icon: History };
 
+// Whether a nav item is lit by the user's tab_access grants.
+// Grants if EITHER the bare group string is present (= all items in the group,
+// including any that don't map to a granular child — e.g. Payroll under
+// Workforce, matching prior behavior), OR the item's path belongs to a granted
+// child ("Group:child-key" token). Items with no owning child only pass via the
+// bare-group branch (or via hasRoleAccess back in buildNavGroups).
+function itemHasTabAccess(item, tabAccess) {
+  const group = item.group;
+  if (!group || !Array.isArray(tabAccess) || tabAccess.length === 0) return false;
+  if (tabAccess.includes(group)) return true;
+  const path = item.path.split("?")[0];
+  const childKey = findChildKeyForPath(group, path);
+  return childKey ? tabAccess.includes(childToken(group, childKey)) : false;
+}
+
 export function buildNavGroups(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
   // it_department gets a security-focused sidebar + their own Communications group.
   if (functionalRole === "it_department") {
@@ -300,7 +316,7 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
   const visible = ALL_NAV_ITEMS.filter(item => {
     const path = item.path.split("?")[0];
     const hasRoleAccess = canAccess(functionalRole, platformRole, path, additionalRoles);
-    const hasTabAccess = item.group && tabAccess.includes(item.group);
+    const hasTabAccess = itemHasTabAccess(item, tabAccess);
     return hasRoleAccess || hasTabAccess;
   });
   const grouped = {};

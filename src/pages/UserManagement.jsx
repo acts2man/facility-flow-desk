@@ -14,7 +14,14 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Checkbox } from "@/components/ui/checkbox";
 import { AlertTriangle, Loader2, Pencil, Check, X, ChevronDown, Camera } from "lucide-react";
 import { useRef } from "react";
-import { AVAILABLE_TABS, TAB_DESCRIPTIONS } from "@/lib/tabAccessConfig";
+import {
+  AVAILABLE_TABS,
+  TAB_DESCRIPTIONS,
+  TAB_CHILDREN,
+  isGroupFullyGranted,
+  getGrantedChildKeys,
+  setGroupGrant,
+} from "@/lib/tabAccessConfig";
 
 const DEPARTMENT_OPTIONS = [
   { value: "placement",         label: "Placement" },
@@ -519,6 +526,67 @@ export default function UserManagement() {
                 <p className="text-xs text-muted-foreground mb-3">Grant access to additional tabs (stacks with functional role permissions)</p>
                 <div className="grid grid-cols-2 gap-2">
                   {AVAILABLE_TABS.map(tab => {
+                    const children = TAB_CHILDREN[tab];
+
+                    // ── Granular parent (Facilities / Workforce) ──────────────
+                    if (children && children.length > 0) {
+                      const current = editForm.tab_access || [];
+                      const grantedKeys = getGrantedChildKeys(current, tab);
+                      const fully = isGroupFullyGranted(current, tab);
+                      const some = grantedKeys.length > 0 && !fully;
+                      const parentState = fully ? true : (some ? "indeterminate" : false);
+                      const applyKeys = (nextKeys) =>
+                        setEditForm({ ...editForm, tab_access: setGroupGrant(current, tab, nextKeys) });
+                      return (
+                        <div key={tab} className="col-span-2 rounded-md border">
+                          <label className="flex items-start gap-2 p-2 rounded-t-md hover:bg-muted cursor-pointer">
+                            <Checkbox
+                              checked={parentState}
+                              className="data-[state=indeterminate]:bg-primary/50 data-[state=indeterminate]:text-primary-foreground data-[state=indeterminate]:border-primary"
+                              onCheckedChange={() =>
+                                applyKeys(fully ? [] : children.map(c => c.key))
+                              }
+                            />
+                            <div className="flex-1 min-w-0">
+                              <div className="text-xs font-medium text-foreground">
+                                {tab}
+                                <span className="ml-1 text-[10px] font-normal text-muted-foreground">
+                                  ({grantedKeys.length}/{children.length})
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-muted-foreground">{TAB_DESCRIPTIONS[tab]}</div>
+                            </div>
+                          </label>
+                          <div className="pl-8 pr-2 pb-2 flex flex-col gap-1">
+                            {children.map(child => {
+                              const childChecked = grantedKeys.includes(child.key);
+                              return (
+                                <label key={child.key} className="flex items-start gap-2 p-1.5 rounded hover:bg-muted cursor-pointer">
+                                  <Checkbox
+                                    checked={childChecked}
+                                    onCheckedChange={() =>
+                                      applyKeys(
+                                        childChecked
+                                          ? grantedKeys.filter(k => k !== child.key)
+                                          : [...grantedKeys, child.key]
+                                      )
+                                    }
+                                  />
+                                  <div className="flex-1 min-w-0">
+                                    <div className="text-xs font-medium text-foreground">{child.label}</div>
+                                    {child.description && (
+                                      <div className="text-[10px] text-muted-foreground">{child.description}</div>
+                                    )}
+                                  </div>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    // ── Standard all-or-nothing tab (unchanged) ───────────────
                     const isChecked = (editForm.tab_access || []).includes(tab);
                     return (
                       <label key={tab} className="flex items-start gap-2 p-2 rounded hover:bg-muted cursor-pointer">
