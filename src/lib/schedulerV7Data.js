@@ -17,6 +17,7 @@
 // This never touches the staff directory.
 // ============================================================================
 import { supabase } from '@/lib/supabaseClient';
+import base44 from '@/api/base44Client';
 
 // UI-only "#NN " prefix is stripped for display (CLAUDE.md rule 8).
 const stripHash = (name) => (name || '').replace(/^#\d+\s*/, '').trim();
@@ -214,6 +215,51 @@ export async function clearTimeOffInRange(staff_id, startISO, endISO) {
     .or(`ends_on.is.null,ends_on.gte.${startISO}`);
   if (error) throw error;
   return true;
+}
+
+// Publish a week: flip every schedule_assignment in [startISO, endISO] from
+// status='scheduled' to status='published'. Idempotent — re-publishing a
+// week that's already fully published is a no-op and reports 0 newly
+// published. Returns { published, alreadyPublished, total }.
+export async function publishWeek(startISO, endISO) {
+  const rows = await fetchAll(() =>
+    supabase
+      .from('schedule_assignment')
+      .select('id,status')
+      .gte('service_date', startISO)
+      .lte('service_date', endISO)
+  );
+  const total = rows.length;
+  const already = rows.filter((r) => r.status === 'published').length;
+  const toFlip = rows.filter((r) => r.status !== 'published').map((r) => r.id);
+  if (toFlip.length) {
+    const { error } = await supabase
+      .from('schedule_assignment')
+      .update({ status: 'published' })
+      .in('id', toFlip);
+    if (error) throw error;
+  }
+  return { published: toFlip.length, alreadyPublished: already, total };
+}
+
+// Send schedule notifications to one caregiver on one channel via the
+// existing crmSendMessage edge function (Pingram SMS + Resend email). Callers
+// pass a fully-rendered subject/body string. Returns the edge function reply.
+export async function sendScheduleNotification({ channel, to_email, to_phone, subject, body, from_display_name }) {
+  const payload = {
+    type: channel === 'text' ? 'sms' : 'email',
+    subject: subject || 'Your schedule',
+    text: body,
+    from_display_name: from_display_name || 'Sacramento Senior Care',
+  };
+  if (channel === 'text') {
+    if (!to_phone) throw new Error('missing phone');
+    payload.to_phone = to_phone;
+  } else {
+    if (!to_email) throw new Error('missing email');
+    payload.to_email = to_email;
+  }
+  return base44.functions.invoke('crmSendMessage', payload);
 }
 
 // Re-point one spreadsheet name (source_name) to a staff member (or unlink when
