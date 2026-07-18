@@ -227,11 +227,22 @@ export function initScheduler(root, api) {
       next();
     }).catch(function (e) { toast('Could not load last week — ' + esc((e && e.message) || e), null, 'warn'); });
   };
-  // Publish → deliberately unwired. The board does not yet have a "published"
-  // status column or a timecard-push endpoint. Show an honest warning so nobody
-  // believes shifts were pushed. Wire this to a real backend before flipping.
+  // Publish → flip every schedule_assignment in the current week from
+  // status='scheduled' to status='published'. Idempotent (re-publishing an
+  // already-published week reports 0 newly published).
   byId('publish').onclick = function () {
-    toast('Publish is not yet connected — schedule shown here is the live source of truth, but no separate “published” snapshot or timecard push is wired yet.', null, 'warn');
+    var startISO = DAYS[0] && DAYS[0].iso, endISO = DAYS[6] && DAYS[6].iso;
+    if (!startISO || !endISO) { toast('Week not loaded yet', null, 'warn'); return; }
+    if (!api.publishWeek) { toast('Publish not available', null, 'warn'); return; }
+    toast('Publishing week of ' + esc(weekRangeLabel()) + '…');
+    api.publishWeek(startISO, endISO).then(function (res) {
+      if (disposed) return;
+      if (!res.total) { toast('Nothing to publish — no shifts on this week', null, 'warn'); return; }
+      var msg = res.published
+        ? 'Published ' + res.published + ' shift' + (res.published === 1 ? '' : 's') + (res.alreadyPublished ? ' · ' + res.alreadyPublished + ' already published' : '')
+        : 'Week already published (' + res.alreadyPublished + ' shift' + (res.alreadyPublished === 1 ? '' : 's') + ')';
+      toast(msg, null, 'ok');
+    }).catch(function (e) { toast('Publish failed — ' + esc((e && e.message) || e), null, 'warn'); });
   };
 
   /* ===== NOTIFY (counts real reachability of linked active staff) ===== */
@@ -255,10 +266,45 @@ export function initScheduler(root, api) {
         '<div class="mactions"><button class="mbtn cancel" id="ncancel">Cancel</button><button class="mbtn send" id="nsend">Send now</button></div>';
       modal.querySelectorAll('.chan').forEach(function (el) { el.onclick = function () { notifyChan = el.getAttribute('data-c'); draw(); }; });
       byId('ncancel').onclick = closeModal;
-      // NOT WIRED: no SMS/email provider is connected to the scheduler yet.
-      // Keep the modal (the reachability preview is useful) but make the send
-      // button honest instead of faking a success toast.
-      byId('nsend').onclick = function () { closeModal(); toast('Notify is not yet connected — no SMS or email was sent. Wire a provider (Pingram/Resend/Twilio) before enabling this button.', null, 'warn'); };
+      // Send via crmSendMessage (Pingram SMS + Resend email). One request per
+      // caregiver per channel; failures counted and surfaced in the toast.
+      byId('nsend').onclick = function () {
+        closeModal();
+        if (!api.sendScheduleNotification) { toast('Notify not available', null, 'warn'); return; }
+        var label = weekRangeLabel();
+        var wanted = notifyChan; // 'text' | 'email' | 'both'
+        var jobs = [];
+        names.forEach(function (n) {
+          var d = DIRMAP[n]; if (!d) return;
+          var first = String(n).trim().split(/\s+/)[0] || n;
+          // Per-caregiver shift lines for the week.
+          var lines = [];
+          for (var di = 0; di < 7; di++) {
+            var homes = [];
+            FAC.forEach(function (f) { if (A[f.n][di].indexOf(n) >= 0) homes.push('Home ' + f.n); });
+            if (homes.length) lines.push('• ' + DAYS[di].d + ' ' + DAYS[di].dt + ': ' + homes.join(', '));
+          }
+          if (!lines.length) return;
+          var body = 'Hi ' + first + ' — here is your schedule for the week of ' + label + '.\n\n' + lines.join('\n') + '\n\nReply CONFIRM to acknowledge. Questions? Call the office.\n— Sacramento Senior Care';
+          var subject = 'Your schedule · week of ' + label;
+          if ((wanted === 'text' || wanted === 'both') && d.ph) jobs.push({ channel: 'text', to_phone: d.ph, subject: subject, body: body, name: n });
+          if ((wanted === 'email' || wanted === 'both') && d.em) jobs.push({ channel: 'email', to_email: d.em, subject: subject, body: body, name: n });
+        });
+        if (!jobs.length) { toast('No reachable caregivers on the selected channel', null, 'warn'); return; }
+        toast('Sending ' + jobs.length + ' notification' + (jobs.length === 1 ? '' : 's') + '…');
+        var ok = 0, err = 0, i = 0;
+        function step() {
+          if (i >= jobs.length) {
+            toast('Notify sent · ' + ok + ' ok' + (err ? ' · ' + err + ' failed' : ''), null, err ? 'warn' : 'ok');
+            return;
+          }
+          var j = jobs[i++];
+          api.sendScheduleNotification({ channel: j.channel, to_email: j.to_email, to_phone: j.to_phone, subject: j.subject, body: j.body })
+            .then(function () { ok++; step(); })
+            .catch(function () { err++; step(); });
+        }
+        step();
+      };
     }
     draw(); modal.classList.add('on'); byId('scrim').classList.add('on');
   }
