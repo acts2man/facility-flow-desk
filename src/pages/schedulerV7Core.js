@@ -282,7 +282,7 @@ export function initScheduler(root, api) {
           for (var di = 0; di < 7; di++) {
             var homes = [];
             FAC.forEach(function (f) { if (A[f.n][di].indexOf(n) >= 0) homes.push('Home ' + f.n); });
-            if (homes.length) lines.push('• ' + DAYS[di].d + ' ' + DAYS[di].md + ': ' + homes.join(', '));
+            if (homes.length) lines.push('• ' + DAYS[di].d + ' ' + DAYS[di].dt + ': ' + homes.join(', '));
           }
           if (!lines.length) return;
           var body = 'Hi ' + first + ' — here is your schedule for the week of ' + label + '.\n\n' + lines.join('\n') + '\n\nReply CONFIRM to acknowledge. Questions? Call the office.\n— Sacramento Senior Care';
