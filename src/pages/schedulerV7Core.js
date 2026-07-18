@@ -12,7 +12,7 @@
 export const SHELL_HTML = `
 <div class="app">
   <div class="bar">
-    <div class="brand"><div class="mark">SSC</div><div><h1>Care Scheduler</h1><div class="s">facility-flow-desk · scheduling module</div></div></div>
+    <div class="brand"></div>
     <div class="controls">
       <div class="seg" id="seg"><button data-v="day">Day</button><button data-v="week" class="on">Week</button><button data-v="month">Month</button></div>
       <div class="nb" id="theme" title="Light / dark">◐</div>
