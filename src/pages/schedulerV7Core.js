@@ -124,8 +124,39 @@ export function initScheduler(root, api) {
   function toast(msg, undoFn, kind) { var el = document.createElement('div'); el.className = 'toast'; var ic = kind === 'warn' ? '<span class="tic" style="background:var(--gap-bg);color:var(--gap)">⚠</span>' : '<span class="tic" style="background:var(--ok-bg);color:var(--ok)">✓</span>'; el.innerHTML = ic + '<span>' + msg + '</span>' + (undoFn ? '<span class="undo">Undo</span>' : ''); toasts.appendChild(el); if (undoFn) el.querySelector('.undo').onclick = function () { undoFn(); el.remove(); render(); }; setTimeout(function () { el.style.opacity = '0'; el.style.transition = '.3s'; setTimeout(function () { el.remove(); }, 320); }, 5400); }
   function snapshot() { var s = { a: {}, off: {} }; FAC.forEach(function (f) { s.a[f.n] = A[f.n].map(function (x) { return x.slice(); }); }); Object.keys(META).forEach(function (n) { s.off[n] = META[n].off; }); return s; }
   function restore(s) { FAC.forEach(function (f) { if (s.a[f.n]) A[f.n] = s.a[f.n].map(function (x) { return x.slice(); }); }); Object.keys(s.off).forEach(function (n) { ensure(n).off = s.off[n]; }); }
-  function assign(home, d, name, silent) { var snap = snapshot(); A[home][d].push(name); render(); if (!silent) { var c = isClash(name, d); toast(esc(String(name).split(' ')[0]) + ' → Home ' + home + ' · ' + DAYS[d].d + (c ? ' — now double-booked' : ''), function () { restore(snap); }, c ? 'warn' : 'ok'); } }
-  function moveStaff(fh, fd, th, td, name) { if (fh === th && fd === td) return; var snap = snapshot(); var a = A[fh][fd], i = a.indexOf(name); if (i >= 0) a.splice(i, 1); A[th][td].push(name); render(); toast(esc(String(name).split(' ')[0]) + ' moved · H' + fh + ' → H' + th, function () { restore(snap); }); }
+  // NOTE: assign/moveStaff persist to Supabase via api.createAssignment /
+  // api.removeAssignment and then reload the week. Drop targets that fail
+  // idempotency (already-taken slot, off-day, no free slot) short-circuit
+  // with a toast — no local mutation.
+  function staffIdFor(name) {
+    var ni = NAMEINFO[name]; if (ni && ni.staff_id) return ni.staff_id;
+    for (var i = 0; i < STAFF.length; i++) if (STAFF[i].name === name) return STAFF[i].id;
+    return null;
+  }
+  function assign(home, d, name) {
+    var slot = nextFreeSlot(home, d);
+    if (!slot) { toast('All ' + MAX_SLOTS + ' slots filled for Home ' + home + ' · ' + DAYS[d].d, null, 'warn'); return; }
+    var f = HOMES_BY_N[home]; if (!f) { toast('Unknown home', null, 'warn'); return; }
+    toast(esc(String(name).split(' ')[0]) + ' → Home ' + home + ' · ' + DAYS[d].d + '…');
+    api.createAssignment({ facility_id: f.id, service_date: DAYS[d].iso, slot: slot, staff_id: staffIdFor(name), source_name: name })
+      .then(function () { if (disposed) return; loadWeek(weekStart, function () { var c = isClash(name, d); toast(esc(String(name).split(' ')[0]) + ' → Home ' + home + ' · ' + DAYS[d].d + (c ? ' — now double-booked' : ''), null, c ? 'warn' : 'ok'); }); })
+      .catch(function (e) { toast('Could not add — ' + esc((e && e.message) || e), null, 'warn'); });
+  }
+  function moveStaff(fh, fd, th, td, name, fromAid) {
+    if (fh === th && fd === td) return;
+    var slot = nextFreeSlot(th, td);
+    if (!slot) { toast('All ' + MAX_SLOTS + ' slots filled for Home ' + th + ' · ' + DAYS[td].d, null, 'warn'); return; }
+    var f = HOMES_BY_N[th]; if (!f) { toast('Unknown home', null, 'warn'); return; }
+    var meta = fromAid ? AID_META[fromAid] : null;
+    toast(esc(String(name).split(' ')[0]) + ' moving · H' + fh + ' → H' + th + '…');
+    var doCreate = function () {
+      return api.createAssignment({ facility_id: f.id, service_date: DAYS[td].iso, slot: slot, staff_id: staffIdFor(name), source_name: name });
+    };
+    var undo = meta ? function () { api.createAssignment(meta).then(function () { if (!disposed) loadWeek(weekStart); }); } : null;
+    var chain = fromAid ? api.removeAssignment(fromAid).then(doCreate) : doCreate();
+    chain.then(function () { if (disposed) return; loadWeek(weekStart, function () { toast(esc(String(name).split(' ')[0]) + ' moved · H' + fh + ' → H' + th, undo); }); })
+      .catch(function (e) { toast('Could not move — ' + esc((e && e.message) || e), null, 'warn'); loadWeek(weekStart); });
+  }
 
   // ── filters ──
   var query = '', issuesOnly = false, llcFilter = '';
@@ -135,10 +166,73 @@ export function initScheduler(root, api) {
   byId('fissues').onclick = function () { issuesOnly = !issuesOnly; this.classList.toggle('on', issuesOnly); render(); };
   function homeVisible(f, scope) { if (llcFilter && f.llc !== llcFilter) return false; if (query) { var hit = ('' + f.n) === query || f.name.toLowerCase().indexOf(query) >= 0; if (!hit) { for (var i = 0; i < scope.length; i++) if (A[f.n][scope[i]].some(function (n) { return String(n).toLowerCase().indexOf(query) >= 0; })) hit = true; } if (!hit) return false; } if (issuesOnly) { var bad = false; scope.forEach(function (d) { if (A[f.n][d].length < f.slots) bad = true; A[f.n][d].forEach(function (n) { if (isClash(n, d) || dirStatus(n) === 'inactive') bad = true; }); }); if (!bad) return false; } return true; }
 
-  // Copy last week → in-memory carry-forward of staffing into open slots this
-  // week (a local convenience; drag/copy/publish do not persist in this PR).
-  byId('copyweek').onclick = function () { var snap = snapshot(); var filled = 0; FAC.forEach(function (f) { for (var d = 0; d < 7; d++) { while (A[f.n][d].length < f.slots) { var cand = null; for (var pd = d - 1; pd >= 0 && !cand; pd--) { for (var k = 0; k < A[f.n][pd].length; k++) { var nm = A[f.n][pd][k]; if (A[f.n][d].indexOf(nm) < 0) { cand = nm; break; } } } if (cand) { A[f.n][d].push(cand); filled++; } else break; } } }); render(); toast(filled ? ('Carried staffing forward — ' + filled + ' open slot' + (filled > 1 ? 's' : '') + ' filled') : 'No open slots to fill', filled ? function () { restore(snap); } : null); };
-  byId('publish').onclick = function () { var ws = weekStats(); toast('Schedule published · week of ' + weekRangeLabel() + ' — ' + ws.filled + ' shifts pushed to timecards' + (ws.open ? (' · ' + ws.open + ' still open') : ''), null, ws.open ? 'warn' : 'ok'); };
+  // Copy last week → fetches the prior week from Supabase and inserts a
+  // matching assignment for every (facility, weekday, slot) that is currently
+  // empty this week. Persists via api.createAssignment.
+  byId('copyweek').onclick = function () {
+    var prevStart = addDays(weekStart, -7);
+    var prevEnd = addDays(weekStart, -1);
+    toast('Loading last week…');
+    api.getWeek(ymd(prevStart), ymd(prevEnd)).then(function (rows) {
+      if (disposed) return;
+      // index this week's used (facility, dow, slot) so we don't collide with UNIQUE
+      var used = {};
+      FAC.forEach(function (f) {
+        for (var d = 0; d < 7; d++) {
+          (CARDMETA[f.n] && CARDMETA[f.n][d] ? CARDMETA[f.n][d] : []).forEach(function (c) {
+            used[f.id + '|' + d + '|' + c.slot] = 1;
+          });
+        }
+      });
+      // Build the insert list: same weekday offset, next-free slot if the prior slot is taken.
+      var toInsert = [];
+      var slotBucket = {}; // dynamic per (facility, dow) for slot allocation
+      rows.forEach(function (r) {
+        var prevD = new Date(r.service_date + 'T12:00:00');
+        var dow = (prevD.getDay() + 1) % 7; // matches DAYS index (Sat=0)
+        var newDate = DAYS[dow] && DAYS[dow].iso; if (!newDate) return;
+        var facId = r.facility_id;
+        var key0 = facId + '|' + dow + '|' + (r.slot || 1);
+        var slot = r.slot || 1;
+        if (used[key0]) {
+          // find next free slot 1..MAX_SLOTS
+          slot = 0;
+          for (var s = 1; s <= MAX_SLOTS; s++) {
+            var k = facId + '|' + dow + '|' + s;
+            if (!used[k]) { slot = s; break; }
+          }
+          if (!slot) return; // cell is full
+        }
+        used[facId + '|' + dow + '|' + slot] = 1;
+        toInsert.push({ facility_id: facId, service_date: newDate, slot: slot, staff_id: r.staff_id || null, source_name: r.source_name || null });
+      });
+      if (!toInsert.length) { toast('Nothing to copy — last week has no open matches this week', null, 'warn'); return; }
+      toast('Copying ' + toInsert.length + ' shift' + (toInsert.length > 1 ? 's' : '') + ' from last week…');
+      // Sequential to keep toast/error handling simple; small counts in practice.
+      var i = 0, ok = 0, errs = 0, created = [];
+      function next() {
+        if (i >= toInsert.length) {
+          loadWeek(weekStart, function () {
+            toast('Copied ' + ok + ' shift' + (ok === 1 ? '' : 's') + ' from last week' + (errs ? ' · ' + errs + ' skipped' : ''),
+              created.length ? function () {
+                Promise.all(created.map(function (id) { return api.removeAssignment(id).catch(function () {}); }))
+                  .then(function () { if (!disposed) loadWeek(weekStart); });
+              } : null,
+              errs ? 'warn' : 'ok');
+          });
+          return;
+        }
+        api.createAssignment(toInsert[i++]).then(function (row) { ok++; if (row && row.id) created.push(row.id); next(); }).catch(function () { errs++; next(); });
+      }
+      next();
+    }).catch(function (e) { toast('Could not load last week — ' + esc((e && e.message) || e), null, 'warn'); });
+  };
+  // Publish → deliberately unwired. The board does not yet have a "published"
+  // status column or a timecard-push endpoint. Show an honest warning so nobody
+  // believes shifts were pushed. Wire this to a real backend before flipping.
+  byId('publish').onclick = function () {
+    toast('Publish is not yet connected — schedule shown here is the live source of truth, but no separate “published” snapshot or timecard push is wired yet.', null, 'warn');
+  };
 
   /* ===== NOTIFY (counts real reachability of linked active staff) ===== */
   var modal = byId('modal'), notifyChan = 'both';
@@ -161,7 +255,10 @@ export function initScheduler(root, api) {
         '<div class="mactions"><button class="mbtn cancel" id="ncancel">Cancel</button><button class="mbtn send" id="nsend">Send now</button></div>';
       modal.querySelectorAll('.chan').forEach(function (el) { el.onclick = function () { notifyChan = el.getAttribute('data-c'); draw(); }; });
       byId('ncancel').onclick = closeModal;
-      byId('nsend').onclick = function () { var r2 = reach(); var sent = (notifyChan === 'email') ? r2.email : (notifyChan === 'text') ? r2.text : (r2.email + r2.text); closeModal(); toast('Schedules sent to ' + names.length + ' caregivers · ' + (notifyChan === 'both' ? (r2.email + ' email + ' + r2.text + ' text') : sent + ' ' + notifyChan) + (r2.none ? (' · ' + r2.none + ' skipped (no contact)') : ''), null, r2.none ? 'warn' : 'ok'); };
+      // NOT WIRED: no SMS/email provider is connected to the scheduler yet.
+      // Keep the modal (the reachability preview is useful) but make the send
+      // button honest instead of faking a success toast.
+      byId('nsend').onclick = function () { closeModal(); toast('Notify is not yet connected — no SMS or email was sent. Wire a provider (Pingram/Resend/Twilio) before enabling this button.', null, 'warn'); };
     }
     draw(); modal.classList.add('on'); byId('scrim').classList.add('on');
   }
@@ -303,10 +400,10 @@ export function initScheduler(root, api) {
 
   // ── drag & drop (verbatim from v7; in-memory) ──
   var drag = null;
-  __on('dragstart', function (e) { var t = e.target.closest('[draggable="true"]'); if (!t) return; drag = { name: t.getAttribute('data-drag'), fromH: t.getAttribute('data-fh'), fromD: t.getAttribute('data-fd') }; e.dataTransfer.effectAllowed = 'move'; });
+  __on('dragstart', function (e) { var t = e.target.closest('[draggable="true"]'); if (!t) return; drag = { name: t.getAttribute('data-drag'), fromH: t.getAttribute('data-fh'), fromD: t.getAttribute('data-fd'), fromAid: t.getAttribute('data-aid') || null }; e.dataTransfer.effectAllowed = 'move'; });
   __on('dragover', function (e) { var z = e.target.closest('.wcell,.hcard,.slot,.dslot'); if (z && drag) { e.preventDefault(); z.classList.add('dragover'); } });
   __on('dragleave', function (e) { var z = e.target.closest('.wcell,.hcard,.slot,.dslot'); if (z) z.classList.remove('dragover'); });
-  __on('drop', function (e) { var z = e.target.closest('.wcell,.hcard,.slot,.dslot'); if (!z || !drag) return; e.preventDefault(); z.classList.remove('dragover'); var th = +z.getAttribute('data-h'), td = +z.getAttribute('data-d'); if (isNaN(th) || isNaN(td)) { drag = null; return; } if (A[th][td].indexOf(drag.name) >= 0) { drag = null; return; } if (offOnDay(drag.name, td)) { toast(esc(String(drag.name).split(' ')[0]) + ' is marked off ' + DAYS[td].d, null, 'warn'); drag = null; return; } if (drag.fromH && drag.fromH !== 'pool') moveStaff(+drag.fromH, +drag.fromD, th, td, drag.name); else assign(th, td, drag.name); drag = null; });
+  __on('drop', function (e) { var z = e.target.closest('.wcell,.hcard,.slot,.dslot'); if (!z || !drag) return; e.preventDefault(); z.classList.remove('dragover'); var th = +z.getAttribute('data-h'), td = +z.getAttribute('data-d'); if (isNaN(th) || isNaN(td)) { drag = null; return; } if (A[th][td].indexOf(drag.name) >= 0) { drag = null; return; } if (offOnDay(drag.name, td)) { toast(esc(String(drag.name).split(' ')[0]) + ' is marked off ' + DAYS[td].d, null, 'warn'); drag = null; return; } if (drag.fromH && drag.fromH !== 'pool') moveStaff(+drag.fromH, +drag.fromD, th, td, drag.name, drag.fromAid); else assign(th, td, drag.name); drag = null; });
 
   // ── renderers ──
   function homeNode(f, dOnly) { var scope = (dOnly !== undefined) ? [dOnly] : [0, 1, 2, 3, 4, 5, 6]; var covered = 0, bad = false; scope.forEach(function (dd) { if (A[f.n][dd].length >= f.slots) covered++; A[f.n][dd].forEach(function (n) { if (isClash(n, dd) || dirStatus(n) === 'inactive') bad = true; }); }); var pct = covered / scope.length; var color = bad ? 'var(--clash)' : (pct >= 1 ? 'var(--ok)' : 'var(--gap)'); var C = 2 * Math.PI * 19, off = C * (1 - pct); return '<div class="node" data-home="' + f.n + '"><svg width="44" height="44"><circle cx="22" cy="22" r="19" fill="none" stroke="var(--line)" stroke-width="2.5"/><circle cx="22" cy="22" r="19" fill="none" stroke="' + color + '" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="' + C + '" stroke-dashoffset="' + off + '"/></svg><div class="core">' + f.n + '</div></div>'; }
@@ -320,10 +417,10 @@ export function initScheduler(root, api) {
     if (count >= f.slots && count < MAX_SLOTS) h += '<div class="' + cls + ' addmore" data-h="' + f.n + '" data-d="' + d + '">+ add</div>';
     return h;
   }
-  function chipHTML(n, f, d, idx) { var c = isClash(n, d), inactive = dirStatus(n) === 'inactive'; var aid = esc(cardMeta(f, d, idx).id || ''); var t = '<div class="chip' + (c ? ' clash' : '') + (inactive ? ' ghost' : '') + '" draggable="true" data-drag="' + esc(n) + '" data-fh="' + f.n + '" data-fd="' + d + '" data-empopen="' + esc(n) + '">' + avatar(n, 22) + '<span class="nm" title="' + esc(n) + '">' + esc(n) + '</span><span class="editbtn" data-edit="' + esc(n) + '" data-aid="' + aid + '" title="Change caregiver">✎</span><span class="rmbtn" data-aid="' + aid + '" title="Remove shift">×</span></div>'; if (c) { var o = dayMap(d)[n].filter(function (x) { return x !== f.n; })[0]; t += '<div class="warn">⚠ also H' + o + '</div>'; } else if (inactive) { t += '<div class="warn">⚠ inactive</div>'; } return t; }
+  function chipHTML(n, f, d, idx) { var c = isClash(n, d), inactive = dirStatus(n) === 'inactive'; var aid = esc(cardMeta(f, d, idx).id || ''); var t = '<div class="chip' + (c ? ' clash' : '') + (inactive ? ' ghost' : '') + '" draggable="true" data-drag="' + esc(n) + '" data-fh="' + f.n + '" data-fd="' + d + '" data-aid="' + aid + '" data-empopen="' + esc(n) + '">' + avatar(n, 22) + '<span class="nm" title="' + esc(n) + '">' + esc(n) + '</span><span class="editbtn" data-edit="' + esc(n) + '" data-aid="' + aid + '" title="Change caregiver">✎</span><span class="rmbtn" data-aid="' + aid + '" title="Remove shift">×</span></div>'; if (c) { var o = dayMap(d)[n].filter(function (x) { return x !== f.n; })[0]; t += '<div class="warn">⚠ also H' + o + '</div>'; } else if (inactive) { t += '<div class="warn">⚠ inactive</div>'; } return t; }
 
   function renderWeek() { var h = '<div class="board"><div class="brow bhead"><div class="hc">Home</div>'; DAYS.forEach(function (x, i) { h += '<div class="dcol' + (i === todayCol ? ' today' : '') + '"><div class="dw">' + x.d + '</div><div class="dd">' + x.dt + '</div></div>'; }); h += '</div>'; var shown = 0; FAC.forEach(function (f) { if (!homeVisible(f, [0, 1, 2, 3, 4, 5, 6])) return; shown++; h += '<div class="brow"><div class="hcell">' + homeNode(f) + '<div><div class="hname">' + esc(f.name) + '</div><div class="hmeta"><span class="tag">LLC-' + f.llc + '</span><span class="tag">' + f.cap + ' beds</span></div></div></div>'; for (var d = 0; d < 7; d++) { h += '<div class="wcell' + (d === todayCol ? ' today' : '') + '" data-h="' + f.n + '" data-d="' + d + '">'; A[f.n][d].forEach(function (n, idx) { h += chipHTML(n, f, d, idx); }); h += addAffordances(f, d, A[f.n][d].length, 'slot'); h += '</div>'; } h += '</div>'; }); if (!shown) h += '<div class="empty" style="padding:34px">No homes match</div>'; h += '</div><div class="mleg" style="margin-top:12px"><span><i style="background:var(--panel-2);border:1px solid var(--line)"></i>Assigned</span><span><i style="background:var(--gap-bg);border:1px dashed var(--gap)"></i>Open</span><span><i style="background:var(--clash-bg);border:1px solid var(--clash)"></i>Flag</span><span style="margin-left:auto">+ add caregiver · × remove · ✎ change · click ring for home</span></div>'; byId('stage').innerHTML = h; wireSlots(); }
-  function renderDay() { var d = dayView, h = '<div class="daygrid">', shown = 0; FAC.forEach(function (f) { if (!homeVisible(f, [d])) return; shown++; var names = A[f.n][d], open = f.slots - names.length, bad = names.some(function (n) { return isClash(n, d) || dirStatus(n) === 'inactive'; }); var cls = bad ? ' cl' : '', st = bad ? 'clash' : (open > 0 ? 'gap' : 'ok'), stl = bad ? 'Check' : (open > 0 ? 'Open' : 'Covered'); h += '<div class="hcard' + cls + '" data-h="' + f.n + '" data-d="' + d + '"><div class="h">' + homeNode(f, d) + '<div><div class="hn">' + esc(f.name) + '</div><div class="hl">LLC-' + f.llc + ' · ' + f.cap + ' beds · needs ' + f.slots + '</div></div><span class="status ' + st + '">' + stl + '</span></div>'; names.forEach(function (n, idx) { var c = isClash(n, d), inactive = dirStatus(n) === 'inactive'; var aid = esc(cardMeta(f, d, idx).id || ''); h += '<div class="crow' + (c || inactive ? ' clash' : '') + '" draggable="true" data-drag="' + esc(n) + '" data-fh="' + f.n + '" data-fd="' + d + '" data-empopen="' + esc(n) + '">' + avatar(n, 28) + '<span>' + esc(n) + '</span><span class="meta">' + (inactive ? 'inactive' : '7a–7p') + '</span><span class="editbtn" data-edit="' + esc(n) + '" data-aid="' + aid + '" title="Change caregiver">✎</span><span class="rmbtn" data-aid="' + aid + '" title="Remove shift">×</span></div>'; if (c) { var o = dayMap(d)[n].filter(function (x) { return x !== f.n; })[0]; h += '<div class="warn" style="margin:-2px 0 6px 6px">⚠ also Home ' + o + '</div>'; } }); h += addAffordances(f, d, names.length, 'dslot'); var census = Math.round(f.cap * 0.85); h += '<div style="margin-top:11px;font-size:10px;color:var(--ink-3);font-weight:600">Census ' + census + '/' + f.cap + '<div class="capbar"><i style="width:' + (census / f.cap * 100) + '%"></i></div></div></div>'; }); if (!shown) h += '<div class="empty" style="padding:34px;grid-column:1/-1">No homes match</div>'; h += '</div>'; byId('stage').innerHTML = h; wireSlots(); }
+  function renderDay() { var d = dayView, h = '<div class="daygrid">', shown = 0; FAC.forEach(function (f) { if (!homeVisible(f, [d])) return; shown++; var names = A[f.n][d], open = f.slots - names.length, bad = names.some(function (n) { return isClash(n, d) || dirStatus(n) === 'inactive'; }); var cls = bad ? ' cl' : '', st = bad ? 'clash' : (open > 0 ? 'gap' : 'ok'), stl = bad ? 'Check' : (open > 0 ? 'Open' : 'Covered'); h += '<div class="hcard' + cls + '" data-h="' + f.n + '" data-d="' + d + '"><div class="h">' + homeNode(f, d) + '<div><div class="hn">' + esc(f.name) + '</div><div class="hl">LLC-' + f.llc + ' · ' + f.cap + ' beds · needs ' + f.slots + '</div></div><span class="status ' + st + '">' + stl + '</span></div>'; names.forEach(function (n, idx) { var c = isClash(n, d), inactive = dirStatus(n) === 'inactive'; var aid = esc(cardMeta(f, d, idx).id || ''); h += '<div class="crow' + (c || inactive ? ' clash' : '') + '" draggable="true" data-drag="' + esc(n) + '" data-fh="' + f.n + '" data-fd="' + d + '" data-aid="' + aid + '" data-empopen="' + esc(n) + '">' + avatar(n, 28) + '<span>' + esc(n) + '</span><span class="meta">' + (inactive ? 'inactive' : '7a–7p') + '</span><span class="editbtn" data-edit="' + esc(n) + '" data-aid="' + aid + '" title="Change caregiver">✎</span><span class="rmbtn" data-aid="' + aid + '" title="Remove shift">×</span></div>'; if (c) { var o = dayMap(d)[n].filter(function (x) { return x !== f.n; })[0]; h += '<div class="warn" style="margin:-2px 0 6px 6px">⚠ also Home ' + o + '</div>'; } }); h += addAffordances(f, d, names.length, 'dslot'); var census = Math.round(f.cap * 0.85); h += '<div style="margin-top:11px;font-size:10px;color:var(--ink-3);font-weight:600">Census ' + census + '/' + f.cap + '<div class="capbar"><i style="width:' + (census / f.cap * 100) + '%"></i></div></div></div>'; }); if (!shown) h += '<div class="empty" style="padding:34px;grid-column:1/-1">No homes match</div>'; h += '</div>'; byId('stage').innerHTML = h; wireSlots(); }
 
   // Month overview — live per-day coverage for the anchor week's month.
   var monthCache = {};
