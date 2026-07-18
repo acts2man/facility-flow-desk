@@ -17,7 +17,7 @@
 // This never touches the staff directory.
 // ============================================================================
 import { supabase } from '@/lib/supabaseClient';
-import base44 from '@/api/base44Client';
+import { base44 } from '@/api/base44Client';
 
 // UI-only "#NN " prefix is stripped for display (CLAUDE.md rule 8).
 const stripHash = (name) => (name || '').replace(/^#\d+\s*/, '').trim();
