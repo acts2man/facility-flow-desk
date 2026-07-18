@@ -178,10 +178,42 @@ export async function getWeekTimeOff(startISO, endISO) {
   return fetchAll(() =>
     supabase
       .from('time_off')
-      .select('staff_id,scope,reason,starts_on,ends_on,note')
+      .select('id,staff_id,scope,reason,starts_on,ends_on,note')
       .lte('starts_on', endISO)
       .or(`ends_on.is.null,ends_on.gte.${startISO}`)
   );
+}
+
+// Persist a time-off block. Requires a linked staff_id — unlinked spreadsheet
+// names cannot be marked off in the database (there's no FK target). Returns
+// the created row(s). `scope` mirrors the drawer UI vocabulary.
+export async function createTimeOff({ staff_id, scope, reason, starts_on, ends_on, note }) {
+  if (!staff_id) throw new Error('Cannot save time-off for an unlinked spreadsheet name — link the name to a staff member first.');
+  const row = {
+    staff_id,
+    scope: scope || 'range',
+    reason: reason || null,
+    starts_on,
+    ends_on: ends_on || null,
+    note: note || null,
+  };
+  const { data, error } = await supabase.from('time_off').insert(row).select().single();
+  if (error) throw error;
+  return data;
+}
+
+// Delete every time-off row for `staff_id` that overlaps [startISO, endISO].
+// Used by the drawer's "Clear" affordance to reset time-off for the week.
+export async function clearTimeOffInRange(staff_id, startISO, endISO) {
+  if (!staff_id) return true;
+  const { error } = await supabase
+    .from('time_off')
+    .delete()
+    .eq('staff_id', staff_id)
+    .lte('starts_on', endISO)
+    .or(`ends_on.is.null,ends_on.gte.${startISO}`);
+  if (error) throw error;
+  return true;
 }
 
 // Re-point one spreadsheet name (source_name) to a staff member (or unlink when
