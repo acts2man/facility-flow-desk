@@ -168,6 +168,8 @@
 .ssc-sched-v7 .att .go:hover{text-decoration:underline}
 .ssc-sched-v7 .empty{font-size:12px;color:var(--ink-3);text-align:center;padding:16px 6px}
 .ssc-sched-v7 .pool{display:flex;flex-wrap:wrap;gap:8px}
+.ssc-sched-v7 .pool{max-height:280px;overflow-y:auto;padding-right:4px}
+.ssc-sched-v7 #attention{max-height:340px;overflow-y:auto;padding-right:4px}
 .ssc-sched-v7 .pchip{display:flex;align-items:center;gap:8px;background:var(--panel-2);border:1px solid var(--line-2);border-radius:11px;padding:5px 11px 5px 5px;font-size:12px;font-weight:600;cursor:grab;transition:.14s}
 .ssc-sched-v7 .pchip:hover{border-color:var(--teal)}
 .ssc-sched-v7 .pchip:active{cursor:grabbing}
