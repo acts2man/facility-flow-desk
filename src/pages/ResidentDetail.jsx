@@ -35,6 +35,7 @@ import TransportationTab from "@/components/residents/TransportationTab";
 import ResidentAlertsTab from "@/components/residents/ResidentAlertsTab";
 import ResidentBillingAlertBanner from "@/components/residents/ResidentBillingAlertBanner";
 import DischargedResidentBanner from "@/components/residents/DischargedResidentBanner";
+import BedLeasePayoutActiveBadge from "@/components/residents/BedLeasePayoutActiveBadge";
 import DoNotReadmitBanner from "@/components/residents/DoNotReadmitBanner";
 import ActiveHoldBanner from "@/components/billing/ActiveHoldBanner";
 import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicationsTab";
@@ -261,6 +262,10 @@ export default function ResidentDetail() {
       <DoNotReadmitBanner resident={resident} />
 
       <DischargedResidentBanner resident={resident} />
+
+      <div className="mb-4 empty:mb-0">
+        <BedLeasePayoutActiveBadge resident={resident} />
+      </div>
 
       <ActiveHoldBanner
         holdEvent={activeHoldEvent}
