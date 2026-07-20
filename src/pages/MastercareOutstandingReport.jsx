@@ -429,7 +429,8 @@ export default function MastercareOutstandingReport() {
       ? `<li>Collected this week: <b>${formatCurrency(collectedThisWeek)}</b></li>`
       : "";
     return (
-      `<p>Attached is the Sacramento Senior Care MasterCare Outstanding Report (PDF + Excel).</p>` +
+      `<p>Hello,</p>` +
+      `<p>Attached is the MasterCare Outstanding Report (PDF + Excel).</p>` +
       `<ul>` +
       `<li>Report date: <b>${formatDateOnly(exportModel.reportDate)}</b></li>` +
       `<li>Total Owing: <b>${formatCurrency(totalOwing)}</b></li>` +
@@ -439,7 +440,7 @@ export default function MastercareOutstandingReport() {
       `<li>YTD Net: <b>${formatCurrency(exportModel.ytd.net)}</b></li>` +
       collectedRow +
       `</ul>` +
-      `<p>Figures exclude internal LLC/owner detail; invoices are grouped by home and billing entity.</p>`
+      `<p>Thank you,<br>Sacramento Senior Care</p>`
     );
   }, [exportModel, totalOwing, totalPastDue, latestDispatch]);
 
