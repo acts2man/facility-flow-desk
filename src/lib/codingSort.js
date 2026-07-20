@@ -14,3 +14,38 @@ export function byResidentName(a, b) {
   if (cmp !== 0) return cmp;
   return (a.first_name || "").toLowerCase().localeCompare((b.first_name || "").toLowerCase());
 }
+
+/**
+ * Staff sort by last name, then first name — same rule as residents. Uses the
+ * last_name field when present; otherwise derives the last name as the final
+ * whitespace-delimited token of the full/display name.
+ */
+export function byStaffName(a, b) {
+  const lastKey = (s) => {
+    if (s.last_name) return s.last_name.trim().toLowerCase();
+    const full = (s.full_name || s.display_name || `${s.first_name || ""} ${s.last_name || ""}`).trim();
+    const parts = full.split(/\s+/).filter(Boolean);
+    return (parts[parts.length - 1] || "").toLowerCase();
+  };
+  const cmp = lastKey(a).localeCompare(lastKey(b));
+  if (cmp !== 0) return cmp;
+  return (a.first_name || "").toLowerCase().localeCompare((b.first_name || "").toLowerCase());
+}
+
+/**
+ * Facility sort in natural numeric order (#2, #16, #17 … not string order).
+ * Prefers an explicit numeric facility/home number when both records expose a
+ * parseable one; otherwise natural-sorts the display label so the embedded
+ * "#NN" still orders numerically.
+ */
+export function byFacilityOrder(a, b) {
+  const num = (f) => {
+    const raw = f.facility_number ?? f.home_number;
+    const n = parseInt(String(raw ?? "").replace(/[^\d]/g, ""), 10);
+    return Number.isFinite(n) ? n : null;
+  };
+  const na = num(a);
+  const nb = num(b);
+  if (na !== null && nb !== null) return na - nb;
+  return (a.name || "").localeCompare(b.name || "", undefined, { numeric: true, sensitivity: "base" });
+}
