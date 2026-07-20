@@ -67,6 +67,15 @@ export async function markDepositReconciled(depositId, user) {
  *   the column NULL, the ordinary single-payment case).
  * @param {string}   [args.groupAuditNote]  Optional sentence appended to each
  *   payment's billing-audit note (e.g. the PNI-portion note).
+ * @param {boolean}  [args.cashNotDeposited=false]  When true, every payment row
+ *   is stamped cash_not_deposited=true (+ cash_taken_by / cash_disposition) and
+ *   a "CASH NOT DEPOSITED — …" stamp is prepended to its notes. Such a payment
+ *   still settles its invoice exactly like any other, but is EXCLUDED from bank
+ *   reconciliation / deposit matching (it will never appear as a bank deposit).
+ * @param {string}   [args.cashTakenBy]      Who physically took/cashed the cash.
+ * @param {string}   [args.cashDisposition]  'owner_draw' | '1099'.
+ * @param {Object<string,string>} [args.facilityNameById]  facility_id → clean
+ *   home name, used only to render the "Home {facility}" part of the cash stamp.
  *
  * @returns {Promise<{payments: Array, residentIds: string[], reconciled: boolean}>}
  *   payments: [{ id, invoice, resident_id, amount }]; residentIds: distinct
@@ -84,6 +93,10 @@ export async function applyDepositAcrossInvoices({
   reconcileDeposit = true,
   checkGroupId = null,
   groupAuditNote = "",
+  cashNotDeposited = false,
+  cashTakenBy = null,
+  cashDisposition = null,
+  facilityNameById = {},
 }) {
   const activeLines = (lines || []).filter(l => l && l.invoice && Number(l.amount) > 0);
   const total = activeLines.length;
@@ -92,6 +105,20 @@ export async function applyDepositAcrossInvoices({
 
   for (let i = 0; i < activeLines.length; i++) {
     const { invoice, amount } = activeLines[i];
+
+    // Cash — not deposited: prepend the audit stamp to the user's notes (only if
+    // not already present — keeps a re-post idempotent). The facility comes from
+    // THIS line's invoice so a split across homes stamps each row correctly.
+    let userNotes = notes || "";
+    if (cashNotDeposited && !/CASH NOT DEPOSITED/i.test(userNotes)) {
+      const facName = facilityNameById[invoice.facility_id] || invoice.facility_id || "—";
+      const dispLabel = cashDisposition === "owner_draw" ? "owner draw" : "1099";
+      const stamp = `CASH NOT DEPOSITED — cashed by ${cashTakenBy || "unknown"} — ${dispLabel} — Home ${facName} — ${paymentDate}`;
+      userNotes = userNotes ? `${stamp} — ${userNotes}` : stamp;
+    }
+    const rowNotes = total > 1
+      ? `Split payment ${i + 1} of ${total}${userNotes ? ` — ${userNotes}` : ""}${reference ? ` (Ref: ${reference})` : ""}`
+      : (userNotes || undefined);
 
     const payment = await base44.entities.AccountingPayment.create({
       llc_id: invoice.llc_id,
@@ -111,9 +138,15 @@ export async function applyDepositAcrossInvoices({
       method,
       reference_number: reference || undefined,
       status: "completed",
-      notes: total > 1
-        ? `Split payment ${i + 1} of ${total}${notes ? ` — ${notes}` : ""}${reference ? ` (Ref: ${reference})` : ""}`
-        : notes || undefined,
+      notes: rowNotes,
+      // Cash-not-deposited flag + disposition. Only written when the flag is on,
+      // so ordinary deposited payments are byte-identical to before (the column
+      // defaults to false in the DB).
+      ...(cashNotDeposited ? {
+        cash_not_deposited: true,
+        cash_taken_by: cashTakenBy || undefined,
+        cash_disposition: cashDisposition || undefined,
+      } : {}),
       posted_by_email: user?.email,
       attachment_urls: attachmentUrls.length > 0 ? attachmentUrls : undefined,
     });

@@ -23,7 +23,7 @@ begin
     if v_cands = 1 then
       select p.id into v_pay
       from accounting_payment p
-      where coalesce(p.is_soft_deleted,false)=false and coalesce(p.status,'completed')='completed'
+      where coalesce(p.is_soft_deleted,false)=false and coalesce(p.cash_not_deposited,false)=false and coalesce(p.status,'completed')='completed'
         and not exists (select 1 from bank_payment_match m where m.payment_id = p.id)
         and abs(p.amount - t.amount) < 0.005
         and p.payment_date between t.transaction_date - p_date_window and t.transaction_date + p_date_window

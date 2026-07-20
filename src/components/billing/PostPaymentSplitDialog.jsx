@@ -12,6 +12,8 @@ import { useToast } from "@/components/ui/use-toast";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { syncCollectionBalanceFromInvoices } from "@/lib/syncCollectionBalanceFromInvoices";
 import { applyDepositAcrossInvoices, markDepositReconciled } from "@/lib/applyDepositAcrossInvoices";
+import { formatFacilityDisplayName } from "@/lib/facilityNames";
+import { CASHED_BY_OPTIONS } from "@/lib/cashNotDeposited";
 import {
   computeSectionSplit,
   computeCheckReconciliation,
@@ -146,6 +148,12 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   // Manual only: per-LLC Reference / Check Number (keyed by llc_id). Empty → falls
   // back to the top-level referenceNumber on save.
   const [sectionRefs, setSectionRefs] = useState({});
+  // Manual only: "Cash — not deposited" — the check was cashed and the cash kept
+  // (owner draw / 1099). It still settles the invoice(s) but never hits the bank,
+  // so it is excluded from deposit matching. Mutually exclusive with PNI carves.
+  const [cashNotDeposited, setCashNotDeposited] = useState(false);
+  const [cashedByChoice, setCashedByChoice] = useState(""); // "mark" | "javier" | "other"
+  const [cashedByOther, setCashedByOther] = useState("");
 
   // ── Resident SECTIONS ──────────────────────────────────────────────────────
   // { residentId, resident, subtotal(str), allocations {invoiceId: str}, pniEnabled, pniAmount(str) }
@@ -184,6 +192,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     setLlcId("");
     setBankAccountId("");
     setSectionRefs({});
+    setCashNotDeposited(false);
+    setCashedByChoice("");
+    setCashedByOther("");
     setShowPaid(false);
     setPickerOpen(false);
     setPickerQuery("");
@@ -526,6 +537,32 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     return !t || !t.resolved || !t.hasBank;
   });
 
+  // ── Cash — not deposited (manual only) ──────────────────────────────────────
+  // Header-level flag on the whole cashed check. It is mutually exclusive with
+  // PNI carves (a check can't be both a PNI deposit and cash-never-deposited).
+  const anyPniEnabled = sections.some(s => s.pniEnabled);
+  const cashedByOpt = CASHED_BY_OPTIONS.find(o => o.value === cashedByChoice) || null;
+  const cashDisposition = cashNotDeposited ? (cashedByOpt?.disposition || null) : null;
+  const cashTakenBy = cashNotDeposited
+    ? (cashedByChoice === "other" ? (cashedByOther.trim() || null) : (cashedByOpt?.name || null))
+    : null;
+  // Valid when off, or when a cashed-by is chosen (and "Other" carries a name).
+  const cashSelectionValid =
+    !cashNotDeposited ||
+    (!!cashedByChoice &&
+      (cashedByChoice !== "other" || cashedByOther.trim().length > 0) &&
+      !!cashTakenBy);
+
+  // facility_id → clean home name, for the "Home {facility}" part of the notes
+  // stamp written by applyDepositAcrossInvoices (strips the UI-only #NN prefix).
+  const cashFacilityNameById = useMemo(() => {
+    const m = {};
+    for (const [id, f] of Object.entries(facilityMap || {})) {
+      m[id] = formatFacilityDisplayName(f?.name || "") || (f?.name || id);
+    }
+    return m;
+  }, [facilityMap]);
+
   const manualCanSubmit =
     !isDepositMatch &&
     manualGrandTotal > 0 &&
@@ -535,7 +572,8 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     !manualHasAllocErrors &&
     !manualUnroutable &&
     !manualPniInvalid &&
-    !manualPniUnrouted;
+    !manualPniUnrouted &&
+    cashSelectionValid;
 
   // ── Section mutators ────────────────────────────────────────────────────────
   const updateSection = (rid, patch) => {
@@ -776,10 +814,14 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
         ? `Check includes ${totalPniRows} PNI deposit${totalPniRows === 1 ? "" : "s"}${checkGroupId ? ` (group ${checkGroupId})` : ""}.`
         : "";
 
+      const cashAuditNote = cashNotDeposited
+        ? `CASH NOT DEPOSITED — cashed by ${cashTakenBy || "unknown"} (${cashDisposition === "owner_draw" ? "owner draw" : "1099"}); excluded from bank reconciliation.`
+        : "";
+
       // One deposit per LLC bucket → its own reference / check number.
       for (const { bucket, lines } of bucketPlans) {
         const bucketRef = (sectionRefs[bucket.llcId] || "").trim() || referenceNumber;
-        const groupAuditNote = [multiNote, pniGroupNote].filter(Boolean).join(" ");
+        const groupAuditNote = [multiNote, pniGroupNote, cashAuditNote].filter(Boolean).join(" ");
 
         const { payments: createdRows } = await applyDepositAcrossInvoices({
           deposit: null,
@@ -793,6 +835,10 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
           reconcileDeposit: false,
           checkGroupId,
           groupAuditNote,
+          cashNotDeposited,
+          cashTakenBy,
+          cashDisposition,
+          facilityNameById: cashFacilityNameById,
         });
         for (const r of createdRows) createdPayments.push({ id: r.id, invoice: r.invoice });
 
@@ -1069,10 +1115,11 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     const acctLabel = t.llcId ? (bankAccountsByLlc[t.llcId] || []).map(bankAccountLabel).join(", ") : "";
     const emphasize = sec.pniEnabled && t.ambiguous;
     return (
-      <div key={`pni-${rid}`} className={`rounded-lg border p-3 ${emphasize ? "border-amber-300 bg-amber-50/40" : "border-indigo-200 bg-indigo-50/40"}`}>
-        <label className="flex items-start gap-2.5 cursor-pointer">
+      <div key={`pni-${rid}`} className={`rounded-lg border p-3 ${emphasize ? "border-amber-300 bg-amber-50/40" : "border-indigo-200 bg-indigo-50/40"} ${cashNotDeposited ? "opacity-60" : ""}`}>
+        <label className={`flex items-start gap-2.5 ${cashNotDeposited ? "cursor-not-allowed" : "cursor-pointer"}`}>
           <Checkbox
             checked={sec.pniEnabled}
+            disabled={cashNotDeposited}
             onCheckedChange={(v) => updateSection(rid, { pniEnabled: !!v, ...(v ? {} : { pniAmount: "" }) })}
             className="mt-0.5"
           />
@@ -1367,6 +1414,88 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                 <Label>Notes</Label>
                 <Textarea value={notes} onChange={e => setNotes(e.target.value)} placeholder="Optional notes..." className="mt-1.5 h-16" />
               </div>
+
+              {/* Cash — not deposited (manual only). Mirrors the PNI checkbox
+                  block for UX consistency; mutually exclusive with PNI carves. */}
+              {!isDepositMatch && (
+                <div className="col-span-2">
+                  <div className={`rounded-lg border p-3 ${cashNotDeposited ? "border-rose-300 bg-rose-50/50" : "border-slate-200 bg-slate-50/40"} ${anyPniEnabled ? "opacity-60" : ""}`}>
+                    <label className={`flex items-start gap-2.5 ${anyPniEnabled ? "cursor-not-allowed" : "cursor-pointer"}`}>
+                      <Checkbox
+                        checked={cashNotDeposited}
+                        disabled={anyPniEnabled}
+                        onCheckedChange={(v) => {
+                          setCashNotDeposited(!!v);
+                          if (v) {
+                            // Keep method = cash for a cashed check unless the
+                            // user already chose one (spec: "keep method = cash").
+                            if (!method) setMethod("cash");
+                          } else {
+                            setCashedByChoice("");
+                            setCashedByOther("");
+                          }
+                        }}
+                        className="mt-0.5"
+                      />
+                      <span className="text-sm">
+                        <span className="font-medium flex items-center gap-1.5">
+                          <Wallet className="w-3.5 h-3.5 text-rose-600" />
+                          Cash — not deposited
+                        </span>
+                        <span className="text-xs text-muted-foreground">
+                          The check was cashed and the cash kept — it settles the invoice(s) but never hits the bank, so it is excluded from deposit matching and tracked for owner-draw vs 1099.
+                        </span>
+                      </span>
+                    </label>
+
+                    {anyPniEnabled && (
+                      <p className="text-[11px] text-amber-700 mt-2">
+                        Turn off the PNI deposit above to use this — a check can't be both a PNI carve and cash-not-deposited.
+                      </p>
+                    )}
+
+                    {cashNotDeposited && (
+                      <div className="mt-3 space-y-2">
+                        <div>
+                          <Label className="text-xs">Cashed by *</Label>
+                          <Select value={cashedByChoice} onValueChange={setCashedByChoice}>
+                            <SelectTrigger className="mt-1.5 h-8 text-sm">
+                              <SelectValue placeholder="Who took the cash…" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {CASHED_BY_OPTIONS.map(o => (
+                                <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        {cashedByChoice === "other" && (
+                          <div>
+                            <Label className="text-xs">Name *</Label>
+                            <Input
+                              value={cashedByOther}
+                              onChange={e => setCashedByOther(e.target.value)}
+                              placeholder="Who physically took the cash…"
+                              className="mt-1.5 h-8 text-sm"
+                            />
+                          </div>
+                        )}
+                        {cashDisposition && (
+                          <p className="text-[11px] text-muted-foreground">
+                            Disposition: <span className="font-medium">{cashDisposition === "owner_draw" ? "Owner Draw" : "1099"}</span>
+                            {" · "}Excluded from bank reconciliation; still counts as income on the home's P&amp;L.
+                          </p>
+                        )}
+                        {!cashSelectionValid && (
+                          <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-1.5">
+                            ✗ Choose who cashed the payment{cashedByChoice === "other" ? " and enter their name" : ""}.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Proof of Payment Attachments */}
               <div className="col-span-2">

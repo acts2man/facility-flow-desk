@@ -15,6 +15,7 @@ begin
          abs(p.payment_date - t.transaction_date) as date_diff
   from accounting_payment p
   where coalesce(p.is_soft_deleted,false) = false
+    and coalesce(p.cash_not_deposited,false) = false
     and coalesce(p.status,'completed') = 'completed'
     and not exists (select 1 from bank_payment_match m where m.payment_id = p.id)
     and p.payment_date between t.transaction_date - p_date_window and t.transaction_date + p_date_window

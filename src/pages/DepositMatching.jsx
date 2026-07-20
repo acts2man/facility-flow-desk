@@ -305,10 +305,15 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
   // Unlinked, non-soft-deleted payments are one half of the candidate pool.
   // Scope to the deposit's LLC by default (clearable via the All-LLCs toggle).
   // bank_transaction_id: null -> PostgREST `.is(col, null)` in the entity adapter.
+  // cash_not_deposited: false excludes cash-never-deposited payments — they
+  // settle the invoice but will never appear as a bank deposit, so they must
+  // never be offered as a deposit-match candidate. (Column is NOT NULL DEFAULT
+  // false, so an equality filter is safe; the `cards` re-filter below catches any
+  // legacy NULL rows too.)
   const { data: payments = [], isLoading: loadingPayments } = useQuery({
     queryKey: ["reconcile-candidates", deposit?.id, scopedLlcId || "all"],
     queryFn: () => base44.entities.AccountingPayment.filter(
-      { bank_transaction_id: null, ...(scopedLlcId ? { llc_id: scopedLlcId } : {}) },
+      { bank_transaction_id: null, cash_not_deposited: false, ...(scopedLlcId ? { llc_id: scopedLlcId } : {}) },
       "-payment_date",
       1000,
     ),
@@ -348,9 +353,11 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
   // Assemble both candidate lists into selectable CARDS: rows sharing a
   // check_group_id collapse into one group card totalling every member (payments
   // + PNI); ungrouped rows render individually. Defensive re-filter mirrors the
-  // query guards (payment not soft-deleted; PNI not written off).
+  // query guards (payment not soft-deleted and not cash-not-deposited; PNI not
+  // written off). `!p.cash_not_deposited` also catches any legacy NULL rows the
+  // equality filter would miss.
   const cards = useMemo(() => {
-    const visiblePayments = (payments || []).filter(p => !p.is_soft_deleted);
+    const visiblePayments = (payments || []).filter(p => !p.is_soft_deleted && !p.cash_not_deposited);
     const livePni = (pniRows || []).filter(t => !t.written_off_at);
     return buildReconcileCards({ payments: visiblePayments, pniTransactions: livePni });
   }, [payments, pniRows]);
