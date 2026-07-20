@@ -16,10 +16,25 @@ import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import EditCodingModal from "@/components/transactions/EditCodingModal";
-import { accountTypeOf } from "@/lib/financeUtils";
+import { accountTypeOf, isDepositTransaction } from "@/lib/financeUtils";
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+// Money-flow magnitude signed by DIRECTION, not by category type. A credit
+// (deposit / money in) is an inflow (+); a debit (payment / money out) is an
+// outflow (−). This is the same convention the Profitability report uses via
+// isDepositTransaction, so the two screens agree. Display only — never written
+// back; the stored amount is untouched.
+function signedAmount(t) {
+  const mag = Math.abs(t?.amount || 0);
+  return isDepositTransaction(t) ? mag : -mag;
+}
+
+// Signed currency string, e.g. "+$455.52" / "-$455.52".
+function fmtSigned(n) {
+  return (n < 0 ? "-" : "+") + fmt(n);
 }
 
 // Generate list of months from past 24 months
@@ -125,8 +140,11 @@ export default function CodedTransactions() {
     return true;
   }), [transactions, facilityFilter, monthFilter, vendorSearch]);
 
+  // Net signed total: outflows (debits) subtract, inflows (deposits/credits)
+  // add, so a refund coded to a contra-revenue account reduces the total rather
+  // than inflating it. Mirrors the per-row sign.
   const totalFiltered = useMemo(() =>
-    filtered.reduce((sum, t) => sum + Math.abs(t.amount || 0), 0),
+    filtered.reduce((sum, t) => sum + signedAmount(t), 0),
     [filtered]
   );
 
@@ -193,7 +211,7 @@ export default function CodedTransactions() {
     <div>
       <PageHeader
         title="Coded Transactions"
-        description={`${filtered.length} transactions · Total: ${fmt(totalFiltered)}`}
+        description={`${filtered.length} transactions · Net Total: ${fmtSigned(totalFiltered)}`}
       />
 
       <div className="flex flex-wrap gap-3 mb-4">
@@ -253,7 +271,14 @@ export default function CodedTransactions() {
                 {filtered.map(t => {
                   const facilityLabel = facilityLabelByTx.get(t.id) || null;
                   const acctType = accountTypeByTx.get(t.id) || null;
-                  const isIncome = acctType === "income";
+                  // Sign strictly by direction: a deposit (credit) is money in,
+                  // a debit is money out — regardless of the coded category type.
+                  const isInflow = isDepositTransaction(t);
+                  const signed = signedAmount(t);
+                  // A money-OUT (debit) coded to a contra-revenue/refund account
+                  // (income category — only reachable when allow_refund_coding is
+                  // set, e.g. 970) is a REFUND we paid out, not incoming revenue.
+                  const isRefund = !isInflow && acctType === "income";
                   return (
                     <TableRow key={t.id}>
                       <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
@@ -266,11 +291,13 @@ export default function CodedTransactions() {
                           : <span className="text-xs text-muted-foreground italic">Not set</span>
                         }
                       </TableCell>
-                      <TableCell className={`text-right font-semibold text-sm ${isIncome ? "text-emerald-600" : ""}`}>
-                        {isIncome ? "+" : ""}{fmt(t.amount)}
+                      <TableCell className={`text-right font-semibold text-sm ${isInflow ? "text-emerald-600" : "text-red-600"}`}>
+                        {fmtSigned(signed)}
                       </TableCell>
                       <TableCell>
-                        {acctType === "income" ? (
+                        {isRefund ? (
+                          <Badge className="bg-amber-100 text-amber-700 text-xs">Refund</Badge>
+                        ) : acctType === "income" ? (
                           <Badge className="bg-emerald-100 text-emerald-700 text-xs">Income</Badge>
                         ) : acctType === "non_expense" ? (
                           <Badge className="bg-gray-100 text-gray-600 text-xs">Non-Expense</Badge>
