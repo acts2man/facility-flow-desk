@@ -35,7 +35,8 @@ begin
          count(*) filter (where coalesce(ec.account_type,
                    case left(ec.code,1) when '6' then 'income'
                                         when '9' then 'non_expense'
-                                        else 'expense' end) = 'income')
+                                        else 'expense' end) = 'income'
+                   and coalesce(ec.allow_refund_coding, false) = false)
     into v_alloc_count, v_sum, v_missing_cat, v_income_count
     from transaction_allocation a
     left join expense_category ec on ec.id = a.expense_category_id
