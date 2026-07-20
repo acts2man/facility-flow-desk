@@ -66,6 +66,11 @@ begin
       if coalesce(v_pay.is_soft_deleted, false) = true then
         return jsonb_build_object('ok', false, 'error', 'payment is deleted: ' || pid);
       end if;
+      -- A cash-not-deposited payment settled its invoice but will never appear as
+      -- a bank deposit, so it must never be reconciled against one.
+      if coalesce(v_pay.cash_not_deposited, false) = true then
+        return jsonb_build_object('ok', false, 'error', 'payment is cash-not-deposited (never deposited): ' || pid);
+      end if;
       v_pay_total := v_pay_total + coalesce(v_pay.amount, 0);
       v_pay_count := v_pay_count + 1;
     end loop;
