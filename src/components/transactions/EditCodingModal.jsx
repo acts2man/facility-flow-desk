@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
-import { byResidentName } from "@/lib/codingSort";
+import { byResidentName, byStaffName, byFacilityOrder } from "@/lib/codingSort";
 import { isGiftCard1099Category, giftCardRowMissingWorker, allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
 
 function fmt(n) {
@@ -44,11 +44,9 @@ function AllocationRow({ alloc, categories, facilities, residents, staff, onChan
   const selectedCategory = categories.find(c => c.id === alloc.expense_category_id);
   const needsWorker = isGiftCard1099Category(selectedCategory);
   const workerMissing = giftCardRowMissingWorker(categories, alloc);
-  const sortedFacilities = [...facilities].sort((a, b) => a.name.localeCompare(b.name));
+  const sortedFacilities = [...facilities].sort(byFacilityOrder);
   const sortedResidents = [...residents].sort(byResidentName);
-  const sortedStaff = [...staff].filter(s => s.status === "active").sort((a, b) =>
-    (a.full_name || `${a.first_name} ${a.last_name}`).localeCompare(b.full_name || `${b.first_name} ${b.last_name}`)
-  );
+  const sortedStaff = [...staff].filter(s => s.status === "active").sort(byStaffName);
   // expense_category is GLOBAL (column is `active`, not `status`); the fetch
   // already returns active rows ordered by code. Dedupe + keep numeric order.
   const dedupedCategories = useMemo(() => {
