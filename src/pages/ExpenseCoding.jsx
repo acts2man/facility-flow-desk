@@ -378,7 +378,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, on
       toast({ title: "Transaction coded successfully" });
       
       // Check if vendor rule exists
-      const existingRule = vendorRules.some(r => r.vendor_name.toLowerCase() === vendorName.toLowerCase());
+      const existingRule = vendorRules.some(r => (r.vendor_name || "").toLowerCase() === (vendorName || "").toLowerCase());
       
       if (!existingRule && vendorName && allocations[0]?.expense_category_id) {
         setRuleVendor(vendorName);
