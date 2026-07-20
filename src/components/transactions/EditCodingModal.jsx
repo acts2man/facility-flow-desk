@@ -20,6 +20,12 @@ function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+// Optional UUID columns (facility_id, expense_category_id, resident_id,
+// staff_id) reject "" — Postgres raises "invalid input syntax for type uuid".
+// Unselected / "None" pickers hold "" or null; normalize both to a real NULL
+// before the row hits Supabase.
+const toUuidOrNull = (v) => (v == null || String(v).trim() === "" ? null : v);
+
 function NotesDialog({ isOpen, notes, onClose, onSave }) {
   const [value, setValue] = useState(notes || "");
   useEffect(() => { setValue(notes || ""); }, [notes, isOpen]);
@@ -220,7 +226,15 @@ export default function EditCodingModal({ transaction, categories, facilities, r
       await Promise.all(existingAllocations.map(a => base44.entities.TransactionAllocation.delete(a.id)));
       for (const alloc of allocations) {
         const { _existingId, ...data } = alloc;
-        await base44.entities.TransactionAllocation.create({ ...data, bank_transaction_id: transaction.id });
+        await base44.entities.TransactionAllocation.create({
+          ...data,
+          // Coerce any unselected/"None" optional UUID to NULL, never "".
+          facility_id: toUuidOrNull(data.facility_id),
+          expense_category_id: toUuidOrNull(data.expense_category_id),
+          resident_id: toUuidOrNull(data.resident_id),
+          staff_id: toUuidOrNull(data.staff_id),
+          bank_transaction_id: transaction.id,
+        });
       }
 
       // Server validates sum + cross-LLC, then flips status='coded'.

@@ -21,6 +21,10 @@ import CameraCapture from "@/components/billing/CameraCapture";
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 
+// Optional UUID columns reject "" — Postgres raises "invalid input syntax for
+// type uuid". Normalize "" / null to a real NULL before the row hits Supabase.
+const toUuidOrNull = (v) => (v == null || String(v).trim() === "" ? null : v);
+
 export default function CodeTransactionSheet({ open, onOpenChange, transaction }) {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -111,8 +115,8 @@ export default function CodeTransactionSheet({ open, onOpenChange, transaction }
       }
       await base44.entities.TransactionAllocation.create({
         bank_transaction_id: transaction.id,
-        facility_id: facilityId,
-        expense_category_id: categoryId,
+        facility_id: toUuidOrNull(facilityId),
+        expense_category_id: toUuidOrNull(categoryId),
         amount: Math.abs(Number(transaction.amount) || 0),
         notes: notes || undefined,
       });
