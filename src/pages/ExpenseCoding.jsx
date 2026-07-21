@@ -443,6 +443,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, on
                   setPayeeVendorId(payee_vendor_id);
                   setVendorName(vendor_name);
                 }}
+                hideContractors
                 buttonClassName="h-8"
                 placeholder="Search or add a vendor…"
               />

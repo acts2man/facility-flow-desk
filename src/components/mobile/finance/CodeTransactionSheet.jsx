@@ -223,6 +223,7 @@ export default function CodeTransactionSheet({ open, onOpenChange, transaction }
                       setPayeeVendorId(payee_vendor_id);
                       setVendorName(vendor_name);
                     }}
+                    hideContractors
                     buttonClassName="h-11"
                     placeholder="Search or add a vendor…"
                   />

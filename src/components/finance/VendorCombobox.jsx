@@ -47,6 +47,12 @@ function haystack(v) {
  *  - vendorId:   currently-linked vendor id (bank_transaction.payee_vendor_id), or null
  *  - vendorName: current free-text / display name (bank_transaction.vendor_name)
  *  - onSelect:   ({ payee_vendor_id, vendor_name }) => void — called on pick or create
+ *  - hideContractors: when true (default), 1099 contractors (payee_type ===
+ *      "1099_contractor") are excluded from the selectable list. In expense
+ *      coding, contractors/caregivers are chosen via the Staff/Contractor field,
+ *      not as AP vendors, so ~200 of them just clutter this picker. Real
+ *      companies (vendor_corporate, other, and null/untyped rows) are kept.
+ *      Pass false to show every active vendor (e.g. a general AP context).
  *  - disabled, className, inputClassName, buttonClassName, placeholder
  */
 export default function VendorCombobox({
@@ -54,6 +60,7 @@ export default function VendorCombobox({
   vendorName,
   onSelect,
   disabled,
+  hideContractors = true,
   className = "",
   buttonClassName = "",
   placeholder = "Search or add a vendor…",
@@ -85,13 +92,26 @@ export default function VendorCombobox({
     return () => document.removeEventListener("mousedown", handler);
   }, []);
 
+  // `selected` resolves against the FULL fetched list, not the filtered one, so
+  // a legacy transaction already linked to a now-hidden contractor still renders
+  // that vendor's clean name on the trigger instead of blanking out.
   const selected = vendorId ? vendors.find((v) => v.id === vendorId) : null;
   const q = query.trim().toLowerCase();
 
+  // The list the user can pick from. Contractors are hidden by default (they're
+  // selected via the Staff/Contractor field in coding, not as AP vendors).
+  const selectableVendors = useMemo(
+    () =>
+      hideContractors
+        ? vendors.filter((v) => v.payee_type !== "1099_contractor")
+        : vendors,
+    [vendors, hideContractors],
+  );
+
   const filtered = useMemo(() => {
-    if (!q) return vendors.slice(0, 50);
-    return vendors.filter((v) => haystack(v).includes(q)).slice(0, 50);
-  }, [vendors, q]);
+    if (!q) return selectableVendors.slice(0, 50);
+    return selectableVendors.filter((v) => haystack(v).includes(q)).slice(0, 50);
+  }, [selectableVendors, q]);
 
   // Offer "+ Add" only when the typed text doesn't already exist as a vendor
   // name (any searchable field, case-insensitive).
