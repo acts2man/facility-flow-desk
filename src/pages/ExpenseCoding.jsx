@@ -17,6 +17,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
+import VendorCombobox from "@/components/finance/VendorCombobox";
 import { byResidentName, byStaffName, byFacilityOrder } from "@/lib/codingSort";
 import { llcDisplayName } from "@/lib/llcDisplayNames";
 import { isDepositTransaction } from "@/lib/financeUtils";
@@ -230,6 +231,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, on
   const { toast } = useToast();
   const fileRef = useRef(null);
   const [vendorName, setVendorName] = useState(transaction.vendor_name || "");
+  const [payeeVendorId, setPayeeVendorId] = useState(transaction.payee_vendor_id || null);
   const [receiptUrl, setReceiptUrl] = useState(transaction.receipt_url || "");
   const [uploadingReceipt, setUploadingReceipt] = useState(false);
   
@@ -339,6 +341,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, on
       // authority on whether a transaction becomes 'coded'.
       await base44.entities.BankTransaction.update(transaction.id, {
         vendor_name: vendorName,
+        payee_vendor_id: payeeVendorId || null,
         receipt_url: receiptUrl || null,
       });
 
@@ -421,8 +424,17 @@ function CodingModal({ transaction, categories, facilities, residents, staff, on
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <Label className="text-xs mb-1 block">Vendor Name (normalized)</Label>
-              <Input className="h-8 text-sm" value={vendorName} onChange={e => setVendorName(e.target.value)} placeholder="e.g. Costco, PG&E" />
+              <Label className="text-xs mb-1 block">Vendor</Label>
+              <VendorCombobox
+                vendorId={payeeVendorId}
+                vendorName={vendorName}
+                onSelect={({ payee_vendor_id, vendor_name }) => {
+                  setPayeeVendorId(payee_vendor_id);
+                  setVendorName(vendor_name);
+                }}
+                buttonClassName="h-8"
+                placeholder="Search or add a vendor…"
+              />
             </div>
             <div>
               <Label className="text-xs mb-1 block">Receipt</Label>

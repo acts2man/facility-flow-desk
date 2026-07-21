@@ -8,6 +8,7 @@ import { BUCKETS } from "@/lib/supabaseStorageClient";
 import MobileBottomSheet from "@/components/mobile/MobileBottomSheet";
 import { useToast } from "@/components/ui/use-toast";
 import CameraCapture from "@/components/billing/CameraCapture";
+import VendorCombobox from "@/components/finance/VendorCombobox";
 
 // Bottom sheet that codes a single BankTransaction with a single facility +
 // expense-category allocation (full amount). Mirrors the
@@ -31,6 +32,7 @@ export default function CodeTransactionSheet({ open, onOpenChange, transaction }
   const [facilityId, setFacilityId] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [vendorName, setVendorName] = useState("");
+  const [payeeVendorId, setPayeeVendorId] = useState(null);
   const [notes, setNotes] = useState("");
   const [receiptFile, setReceiptFile] = useState(null);
   const [receiptPreview, setReceiptPreview] = useState(null);
@@ -42,6 +44,7 @@ export default function CodeTransactionSheet({ open, onOpenChange, transaction }
       setFacilityId(transaction.facility_id || "");
       setCategoryId("");
       setVendorName(transaction.vendor_name || transaction.description || "");
+      setPayeeVendorId(transaction.payee_vendor_id || null);
       setNotes("");
       setReceiptFile(null);
       setReceiptPreview(transaction.receipt_url || null);
@@ -125,6 +128,7 @@ export default function CodeTransactionSheet({ open, onOpenChange, transaction }
       // (validateAndCodeTransaction handles the actual status flip + audit.)
       const updates = {};
       if (vendorName && vendorName !== transaction.vendor_name) updates.vendor_name = vendorName;
+      if ((payeeVendorId || null) !== (transaction.payee_vendor_id || null)) updates.payee_vendor_id = payeeVendorId || null;
       if (receiptUrl && receiptUrl !== transaction.receipt_url) updates.receipt_url = receiptUrl;
       if (Object.keys(updates).length > 0) {
         await base44.entities.BankTransaction.update(transaction.id, updates);
@@ -196,11 +200,15 @@ export default function CodeTransactionSheet({ open, onOpenChange, transaction }
                 {/* Vendor */}
                 <div>
                   <p className="text-[11px] uppercase tracking-wider text-muted-foreground mb-1.5">Vendor *</p>
-                  <input
-                    value={vendorName}
-                    onChange={e => setVendorName(e.target.value)}
-                    placeholder="e.g. Costco, Pacific Coast Tire"
-                    className="w-full h-11 rounded-md border border-input bg-transparent px-3 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  <VendorCombobox
+                    vendorId={payeeVendorId}
+                    vendorName={vendorName}
+                    onSelect={({ payee_vendor_id, vendor_name }) => {
+                      setPayeeVendorId(payee_vendor_id);
+                      setVendorName(vendor_name);
+                    }}
+                    buttonClassName="h-11"
+                    placeholder="Search or add a vendor…"
                   />
                 </div>
 
