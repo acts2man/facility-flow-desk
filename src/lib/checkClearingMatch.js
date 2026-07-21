@@ -47,6 +47,26 @@ function daysApart(a, b) {
 }
 
 /**
+ * Signed days from `earlier` to `later` (later - earlier). Positive means
+ * `earlier` really is before `later`. NaN if either date is unparseable.
+ * Used to enforce "the check was written BEFORE the bank cleared it".
+ */
+function daysFrom(earlier, later) {
+  const te = Date.parse(earlier);
+  const tl = Date.parse(later);
+  if (Number.isNaN(te) || Number.isNaN(tl)) return NaN;
+  return (tl - te) / 86400000;
+}
+
+/**
+ * Window (days) for matching a bank CHECK debit to an outstanding register
+ * check during Expense Coding. A check clears AFTER it's written, so we only
+ * accept register entries whose check_date is 0–REGISTER_MATCH_WINDOW_DAYS days
+ * BEFORE the bank transaction date. Single knob for findRegisterMatchesForTransaction.
+ */
+export const REGISTER_MATCH_WINDOW_DAYS = 45;
+
+/**
  * Outflow guard — copied VERBATIM from cardReceiptMatch.js:126.
  *
  * bank_transaction stores outflows as POSITIVE amounts with direction='debit'
@@ -225,6 +245,51 @@ export async function findNullCheckCandidates() {
 }
 
 /**
+ * Find outstanding register checks that could be THIS bank CHECK debit, for the
+ * Expense Coding pre-fill. Unlike findCheckClearingMatches (which joins on
+ * check_number) and findNullCheckCandidates (which scans every pending row),
+ * this answers one question: "for the single transaction the coder just opened,
+ * which written checks match?"
+ *
+ * Match rule (mirrors the null-check matcher, tightened to a directional date
+ * window): status='outstanding', matched_bank_transaction_id IS NULL, same
+ * llc_id, amount equal to the cent, and check_date is 0–windowDays days BEFORE
+ * the bank date (a check clears after it's written). Returns [] for a non-CHECK
+ * description, a missing llc/date, or a read failure — so the modal degrades to
+ * today's from-scratch behavior. Sorted closest-date-first.
+ *
+ * @param {object} transaction - the BankTransaction being coded. Pass a resolved
+ *   `llc_id` (derive from the bank account when the row's own is blank).
+ * @returns {Promise<object[]>} candidate check_register rows, best match first.
+ */
+export async function findRegisterMatchesForTransaction(transaction, opts = {}) {
+  const { windowDays = REGISTER_MATCH_WINDOW_DAYS } = opts;
+  if (!transaction || !/check/i.test(transaction.description || "")) return [];
+
+  const llcId = transaction.llc_id;
+  const txDate = transaction.transaction_date;
+  if (!llcId || !txDate) return [];
+  const amt = amountKey(transaction.amount);
+
+  const outstanding = await base44.entities.CheckRegister
+    .filter(
+      { status: "outstanding", matched_bank_transaction_id: null, llc_id: llcId },
+      "-check_date",
+      5000,
+    )
+    .catch(() => []);
+
+  return (outstanding || [])
+    .filter((c) => {
+      if (!c || amountKey(c.amount) !== amt) return false;
+      const diff = daysFrom(c.check_date, txDate);
+      return Number.isFinite(diff) && diff >= 0 && diff <= windowDays;
+    })
+    // Closest check_date to the bank date first — the most likely pairing.
+    .sort((a, b) => daysFrom(a.check_date, txDate) - daysFrom(b.check_date, txDate));
+}
+
+/**
  * Pair a null-check# bank debit to a chosen outstanding check: STAMP the number
  * onto the bank row, then run the existing status-only clear.
  *
@@ -265,9 +330,19 @@ export async function stampAndClear(bankRowId, entryId, chosenNumber) {
  * debit's vendor_id as a payee HINT for later expense coding — never overwriting
  * an existing vendor, and never touching status/reconciled/allocations.
  *
+ * @param {string} entryId - check_register row id.
+ * @param {string} txId - bank_transaction id this check cleared against.
+ * @param {object} [opts]
+ * @param {string} [opts.matchedBy="manual"] - provenance stamp for check_register.matched_by.
+ *   The Suggested-clears UI uses the default "manual"; the Expense Coding
+ *   auto-match passes "expense_coding" so the source of the pairing is auditable.
+ * @param {string|number|null} [opts.stampCheckNumber=null] - when the bank row
+ *   carries no check_number, stamp this one so the number-based matcher can
+ *   self-heal the link later. Never overwrites an existing number.
  * @returns {Promise<{ok: boolean, error?: string}>}
  */
-export async function clearCheck(entryId, txId) {
+export async function clearCheck(entryId, txId, opts = {}) {
+  const { matchedBy = "manual", stampCheckNumber = null } = opts;
   if (!entryId || !txId) return { ok: false, error: "missing_args" };
 
   const rows = await base44.entities.CheckRegister.filter({ id: entryId }, "", 1).catch(() => []);
@@ -281,16 +356,23 @@ export async function clearCheck(entryId, txId) {
     status: "cleared",
     matched_bank_transaction_id: txId,
     matched_at: new Date().toISOString(),
-    matched_by: "manual",
+    matched_by: matchedBy,
   });
 
-  // Payee hint only — pre-fills later expense coding. Never overwrite an
-  // existing vendor; a failure here must not undo the clear.
-  if (entry.vendor_id) {
+  // Payee hint + optional check-number stamp on the bank row. Never overwrite an
+  // existing value; a failure here must not undo the clear.
+  const wantVendorHint = !!entry.vendor_id;
+  const wantStamp = stampCheckNumber != null && String(stampCheckNumber).trim() !== "";
+  if (wantVendorHint || wantStamp) {
     const btRows = await base44.entities.BankTransaction.filter({ id: txId }, "", 1).catch(() => []);
     const bt = btRows[0];
-    if (bt && !bt.vendor_id) {
-      await base44.entities.BankTransaction.update(txId, { vendor_id: entry.vendor_id }).catch(() => {});
+    if (bt) {
+      const patch = {};
+      if (wantVendorHint && !bt.vendor_id) patch.vendor_id = entry.vendor_id;
+      if (wantStamp && trimStr(bt.check_number) === "") patch.check_number = String(stampCheckNumber).trim();
+      if (Object.keys(patch).length) {
+        await base44.entities.BankTransaction.update(txId, patch).catch(() => {});
+      }
     }
   }
 
