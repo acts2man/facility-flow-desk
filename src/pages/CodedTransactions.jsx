@@ -125,7 +125,28 @@ export default function CodedTransactions() {
   const { data: residents = [] } = useQuery({ queryKey: ["residents", "all"], queryFn: () => base44.entities.Resident.list() });
   const { data: staff = [] } = useQuery({ queryKey: ["staff"], queryFn: () => base44.entities.Staff.list() });
 
+  // Searchable category text per transaction. A coded transaction has NO
+  // category on the BankTransaction row itself — the category lives on its
+  // TransactionAllocation split(s), and a transaction can have several. Join the
+  // allocations to their ExpenseCategory (code + name) and flatten to one
+  // lowercased string per tx so the search box can match on category code
+  // (e.g. "520") or name (e.g. "bank"). Reuses the already-fetched allocations
+  // and categories — no extra data load.
+  const categorySearchTextByTx = useMemo(() => {
+    const catById = new Map();
+    categories.forEach(c => catById.set(c.id, c));
 
+    const textByTx = new Map();
+    allocations.forEach(a => {
+      if (!a.bank_transaction_id) return;
+      const cat = catById.get(a.expense_category_id);
+      if (!cat) return;
+      const piece = `${cat.code || ""} ${cat.name || ""}`.toLowerCase();
+      const existing = textByTx.get(a.bank_transaction_id);
+      textByTx.set(a.bank_transaction_id, existing ? `${existing} ${piece}` : piece);
+    });
+    return textByTx;
+  }, [allocations, categories]);
 
   const filtered = useMemo(() => transactions.filter(t => {
     if (facilityFilter !== "all" && t.facility_id !== facilityFilter) return false;
@@ -134,11 +155,15 @@ export default function CodedTransactions() {
       if (txMonth !== monthFilter) return false;
     }
     if (vendorSearch) {
-      const q = vendorSearch.toLowerCase();
-      return (t.vendor_name || "").toLowerCase().includes(q) || (t.description || "").toLowerCase().includes(q);
+      const q = vendorSearch.trim().toLowerCase();
+      if (!q) return true;
+      const categoryText = categorySearchTextByTx.get(t.id) || "";
+      return (t.vendor_name || "").toLowerCase().includes(q)
+        || (t.description || "").toLowerCase().includes(q)
+        || categoryText.includes(q);
     }
     return true;
-  }), [transactions, facilityFilter, monthFilter, vendorSearch]);
+  }), [transactions, facilityFilter, monthFilter, vendorSearch, categorySearchTextByTx]);
 
   // Net signed total: outflows (debits) subtract, inflows (deposits/credits)
   // add, so a refund coded to a contra-revenue account reduces the total rather
@@ -238,7 +263,7 @@ export default function CodedTransactions() {
         <div className="relative flex-1 min-w-48">
           <Search className="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-muted-foreground" />
           <Input
-            placeholder="Search vendor or description..."
+            placeholder="Search vendor, description, or category..."
             value={vendorSearch}
             onChange={e => setVendorSearch(e.target.value)}
             className="pl-8 h-8 text-xs"
