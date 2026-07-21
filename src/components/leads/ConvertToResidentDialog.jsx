@@ -12,6 +12,8 @@ import { CheckCircle2, BedDouble } from "lucide-react";
 import { format } from "date-fns";
 import DoNotReadmitGuardDialog from "@/components/residents/DoNotReadmitGuardDialog";
 import { isDoNotReadmit } from "@/lib/doNotReadmit";
+import { useAuth } from "@/lib/AuthContext";
+import { canConvertToResident } from "@/lib/permissions";
 
 export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
   const [facilityId, setFacilityId] = useState("");
@@ -23,6 +25,12 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const navigate = useNavigate();
+  const { functionalRole, additionalRoles = [], user: authUser, tabAccess = [] } = useAuth();
+  // Same access as the /activation/:residentId route (where convert redirects).
+  // Defense-in-depth: never let a user who can't reach the wizard trigger the
+  // entity writes below — that would create a phantom resident and then bounce
+  // them to "Access Denied".
+  const canConvert = canConvertToResident(functionalRole, authUser?.role, additionalRoles, tabAccess);
 
   const { data: facilities = [] } = useQuery({
     queryKey: ["facilities"],
@@ -78,6 +86,12 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
 
   const convertMutation = useMutation({
     mutationFn: async () => {
+      // Access guard BEFORE any write. Aligns with the /activation route the
+      // success handler redirects to. Aborts with no side effects if the user
+      // lacks convert access (e.g. placement_agent).
+      if (!canConvert) {
+        throw new Error("Conversion is handled by Resident Services after approval.");
+      }
       if (!bedId) throw new Error("Please select a bed.");
 
       // Check if resident already exists (linked via lead.converted_resident_id)

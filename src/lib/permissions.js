@@ -733,6 +733,36 @@ export function canSkipToPlaced(functionalRole, platformRole) {
   return SKIP_TO_PLACED_ROLES.has(functionalRole);
 }
 
+// Concrete probe path used to reuse the /activation/:residentId route ACL as the
+// convert-to-resident permission. A literal segment (not ":residentId") so it
+// exercises canAccess's normal pattern-matching against the stored
+// "/activation/:residentId" allow-list entry (and the "Placement" tab_access grant).
+const ACTIVATION_PROBE_PATH = "/activation/__probe__";
+
+/**
+ * Source-of-truth predicate for the "Convert to Resident" action in the
+ * placement pipeline. Convert feeds STRAIGHT into the activation wizard
+ * (/activation/:residentId), so anyone who cannot reach that route must not be
+ * able to start a conversion — otherwise the direct entity writes create a
+ * resident and the success redirect bounces the user to "Access Denied",
+ * leaving a half-converted phantom resident.
+ *
+ * Intentionally NOT a new allow-list: it delegates to canAccess for the
+ * activation route so the two can never drift. placement_agent is excluded
+ * because it is excluded from /activation/:residentId; resident_services_coordinator,
+ * the blanket-grant roles, platform admin, and any user with the "Placement"
+ * tab_access grant are included.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string|null|undefined} platformRole  "admin" | "user"
+ * @param {string[]} additionalRoles
+ * @param {string[]} tabAccess
+ * @returns {boolean}
+ */
+export function canConvertToResident(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
+  return canAccess(functionalRole, platformRole, ACTIVATION_PROBE_PATH, additionalRoles, tabAccess);
+}
+
 /**
  * Source-of-truth predicate for editing/deleting sensitive resident data.
  * Management + admin roles may edit/delete existing sensitive records on the
