@@ -4,12 +4,14 @@ import { supabase } from "@/lib/supabaseClient";
 import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
-import { Search, Paperclip, Code2, Plus, Minus, CheckCircle2, AlertTriangle, Upload, FileText, X, Link2 } from "lucide-react";
+import { Search, Paperclip, Code2, Plus, Minus, CheckCircle2, AlertTriangle, Upload, FileText, X, Layers, Loader2, Link2 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -19,10 +21,10 @@ import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import VendorCombobox, { vendorLabel } from "@/components/finance/VendorCombobox";
 import { findRegisterMatchesForTransaction, clearCheck } from "@/lib/checkClearingMatch";
-import { byResidentName, byStaffName, byFacilityOrder, facilityOptionsForTransaction } from "@/lib/codingSort";
+import { byResidentName, byStaffName, byFacilityOrder, facilityOptionsForTransaction, matchVendorRuleForTransaction } from "@/lib/codingSort";
 import { llcDisplayName } from "@/lib/llcDisplayNames";
 import { isDepositTransaction } from "@/lib/financeUtils";
-import { isGiftCard1099Category, giftCardRowMissingWorker, allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
+import { isGiftCard1099Category, isGiftCard1099CategoryId, giftCardRowMissingWorker, allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -303,35 +305,18 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
   const { data: vendorRules = [] } = useQuery({ queryKey: ["vendor-rules"], queryFn: () => base44.entities.VendorRule.list() });
 
   // Auto-suggest from vendor rules (preserves default facility).
-  // Reads the real vendor_rule schema: match_pattern / match_type / category_id /
-  // facility_id / active — consistent with what the "Create Rule?" popup writes.
+  // Uses the shared matchVendorRuleForTransaction helper — the SAME matcher bulk
+  // coding uses — reading the real vendor_rule schema: match_pattern /
+  // match_type / category_id / facility_id / active.
   useEffect(() => {
     if (!vendorRules.length) return;
     // A check-register match is more specific (exact amount + payee + date) than a
-    // name-pattern rule — never let a late-resolving rule clobber that prefill.
+    // name-pattern rule — never let a late-resolving rule clobber that prefill (#478).
     if (matchedCheck) return;
-    const text = (transaction.vendor_name || transaction.description || "").toLowerCase();
-    const match = vendorRules.find(r => {
-      if (!r.active || !r.match_pattern) return false;
-      const pattern = String(r.match_pattern).toLowerCase();
-      switch (r.match_type) {
-        case "exact":
-          return text === pattern;
-        case "regex":
-          try {
-            return new RegExp(r.match_pattern, "i").test(text);
-          } catch {
-            return false;
-          }
-        case "substring":
-        default: {
-          // Whole-word substring match using \b word boundaries.
-          // rule "PG" does NOT match "PGANDE" but "CITY OF SAC WATER" matches "CITY OF SAC WATER UTIL PYMT".
-          const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          return new RegExp(`\\b${escaped}\\b`).test(text);
-        }
-      }
-    });
+    // Shared matchVendorRuleForTransaction helper — the SAME matcher bulk coding
+    // uses (#480) — reads the real vendor_rule schema: match_pattern / match_type /
+    // category_id / facility_id / active.
+    const match = matchVendorRuleForTransaction(vendorRules, transaction);
     if (match) {
       setAllocations([{
         facility_id: match.facility_id || defaultFacilityId,
@@ -756,12 +741,275 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
   );
 }
 
+// Summary of a bulk-coding run: how many were coded, and every skip with the
+// exact reason (no facility / no rule match / 1099 / validation error) so the
+// user can see WHY each transaction was left uncoded — never a silent miss.
+function BulkResultDialog({ result, onClose }) {
+  if (!result) return null;
+  const { coded, skipped } = result;
+  return (
+    <Dialog open onOpenChange={onClose}>
+      <DialogContent className="max-w-lg max-h-[80vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Bulk coding complete</DialogTitle>
+          <DialogDescription>
+            {coded.length} coded successfully · {skipped.length} skipped
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3">
+          <div className="flex items-center gap-2 p-3 rounded-md bg-emerald-50 text-emerald-700 text-sm">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            {coded.length} transaction{coded.length === 1 ? "" : "s"} coded and dropped from the queue.
+          </div>
+          {skipped.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 text-sm font-medium text-amber-700">
+                <AlertTriangle className="w-4 h-4" />
+                {skipped.length} skipped — still uncoded:
+              </div>
+              <div className="space-y-1.5 max-h-64 overflow-y-auto">
+                {skipped.map(({ tx, reason }) => (
+                  <div key={tx.id} className="text-xs p-2 rounded-md bg-muted/40 border border-border">
+                    <div className="font-medium truncate" title={tx.description || ""}>
+                      {tx.description || "(no description)"} · {fmt(tx.amount)}
+                    </div>
+                    <div className="text-amber-700 mt-0.5">{reason}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+        <DialogFooter>
+          <Button onClick={onClose}>Done</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// Bulk action bar shown when ≥1 uncoded row is selected. Applies a single
+// category per transaction (splits are out of scope) through the SAME
+// TransactionAllocation.create + validateAndCodeTransaction path used by single
+// coding — never bypassing validation. Facility for each transaction is
+// resolved from its own LLC via the single-facility auto-select rule.
+function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules, llcKeyForRow, onDone }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [categoryId, setCategoryId] = useState("");
+  const [payeeVendorId, setPayeeVendorId] = useState(null);
+  const [vendorName, setVendorName] = useState("");
+  const [useRuleSuggested, setUseRuleSuggested] = useState(false);
+  const [progress, setProgress] = useState(null); // { done, total }
+  const [result, setResult] = useState(null);
+
+  // expense_category dropdown — same dedupe/order as the single-coding row.
+  const dedupedCategories = useMemo(() => {
+    const deduped = new Map();
+    categories.forEach(c => {
+      const key = `${c.code}-${c.name}`.toLowerCase();
+      if (!deduped.has(key)) deduped.set(key, c);
+    });
+    return Array.from(deduped.values()).sort((a, b) => (a.code || 0) - (b.code || 0));
+  }, [categories]);
+
+  const count = selectedTransactions.length;
+  const canApply = count > 0 && (useRuleSuggested || !!categoryId) && !progress;
+
+  // Code ONE transaction through the shared single-coding path. Returns
+  // { coded: true } or { reason } (a skip). Never throws — errors become skips.
+  async function codeOne(t) {
+    try {
+      if (t.reconciled) return { reason: "reconciled — cannot modify" };
+
+      // Facility: resolve from the transaction's own LLC via the single-facility
+      // auto-select rule (feed the effective LLC key so the bank-account
+      // fallback applies). Multi-facility / unresolvable → manual.
+      const resolvedTx = { ...t, llc_id: llcKeyForRow(t) };
+      const { autoFacilityId } = facilityOptionsForTransaction(facilities, resolvedTx);
+      if (!autoFacilityId) return { reason: "needs manual facility (LLC has multiple facilities)" };
+
+      // Category: fixed, or each transaction's own rule-suggested category.
+      let cat = categoryId;
+      if (useRuleSuggested) {
+        const rule = matchVendorRuleForTransaction(vendorRules, t);
+        if (!rule || !rule.category_id) return { reason: "no rule match" };
+        cat = rule.category_id;
+      }
+      if (!cat) return { reason: "no category" };
+
+      // Gift-card/cash 1099 categories need a worker (no worker picker in bulk)
+      // — skip rather than mis-file the 1099 amount.
+      if (isGiftCard1099CategoryId(categories, cat)) {
+        return { reason: "1099 gift-card category — code individually to assign the worker" };
+      }
+
+      // Optional vendor applied to the transaction (same fields as single coding).
+      if (payeeVendorId || vendorName) {
+        await base44.entities.BankTransaction.update(t.id, {
+          payee_vendor_id: payeeVendorId || null,
+          vendor_name: vendorName || t.vendor_name || null,
+        });
+      }
+
+      // Idempotent: wipe any prior allocations before writing the single one.
+      const prior = await base44.entities.TransactionAllocation.filter({ bank_transaction_id: t.id });
+      if (prior.length > 0) {
+        await Promise.all(prior.map(a => base44.entities.TransactionAllocation.delete(a.id)));
+      }
+
+      // ONE allocation = the transaction's full amount.
+      await base44.entities.TransactionAllocation.create({
+        bank_transaction_id: t.id,
+        facility_id: toUuidOrNull(autoFacilityId),
+        expense_category_id: toUuidOrNull(cat),
+        resident_id: null,
+        staff_id: null,
+        amount: Math.abs(t.amount || 0),
+        notes: "",
+      });
+
+      // SAME server-side validation + status flip as single coding.
+      const res = await base44.functions.invoke("validateAndCodeTransaction", { bank_transaction_id: t.id });
+      const data = res?.data ?? res;
+      if (!data?.success) {
+        const details = data?.details
+          || (Array.isArray(data?.mismatches) && data.mismatches.length > 0
+              ? `${data.mismatches[0].facility_name || data.mismatches[0].facility_id} → ${data.mismatches[0].reason}`
+              : "");
+        return { reason: [data?.error || "validation failed", details].filter(Boolean).join(" — ") };
+      }
+      return { coded: true };
+    } catch (err) {
+      return { reason: err?.message || "unexpected error" };
+    }
+  }
+
+  const applyMutation = useMutation({
+    mutationFn: async () => {
+      const coded = [];
+      const skipped = [];
+      setProgress({ done: 0, total: count });
+      // Sequential — each transaction does several writes + an RPC; serial keeps
+      // ordering deterministic and avoids hammering the backend.
+      for (let i = 0; i < selectedTransactions.length; i++) {
+        const t = selectedTransactions[i];
+        const outcome = await codeOne(t);
+        if (outcome.coded) coded.push(t);
+        else skipped.push({ tx: t, reason: outcome.reason });
+        setProgress({ done: i + 1, total: count });
+      }
+      return { coded, skipped };
+    },
+    onSuccess: (res) => {
+      setProgress(null);
+      setResult(res);
+      qc.invalidateQueries({ queryKey: ["bank-transactions"] });
+      qc.invalidateQueries({ queryKey: ["transaction-allocations"] });
+      qc.invalidateQueries({ queryKey: ["finance-alerts"] });
+      toast({
+        title: `Coded ${res.coded.length} of ${count}`,
+        description: res.skipped.length ? `${res.skipped.length} skipped — see summary` : "All selected transactions coded",
+      });
+    },
+    onError: (err) => {
+      setProgress(null);
+      toast({ title: "Bulk coding failed", description: err.message, variant: "destructive" });
+    },
+  });
+
+  return (
+    <>
+      <div className="sticky top-0 z-20 mb-3 p-3 rounded-md border border-primary/30 bg-primary/5 shadow-sm">
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-primary">
+            <Layers className="w-4 h-4" />
+            {count} selected
+          </div>
+
+          <div className="min-w-52">
+            <Label className="text-[11px] mb-1 block text-muted-foreground">
+              Category {useRuleSuggested ? "(ignored — using rule)" : "(required)"}
+            </Label>
+            <Select value={categoryId} onValueChange={setCategoryId} disabled={useRuleSuggested}>
+              <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Select category" /></SelectTrigger>
+              <SelectContent>
+                {dedupedCategories.map(c => (
+                  <SelectItem key={c.id} value={c.id}>
+                    {c.code ? `${c.code} - ${c.name}` : c.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="min-w-52">
+            <Label className="text-[11px] mb-1 block text-muted-foreground">Vendor (optional)</Label>
+            <VendorCombobox
+              vendorId={payeeVendorId}
+              vendorName={vendorName}
+              onSelect={({ payee_vendor_id, vendor_name }) => {
+                setPayeeVendorId(payee_vendor_id);
+                setVendorName(vendor_name);
+              }}
+              buttonClassName="h-8"
+              placeholder="Search or add a vendor…"
+            />
+          </div>
+
+          <div className="flex items-center gap-2 pb-1.5">
+            <Switch id="use-rule" checked={useRuleSuggested} onCheckedChange={setUseRuleSuggested} />
+            <Label htmlFor="use-rule" className="text-xs cursor-pointer">
+              Use each transaction's rule-suggested category
+            </Label>
+          </div>
+
+          <Button
+            className="h-8 text-xs gap-1.5 ml-auto"
+            disabled={!canApply || applyMutation.isPending}
+            onClick={() => applyMutation.mutate()}
+          >
+            {progress ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Coding {progress.done}/{progress.total}…
+              </>
+            ) : (
+              <>
+                <Code2 className="w-3.5 h-3.5" />
+                Code Selected ({count})
+              </>
+            )}
+          </Button>
+        </div>
+        {useRuleSuggested && (
+          <p className="text-[11px] text-muted-foreground mt-2">
+            Each transaction uses its own vendor-rule match. Transactions with no rule match are skipped.
+          </p>
+        )}
+      </div>
+
+      <BulkResultDialog
+        result={result}
+        onClose={() => {
+          const res = result;
+          setResult(null);
+          // Drop successfully-coded ids from the parent selection; keep skipped
+          // rows selected so the user can adjust and retry.
+          onDone(res ? res.coded.map(t => t.id) : []);
+        }}
+      />
+    </>
+  );
+}
+
 export default function ExpenseCoding() {
   const [llcFilter, setLlcFilter] = useState("all");
   const [facilityFilter, setFacilityFilter] = useState("all");
   const [vendorSearch, setVendorSearch] = useState("");
   const [missingReceiptOnly, setMissingReceiptOnly] = useState(false);
   const [coding, setCoding] = useState(null);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
 
   const { data: transactions = [], isLoading } = useQuery({
     queryKey: ["bank-transactions", "coding-queue"],
@@ -782,6 +1030,7 @@ export default function ExpenseCoding() {
   const { data: cardholderContacts = [] } = useQuery({ queryKey: ["cardholder-contacts"], queryFn: () => base44.entities.CardHolderContact.list() });
   const { data: llcs = [] } = useQuery({ queryKey: ["llcs"], queryFn: () => base44.entities.LLC.list() });
   const { data: bankAccounts = [] } = useQuery({ queryKey: ["bank-accounts", "all"], queryFn: () => base44.entities.BankAccount.list() });
+  const { data: vendorRules = [] } = useQuery({ queryKey: ["vendor-rules"], queryFn: () => base44.entities.VendorRule.list() });
 
   const cardholderByLastFour = useMemo(() => {
     const map = {};
@@ -861,6 +1110,35 @@ export default function ExpenseCoding() {
     return true;
   }), [transactions, llcFilter, facilityFilter, vendorSearch, missingReceiptOnly, llcs, bankAccountById]);
 
+  // Only non-reconciled rows are selectable (reconciled rows can't be recoded).
+  const selectableFiltered = useMemo(() => filtered.filter(t => !t.reconciled), [filtered]);
+
+  // Prune selection to what's still in the filtered/visible set. Keeps the count
+  // honest when filters change or coded rows drop off after a bulk run.
+  const visibleSelected = useMemo(
+    () => selectableFiltered.filter(t => selectedIds.has(t.id)),
+    [selectableFiltered, selectedIds]
+  );
+  const allVisibleSelected = selectableFiltered.length > 0 && visibleSelected.length === selectableFiltered.length;
+  const someVisibleSelected = visibleSelected.length > 0 && !allVisibleSelected;
+
+  const toggleRow = (id) => setSelectedIds(prev => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+
+  const toggleSelectAll = () => setSelectedIds(prev => {
+    const next = new Set(prev);
+    if (allVisibleSelected) {
+      // Deselect only the currently visible rows.
+      selectableFiltered.forEach(t => next.delete(t.id));
+    } else {
+      selectableFiltered.forEach(t => next.add(t.id));
+    }
+    return next;
+  });
+
   return (
     <div>
       <PageHeader title="Expense Coding" description={`${transactions.length} transactions pending categorization`} />
@@ -899,6 +1177,21 @@ export default function ExpenseCoding() {
         </button>
       </div>
 
+      {visibleSelected.length > 0 && (
+        <BulkCodeBar
+          selectedTransactions={visibleSelected}
+          categories={categories}
+          facilities={facilities}
+          vendorRules={vendorRules}
+          llcKeyForRow={llcKeyForRow}
+          onDone={(codedIds) => setSelectedIds(prev => {
+            const next = new Set(prev);
+            codedIds.forEach(id => next.delete(id));
+            return next;
+          })}
+        />
+      )}
+
       <Card>
         <CardContent className="p-0">
           {isLoading ? (
@@ -909,6 +1202,14 @@ export default function ExpenseCoding() {
             <Table>
               <TableHeader>
               <TableRow>
+                <TableHead className="w-10">
+                  <Checkbox
+                    checked={allVisibleSelected ? true : (someVisibleSelected ? "indeterminate" : false)}
+                    onCheckedChange={toggleSelectAll}
+                    aria-label="Select all visible transactions"
+                    disabled={selectableFiltered.length === 0}
+                  />
+                </TableHead>
                 <TableHead>Date</TableHead>
                 <TableHead className="whitespace-nowrap">LLC</TableHead>
                 <TableHead className="whitespace-nowrap">Bank Account</TableHead>
@@ -926,7 +1227,16 @@ export default function ExpenseCoding() {
                 const rowLlcKey = llcKeyForRow(t);
                 const acct = bankAccountById[t.bank_account_id];
                 return (
-                <TableRow key={t.id}>
+                <TableRow key={t.id} data-state={selectedIds.has(t.id) ? "selected" : undefined}>
+                  <TableCell className="w-10">
+                    {t.reconciled ? null : (
+                      <Checkbox
+                        checked={selectedIds.has(t.id)}
+                        onCheckedChange={() => toggleRow(t.id)}
+                        aria-label="Select transaction"
+                      />
+                    )}
+                  </TableCell>
                   <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
                     {t.transaction_date ? format(parseISO(t.transaction_date), "MMM d, yyyy") : "—"}
                   </TableCell>
