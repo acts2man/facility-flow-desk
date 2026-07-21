@@ -301,6 +301,7 @@ export default function EditCodingModal({ transaction, categories, facilities, r
                   setPayeeVendorId(payee_vendor_id);
                   setVendorName(vendor_name);
                 }}
+                hideContractors
                 buttonClassName="h-8"
                 placeholder="Search or add a vendor…"
               />

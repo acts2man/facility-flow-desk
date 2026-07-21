@@ -4,7 +4,7 @@ import { supabase } from "@/lib/supabaseClient";
 import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
-import { Search, Paperclip, Code2, Plus, Minus, CheckCircle2, AlertTriangle, Upload, FileText, X, Layers, Loader2 } from "lucide-react";
+import { Search, Paperclip, Code2, Plus, Minus, CheckCircle2, AlertTriangle, Upload, FileText, X, Layers, Loader2, Link2 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,7 +19,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
-import VendorCombobox from "@/components/finance/VendorCombobox";
+import VendorCombobox, { vendorLabel } from "@/components/finance/VendorCombobox";
+import { findRegisterMatchesForTransaction, clearCheck } from "@/lib/checkClearingMatch";
 import { byResidentName, byStaffName, byFacilityOrder, facilityOptionsForTransaction, matchVendorRuleForTransaction } from "@/lib/codingSort";
 import { llcDisplayName } from "@/lib/llcDisplayNames";
 import { isDepositTransaction } from "@/lib/financeUtils";
@@ -34,6 +35,36 @@ function fmt(n) {
 // Unselected / "None" pickers hold "" or null; normalize both to a real NULL
 // before the row hits Supabase.
 const toUuidOrNull = (v) => (v == null || String(v).trim() === "" ? null : v);
+
+// Build coding allocation rows from a matched check_register entry. Most legacy
+// checks carry no allocations jsonb — only a single vendor_id + category_id — so
+// fall back to one row seeded from category_id, with the facility left to the
+// modal's LLC default (checks store no facility in the legacy shape). When the
+// check DOES carry an allocations split, replay it verbatim (its facilities are
+// already scoped to the same LLC as the transaction). staff_id has no analog on
+// a check row, so it's always null.
+function allocationsFromCheck(check, defaultFacilityId, txAmount) {
+  if (Array.isArray(check.allocations) && check.allocations.length > 0) {
+    return check.allocations.map((a) => ({
+      facility_id: a.facility_id || defaultFacilityId || "",
+      expense_category_id: a.expense_category_id || "",
+      resident_id: a.resident_id || null,
+      staff_id: null,
+      amount: Number(a.amount) || 0,
+      notes: a.notes || "",
+    }));
+  }
+  return [
+    {
+      facility_id: defaultFacilityId || "",
+      expense_category_id: check.category_id || "",
+      resident_id: null,
+      staff_id: null,
+      amount: txAmount,
+      notes: check.memo || "",
+    },
+  ];
+}
 
 function NotesDialog({ isOpen, notes, onClose, onSave }) {
   const [value, setValue] = useState(notes || "");
@@ -228,7 +259,7 @@ function CreateRuleDialog({ vendorName, categoryId, isOpen, onClose, onCreated }
   );
 }
 
-function CodingModal({ transaction, categories, facilities, residents, staff, onClose, onSaved }) {
+function CodingModal({ transaction, categories, facilities, residents, staff, llcId, onClose, onSaved }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const fileRef = useRef(null);
@@ -279,6 +310,12 @@ function CodingModal({ transaction, categories, facilities, residents, staff, on
   // match_type / category_id / facility_id / active.
   useEffect(() => {
     if (!vendorRules.length) return;
+    // A check-register match is more specific (exact amount + payee + date) than a
+    // name-pattern rule — never let a late-resolving rule clobber that prefill (#478).
+    if (matchedCheck) return;
+    // Shared matchVendorRuleForTransaction helper — the SAME matcher bulk coding
+    // uses (#480) — reads the real vendor_rule schema: match_pattern / match_type /
+    // category_id / facility_id / active.
     const match = matchVendorRuleForTransaction(vendorRules, transaction);
     if (match) {
       setAllocations([{
@@ -291,6 +328,66 @@ function CodingModal({ transaction, categories, facilities, residents, staff, on
       }]);
     }
   }, [vendorRules.length, defaultFacilityId]);
+
+  // ── Check-register auto-match ──────────────────────────────────────────────
+  // When the row is a bank CHECK debit, surface the outstanding written check it
+  // most likely clears (same LLC + exact amount + check_date 0–45d before the
+  // bank date) and pre-fill the coding form from it. NEVER auto-saves — the coder
+  // reviews the banner and clicks Save. On save the matched check is marked
+  // cleared transactionally (see saveMutation).
+  const registerLlcId = llcId || transaction.llc_id || null;
+  const isCheckTxn = /check/i.test(transaction.description || "");
+
+  // Vendors — shares VendorCombobox's cache key so we resolve a matched check's
+  // vendor display name without a second fetch.
+  const { data: vendors = [] } = useQuery({
+    queryKey: ["vendors", "coding-combobox"],
+    queryFn: async () => {
+      const all = await base44.entities.Vendor.list("display_name", 5000);
+      return all.filter((v) => v.is_active !== false);
+    },
+  });
+  const vendorById = useMemo(() => Object.fromEntries(vendors.map((v) => [v.id, v])), [vendors]);
+
+  const { data: registerCandidates = [] } = useQuery({
+    queryKey: ["register-check-candidates", transaction.id, registerLlcId],
+    queryFn: () => findRegisterMatchesForTransaction({ ...transaction, llc_id: registerLlcId }),
+    enabled: isCheckTxn && !!registerLlcId,
+  });
+
+  const [matchedCheck, setMatchedCheck] = useState(null);
+  const [matchDismissed, setMatchDismissed] = useState(false);
+
+  // Pre-fill vendor + category + facility + allocation split from a chosen check.
+  const applyCheck = (check) => {
+    setMatchedCheck(check);
+    if (check.vendor_id) {
+      setPayeeVendorId(check.vendor_id);
+      const v = vendorById[check.vendor_id];
+      if (v) setVendorName(vendorLabel(v));
+    }
+    setAllocations(allocationsFromCheck(check, defaultFacilityId, txAmount));
+  };
+
+  // Exactly one candidate → auto-prefill (still requires the coder to Save).
+  // Multiple → the picker below lets them choose. Dismissal is sticky so a
+  // rescan doesn't re-apply a match the coder rejected.
+  useEffect(() => {
+    if (!isCheckTxn || matchDismissed || matchedCheck) return;
+    if (registerCandidates.length === 1) applyCheck(registerCandidates[0]);
+  }, [registerCandidates, matchDismissed]);
+
+  // Back-fill the matched vendor's display name once the vendor list resolves
+  // (applyCheck may have run before vendors loaded). payee_vendor_id already
+  // drives the combobox label; this keeps the saved vendor_name in sync.
+  useEffect(() => {
+    if (matchedCheck?.vendor_id && !vendorName) {
+      const v = vendorById[matchedCheck.vendor_id];
+      if (v) setVendorName(vendorLabel(v));
+    }
+  }, [vendorById, matchedCheck]);
+
+  const matchedPayeeName = matchedCheck ? vendorById[matchedCheck.vendor_id]?.display_name || "" : "";
 
   const uploadReceiptMutation = useMutation({
     mutationFn: async (file) => {
@@ -377,16 +474,46 @@ function CodingModal({ transaction, categories, facilities, residents, staff, on
               : "");
         throw new Error([data?.error || "Could not code transaction", details].filter(Boolean).join(" — "));
       }
+
+      // Register match, bundled with the coding save. Ordering is deliberate:
+      // code FIRST (the money-affecting, server-validated step), then mark the
+      // written check cleared. A clear failure here therefore never strands a
+      // 'cleared' check against an uncoded transaction — the coding stands and
+      // the check simply remains outstanding for the Check Register's Suggested
+      // clears to pick up. stampCheckNumber links the (now coded) bank row so
+      // that number-based rescan self-heals the pairing. Non-fatal: surfaced as
+      // a warning, not thrown, so a successful coding still completes.
+      let checkWarning = null;
+      if (matchedCheck) {
+        const clearRes = await clearCheck(matchedCheck.id, transaction.id, {
+          matchedBy: "expense_coding",
+          stampCheckNumber: matchedCheck.check_number,
+        }).catch((err) => ({ ok: false, error: err?.message }));
+        if (!clearRes.ok) {
+          checkWarning = clearRes.error === "already_cleared"
+            ? `Check #${matchedCheck.check_number} was already cleared elsewhere — no change made to it.`
+            : `Transaction coded, but check #${matchedCheck.check_number} couldn't be marked cleared (${clearRes.error || "unknown error"}). Clear it from the Check Register.`;
+        }
+      }
+      return { checkWarning };
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
       // Single hierarchical-prefix invalidation cascades to every
       // BankTransaction view (all, uncoded, coding-queue, coded, ops,
       // missing-receipts, reconciliation, import-existing).
       qc.invalidateQueries({ queryKey: ["bank-transactions"] });
       qc.invalidateQueries({ queryKey: ["transaction-allocations"] });
       qc.invalidateQueries({ queryKey: ["finance-alerts"] });
+      // A cleared register check changes these views.
+      qc.invalidateQueries({ queryKey: ["check-register-all"] });
+      qc.invalidateQueries({ queryKey: ["check-clearing-matches"] });
+      qc.invalidateQueries({ queryKey: ["null-check-candidates"] });
+      qc.invalidateQueries({ queryKey: ["register-check-candidates"] });
       toast({ title: "Transaction coded successfully" });
-      
+      if (result?.checkWarning) {
+        toast({ title: "Check not cleared", description: result.checkWarning, variant: "destructive" });
+      }
+
       // Check if vendor rule exists
       const existingRule = vendorRules.some(r => (r.vendor_name || "").toLowerCase() === (vendorName || "").toLowerCase());
       
@@ -415,6 +542,63 @@ function CodingModal({ transaction, categories, facilities, residents, staff, on
             </p>
           </div>
 
+          {/* Matched-check banner — pre-filled from the register, editable before save. */}
+          {matchedCheck && (
+            <div className="flex items-start gap-2 p-3 rounded-md bg-blue-50 text-blue-800 border border-blue-200 text-sm">
+              <Link2 className="w-4 h-4 mt-0.5 shrink-0" />
+              <div className="flex-1 min-w-0">
+                <p className="font-medium">
+                  Matched to Check #{matchedCheck.check_number}
+                  {matchedPayeeName ? ` (${matchedPayeeName})` : ""} from the register — review and save.
+                </p>
+                <p className="text-xs text-blue-700 mt-0.5">
+                  Saving codes this transaction and marks the check cleared. Edit anything below before saving.
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 text-xs text-blue-700 hover:text-blue-900 shrink-0"
+                onClick={() => { setMatchedCheck(null); setMatchDismissed(true); }}
+              >
+                Not a match
+              </Button>
+            </div>
+          )}
+
+          {/* Multiple candidates — pick one to pre-fill (no auto-select). */}
+          {isCheckTxn && !matchedCheck && !matchDismissed && registerCandidates.length > 1 && (
+            <div className="p-3 rounded-md bg-blue-50 border border-blue-200 text-sm space-y-2">
+              <p className="font-medium text-blue-800 flex items-center gap-1.5">
+                <Link2 className="w-4 h-4 shrink-0" />
+                {registerCandidates.length} outstanding checks match this amount — pick one to pre-fill:
+              </p>
+              <div className="space-y-1">
+                {registerCandidates.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => applyCheck(c)}
+                    className="w-full text-left px-3 py-2 rounded-md border border-blue-200 bg-background hover:bg-blue-100 text-xs flex items-center justify-between gap-2"
+                  >
+                    <span className="truncate">
+                      #{c.check_number} · {vendorById[c.vendor_id]?.display_name || "—"} ·{" "}
+                      {c.check_date ? format(parseISO(c.check_date), "MMM d, yyyy") : "—"}
+                    </span>
+                    <span className="font-semibold shrink-0">{fmt(c.amount)}</span>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setMatchDismissed(true)}
+                  className="text-xs text-blue-700 underline hover:text-blue-900"
+                >
+                  None of these — code manually
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-3">
             <div>
               <Label className="text-xs mb-1 block">Vendor</Label>
@@ -425,6 +609,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, on
                   setPayeeVendorId(payee_vendor_id);
                   setVendorName(vendor_name);
                 }}
+                hideContractors
                 buttonClassName="h-8"
                 placeholder="Search or add a vendor…"
               />
@@ -1146,6 +1331,7 @@ export default function ExpenseCoding() {
           facilities={facilities}
           residents={residents}
           staff={staff}
+          llcId={llcKeyForRow(coding)}
           onClose={() => setCoding(null)}
           onSaved={() => setCoding(null)}
         />
