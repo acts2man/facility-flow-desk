@@ -122,6 +122,10 @@ export default function VendorCombobox({
       // reviewed. is_active so the picker surfaces it immediately.
       const me = await base44.auth.me().catch(() => null);
       const payload = {
+        // `name` is the vendor table's required NOT NULL column — must be set
+        // or the insert fails ("null value in column \"name\" ... violates
+        // not-null constraint"). Mirror it into display_name for the label.
+        name,
         display_name: name,
         legal_name: name,
         payee_type: "vendor_corporate",
