@@ -49,3 +49,39 @@ export function byFacilityOrder(a, b) {
   if (na !== null && nb !== null) return na - nb;
   return (a.name || "").localeCompare(b.name || "", undefined, { numeric: true, sensitivity: "base" });
 }
+
+/**
+ * LLC-aware Facility picker options for the expense-coding forms.
+ *
+ * A bank_transaction is imported already carrying the `llc_id` of the account
+ * it came from, and every Facility carries its own `llc_id` — the canonical LLC
+ * code (e.g. "LLC-0001"), the same form the transaction stores. Scoping the
+ * Facility dropdown to just that LLC's facilities keeps the coder from
+ * scrolling the whole org list when most LLCs have only a handful (and several
+ * exactly one) facility.
+ *
+ * Returns:
+ *   - options: the facilities to render in the picker.
+ *       · ≥1 facility shares the transaction's llc_id → those facilities only.
+ *       · 0 matches (blank/missing llc_id on the tx, or no facility carries it)
+ *         → the FULL list, so the picker is never empty (safety fallback).
+ *   - autoFacilityId: the id to pre-select when EXACTLY ONE facility matches the
+ *     LLC; "" in every other case (never auto-select in the fallback or the
+ *     multi-facility case).
+ *
+ * This changes display/selection only; it does not touch the same-LLC coding
+ * guard enforced server-side by validateAndCodeTransaction.
+ */
+export function facilityOptionsForTransaction(facilities, transaction) {
+  const list = Array.isArray(facilities) ? facilities : [];
+  const llcId = transaction?.llc_id || null;
+  const matching = llcId ? list.filter((f) => f.llc_id === llcId) : [];
+  if (matching.length === 0) {
+    // Fallback: never leave the picker empty. Do not auto-select.
+    return { options: list, autoFacilityId: "" };
+  }
+  return {
+    options: matching,
+    autoFacilityId: matching.length === 1 ? matching[0].id : "",
+  };
+}
