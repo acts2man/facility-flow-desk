@@ -9,6 +9,7 @@ import MobileBottomSheet from "@/components/mobile/MobileBottomSheet";
 import { useToast } from "@/components/ui/use-toast";
 import CameraCapture from "@/components/billing/CameraCapture";
 import VendorCombobox from "@/components/finance/VendorCombobox";
+import { facilityOptionsForTransaction } from "@/lib/codingSort";
 
 // Bottom sheet that codes a single BankTransaction with a single facility +
 // expense-category allocation (full amount). Mirrors the
@@ -74,10 +75,25 @@ export default function CodeTransactionSheet({ open, onOpenChange, transaction }
     () => [...expenseCategories].sort((a, b) => (a.code || 0) - (b.code || 0)),
     [expenseCategories],
   );
-  const sortedFacilities = useMemo(
-    () => [...facilities].sort((a, b) => (a.name || "").localeCompare(b.name || "")),
-    [facilities],
+
+  // Scope the Facility picker to the transaction's LLC. facilityOptions is that
+  // LLC's facilities (or the full list as a fallback when llc_id is blank);
+  // autoFacilityId is the sole facility's id when the LLC has exactly one.
+  const { options: facilityOptions, autoFacilityId } = useMemo(
+    () => facilityOptionsForTransaction(facilities, transaction),
+    [facilities, transaction],
   );
+  const sortedFacilities = useMemo(
+    () => [...facilityOptions].sort((a, b) => (a.name || "").localeCompare(b.name || "")),
+    [facilityOptions],
+  );
+
+  // Facilities load async (enabled: open), so the reset effect above runs before
+  // they arrive. Once loaded, if this LLC has exactly one facility and nothing is
+  // chosen yet, auto-select it so the coder never scrolls a single-item list.
+  useEffect(() => {
+    if (open && autoFacilityId && !facilityId) setFacilityId(autoFacilityId);
+  }, [open, autoFacilityId, facilityId]);
 
   const close = () => {
     if (receiptPreview && receiptFile) URL.revokeObjectURL(receiptPreview);

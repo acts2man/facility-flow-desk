@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
-import { byResidentName, byStaffName, byFacilityOrder } from "@/lib/codingSort";
+import { byResidentName, byStaffName, byFacilityOrder, facilityOptionsForTransaction } from "@/lib/codingSort";
 import VendorCombobox from "@/components/finance/VendorCombobox";
 import { isGiftCard1099Category, giftCardRowMissingWorker, allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
 
@@ -176,6 +176,17 @@ export default function EditCodingModal({ transaction, categories, facilities, r
   const [receiptUrl, setReceiptUrl] = useState(transaction.receipt_url || "");
   const [uploadingReceipt, setUploadingReceipt] = useState(false);
 
+  // Scope the Facility picker to the transaction's LLC (single-LLC list, or the
+  // full list as a safety fallback when llc_id is blank). autoFacilityId holds
+  // the sole facility's id when this LLC has exactly one. Existing allocations
+  // keep their already-coded facility (same-LLC by construction); auto-select
+  // only supplies the default for brand-new rows.
+  const { options: facilityOptions, autoFacilityId } = useMemo(
+    () => facilityOptionsForTransaction(facilities, transaction),
+    [facilities, transaction]
+  );
+  const newRowFacilityId = autoFacilityId || transaction.facility_id || "";
+
   // Pre-populate allocations from existing data
   const [allocations, setAllocations] = useState(() =>
     existingAllocations.length > 0
@@ -188,7 +199,7 @@ export default function EditCodingModal({ transaction, categories, facilities, r
           amount: a.amount || 0,
           notes: a.notes || "",
         }))
-      : [{ facility_id: transaction.facility_id || "", expense_category_id: "", resident_id: null, staff_id: null, amount: Math.abs(transaction.amount || 0), notes: "" }]
+      : [{ facility_id: newRowFacilityId, expense_category_id: "", resident_id: null, staff_id: null, amount: Math.abs(transaction.amount || 0), notes: "" }]
   );
 
   const txAmount = Math.abs(transaction.amount || 0);
@@ -323,7 +334,7 @@ export default function EditCodingModal({ transaction, categories, facilities, r
             <div className="flex items-center justify-between mb-2">
               <Label className="text-xs font-semibold">Allocations</Label>
               <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() =>
-                setAllocations(a => [...a, { facility_id: transaction.facility_id || "", expense_category_id: "", resident_id: null, staff_id: null, amount: remaining > 0 ? remaining : 0, notes: "" }])
+                setAllocations(a => [...a, { facility_id: newRowFacilityId, expense_category_id: "", resident_id: null, staff_id: null, amount: remaining > 0 ? remaining : 0, notes: "" }])
               }>
                 <Plus className="w-3 h-3" />Add Row
               </Button>
@@ -334,7 +345,7 @@ export default function EditCodingModal({ transaction, categories, facilities, r
                   key={i}
                   alloc={a}
                   categories={categories}
-                  facilities={facilities}
+                  facilities={facilityOptions}
                   residents={residents}
                   staff={staff}
                   onChange={updated => setAllocations(prev => prev.map((x, j) => j === i ? updated : x))}
