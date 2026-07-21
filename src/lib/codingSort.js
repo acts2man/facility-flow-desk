@@ -72,6 +72,49 @@ export function byFacilityOrder(a, b) {
  * This changes display/selection only; it does not touch the same-LLC coding
  * guard enforced server-side by validateAndCodeTransaction.
  */
+/**
+ * Resolve the first active VendorRule that matches a transaction, or null.
+ *
+ * This is the SAME matcher the single-transaction coding modal uses to
+ * auto-suggest a category (previously inlined in ExpenseCoding's CodingModal).
+ * Extracted so bulk coding resolves each transaction's rule-suggested category
+ * identically — one code path, no drift.
+ *
+ * Matches against `(vendor_name || description)`, lower-cased, by match_type:
+ *   - exact:      full-string equality
+ *   - regex:      case-insensitive RegExp (invalid patterns never match)
+ *   - substring / default: whole-word \b-boundary substring
+ * A returned rule's `category_id` is the suggested category.
+ */
+export function matchVendorRuleForTransaction(vendorRules, transaction) {
+  if (!Array.isArray(vendorRules) || vendorRules.length === 0) return null;
+  const text = (transaction?.vendor_name || transaction?.description || "").toLowerCase();
+  return (
+    vendorRules.find((r) => {
+      if (!r.active || !r.match_pattern) return false;
+      const pattern = String(r.match_pattern).toLowerCase();
+      switch (r.match_type) {
+        case "exact":
+          return text === pattern;
+        case "regex":
+          try {
+            return new RegExp(r.match_pattern, "i").test(text);
+          } catch {
+            return false;
+          }
+        case "substring":
+        default: {
+          // Whole-word substring match using \b word boundaries.
+          // rule "PG" does NOT match "PGANDE" but "CITY OF SAC WATER" matches
+          // "CITY OF SAC WATER UTIL PYMT".
+          const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          return new RegExp(`\\b${escaped}\\b`).test(text);
+        }
+      }
+    }) || null
+  );
+}
+
 export function facilityOptionsForTransaction(facilities, transaction) {
   const list = Array.isArray(facilities) ? facilities : [];
   const llcId = transaction?.llc_id || null;
