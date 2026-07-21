@@ -17,7 +17,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
-import { byResidentName, byStaffName, byFacilityOrder } from "@/lib/codingSort";
+import { byResidentName, byStaffName, byFacilityOrder, facilityOptionsForTransaction } from "@/lib/codingSort";
 import { llcDisplayName } from "@/lib/llcDisplayNames";
 import { isDepositTransaction } from "@/lib/financeUtils";
 import { isGiftCard1099Category, giftCardRowMissingWorker, allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
@@ -233,9 +233,20 @@ function CodingModal({ transaction, categories, facilities, residents, staff, on
   const [receiptUrl, setReceiptUrl] = useState(transaction.receipt_url || "");
   const [uploadingReceipt, setUploadingReceipt] = useState(false);
   
-  // Pre-select facility from transaction (auto-assigned from BankAccount)
-  const defaultFacilityId = transaction.facility_id || "";
-  
+  // Scope the Facility picker to the transaction's LLC. Every imported
+  // transaction carries its account's llc_id, and each facility carries the
+  // matching LLC code — so the coder only sees this LLC's facilities. When that
+  // LLC has exactly one facility, autoFacilityId pre-selects it (no scrolling);
+  // when zero match (blank llc_id), facilityOptions falls back to the full list.
+  const { options: facilityOptions, autoFacilityId } = useMemo(
+    () => facilityOptionsForTransaction(facilities, transaction),
+    [facilities, transaction]
+  );
+
+  // Pre-select facility: the single LLC facility when there is one, else the
+  // transaction's own facility_id (auto-assigned from BankAccount) if present.
+  const defaultFacilityId = autoFacilityId || transaction.facility_id || "";
+
   const [allocations, setAllocations] = useState([
     { 
       facility_id: defaultFacilityId, 
@@ -496,7 +507,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, on
                  key={i}
                  alloc={a}
                  categories={categories}
-                 facilities={facilities}
+                 facilities={facilityOptions}
                  residents={residents}
                  staff={staff}
                  onChange={updated => setAllocations(prev => prev.map((x, j) => j === i ? updated : x))}
