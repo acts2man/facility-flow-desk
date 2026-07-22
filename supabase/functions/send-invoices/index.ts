@@ -90,22 +90,37 @@ Deno.serve(async (req) => {
         // ── Atomic claim (compare-and-swap) ──────────────────────────────────
         // Flip this row to 'sending' BEFORE any slow work. Postgres row locking
         // makes the conditional UPDATE atomic: exactly one concurrent run wins
-        // the claim, and any other run matches zero rows and skips. A stale
-        // 'sending' row (>15m, prior run crashed) is reclaimable, guarded by the
-        // same age condition so a freshly-claimed row is never double-claimed.
+        // the claim, and any other run matches zero rows and skips. The one status
+        // NEITHER path will ever claim is a FRESH 'sending' row (claimed within
+        // the last 15m) — that is the in-flight/double-click guard. A STALE
+        // 'sending' row (>15m, prior run crashed) is reclaimable by both paths.
         let claimQ = supa.from("accounting_invoice").update({
           delivery_status: "sending",
           delivery_attempts: (inv.delivery_attempts ?? 0) + 1,
           last_delivery_attempted_at: new Date().toISOString(),
         }).eq("id", inv.id);
         if (singleId || idList) {
-          claimQ = claimQ.in("delivery_status", ["queued", "not_sent", "failed"]);
+          // Explicit ID = deliberate operator intent (manual resend of a lost or
+          // corrected invoice), so honor it from ANY status — including 'sent' —
+          // EXCEPT a fresh 'sending'. An orphaned 'sending' with no timestamp is
+          // not "fresh" either, so it stays reclaimable.
+          claimQ = claimQ.or(`delivery_status.neq.sending,last_delivery_attempted_at.lt.${staleIso},last_delivery_attempted_at.is.null`);
         } else {
+          // Blanket sweep = automated, must stay idempotent: claim ONLY from
+          // 'queued' plus a stale 'sending'. This is where the concurrency bug
+          // lived; do not weaken it.
           claimQ = claimQ.or(`delivery_status.eq.queued,and(delivery_status.eq.sending,last_delivery_attempted_at.lt.${staleIso})`);
         }
         const { data: claimed } = await claimQ.select("id");
         if (!claimed || claimed.length === 0) {
-          results.push({ number: inv.number, status: "skipped_already_claimed" });
+          // Surface WHY the row was skipped so the UI can show "already sending"
+          // instead of failing silently. A zero-row claim here means another run
+          // holds a fresh 'sending' claim on this invoice.
+          results.push({
+            number: inv.number,
+            status: "skipped_already_claimed",
+            reason: "already sending (claimed by another run within the last 15 minutes)",
+          });
           continue;
         }
 
