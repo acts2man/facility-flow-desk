@@ -7,6 +7,7 @@ import {
 import { DEPARTMENT_COLORS } from "@/lib/departmentColors";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
 import FoldersSection from "./workspace/FoldersSection";
+import LlcInboxSection from "./workspace/LlcInboxSection";
 import { useThreadDropTarget } from "./workspace/useThreadDropTarget";
 
 const DEPARTMENTS = [
@@ -93,7 +94,7 @@ function SectionHeader({ label, expanded, onToggle, collapsible = false }) {
   );
 }
 
-export default function SupervisorNavPanel({ allThreads, selectedView, onSelectView, currentUser, folders = [], activeFolderId, activeViewType, onSelectFolder, onCreateFolder, onDeleteFolder, onDropThreads }) {
+export default function SupervisorNavPanel({ allThreads, selectedView, onSelectView, currentUser, folders = [], activeFolderId, activeViewType, onSelectFolder, onCreateFolder, onDeleteFolder, onDropThreads, llcSenders = [], activeLlcId, onSelectLlc }) {
   const { isThreadUnread } = useThreadReadState();
   const [usersExpanded, setUsersExpanded] = useState(false);
 
@@ -234,6 +235,13 @@ export default function SupervisorNavPanel({ allThreads, selectedView, onSelectV
         active={selectedView.type === "trash"}
         onClick={() => onSelectView({ type: "trash" })}
         onDropThreads={onDropThreads ? (ids) => onDropThreads({ type: "trash" }, ids) : undefined}
+      />
+
+      <LlcInboxSection
+        senders={llcSenders}
+        allThreads={allThreads}
+        activeLlcId={activeLlcId}
+        onSelectLlc={onSelectLlc}
       />
 
       <FoldersSection
