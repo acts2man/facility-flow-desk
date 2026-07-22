@@ -157,6 +157,14 @@ const KNOWN_TABLES = new Set([
   "staff",
   "staff_role_assignment",
   "timecard",
+  // Timesheets review screen (/timesheets). schedule_assignment = expected
+  // shifts (READ-ONLY here — never write shift_start/shift_end), timesheet_link
+  // = the per-shift emailed sign links, pay_period = the review windows. All
+  // snake_case cleanly from ScheduleAssignment / TimesheetLink / PayPeriod, so
+  // no ENTITY_ALIASES pin is needed.
+  "schedule_assignment",
+  "timesheet_link",
+  "pay_period",
   "disbursement_batch",
   "disbursement_entry",
   "resident_note",

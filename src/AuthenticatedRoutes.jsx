@@ -35,6 +35,7 @@ import StaffDetail from '@/pages/StaffDetail';
 import Scheduling from '@/pages/Scheduling';
 import SchedulerV7 from '@/pages/SchedulerV7';
 import TimeLogs from '@/pages/TimeLogs';
+import Timesheets from '@/pages/Timesheets';
 import TimecardApproval from '@/pages/TimecardApproval';
 import TimeOff from '@/pages/TimeOff';
 import PTOBalances from '@/pages/PTOBalances';
@@ -354,6 +355,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/scheduling" element={<Scheduling />} />
         <Route path="/scheduling/board" element={<SchedulerV7 />} />
         <Route path="/timelogs" element={<TimeLogs />} />
+        <Route path="/timesheets" element={<Timesheets />} />
         <Route path="/timecard-approval" element={<TimecardApproval />} />
         <Route path="/time-off" element={<TimeOff />} />
         <Route path="/pto-balances" element={<PTOBalances />} />

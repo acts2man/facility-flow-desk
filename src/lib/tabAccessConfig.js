@@ -55,6 +55,7 @@ export const TAB_CHILDREN = {
     { key: "staff-directory",       label: "Staff Directory",       paths: ["/staff", "/staff/:id", "/staff-import"] },
     { key: "scheduling",            label: "Scheduling",            paths: ["/scheduling"] },
     { key: "time-clock",            label: "Time Clock",            paths: ["/timelogs"] },
+    { key: "timesheets",            label: "Timesheets",            paths: ["/timesheets"] },
     { key: "timecard-approval",     label: "Timecard Approval",     paths: ["/timecard-approval"] },
     { key: "pto",                   label: "PTO",                   paths: ["/time-off"] },
     { key: "pto-balances",          label: "PTO Balances",          paths: ["/pto-balances"] },
