@@ -17,22 +17,56 @@ import { resolveThreadContactName } from "@/lib/contactResolution";
 // Signature accent shared across the comms workspace (Pass 1 / Pass 2).
 const GOLD = "#d4a23b";
 
+// All users are in Pacific; the raw timestamps are UTC.
+const PACIFIC_TZ = "America/Los_Angeles";
+
+// Parse a message timestamp into a Date, or null if missing/unparseable.
+//
+// public.communication_message stores created_at / updated_at as timestamptz.
+// Depending on transport the value can arrive as ISO-8601 with a "Z" or a
+// "+00:00"/"-07:00" offset, OR as Postgres' space-separated form with a bare
+// numeric offset (e.g. "2026-07-22 09:30:43.371-07"). The previous normalizer
+// blindly appended "Z" whenever the string lacked a "+", which turned any
+// negative-offset value into "...-07Z" — an invalid date that rendered as
+// "Invalid Date". We normalize defensively and NEVER return an Invalid Date:
+// callers treat null as "no timestamp" and render nothing.
+function parseTimestamp(value) {
+  if (value == null) return null;
+  if (value instanceof Date) return isNaN(value.getTime()) ? null : value;
+  let s = String(value).trim();
+  if (!s) return null;
+  // Postgres space separator → ISO "T" (only the date/time separator).
+  s = s.replace(" ", "T");
+  // Pad a bare-hour offset ("…-07") to a full offset ("…-07:00") so Date can
+  // parse it — V8 rejects hour-only offsets. Guarded to strings with a time
+  // component so a date-only value is never mangled.
+  if (s.includes("T")) s = s.replace(/([+-]\d{2})$/, "$1:00");
+  // Append "Z" (assume UTC) only when there is no timezone designator at all.
+  // Matches: trailing Z, or ±HHMM / ±HH:MM.
+  const hasTz = /([zZ]|[+-]\d{2}:?\d{2})$/.test(s);
+  if (!hasTz) s = `${s}Z`;
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+// The canonical timestamp for a message: created_at is the authoritative
+// column; created_date is the adapter's alias of it; updated_at is a last
+// resort. Reading created_at first keeps us off the alias.
+function msgTimestamp(msg) {
+  return msg?.created_at ?? msg?.created_date ?? msg?.updated_at ?? msg?.updated_date ?? null;
+}
+
 function formatMsgTime(dateStr) {
-  if (!dateStr) return "";
-  const normalizedStr = typeof dateStr === "string" && !dateStr.endsWith("Z") && !dateStr.includes("+") ? `${dateStr}Z` : dateStr;
-  const d = new Date(normalizedStr);
-  if (isNaN(d)) return "";
-  const tz = "America/Los_Angeles";
-  return d.toLocaleTimeString("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit", hour12: true });
+  const d = parseTimestamp(dateStr);
+  if (!d) return "";
+  return d.toLocaleTimeString("en-US", { timeZone: PACIFIC_TZ, hour: "numeric", minute: "2-digit", hour12: true });
 }
 
 function DateDivider({ dateStr }) {
-  const normalizedStr = typeof dateStr === "string" && !dateStr.endsWith("Z") && !dateStr.includes("+") ? `${dateStr}Z` : dateStr;
-  const d = new Date(normalizedStr);
-  // Missing/unparseable date -> render nothing rather than an "INVALID DATE"
-  // separator. A missing separator is acceptable; a broken one is not.
-  if (!dateStr || isNaN(d)) return null;
-  const tz = "America/Los_Angeles";
+  const d = parseTimestamp(dateStr);
+  // Render nothing rather than a broken "Invalid Date" separator.
+  if (!d) return null;
+  const tz = PACIFIC_TZ;
   const today = new Date().toLocaleDateString("en-US", { timeZone: tz });
   const yest = new Date(Date.now() - 86400000).toLocaleDateString("en-US", { timeZone: tz });
   const msgDay = d.toLocaleDateString("en-US", { timeZone: tz });
@@ -245,12 +279,9 @@ function bodySnippet(msg, maxLen = 140) {
 }
 
 function formatLongTime(dateStr) {
-  if (!dateStr) return "";
-  const normalized = typeof dateStr === "string" && !dateStr.endsWith("Z") && !dateStr.includes("+") ? `${dateStr}Z` : dateStr;
-  const d = new Date(normalized);
-  if (isNaN(d)) return "";
-  const tz = "America/Los_Angeles";
-  return d.toLocaleString("en-US", { timeZone: tz, dateStyle: "medium", timeStyle: "short" });
+  const d = parseTimestamp(dateStr);
+  if (!d) return "";
+  return d.toLocaleString("en-US", { timeZone: PACIFIC_TZ, dateStyle: "medium", timeStyle: "short" });
 }
 
 /**
@@ -279,13 +310,16 @@ function EmailMessageCard({ msg, thread, contactName, isAdmin, onDelete, viewer,
   const isInbound = msg.direction === "inbound";
   const hasRichBody = !!(msg.body_html && msg.body_html.trim());
   const body = msg.body_text || (hasRichBody ? "" : "") || "";
-  // created_at is the real timestamp column; created_date is the adapter alias
-  // for it. Read created_at first so this never depends on the alias.
-  const msgTs = msg.created_at || msg.created_date || msg.updated_at || msg.updated_date;
+  const msgTs = msgTimestamp(msg);
   const timeShort = formatMsgTime(msgTs);
   const timeLong = formatLongTime(msgTs);
 
-  // Sender identity.
+  // Sender identity. Inbound prefers the resolved contactName. Outbound is
+  // labelled with whoever the message was actually SENT AS — from_name (e.g.
+  // the LLC/department display name), then from_email, and only the current
+  // user as a last resort. This keeps an internal staff name from appearing on
+  // an LLC/workforce (or department) send, which is sent by the entity, not a
+  // person.
   const myEmail = (viewer?.email || "").toLowerCase();
   const senderEmail = (msg.from_email || "").toLowerCase();
   const isLlcThread = isWorkforceThread(thread);
@@ -480,7 +514,7 @@ function MessageBubble({ msg, thread, contactName, isAdmin, onDelete, viewer }) 
   const isInbound = msg.direction === "inbound";
   const hasRichBody = !!(msg.body_html && msg.body_html.trim());
   const body = msg.body_text || (hasRichBody ? msg.body_html.replace(/<[^>]+>/g, " ").trim() : "") || "(No content)";
-  const timeLabel = formatMsgTime(msg.created_at || msg.created_date || msg.updated_at || msg.updated_date);
+  const timeLabel = formatMsgTime(msgTimestamp(msg));
 
   // "isMine" is determined by comparing the MESSAGE's sender email to the
   // viewer's email — never by anything on the thread (assigned_to, subject,
@@ -785,13 +819,11 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
   const lastMsgIndex = messages.length - 1;
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i];
-    // created_at is the real column; created_date is the adapter alias for it.
-    const msgTs = msg.created_at || msg.created_date;
-    const normalized = typeof msgTs === "string" && !msgTs.endsWith("Z") && !msgTs.includes("+") ? msgTs + "Z" : msgTs;
-    const parsedDay = normalized ? new Date(normalized) : null;
-    const day = parsedDay && !isNaN(parsedDay) ? parsedDay.toLocaleDateString("en-US", { timeZone: "America/Los_Angeles" }) : null;
+    const ts = msgTimestamp(msg);
+    const parsed = parseTimestamp(ts);
+    const day = parsed ? parsed.toLocaleDateString("en-US", { timeZone: PACIFIC_TZ }) : null;
     if (day && day !== lastDay) {
-      rendered.push(<DateDivider key={`div-${day}-${i}`} dateStr={msgTs} />);
+      rendered.push(<DateDivider key={`div-${day}-${i}`} dateStr={ts} />);
       lastDay = day;
     }
     // Fall back through the same chain the thread header uses so each
