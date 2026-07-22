@@ -36,6 +36,9 @@ export async function provisionVendorFromStaff(staff, { me } = {}) {
 
   const now = new Date().toISOString();
   const payload = {
+    // `name` is NOT NULL on the vendor table with no default — must be set or
+    // the insert is rejected. It mirrors the display name.
+    name: displayName,
     payee_type: "1099_contractor",
     display_name: displayName,
     legal_name: staff.full_name || displayName,

@@ -66,19 +66,26 @@ export default function StaffTab({ careHome, canManage }) {
       const existing = allStaff.find(s => s.user_email === user.email);
       let staffId;
       if (existing) {
-        const assignments = Array.from(new Set([...(existing.care_home_assignments || []), careHome.id]));
-        const patch = { care_home_assignments: assignments };
-        // Seed a primary facility / denormalized role only if not already set.
+        // Allowlist discipline: `care_home_assignments` is NOT a real staff
+        // column (the link is modeled by staff_role_assignment rows, created
+        // below). Only patch real denormalized columns, and only when unset.
+        const patch = {};
         if (facilityId && !existing.assigned_facility_id) patch.assigned_facility_id = facilityId;
         if (!existing.role) patch.role = selectedRole;
-        await base44.entities.Staff.update(existing.id, patch);
+        if (Object.keys(patch).length) await base44.entities.Staff.update(existing.id, patch);
         staffId = existing.id;
       } else {
+        // Write ONLY real staff columns. `user_email`, `full_name`,
+        // `care_home_assignments`, and `assigned_facility_ids` are all phantom
+        // (a single unknown column makes Postgres reject the whole insert), and
+        // first_name / last_name are required — derive them from the user name.
+        const parts = (user.full_name || user.email || "").trim().split(/\s+/);
         const created = await base44.entities.Staff.create({
-          user_email: user.email, full_name: user.full_name, role: selectedRole,
-          status: "active", care_home_assignments: [careHome.id],
-          assigned_facility_id: facilityId || "",
-          assigned_facility_ids: facilityId ? [facilityId] : [],
+          first_name: parts[0] || user.email || "Staff",
+          last_name: parts.slice(1).join(" "),
+          role: selectedRole,
+          status: "active",
+          assigned_facility_id: facilityId || null,
         });
         staffId = created?.id;
       }
