@@ -279,8 +279,8 @@ export default function StaffDetail() {
         <Card>
           <CardHeader className="pb-3"><CardTitle className="text-sm text-muted-foreground">Contact</CardTitle></CardHeader>
           <CardContent className="space-y-2">
-            <Row label="Email" value={staff.email || "—"} />
-            <Row label="Phone" value={staff.phone || "—"} />
+            <Row label="Email" value={staff.contact_email || "—"} />
+            <Row label="Phone" value={staff.contact_phone || "—"} />
             <Row label="Facility" value={facility?.name || "—"} />
           </CardContent>
         </Card>

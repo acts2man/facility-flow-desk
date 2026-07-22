@@ -78,9 +78,18 @@ export default function Staff() {
 
   const bulkAssignMutation = useMutation({
     mutationFn: async ({ contractorIds, facilityIds }) => {
+      // `assigned_facility_ids` is NOT a real staff column — writing it makes
+      // Postgres reject the whole update. Set the real denormalized
+      // `assigned_facility_id` (the primary facility) and clear the flag.
+      // Multi-facility membership is modeled by staff_role_assignment rows, not
+      // an array column on staff.
+      const primaryFacilityId = facilityIds?.[0] || null;
       await Promise.all(
         contractorIds.map(id =>
-          base44.entities.Staff.update(id, { assigned_facility_ids: facilityIds, needs_facility_assignment: false })
+          base44.entities.Staff.update(id, {
+            assigned_facility_id: primaryFacilityId,
+            needs_facility_assignment: false,
+          })
         )
       );
     },
@@ -241,7 +250,7 @@ export default function Staff() {
                       facilityMap[s.assigned_facility_id] || "—"
                     )}
                   </TableCell>
-                  <TableCell className="text-sm text-muted-foreground">{s.email || s.phone || "—"}</TableCell>
+                  <TableCell className="text-sm text-muted-foreground">{s.contact_email || s.contact_phone || "—"}</TableCell>
                   <TableCell>
                     <Badge variant="outline" className={s.status === "active" ? "bg-emerald-100 text-emerald-700" : "bg-gray-100 text-gray-500"}>
                       {s.status}
