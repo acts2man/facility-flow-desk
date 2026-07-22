@@ -14,8 +14,11 @@ export const SHELL_HTML = `
   <div class="bar">
     <div class="brand"></div>
     <div class="controls">
-      <div class="seg" id="seg"><button data-v="day">Day</button><button data-v="week" class="on">Week</button><button data-v="month">Month</button></div>
-      <div class="nb" id="theme" title="Light / dark">◐</div>
+      <div class="controls-top">
+        <div class="seg" id="seg"><button data-v="day">Day</button><button data-v="week" class="on">Week</button><button data-v="month">Month</button></div>
+        <div class="nb" id="theme" title="Light / dark">◐</div>
+      </div>
+      <div class="payperiod muted" id="payperiod">Pay period: —</div>
     </div>
   </div>
 
@@ -30,7 +33,6 @@ export const SHELL_HTML = `
     <div class="nb" id="prev">&#8249;</div><div class="nb" id="next">&#8250;</div>
     <div class="search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="q" placeholder="Search homes or caregivers…"><kbd>/</kbd></div>
     <select class="llcsel" id="llcsel"><option value="">All LLCs</option></select>
-    <div class="payperiod muted" id="payperiod">Pay period: —</div>
     <div class="tbtn" id="fissues"><span>⚠</span>Issues only</div>
     <div class="tbtn" id="copyweek"><span>⟳</span>Copy last week</div>
     <div class="tbtn gold" id="notify"><span>✉</span>Notify caregivers</div>
