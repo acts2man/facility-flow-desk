@@ -7,10 +7,12 @@
 // caregiver *labels*, a staff directory, etc.). This module fetches the live
 // rows and the component reshapes them into those exact structures.
 //
-// DISPLAY RULE (critical): the caregiver label on every card is the spreadsheet
-// text `schedule_assignment.source_name`. When `staff_id` is linked we use the
-// staff record only for supplementary data (phone, active/inactive, coverage) —
-// never to relabel the card. Unlinked rows still render by their source_name.
+// DISPLAY RULE (critical): the caregiver label on every card resolves from the
+// LINKED staff record (first + last) via `schedule_assignment.staff_id`. The
+// raw spreadsheet text `source_name` is used only as a fallback when the row is
+// unlinked (staff_id IS NULL); a row that is neither linked nor named renders
+// "Unassigned" — never a bare blank. (The staff record still supplies the
+// supplementary phone / active-inactive / coverage data.)
 //
 // EDIT: schedule_name_map is the single switchboard. Re-pointing one
 // source_name updates its map row and every assignment carrying that string.
@@ -99,11 +101,13 @@ export async function getBootstrap() {
 }
 
 // Assignments for a single week (inclusive date range, YYYY-MM-DD strings).
+// shift_start/shift_end are included so "Copy last week" can carry a source
+// row's real times forward instead of inventing them.
 export async function getWeek(startISO, endISO) {
   return fetchAll(() =>
     supabase
       .from('schedule_assignment')
-      .select('id,service_date,slot,source_name,staff_id,facility_id')
+      .select('id,service_date,slot,source_name,staff_id,facility_id,shift_start,shift_end')
       .gte('service_date', startISO)
       .lte('service_date', endISO)
   );
@@ -131,13 +135,43 @@ function laOffsetMinutesAt(utcMs) {
   const asUTC = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour % 24, +parts.minute, +parts.second);
   return Math.round((asUTC - utcMs) / 60000);
 }
-export function laTimestamp(dateISO, hour) {
-  const [Y, M, D] = dateISO.split('-').map(Number);
-  const wall = Date.UTC(Y, M - 1, D, hour, 0, 0);
-  // Two passes converge across DST boundaries.
+// Build the UTC instant for a full Los_Angeles wall-clock moment (Y-M-D h:m:s).
+// D may overflow its month (e.g. day 38) — Date.UTC normalises it. Two passes
+// converge across DST boundaries.
+function laTimestampFull(Y, M, D, h, m, s) {
+  const wall = Date.UTC(Y, M - 1, D, h, m || 0, s || 0);
   let utc = wall - laOffsetMinutesAt(wall) * 60000;
   utc = wall - laOffsetMinutesAt(utc) * 60000;
   return new Date(utc).toISOString();
+}
+export function laTimestamp(dateISO, hour) {
+  const [Y, M, D] = dateISO.split('-').map(Number);
+  return laTimestampFull(Y, M, D, hour, 0, 0);
+}
+
+// Decompose a UTC ISO timestamp into its Los_Angeles wall-clock parts.
+function laPartsOf(iso) {
+  const p = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles', hour12: false,
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }).formatToParts(new Date(iso)).reduce((a, x) => { a[x.type] = x.value; return a; }, {});
+  return { Y: +p.year, M: +p.month, D: +p.day, h: +p.hour % 24, m: +p.minute, s: +p.second };
+}
+
+// Shift a timestamp forward by whole days, preserving the Los_Angeles
+// wall-clock time-of-day across DST (07:00 stays 07:00, not 06:00/08:00).
+export function shiftTimestampDays(iso, days) {
+  const p = laPartsOf(iso);
+  return laTimestampFull(p.Y, p.M, p.D + days, p.h, p.m, p.s);
+}
+
+// Shift a YYYY-MM-DD service_date forward by whole days (calendar arithmetic).
+export function shiftDateDays(dateISO, days) {
+  const [Y, M, D] = dateISO.split('-').map(Number);
+  const dt = new Date(Date.UTC(Y, M - 1, D + days));
+  const mm = ('0' + (dt.getUTCMonth() + 1)).slice(-2);
+  const dd = ('0' + dt.getUTCDate()).slice(-2);
+  return dt.getUTCFullYear() + '-' + mm + '-' + dd;
 }
 
 // Create a single manual assignment (07:00–19:00 Pacific). Returns the new row.
@@ -153,6 +187,92 @@ export async function createAssignment({ facility_id, service_date, slot, staff_
   const { data, error } = await supabase.from('schedule_assignment').insert(row).select().single();
   if (error) throw error;
   return data;
+}
+
+// Copy an entire week's assignments forward by 7 days. This is the single
+// source of truth for "Copy last week" — conflict-aware, time-faithful, and
+// idempotent:
+//   • Times are carried from each SOURCE row (shift_start/shift_end), shifted
+//     +7 days in Pacific wall-clock so the time-of-day and any overnight span
+//     are preserved exactly. No hardcoded default times.
+//   • A source row is SKIPPED when the target week already has an assignment
+//     for the same (facility_id, staff_id, service_date) — so a repeat click
+//     or a page refresh can never double-insert (server-side idempotency).
+//     Unlinked rows (null staff_id) dedupe on (facility_id, source_name, date).
+//   • slot is assigned as the lowest free value 1..4 per (facility, date) only
+//     for genuinely new caregiver+home+date rows — never incremented to dodge
+//     the UNIQUE(facility_id, service_date, slot) constraint. If the cell is
+//     already full (all 4 slots used) the row is skipped, not force-fit.
+// Returns { copied, skipped, createdIds }.
+export async function copyWeek(sourceStartISO, sourceEndISO, targetStartISO, targetEndISO) {
+  const [srcRows, tgtRows] = await Promise.all([
+    getWeek(sourceStartISO, sourceEndISO),
+    getWeek(targetStartISO, targetEndISO),
+  ]);
+
+  // Identity of "the same caregiver+home+date" — keyed on staff_id when linked,
+  // else on the raw spreadsheet name so unlinked rows still dedupe on re-run.
+  const idKey = (facility_id, staff_id, source_name, service_date) =>
+    facility_id + '|' + (staff_id ? 's:' + staff_id : 'n:' + (source_name || '')) + '|' + service_date;
+
+  // Slot occupancy per (facility|date), seeded from the target week and updated
+  // as we plan inserts so two new rows can't be assigned the same slot.
+  const usedSlots = {};
+  const noteSlot = (facility_id, service_date, slot) => {
+    const k = facility_id + '|' + service_date;
+    (usedSlots[k] || (usedSlots[k] = {}))[slot] = true;
+  };
+  const freeSlot = (facility_id, service_date) => {
+    const set = usedSlots[facility_id + '|' + service_date] || {};
+    for (let s = 1; s <= 4; s++) if (!set[s]) return s;
+    return 0; // cell full
+  };
+
+  const existing = new Set();
+  tgtRows.forEach((r) => {
+    existing.add(idKey(r.facility_id, r.staff_id, r.source_name, r.service_date));
+    noteSlot(r.facility_id, r.service_date, r.slot || 1);
+  });
+
+  const toInsert = [];
+  let skipped = 0;
+  for (const r of srcRows) {
+    const service_date = shiftDateDays(r.service_date, 7);
+    const key = idKey(r.facility_id, r.staff_id, r.source_name, service_date);
+    if (existing.has(key)) { skipped++; continue; } // already scheduled
+    const slot = freeSlot(r.facility_id, service_date);
+    if (!slot) { skipped++; continue; } // no free slot — do not force-fit
+    const shift_start = r.shift_start ? shiftTimestampDays(r.shift_start, 7) : laTimestamp(service_date, 7);
+    const shift_end = r.shift_end ? shiftTimestampDays(r.shift_end, 7) : laTimestamp(service_date, 19);
+    toInsert.push({
+      facility_id: r.facility_id,
+      service_date,
+      slot,
+      staff_id: r.staff_id || null,
+      source_name: r.source_name || null,
+      source: 'manual',
+      status: 'scheduled',
+      match_confidence: 'manual',
+      shift_start,
+      shift_end,
+    });
+    existing.add(key);
+    noteSlot(r.facility_id, service_date, slot);
+  }
+
+  let copied = 0;
+  const createdIds = [];
+  for (const row of toInsert) {
+    // The DB UNIQUE(facility_id, service_date, slot) is the final backstop: a
+    // concurrent/duplicate insert that trips it is counted as skipped, never
+    // retried into another slot.
+    const { data, error } = await supabase.from('schedule_assignment').insert(row).select('id').single();
+    if (error) { skipped++; continue; }
+    copied++;
+    if (data && data.id) createdIds.push(data.id);
+  }
+
+  return { copied, skipped, createdIds };
 }
 
 // Delete a single assignment.
