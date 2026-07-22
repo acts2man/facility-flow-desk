@@ -47,10 +47,21 @@ Deno.serve(async (req) => {
       return json({ ok: false, error: "force_real requires invoice_id or invoice_ids — refusing to real-send a blanket sweep" }, 400);
     }
 
+    // Duplicate-send guard. A row stays 'queued' for the several seconds a send
+    // takes (PDF render + storage download + Stripe link + Resend), so concurrent
+    // invocations could re-select and re-send it. The atomic claim below flips the
+    // row to 'sending' as a compare-and-swap; anything still 'sending' after
+    // STALE_MS (a crashed run) is reclaimable so it is never stranded.
+    const STALE_MS = 15 * 60 * 1000;
+    const nowIso = new Date().toISOString();
+    const staleIso = new Date(Date.now() - STALE_MS).toISOString();
+
     let q = supa.from("accounting_invoice").select("*");
     if (singleId) q = q.eq("id", singleId);
     else if (idList) q = q.in("id", idList);
-    else q = q.eq("delivery_status", "queued").lte("scheduled_send_at", new Date().toISOString());
+    // Blanket sweep: due-and-queued rows, PLUS rows stuck in 'sending' past the
+    // stale window (a prior run crashed before reaching a terminal status).
+    else q = q.or(`and(delivery_status.eq.queued,scheduled_send_at.lte.${nowIso}),and(delivery_status.eq.sending,last_delivery_attempted_at.lt.${staleIso})`);
     const { data: invs, error: e1 } = await q.limit(200);
     if (e1) return json({ ok: false, error: e1.message }, 500);
     if (!invs || invs.length === 0) return json({ ok: true, sandbox, force_real: forceReal, sent: 0, failed: 0, note: "nothing to send" });
@@ -63,6 +74,41 @@ Deno.serve(async (req) => {
 
     for (const inv of invs) {
       try {
+        // ── Attempt cap ──────────────────────────────────────────────────────
+        // Never claim an invoice that has already burned 5 delivery attempts —
+        // park it for a human instead of looping forever.
+        if ((inv.delivery_attempts ?? 0) >= 5) {
+          await supa.from("accounting_invoice").update({
+            delivery_status: "manual_delivery_required",
+            last_delivery_error: `delivery attempt cap reached (${inv.delivery_attempts} attempts) — manual delivery required`,
+          }).eq("id", inv.id);
+          results.push({ number: inv.number, status: "attempt_cap_reached" });
+          failed++;
+          continue;
+        }
+
+        // ── Atomic claim (compare-and-swap) ──────────────────────────────────
+        // Flip this row to 'sending' BEFORE any slow work. Postgres row locking
+        // makes the conditional UPDATE atomic: exactly one concurrent run wins
+        // the claim, and any other run matches zero rows and skips. A stale
+        // 'sending' row (>15m, prior run crashed) is reclaimable, guarded by the
+        // same age condition so a freshly-claimed row is never double-claimed.
+        let claimQ = supa.from("accounting_invoice").update({
+          delivery_status: "sending",
+          delivery_attempts: (inv.delivery_attempts ?? 0) + 1,
+          last_delivery_attempted_at: new Date().toISOString(),
+        }).eq("id", inv.id);
+        if (singleId || idList) {
+          claimQ = claimQ.in("delivery_status", ["queued", "not_sent", "failed"]);
+        } else {
+          claimQ = claimQ.or(`delivery_status.eq.queued,and(delivery_status.eq.sending,last_delivery_attempted_at.lt.${staleIso})`);
+        }
+        const { data: claimed } = await claimQ.select("id");
+        if (!claimed || claimed.length === 0) {
+          results.push({ number: inv.number, status: "skipped_already_claimed" });
+          continue;
+        }
+
         let path = inv.pdf_url ?? `${inv.id}.pdf`;
         try {
           const gen = await fetch(`${SUPA_URL}/functions/v1/render-invoice-pdf`, {
@@ -193,8 +239,27 @@ Deno.serve(async (req) => {
           body: JSON.stringify(payload),
         });
         const sj = await send.json();
-        if (!send.ok) throw new Error("resend error: " + JSON.stringify(sj));
         const resendId = sj?.id ?? null;
+
+        // Append-only send ledger — one row per Resend API call, success OR
+        // failure. This is the only durable proof of how many emails a payer
+        // received, since accounting_invoice.resend_id is overwritten each send.
+        // Best-effort: a logging failure must never block or fail the delivery.
+        try {
+          await supa.from("invoice_delivery_log").insert({
+            invoice_id: inv.id,
+            invoice_number: inv.number,
+            resend_id: resendId,
+            recipients: to,
+            sandbox: effectiveSandbox,
+            forced_real: forceReal,
+            error: send.ok ? null : ("resend error: " + JSON.stringify(sj)).slice(0, 500),
+          });
+        } catch (logErr) {
+          console.warn(`[send-invoices] delivery log insert failed (non-blocking) for ${inv.number}: ${logErr}`);
+        }
+
+        if (!send.ok) throw new Error("resend error: " + JSON.stringify(sj));
 
         await supa.from("accounting_invoice")
           .update({ delivery_status: "sent", delivered_at: new Date().toISOString(), resend_id: resendId })
@@ -202,6 +267,17 @@ Deno.serve(async (req) => {
         results.push({ number: inv.number, status: "sent", from: fromHeader, to, bcc: (!effectiveSandbox ? BOOKKEEPING : null), resend_id: resendId });
         sent++;
       } catch (err) {
+        // Write the terminal state so the row never lingers in 'sending'. It
+        // stays reclaimable by an explicit invoice_id/invoice_ids retry (which
+        // claims from 'failed'); the blanket sweep will NOT re-pick it.
+        try {
+          await supa.from("accounting_invoice").update({
+            delivery_status: "failed",
+            last_delivery_error: String(err).slice(0, 500),
+          }).eq("id", inv.id);
+        } catch (updErr) {
+          console.warn(`[send-invoices] failed to mark invoice ${inv.number} as failed: ${updErr}`);
+        }
         results.push({ number: inv.number, status: "failed", error: String(err) });
         failed++;
       }
