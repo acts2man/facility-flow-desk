@@ -7,9 +7,10 @@ import {
   Send, Loader2, MessageSquare, Trash2,
   Star, Phone, SquarePen, MoreHorizontal,
   FileText, Image as ImageIcon, FileSpreadsheet, File as FileIcon, Download, AlertTriangle,
-  ChevronDown, Paperclip,
+  ChevronDown, Paperclip, Building2,
 } from "lucide-react";
 import { DEPARTMENT_COLORS, pickDepartmentColorForString, getDepartmentLabel, deptRingShadow } from "@/lib/departmentColors";
+import { useLlcSenders, findLlcSender, isWorkforceThread } from "@/lib/llcSenders";
 import { getInternalCounterpartName, getMessageSenderName } from "@/lib/internalChat";
 import { resolveThreadContactName } from "@/lib/contactResolution";
 
@@ -658,6 +659,14 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
 
   const isInternalThread = isInternal || thread?.source_channel === "internal" || thread?.department_key === "internal" || thread?.inbox_type === "internal";
 
+  // LLC "timesheet" thread → resolve the owning LLC's display_name so the
+  // header makes it unambiguous which entity is replying. Only display_name is
+  // ever shown — never the llc_id, never the legal entity name.
+  const isLlcThread = isWorkforceThread(thread);
+  const { data: llcSenders = [] } = useLlcSenders(isLlcThread);
+  const llcSender = isLlcThread ? findLlcSender(llcSenders, thread?.department_inbox_id) : null;
+  const llcHeaderLabel = llcSender?.display_name || "Timesheets";
+
   const sendInternalMutation = useMutation({
     mutationFn: async () => {
       if (!body.trim()) throw new Error("Message is required");
@@ -828,12 +837,24 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
             {deptColor && (
               <span className="w-2 h-2 rounded-full shrink-0 ring-1 ring-inset ring-black/5" style={{ background: deptColor.bg }} />
             )}
+            {isLlcThread && (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 h-[1.05rem] rounded-full text-[10px] font-semibold shrink-0"
+                style={{ color: "#a37f25", background: "rgba(212,162,59,0.15)" }}
+                title={`Replies send as ${llcHeaderLabel}`}
+              >
+                <Building2 className="w-3 h-3" />
+                {llcHeaderLabel}
+              </span>
+            )}
             <span className="capitalize">
               {isInternalThread
                 ? "Direct Message"
                 : (thread.inbox_type === "personal"
                     ? "Personal Inbox"
-                    : getDepartmentLabel(thread.department_key))}
+                    : isLlcThread
+                      ? "Timesheets"
+                      : getDepartmentLabel(thread.department_key))}
             </span>
             <span className="opacity-40">•</span>
             <span>{channelLabel}</span>

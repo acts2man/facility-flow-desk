@@ -6,6 +6,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { useAuth, useReadOnlyMode } from "@/lib/AuthContext";
 import { READ_ONLY_MESSAGE } from "@/components/ReadOnlyTooltip";
 import { getDepartmentEmailConfig, DEPARTMENT_EMAIL_CONFIG } from "@/lib/departmentEmailConfig";
+import { resolveLlcSenderIdentity, WORKFORCE_DEPARTMENT_KEY } from "@/lib/llcSenders";
 import { useDraftAutoSave } from "@/lib/useDraftAutoSave";
 import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 import RecipientAutocomplete from "./RecipientAutocomplete";
@@ -16,9 +17,14 @@ export default function ComposeEmailModal({
   open,
   onClose,
   // Active inbox context — drives the default From address.
-  activeInboxType,         // "personal" | "team" | "individual" | "contacts" | "internal"
+  activeInboxType,         // "personal" | "team" | "individual" | "contacts" | "internal" | "llc"
   activeDepartmentKey,     // dept key when activeInboxType === "team"
   activeUser,              // the user whose inbox is selected when activeInboxType === "individual"
+  // LLC "timesheet" inbox context — set when activeInboxType === "llc". The
+  // outbound identity is LOCKED to this LLC's sender; sending is disabled if
+  // the sender row is incomplete (never fall back to a shared/default sender).
+  activeLlcId = null,
+  activeLlcSender = null,
   // Multi-dept users belong to several departments at once. Every one of
   // those should appear in the From dropdown so they can switch identity
   // without leaving the compose modal. Active dept stays first/default.
@@ -59,6 +65,8 @@ export default function ComposeEmailModal({
   const effectiveDepartmentKey = activeDepartmentKey || departmentKey || null;
 
   const deptConfig = effectiveDepartmentKey ? getDepartmentEmailConfig(effectiveDepartmentKey) : null;
+  const isLlcInbox = effectiveInboxType === "llc";
+  const llcIdentity = isLlcInbox ? resolveLlcSenderIdentity(activeLlcSender) : null;
   const userPersonalFrom = user?.inbox_email || "";
   const userDisplayName = `${user?.first_name || ""} ${user?.last_name || ""}`.trim() || user?.email || "Sacramento Senior Care";
 
@@ -73,6 +81,12 @@ export default function ComposeEmailModal({
   // so opening Compose from a Department view defaulted to the user's personal
   // From — that's the bug we're fixing.
   const fromOptions = useMemo(() => {
+    // LLC inbox: identity is locked to the LLC sender — a single, non-switchable
+    // option. Empty email when the sender isn't ready (send stays disabled).
+    if (isLlcInbox) {
+      return [{ email: llcIdentity?.fromEmail || "", name: llcIdentity?.fromName || "This LLC" }];
+    }
+
     const opts = [];
     const seen = new Set();
 
@@ -128,6 +142,7 @@ export default function ComposeEmailModal({
     effectiveInboxType, deptConfig?.public_email, deptConfig?.display_name, deptConfig?.department_name,
     activeUserFrom, activeUserName,
     userPersonalFrom, userDisplayName,
+    isLlcInbox, llcIdentity?.fromEmail, llcIdentity?.fromName,
     // Stringify so identical arrays don't churn the memo.
     extraDepartmentKeys.join(","),
   ]);
@@ -286,6 +301,11 @@ export default function ComposeEmailModal({
       const plainText = getPlainText();
       if (!plainText.trim()) throw new Error("Message body is required");
 
+      // Hard stop: never send from an LLC inbox with a wrong/blank identity.
+      if (isLlcInbox && !llcIdentity?.ready) {
+        throw new Error(llcIdentity?.reason || "This LLC inbox cannot send email yet.");
+      }
+
       const html = editorRef.current?.innerHTML || plainText;
       const attachmentUrls = attachments.filter(a => a.url).map(a => a.url);
 
@@ -298,13 +318,17 @@ export default function ComposeEmailModal({
         ([, cfg]) => (cfg.public_email || "").toLowerCase().trim() === fromLower,
       );
 
-      const threadInboxType = matchedDeptEntry ? "team" : "personal";
+      // LLC inbox composes a workforce/team thread tagged with the LLC id so it
+      // files back under the same LLC inbox. Otherwise derive from the From.
+      const threadInboxType = isLlcInbox ? "team" : (matchedDeptEntry ? "team" : "personal");
       // Personal threads use the sentinel "personal" (not null) because
       // CommunicationThread.department_key is a required string in the
       // schema. All UI gates the badge on inbox_type === "personal", so
       // the sentinel is invisible.
-      const threadDepartmentKey = matchedDeptEntry ? matchedDeptEntry[0] : "personal";
-      const threadAssignedTo = matchedDeptEntry
+      const threadDepartmentKey = isLlcInbox
+        ? WORKFORCE_DEPARTMENT_KEY
+        : (matchedDeptEntry ? matchedDeptEntry[0] : "personal");
+      const threadAssignedTo = (isLlcInbox || matchedDeptEntry)
         ? null
         : (activeUser?.inbox_email && activeUser.inbox_email.toLowerCase().trim() === fromLower
             ? (activeUser?.id || activeUser?.email || user?.id || null)
@@ -320,6 +344,8 @@ export default function ComposeEmailModal({
       const thread = await base44.entities.CommunicationThread.create({
         inbox_type: threadInboxType,
         department_key: threadDepartmentKey,
+        // Tag the LLC so the new thread files back under this LLC inbox.
+        department_inbox_id: isLlcInbox ? activeLlcId : undefined,
         source_channel: "email",
         subject: subject.trim(),
         status: "open",
@@ -341,9 +367,9 @@ export default function ComposeEmailModal({
       await base44.functions.invoke("crmSendMessage", {
         type: "email",
         to_email: toEmail.trim(),
-        from_email: fromEmail,
-        from_display_name: fromName,
-        reply_to_email: deptConfig?.reply_to_email || fromEmail,
+        from_email: isLlcInbox ? llcIdentity.fromEmail : fromEmail,
+        from_display_name: isLlcInbox ? llcIdentity.fromName : fromName,
+        reply_to_email: isLlcInbox ? llcIdentity.replyTo : (deptConfig?.reply_to_email || fromEmail),
         // contact_name feeds the backend's upsertContactForEmail so a fresh
         // CommunicationContact gets a real name instead of just an email.
         contact_name: matchedRecipient?.name || undefined,
@@ -471,20 +497,33 @@ export default function ComposeEmailModal({
             <select
               value={fromEmail}
               onChange={e => setFromEmail(e.target.value)}
+              disabled={isLlcInbox}
+              title={isLlcInbox ? "Locked to this LLC's sender" : undefined}
               style={{
                 ...inputStyle,
                 background: "transparent",
-                cursor: "pointer",
+                cursor: isLlcInbox ? "not-allowed" : "pointer",
                 appearance: "none",
               }}
             >
               {fromOptions.map(opt => (
                 <option key={opt.email} value={opt.email}>
-                  {opt.name} &lt;{opt.email}&gt;
+                  {opt.name} {opt.email ? `<${opt.email}>` : ""}
                 </option>
               ))}
             </select>
           </div>
+
+          {isLlcInbox && !llcIdentity?.ready && (
+            <div style={{
+              padding: "0.4rem 0.75rem", fontSize: "0.7rem",
+              color: "hsl(var(--destructive))",
+              background: "hsl(var(--destructive) / 0.08)",
+              borderBottom: "1px solid hsl(var(--border) / 0.5)",
+            }}>
+              Sending disabled — {llcIdentity?.reason} Configure this LLC's sender before composing.
+            </div>
+          )}
 
           <div style={fieldStyle}>
             <span style={labelStyle}>To:</span>
@@ -620,8 +659,8 @@ export default function ComposeEmailModal({
             </button>
             <button
               onClick={() => { if (!isReadOnly) sendMutation.mutate(); }}
-              disabled={isReadOnly || sendMutation.isPending || !toEmail.trim() || !subject.trim() || !bodyHtml}
-              title={isReadOnly ? READ_ONLY_MESSAGE : undefined}
+              disabled={isReadOnly || sendMutation.isPending || !toEmail.trim() || !subject.trim() || !bodyHtml || (isLlcInbox && !llcIdentity?.ready)}
+              title={isReadOnly ? READ_ONLY_MESSAGE : (isLlcInbox && !llcIdentity?.ready ? llcIdentity?.reason : undefined)}
               style={{
                 display: "flex", alignItems: "center", gap: "0.5rem",
                 padding: "11px 22px", borderRadius: "0.5rem",
@@ -630,7 +669,7 @@ export default function ComposeEmailModal({
                 color: "hsl(var(--primary-foreground))",
                 border: "none", fontSize: "0.875rem", fontWeight: "600",
                 cursor: isReadOnly ? "not-allowed" : "pointer",
-                opacity: (isReadOnly || sendMutation.isPending || !toEmail.trim() || !subject.trim() || !bodyHtml) ? 0.5 : 1,
+                opacity: (isReadOnly || sendMutation.isPending || !toEmail.trim() || !subject.trim() || !bodyHtml || (isLlcInbox && !llcIdentity?.ready)) ? 0.5 : 1,
                 transition: "box-shadow 150ms ease, transform 100ms ease",
               }}
             >

@@ -175,6 +175,12 @@ const KNOWN_TABLES = new Set([
   "communication_thread_read_state",
   "communication_folder",
   "communication_thread_folder",
+  // Per-LLC outbound "timesheet" sender identities used by the Communications
+  // LLCs section. LlcSender snake_cases cleanly to llc_sender, so no
+  // ENTITY_ALIASES pin is needed. Registering it flips isMigrated true so
+  // base44.entities.LlcSender.filter() returns rows instead of []. Read-only
+  // in the app today (the rows are seeded/managed elsewhere).
+  "llc_sender",
   "ssn_access_log",
   "health_flag",
   "resident_health_flag",
