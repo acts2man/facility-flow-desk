@@ -28,9 +28,12 @@ import BackfillPlanDetail from '@/pages/BackfillPlanDetail';
 import Revenue from '@/pages/Revenue';
 import Staff from '@/pages/Staff';
 import StaffDetail from '@/pages/StaffDetail';
-// SchedulerV7 is the SSC Care Scheduler (v7) shell. The previous shift-table
-// UI is preserved unrouted at '@/pages/SchedulingLegacy' as a fallback.
-import Scheduling from '@/pages/SchedulerV7';
+// Scheduling is the redesigned coverage/payout tab (pay-period grid, cell
+// actions, breaks, payout preview). The prior SSC Care Scheduler (v7) board is
+// preserved at '/scheduling/board'; the older shift-table UI remains unrouted
+// at '@/pages/SchedulingLegacy'.
+import Scheduling from '@/pages/Scheduling';
+import SchedulerV7 from '@/pages/SchedulerV7';
 import TimeLogs from '@/pages/TimeLogs';
 import TimecardApproval from '@/pages/TimecardApproval';
 import TimeOff from '@/pages/TimeOff';
@@ -349,6 +352,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/staff/:id" element={<StaffDetail />} />
         <Route path="/staff-import" element={<StaffImport />} />
         <Route path="/scheduling" element={<Scheduling />} />
+        <Route path="/scheduling/board" element={<SchedulerV7 />} />
         <Route path="/timelogs" element={<TimeLogs />} />
         <Route path="/timecard-approval" element={<TimecardApproval />} />
         <Route path="/time-off" element={<TimeOff />} />

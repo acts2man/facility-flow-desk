@@ -1,0 +1,363 @@
+import React, { useState } from "react";
+import { Check, Lock, LockOpen, Trash2, AlertTriangle, Plus, Loader2 } from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Label } from "@/components/ui/label";
+import { useToast } from "@/components/ui/use-toast";
+import StaffPicker from "@/components/scheduling/StaffPicker";
+import {
+  createAssignment,
+  reassignCellStaff,
+  removeAssignment,
+  setLeadNote,
+  setCellConfirmed,
+  setCellLocked,
+  setCellBreaks,
+} from "@/lib/schedulingData";
+
+const MAX_SLOTS = 4;
+
+// Postgres `time` comes back "HH:MM:SS"; <input type=time> wants "HH:MM".
+const toTimeInput = (v) => (v ? String(v).slice(0, 5) : "");
+const fromTimeInput = (v) => (v && v.trim() ? v.trim() : null);
+
+// Lowest unused slot 1..4 for this cell, or 0 when full.
+function nextFreeSlot(rows) {
+  const used = new Set(rows.map((r) => r.slot));
+  for (let s = 1; s <= MAX_SLOTS; s++) if (!used.has(s)) return s;
+  return 0;
+}
+
+function AssignmentRow({ row, staffList, staffById, caps, userEmail, warned, onWrite, busy }) {
+  const [leadNote, setLeadNoteVal] = useState(row.lead_note || "");
+  const [b, setB] = useState({
+    b1s: toTimeInput(row.break_1_start),
+    b1e: toTimeInput(row.break_1_end),
+    b2s: toTimeInput(row.break_2_start),
+    b2e: toTimeInput(row.break_2_end),
+  });
+
+  const lockedOut = row.locked && !caps.isAdmin; // locked & not admin → read-only
+  const editable = caps.canManage && !lockedOut;
+  const confirmed = !!row.confirmed_at;
+  const staff = row.staff_id ? staffById[row.staff_id] : null;
+  const label = staff ? staff.name : row.source_name || "Unassigned";
+
+  return (
+    <div
+      className={`rounded-md border p-3 ${warned ? "border-red-300 bg-red-50" : "border-border"}`}
+    >
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-sm font-medium">
+          <span className="rounded bg-muted px-1.5 py-0.5 text-xs">Slot {row.slot}</span>
+          {confirmed && (
+            <span className="flex items-center gap-1 text-xs text-emerald-700">
+              <Check className="h-3 w-3" /> Confirmed
+              {row.confirmed_by ? ` · ${row.confirmed_by}` : ""}
+            </span>
+          )}
+          {row.locked && (
+            <span className="flex items-center gap-1 text-xs text-muted-foreground">
+              <Lock className="h-3 w-3" /> Locked
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1">
+          {editable && (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant={confirmed ? "secondary" : "outline"}
+                disabled={busy}
+                onClick={() =>
+                  onWrite(
+                    () =>
+                      setCellConfirmed(row.id, {
+                        confirmed: !confirmed,
+                        confirmed_by: userEmail,
+                      }),
+                    confirmed ? "Shift un-confirmed" : "Shift confirmed",
+                  )
+                }
+              >
+                <Check className="mr-1 h-3.5 w-3.5" />
+                {confirmed ? "Unconfirm" : "Confirm"}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() =>
+                  onWrite(
+                    () => setCellLocked(row.id, !row.locked),
+                    row.locked ? "Cell unlocked" : "Cell locked",
+                  )
+                }
+              >
+                {row.locked ? (
+                  <LockOpen className="h-3.5 w-3.5" />
+                ) : (
+                  <Lock className="h-3.5 w-3.5" />
+                )}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="text-red-600 hover:text-red-700"
+                disabled={busy}
+                onClick={() =>
+                  onWrite(() => removeAssignment(row.id), "Assignment removed")
+                }
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {warned && (
+        <div className="mb-2 flex items-center gap-1 text-xs text-red-700">
+          <AlertTriangle className="h-3.5 w-3.5" />
+          Double-booked in the same LLC on this day — review to avoid double-pay.
+        </div>
+      )}
+
+      {/* Reassign */}
+      <div className="mb-2">
+        <Label className="text-xs text-muted-foreground">Staff</Label>
+        {editable ? (
+          <StaffPicker
+            staffList={staffList}
+            value={row.staff_id}
+            onSelect={(s) =>
+              onWrite(
+                () => reassignCellStaff(row.id, { staff_id: s?.id || null, source_name: s?.name || row.source_name }),
+                s ? `Reassigned to ${s.name}` : "Unassigned",
+              )
+            }
+          />
+        ) : (
+          <div className="text-sm">{label}</div>
+        )}
+      </div>
+
+      {/* Existing spreadsheet/import note (read-only display) */}
+      {row.note && (
+        <div className="mb-2 rounded bg-muted/60 px-2 py-1 text-xs text-muted-foreground">
+          Note: {row.note}
+        </div>
+      )}
+
+      {/* Lead note */}
+      <div className="mb-2">
+        <Label className="text-xs text-muted-foreground">Lead note</Label>
+        {editable ? (
+          <div className="flex gap-2">
+            <Textarea
+              value={leadNote}
+              onChange={(e) => setLeadNoteVal(e.target.value)}
+              rows={1}
+              placeholder="Add a note for this cell…"
+              className="min-h-[36px]"
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy || leadNote === (row.lead_note || "")}
+              onClick={() => onWrite(() => setLeadNote(row.id, leadNote), "Lead note saved")}
+            >
+              Save
+            </Button>
+          </div>
+        ) : (
+          row.lead_note && <div className="text-sm">{row.lead_note}</div>
+        )}
+      </div>
+
+      {/* Per-cell break windows (step 5) */}
+      <div>
+        <Label className="text-xs text-muted-foreground">Breaks</Label>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1">
+            <span className="text-xs text-muted-foreground">1</span>
+            <Input type="time" className="w-[110px]" value={b.b1s} disabled={!editable}
+              onChange={(e) => setB({ ...b, b1s: e.target.value })} />
+            <span className="text-xs">–</span>
+            <Input type="time" className="w-[110px]" value={b.b1e} disabled={!editable}
+              onChange={(e) => setB({ ...b, b1e: e.target.value })} />
+          </div>
+          <div className="flex items-center gap-1">
+            <span className="text-xs text-muted-foreground">2</span>
+            <Input type="time" className="w-[110px]" value={b.b2s} disabled={!editable}
+              onChange={(e) => setB({ ...b, b2s: e.target.value })} />
+            <span className="text-xs">–</span>
+            <Input type="time" className="w-[110px]" value={b.b2e} disabled={!editable}
+              onChange={(e) => setB({ ...b, b2e: e.target.value })} />
+          </div>
+          {editable && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() =>
+                onWrite(
+                  () =>
+                    setCellBreaks(row.id, {
+                      break_1_start: fromTimeInput(b.b1s),
+                      break_1_end: fromTimeInput(b.b1e),
+                      break_2_start: fromTimeInput(b.b2s),
+                      break_2_end: fromTimeInput(b.b2e),
+                    }),
+                  "Breaks saved",
+                )
+              }
+            >
+              Save breaks
+            </Button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Cell actions dialog (steps 3 & 5, warnings from step 4). All writes go
+ * through onWrite, which try/catches, toasts the real Supabase error, and
+ * refreshes the grid via onChanged.
+ */
+export default function CellActionsDialog({
+  open,
+  onOpenChange,
+  home,
+  day,
+  rows = [],
+  staffList = [],
+  staffById = {},
+  caps = { canManage: false, isAdmin: false },
+  userEmail,
+  warnedStaffIds,
+  onChanged,
+}) {
+  const { toast } = useToast();
+  const [busy, setBusy] = useState(false);
+
+  const onWrite = async (fn, successMsg) => {
+    setBusy(true);
+    try {
+      await fn();
+      if (successMsg) toast({ title: successMsg });
+      if (onChanged) await onChanged();
+    } catch (err) {
+      console.error("[Scheduling] write failed:", err);
+      toast({
+        variant: "destructive",
+        title: "Save failed",
+        description: err?.message || err?.details || String(err),
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!home || !day) return null;
+
+  const freeSlot = nextFreeSlot(rows);
+  const isWarned = (staffId) => !!(warnedStaffIds && staffId && warnedStaffIds.has(staffId));
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>
+            H{home.home_number} — {home.name}
+          </DialogTitle>
+          <DialogDescription>
+            {day.dow} {day.label} · {home.llc_label}
+            {busy && (
+              <span className="ml-2 inline-flex items-center gap-1 text-xs">
+                <Loader2 className="h-3 w-3 animate-spin" /> saving…
+              </span>
+            )}
+          </DialogDescription>
+        </DialogHeader>
+
+        {!caps.canManage && (
+          <div className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-800">
+            You have read-only access to the schedule.
+          </div>
+        )}
+
+        <div className="space-y-3">
+          {rows.length === 0 && (
+            <div className="text-sm text-muted-foreground">No staff assigned to this cell yet.</div>
+          )}
+          {rows.map((row) => (
+            <AssignmentRow
+              key={row.id}
+              row={row}
+              staffList={staffList}
+              staffById={staffById}
+              caps={caps}
+              userEmail={userEmail}
+              warned={isWarned(row.staff_id)}
+              onWrite={onWrite}
+              busy={busy}
+            />
+          ))}
+
+          {/* Add to next free slot */}
+          {caps.canManage && (
+            freeSlot ? (
+              <div className="rounded-md border border-dashed border-border p-3">
+                <Label className="text-xs text-muted-foreground">
+                  <Plus className="mr-1 inline h-3.5 w-3.5" />
+                  Assign to slot {freeSlot}
+                </Label>
+                <StaffPicker
+                  staffList={staffList}
+                  value={null}
+                  allowUnassign={false}
+                  placeholder="Pick staff to assign…"
+                  disabled={busy}
+                  onSelect={(s) =>
+                    s &&
+                    onWrite(
+                      () =>
+                        createAssignment({
+                          facility_id: home.id,
+                          service_date: day.iso,
+                          slot: freeSlot,
+                          staff_id: s.id,
+                          source_name: s.name,
+                        }),
+                      `Assigned ${s.name} to slot ${freeSlot}`,
+                    )
+                  }
+                />
+              </div>
+            ) : (
+              <div className="rounded-md border border-dashed border-border p-3 text-center text-xs text-muted-foreground">
+                All {MAX_SLOTS} slots are filled for this cell.
+              </div>
+            )
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
