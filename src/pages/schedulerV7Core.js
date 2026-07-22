@@ -99,7 +99,7 @@ export function initScheduler(root, api) {
   var TODAY = 0, todayCol = -1;
   var realToday = new Date();
   var weekStart = saturdayOf(realToday);
-  var loadSeq = 0, llcReady = false;
+  var loadSeq = 0, llcReady = false, copyBusy = false;
   var MAX_SLOTS = 4; // UNIQUE(facility_id, service_date, slot) → at most 4 per cell
 
   function ensure(n) { if (!META[n]) META[n] = { notes: [], off: null }; return META[n]; }
@@ -166,66 +166,38 @@ export function initScheduler(root, api) {
   byId('fissues').onclick = function () { issuesOnly = !issuesOnly; this.classList.toggle('on', issuesOnly); render(); };
   function homeVisible(f, scope) { if (llcFilter && f.llc !== llcFilter) return false; if (query) { var hit = ('' + f.n) === query || f.name.toLowerCase().indexOf(query) >= 0; if (!hit) { for (var i = 0; i < scope.length; i++) if (A[f.n][scope[i]].some(function (n) { return String(n).toLowerCase().indexOf(query) >= 0; })) hit = true; } if (!hit) return false; } if (issuesOnly) { var bad = false; scope.forEach(function (d) { if (A[f.n][d].length < f.slots) bad = true; A[f.n][d].forEach(function (n) { if (isClash(n, d) || dirStatus(n) === 'inactive') bad = true; }); }); if (!bad) return false; } return true; }
 
-  // Copy last week → fetches the prior week from Supabase and inserts a
-  // matching assignment for every (facility, weekday, slot) that is currently
-  // empty this week. Persists via api.createAssignment.
-  byId('copyweek').onclick = function () {
-    var prevStart = addDays(weekStart, -7);
-    var prevEnd = addDays(weekStart, -1);
-    toast('Loading last week…');
-    api.getWeek(ymd(prevStart), ymd(prevEnd)).then(function (rows) {
+  // Copy last week → hands the whole operation to api.copyWeek, which carries
+  // each source row's real shift times forward +7 days, skips anything already
+  // scheduled for the same caregiver+home+date (idempotent — a refresh or a
+  // second click can't double-insert), and never slot-hops around the UNIQUE
+  // constraint. The control is disabled while the request is in flight.
+  var copyBtn = byId('copyweek');
+  function setCopyBusy(b) { copyBusy = b; copyBtn.classList.toggle('busy', b); copyBtn.style.pointerEvents = b ? 'none' : ''; copyBtn.style.opacity = b ? '0.55' : ''; }
+  copyBtn.onclick = function () {
+    if (copyBusy) return; // in-flight guard — ignore repeat clicks
+    if (!api.copyWeek) { toast('Copy not available', null, 'warn'); return; }
+    var prevStart = addDays(weekStart, -7), prevEnd = addDays(weekStart, -1);
+    var tgtStart = weekStart, tgtEnd = addDays(weekStart, 6);
+    setCopyBusy(true);
+    toast('Copying last week…');
+    api.copyWeek(ymd(prevStart), ymd(prevEnd), ymd(tgtStart), ymd(tgtEnd)).then(function (res) {
+      setCopyBusy(false);
       if (disposed) return;
-      // index this week's used (facility, dow, slot) so we don't collide with UNIQUE
-      var used = {};
-      FAC.forEach(function (f) {
-        for (var d = 0; d < 7; d++) {
-          (CARDMETA[f.n] && CARDMETA[f.n][d] ? CARDMETA[f.n][d] : []).forEach(function (c) {
-            used[f.id + '|' + d + '|' + c.slot] = 1;
-          });
-        }
+      var copied = res.copied || 0, skipped = res.skipped || 0, created = res.createdIds || [];
+      loadWeek(weekStart, function () {
+        var msg = copied + ' shift' + (copied === 1 ? '' : 's') + ' copied' + (skipped ? ', ' + skipped + ' skipped (already scheduled)' : '');
+        toast(msg,
+          created.length ? function () {
+            Promise.all(created.map(function (id) { return api.removeAssignment(id).catch(function () {}); }))
+              .then(function () { if (!disposed) loadWeek(weekStart); });
+          } : null,
+          copied ? 'ok' : 'warn');
       });
-      // Build the insert list: same weekday offset, next-free slot if the prior slot is taken.
-      var toInsert = [];
-      var slotBucket = {}; // dynamic per (facility, dow) for slot allocation
-      rows.forEach(function (r) {
-        var prevD = new Date(r.service_date + 'T12:00:00');
-        var dow = (prevD.getDay() + 1) % 7; // matches DAYS index (Sat=0)
-        var newDate = DAYS[dow] && DAYS[dow].iso; if (!newDate) return;
-        var facId = r.facility_id;
-        var key0 = facId + '|' + dow + '|' + (r.slot || 1);
-        var slot = r.slot || 1;
-        if (used[key0]) {
-          // find next free slot 1..MAX_SLOTS
-          slot = 0;
-          for (var s = 1; s <= MAX_SLOTS; s++) {
-            var k = facId + '|' + dow + '|' + s;
-            if (!used[k]) { slot = s; break; }
-          }
-          if (!slot) return; // cell is full
-        }
-        used[facId + '|' + dow + '|' + slot] = 1;
-        toInsert.push({ facility_id: facId, service_date: newDate, slot: slot, staff_id: r.staff_id || null, source_name: r.source_name || null });
-      });
-      if (!toInsert.length) { toast('Nothing to copy — last week has no open matches this week', null, 'warn'); return; }
-      toast('Copying ' + toInsert.length + ' shift' + (toInsert.length > 1 ? 's' : '') + ' from last week…');
-      // Sequential to keep toast/error handling simple; small counts in practice.
-      var i = 0, ok = 0, errs = 0, created = [];
-      function next() {
-        if (i >= toInsert.length) {
-          loadWeek(weekStart, function () {
-            toast('Copied ' + ok + ' shift' + (ok === 1 ? '' : 's') + ' from last week' + (errs ? ' · ' + errs + ' skipped' : ''),
-              created.length ? function () {
-                Promise.all(created.map(function (id) { return api.removeAssignment(id).catch(function () {}); }))
-                  .then(function () { if (!disposed) loadWeek(weekStart); });
-              } : null,
-              errs ? 'warn' : 'ok');
-          });
-          return;
-        }
-        api.createAssignment(toInsert[i++]).then(function (row) { ok++; if (row && row.id) created.push(row.id); next(); }).catch(function () { errs++; next(); });
-      }
-      next();
-    }).catch(function (e) { toast('Could not load last week — ' + esc((e && e.message) || e), null, 'warn'); });
+    }).catch(function (e) {
+      setCopyBusy(false);
+      toast('Could not copy last week — ' + esc((e && e.message) || e), null, 'warn');
+      if (!disposed) loadWeek(weekStart);
+    });
   };
   // Publish → flip every schedule_assignment in the current week from
   // status='scheduled' to status='published'. Idempotent (re-publishing an
@@ -540,13 +512,18 @@ export function initScheduler(root, api) {
       var di = dayIndex(r.service_date); if (di < 0) return;
       if (!byHomeDay[hn]) byHomeDay[hn] = emptyDays();
       if (!SLOTUSED[hn]) SLOTUSED[hn] = emptyUsed();
-      var sn = (r.source_name == null || r.source_name === '') ? '(blank)' : r.source_name;
       var stf = r.staff_id ? STAFF_BY_ID[r.staff_id] : null;
+      var rawSN = (r.source_name == null || r.source_name === '') ? null : r.source_name;
+      // Display name: the linked staff record wins (first + last), falling back
+      // to the raw spreadsheet text ONLY when the row is unlinked. A row that is
+      // neither linked nor named renders "Unassigned" — never a bare blank.
+      var sn = stf ? (stf.name || rawSN || 'Unassigned') : (rawSN != null ? rawSN : 'Unassigned');
       var slot = r.slot || 1;
       byHomeDay[hn][di].push({ name: sn, slot: slot, id: r.id, staff_id: r.staff_id || null, linked: !!stf });
       SLOTUSED[hn][di][slot] = true;
       slotSeen[hn] = Math.max(slotSeen[hn] || 1, slot);
-      if (r.id) AID_META[r.id] = { facility_id: r.facility_id, service_date: r.service_date, slot: slot, staff_id: r.staff_id || null, source_name: sn === '(blank)' ? null : sn };
+      // AID_META restores the ORIGINAL row on undo — keep the raw source_name.
+      if (r.id) AID_META[r.id] = { facility_id: r.facility_id, service_date: r.service_date, slot: slot, staff_id: r.staff_id || null, source_name: rawSN };
       if (!nameInfo[sn]) nameInfo[sn] = stf ? { staff_id: r.staff_id, ph: stf.ph, em: stf.em, st: stf.st, role: stf.role, linked: true } : { staff_id: null, ph: null, em: null, st: 'active', role: null, linked: false };
     });
     // FAC = the stable 29 homes (so empty/future weeks render a full grid),
@@ -576,7 +553,21 @@ export function initScheduler(root, api) {
     });
   }
 
-  function updateMsub() { var names = scheduledNames(); var unlinked = names.filter(function (n) { return DIRMAP[n] && DIRMAP[n].linked === false; }).length; byId('msub').innerHTML = FAC.length + ' home' + (FAC.length === 1 ? '' : 's') + ' · ' + names.length + ' caregiver' + (names.length === 1 ? '' : 's') + ' on the board · <b>' + unlinked + '</b> unlinked'; }
+  // Header counts key off staff_id, not the display label:
+  //   caregivers on the board = COUNT(DISTINCT staff_id) WHERE staff_id NOT NULL
+  //   unlinked                = COUNT(*) rows WHERE staff_id IS NULL
+  function updateMsub() {
+    var staffIds = {}, unlinked = 0;
+    FAC.forEach(function (f) {
+      for (var d = 0; d < 7; d++) {
+        (CARDMETA[f.n] && CARDMETA[f.n][d] ? CARDMETA[f.n][d] : []).forEach(function (c) {
+          if (c.staff_id) staffIds[c.staff_id] = 1; else unlinked++;
+        });
+      }
+    });
+    var caregivers = Object.keys(staffIds).length;
+    byId('msub').innerHTML = FAC.length + ' home' + (FAC.length === 1 ? '' : 's') + ' · ' + caregivers + ' caregiver' + (caregivers === 1 ? '' : 's') + ' on the board · <b>' + unlinked + '</b> unlinked';
+  }
 
   function loadWeek(ws, after) {
     weekStart = saturdayOf(ws); var wsISO = ymd(weekStart), weISO = ymd(addDays(weekStart, 6));
