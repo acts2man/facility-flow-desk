@@ -67,6 +67,8 @@
 .ssc-sched-v7 .tbtn.gold{background:linear-gradient(140deg,var(--gold),var(--gold-2));color:#241a06;border:0}
 .ssc-sched-v7 .tbtn.gold:hover{filter:brightness(1.05);color:#241a06}
 .ssc-sched-v7 select.llcsel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:9px 12px;font:inherit;font-size:12.5px;font-weight:600;color:var(--ink-2);outline:none;cursor:pointer}
+.ssc-sched-v7 .payperiod{display:flex;align-items:center;gap:6px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:9px 13px;font-size:12.5px;font-weight:600;color:var(--ink-2);white-space:nowrap}
+.ssc-sched-v7 .payperiod.muted{opacity:.55;font-style:italic}
 .ssc-sched-v7 .strip{display:grid;grid-template-columns:repeat(4,1fr);gap:13px;margin-bottom:16px}
 .ssc-sched-v7 .stat{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:15px 17px;position:relative;overflow:hidden}
 .ssc-sched-v7 .stat .top{display:flex;align-items:center;justify-content:space-between}

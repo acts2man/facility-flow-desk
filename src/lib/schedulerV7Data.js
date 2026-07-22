@@ -44,15 +44,26 @@ async function fetchAll(build) {
 // One-time bootstrap: full staff directory, facility lookup, canonical home
 // list (the 29 schedulable care homes), and the loaded date range.
 export async function getBootstrap() {
-  const [staffR, facR] = await Promise.all([
+  const [staffR, facR, senderR, llcR, ppR] = await Promise.all([
     supabase
       .from('staff')
       .select('id,first_name,last_name,role,status,contact_phone,contact_email')
       .order('first_name', { ascending: true }),
     supabase.from('facility').select('id,home_number,name,capacity,llc_id,status,facility_type'),
+    // llc_sender = friendly operating names for the LLC filter/badges.
+    supabase.from('llc_sender').select('llc_id,display_name'),
+    // llc = legal names, used ONLY as a fallback when no llc_sender row exists.
+    supabase.from('llc').select('llc_id,name'),
+    // pay_period = header indicator. Few rows; fetched whole and matched client-side.
+    supabase.from('pay_period').select('period_start,period_end,lock_at,status').order('period_start', { ascending: true }),
   ]);
   if (staffR.error) throw staffR.error;
   if (facR.error) throw facR.error;
+  // Label/indicator data is enhancement-only: degrade gracefully, never block
+  // the board from loading if one of these reads fails.
+  const senderRows = senderR.error ? [] : (senderR.data || []);
+  const llcRows = llcR.error ? [] : (llcR.data || []);
+  const ppRows = ppR.error ? [] : (ppR.data || []);
 
   const [minR, maxR] = await Promise.all([
     supabase.from('schedule_assignment').select('service_date').order('service_date', { ascending: true }).limit(1),
@@ -92,10 +103,42 @@ export async function getBootstrap() {
     .map((f) => ({ id: f.id, n: parseInt(f.home_number, 10), name: stripHash(f.name), llc: (f.llc_id || '').replace(/^LLC-/, ''), cap: f.capacity || 0, status: f.status }))
     .sort((a, b) => a.n - b.n);
 
+  // ── LLC display labels ────────────────────────────────────────────────────
+  // Codes are the "LLC-"-stripped form used throughout the board (e.g. "0008").
+  const stripCode = (llc_id) => (llc_id || '').replace(/^LLC-/, '');
+  const senderByCode = {};
+  senderRows.forEach((s) => { const c = stripCode(s.llc_id); if (c && s.display_name) senderByCode[c] = s.display_name; });
+  const legalByCode = {};
+  llcRows.forEach((l) => { const c = stripCode(l.llc_id); if (c) legalByCode[c] = l.name; });
+  // Friendly name: llc_sender.display_name wins; fall back to the legal llc.name
+  // ONLY when no llc_sender row exists; last resort is the bare code.
+  const llcLabelFor = (code) => senderByCode[code] || legalByCode[code] || ('LLC-' + code);
+
+  // Filter options: only LLCs with ≥1 ACTIVE facility of facility_type 'main'.
+  // Excludes bed_lease/room_and_board-only LLCs and LLCs with no facilities.
+  const eligible = {};
+  (facR.data || []).forEach((f) => {
+    if (f.facility_type === 'main' && f.status === 'active') { const c = stripCode(f.llc_id); if (c) eligible[c] = true; }
+  });
+  const llcOptions = Object.keys(eligible)
+    .map((code) => ({ code, name: llcLabelFor(code) }))
+    .sort((a, b) => a.name.localeCompare(b.name)); // alphabetical by display name
+
+  // Label lookup for every LLC code that appears on a facility (row badges).
+  const llcLabels = {};
+  (facR.data || []).forEach((f) => { const c = stripCode(f.llc_id); if (c) llcLabels[c] = llcLabelFor(c); });
+
+  const payPeriods = ppRows.map((p) => ({
+    period_start: p.period_start, period_end: p.period_end, lock_at: p.lock_at, status: p.status,
+  }));
+
   return {
     staff,
     facById,
     homes,
+    llcOptions,
+    llcLabels,
+    payPeriods,
     range: { min: minR.data?.[0]?.service_date || null, max: maxR.data?.[0]?.service_date || null },
   };
 }
