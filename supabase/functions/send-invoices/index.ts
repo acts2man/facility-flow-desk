@@ -56,6 +56,12 @@ Deno.serve(async (req) => {
     const nowIso = new Date().toISOString();
     const staleIso = new Date(Date.now() - STALE_MS).toISOString();
 
+    // Explicit ID (invoice_id / invoice_ids) = deliberate operator intent.
+    // Blanket sweep = automated. The two intents get different claim policies,
+    // and the attempt cap is an automation backstop that the explicit path
+    // resets rather than obeys.
+    const isExplicit = Boolean(singleId || idList);
+
     let q = supa.from("accounting_invoice").select("*");
     if (singleId) q = q.eq("id", singleId);
     else if (idList) q = q.in("id", idList);
@@ -75,9 +81,13 @@ Deno.serve(async (req) => {
     for (const inv of invs) {
       try {
         // ── Attempt cap ──────────────────────────────────────────────────────
-        // Never claim an invoice that has already burned 5 delivery attempts —
-        // park it for a human instead of looping forever.
-        if ((inv.delivery_attempts ?? 0) >= 5) {
+        // Automation backstop ONLY: a row that has burned 5 delivery attempts is
+        // parked for a human instead of looping forever. This gate does NOT apply
+        // to an explicit-ID resend — that is a deliberate human action and a fresh
+        // start (the claim below resets delivery_attempts to 1), so an invoice
+        // parked by the cap can be recovered through the UI once the underlying
+        // cause is fixed, without manual SQL.
+        if (!isExplicit && (inv.delivery_attempts ?? 0) >= 5) {
           await supa.from("accounting_invoice").update({
             delivery_status: "manual_delivery_required",
             last_delivery_error: `delivery attempt cap reached (${inv.delivery_attempts} attempts) — manual delivery required`,
@@ -96,10 +106,13 @@ Deno.serve(async (req) => {
         // 'sending' row (>15m, prior run crashed) is reclaimable by both paths.
         let claimQ = supa.from("accounting_invoice").update({
           delivery_status: "sending",
-          delivery_attempts: (inv.delivery_attempts ?? 0) + 1,
+          // Explicit resend is a fresh start → reset the counter to 1 so the cap
+          // never permanently locks a manually-retried invoice. Blanket sweep
+          // increments so the automation backstop still trips at 5.
+          delivery_attempts: isExplicit ? 1 : (inv.delivery_attempts ?? 0) + 1,
           last_delivery_attempted_at: new Date().toISOString(),
         }).eq("id", inv.id);
-        if (singleId || idList) {
+        if (isExplicit) {
           // Explicit ID = deliberate operator intent (manual resend of a lost or
           // corrected invoice), so honor it from ANY status — including 'sent' —
           // EXCEPT a fresh 'sending'. An orphaned 'sending' with no timestamp is
@@ -159,9 +172,16 @@ Deno.serve(async (req) => {
               : [prof?.billing_contact_email ?? prof?.payer_email ?? pa?.invoice_email ?? res?.responsible_party_email].filter(Boolean) as string[]);
 
         const effectiveSandbox = sandbox && !forceReal;
+        // Resolved BEFORE the sandbox branch so it governs every path. A missing
+        // recipient must never be laundered into 'sent' — not even by a sandbox
+        // preview that goes to BOOKKEEPING (see the post-send guard below).
+        const noRecipient = realTo.length === 0;
 
-        if (!effectiveSandbox && realTo.length === 0) {
-          await supa.from("accounting_invoice").update({ delivery_status: "manual_delivery_required" }).eq("id", inv.id);
+        if (!effectiveSandbox && noRecipient) {
+          await supa.from("accounting_invoice").update({
+            delivery_status: "manual_delivery_required",
+            last_delivery_error: "no recipient email resolved",
+          }).eq("id", inv.id);
           results.push({ number: inv.number, status: "no_recipient" }); failed++; continue;
         }
 
@@ -275,6 +295,20 @@ Deno.serve(async (req) => {
         }
 
         if (!send.ok) throw new Error("resend error: " + JSON.stringify(sj));
+
+        // Reaching here with no recipient means this was a sandbox preview (the
+        // real-mode path already parked-and-skipped above). The BOOKKEEPING
+        // preview went out so the operator can see it, but the invoice still has
+        // no payer address — keep it parked for manual delivery, never 'sent'.
+        if (noRecipient) {
+          await supa.from("accounting_invoice").update({
+            delivery_status: "manual_delivery_required",
+            last_delivery_error: "no recipient email resolved",
+          }).eq("id", inv.id);
+          results.push({ number: inv.number, status: "no_recipient", note: "sandbox preview sent to bookkeeping; parked for manual delivery", resend_id: resendId });
+          failed++;
+          continue;
+        }
 
         await supa.from("accounting_invoice")
           .update({ delivery_status: "sent", delivered_at: new Date().toISOString(), resend_id: resendId })
