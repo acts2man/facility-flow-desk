@@ -64,6 +64,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Workforce", label: "Staff Directory",       path: "/staff",                          icon: UserCog },
   { group: "Workforce", label: "Scheduling",            path: "/scheduling",                     icon: CalendarDays },
   { group: "Workforce", label: "Time Clock",            path: "/timelogs",                       icon: Clock },
+  { group: "Workforce", label: "Timesheets",           path: "/timesheets",                     icon: ClipboardCheck },
   { group: "Workforce", label: "Timecard Approval",     path: "/timecard-approval",              icon: FileText },
   { group: "Workforce", label: "PTO",                   path: "/time-off",                       icon: UserCheck },
   { group: "Workforce", label: "PTO Balances",          path: "/pto-balances",                   icon: Clock },

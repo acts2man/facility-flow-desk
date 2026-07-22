@@ -1,0 +1,378 @@
+// ============================================================================
+// Timesheets review screen — data access + presentation helpers.
+//
+// READ-ONLY against schedule_assignment (the expected shifts). This module
+// NEVER writes shift_start / shift_end — those are owned elsewhere. It reads
+// schedule_assignment, timecard, timesheet_link, pay_period, facility and
+// llc_sender through the entity adapter (base44.entities.*, all registered in
+// KNOWN_TABLES) and writes ONLY to timecard (office manual entry, approve /
+// reject, and audited edits of signed cards).
+//
+// DISPLAY RULES enforced here:
+//   • LLC labels come from llc_sender.display_name — never a raw llc_id, never
+//     the legal LLC name.
+//   • Home labels come from facility.display_name — never facility.name.
+//   • All timestamps render in America/Los_Angeles (raw values are UTC).
+// ============================================================================
+import { base44 } from '@/api/base44Client';
+
+export const LA_TZ = 'America/Los_Angeles';
+
+// The home's standard break windows (Pacific wall-clock). Submitted breaks that
+// fall outside these are flagged as edits needing approval.
+export const STANDARD_BREAKS = [
+  ['11:00', '12:00'],
+  ['14:00', '15:00'],
+  ['18:00', '19:00'],
+];
+
+// Reason codes required when the office enters a timecard on a caregiver's behalf.
+export const MANUAL_REASON_CODES = [
+  { value: 'didnt_submit', label: "Didn't submit" },
+  { value: 'no_access', label: 'No phone or email access' },
+  { value: 'late_after_lock', label: 'Late submission after lock' },
+  { value: 'on_leave', label: 'On leave' },
+  { value: 'other', label: 'Other (add note)' },
+];
+
+// ── time helpers (all Pacific) ──────────────────────────────────────────────
+function toDate(ts) {
+  if (!ts) return null;
+  const s = typeof ts === 'string' && !ts.endsWith('Z') && !ts.includes('+') ? ts + 'Z' : ts;
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? null : d;
+}
+// "11:57 AM" or "" when missing/unparseable.
+export function fmtTime(ts) {
+  const d = toDate(ts);
+  return d ? d.toLocaleTimeString('en-US', { timeZone: LA_TZ, hour: 'numeric', minute: '2-digit', hour12: true }) : '';
+}
+// "Jul 25, 2026, 7:15 AM" (Pacific).
+export function fmtDateTime(ts) {
+  const d = toDate(ts);
+  return d ? d.toLocaleString('en-US', { timeZone: LA_TZ, month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true }) : '';
+}
+// lock_at, with an explicit PT suffix.
+export function fmtLockAt(ts) {
+  const s = fmtDateTime(ts);
+  return s ? `${s} PT` : '';
+}
+// Plain YYYY-MM-DD (a DATE column, no timezone) -> "Jul 15, 2026".
+export function fmtDate(dateStr) {
+  if (!dateStr) return '';
+  const [Y, M, D] = String(dateStr).split('-').map(Number);
+  if (!Y) return String(dateStr);
+  const d = new Date(Date.UTC(Y, M - 1, D, 12));
+  return d.toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
+}
+// 24h "HH:MM" wall-clock in Pacific, for comparing times. null when missing.
+export function laHHMM(ts) {
+  const d = toDate(ts);
+  if (!d) return null;
+  return new Intl.DateTimeFormat('en-US', { timeZone: LA_TZ, hour12: false, hour: '2-digit', minute: '2-digit' }).format(d).replace('24:', '00:');
+}
+// Rendered scheduled/submitted span, e.g. "7:00 AM – 6:59 AM".
+export function fmtSpan(startTs, endTs) {
+  const a = fmtTime(startTs), b = fmtTime(endTs);
+  if (!a && !b) return '—';
+  return `${a || '—'} – ${b || '—'}`;
+}
+
+// Convert a Pacific wall-clock (dateISO 'YYYY-MM-DD' + 'HH:MM') to a UTC ISO
+// string, honouring PST/PDT. Used only for office manual entry / edits — never
+// for schedule_assignment.
+function laOffsetMinutesAt(utcMs) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: LA_TZ, hour12: false,
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }).formatToParts(new Date(utcMs)).reduce((a, p) => { a[p.type] = p.value; return a; }, {});
+  const asUTC = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour % 24, +parts.minute, +parts.second);
+  return Math.round((asUTC - utcMs) / 60000);
+}
+export function laWallToISO(dateISO, hhmm) {
+  if (!dateISO || !hhmm) return null;
+  const [Y, M, D] = dateISO.split('-').map(Number);
+  const [h, m] = hhmm.split(':').map(Number);
+  const wall = Date.UTC(Y, M - 1, D, h, m, 0);
+  let utc = wall - laOffsetMinutesAt(wall) * 60000;
+  utc = wall - laOffsetMinutesAt(utc) * 60000;
+  return new Date(utc).toISOString();
+}
+function addDaysISO(dateISO, days) {
+  const [Y, M, D] = dateISO.split('-').map(Number);
+  const dt = new Date(Date.UTC(Y, M - 1, D + days));
+  const mm = ('0' + (dt.getUTCMonth() + 1)).slice(-2);
+  const dd = ('0' + dt.getUTCDate()).slice(-2);
+  return `${dt.getUTCFullYear()}-${mm}-${dd}`;
+}
+// Anchor an "HH:MM" to a work_date, rolling to the next day when it lands
+// before the shift start (the 07:00 -> next-day 06:59 overnight span).
+export function anchorWall(workDate, hhmm, startHHMM) {
+  if (!hhmm) return null;
+  const date = (startHHMM && hhmm < startHHMM) ? addDaysISO(workDate, 1) : workDate;
+  return laWallToISO(date, hhmm);
+}
+
+// ── status + attention ──────────────────────────────────────────────────────
+export function deriveStatus(tc) {
+  if (!tc) return { key: 'not_submitted', label: 'Not submitted' };
+  if (tc.status === 'approved' || tc.status === 'paid') return { key: 'approved', label: 'Approved' };
+  if (tc.status === 'rejected') return { key: 'rejected', label: 'Rejected' };
+  if (tc.entry_source === 'admin_manual') return { key: 'admin_manual', label: 'Entered by office' };
+  return { key: 'submitted', label: 'Submitted' };
+}
+
+const BREAK_COLS = [['break1_out', 'break1_in'], ['break2_out', 'break2_in'], ['break3_out', 'break3_in']];
+
+// Detects the "needs attention" conditions for a submitted/entered card.
+export function computeAttention(tc, breakCount) {
+  if (!tc) return null;
+  const ciEdited = !!(tc.clock_in && tc.scheduled_start && laHHMM(tc.clock_in) !== laHHMM(tc.scheduled_start));
+  const coEdited = !!(tc.clock_out && tc.scheduled_end && laHHMM(tc.clock_out) !== laHHMM(tc.scheduled_end));
+  let breakDiff = false;
+  const n = Math.min(breakCount || 0, STANDARD_BREAKS.length);
+  for (let i = 0; i < n; i++) {
+    const out = laHHMM(tc[BREAK_COLS[i][0]]);
+    const back = laHHMM(tc[BREAK_COLS[i][1]]);
+    if (out && (out !== STANDARD_BREAKS[i][0] || back !== STANDARD_BREAKS[i][1])) breakDiff = true;
+  }
+  const edited = ciEdited || coEdited || breakDiff;
+  const sleep = tc.sleep_disclosure_ok === false;
+  const selfReport = tc.self_report_type || null;
+  const adminManual = tc.entry_source === 'admin_manual';
+  const dispute = !!tc.dispute_note;
+  const flags = [];
+  if (edited) flags.push('edited');
+  if (sleep) flags.push('sleep');
+  if (selfReport) flags.push('self_report');
+  if (adminManual) flags.push('admin_manual');
+  if (dispute) flags.push('dispute');
+  if (!flags.length) return null;
+  return { flags, edited, ciEdited, coEdited, breakDiff, sleep, selfReport, adminManual, dispute };
+}
+
+// Whether the link for a not-submitted shift has expired (valid_until passed
+// and it was never used).
+export function linkExpired(link) {
+  if (!link) return false;
+  if (link.status === 'expired' || link.status === 'revoked') return true;
+  if (link.used_at) return false;
+  const until = toDate(link.valid_until);
+  return !!(until && until.getTime() < Date.now());
+}
+export function reminderCount(link) {
+  if (!link) return 0;
+  return [link.reminder1_sent_at, link.reminder2_sent_at, link.reminder3_sent_at].filter(Boolean).length;
+}
+
+// ── loaders ─────────────────────────────────────────────────────────────────
+export async function getPayPeriods() {
+  const rows = await base44.entities.PayPeriod.list('period_start', 500);
+  return rows || [];
+}
+
+// The pay period covering `todayISO` (YYYY-MM-DD), else the most recent one.
+export function pickDefaultPeriod(periods, todayISO) {
+  if (!periods || !periods.length) return null;
+  const hit = periods.find(p => p.period_start <= todayISO && p.period_end >= todayISO);
+  if (hit) return hit;
+  // most recent period that has already started, else the earliest
+  const started = periods.filter(p => p.period_start <= todayISO);
+  if (started.length) return started[started.length - 1];
+  return periods[0];
+}
+
+async function fetchLinksFor(shiftIds) {
+  const out = [];
+  const CHUNK = 80;
+  for (let i = 0; i < shiftIds.length; i += CHUNK) {
+    const chunk = shiftIds.slice(i, i + CHUNK);
+    if (!chunk.length) continue;
+    const rows = await base44.entities.TimesheetLink.filter({ schedule_assignment_id: { $in: chunk } }, '-sent_at', 5000);
+    out.push(...(rows || []));
+  }
+  return out;
+}
+
+// Loads one pay period into a flat list of expected-shift rows (left join
+// schedule_assignment -> timecard) plus the derived labels, status, attention
+// flags, link state, and a summary. Returns { rows, summary }.
+export async function loadPeriod(periodStart, periodEnd) {
+  const [shifts, timecards, facilities, staff, llcSenders] = await Promise.all([
+    base44.entities.ScheduleAssignment.filter({ service_date: { $gte: periodStart, $lte: periodEnd } }, 'service_date', 5000),
+    base44.entities.Timecard.filter({ work_date: { $gte: periodStart, $lte: periodEnd } }, 'work_date', 5000),
+    base44.entities.Facility.list('display_name', 2000),
+    base44.entities.Staff.list('first_name', 3000),
+    base44.entities.LlcSender.list('llc_id', 500),
+  ]);
+
+  const facById = {};
+  (facilities || []).forEach(f => { facById[f.id] = f; });
+  const staffById = {};
+  (staff || []).forEach(s => { staffById[s.id] = `${s.first_name || ''} ${s.last_name || ''}`.trim() || s.email || '(unknown)'; });
+  const llcNameById = {};
+  (llcSenders || []).forEach(l => { if (l.llc_id && l.display_name) llcNameById[l.llc_id] = l.display_name; });
+
+  const tcByKey = {};
+  (timecards || []).forEach(tc => { tcByKey[`${tc.staff_id}|${tc.facility_id}|${tc.work_date}`] = tc; });
+
+  const shiftIds = (shifts || []).map(s => s.id).filter(Boolean);
+  const links = await fetchLinksFor(shiftIds);
+  const linkByAssignment = {};
+  links.forEach(lk => { if (lk.schedule_assignment_id && !linkByAssignment[lk.schedule_assignment_id]) linkByAssignment[lk.schedule_assignment_id] = lk; });
+
+  const rows = (shifts || []).map(shift => {
+    const fac = facById[shift.facility_id] || {};
+    const llcName = llcNameById[fac.llc_id] || null; // never fall back to a raw id / legal name
+    const tc = tcByKey[`${shift.staff_id}|${shift.facility_id}|${shift.service_date}`] || null;
+    const status = deriveStatus(tc);
+    const breakCount = fac.break_count || 0;
+    return {
+      assignmentId: shift.id,
+      staffId: shift.staff_id || null,
+      facilityId: shift.facility_id || null,
+      workDate: shift.service_date,
+      caregiverName: shift.staff_id ? (staffById[shift.staff_id] || '(unknown)') : '(unassigned)',
+      homeName: fac.display_name || '(home)',
+      llcName,
+      llcId: fac.llc_id || null,
+      breakCount,
+      scheduledStart: shift.shift_start,
+      scheduledEnd: shift.shift_end,
+      tc,
+      link: linkByAssignment[shift.id] || null,
+      statusKey: status.key,
+      statusLabel: status.label,
+      attention: computeAttention(tc, breakCount),
+      signatureName: tc?.signature_name || null,
+      signedAt: tc?.signed_at || null,
+      source: tc ? tc.entry_source : null,
+    };
+  });
+
+  const submitted = rows.filter(r => r.tc).length;
+  const needsAttention = rows.filter(r => r.attention).length;
+  const summary = {
+    expected: rows.length,
+    submitted,
+    missing: rows.length - submitted,
+    needsAttention,
+  };
+  return { rows, summary };
+}
+
+// ── writes (timecard only) ──────────────────────────────────────────────────
+export function userDisplayName(user) {
+  if (!user) return 'Office';
+  const n = `${user.first_name || ''} ${user.last_name || ''}`.trim();
+  return n || user.email || user.id || 'Office';
+}
+
+// Office enters a timecard on a caregiver's behalf. Pre-filled from the shift;
+// times are Pacific wall-clock "HH:MM" strings. Leaves signature_name/signed_at
+// NULL — the office did not sign it.
+export async function createManualTimecard({ row, reasonCode, reasonNote, times, breaks, user }) {
+  const startHHMM = laHHMM(row.scheduledStart);
+  const admin_entry_reason = reasonNote ? `${reasonCode}: ${reasonNote}` : reasonCode;
+  const payload = {
+    work_date: row.workDate,
+    staff_id: row.staffId,
+    facility_id: row.facilityId,
+    schedule_assignment_id: row.assignmentId,
+    scheduled_start: row.scheduledStart,
+    scheduled_end: row.scheduledEnd,
+    clock_in: anchorWall(row.workDate, times.clock_in, null),
+    clock_out: anchorWall(row.workDate, times.clock_out, startHHMM),
+    entry_source: 'admin_manual',
+    admin_entry_reason,
+    entered_by: user?.id || null,
+    entered_by_llc_name: row.llcName || null,
+    status: 'pending',
+    signature_name: null,
+    signed_at: null,
+  };
+  BREAK_COLS.forEach(([outCol, inCol], i) => {
+    if (breaks && breaks[i]) {
+      payload[outCol] = anchorWall(row.workDate, breaks[i].out, null);
+      payload[inCol] = anchorWall(row.workDate, breaks[i].in, null);
+    }
+  });
+  return base44.entities.Timecard.create(payload);
+}
+
+// Approve / reject a submitted card. Stamps approved_by + approved_at.
+export async function setTimecardStatus(id, status, user) {
+  return base44.entities.Timecard.update(id, {
+    status,
+    approved_by: user?.id || null,
+    approved_at: new Date().toISOString(),
+  });
+}
+export async function bulkSetStatus(ids, status, user) {
+  const approved_at = new Date().toISOString();
+  const approved_by = user?.id || null;
+  return Promise.all((ids || []).map(id => base44.entities.Timecard.update(id, { status, approved_by, approved_at })));
+}
+
+function auditValue(field, v) {
+  if (v == null || v === '') return '∅';
+  if (/^(clock_|scheduled_|break\d_|expected_arrival|signed_at)/.test(field)) return fmtTime(v) || String(v);
+  return String(v);
+}
+
+// Edit a (possibly signed) timecard WITHOUT overwriting the signature. Appends a
+// timestamped audit line per changed field to `notes`, keeps is_locked true.
+// `changes` is a map of column -> new value (already ISO for time columns).
+export async function updateTimecardWithAudit(tc, changes, user) {
+  const changed = {};
+  Object.entries(changes || {}).forEach(([field, val]) => {
+    const before = tc[field] ?? null;
+    const after = val ?? null;
+    if (String(before) !== String(after)) changed[field] = val;
+  });
+  if (!Object.keys(changed).length) return tc; // nothing actually changed
+  const stamp = fmtDateTime(new Date().toISOString());
+  const who = userDisplayName(user);
+  const lines = Object.entries(changed).map(([field, val]) =>
+    `[${stamp} PT] ${who} changed ${field} from ${auditValue(field, tc[field])} to ${auditValue(field, val)}`
+  );
+  const notes = [tc.notes, ...lines].filter(Boolean).join('\n');
+  return base44.entities.Timecard.update(tc.id, { ...changed, notes, is_locked: true });
+}
+
+// ── CSV export ──────────────────────────────────────────────────────────────
+function csvCell(v) {
+  const s = v == null ? '' : String(v);
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+export function rowsToCsv(rows) {
+  const header = [
+    'Caregiver', 'Home', 'LLC', 'Date',
+    'Scheduled start', 'Scheduled end', 'Actual start', 'Actual end',
+    'Break 1 out', 'Break 1 in', 'Break 2 out', 'Break 2 in', 'Break 3 out', 'Break 3 in',
+    'Status', 'Signature name', 'Signed at', 'Source',
+  ];
+  const lines = [header.map(csvCell).join(',')];
+  rows.forEach(r => {
+    const tc = r.tc || {};
+    lines.push([
+      r.caregiverName, r.homeName, r.llcName || '', fmtDate(r.workDate),
+      fmtTime(r.scheduledStart), fmtTime(r.scheduledEnd), fmtTime(tc.clock_in), fmtTime(tc.clock_out),
+      fmtTime(tc.break1_out), fmtTime(tc.break1_in), fmtTime(tc.break2_out), fmtTime(tc.break2_in), fmtTime(tc.break3_out), fmtTime(tc.break3_in),
+      r.statusLabel, r.signatureName || '', fmtDateTime(r.signedAt),
+      r.source === 'admin_manual' ? 'Entered by office' : (r.source === 'caregiver_self' ? 'Caregiver' : ''),
+    ].map(csvCell).join(','));
+  });
+  return lines.join('\n');
+}
+export function downloadCsv(filename, csv) {
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}

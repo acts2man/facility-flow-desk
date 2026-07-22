@@ -1,0 +1,583 @@
+import React, { useState, useMemo, useEffect } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useAuth } from '@/lib/AuthContext';
+import { useToast } from '@/components/ui/use-toast';
+import { Card, CardContent } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
+import {
+  AlertTriangle, Download, Clock, CheckCircle2, XCircle, PenLine,
+  Moon, UserPlus, Send, ClipboardCheck, Lock, ShieldAlert, FileWarning,
+} from 'lucide-react';
+import * as api from '@/lib/timesheetsData';
+
+const STATUS_FILTERS = [
+  { value: 'all', label: 'All statuses' },
+  { value: 'not_submitted', label: 'Not submitted' },
+  { value: 'submitted', label: 'Submitted' },
+  { value: 'approved', label: 'Approved' },
+  { value: 'rejected', label: 'Rejected' },
+  { value: 'admin_manual', label: 'Entered by office' },
+];
+
+function StatusBadge({ statusKey, label }) {
+  const cls = {
+    not_submitted: 'bg-muted text-muted-foreground',
+    submitted: 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300',
+    approved: 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300',
+    rejected: 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300',
+    admin_manual: 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300',
+  }[statusKey] || 'bg-muted text-muted-foreground';
+  return <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${cls}`}>{label}</span>;
+}
+
+// Compact chips summarising why a row needs attention. Never labels the official
+// row as "late" — self-reports are surfaced as an internal note only.
+function AttentionChips({ attention }) {
+  if (!attention) return null;
+  const chips = [];
+  if (attention.edited) chips.push(['Edited vs scheduled', 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300']);
+  if (attention.sleep) chips.push(['Sleep disclosure', 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300']);
+  if (attention.selfReport) chips.push(['Self-report note', 'bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200']);
+  if (attention.adminManual) chips.push(['Office entry', 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300']);
+  if (attention.dispute) chips.push(['Dispute', 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300']);
+  return (
+    <div className="flex flex-wrap gap-1">
+      {chips.map(([text, cls]) => (
+        <span key={text} className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${cls}`}>{text}</span>
+      ))}
+    </div>
+  );
+}
+
+function Tile({ icon: Icon, label, value, tone }) {
+  const toneCls = {
+    default: 'text-foreground',
+    warn: 'text-amber-600 dark:text-amber-400',
+    danger: 'text-red-600 dark:text-red-400',
+    ok: 'text-green-600 dark:text-green-400',
+  }[tone] || 'text-foreground';
+  return (
+    <Card>
+      <CardContent className="p-4 flex items-center justify-between">
+        <div>
+          <div className={`text-2xl font-bold ${toneCls}`}>{value}</div>
+          <div className="text-xs text-muted-foreground font-medium mt-0.5">{label}</div>
+        </div>
+        <Icon className={`w-6 h-6 ${toneCls} opacity-60`} />
+      </CardContent>
+    </Card>
+  );
+}
+
+// ── Office-entry modal (Enter for caregiver) ────────────────────────────────
+function EnterModal({ row, onClose, onSaved }) {
+  const { user } = useAuth();
+  const { toast } = useToast();
+  const startHHMM = api.laHHMM(row.scheduledStart) || '07:00';
+  const endHHMM = api.laHHMM(row.scheduledEnd) || '06:59';
+  const [clockIn, setClockIn] = useState(startHHMM);
+  const [clockOut, setClockOut] = useState(endHHMM);
+  const nBreaks = Math.min(row.breakCount || 0, api.STANDARD_BREAKS.length);
+  const [breaks, setBreaks] = useState(
+    api.STANDARD_BREAKS.slice(0, nBreaks).map(([o, i]) => ({ out: o, in: i }))
+  );
+  const [reasonCode, setReasonCode] = useState('');
+  const [reasonNote, setReasonNote] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const setBreak = (idx, key, val) => setBreaks(prev => prev.map((b, i) => (i === idx ? { ...b, [key]: val } : b)));
+
+  const submit = async () => {
+    if (!reasonCode) { toast({ title: 'Reason required', description: 'Pick why the office is entering this timecard.', variant: 'destructive' }); return; }
+    if (reasonCode === 'other' && !reasonNote.trim()) { toast({ title: 'Note required', description: 'Add a note for "Other".', variant: 'destructive' }); return; }
+    setSaving(true);
+    try {
+      await api.createManualTimecard({ row, reasonCode, reasonNote: reasonNote.trim(), times: { clock_in: clockIn, clock_out: clockOut }, breaks, user });
+      toast({ title: 'Timecard entered', description: `${row.caregiverName} · ${api.fmtDate(row.workDate)} — pending approval.` });
+      onSaved();
+    } catch (e) {
+      toast({ title: 'Could not save', description: String(e?.message || e), variant: 'destructive' });
+    } finally { setSaving(false); }
+  };
+
+  return (
+    <Dialog open onOpenChange={o => { if (!o) onClose(); }}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Enter timecard for {row.caregiverName}</DialogTitle>
+          <DialogDescription>
+            {row.homeName}{row.llcName ? ` · ${row.llcName}` : ''} · {api.fmtDate(row.workDate)} · scheduled {api.fmtSpan(row.scheduledStart, row.scheduledEnd)}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <div><Label className="text-xs">Actual start</Label><Input type="time" value={clockIn} onChange={e => setClockIn(e.target.value)} /></div>
+            <div><Label className="text-xs">Actual end</Label><Input type="time" value={clockOut} onChange={e => setClockOut(e.target.value)} /></div>
+          </div>
+          {breaks.map((b, i) => (
+            <div key={i} className="grid grid-cols-2 gap-3">
+              <div><Label className="text-xs">Break {i + 1} out</Label><Input type="time" value={b.out} onChange={e => setBreak(i, 'out', e.target.value)} /></div>
+              <div><Label className="text-xs">Break {i + 1} in</Label><Input type="time" value={b.in} onChange={e => setBreak(i, 'in', e.target.value)} /></div>
+            </div>
+          ))}
+          <div>
+            <Label className="text-xs">Reason (required)</Label>
+            <Select value={reasonCode} onValueChange={setReasonCode}>
+              <SelectTrigger><SelectValue placeholder="Select a reason…" /></SelectTrigger>
+              <SelectContent>
+                {api.MANUAL_REASON_CODES.map(r => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label className="text-xs">Note{reasonCode === 'other' ? ' (required)' : ' (optional)'}</Label>
+            <Textarea value={reasonNote} onChange={e => setReasonNote(e.target.value)} rows={2} placeholder="Add context…" />
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            Saved as an office entry (not signed by the caregiver), attributed to {row.llcName || 'this home'}, pending approval.
+          </p>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
+          <Button onClick={submit} disabled={saving}>{saving ? 'Saving…' : 'Save timecard'}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ── Audited edit of a submitted / signed timecard ───────────────────────────
+function EditModal({ row, onClose, onSaved }) {
+  const { user } = useAuth();
+  const { toast } = useToast();
+  const tc = row.tc;
+  const startHHMM = api.laHHMM(row.scheduledStart);
+  const [clockIn, setClockIn] = useState(api.laHHMM(tc.clock_in) || '');
+  const [clockOut, setClockOut] = useState(api.laHHMM(tc.clock_out) || '');
+  const cols = [['break1_out', 'break1_in'], ['break2_out', 'break2_in'], ['break3_out', 'break3_in']];
+  const nBreaks = Math.min(row.breakCount || 0, cols.length);
+  const [breaks, setBreaks] = useState(
+    cols.slice(0, nBreaks).map(([o, i]) => ({ out: api.laHHMM(tc[o]) || '', in: api.laHHMM(tc[i]) || '' }))
+  );
+  const [saving, setSaving] = useState(false);
+  const setBreak = (idx, key, val) => setBreaks(prev => prev.map((b, i) => (i === idx ? { ...b, [key]: val } : b)));
+
+  const submit = async () => {
+    setSaving(true);
+    try {
+      const changes = {};
+      const ci = clockIn ? api.anchorWall(row.workDate, clockIn, null) : null;
+      const co = clockOut ? api.anchorWall(row.workDate, clockOut, startHHMM) : null;
+      if (ci !== tc.clock_in) changes.clock_in = ci;
+      if (co !== tc.clock_out) changes.clock_out = co;
+      breaks.forEach((b, i) => {
+        const [o, inn] = cols[i];
+        const outv = b.out ? api.anchorWall(row.workDate, b.out, null) : null;
+        const inv = b.in ? api.anchorWall(row.workDate, b.in, null) : null;
+        if (outv !== tc[o]) changes[o] = outv;
+        if (inv !== tc[inn]) changes[inn] = inv;
+      });
+      await api.updateTimecardWithAudit(tc, changes, user);
+      toast({ title: 'Timecard updated', description: 'Original values preserved; change recorded in the audit trail.' });
+      onSaved();
+    } catch (e) {
+      toast({ title: 'Could not update', description: String(e?.message || e), variant: 'destructive' });
+    } finally { setSaving(false); }
+  };
+
+  return (
+    <Dialog open onOpenChange={o => { if (!o) onClose(); }}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Edit timecard — {row.caregiverName}</DialogTitle>
+          <DialogDescription>
+            {row.homeName} · {api.fmtDate(row.workDate)} · scheduled {api.fmtSpan(row.scheduledStart, row.scheduledEnd)}
+          </DialogDescription>
+        </DialogHeader>
+        {row.signatureName && (
+          <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs flex items-center gap-2">
+            <PenLine className="w-4 h-4 text-muted-foreground shrink-0" />
+            <span>Signed by <b>{row.signatureName}</b>{row.signedAt ? ` · ${api.fmtDateTime(row.signedAt)} PT` : ''}. The signature is never overwritten; edits are logged.</span>
+          </div>
+        )}
+        <div className="grid grid-cols-2 gap-3 text-xs">
+          <div className="rounded bg-muted/40 px-2 py-1">Original in: <b>{api.fmtTime(tc.clock_in) || '—'}</b></div>
+          <div className="rounded bg-muted/40 px-2 py-1">Original out: <b>{api.fmtTime(tc.clock_out) || '—'}</b></div>
+        </div>
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <div><Label className="text-xs">Actual start</Label><Input type="time" value={clockIn} onChange={e => setClockIn(e.target.value)} /></div>
+            <div><Label className="text-xs">Actual end</Label><Input type="time" value={clockOut} onChange={e => setClockOut(e.target.value)} /></div>
+          </div>
+          {breaks.map((b, i) => (
+            <div key={i} className="grid grid-cols-2 gap-3">
+              <div><Label className="text-xs">Break {i + 1} out</Label><Input type="time" value={b.out} onChange={e => setBreak(i, 'out', e.target.value)} /></div>
+              <div><Label className="text-xs">Break {i + 1} in</Label><Input type="time" value={b.in} onChange={e => setBreak(i, 'in', e.target.value)} /></div>
+            </div>
+          ))}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
+          <Button onClick={submit} disabled={saving}>{saving ? 'Saving…' : 'Save change'}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export default function Timesheets() {
+  const { user } = useAuth();
+  const { toast } = useToast();
+  const qc = useQueryClient();
+
+  const todayISO = useMemo(() => new Date().toLocaleDateString('en-CA', { timeZone: api.LA_TZ }), []);
+  const { data: periods = [], isLoading: loadingPeriods } = useQuery({ queryKey: ['pay_periods'], queryFn: api.getPayPeriods });
+
+  const [periodId, setPeriodId] = useState(null);
+  useEffect(() => {
+    if (!periodId && periods.length) {
+      const def = api.pickDefaultPeriod(periods, todayISO);
+      if (def) setPeriodId(def.id);
+    }
+  }, [periods, periodId, todayISO]);
+  const period = useMemo(() => periods.find(p => p.id === periodId) || null, [periods, periodId]);
+
+  const { data, isLoading, isFetching } = useQuery({
+    queryKey: ['timesheets_period', period?.period_start, period?.period_end],
+    queryFn: () => api.loadPeriod(period.period_start, period.period_end),
+    enabled: !!period,
+  });
+  const rows = data?.rows || [];
+  const summary = data?.summary || { expected: 0, submitted: 0, missing: 0, needsAttention: 0 };
+
+  // Filters — default range follows the selected period.
+  const [fLlc, setFLlc] = useState('all');
+  const [fHome, setFHome] = useState('all');
+  const [fCaregiver, setFCaregiver] = useState('');
+  const [fStatus, setFStatus] = useState('all');
+  const [fFrom, setFFrom] = useState('');
+  const [fTo, setFTo] = useState('');
+  useEffect(() => {
+    if (period) { setFFrom(period.period_start); setFTo(period.period_end); }
+  }, [period]);
+
+  const [selected, setSelected] = useState(() => new Set());
+  useEffect(() => { setSelected(new Set()); }, [periodId]);
+
+  const [enterRow, setEnterRow] = useState(null);
+  const [editRow, setEditRow] = useState(null);
+  const [tab, setTab] = useState('all');
+
+  const llcOptions = useMemo(() => Array.from(new Set(rows.map(r => r.llcName).filter(Boolean))).sort(), [rows]);
+  const homeOptions = useMemo(() => Array.from(new Set(rows.map(r => r.homeName).filter(Boolean))).sort(), [rows]);
+
+  const filtered = useMemo(() => {
+    const q = fCaregiver.trim().toLowerCase();
+    return rows.filter(r => {
+      if (fLlc !== 'all' && r.llcName !== fLlc) return false;
+      if (fHome !== 'all' && r.homeName !== fHome) return false;
+      if (fStatus !== 'all' && r.statusKey !== fStatus) return false;
+      if (q && !r.caregiverName.toLowerCase().includes(q)) return false;
+      if (fFrom && r.workDate < fFrom) return false;
+      if (fTo && r.workDate > fTo) return false;
+      return true;
+    });
+  }, [rows, fLlc, fHome, fStatus, fCaregiver, fFrom, fTo]);
+
+  const attentionRows = useMemo(() => filtered.filter(r => r.attention), [filtered]);
+  const missingRows = useMemo(() => filtered.filter(r => !r.tc), [filtered]);
+
+  const refetch = () => qc.invalidateQueries({ queryKey: ['timesheets_period'] });
+
+  const approvableId = (r) => (r.tc && (r.statusKey === 'submitted' || r.statusKey === 'admin_manual') ? r.tc.id : null);
+  const selectableRows = useMemo(() => filtered.filter(r => approvableId(r)), [filtered]);
+
+  const toggleRow = (id) => setSelected(prev => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const toggleAll = () => {
+    const ids = selectableRows.map(r => r.tc.id);
+    const allOn = ids.length > 0 && ids.every(id => selected.has(id));
+    setSelected(allOn ? new Set() : new Set(ids));
+  };
+
+  const doStatus = async (tcId, status) => {
+    try {
+      await api.setTimecardStatus(tcId, status, user);
+      toast({ title: status === 'approved' ? 'Approved' : 'Rejected' });
+      refetch();
+    } catch (e) { toast({ title: 'Action failed', description: String(e?.message || e), variant: 'destructive' }); }
+  };
+  const bulkApprove = async () => {
+    const ids = Array.from(selected);
+    if (!ids.length) return;
+    try {
+      await api.bulkSetStatus(ids, 'approved', user);
+      toast({ title: `Approved ${ids.length} timecard${ids.length === 1 ? '' : 's'}` });
+      setSelected(new Set());
+      refetch();
+    } catch (e) { toast({ title: 'Bulk approve failed', description: String(e?.message || e), variant: 'destructive' }); }
+  };
+  const exportCsv = () => {
+    const csv = api.rowsToCsv(filtered);
+    const label = period ? `${period.period_start}_to_${period.period_end}` : 'all';
+    api.downloadCsv(`timesheets_${label}.csv`, csv);
+  };
+
+  const periodStatus = period?.status || 'open';
+  const statusTone = { open: 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300', locked: 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300', finalized: 'bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200' }[periodStatus] || '';
+
+  return (
+    <div className="p-4 md:p-6 max-w-[1500px] mx-auto space-y-5">
+      {/* Header */}
+      <div className="flex flex-wrap items-center gap-3 justify-between">
+        <div className="flex items-center gap-2">
+          <ClipboardCheck className="w-6 h-6 text-primary" />
+          <h1 className="text-xl font-bold">Timesheets</h1>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Select value={periodId || ''} onValueChange={setPeriodId} disabled={loadingPeriods || !periods.length}>
+            <SelectTrigger className="w-[280px]"><SelectValue placeholder={loadingPeriods ? 'Loading pay periods…' : 'Select pay period'} /></SelectTrigger>
+            <SelectContent>
+              {periods.map(p => (
+                <SelectItem key={p.id} value={p.id}>{api.fmtDate(p.period_start)} – {api.fmtDate(p.period_end)}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Button variant="outline" onClick={exportCsv} disabled={!filtered.length}><Download className="w-4 h-4 mr-1" />Export CSV</Button>
+        </div>
+      </div>
+
+      {period && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
+          <span className="font-medium text-foreground">{api.fmtDate(period.period_start)} – {api.fmtDate(period.period_end)}</span>
+          <span className="flex items-center gap-1"><Lock className="w-3.5 h-3.5" />Locks {api.fmtLockAt(period.lock_at) || '—'}</span>
+          <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${statusTone}`}>{periodStatus.charAt(0).toUpperCase() + periodStatus.slice(1)}</span>
+        </div>
+      )}
+
+      {/* Summary tiles */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <Tile icon={Clock} label="Expected shifts" value={summary.expected} tone="default" />
+        <Tile icon={CheckCircle2} label="Submitted" value={summary.submitted} tone="ok" />
+        <Tile icon={FileWarning} label="Missing" value={summary.missing} tone={summary.missing ? 'danger' : 'default'} />
+        <Tile icon={AlertTriangle} label="Needs attention" value={summary.needsAttention} tone={summary.needsAttention ? 'warn' : 'default'} />
+      </div>
+
+      {/* Filters */}
+      <Card>
+        <CardContent className="p-3 flex flex-wrap items-end gap-2">
+          <div className="min-w-[150px]"><Label className="text-xs">LLC</Label>
+            <Select value={fLlc} onValueChange={setFLlc}><SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All LLCs</SelectItem>{llcOptions.map(o => <SelectItem key={o} value={o}>{o}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div className="min-w-[150px]"><Label className="text-xs">Home</Label>
+            <Select value={fHome} onValueChange={setFHome}><SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All homes</SelectItem>{homeOptions.map(o => <SelectItem key={o} value={o}>{o}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div className="min-w-[160px]"><Label className="text-xs">Caregiver</Label>
+            <Input value={fCaregiver} onChange={e => setFCaregiver(e.target.value)} placeholder="Search name…" />
+          </div>
+          <div className="min-w-[150px]"><Label className="text-xs">Status</Label>
+            <Select value={fStatus} onValueChange={setFStatus}><SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>{STATUS_FILTERS.map(s => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div><Label className="text-xs">From</Label><Input type="date" value={fFrom} onChange={e => setFFrom(e.target.value)} /></div>
+          <div><Label className="text-xs">To</Label><Input type="date" value={fTo} onChange={e => setFTo(e.target.value)} /></div>
+        </CardContent>
+      </Card>
+
+      <Tabs value={tab} onValueChange={setTab}>
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <TabsList>
+            <TabsTrigger value="all">All shifts ({filtered.length})</TabsTrigger>
+            <TabsTrigger value="attention">Needs attention ({attentionRows.length})</TabsTrigger>
+            <TabsTrigger value="missing">Not submitted ({missingRows.length})</TabsTrigger>
+          </TabsList>
+          {tab === 'all' && (
+            <Button size="sm" onClick={bulkApprove} disabled={!selected.size}>
+              <CheckCircle2 className="w-4 h-4 mr-1" />Approve selected ({selected.size})
+            </Button>
+          )}
+        </div>
+
+        {/* ALL SHIFTS */}
+        <TabsContent value="all" className="mt-3">
+          <GridTable
+            rows={filtered} isLoading={isLoading || isFetching}
+            selectable selected={selected} onToggleRow={toggleRow} onToggleAll={toggleAll}
+            selectableRows={selectableRows}
+            onApprove={id => doStatus(id, 'approved')} onReject={id => doStatus(id, 'rejected')}
+            onEnter={setEnterRow} onEdit={setEditRow}
+          />
+        </TabsContent>
+
+        {/* NEEDS ATTENTION */}
+        <TabsContent value="attention" className="mt-3">
+          {attentionRows.length === 0 ? (
+            <EmptyState text="Nothing needs attention in this view." />
+          ) : (
+            <div className="space-y-2">
+              {attentionRows.map(r => <AttentionCard key={r.assignmentId} row={r} onApprove={id => doStatus(id, 'approved')} onReject={id => doStatus(id, 'rejected')} onEdit={setEditRow} />)}
+            </div>
+          )}
+        </TabsContent>
+
+        {/* NOT SUBMITTED */}
+        <TabsContent value="missing" className="mt-3">
+          {missingRows.length === 0 ? (
+            <EmptyState text="Every expected shift has a timecard in this view." />
+          ) : (
+            <div className="rounded-md border border-border overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Caregiver</TableHead><TableHead>Home</TableHead><TableHead>LLC</TableHead>
+                    <TableHead>Date</TableHead><TableHead>Scheduled</TableHead><TableHead>Link</TableHead><TableHead className="text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {missingRows.map(r => {
+                    const expired = api.linkExpired(r.link);
+                    const reminders = api.reminderCount(r.link);
+                    return (
+                      <TableRow key={r.assignmentId}>
+                        <TableCell className="font-medium">{r.caregiverName}</TableCell>
+                        <TableCell>{r.homeName}</TableCell>
+                        <TableCell>{r.llcName || '—'}</TableCell>
+                        <TableCell>{api.fmtDate(r.workDate)}</TableCell>
+                        <TableCell className="whitespace-nowrap">{api.fmtSpan(r.scheduledStart, r.scheduledEnd)}</TableCell>
+                        <TableCell className="text-xs">
+                          {r.link
+                            ? <span>{r.link.sent_at ? `Sent ${api.fmtDateTime(r.link.sent_at)}` : 'Not sent'}{reminders ? ` · ${reminders} reminder${reminders === 1 ? '' : 's'}` : ''}{expired ? ' · ' : ''}{expired ? <span className="text-red-600 dark:text-red-400 font-semibold">expired</span> : ''}</span>
+                            : <span className="text-muted-foreground">No link on file</span>}
+                        </TableCell>
+                        <TableCell className="text-right whitespace-nowrap">
+                          <Button size="sm" variant="outline" className="mr-1" onClick={() => setEnterRow(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter for caregiver</Button>
+                          <Button size="sm" variant="ghost" onClick={() => toast({ title: 'Resend link', description: 'Surfaced only — resend is not wired yet.' })}><Send className="w-3.5 h-3.5 mr-1" />Resend link</Button>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </TabsContent>
+      </Tabs>
+
+      {enterRow && <EnterModal row={enterRow} onClose={() => setEnterRow(null)} onSaved={() => { setEnterRow(null); refetch(); }} />}
+      {editRow && <EditModal row={editRow} onClose={() => setEditRow(null)} onSaved={() => { setEditRow(null); refetch(); }} />}
+    </div>
+  );
+}
+
+function EmptyState({ text }) {
+  return <div className="text-center text-sm text-muted-foreground py-12 border border-dashed border-border rounded-md">{text}</div>;
+}
+
+function BreaksCell({ tc }) {
+  if (!tc) return <span className="text-muted-foreground">—</span>;
+  const parts = [];
+  [['break1_out', 'break1_in'], ['break2_out', 'break2_in'], ['break3_out', 'break3_in']].forEach(([o, i]) => {
+    if (tc[o] || tc[i]) parts.push(`${api.fmtTime(tc[o]) || '—'}–${api.fmtTime(tc[i]) || '—'}`);
+  });
+  return parts.length ? <span className="text-xs">{parts.join(', ')}</span> : <span className="text-muted-foreground">—</span>;
+}
+
+function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggleAll, selectableRows, onApprove, onReject, onEnter, onEdit }) {
+  if (isLoading) return <div className="text-center text-sm text-muted-foreground py-12">Loading timesheets…</div>;
+  if (!rows.length) return <EmptyState text="No shifts match the current filters." />;
+  const allSelected = selectableRows.length > 0 && selectableRows.every(r => selected.has(r.tc.id));
+  return (
+    <div className="rounded-md border border-border overflow-x-auto">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            {selectable && <TableHead className="w-8"><Checkbox checked={allSelected} onCheckedChange={onToggleAll} aria-label="Select all approvable" /></TableHead>}
+            <TableHead>Caregiver</TableHead><TableHead>Home</TableHead><TableHead>LLC</TableHead><TableHead>Date</TableHead>
+            <TableHead>Scheduled</TableHead><TableHead>Submitted</TableHead><TableHead>Breaks</TableHead>
+            <TableHead>Status</TableHead><TableHead>Signed at</TableHead><TableHead>Source</TableHead><TableHead className="text-right">Actions</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map(r => {
+            const tcId = r.tc && (r.statusKey === 'submitted' || r.statusKey === 'admin_manual') ? r.tc.id : null;
+            return (
+              <TableRow key={r.assignmentId} className={r.attention ? 'bg-amber-50/40 dark:bg-amber-950/10' : ''}>
+                {selectable && <TableCell>{tcId ? <Checkbox checked={selected.has(tcId)} onCheckedChange={() => onToggleRow(tcId)} aria-label="Select row" /> : null}</TableCell>}
+                <TableCell className="font-medium whitespace-nowrap">
+                  {r.caregiverName}
+                  {r.attention && <div className="mt-1"><AttentionChips attention={r.attention} /></div>}
+                </TableCell>
+                <TableCell className="whitespace-nowrap">{r.homeName}</TableCell>
+                <TableCell className="whitespace-nowrap">{r.llcName || '—'}</TableCell>
+                <TableCell className="whitespace-nowrap">{api.fmtDate(r.workDate)}</TableCell>
+                <TableCell className="whitespace-nowrap text-xs">{api.fmtSpan(r.scheduledStart, r.scheduledEnd)}</TableCell>
+                <TableCell className="whitespace-nowrap text-xs">{r.tc ? api.fmtSpan(r.tc.clock_in, r.tc.clock_out) : <span className="text-muted-foreground">—</span>}</TableCell>
+                <TableCell><BreaksCell tc={r.tc} /></TableCell>
+                <TableCell><StatusBadge statusKey={r.statusKey} label={r.statusLabel} />
+                  {r.signatureName && <div className="text-[10px] text-muted-foreground mt-0.5 flex items-center gap-0.5"><PenLine className="w-2.5 h-2.5" />{r.signatureName}</div>}
+                </TableCell>
+                <TableCell className="whitespace-nowrap text-xs">{r.signedAt ? api.fmtDateTime(r.signedAt) : <span className="text-muted-foreground">—</span>}</TableCell>
+                <TableCell className="whitespace-nowrap text-xs">{r.source === 'admin_manual' ? 'Office' : r.source === 'caregiver_self' ? 'Caregiver' : '—'}</TableCell>
+                <TableCell className="text-right whitespace-nowrap">
+                  {!r.tc && <Button size="sm" variant="outline" onClick={() => onEnter(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter</Button>}
+                  {tcId && <>
+                    <Button size="sm" variant="ghost" className="text-green-700 dark:text-green-400" onClick={() => onApprove(tcId)}><CheckCircle2 className="w-4 h-4" /></Button>
+                    <Button size="sm" variant="ghost" className="text-red-700 dark:text-red-400" onClick={() => onReject(tcId)}><XCircle className="w-4 h-4" /></Button>
+                  </>}
+                  {r.tc && <Button size="sm" variant="ghost" onClick={() => onEdit(r)}><PenLine className="w-4 h-4" /></Button>}
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
+
+function AttentionCard({ row, onApprove, onReject, onEdit }) {
+  const a = row.attention;
+  const tc = row.tc || {};
+  const tcId = row.tc && (row.statusKey === 'submitted' || row.statusKey === 'admin_manual') ? row.tc.id : null;
+  return (
+    <Card>
+      <CardContent className="p-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <div className="font-semibold">{row.caregiverName} <span className="text-muted-foreground font-normal">· {row.homeName}{row.llcName ? ` · ${row.llcName}` : ''} · {api.fmtDate(row.workDate)}</span></div>
+            <div className="mt-1"><AttentionChips attention={a} /></div>
+          </div>
+          <div className="flex items-center gap-1">
+            <StatusBadge statusKey={row.statusKey} label={row.statusLabel} />
+            {tcId && <>
+              <Button size="sm" variant="outline" onClick={() => onApprove(tcId)}>Approve</Button>
+              <Button size="sm" variant="outline" onClick={() => onReject(tcId)}>Reject</Button>
+            </>}
+            {row.tc && <Button size="sm" variant="ghost" onClick={() => onEdit(row)}><PenLine className="w-4 h-4" /></Button>}
+          </div>
+        </div>
+        <div className="mt-2 grid md:grid-cols-2 gap-x-6 gap-y-1 text-xs">
+          <div>Scheduled: <b>{api.fmtSpan(row.scheduledStart, row.scheduledEnd)}</b></div>
+          <div>Submitted: <b>{api.fmtSpan(tc.clock_in, tc.clock_out)}</b></div>
+          {a.sleep && <div className="md:col-span-2 flex items-start gap-1 text-purple-700 dark:text-purple-300"><Moon className="w-3.5 h-3.5 mt-0.5 shrink-0" /><span>Sleep disclosure not OK{tc.sleep_disclosure_reason ? ` — ${tc.sleep_disclosure_reason}` : ''}{tc.sleep_reported_to ? ` (reported to ${tc.sleep_reported_to})` : ''}</span></div>}
+          {a.selfReport && <div className="md:col-span-2 flex items-start gap-1"><ShieldAlert className="w-3.5 h-3.5 mt-0.5 shrink-0" /><span className="text-muted-foreground">Internal note — caregiver self-reported: {tc.self_report_type}{tc.expected_arrival ? ` · expected ${api.fmtTime(tc.expected_arrival)}` : ''}{tc.self_report_reason ? ` · ${tc.self_report_reason}` : ''}</span></div>}
+          {a.adminManual && <div className="md:col-span-2">Entered by office: <b>{tc.entered_by_llc_name || '—'}</b>{tc.admin_entry_reason ? ` — ${tc.admin_entry_reason}` : ''}</div>}
+          {a.dispute && <div className="md:col-span-2 text-red-700 dark:text-red-300">Dispute: {tc.dispute_note}</div>}
+          {row.signatureName && <div className="md:col-span-2 flex items-center gap-1 text-muted-foreground"><PenLine className="w-3 h-3" />Signed by {row.signatureName}{row.signedAt ? ` · ${api.fmtDateTime(row.signedAt)} PT` : ''}</div>}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
