@@ -346,14 +346,20 @@ export function timesheetPdfErrorText(error) {
 
 // The unique caregiver+LLC pairs in a set of screen rows (for bulk period
 // downloads). Deduped by staff_id+llc_id; rows missing either are skipped.
+// `hasTimecard` is true when at least one row for the pair carries a submitted
+// timecard — i.e. render-timesheet-pdf will actually produce a sheet rather
+// than returning `no_days_worked`. Pairs without one should not be sent.
 export function caregiverLlcPairs(rows) {
   const seen = new Map();
   (rows || []).forEach(r => {
     if (!r.staffId || !r.llcId) return;
     const key = recapKey(r.staffId, r.llcId);
-    if (!seen.has(key)) {
-      seen.set(key, { key, staffId: r.staffId, llcId: r.llcId, name: r.caregiverName, llcName: r.llcName || null });
+    let entry = seen.get(key);
+    if (!entry) {
+      entry = { key, staffId: r.staffId, llcId: r.llcId, name: r.caregiverName, llcName: r.llcName || null, hasTimecard: false };
+      seen.set(key, entry);
     }
+    if (r.tc) entry.hasTimecard = true;
   });
   return Array.from(seen.values()).sort((a, b) => a.name.localeCompare(b.name));
 }

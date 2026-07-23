@@ -507,29 +507,91 @@ function SendRecapsModal({ period, rows, onClose, onQueued }) {
 }
 
 // ── Bulk pay-period downloads ───────────────────────────────────────────────
-// BUILD 3. Generates one pay-period sheet per caregiver+LLC currently in the
-// filtered view. Renders are SEQUENTIAL (each takes a moment; firing dozens in
-// parallel would time out) with live progress. Successes list a link to open the
+// BUILD 3. Generates one pay-period sheet per caregiver+LLC in the filtered
+// view, narrowed by a scope selector that mirrors the Send-recaps modal
+// (Everyone / by LLC / by home / one person). Scope pickers show display names
+// only (never a raw llc_id / legal entity name) and are drawn from the loaded
+// rows so they only offer scopes actually present this period.
+//
+// A caregiver+LLC pair only produces a sheet when that caregiver has at least
+// one submitted timecard at that LLC in the period — otherwise the edge
+// function returns `no_days_worked`. We split the scoped pairs BEFORE
+// generating (will-generate vs will-skip) and only call the edge function for
+// the pairs that will actually produce a sheet, so the run isn't mostly "failures".
+//
+// Renders are SEQUENTIAL (each takes a moment; firing dozens in parallel would
+// time out) with live "X of N" progress. Successes list a link to open the
 // signed PDF (we never auto-open dozens of tabs — the browser would block them);
-// failures are listed with a plain reason (e.g. "no days worked") rather than
-// failing the whole batch. Scope labels are display names only — never a raw
-// llc_id / legal entity name.
+// failures are listed individually without aborting the batch.
 function BulkDownloadModal({ period, rows, onClose }) {
-  const pairs = useMemo(() => api.caregiverLlcPairs(rows), [rows]);
+  const [scopeType, setScopeType] = useState('all'); // all | llc | home | person
+  const [llcId, setLlcId] = useState('');
+  const [facilityId, setFacilityId] = useState('');
+  const [staffId, setStaffId] = useState('');
   const [running, setRunning] = useState(false);
   const [done, setDone] = useState(false);
   const [progress, setProgress] = useState(0); // completed count
   const [results, setResults] = useState([]);  // { key, name, llcName, ok, signed_url?, error? }
 
+  // Option lists (display name -> id), unique, drawn from the view's rows so the
+  // pickers only offer scopes that actually have shifts this period.
+  const llcOptions = useMemo(() => {
+    const m = new Map();
+    rows.forEach(r => { if (r.llcId && r.llcName && !m.has(r.llcId)) m.set(r.llcId, r.llcName); });
+    return Array.from(m, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [rows]);
+  const homeOptions = useMemo(() => {
+    const m = new Map();
+    rows.forEach(r => { if (r.facilityId && r.homeName && !m.has(r.facilityId)) m.set(r.facilityId, r.homeName); });
+    return Array.from(m, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [rows]);
+  const personOptions = useMemo(() => {
+    const m = new Map();
+    rows.forEach(r => { if (r.staffId && r.caregiverName && !m.has(r.staffId)) m.set(r.staffId, r.caregiverName); });
+    return Array.from(m, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [rows]);
+
+  // Rows narrowed to the current scope. `all` is the whole view; the others
+  // filter by the picked id. An incomplete pick (scope chosen, no id yet) yields
+  // no rows so nothing generates until a target is selected.
+  const scopeReady = scopeType === 'all'
+    || (scopeType === 'llc' && !!llcId)
+    || (scopeType === 'home' && !!facilityId)
+    || (scopeType === 'person' && !!staffId);
+  const scopedRows = useMemo(() => {
+    if (scopeType === 'all') return rows;
+    if (scopeType === 'llc') return llcId ? rows.filter(r => r.llcId === llcId) : [];
+    if (scopeType === 'home') return facilityId ? rows.filter(r => r.facilityId === facilityId) : [];
+    if (scopeType === 'person') return staffId ? rows.filter(r => r.staffId === staffId) : [];
+    return [];
+  }, [rows, scopeType, llcId, facilityId, staffId]);
+
+  // Split the scoped caregiver+LLC pairs: only those with a submitted timecard
+  // will produce a PDF; the rest would come back `no_days_worked` and are skipped.
+  const pairs = useMemo(() => api.caregiverLlcPairs(scopedRows), [scopedRows]);
+  const toGenerate = useMemo(() => pairs.filter(p => p.hasTimecard), [pairs]);
+  const toSkip = useMemo(() => pairs.filter(p => !p.hasTimecard), [pairs]);
+  const genCount = toGenerate.length;
+  const skipCount = toSkip.length;
+
+  // Reset any prior run when the scope selection changes.
+  const scopeSig = `${scopeType}|${llcId}|${facilityId}|${staffId}`;
+  useEffect(() => {
+    if (running) return;
+    setDone(false);
+    setResults([]);
+    setProgress(0);
+  }, [scopeSig]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const run = async () => {
-    if (!period || !pairs.length) return;
+    if (!period || !toGenerate.length) return;
     setRunning(true);
     setDone(false);
     setResults([]);
     setProgress(0);
     const acc = [];
-    for (let i = 0; i < pairs.length; i++) {
-      const p = pairs[i];
+    for (let i = 0; i < toGenerate.length; i++) {
+      const p = toGenerate[i];
       try {
         const res = await api.renderPeriodTimesheetPdf({
           staffId: p.staffId, llcId: p.llcId,
@@ -556,23 +618,80 @@ function BulkDownloadModal({ period, rows, onClose }) {
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><FileDown className="w-5 h-5" />Download pay-period PDFs</DialogTitle>
           <DialogDescription>
-            {period ? `${api.fmtDate(period.period_start)} – ${api.fmtDate(period.period_end)}` : ''} · One pay-period sheet per caregiver &amp; LLC in the current filtered view. Generated one at a time — this can take a moment.
+            {period ? `${api.fmtDate(period.period_start)} – ${api.fmtDate(period.period_end)}` : ''} · One pay-period sheet per caregiver &amp; LLC in the selected scope. Generated one at a time — this can take a moment.
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-3">
-          {pairs.length === 0 ? (
+          {/* Scope selector — mirrors the Send-recaps modal. */}
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="min-w-[160px]">
+              <Label className="text-xs">Who to generate for</Label>
+              <Select value={scopeType} onValueChange={(v) => { setScopeType(v); setLlcId(''); setFacilityId(''); setStaffId(''); }} disabled={running}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Everyone</SelectItem>
+                  <SelectItem value="llc">By LLC</SelectItem>
+                  <SelectItem value="home">By home</SelectItem>
+                  <SelectItem value="person">One person</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {scopeType === 'llc' && (
+              <div className="min-w-[220px] flex-1">
+                <Label className="text-xs">LLC</Label>
+                <Select value={llcId} onValueChange={setLlcId} disabled={running}>
+                  <SelectTrigger><SelectValue placeholder="Select an LLC…" /></SelectTrigger>
+                  <SelectContent>{llcOptions.map(o => <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+            )}
+            {scopeType === 'home' && (
+              <div className="min-w-[220px] flex-1">
+                <Label className="text-xs">Home</Label>
+                <Select value={facilityId} onValueChange={setFacilityId} disabled={running}>
+                  <SelectTrigger><SelectValue placeholder="Select a home…" /></SelectTrigger>
+                  <SelectContent>{homeOptions.map(o => <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+            )}
+            {scopeType === 'person' && (
+              <div className="min-w-[220px] flex-1">
+                <Label className="text-xs">Caregiver</Label>
+                <Select value={staffId} onValueChange={setStaffId} disabled={running}>
+                  <SelectTrigger><SelectValue placeholder="Select a caregiver…" /></SelectTrigger>
+                  <SelectContent>{personOptions.map(o => <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+            )}
+          </div>
+
+          {!scopeReady ? (
             <div className="text-sm text-muted-foreground py-6 text-center border border-dashed border-border rounded-md">
-              No caregivers with an LLC in the current view.
+              Pick a {scopeType === 'llc' ? 'LLC' : scopeType === 'home' ? 'home' : 'caregiver'} to continue.
+            </div>
+          ) : pairs.length === 0 ? (
+            <div className="text-sm text-muted-foreground py-6 text-center border border-dashed border-border rounded-md">
+              No caregivers with an LLC in this scope.
             </div>
           ) : (
             <>
-              <div className="text-sm text-muted-foreground">
+              {/* Pre-generation split — what will actually produce a PDF. */}
+              <div className="text-sm">
                 {running
-                  ? <span className="flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />Generating {progress} of {pairs.length}…</span>
+                  ? <span className="flex items-center gap-2 text-muted-foreground"><Loader2 className="w-4 h-4 animate-spin" />Generating {progress} of {genCount}…</span>
                   : done
-                    ? <span>Done — {okCount} ready{failCount ? `, ${failCount} could not be generated` : ''}.</span>
-                    : <span>{pairs.length} caregiver sheet{pairs.length === 1 ? '' : 's'} to generate.</span>}
+                    ? <span className="text-muted-foreground">Done — {okCount} ready{failCount ? `, ${failCount} could not be generated` : ''}.</span>
+                    : (
+                      <div className="space-y-1">
+                        <div className="font-medium">{genCount} sheet{genCount === 1 ? '' : 's'} will be generated.</div>
+                        {skipCount > 0 && (
+                          <div className="text-muted-foreground">
+                            {skipCount} caregiver{skipCount === 1 ? '' : 's'} {skipCount === 1 ? 'has' : 'have'} no submitted timesheets at this LLC for this period and will be skipped.
+                          </div>
+                        )}
+                      </div>
+                    )}
               </div>
 
               {results.length > 0 && (
@@ -597,8 +716,8 @@ function BulkDownloadModal({ period, rows, onClose }) {
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={running}>{done ? 'Close' : 'Cancel'}</Button>
           {!done && (
-            <Button onClick={run} disabled={running || !pairs.length}>
-              {running ? <><Loader2 className="w-4 h-4 mr-1 animate-spin" />Generating…</> : <><FileDown className="w-4 h-4 mr-1" />Generate {pairs.length} PDF{pairs.length === 1 ? '' : 's'}</>}
+            <Button onClick={run} disabled={running || genCount === 0}>
+              {running ? <><Loader2 className="w-4 h-4 mr-1 animate-spin" />Generating…</> : <><FileDown className="w-4 h-4 mr-1" />Generate {genCount} PDF{genCount === 1 ? '' : 's'}</>}
             </Button>
           )}
         </DialogFooter>
