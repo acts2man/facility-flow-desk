@@ -95,14 +95,12 @@ function AlertRow({ level, icon: Icon, title, detail, linkTo }) {
 
 // ─── main page ───────────────────────────────────────────────────────────────
 
-const ROLE_DASHBOARDS = {
+export const ROLE_DASHBOARDS = {
   caregiver:                      CaregiverPortal,
   care_home_staff:                CaregiverPortal,
   care_home_admin:                CaregiverPortal,
-  home_admin:                     CaregiverPortal,
-  // home_director / care_home_director intentionally omitted: they fall through
-  // to the default all-facility "Operations Command Center" dashboard below,
-  // like other back-office roles.
+  home_admin:                     HomeAdminDashboard,
+  home_director:                  HomeDirectorDashboard,
   executive_director:             ExecutiveDirectorDashboard,
   compliance_manager:             ExecutiveDirectorDashboard,
   office_manager:                 OfficeManagerDashboard,
