@@ -1,18 +1,22 @@
 import React, { useMemo, useState } from "react";
 import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { eachDayOfInterval, parseISO, format, getDay } from "date-fns";
-import { Coffee, Download, AlertTriangle } from "lucide-react";
+import { Coffee, Download, AlertTriangle, CopyPlus, Users } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
 import { schedulingCaps } from "@/components/scheduling/permissions";
 import PayPeriodHeader from "@/components/scheduling/PayPeriodHeader";
 import ScheduleGrid from "@/components/scheduling/ScheduleGrid";
 import CellActionsDialog from "@/components/scheduling/CellActionsDialog";
 import BreakWindowsPanel from "@/components/scheduling/BreakWindowsPanel";
+import CopyLastWeekDialog from "@/components/scheduling/CopyLastWeekDialog";
+import CaregiverDetailPanel from "@/components/scheduling/CaregiverDetailPanel";
+import AvailableStaffPanel from "@/components/scheduling/AvailableStaffPanel";
 import PayoutPreviewPanel from "@/components/scheduling/PayoutPreviewPanel";
 import { exportCSV } from "@/lib/reportExporters";
 import { computeDoublePayWarnings } from "@/lib/schedulingValidation";
@@ -21,7 +25,17 @@ import {
   getSchedulingBootstrap,
   getPeriodAssignments,
   getPayCycleSetting,
+  createAssignment,
+  moveAssignment,
 } from "@/lib/schedulingData";
+
+const MAX_SLOTS = 4;
+// Lowest unused slot 1..4 for a cell's current rows, or 0 when the cell is full.
+function nextFreeSlot(rows) {
+  const used = new Set((rows || []).map((r) => r.slot));
+  for (let s = 1; s <= MAX_SLOTS; s++) if (!used.has(s)) return s;
+  return 0;
+}
 
 // Shift a YYYY-MM-DD by N days (UTC calendar arithmetic → no DST slips).
 function shiftISO(iso, days) {
@@ -48,6 +62,7 @@ function buildDays(startISO, endISO) {
 
 export default function Scheduling() {
   const qc = useQueryClient();
+  const { toast } = useToast();
   const { user, functionalRole } = useAuth();
   const caps = useMemo(() => schedulingCaps({ functionalRole, user }), [functionalRole, user]);
 
@@ -60,6 +75,9 @@ export default function Scheduling() {
   // Cell dialog + breaks panel state.
   const [selectedCell, setSelectedCell] = useState(null); // { home, day }
   const [breaksOpen, setBreaksOpen] = useState(false);
+  const [copyOpen, setCopyOpen] = useState(false);
+  const [caregiver, setCaregiver] = useState(null); // staff obj for detail panel
+  const [showStaffRail, setShowStaffRail] = useState(false);
 
   const bootstrapQ = useQuery({
     queryKey: ["sched-bootstrap"],
@@ -141,6 +159,72 @@ export default function Scheduling() {
 
   const refreshAssignments = () =>
     qc.invalidateQueries({ queryKey: ["sched-assignments", period?.period_start, period?.period_end] });
+
+  // Assignment row lookup by id — needed to resolve a dragged chip on drop.
+  const assignmentsById = useMemo(() => {
+    const idx = {};
+    (assignmentsQ.data || []).forEach((r) => { idx[r.id] = r; });
+    return idx;
+  }, [assignmentsQ.data]);
+
+  // Click a caregiver chip → open the detail panel. Unlinked spreadsheet rows
+  // (no staff_id) open with a stub so the panel can explain the missing link.
+  const onChipClick = (row) => {
+    if (row.staff_id && staffById[row.staff_id]) setCaregiver(staffById[row.staff_id]);
+    else setCaregiver({ id: null, name: row.source_name || "Unassigned", role: "", aka: [] });
+  };
+
+  // Drop onto a cell: assign (from the staff rail) or move (a dragged chip).
+  // Slot is the lowest free value 1..4; a full cell is refused, never slot-hopped
+  // (UNIQUE(facility_id, service_date, slot) is respected). Conflicts surface.
+  const onCellDrop = async (home, day, payload) => {
+    if (!caps.canManage || !payload) return;
+    const targetRows = cellIndex[`${home.id}|${day.iso}`] || [];
+
+    try {
+      if (payload.type === "assign") {
+        const staff = staffById[payload.staffId];
+        if (!staff) return;
+        const slot = nextFreeSlot(targetRows);
+        if (!slot) {
+          toast({ variant: "destructive", title: "Cell is full", description: `All ${MAX_SLOTS} slots are filled — free one first.` });
+          return;
+        }
+        await createAssignment({
+          facility_id: home.id,
+          service_date: day.iso,
+          slot,
+          staff_id: staff.id,
+          source_name: staff.name,
+        });
+        toast({ title: `Assigned ${staff.name}` });
+      } else if (payload.type === "move") {
+        const row = assignmentsById[payload.id];
+        if (!row) return;
+        if (row.facility_id === home.id && row.service_date === day.iso) return; // same cell
+        const slot = nextFreeSlot(targetRows);
+        if (!slot) {
+          toast({ variant: "destructive", title: "Cell is full", description: `All ${MAX_SLOTS} slots are filled — free one first.` });
+          return;
+        }
+        await moveAssignment(row, { facility_id: home.id, service_date: day.iso, slot });
+        toast({ title: "Assignment moved" });
+      } else {
+        return;
+      }
+      await refreshAssignments();
+    } catch (err) {
+      console.error("[Scheduling] drop failed:", err);
+      const conflict = err?.code === "23505" || /duplicate key|unique/i.test(err?.message || "");
+      toast({
+        variant: "destructive",
+        title: conflict ? "Slot conflict" : "Move failed",
+        description: conflict
+          ? "That slot is already taken for this home and day. Try again."
+          : err?.message || err?.details || String(err),
+      });
+    }
+  };
 
   const goPrev = () => {
     if (period?.period_start) setAnchor(shiftISO(period.period_start, -1));
@@ -250,6 +334,20 @@ export default function Scheduling() {
             />
 
             <div className="ml-auto flex items-center gap-2">
+              {caps.canManage && (
+                <>
+                  <Button variant="outline" size="sm" onClick={() => setCopyOpen(true)} disabled={!period}>
+                    <CopyPlus className="mr-2 h-4 w-4" /> Copy last week
+                  </Button>
+                  <Button
+                    variant={showStaffRail ? "secondary" : "outline"}
+                    size="sm"
+                    onClick={() => setShowStaffRail((v) => !v)}
+                  >
+                    <Users className="mr-2 h-4 w-4" /> Staff
+                  </Button>
+                </>
+              )}
               <Button variant="outline" size="sm" onClick={() => setBreaksOpen(true)}>
                 <Coffee className="mr-2 h-4 w-4" /> Breaks
               </Button>
@@ -270,21 +368,31 @@ export default function Scheduling() {
               </span>
             )}
             {caps.canManage ? (
-              <span>Click a cell to assign, confirm, lock, or note.</span>
+              <span>Click a name for details · click a cell to assign, confirm, lock, or note · drag to assign or move.</span>
             ) : (
-              <span>Read-only view.</span>
+              <span>Read-only view. Click a name for details.</span>
             )}
           </div>
 
-          <ScheduleGrid
-            days={days}
-            homes={filteredHomes}
-            cellIndex={cellIndex}
-            staffById={staffById}
-            warnings={warnGridSet}
-            loading={assignmentsQ.isLoading}
-            onCellClick={(home, day) => setSelectedCell({ home, day })}
-          />
+          <div className="flex items-start gap-3">
+            {caps.canManage && showStaffRail && (
+              <AvailableStaffPanel staffList={staffList} onClose={() => setShowStaffRail(false)} />
+            )}
+            <div className="min-w-0 flex-1">
+              <ScheduleGrid
+                days={days}
+                homes={filteredHomes}
+                cellIndex={cellIndex}
+                staffById={staffById}
+                warnings={warnGridSet}
+                loading={assignmentsQ.isLoading}
+                canManage={caps.canManage}
+                onCellClick={(home, day) => setSelectedCell({ home, day })}
+                onChipClick={onChipClick}
+                onCellDrop={onCellDrop}
+              />
+            </div>
+          </div>
         </TabsContent>
 
         <TabsContent value="payout">
@@ -311,8 +419,28 @@ export default function Scheduling() {
         onOpenChange={setBreaksOpen}
         defaults={settingQ.data}
         period={period}
+        homes={homes}
+        llcOptions={llcOptions}
         caps={caps}
         onApplied={refreshAssignments}
+      />
+
+      <CopyLastWeekDialog
+        open={copyOpen}
+        onOpenChange={setCopyOpen}
+        period={period}
+        homes={homes}
+        llcOptions={llcOptions}
+        caps={caps}
+        onDone={refreshAssignments}
+      />
+
+      <CaregiverDetailPanel
+        open={!!caregiver}
+        onOpenChange={(o) => !o && setCaregiver(null)}
+        staff={caregiver}
+        assignments={assignmentsQ.data || []}
+        facById={facById}
       />
     </div>
   );

@@ -15,10 +15,12 @@
 //   schedule_assignment                        -> the editable grid rows
 // ============================================================================
 import { supabase } from '@/lib/supabaseClient';
-// laTimestamp: build a UTC instant for a Pacific wall-clock hour on a date,
-// honouring PST/PDT. Reused so new manual rows get valid, TZ-correct
-// shift_start/shift_end (both NOT NULL, shift_end > shift_start).
-import { laTimestamp } from '@/lib/schedulerV7Data';
+// Time helpers reused from the vetted v7 data layer (single source of truth for
+// Pacific wall-clock math). laTimestamp builds a UTC instant for a Pacific hour;
+// shiftTimestampDays shifts a timestamp N whole days preserving time-of-day
+// across DST; shiftDateDays shifts a YYYY-MM-DD by N days. These are the crux of
+// PR #485's time-faithful "Copy last week" and are reused verbatim here.
+import { laTimestamp, shiftTimestampDays, shiftDateDays } from '@/lib/schedulerV7Data';
 
 // UI-only "#NN " prefix is stripped for display (CLAUDE.md rule 8).
 const stripHash = (name) => (name || '').replace(/^#\d+\s*/, '').trim();
@@ -34,6 +36,12 @@ const ASSIGNMENT_UPDATE_COLS = [
   'staff_id', 'source_name', 'lead_note',
   'break_1_start', 'break_1_end', 'break_2_start', 'break_2_end',
   'confirmed_at', 'confirmed_by', 'locked',
+];
+// Moving an assignment cell→cell rewrites its placement (facility/date/slot) and
+// its shift instants (kept in step with the new date). These are real columns;
+// the allowlist keeps a stray field from ever reaching the table.
+const ASSIGNMENT_MOVE_COLS = [
+  'facility_id', 'service_date', 'slot', 'shift_start', 'shift_end',
 ];
 function pick(obj, allow) {
   const out = {};
@@ -281,21 +289,157 @@ export async function setCellBreaks(id, breaks) {
   return data;
 }
 
-// Bulk-apply one set of break windows to every assignment in [startISO,endISO].
+// Bulk-apply one set of break windows to every assignment in [startISO,endISO],
+// optionally scoped to a set of facility ids (one LLC's homes, or a single home).
+// Only break_1/break_2 exist on the table today, so only those two windows are
+// written here (see BreakWindowsPanel for the up-to-4 UI + the migration note).
 // Returns the number of rows updated.
-export async function applyBreaksToPeriod(startISO, endISO, breaks) {
+export async function applyBreaksToPeriod(startISO, endISO, breaks, facilityIds = null) {
   const payload = pick({
     break_1_start: breaks.break_1_start ?? null,
     break_1_end: breaks.break_1_end ?? null,
     break_2_start: breaks.break_2_start ?? null,
     break_2_end: breaks.break_2_end ?? null,
   }, ASSIGNMENT_UPDATE_COLS);
-  const { data, error } = await supabase
+  let q = supabase
     .from('schedule_assignment')
     .update(payload)
     .gte('service_date', startISO)
-    .lte('service_date', endISO)
-    .select('id');
+    .lte('service_date', endISO);
+  if (Array.isArray(facilityIds) && facilityIds.length) q = q.in('facility_id', facilityIds);
+  const { data, error } = await q.select('id');
   if (error) throw error;
   return (data || []).length;
+}
+
+// ── Copy last week (scoped) ─────────────────────────────────────────────────
+// Reuses the vetted copyWeek algorithm from schedulerV7Data.js (the PR #485
+// behaviour) and adds a scope filter. The source rows are copied forward exactly
+// 7 days into the target window:
+//   • shift_start/shift_end are carried FROM THE SOURCE ROW and shifted +7 days
+//     in Pacific wall-clock (shiftTimestampDays), preserving time-of-day and any
+//     overnight day-offset. Times are never hardcoded.
+//   • A source row is SKIPPED when the target window already holds the same
+//     (facility_id, staff_id, service_date) — unlinked rows dedupe on
+//     (facility_id, source_name, service_date). So a repeat click / refresh is a
+//     no-op (server-side idempotency), never a double-insert.
+//   • slot is the lowest free value 1..4 per (facility, date); a full cell is
+//     skipped, never slot-hopped, so UNIQUE(facility_id, service_date, slot)
+//     is respected. The DB constraint is the final backstop (tripped inserts
+//     count as skipped).
+// `facilityIds` (array | null): null = entire board; otherwise only source rows
+// in those facilities are copied (one LLC's homes, or a single home).
+// Returns { copied, skipped }.
+export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartISO, targetEndISO, facilityIds = null) {
+  const scope = Array.isArray(facilityIds) && facilityIds.length ? new Set(facilityIds) : null;
+  const [srcAll, tgtAll] = await Promise.all([
+    getPeriodAssignments(sourceStartISO, sourceEndISO),
+    getPeriodAssignments(targetStartISO, targetEndISO),
+  ]);
+  const srcRows = scope ? srcAll.filter((r) => scope.has(r.facility_id)) : srcAll;
+
+  const idKey = (facility_id, staff_id, source_name, service_date) =>
+    facility_id + '|' + (staff_id ? 's:' + staff_id : 'n:' + (source_name || '')) + '|' + service_date;
+
+  // Slot occupancy per (facility|date), seeded from ALL target rows (slot
+  // uniqueness is global to the cell, not scoped) and updated as inserts plan.
+  const usedSlots = {};
+  const noteSlot = (facility_id, service_date, slot) => {
+    const k = facility_id + '|' + service_date;
+    (usedSlots[k] || (usedSlots[k] = {}))[slot] = true;
+  };
+  const freeSlot = (facility_id, service_date) => {
+    const set = usedSlots[facility_id + '|' + service_date] || {};
+    for (let s = 1; s <= 4; s++) if (!set[s]) return s;
+    return 0;
+  };
+
+  const existing = new Set();
+  tgtAll.forEach((r) => {
+    existing.add(idKey(r.facility_id, r.staff_id, r.source_name, r.service_date));
+    noteSlot(r.facility_id, r.service_date, r.slot || 1);
+  });
+
+  const toInsert = [];
+  let skipped = 0;
+  for (const r of srcRows) {
+    const service_date = shiftDateDays(r.service_date, 7);
+    const key = idKey(r.facility_id, r.staff_id, r.source_name, service_date);
+    if (existing.has(key)) { skipped++; continue; }
+    const slot = freeSlot(r.facility_id, service_date);
+    if (!slot) { skipped++; continue; } // cell full — never force-fit
+    const shift_start = r.shift_start ? shiftTimestampDays(r.shift_start, 7) : laTimestamp(service_date, 7);
+    const shift_end = r.shift_end ? shiftTimestampDays(r.shift_end, 7) : laTimestamp(service_date, 19);
+    toInsert.push(pick({
+      facility_id: r.facility_id,
+      service_date,
+      slot,
+      staff_id: r.staff_id || null,
+      source_name: r.source_name || null,
+      source: 'manual',
+      status: 'scheduled',
+      shift_start,
+      shift_end,
+    }, ASSIGNMENT_INSERT_COLS));
+    existing.add(key);
+    noteSlot(r.facility_id, service_date, slot);
+  }
+
+  let copied = 0;
+  for (const row of toInsert) {
+    // UNIQUE(facility_id, service_date, slot) is the final backstop: a
+    // duplicate/racing insert that trips it is counted skipped, never retried.
+    const { error } = await supabase.from('schedule_assignment').insert(row);
+    if (error) { skipped++; continue; }
+    copied++;
+  }
+  return { copied, skipped };
+}
+
+// ── Move an assignment cell → cell (BUILD 3) ────────────────────────────────
+// Rewrites placement (facility_id/service_date/slot). When the date changes the
+// shift instants shift by the same whole-day delta so 07:00→next-day 06:59 stays
+// intact (Pacific wall-clock, DST-safe). The caller supplies the current row and
+// the target cell + a pre-computed free slot; UNIQUE(facility_id, service_date,
+// slot) is respected by the caller (free-slot lookup) and enforced by the DB —
+// a conflict throws (Postgres 23505) and is surfaced, never slot-hopped.
+export async function moveAssignment(row, { facility_id, service_date, slot }) {
+  const [Y1, M1, D1] = String(row.service_date).split('-').map(Number);
+  const [Y2, M2, D2] = String(service_date).split('-').map(Number);
+  const dayDelta = Math.round(
+    (Date.UTC(Y2, M2 - 1, D2) - Date.UTC(Y1, M1 - 1, D1)) / 86400000,
+  );
+  const shift_start = dayDelta && row.shift_start ? shiftTimestampDays(row.shift_start, dayDelta) : row.shift_start;
+  const shift_end = dayDelta && row.shift_end ? shiftTimestampDays(row.shift_end, dayDelta) : row.shift_end;
+  const payload = pick({ facility_id, service_date, slot, shift_start, shift_end }, ASSIGNMENT_MOVE_COLS);
+  const { data, error } = await supabase
+    .from('schedule_assignment')
+    .update(payload)
+    .eq('id', row.id)
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+// ── SSN context for a caregiver (BUILD 2) ───────────────────────────────────
+// Fetched lazily, only when the detail panel opens, to keep sensitive material
+// out of the board bootstrap. `staff` holds no encrypted column; the encrypted
+// blob lives on the LINKED vendor row (mirrors StaffFormDialog). The blob is
+// opaque and only decrypts server-side via the PIN-gated, audit-logged
+// reveal_ssn RPC — this function never decrypts anything.
+export async function getStaffSsnContext(staffId) {
+  if (!staffId) return { encrypted: null, last4: null, tax_id_type: null };
+  const [staffR, vendorR] = await Promise.all([
+    supabase.from('staff').select('id,tax_id_type,tax_id_last4').eq('id', staffId).maybeSingle(),
+    supabase.from('vendor').select('tax_id_encrypted,tax_id_last4,tax_id_type').eq('staff_id', staffId).limit(1),
+  ]);
+  if (staffR.error) throw staffR.error;
+  const vendor = vendorR.error ? null : (vendorR.data && vendorR.data[0]) || null;
+  const staff = staffR.data || null;
+  return {
+    encrypted: vendor?.tax_id_encrypted || null,
+    last4: staff?.tax_id_last4 || vendor?.tax_id_last4 || null,
+    tax_id_type: staff?.tax_id_type || vendor?.tax_id_type || null,
+  };
 }
