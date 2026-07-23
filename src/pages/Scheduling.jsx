@@ -27,6 +27,7 @@ import {
   getPayCycleSetting,
   createAssignment,
   moveAssignment,
+  removeAssignmentGuarded,
 } from "@/lib/schedulingData";
 
 const MAX_SLOTS = 4;
@@ -172,6 +173,27 @@ export default function Scheduling() {
   const onChipClick = (row) => {
     if (row.staff_id && staffById[row.staff_id]) setCaregiver(staffById[row.staff_id]);
     else setCaregiver({ id: null, name: row.source_name || "Unassigned", role: "", aka: [] });
+  };
+
+  // Remove a single assigned chip (x-on-hover in the grid). Guarded: if a
+  // timesheet already exists for that staff+facility+day the delete is refused
+  // and the user is pointed at the Timesheets screen. Otherwise the row is
+  // deleted and the cell refreshes.
+  const onChipRemove = async (row) => {
+    if (!caps.canManage) return;
+    try {
+      await removeAssignmentGuarded(row);
+      toast({ title: "Removed from shift" });
+      await refreshAssignments();
+    } catch (err) {
+      console.error("[Scheduling] remove failed:", err);
+      const timecard = err?.code === "TIMECARD_EXISTS";
+      toast({
+        variant: "destructive",
+        title: timecard ? "Timesheet already submitted" : "Remove failed",
+        description: err?.message || err?.details || String(err),
+      });
+    }
   };
 
   // Drop onto a cell: assign (from the staff rail) or move (a dragged chip).
@@ -376,7 +398,11 @@ export default function Scheduling() {
 
           <div className="flex items-start gap-3">
             {caps.canManage && showStaffRail && (
-              <AvailableStaffPanel staffList={staffList} onClose={() => setShowStaffRail(false)} />
+              <AvailableStaffPanel
+                staffList={staffList}
+                onClose={() => setShowStaffRail(false)}
+                onSelect={setCaregiver}
+              />
             )}
             <div className="min-w-0 flex-1">
               <ScheduleGrid
@@ -389,6 +415,7 @@ export default function Scheduling() {
                 canManage={caps.canManage}
                 onCellClick={(home, day) => setSelectedCell({ home, day })}
                 onChipClick={onChipClick}
+                onChipRemove={onChipRemove}
                 onCellDrop={onCellDrop}
               />
             </div>

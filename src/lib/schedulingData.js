@@ -246,6 +246,39 @@ export async function removeAssignment(id) {
   return true;
 }
 
+// True when a timecard already exists for this assignment's staff + facility +
+// work_date. A timecard is keyed (staff_id, facility_id, work_date); the
+// assignment's service_date is that work_date. Unlinked rows (no staff_id) can
+// never have a timecard, so they short-circuit to false.
+export async function assignmentHasTimecard({ staff_id, facility_id, service_date }) {
+  if (!staff_id || !facility_id || !service_date) return false;
+  const { data, error } = await supabase
+    .from('timecard')
+    .select('id')
+    .eq('staff_id', staff_id)
+    .eq('facility_id', facility_id)
+    .eq('work_date', service_date)
+    .limit(1);
+  if (error) throw error;
+  return (data || []).length > 0;
+}
+
+// Remove an assignment, but refuse when a timesheet has already been submitted
+// for that shift — a timecard is downstream of the schedule and must be handled
+// from the Timesheets screen, never silently orphaned by deleting its shift.
+// The thrown error carries code 'TIMECARD_EXISTS' so callers can toast a
+// specific, non-technical message.
+export async function removeAssignmentGuarded(row) {
+  if (await assignmentHasTimecard(row)) {
+    const err = new Error(
+      'A timesheet has already been submitted for this shift. It must be handled from the Timesheets screen.',
+    );
+    err.code = 'TIMECARD_EXISTS';
+    throw err;
+  }
+  return removeAssignment(row.id);
+}
+
 // Set / clear the team-lead note on a cell.
 export async function setLeadNote(id, lead_note) {
   const payload = pick({ lead_note: lead_note?.trim() ? lead_note.trim() : null }, ASSIGNMENT_UPDATE_COLS);

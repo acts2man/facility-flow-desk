@@ -14,6 +14,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { canAccessSSN } from "@/lib/permissions";
 import { getStaffSsnContext } from "@/lib/schedulingData";
 import { getStaffColor } from "@/lib/staffColor";
+import { staffRoleLabel } from "@/lib/staffRoles";
 
 /**
  * Caregiver detail panel (BUILD 2). Opens from a caregiver name chip in any
@@ -88,7 +89,7 @@ export default function CaregiverDetailPanel({
             {staff?.name || "Caregiver"}
           </SheetTitle>
           <SheetDescription>
-            {staff?.role ? staff.role : "Staff"}
+            {staff?.role ? staffRoleLabel(staff.role) : "Staff"}
             {staff?.aka?.length ? ` · aka ${staff.aka.join(", ")}` : ""}
           </SheetDescription>
         </SheetHeader>
