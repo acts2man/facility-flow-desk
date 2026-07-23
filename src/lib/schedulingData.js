@@ -424,26 +424,44 @@ export async function applyBreaksToPeriod(startISO, endISO, breaks, facilityIds 
   return (data || []).length;
 }
 
-// ── Copy last week (scoped) ─────────────────────────────────────────────────
+// ── Copy last period (scoped) ───────────────────────────────────────────────
 // Reuses the vetted copyWeek algorithm from schedulerV7Data.js (the PR #485
-// behaviour) and adds a scope filter. The source rows are copied forward exactly
-// 7 days into the target window:
-//   • shift_start/shift_end are carried FROM THE SOURCE ROW and shifted +7 days
-//     in Pacific wall-clock (shiftTimestampDays), preserving time-of-day and any
-//     overnight day-offset. Times are never hardcoded.
-//   • A source row is SKIPPED when the target window already holds the same
+// behaviour) and adds a scope filter. Source rows are copied forward into the
+// target window, shifted by EXACTLY the gap between the two windows' start dates
+// (the pay-period length — 14 days for a normal period, derived here, never
+// hardcoded). This is the whole point of "Copy last week": the previous period
+// becomes the starting scaffold for the one being built.
+//   • The offset is computed from sourceStart → targetStart, so a source date of
+//     7/11 lands on 7/25 when the period length is 14. Never a fixed +7.
+//   • shift_start/shift_end are carried FROM THE SOURCE ROW and shifted by that
+//     same offset in Pacific wall-clock (shiftTimestampDays), preserving the
+//     time-of-day and any overnight day-offset (07:00 → next-day 06:59). Times
+//     are never hardcoded.
+//   • A source row is SKIPPED when the TARGET window already holds the same
 //     (facility_id, staff_id, service_date) — unlinked rows dedupe on
-//     (facility_id, source_name, service_date). So a repeat click / refresh is a
-//     no-op (server-side idempotency), never a double-insert.
+//     (facility_id, source_name, service_date). The dedupe set is built ONLY
+//     from target rows, so an empty target (the normal "building next period"
+//     case) skips nothing. A repeat click / refresh is a no-op (server-side
+//     idempotency), never a double-insert.
 //   • slot is the lowest free value 1..4 per (facility, date); a full cell is
 //     skipped, never slot-hopped, so UNIQUE(facility_id, service_date, slot)
 //     is respected. The DB constraint is the final backstop (tripped inserts
 //     count as skipped).
 // `facilityIds` (array | null): null = entire board; otherwise only source rows
 // in those facilities are copied (one LLC's homes, or a single home).
-// Returns { copied, skipped }.
+// Returns { copied, skipped, found } — `found` is the number of source shifts in
+// scope, so the caller can always report an outcome even when nothing was written.
 export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartISO, targetEndISO, facilityIds = null) {
   const scope = Array.isArray(facilityIds) && facilityIds.length ? new Set(facilityIds) : null;
+  // Whole-day offset between the two windows' starts = the period length. Every
+  // source row (date + times) is shifted forward by this, so the copy lands in
+  // the target window regardless of how long a period is.
+  const dayGap = (aISO, bISO) => {
+    const [Y1, M1, D1] = String(aISO).split('-').map(Number);
+    const [Y2, M2, D2] = String(bISO).split('-').map(Number);
+    return Math.round((Date.UTC(Y2, M2 - 1, D2) - Date.UTC(Y1, M1 - 1, D1)) / 86400000);
+  };
+  const offsetDays = dayGap(sourceStartISO, targetStartISO);
   const [srcAll, tgtAll] = await Promise.all([
     getPeriodAssignments(sourceStartISO, sourceEndISO),
     getPeriodAssignments(targetStartISO, targetEndISO),
@@ -475,13 +493,13 @@ export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartIS
   const toInsert = [];
   let skipped = 0;
   for (const r of srcRows) {
-    const service_date = shiftDateDays(r.service_date, 7);
+    const service_date = shiftDateDays(r.service_date, offsetDays);
     const key = idKey(r.facility_id, r.staff_id, r.source_name, service_date);
     if (existing.has(key)) { skipped++; continue; }
     const slot = freeSlot(r.facility_id, service_date);
     if (!slot) { skipped++; continue; } // cell full — never force-fit
-    const shift_start = r.shift_start ? shiftTimestampDays(r.shift_start, 7) : laTimestamp(service_date, 7);
-    const shift_end = r.shift_end ? shiftTimestampDays(r.shift_end, 7) : laTimestamp(service_date, 19);
+    const shift_start = r.shift_start ? shiftTimestampDays(r.shift_start, offsetDays) : laTimestamp(service_date, 7);
+    const shift_end = r.shift_end ? shiftTimestampDays(r.shift_end, offsetDays) : laTimestamp(service_date, 19);
     toInsert.push(pick({
       facility_id: r.facility_id,
       service_date,
@@ -505,7 +523,7 @@ export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartIS
     if (error) { skipped++; continue; }
     copied++;
   }
-  return { copied, skipped };
+  return { copied, skipped, found: srcRows.length };
 }
 
 // ── Move an assignment cell → cell (BUILD 3) ────────────────────────────────
