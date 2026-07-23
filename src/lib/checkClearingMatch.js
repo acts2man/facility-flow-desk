@@ -7,11 +7,18 @@
  * `check_number`. This module finds those pairs and, on explicit confirm, flips
  * the register entry to 'cleared' — a STATUS-ONLY link.
  *
- * What clearing is NOT: it never creates a TransactionAllocation, never sets
- * `bank_transaction.reconciled`, and never changes `bank_transaction.status`.
- * `check_register` is not a P&L input, so clearing carries no money effect and
- * cannot double-count. The three acts stay separate:
- *   clearing (AP register hygiene) ≠ coding (P&L) ≠ reconciling (statement tie-out).
+ * Since PR 4 (pre-coded checks), clearing a check that carries STORED coding
+ * (`check_register.allocations`, captured up front in PRs 2/3) also REPLAYS that
+ * coding onto the matched bank row: it creates the transaction_allocation rows
+ * and runs the SAME `validateAndCodeTransaction` path manual Expense Coding uses,
+ * so the bank row flows into the P&L with no second manual coding step. Payments
+ * and refunds go through the one normal RPC — a refund coded to category 970
+ * passes via the RPC's `allow_refund_coding` escape, so there is no refund
+ * special-case here. The replay is best-effort and NON-DESTRUCTIVE: any failure
+ * leaves the check 'cleared' and is reported, never rolled back. A LEGACY check
+ * with no stored coding clears status-only, exactly as before. Clearing itself
+ * still never sets `bank_transaction.reconciled`, so it stays separate from
+ * reconciling (statement tie-out).
  *
  * This replaces the dead Base44 `runPayeeAutoMatch` check path (the engine was
  * retired — `base44.functions.invoke('runPayeeAutoMatch')` throws "no RPC
@@ -80,6 +87,11 @@ function isOutflow(txn) {
 
 function trimStr(v) {
   return v == null ? "" : String(v).trim();
+}
+
+/** Coerce an empty/blank optional UUID to NULL (never ""), mirroring ExpenseCoding. */
+function toUuidOrNull(v) {
+  return v == null || String(v).trim() === "" ? null : v;
 }
 
 /**
@@ -316,19 +328,93 @@ export async function stampAndClear(bankRowId, entryId, chosenNumber) {
 
   await base44.entities.BankTransaction.update(bankRowId, { check_number: String(chosenNumber).trim() });
 
+  // Spread the full clearCheck result so the PR-4 coding outcome
+  // (coded / skipped_reason / error) propagates to the UI, plus stamped:true.
   const res = await clearCheck(entryId, bankRowId);
-  if (!res.ok) return { ...res, stamped: true };
-  return { ok: true, stamped: true };
+  return { ...res, stamped: true };
 }
 
 /**
- * Clear one outstanding check against one bank debit. STATUS-ONLY.
+ * Replay a just-cleared check's STORED coding onto its bank row (PR 4).
+ *
+ * Called by clearCheck AFTER the check is flipped to 'cleared', only when the
+ * check carries stored allocations (PRs 2/3). Recreates those allocations as
+ * transaction_allocation rows and runs the exact coding call manual Expense
+ * Coding uses (validateAndCodeTransaction), which on success flips the bank row
+ * to status='coded' so it flows into the P&L. Payments and refunds both go
+ * through this one normal path — a refund coded to 970 passes the RPC via its
+ * `allow_refund_coding` escape, so there is no refund special-case.
+ *
+ * Idempotency + safety, in order:
+ *   1. Re-read the bank row fresh; replay ONLY if status === 'pending_coding'.
+ *      An already-'coded'/'reconciled' row is left untouched (skipped) so we
+ *      never overwrite existing coding.
+ *   2. Delete any existing transaction_allocation rows for the bank row, THEN
+ *      insert the new ones (the delete-then-create pattern CodingModal uses), so
+ *      a re-run never duplicates.
+ *
+ * Never throws to its caller in a way that could unwind the clear — callers wrap
+ * it best-effort. `staff_id` is intentionally NOT written (deferred phase).
+ *
+ * @param {object} entry - the just-cleared check_register row (carries allocations).
+ * @param {string} txId - bank_transaction id the check cleared against.
+ * @returns {Promise<{coded: boolean, skipped_reason?: string, error?: string}>}
+ */
+async function replayCheckCodingOntoBankRow(entry, txId) {
+  // 1. Re-read the bank row; only code a still-uncoded row, never overwrite.
+  const btRows = await base44.entities.BankTransaction.filter({ id: txId }, "", 1).catch(() => []);
+  const bt = btRows[0];
+  if (!bt) return { coded: false, skipped_reason: "bank_row_not_found" };
+  if (bt.status !== "pending_coding") return { coded: false, skipped_reason: "already_coded" };
+
+  // 2. Delete-then-create so a re-run never duplicates allocations.
+  const prior = await base44.entities.TransactionAllocation.filter({ bank_transaction_id: txId });
+  if (prior.length > 0) {
+    await Promise.all(prior.map((a) => base44.entities.TransactionAllocation.delete(a.id)));
+  }
+  for (const a of entry.allocations) {
+    await base44.entities.TransactionAllocation.create({
+      bank_transaction_id: txId,
+      facility_id: toUuidOrNull(a.facility_id),
+      expense_category_id: toUuidOrNull(a.expense_category_id),
+      resident_id: toUuidOrNull(a.resident_id),
+      amount: Number(a.amount) || 0,
+      notes: a.notes || "",
+      // staff_id intentionally omitted — deferred until the 1099-reader phase.
+    });
+  }
+
+  // Same server-validated coding call manual Expense Coding uses. It enforces
+  // ≥1 allocation, every line categorized, splits sum to abs(bank amount) within
+  // a cent, and every facility's llc_id matches the bank row's — all of which
+  // hold by construction (check allocations are LLC-scoped and sum to the check
+  // amount = the bank debit). On success it sets status='coded'.
+  const res = await base44.functions.invoke("validateAndCodeTransaction", {
+    bank_transaction_id: txId,
+  });
+  const data = res?.data ?? res;
+  if (!data?.success) {
+    const details = data?.details
+      || (Array.isArray(data?.mismatches) && data.mismatches.length > 0
+          ? `${data.mismatches[0].facility_name || data.mismatches[0].facility_id} → ${data.mismatches[0].reason}`
+          : "");
+    return { coded: false, error: [data?.error || "Could not code transaction", details].filter(Boolean).join(" — ") };
+  }
+  return { coded: true };
+}
+
+/**
+ * Clear one outstanding check against one bank debit.
  *
  * Re-reads the entry and refuses if it's no longer outstanding or already
  * linked (guards against a race / double-click / a second tab). On success
  * flips status to 'cleared' and stamps the bank link. Optionally back-fills the
  * debit's vendor_id as a payee HINT for later expense coding — never overwriting
- * an existing vendor, and never touching status/reconciled/allocations.
+ * an existing vendor.
+ *
+ * PR 4: after the clear succeeds, if the check carries stored coding it also
+ * replays that coding onto the bank row (see replayCheckCodingOntoBankRow) —
+ * best-effort, so a coding failure never unwinds the clear.
  *
  * @param {string} entryId - check_register row id.
  * @param {string} txId - bank_transaction id this check cleared against.
@@ -339,7 +425,9 @@ export async function stampAndClear(bankRowId, entryId, chosenNumber) {
  * @param {string|number|null} [opts.stampCheckNumber=null] - when the bank row
  *   carries no check_number, stamp this one so the number-based matcher can
  *   self-heal the link later. Never overwrites an existing number.
- * @returns {Promise<{ok: boolean, error?: string}>}
+ * @returns {Promise<{ok: boolean, cleared?: boolean, coded?: boolean, skipped_reason?: string, error?: string}>}
+ *   On a successful clear: ok=true, cleared=true, plus the coding outcome
+ *   (coded / skipped_reason / error). On a failed clear: ok=false with error.
  */
 export async function clearCheck(entryId, txId, opts = {}) {
   const { matchedBy = "manual", stampCheckNumber = null } = opts;
@@ -376,5 +464,19 @@ export async function clearCheck(entryId, txId, opts = {}) {
     }
   }
 
-  return { ok: true };
+  // PR 4 — auto-code on clear. The check is now 'cleared'. If it carries stored
+  // coding (PRs 2/3), replay it onto the bank row via the normal coding path so
+  // the row flows into the P&L with no second manual step. Best-effort and
+  // NON-DESTRUCTIVE: any failure leaves the check 'cleared' and is reported,
+  // never rolled back. A legacy check with no stored coding clears status-only.
+  if (entry.allocations?.length > 0) {
+    try {
+      const replay = await replayCheckCodingOntoBankRow(entry, txId);
+      return { ok: true, cleared: true, ...replay };
+    } catch (err) {
+      return { ok: true, cleared: true, coded: false, error: err?.message || "auto-coding failed" };
+    }
+  }
+
+  return { ok: true, cleared: true, coded: false, skipped_reason: "no_allocations" };
 }

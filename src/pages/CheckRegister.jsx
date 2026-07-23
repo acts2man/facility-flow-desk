@@ -43,6 +43,43 @@ function todayISO() {
 }
 
 /**
+ * Map a SUCCESSFUL clear result (clearCheck / stampAndClear) to a toast. The
+ * clear itself succeeded; the PR-4 coding replay may have coded the bank row,
+ * been skipped (bank row already coded, or a legacy check with no stored
+ * coding), or failed — surface which so the operator knows if manual coding is
+ * still needed.
+ */
+function clearOutcomeToast(res, label = "Check") {
+  if (res.coded) {
+    return { title: `${label} cleared & auto-coded`, description: "The bank row is coded and flows into the P&L." };
+  }
+  if (res.error) {
+    return {
+      title: `${label} cleared, but auto-coding failed`,
+      description: `${res.error} — code it manually in Expense Coding.`,
+      variant: "destructive",
+    };
+  }
+  if (res.skipped_reason === "already_coded") {
+    return { title: `${label} cleared`, description: "Bank row was already coded — left as-is." };
+  }
+  // no_allocations (legacy check) / bank_row_not_found / undefined → plain clear.
+  return { title: `${label} cleared` };
+}
+
+/**
+ * Summarize a bulk clear/pair run: how many cleared, how many auto-coded, and how
+ * many still need manual coding (coding replay failed). `prefix` is the lead
+ * clause, e.g. "Cleared 4 checks" or "Paired and cleared 4 checks".
+ */
+function codingTally(prefix, coded, failedCoding) {
+  let s = prefix;
+  if (coded > 0) s += `, auto-coded ${coded}`;
+  if (failedCoding > 0) s += `, ${failedCoding} need${failedCoding === 1 ? "s" : ""} manual coding`;
+  return s;
+}
+
+/**
  * Inline Vendor combobox — picks an EXISTING vendor only (per architecture §3
  * rule 1: one Vendor per real-world payee; this page never creates vendors).
  */
@@ -519,7 +556,7 @@ function SuggestedClearsPanel({ vendorById, bankAccountById }) {
     try {
       const res = await clearCheck(entryId, txId);
       if (res.ok) {
-        toast({ title: "Check cleared" });
+        toast(clearOutcomeToast(res));
       } else if (res.error === "already_cleared") {
         toast({ title: "Already cleared elsewhere", description: "Refreshing suggestions.", variant: "destructive" });
       } else {
@@ -536,16 +573,20 @@ function SuggestedClearsPanel({ vendorById, bankAccountById }) {
   const handleClearAllExact = async () => {
     if (exactMatches.length === 0) return;
     setBulkRunning(true);
-    let cleared = 0;
+    let cleared = 0, coded = 0, failedCoding = 0;
     try {
       // Sequential — keeps the race guard in clearCheck meaningful and avoids
       // hammering the adapter. Each is best-effort; a single failure doesn't
-      // abort the batch.
+      // abort the batch. PR 4: tally the auto-coding outcome per clear.
       for (const m of exactMatches) {
         const res = await clearCheck(m.check_register_entry.id, m.bank_transaction.id).catch(() => ({ ok: false }));
-        if (res.ok) cleared += 1;
+        if (res.ok) {
+          cleared += 1;
+          if (res.coded) coded += 1;
+          else if (res.error) failedCoding += 1;
+        }
       }
-      toast({ title: `Cleared ${cleared} check${cleared === 1 ? "" : "es"}` });
+      toast({ title: codingTally(`Cleared ${cleared} check${cleared === 1 ? "" : "es"}`, coded, failedCoding) });
     } finally {
       setBulkRunning(false);
       invalidate();
@@ -561,7 +602,7 @@ function SuggestedClearsPanel({ vendorById, bankAccountById }) {
             <Link2 className="w-4 h-4" /> Suggested clears
           </CardTitle>
           <p className="text-xs text-muted-foreground mt-1">
-            Outstanding checks matched to a cleared bank debit by account + check # + amount. Clearing is status-only — it never codes or reconciles the bank row.
+            Outstanding checks matched to a cleared bank debit by account + check # + amount. A pre-coded check also auto-codes its bank row on clear; a check with no stored coding clears status-only. Clearing never reconciles the bank row.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -710,7 +751,7 @@ function NullCheckDebitsPanel({ vendorById, bankAccountById, invalidate }) {
     try {
       const res = await stampAndClear(item.bank_transaction.id, check.id, check.check_number);
       if (res.ok) {
-        toast({ title: `Paired to check #${check.check_number}` });
+        toast(clearOutcomeToast(res, `Check #${check.check_number}`));
       } else if (res.error === "bank_row_not_eligible") {
         toast({ title: "Bank row no longer eligible", description: "Refreshing.", variant: "destructive" });
       } else if (res.stamped) {
@@ -733,15 +774,19 @@ function NullCheckDebitsPanel({ vendorById, bankAccountById, invalidate }) {
     // Identical-amount checks within one LLC are interchangeable, so assign
     // greedily. Track consumed check ids so no outstanding check is used twice.
     const consumed = new Set();
-    let paired = 0;
+    let paired = 0, coded = 0, failedCoding = 0;
     try {
       for (const it of exactItems) {
         const cand = it.candidates.find(c => !consumed.has(c.id));
         if (!cand) continue;
         const res = await stampAndClear(it.bank_transaction.id, cand.id, cand.check_number).catch(() => ({ ok: false }));
-        if (res.ok) { consumed.add(cand.id); paired += 1; }
+        if (res.ok) {
+          consumed.add(cand.id); paired += 1;
+          if (res.coded) coded += 1;
+          else if (res.error) failedCoding += 1;
+        }
       }
-      toast({ title: `Paired and cleared ${paired} check${paired === 1 ? "" : "es"}` });
+      toast({ title: codingTally(`Paired and cleared ${paired} check${paired === 1 ? "" : "es"}`, coded, failedCoding) });
     } finally {
       setBulkRunning(false);
       invalidate();
