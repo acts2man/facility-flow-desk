@@ -878,6 +878,17 @@ const FUNCTION_ROUTES = {
   crmSendMessage: { edge: "crm-send-messages" },
   getCommunicationAttachmentUrl: { edge: "get-communication-attachment-url" },
 
+  // End-of-period timesheet recaps (/timesheets "Send recaps"). Routed to the
+  // existing send-period-recaps EDGE function (it composes + queues caregiver
+  // summary emails, which a cron then delivers staggered — SQL can't send mail).
+  // No args mapper: the raw call-site payload is passed straight through as the
+  // body. The screen calls it twice — { action:'preview', period_start,
+  // period_end, scope, ... } to show what would send / what's blocked, then
+  // { action:'queue', ... } to enqueue. The edge JSON body is returned unchanged
+  // via { data } (preview: { ok, ready_count, ready, blocked_count, blocked,
+  // already_sent_count, already }; queue: the returned note + counts).
+  sendPeriodRecaps: { edge: "send-period-recaps" },
+
   // MasterCare move-in notification email. Routed to a Supabase EDGE function
   // (not an RPC) because sending hits Resend over the network. No args mapper:
   // the edge function reads the raw call-site payload (to / bcc / subject /

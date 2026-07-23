@@ -261,6 +261,58 @@ export async function loadPeriod(periodStart, periodEnd) {
   return { rows, summary };
 }
 
+// ── end-of-period recaps ────────────────────────────────────────────────────
+// The recap emails themselves are composed + delivered by the send-period-recaps
+// edge function (never rebuilt here); the app only previews, queues, and reads
+// back the resulting timesheet_recap rows to show delivery progress.
+
+// Join key for a recap row against a screen row (one recap per staff+llc+period).
+export function recapKey(staffId, llcId) {
+  return `${staffId || ''}|${llcId || ''}`;
+}
+
+// Presentation metadata for a recap row's status. `null`/missing -> "Not sent".
+// tone drives the badge colour; never surfaces money or a pay rate.
+export function recapStatusMeta(status) {
+  switch (status) {
+    case 'sent': return { key: 'sent', label: 'Sent', tone: 'ok' };
+    case 'queued': return { key: 'queued', label: 'Queued', tone: 'info' };
+    case 'failed': return { key: 'failed', label: 'Failed', tone: 'danger' };
+    case 'skipped': return { key: 'skipped', label: 'Skipped', tone: 'muted' };
+    default: return { key: 'not_sent', label: 'Not sent', tone: 'muted' };
+  }
+}
+
+// Preview which recaps would send for a period + scope. Never sends. Returns the
+// edge function body: { ok, ready_count, ready[], blocked_count, blocked[],
+// already_sent_count, already[] }.
+export async function previewRecaps({ periodStart, periodEnd, scope }) {
+  const { data } = await base44.functions.invoke('sendPeriodRecaps', {
+    action: 'preview', period_start: periodStart, period_end: periodEnd, ...scope,
+  });
+  return data;
+}
+
+// Queue the recaps for a period + scope; the cron delivers them staggered.
+// Returns the edge function body (note + counts) unchanged.
+export async function queueRecaps({ periodStart, periodEnd, scope }) {
+  const { data } = await base44.functions.invoke('sendPeriodRecaps', {
+    action: 'queue', period_start: periodStart, period_end: periodEnd, ...scope,
+  });
+  return data;
+}
+
+// Read the recap ledger for a period. Returns { rows, byKey } where byKey is
+// keyed by recapKey(staff_id, llc_id) for O(1) per-row lookup on the screen.
+export async function loadRecapStatus(periodStart, periodEnd) {
+  const rows = await base44.entities.TimesheetRecap.filter(
+    { period_start: periodStart, period_end: periodEnd }, '-sent_at', 5000,
+  ) || [];
+  const byKey = {};
+  rows.forEach(r => { byKey[recapKey(r.staff_id, r.llc_id)] = r; });
+  return { rows, byKey };
+}
+
 // ── writes (timecard only) ──────────────────────────────────────────────────
 export function userDisplayName(user) {
   if (!user) return 'Office';
