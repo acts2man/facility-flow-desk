@@ -3,6 +3,22 @@ import { ChevronLeft, ChevronRight, CalendarDays, Clock } from "lucide-react";
 import { format, parseISO, differenceInMinutes } from "date-fns";
 import { Button } from "@/components/ui/button";
 
+const LA_TZ = "America/Los_Angeles";
+
+// Render a UTC ISO instant as a Pacific wall-clock label, e.g. "Sun Jul 26, 6:59 AM".
+// The raw lock_at is UTC; the deadline is meaningful only in the home's timezone.
+function fmtDeadlineLA(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "—";
+  const p = new Intl.DateTimeFormat("en-US", {
+    timeZone: LA_TZ,
+    weekday: "short", month: "short", day: "numeric",
+    hour: "numeric", minute: "2-digit", hour12: true,
+  }).formatToParts(d).reduce((a, x) => { a[x.type] = x.value; return a; }, {});
+  return `${p.weekday} ${p.month} ${p.day}, ${p.hour}:${p.minute} ${p.dayPeriod}`;
+}
+
 // Format a YYYY-MM-DD (or full ISO) date as "Jul 11". parseISO on a bare date
 // yields local midnight, which is fine for a date-only label.
 function fmtDay(iso) {
@@ -22,16 +38,17 @@ function fmtDayYear(iso) {
   }
 }
 
-// Human countdown + urgency tier from the submission deadline.
+// Human countdown + urgency tier from the period lock time (pay_period.lock_at).
 //   tier: 'past' (red) | 'soon' (<24h, amber) | 'ok' (default)
-function countdown(deadlineISO) {
-  if (!deadlineISO) return { tier: "ok", label: "—", deadlineLabel: "—" };
-  const deadline = new Date(deadlineISO);
+function countdown(lockISO) {
+  const deadlineLabel = fmtDeadlineLA(lockISO);
+  if (!lockISO) return { tier: "ok", label: "", deadlineLabel };
+  const deadline = new Date(lockISO);
+  if (isNaN(deadline.getTime())) return { tier: "ok", label: "", deadlineLabel: "—" };
   const now = new Date();
   const mins = differenceInMinutes(deadline, now);
-  const deadlineLabel = format(deadline, "EEE MMM d, h:mm a");
   if (mins <= 0) {
-    return { tier: "past", label: "Timesheets overdue", deadlineLabel };
+    return { tier: "past", label: "closed", deadlineLabel };
   }
   const hours = mins / 60;
   const days = Math.floor(hours / 24);
@@ -60,7 +77,7 @@ export default function PayPeriodHeader({ payPeriod, loading, onPrev, onNext }) 
     return () => clearInterval(t);
   }, []);
 
-  const c = countdown(payPeriod?.submission_deadline);
+  const c = countdown(payPeriod?.lock_at);
 
   return (
     <div className="rounded-lg border border-border bg-card p-4">
@@ -117,7 +134,7 @@ export default function PayPeriodHeader({ payPeriod, loading, onPrev, onNext }) 
         <div className={`flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium ${TIER_STYLES[c.tier]}`}>
           <Clock className="h-4 w-4" />
           <span>
-            Timesheets due {c.deadlineLabel} — {c.label}
+            Pay period closes {c.deadlineLabel}{c.label ? ` — ${c.label}` : ""}
           </span>
         </div>
       </div>
