@@ -15,6 +15,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import {
   AlertTriangle, Download, Clock, CheckCircle2, XCircle, PenLine,
   Moon, UserPlus, Send, ClipboardCheck, Lock, ShieldAlert, FileWarning,
+  ChevronUp, ChevronDown, ChevronsUpDown,
 } from 'lucide-react';
 import * as api from '@/lib/timesheetsData';
 
@@ -30,12 +31,31 @@ const STATUS_FILTERS = [
 function StatusBadge({ statusKey, label }) {
   const cls = {
     not_submitted: 'bg-muted text-muted-foreground',
-    submitted: 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300',
+    submitted: 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300',
     approved: 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300',
     rejected: 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300',
     admin_manual: 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300',
   }[statusKey] || 'bg-muted text-muted-foreground';
-  return <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${cls}`}>{label}</span>;
+  return (
+    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold ${cls}`}>
+      {statusKey === 'approved' && <CheckCircle2 className="w-3 h-3" aria-hidden="true" />}
+      {label}
+    </span>
+  );
+}
+
+// Colour tone for a caregiver name so submitted/approved shifts read green at a
+// glance. Never the sole signal — the Status column text always carries the
+// meaning; this is a scannability aid layered on top (WCAG-safe).
+//   submitted / approved -> green, needs attention / office entry -> amber,
+//   rejected -> red, not submitted -> default.
+function nameToneClass(r) {
+  if (!r.tc) return 'text-foreground';
+  if (r.statusKey === 'approved') return 'text-green-700 dark:text-green-400';
+  if (r.attention) return 'text-amber-700 dark:text-amber-400';
+  if (r.statusKey === 'submitted') return 'text-green-700 dark:text-green-400';
+  if (r.statusKey === 'rejected') return 'text-red-700 dark:text-red-400';
+  return 'text-foreground';
 }
 
 // Compact chips summarising why a row needs attention. Never labels the official
@@ -275,6 +295,11 @@ export default function Timesheets() {
   const [enterRow, setEnterRow] = useState(null);
   const [editRow, setEditRow] = useState(null);
   const [tab, setTab] = useState('all');
+  // Column sort for the "All shifts" grid — { key, dir }. null key = load order.
+  const [sort, setSort] = useState({ key: null, dir: 'asc' });
+  const toggleSort = (key) => setSort(prev => (
+    prev.key === key ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' }
+  ));
 
   const llcOptions = useMemo(() => Array.from(new Set(rows.map(r => r.llcName).filter(Boolean))).sort(), [rows]);
   const homeOptions = useMemo(() => Array.from(new Set(rows.map(r => r.homeName).filter(Boolean))).sort(), [rows]);
@@ -292,6 +317,29 @@ export default function Timesheets() {
     });
   }, [rows, fLlc, fHome, fStatus, fCaregiver, fFrom, fTo]);
 
+  // Click-to-sort accessors for the "All shifts" grid. String compare with
+  // numeric awareness; ISO date/timestamp strings sort correctly as text.
+  const SORT_ACCESSORS = {
+    caregiver: r => r.caregiverName || '',
+    home: r => r.homeName || '',
+    llc: r => r.llcName || '',
+    date: r => r.workDate || '',
+    status: r => r.statusLabel || '',
+    signed: r => r.signedAt || '',
+  };
+  const sortedFiltered = useMemo(() => {
+    if (!sort.key || !SORT_ACCESSORS[sort.key]) return filtered;
+    const acc = SORT_ACCESSORS[sort.key];
+    const dir = sort.dir === 'desc' ? -1 : 1;
+    return [...filtered].sort((a, b) => {
+      const av = acc(a), bv = acc(b);
+      if (av === '' && bv === '') return 0;
+      if (av === '') return 1;   // blanks always sort last, regardless of dir
+      if (bv === '') return -1;
+      return String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: 'base' }) * dir;
+    });
+  }, [filtered, sort]);
+
   const attentionRows = useMemo(() => filtered.filter(r => r.attention), [filtered]);
   const missingRows = useMemo(() => filtered.filter(r => !r.tc), [filtered]);
 
@@ -299,6 +347,19 @@ export default function Timesheets() {
 
   const approvableId = (r) => (r.tc && (r.statusKey === 'submitted' || r.statusKey === 'admin_manual') ? r.tc.id : null);
   const selectableRows = useMemo(() => filtered.filter(r => approvableId(r)), [filtered]);
+
+  // Keep the selection honest to the CURRENT filtered view: drop any id that is
+  // no longer an approvable, visible row (filters/period changed). This keeps
+  // the "Approve selected (N)" count and the bulk action scoped to what's shown.
+  useEffect(() => {
+    const visible = new Set(selectableRows.map(r => r.tc.id));
+    setSelected(prev => {
+      let changed = false;
+      const next = new Set();
+      prev.forEach(id => { if (visible.has(id)) next.add(id); else changed = true; });
+      return changed ? next : prev;
+    });
+  }, [selectableRows]);
 
   const toggleRow = (id) => setSelected(prev => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const toggleAll = () => {
@@ -413,9 +474,10 @@ export default function Timesheets() {
         {/* ALL SHIFTS */}
         <TabsContent value="all" className="mt-3">
           <GridTable
-            rows={filtered} isLoading={isLoading || isFetching}
+            rows={sortedFiltered} isLoading={isLoading || isFetching}
             selectable selected={selected} onToggleRow={toggleRow} onToggleAll={toggleAll}
             selectableRows={selectableRows}
+            sort={sort} onSort={toggleSort}
             onApprove={id => doStatus(id, 'approved')} onReject={id => doStatus(id, 'rejected')}
             onEnter={setEnterRow} onEdit={setEditRow}
           />
@@ -494,7 +556,25 @@ function BreaksCell({ tc }) {
   return parts.length ? <span className="text-xs">{parts.join(', ')}</span> : <span className="text-muted-foreground">—</span>;
 }
 
-function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggleAll, selectableRows, onApprove, onReject, onEnter, onEdit }) {
+function SortHead({ label, sortKey, sort, onSort, className }) {
+  const active = sort?.key === sortKey;
+  const Icon = active ? (sort.dir === 'asc' ? ChevronUp : ChevronDown) : ChevronsUpDown;
+  return (
+    <TableHead className={className}>
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        className="inline-flex items-center gap-1 font-medium hover:text-foreground"
+        aria-label={`Sort by ${label}${active ? (sort.dir === 'asc' ? ', ascending' : ', descending') : ''}`}
+        aria-sort={active ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+      >
+        {label}<Icon className={`w-3.5 h-3.5 ${active ? 'opacity-100' : 'opacity-40'}`} aria-hidden="true" />
+      </button>
+    </TableHead>
+  );
+}
+
+function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggleAll, selectableRows, sort, onSort, onApprove, onReject, onEnter, onEdit }) {
   if (isLoading) return <div className="text-center text-sm text-muted-foreground py-12">Loading timesheets…</div>;
   if (!rows.length) return <EmptyState text="No shifts match the current filters." />;
   const allSelected = selectableRows.length > 0 && selectableRows.every(r => selected.has(r.tc.id));
@@ -504,9 +584,14 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
         <TableHeader>
           <TableRow>
             {selectable && <TableHead className="w-8"><Checkbox checked={allSelected} onCheckedChange={onToggleAll} aria-label="Select all approvable" /></TableHead>}
-            <TableHead>Caregiver</TableHead><TableHead>Home</TableHead><TableHead>LLC</TableHead><TableHead>Date</TableHead>
+            <SortHead label="Caregiver" sortKey="caregiver" sort={sort} onSort={onSort} />
+            <SortHead label="Home" sortKey="home" sort={sort} onSort={onSort} />
+            <SortHead label="LLC" sortKey="llc" sort={sort} onSort={onSort} />
+            <SortHead label="Date" sortKey="date" sort={sort} onSort={onSort} />
             <TableHead>Scheduled</TableHead><TableHead>Submitted</TableHead><TableHead>Breaks</TableHead>
-            <TableHead>Status</TableHead><TableHead>Signed at</TableHead><TableHead>Source</TableHead><TableHead className="text-right">Actions</TableHead>
+            <SortHead label="Status" sortKey="status" sort={sort} onSort={onSort} />
+            <SortHead label="Signed at" sortKey="signed" sort={sort} onSort={onSort} />
+            <TableHead>Source</TableHead><TableHead className="text-right">Actions</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -515,7 +600,7 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
             return (
               <TableRow key={r.assignmentId} className={r.attention ? 'bg-amber-50/40 dark:bg-amber-950/10' : ''}>
                 {selectable && <TableCell>{tcId ? <Checkbox checked={selected.has(tcId)} onCheckedChange={() => onToggleRow(tcId)} aria-label="Select row" /> : null}</TableCell>}
-                <TableCell className="font-medium whitespace-nowrap">
+                <TableCell className={`font-medium whitespace-nowrap ${nameToneClass(r)}`}>
                   {r.caregiverName}
                   {r.attention && <div className="mt-1"><AttentionChips attention={r.attention} /></div>}
                 </TableCell>
@@ -556,7 +641,7 @@ function AttentionCard({ row, onApprove, onReject, onEdit }) {
       <CardContent className="p-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <div className="font-semibold">{row.caregiverName} <span className="text-muted-foreground font-normal">· {row.homeName}{row.llcName ? ` · ${row.llcName}` : ''} · {api.fmtDate(row.workDate)}</span></div>
+            <div className="font-semibold"><span className={nameToneClass(row)}>{row.caregiverName}</span> <span className="text-muted-foreground font-normal">· {row.homeName}{row.llcName ? ` · ${row.llcName}` : ''} · {api.fmtDate(row.workDate)}</span></div>
             <div className="mt-1"><AttentionChips attention={a} /></div>
           </div>
           <div className="flex items-center gap-1">

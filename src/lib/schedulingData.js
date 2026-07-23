@@ -66,7 +66,18 @@ export async function getPayPeriod(dateISO) {
   if (error) throw error;
   const row = Array.isArray(data) ? data[0] : data;
   if (!row) throw new Error('get_pay_period returned no rows');
-  return row; // { period_start, period_end, week1_start, week2_start, submission_deadline, days_remaining }
+  // The real period-close time is pay_period.lock_at. The RPC doesn't return it,
+  // so read it straight from the table for this period (matched on period_start).
+  // Enhancement-only: any failure degrades to no lock_at, never blocks the header.
+  if (row.period_start) {
+    const { data: pp, error: ppErr } = await supabase
+      .from('pay_period')
+      .select('lock_at')
+      .eq('period_start', row.period_start)
+      .limit(1);
+    if (!ppErr && pp && pp[0]?.lock_at) row.lock_at = pp[0].lock_at;
+  }
+  return row; // { period_start, period_end, week1_start, week2_start, lock_at, days_remaining }
 }
 
 // ── Payout preview (RPC) ────────────────────────────────────────────────────
