@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Check, Lock, StickyNote, MessageSquare, AlertTriangle } from "lucide-react";
+import { Check, Lock, StickyNote, MessageSquare, AlertTriangle, X } from "lucide-react";
 import { getStaffColor } from "@/lib/staffColor";
 
 // Resolve the label shown on a slot chip: linked staff name wins, then the raw
@@ -24,12 +24,15 @@ function chipTitle(row, staffById) {
   return parts.join("\n");
 }
 
-function SlotChip({ row, staffById, warned, draggable, onChipClick, onDragStartRow }) {
+function SlotChip({ row, staffById, warned, draggable, onChipClick, onChipRemove, onDragStartRow }) {
   const confirmed = !!row.confirmed_at;
   // BUILD 5 — stable per-caregiver colour: a solid identity dot + coloured left
   // edge. Text stays on the theme foreground, so contrast is never harmed and
   // confirmed/warned background states stay legible.
   const color = getStaffColor(row.staff_id);
+  // A remove affordance is offered only when the caller can manage AND the cell
+  // isn't locked (a locked cell is read-only until unlocked from the dialog).
+  const canRemove = !!onChipRemove && draggable;
   return (
     <div
       title={chipTitle(row, staffById)}
@@ -38,7 +41,7 @@ function SlotChip({ row, staffById, warned, draggable, onChipClick, onDragStartR
       onClick={onChipClick ? (e) => { e.stopPropagation(); onChipClick(row); } : undefined}
       style={row.staff_id ? { borderLeft: `3px solid ${color.border}` } : undefined}
       className={[
-        "flex items-center gap-1 rounded px-1.5 py-1 text-[11px] leading-tight",
+        "group/chip flex items-center gap-1 rounded px-1.5 py-1 text-[11px] leading-tight",
         draggable ? "cursor-grab active:cursor-grabbing" : onChipClick ? "cursor-pointer" : "",
         warned
           ? "bg-red-50 text-red-800 ring-1 ring-red-300"
@@ -61,6 +64,18 @@ function SlotChip({ row, staffById, warned, draggable, onChipClick, onDragStartR
         {row.note && <StickyNote className="h-3 w-3" />}
         {row.lead_note && <MessageSquare className="h-3 w-3 text-sky-600" />}
         {row.locked && <Lock className="h-3 w-3" />}
+        {canRemove && (
+          <button
+            type="button"
+            aria-label={`Remove ${staffLabel(row, staffById)} from this shift`}
+            title="Remove from this shift"
+            onClick={(e) => { e.stopPropagation(); onChipRemove(row); }}
+            onDragStart={(e) => e.preventDefault()}
+            className="ml-0.5 rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:bg-red-100 hover:text-red-600 focus:opacity-100 focus:outline-none group-hover/chip:opacity-100"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        )}
       </span>
     </div>
   );
@@ -83,6 +98,7 @@ export default function ScheduleGrid({
   staffById = {},
   onCellClick,
   onChipClick,
+  onChipRemove,
   onCellDrop,
   canManage = false,
   warnings,
@@ -176,6 +192,7 @@ export default function ScheduleGrid({
                             warned={isWarned(row, d.iso)}
                             draggable={canManage && !row.locked}
                             onChipClick={onChipClick}
+                            onChipRemove={canManage ? onChipRemove : undefined}
                             onDragStartRow={onDragStartRow}
                           />
                         ))

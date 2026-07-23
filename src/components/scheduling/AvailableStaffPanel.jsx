@@ -3,13 +3,22 @@ import { X, GripVertical, Users } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { getStaffColor } from "@/lib/staffColor";
+import { staffRoleLabel } from "@/lib/staffRoles";
 
 /**
- * Available-staff rail (BUILD 3). A drag source: drag a caregiver onto any open
- * cell to assign them. Rendered as a narrow left rail only while open, so the
- * wide grid keeps its full width by default. Colour dots match the grid chips.
+ * Available-staff rail (BUILD 3). Two interactions per row:
+ *   • Click a name → onSelect(staff): opens the same caregiver detail panel the
+ *     grid chips use (so unscheduled staff can be looked up too).
+ *   • Drag a name onto an open cell → assigns them.
+ * Rendered as a narrow left rail only while open, so the wide grid keeps its
+ * full width by default. Colour dots match the grid chips.
+ *
+ * Layout rule (FIX): the NAME is the important part and never yields width to a
+ * long role. The name gets the full row on its own line (truncates only against
+ * the rail edge); the humanised role sits on a muted second line and truncates
+ * there instead. Full name is always available on hover via the row title.
  */
-export default function AvailableStaffPanel({ staffList = [], onClose }) {
+export default function AvailableStaffPanel({ staffList = [], onClose, onSelect }) {
   const [q, setQ] = useState("");
 
   const filtered = useMemo(() => {
@@ -17,7 +26,9 @@ export default function AvailableStaffPanel({ staffList = [], onClose }) {
     const rows = staffList.filter((s) => s.status !== "inactive");
     if (!needle) return rows;
     return rows.filter((s) =>
-      `${s.name} ${(s.aka || []).join(" ")} ${s.role || ""}`.toLowerCase().includes(needle),
+      `${s.name} ${(s.aka || []).join(" ")} ${s.role || ""} ${s.role ? staffRoleLabel(s.role) : ""}`
+        .toLowerCase()
+        .includes(needle),
     );
   }, [staffList, q]);
 
@@ -46,7 +57,7 @@ export default function AvailableStaffPanel({ staffList = [], onClose }) {
       </div>
       <div className="max-h-[60vh] overflow-y-auto px-2 pb-2">
         <p className="px-1 pb-1 text-[11px] text-muted-foreground">
-          Drag a name onto an open cell to assign.
+          Click a name for details · drag it onto an open cell to assign.
         </p>
         {filtered.length === 0 ? (
           <div className="px-1 py-2 text-xs text-muted-foreground">No staff match.</div>
@@ -54,19 +65,36 @@ export default function AvailableStaffPanel({ staffList = [], onClose }) {
           <ul className="space-y-1">
             {filtered.map((s) => {
               const color = getStaffColor(s.id);
+              const roleLabel = s.role ? staffRoleLabel(s.role) : "";
+              const title = [s.name, s.aka?.length ? `aka ${s.aka.join(", ")}` : "", roleLabel]
+                .filter(Boolean)
+                .join(" · ");
               return (
                 <li
                   key={s.id}
                   draggable
                   onDragStart={(e) => onDragStart(e, s)}
+                  onClick={() => onSelect?.(s)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSelect?.(s);
+                    }
+                  }}
+                  role="button"
+                  tabIndex={0}
                   style={{ borderLeft: `3px solid ${color.border}` }}
-                  className="flex cursor-grab items-center gap-1.5 rounded bg-muted/60 px-2 py-1 text-xs active:cursor-grabbing"
-                  title={s.aka?.length ? `aka ${s.aka.join(", ")}` : undefined}
+                  className="flex cursor-pointer items-start gap-1.5 rounded bg-muted/60 px-2 py-1 text-xs active:cursor-grabbing hover:bg-muted focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  title={title}
                 >
-                  <GripVertical className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                  <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color.swatch }} aria-hidden="true" />
-                  <span className="truncate">{s.name}</span>
-                  {s.role && <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">{s.role}</span>}
+                  <GripVertical className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  <span className="mt-1 h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color.swatch }} aria-hidden="true" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium">{s.name}</span>
+                    {roleLabel && (
+                      <span className="block truncate text-[10px] text-muted-foreground">{roleLabel}</span>
+                    )}
+                  </span>
                 </li>
               );
             })}

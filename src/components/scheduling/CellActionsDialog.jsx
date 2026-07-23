@@ -16,7 +16,7 @@ import StaffPicker from "@/components/scheduling/StaffPicker";
 import {
   createAssignment,
   reassignCellStaff,
-  removeAssignment,
+  removeAssignmentGuarded,
   setLeadNote,
   setCellConfirmed,
   setCellLocked,
@@ -116,8 +116,9 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, warned, onW
                 variant="ghost"
                 className="text-red-600 hover:text-red-700"
                 disabled={busy}
+                title="Remove from this shift"
                 onClick={() =>
-                  onWrite(() => removeAssignment(row.id), "Assignment removed")
+                  onWrite(() => removeAssignmentGuarded(row), "Removed from shift")
                 }
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -264,9 +265,10 @@ export default function CellActionsDialog({
       if (onChanged) await onChanged();
     } catch (err) {
       console.error("[Scheduling] write failed:", err);
+      const timecard = err?.code === "TIMECARD_EXISTS";
       toast({
         variant: "destructive",
-        title: "Save failed",
+        title: timecard ? "Timesheet already submitted" : "Save failed",
         description: err?.message || err?.details || String(err),
       });
     } finally {
