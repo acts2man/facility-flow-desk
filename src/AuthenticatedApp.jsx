@@ -4,6 +4,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from '@/components/ui/toaster';
 import { queryClientInstance } from '@/lib/query-client';
 import { AuthProvider } from '@/lib/AuthContext';
+import { ThemeProvider } from '@/lib/ThemeContext';
 import { MobileTitleProvider } from '@/contexts/MobileTitleContext';
 import { MobileDrawerProvider } from '@/contexts/MobileDrawerContext';
 import { PWAInstallProvider } from '@/contexts/PWAInstallContext';
@@ -23,25 +24,27 @@ const AppLoadingScreen = () => (
 export default function AuthenticatedApp() {
   return (
     <AuthProvider>
-      <QueryClientProvider client={queryClientInstance}>
-        <MobileTitleProvider>
-          <MobileDrawerProvider>
-            <PWAInstallProvider>
-              <Router>
-                <ErrorBoundary
-                  title="Something went wrong."
-                  message="An unexpected error interrupted the page. Reload to recover."
-                >
-                  <React.Suspense fallback={<AppLoadingScreen />}>
-                    <AuthenticatedRoutes />
-                  </React.Suspense>
-                </ErrorBoundary>
-              </Router>
-              <Toaster />
-            </PWAInstallProvider>
-          </MobileDrawerProvider>
-        </MobileTitleProvider>
-      </QueryClientProvider>
+      <ThemeProvider>
+        <QueryClientProvider client={queryClientInstance}>
+          <MobileTitleProvider>
+            <MobileDrawerProvider>
+              <PWAInstallProvider>
+                <Router>
+                  <ErrorBoundary
+                    title="Something went wrong."
+                    message="An unexpected error interrupted the page. Reload to recover."
+                  >
+                    <React.Suspense fallback={<AppLoadingScreen />}>
+                      <AuthenticatedRoutes />
+                    </React.Suspense>
+                  </ErrorBoundary>
+                </Router>
+                <Toaster />
+              </PWAInstallProvider>
+            </MobileDrawerProvider>
+          </MobileTitleProvider>
+        </QueryClientProvider>
+      </ThemeProvider>
     </AuthProvider>
   );
 }
