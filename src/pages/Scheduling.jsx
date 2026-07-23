@@ -3,7 +3,6 @@ import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-quer
 import { eachDayOfInterval, parseISO, format, getDay } from "date-fns";
 import { Coffee, Download, AlertTriangle, CopyPlus, Users } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -17,7 +16,6 @@ import BreakWindowsPanel from "@/components/scheduling/BreakWindowsPanel";
 import CopyLastWeekDialog from "@/components/scheduling/CopyLastWeekDialog";
 import CaregiverDetailPanel from "@/components/scheduling/CaregiverDetailPanel";
 import AvailableStaffPanel from "@/components/scheduling/AvailableStaffPanel";
-import PayoutPreviewPanel from "@/components/scheduling/PayoutPreviewPanel";
 import { exportCSV } from "@/lib/reportExporters";
 import { computeDoublePayWarnings } from "@/lib/schedulingValidation";
 import {
@@ -116,7 +114,6 @@ export default function Scheduling() {
     homes = [],
     facById = {},
     llcOptions = [],
-    llcLabelFor = (x) => x,
   } = bootstrapQ.data || {};
   const staffList = useMemo(
     () => (bootstrapQ.data?.staff || []).filter((s) => s.status === "active"),
@@ -296,7 +293,7 @@ export default function Scheduling() {
     <div className="p-4 md:p-6 space-y-4">
       <PageHeader
         title="Scheduling"
-        description="Coverage grid, shift confirmation, breaks, and period payout preview."
+        description="Coverage grid, shift confirmation, and breaks."
       />
 
       <PayPeriodHeader
@@ -312,13 +309,9 @@ export default function Scheduling() {
         </div>
       )}
 
-      <Tabs defaultValue="schedule" className="w-full">
-        <TabsList>
-          <TabsTrigger value="schedule">Schedule</TabsTrigger>
-          <TabsTrigger value="payout">Payout Preview</TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="schedule" className="space-y-3">
+      {/* Payout Preview moved to its own role-locked page under the Payroll
+          section (/payout-preview); the Scheduling board is coverage-only. */}
+      <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2">
             <Select value={llcFilter} onValueChange={setLlcFilter}>
               <SelectTrigger className="w-[200px]">
@@ -420,12 +413,7 @@ export default function Scheduling() {
               />
             </div>
           </div>
-        </TabsContent>
-
-        <TabsContent value="payout">
-          <PayoutPreviewPanel period={period} llcLabelFor={llcLabelFor} />
-        </TabsContent>
-      </Tabs>
+      </div>
 
       <CellActionsDialog
         open={!!selectedCell}

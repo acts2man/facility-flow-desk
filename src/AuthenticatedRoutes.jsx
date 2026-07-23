@@ -44,6 +44,8 @@ import TrainingDashboard from '@/pages/TrainingDashboard';
 import AttendanceExceptions from '@/pages/AttendanceExceptions';
 import PayrollDashboard from '@/pages/PayrollDashboard';
 import ContractorDisbursementExport from '@/pages/ContractorDisbursementExport';
+import PayoutPreview from '@/pages/PayoutPreview';
+import Contractors from '@/pages/Contractors';
 import AdminUsers from '@/pages/AdminUsers';
 import UserManagement from '@/pages/UserManagement';
 import ExpenseCategoryManagement from '@/pages/ExpenseCategoryManagement';
@@ -364,6 +366,8 @@ export default function AuthenticatedRoutes() {
         <Route path="/attendance-exceptions" element={<AttendanceExceptions />} />
         <Route path="/payroll-dashboard" element={<PayrollDashboard />} />
         <Route path="/contractor-disbursement-export" element={<ContractorDisbursementExport />} />
+        <Route path="/payout-preview" element={<PayoutPreview />} />
+        <Route path="/contractors" element={<Contractors />} />
         <Route path="/AdminUsers" element={<AdminUsers />} />
         <Route path="/user-management" element={<UserManagement />} />
         <Route path="/RolesPermissions" element={<RolesPermissions />} />

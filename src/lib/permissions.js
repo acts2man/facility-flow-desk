@@ -371,10 +371,15 @@ const SYSTEM_SETTINGS_PATHS = new Set([
   "/admin/impersonation-audit",
 ]);
 
-// Paths that are restricted to payroll roles (app_manager, it_department, executive_director, office_manager — see canAccessPayroll)
+// Paths that are restricted to the pay-rate tier (see canViewPayRates).
+// Covers the whole Payroll sidebar section: the two original disbursement pages
+// plus the Payout Preview (moved off Scheduling) and the Contractors view
+// (filtered vendor list that surfaces contractor pay).
 const PAYROLL_PATHS = new Set([
   "/payroll-dashboard",
   "/contractor-disbursement-export",
+  "/payout-preview",
+  "/contractors",
 ]);
 
 // Bank import is a finance-data operation. Tighter than /expense-coding:
@@ -630,12 +635,47 @@ export function canReadAuditLog(functionalRole) {
 }
 
 /**
+ * SINGLE SOURCE OF TRUTH for pay-rate / payout visibility.
+ *
+ * Only the Owner / Executive tier may see caregiver pay rates, payout amounts,
+ * contractor disbursements, and the Payroll section:
+ *   • app_manager        — Owner (Troy).
+ *   • executive_director — Executive Director.
+ *   • office_manager     — Operations Supervisor; a FULL_ACCESS role documented
+ *                          as carrying "Payroll access" (RolesPermissions.jsx).
+ *
+ * Deliberately EXCLUDED (this predicate only ever RESTRICTS — it grants nothing
+ * that wasn't already reachable):
+ *   • it_department  — an admin/IT role; never had usable payroll page access
+ *     (no nav grant), so dropping it is inert.
+ *   • compliance_manager (relabeled "Team Lead") — a blanket-nav role, but pay
+ *     is not part of its remit.
+ *   • accounting_manager / resident_services_coordinator, caregivers, placement,
+ *     home_admin/home_director — none may see pay rates.
+ *
+ * This is enforced at FETCH time (payRateVisibility.js strips the columns from
+ * the shared data layer) AND at the route/nav layer (PAYROLL_PATHS below).
+ *
+ * @param {string|null|undefined} functionalRole
+ * @returns {boolean}
+ */
+export function canViewPayRates(functionalRole) {
+  return (
+    functionalRole === "app_manager" ||
+    functionalRole === "executive_director" ||
+    functionalRole === "office_manager"
+  );
+}
+
+/**
  * Returns true if the given functional role can access payroll data/pages.
- * app_manager, it_department, executive_director, and office_manager are allowed
- * (exec + OM both carry full payroll access per policy).
+ * Now an alias of the single canViewPayRates concept so the route gate, the
+ * component guards, and the fetch-level strip can never diverge. (This drops
+ * it_department from the prior tier — a restriction with no behavioral effect,
+ * since it_department has no payroll nav grant.)
  */
 export function canAccessPayroll(functionalRole) {
-  return functionalRole === "app_manager" || functionalRole === "it_department" || functionalRole === "executive_director" || functionalRole === "office_manager";
+  return canViewPayRates(functionalRole);
 }
 
 /**
@@ -1046,6 +1086,12 @@ export const ROLE_LABELS = {
   // If you're confused why the UI says "Accountant" but the role is accounting_manager — this is why. Nothing functional changed.
   accounting_manager: "Accountant",
   it_department: "IT Department",
+  // DISPLAY-ONLY relabel (July 2026): the seat formerly shown as "Compliance
+  // Manager" is now called "Team Lead". The canonical functional-role VALUE is
+  // STILL "compliance_manager" everywhere that matters (permissions logic,
+  // functional_assignment.assigned_role, dashboards, banners, tests) — no user
+  // is assigned to it and nothing functional changed; only the visible text.
+  compliance_manager: "Team Lead",
 };
 
 /**

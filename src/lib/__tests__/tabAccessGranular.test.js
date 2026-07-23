@@ -85,24 +85,42 @@ describe("route gate (canAccess)", () => {
     expect(asUser("/partner-facilities", grant)).toBe(false);
   });
 
-  it("bare Workforce grant now covers payroll + disbursement (tab grant opens role-locked pages)", () => {
-    // Payroll Dashboard + Disbursement Export are now Workforce children, so a
-    // bare Workforce grant expands to include them (intended).
-    expect(asUser("/payroll-dashboard", ["Workforce"])).toBe(true);
-    expect(asUser("/contractor-disbursement-export", ["Workforce"])).toBe(true);
+  it("Payroll pages are role-locked: a bare Workforce grant does NOT open them", () => {
+    // Payroll moved OUT of Workforce into its own pay-rate-tier section. A
+    // Workforce tab grant must NEVER open payroll/contractor pages — pay data is
+    // reachable ONLY via canViewPayRates, never via a tab grant.
+    expect(asUser("/payroll-dashboard", ["Workforce"])).toBe(false);
+    expect(asUser("/contractor-disbursement-export", ["Workforce"])).toBe(false);
+    expect(asUser("/payout-preview", ["Workforce"])).toBe(false);
+    expect(asUser("/contractors", ["Workforce"])).toBe(false);
   });
 
-  it("granular payroll/disbursement child grant opens only that path for a non-payroll-tier user", () => {
-    expect(asUser("/payroll-dashboard", ["Workforce:payroll-dashboard"])).toBe(true);
-    expect(asUser("/contractor-disbursement-export", ["Workforce:payroll-dashboard"])).toBe(false);
-    expect(asUser("/contractor-disbursement-export", ["Workforce:disbursement-export"])).toBe(true);
-    expect(asUser("/payroll-dashboard", ["Workforce:disbursement-export"])).toBe(false);
+  it("payroll child tokens no longer exist — they expand to nothing", () => {
+    // These grants used to open the pages; the children were removed, so the
+    // deny-guard now blocks them for a non-tier user.
+    expect(asUser("/payroll-dashboard", ["Workforce:payroll-dashboard"])).toBe(false);
+    expect(asUser("/contractor-disbursement-export", ["Workforce:disbursement-export"])).toBe(false);
   });
 
   it("payroll stays blocked for a non-tier user with no covering grant", () => {
     expect(asUser("/payroll-dashboard", ["Workforce:scheduling"])).toBe(false);
     expect(asUser("/payroll-dashboard", ["Residents"])).toBe(false);
     expect(asUser("/contractor-disbursement-export", [])).toBe(false);
+    expect(asUser("/payout-preview", [])).toBe(false);
+    expect(asUser("/contractors", [])).toBe(false);
+  });
+
+  it("Payroll pages open for the pay-rate tier and stay closed for Team Lead / it_department", () => {
+    for (const path of ["/payroll-dashboard", "/contractor-disbursement-export", "/payout-preview", "/contractors"]) {
+      // Owner / Exec tier (canViewPayRates)
+      expect(canAccess("app_manager", "user", path, [], [])).toBe(true);
+      expect(canAccess("executive_director", "user", path, [], [])).toBe(true);
+      expect(canAccess("office_manager", "user", path, [], [])).toBe(true);
+      // Team Lead (compliance_manager) is blanket-nav but NOT in the pay tier.
+      expect(canAccess("compliance_manager", "user", path, [], [])).toBe(false);
+      // it_department: no payroll nav grant.
+      expect(canAccess("it_department", "user", path, [], [])).toBe(false);
+    }
   });
 
   it("payroll role-tier access is unchanged (office_manager) and it_department stays denied", () => {
@@ -130,12 +148,16 @@ describe("nav visibility (buildNavGroups)", () => {
   const labelsFor = (groups, groupLabel) =>
     (groups.find(g => g.label === groupLabel)?.items || []).map(i => i.label);
 
-  it("bare Workforce grant shows the full Workforce group", () => {
+  it("bare Workforce grant shows the Workforce group but NOT payroll items", () => {
     const groups = buildNavGroups("caregiver", "user", [], ["Workforce"]);
     const labels = labelsFor(groups, "Workforce");
     expect(labels).toContain("Staff Directory");
     expect(labels).toContain("Scheduling");
-    expect(labels).toContain("Payroll Dashboard"); // bare group still lights payroll nav (unchanged)
+    // Payroll moved to its own role-locked section — a Workforce grant no longer
+    // lights it, and the Payroll group is not shown to a non-pay-tier user.
+    expect(labels).not.toContain("Payroll Dashboard");
+    expect(labels).not.toContain("Contractors");
+    expect(groups.find(g => g.label === "Payroll")).toBeUndefined();
   });
 
   it("child grant shows only granted children, hides the rest", () => {
@@ -158,20 +180,31 @@ describe("nav visibility (buildNavGroups)", () => {
   it("findChildKeyForPath maps nav paths to their child", () => {
     expect(findChildKeyForPath("Facilities", "/facilities")).toBe("care-homes");
     expect(findChildKeyForPath("Workforce", "/timelogs")).toBe("time-clock");
-    // Payroll Dashboard / Disbursement Export / PTO Balances are now their own children.
-    expect(findChildKeyForPath("Workforce", "/payroll-dashboard")).toBe("payroll-dashboard");
-    expect(findChildKeyForPath("Workforce", "/contractor-disbursement-export")).toBe("disbursement-export");
+    // Payroll Dashboard / Disbursement Export are no longer Workforce children —
+    // they moved to the role-locked Payroll section, so no child owns them.
+    expect(findChildKeyForPath("Workforce", "/payroll-dashboard")).toBeNull();
+    expect(findChildKeyForPath("Workforce", "/contractor-disbursement-export")).toBeNull();
     expect(findChildKeyForPath("Workforce", "/pto-balances")).toBe("pto-balances");
     expect(findChildKeyForPath("Workforce", "/time-off")).toBe("pto");
   });
 
-  it("granular payroll/disbursement/pto-balances children surface their nav items", () => {
-    const groups = buildNavGroups("caregiver", "user", [], ["Workforce:payroll-dashboard", "Workforce:pto-balances"]);
+  it("granular pto-balances child surfaces its nav item; payroll never does", () => {
+    const groups = buildNavGroups("caregiver", "user", [], ["Workforce:pto-balances"]);
     const labels = labelsFor(groups, "Workforce");
-    expect(labels).toContain("Payroll Dashboard");
     expect(labels).toContain("PTO Balances");
-    expect(labels).not.toContain("Disbursement Export");
     expect(labels).not.toContain("PTO");
     expect(labels).not.toContain("Staff Directory");
+    // A Workforce child grant can never light a payroll item.
+    expect(labels).not.toContain("Payroll Dashboard");
+    expect(groups.find(g => g.label === "Payroll")).toBeUndefined();
+  });
+
+  it("the Payroll group shows for the pay-rate tier", () => {
+    const groups = buildNavGroups("office_manager", "user", [], []);
+    const labels = labelsFor(groups, "Payroll");
+    expect(labels).toContain("Payout Preview");
+    expect(labels).toContain("Payroll Dashboard");
+    expect(labels).toContain("Disbursement Export");
+    expect(labels).toContain("Contractors");
   });
 });

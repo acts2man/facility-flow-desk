@@ -14,6 +14,8 @@
 // is not yet migrated reads as empty ([] / null) and throws on write, so the
 // boundary of the migration is explicit and loud rather than silent.
 
+import { stripPayFields, stripPayList } from "@/lib/payRateVisibility";
+
 // Entity name -> table name: insert "_" on lower->upper boundaries and
 // lowercase. Pure-acronym names (e.g. "LLC") have no lower->upper boundary
 // and therefore collapse to a single lowercase token ("llc").
@@ -545,16 +547,21 @@ export function mapEntityWrite(table, data) {
 }
 
 // Apply a table's inbound read mapping to a single row (identity if none).
+// After the per-entity mapRead, strip pay-rate / payout columns for viewers who
+// lack the pay-rate permission (payRateVisibility.js) — this is the FETCH-level
+// enforcement so pay_rate never reaches an unauthorized client's network tab.
 export function mapEntityRead(table, row) {
   const m = ENTITY_FIELD_MAP[table];
-  return m && m.mapRead ? m.mapRead(row) : row;
+  const mapped = m && m.mapRead ? m.mapRead(row) : row;
+  return stripPayFields(table, mapped);
 }
 
-// Apply a table's inbound read mapping across an array of rows.
+// Apply a table's inbound read mapping across an array of rows, then strip
+// pay-rate / payout columns for unauthorized viewers (see mapEntityRead).
 function mapReadList(table, rows) {
   const m = ENTITY_FIELD_MAP[table];
-  if (!m || !m.mapRead) return rows || [];
-  return (rows || []).map((r) => m.mapRead(r));
+  const mapped = m && m.mapRead ? (rows || []).map((r) => m.mapRead(r)) : (rows || []);
+  return stripPayList(table, mapped);
 }
 
 // sort is a string; a leading "-" means descending (Base44 convention).
