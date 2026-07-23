@@ -164,10 +164,17 @@ export const ROLE_NAV_ACCESS = {
   caregiver: ["/"],
   care_home_staff: ["/"],
   care_home_admin: ["/"],
-  care_home_director: ["/"],
+  // care_home_director is normalized to home_director at auth time
+  // (AuthContext LEGACY_ROLE_ALIASES), so the effective role that reaches
+  // canAccess is always home_director. This entry is a defensive fallback for
+  // any un-normalized value; kept in sync with home_director below.
+  care_home_director: ["/", "/training-dashboard"],
 
   home_admin: ["/"],
-  home_director: ["/"],
+  // Home Directors manage their own staff's training. Training is a Workforce
+  // page (compliance/training hours), gated by the standard route ACL — NOT
+  // pay data (canViewPayRates is unchanged; no payroll access granted).
+  home_director: ["/", "/training-dashboard"],
 
   // Full access — null means unrestricted
   executive_director: null,
