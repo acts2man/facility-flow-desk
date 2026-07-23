@@ -889,6 +889,18 @@ const FUNCTION_ROUTES = {
   // already_sent_count, already }; queue: the returned note + counts).
   sendPeriodRecaps: { edge: "send-period-recaps" },
 
+  // Timesheet PDF downloads (/timesheets). Routed to the read-only
+  // render-timesheet-pdf EDGE function (renders with pdf-lib, uploads to the
+  // PRIVATE `timesheets` bucket, and returns a 7-day signed URL). No args
+  // mapper: the raw call-site payload is passed straight through as the body —
+  // either { type:'daily', timecard_id } for one signed day, or
+  // { type:'period', staff_id, llc_id, period_start, period_end } for one
+  // caregiver's pay-period sheet at one LLC. The edge JSON body is returned
+  // unchanged via { data }: { ok, path, signed_url } on success, or
+  // { ok:false, error } (e.g. error:'no_days_worked') on failure. Callers must
+  // always open the returned signed_url — never build a storage URL by hand.
+  renderTimesheetPdf: { edge: "render-timesheet-pdf" },
+
   // MasterCare move-in notification email. Routed to a Supabase EDGE function
   // (not an RPC) because sending hits Resend over the network. No args mapper:
   // the edge function reads the raw call-site payload (to / bcc / subject /

@@ -313,6 +313,51 @@ export async function loadRecapStatus(periodStart, periodEnd) {
   return { rows, byKey };
 }
 
+// ── timesheet PDF downloads ─────────────────────────────────────────────────
+// The PDFs are rendered by the read-only render-timesheet-pdf EDGE function
+// (never rebuilt here). Each call returns { ok, path, signed_url } on success or
+// { ok:false, error } on failure. The signed_url targets the PRIVATE `timesheets`
+// bucket and is valid for 7 days — always open it as-is; NEVER construct a
+// storage URL by hand.
+
+// One signed daily timesheet for a single timecard.
+export async function renderDailyTimesheetPdf(timecardId) {
+  const { data } = await base44.functions.invoke('renderTimesheetPdf', {
+    type: 'daily', timecard_id: timecardId,
+  });
+  return data;
+}
+
+// One caregiver's pay-period timesheet at one LLC.
+export async function renderPeriodTimesheetPdf({ staffId, llcId, periodStart, periodEnd }) {
+  const { data } = await base44.functions.invoke('renderTimesheetPdf', {
+    type: 'period', staff_id: staffId, llc_id: llcId,
+    period_start: periodStart, period_end: periodEnd,
+  });
+  return data;
+}
+
+// Human-readable text for a render-timesheet-pdf error code. 'no_days_worked'
+// means that caregiver has no timecards at that LLC in the period.
+export function timesheetPdfErrorText(error) {
+  if (error === 'no_days_worked') return 'No timecards at this LLC in this pay period.';
+  return error ? String(error) : 'Could not generate the PDF.';
+}
+
+// The unique caregiver+LLC pairs in a set of screen rows (for bulk period
+// downloads). Deduped by staff_id+llc_id; rows missing either are skipped.
+export function caregiverLlcPairs(rows) {
+  const seen = new Map();
+  (rows || []).forEach(r => {
+    if (!r.staffId || !r.llcId) return;
+    const key = recapKey(r.staffId, r.llcId);
+    if (!seen.has(key)) {
+      seen.set(key, { key, staffId: r.staffId, llcId: r.llcId, name: r.caregiverName, llcName: r.llcName || null });
+    }
+  });
+  return Array.from(seen.values()).sort((a, b) => a.name.localeCompare(b.name));
+}
+
 // ── writes (timecard only) ──────────────────────────────────────────────────
 export function userDisplayName(user) {
   if (!user) return 'Office';

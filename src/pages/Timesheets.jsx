@@ -16,7 +16,7 @@ import {
   AlertTriangle, Download, Clock, CheckCircle2, XCircle, PenLine,
   Moon, UserPlus, Send, ClipboardCheck, Lock, ShieldAlert, FileWarning,
   ChevronUp, ChevronDown, ChevronsUpDown,
-  MailCheck, Loader2, Ban,
+  MailCheck, Loader2, Ban, FileDown, ExternalLink,
 } from 'lucide-react';
 import * as api from '@/lib/timesheetsData';
 
@@ -506,6 +506,107 @@ function SendRecapsModal({ period, rows, onClose, onQueued }) {
   );
 }
 
+// ── Bulk pay-period downloads ───────────────────────────────────────────────
+// BUILD 3. Generates one pay-period sheet per caregiver+LLC currently in the
+// filtered view. Renders are SEQUENTIAL (each takes a moment; firing dozens in
+// parallel would time out) with live progress. Successes list a link to open the
+// signed PDF (we never auto-open dozens of tabs — the browser would block them);
+// failures are listed with a plain reason (e.g. "no days worked") rather than
+// failing the whole batch. Scope labels are display names only — never a raw
+// llc_id / legal entity name.
+function BulkDownloadModal({ period, rows, onClose }) {
+  const pairs = useMemo(() => api.caregiverLlcPairs(rows), [rows]);
+  const [running, setRunning] = useState(false);
+  const [done, setDone] = useState(false);
+  const [progress, setProgress] = useState(0); // completed count
+  const [results, setResults] = useState([]);  // { key, name, llcName, ok, signed_url?, error? }
+
+  const run = async () => {
+    if (!period || !pairs.length) return;
+    setRunning(true);
+    setDone(false);
+    setResults([]);
+    setProgress(0);
+    const acc = [];
+    for (let i = 0; i < pairs.length; i++) {
+      const p = pairs[i];
+      try {
+        const res = await api.renderPeriodTimesheetPdf({
+          staffId: p.staffId, llcId: p.llcId,
+          periodStart: period.period_start, periodEnd: period.period_end,
+        });
+        if (res?.ok && res.signed_url) acc.push({ ...p, ok: true, signed_url: res.signed_url });
+        else acc.push({ ...p, ok: false, error: res?.error || 'unknown_error' });
+      } catch (e) {
+        acc.push({ ...p, ok: false, error: String(e?.message || e) });
+      }
+      setResults([...acc]);
+      setProgress(i + 1);
+    }
+    setRunning(false);
+    setDone(true);
+  };
+
+  const okCount = results.filter(r => r.ok).length;
+  const failCount = results.filter(r => !r.ok).length;
+
+  return (
+    <Dialog open onOpenChange={o => { if (!o && !running) onClose(); }}>
+      <DialogContent className="max-w-2xl">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><FileDown className="w-5 h-5" />Download pay-period PDFs</DialogTitle>
+          <DialogDescription>
+            {period ? `${api.fmtDate(period.period_start)} – ${api.fmtDate(period.period_end)}` : ''} · One pay-period sheet per caregiver &amp; LLC in the current filtered view. Generated one at a time — this can take a moment.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-3">
+          {pairs.length === 0 ? (
+            <div className="text-sm text-muted-foreground py-6 text-center border border-dashed border-border rounded-md">
+              No caregivers with an LLC in the current view.
+            </div>
+          ) : (
+            <>
+              <div className="text-sm text-muted-foreground">
+                {running
+                  ? <span className="flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />Generating {progress} of {pairs.length}…</span>
+                  : done
+                    ? <span>Done — {okCount} ready{failCount ? `, ${failCount} could not be generated` : ''}.</span>
+                    : <span>{pairs.length} caregiver sheet{pairs.length === 1 ? '' : 's'} to generate.</span>}
+              </div>
+
+              {results.length > 0 && (
+                <div className="max-h-72 overflow-y-auto rounded-md border border-border divide-y divide-border">
+                  {results.map(r => (
+                    <div key={r.key} className="flex items-center justify-between gap-2 px-2 py-1.5 text-xs">
+                      <span className="min-w-0">
+                        <span className="font-medium">{r.name}</span>
+                        <span className="text-muted-foreground"> · {r.llcName || '—'}</span>
+                      </span>
+                      {r.ok
+                        ? <a href={r.signed_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-blue-700 dark:text-blue-400 font-medium shrink-0 hover:underline"><ExternalLink className="w-3.5 h-3.5" />Open PDF</a>
+                        : <span className="text-amber-700 dark:text-amber-400 text-right shrink-0">{api.timesheetPdfErrorText(r.error)}</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={running}>{done ? 'Close' : 'Cancel'}</Button>
+          {!done && (
+            <Button onClick={run} disabled={running || !pairs.length}>
+              {running ? <><Loader2 className="w-4 h-4 mr-1 animate-spin" />Generating…</> : <><FileDown className="w-4 h-4 mr-1" />Generate {pairs.length} PDF{pairs.length === 1 ? '' : 's'}</>}
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export default function Timesheets() {
   const { user } = useAuth();
   const { toast } = useToast();
@@ -559,7 +660,55 @@ export default function Timesheets() {
   const [enterRow, setEnterRow] = useState(null);
   const [editRow, setEditRow] = useState(null);
   const [showRecap, setShowRecap] = useState(false);
+  const [showBulk, setShowBulk] = useState(false);
   const [tab, setTab] = useState('all');
+
+  // PDF-download in-flight trackers. Sets so each button spins independently and
+  // concurrent downloads (different rows) don't clobber one another's spinner.
+  const [dlDaily, setDlDaily] = useState(() => new Set());   // by timecard id
+  const [dlPeriod, setDlPeriod] = useState(() => new Set()); // by recapKey(staff, llc)
+  const addTo = (setFn, key) => setFn(prev => { const n = new Set(prev); n.add(key); return n; });
+  const delFrom = (setFn, key) => setFn(prev => { const n = new Set(prev); n.delete(key); return n; });
+
+  // Open the render-timesheet-pdf signed URL (7-day, PRIVATE bucket) in a new
+  // tab. Always use the returned URL verbatim — never build a storage URL.
+  const openSigned = (url) => { if (url) window.open(url, '_blank', 'noopener,noreferrer'); };
+
+  // BUILD 1 — signed daily sheet for one timecard row.
+  const downloadDaily = async (row) => {
+    const id = row?.tc?.id;
+    if (!id || dlDaily.has(id)) return;
+    addTo(setDlDaily, id);
+    try {
+      const res = await api.renderDailyTimesheetPdf(id);
+      if (res?.ok && res.signed_url) openSigned(res.signed_url);
+      else toast({ title: 'Could not generate PDF', description: api.timesheetPdfErrorText(res?.error), variant: 'destructive' });
+    } catch (e) {
+      toast({ title: 'Could not generate PDF', description: String(e?.message || e), variant: 'destructive' });
+    } finally { delFrom(setDlDaily, id); }
+  };
+
+  // BUILD 2 — pay-period sheet for one caregiver at one LLC.
+  const downloadPeriod = async (row) => {
+    if (!period || !row?.staffId || !row?.llcId) return;
+    const key = api.recapKey(row.staffId, row.llcId);
+    if (dlPeriod.has(key)) return;
+    addTo(setDlPeriod, key);
+    try {
+      const res = await api.renderPeriodTimesheetPdf({
+        staffId: row.staffId, llcId: row.llcId,
+        periodStart: period.period_start, periodEnd: period.period_end,
+      });
+      if (res?.ok && res.signed_url) openSigned(res.signed_url);
+      else if (res?.error === 'no_days_worked') {
+        toast({ title: 'No days worked', description: `${row.caregiverName} has no timecards at ${row.llcName || 'this LLC'} in this pay period.` });
+      } else {
+        toast({ title: 'Could not generate PDF', description: api.timesheetPdfErrorText(res?.error), variant: 'destructive' });
+      }
+    } catch (e) {
+      toast({ title: 'Could not generate PDF', description: String(e?.message || e), variant: 'destructive' });
+    } finally { delFrom(setDlPeriod, key); }
+  };
   // Column sort for the "All shifts" grid — { key, dir }. null key = load order.
   const [sort, setSort] = useState({ key: null, dir: 'asc' });
   const toggleSort = (key) => setSort(prev => (
@@ -731,6 +880,9 @@ export default function Timesheets() {
           </TabsList>
           {tab === 'all' && (
             <div className="flex items-center gap-2">
+              <Button size="sm" variant="outline" onClick={() => setShowBulk(true)} disabled={!period || !filtered.length}>
+                <FileDown className="w-4 h-4 mr-1" />Download PDFs
+              </Button>
               <Button size="sm" variant="outline" onClick={() => setShowRecap(true)} disabled={!period || !rows.length}>
                 <MailCheck className="w-4 h-4 mr-1" />Send recaps
               </Button>
@@ -750,6 +902,8 @@ export default function Timesheets() {
             sort={sort} onSort={toggleSort} recapByKey={recapByKey}
             onApprove={id => doStatus(id, 'approved')} onReject={id => doStatus(id, 'rejected')}
             onEnter={setEnterRow} onEdit={setEditRow}
+            onDownloadDaily={downloadDaily} dlDaily={dlDaily}
+            onDownloadPeriod={downloadPeriod} dlPeriod={dlPeriod}
           />
         </TabsContent>
 
@@ -759,7 +913,7 @@ export default function Timesheets() {
             <EmptyState text="Nothing needs attention in this view." />
           ) : (
             <div className="space-y-2">
-              {attentionRows.map(r => <AttentionCard key={r.assignmentId} row={r} onApprove={id => doStatus(id, 'approved')} onReject={id => doStatus(id, 'rejected')} onEdit={setEditRow} />)}
+              {attentionRows.map(r => <AttentionCard key={r.assignmentId} row={r} onApprove={id => doStatus(id, 'approved')} onReject={id => doStatus(id, 'rejected')} onEdit={setEditRow} onDownloadDaily={downloadDaily} dlDaily={dlDaily} />)}
             </div>
           )}
         </TabsContent>
@@ -810,6 +964,7 @@ export default function Timesheets() {
       {enterRow && <EnterModal row={enterRow} onClose={() => setEnterRow(null)} onSaved={() => { setEnterRow(null); refetch(); }} />}
       {editRow && <EditModal row={editRow} onClose={() => setEditRow(null)} onSaved={() => { setEditRow(null); refetch(); }} />}
       {showRecap && <SendRecapsModal period={period} rows={rows} onClose={() => setShowRecap(false)} onQueued={refetchRecaps} />}
+      {showBulk && <BulkDownloadModal period={period} rows={filtered} onClose={() => setShowBulk(false)} />}
     </div>
   );
 }
@@ -845,7 +1000,7 @@ function SortHead({ label, sortKey, sort, onSort, className }) {
   );
 }
 
-function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggleAll, selectableRows, sort, onSort, recapByKey = {}, onApprove, onReject, onEnter, onEdit }) {
+function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggleAll, selectableRows, sort, onSort, recapByKey = {}, onApprove, onReject, onEnter, onEdit, onDownloadDaily, dlDaily, onDownloadPeriod, dlPeriod }) {
   if (isLoading) return <div className="text-center text-sm text-muted-foreground py-12">Loading timesheets…</div>;
   if (!rows.length) return <EmptyState text="No shifts match the current filters." />;
   const hasSelectable = selectableRows.length > 0;
@@ -888,7 +1043,25 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
                 <TableCell><StatusBadge statusKey={r.statusKey} label={r.statusLabel} />
                   {r.signatureName && <div className="text-[10px] text-muted-foreground mt-0.5 flex items-center gap-0.5"><PenLine className="w-2.5 h-2.5" />{r.signatureName}</div>}
                 </TableCell>
-                <TableCell><RecapBadge recap={recapByKey[api.recapKey(r.staffId, r.llcId)]} /></TableCell>
+                <TableCell>
+                  <div className="flex items-center gap-1.5">
+                    <RecapBadge recap={recapByKey[api.recapKey(r.staffId, r.llcId)]} />
+                    {/* BUILD 2: per-caregiver pay-period sheet (this caregiver at this LLC). */}
+                    {r.staffId && r.llcId && (() => {
+                      const busy = dlPeriod?.has(api.recapKey(r.staffId, r.llcId));
+                      return (
+                        <Button
+                          size="sm" variant="ghost" className="h-7 px-1.5 shrink-0"
+                          onClick={() => onDownloadPeriod(r)} disabled={busy}
+                          title="Download this caregiver's pay-period timesheet PDF"
+                          aria-label={`Download pay-period timesheet PDF for ${r.caregiverName}`}
+                        >
+                          {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
+                        </Button>
+                      );
+                    })()}
+                  </div>
+                </TableCell>
                 <TableCell className="whitespace-nowrap text-xs">{r.signedAt ? api.fmtDateTime(r.signedAt) : <span className="text-muted-foreground">—</span>}</TableCell>
                 <TableCell className="whitespace-nowrap text-xs">{r.source === 'admin_manual' ? 'Office' : r.source === 'caregiver_self' ? 'Caregiver' : '—'}</TableCell>
                 <TableCell className="text-right whitespace-nowrap">
@@ -898,6 +1071,17 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
                     <Button size="sm" variant="ghost" className="text-red-700 dark:text-red-400" onClick={() => onReject(tcId)}><XCircle className="w-4 h-4" /></Button>
                   </>}
                   {r.tc && <Button size="sm" variant="ghost" onClick={() => onEdit(r)}><PenLine className="w-4 h-4" /></Button>}
+                  {/* BUILD 1: signed daily sheet — only on rows that have a timecard. */}
+                  {r.tc && (
+                    <Button
+                      size="sm" variant="ghost"
+                      onClick={() => onDownloadDaily(r)} disabled={dlDaily?.has(r.tc.id)}
+                      title="Download signed daily timesheet PDF"
+                      aria-label={`Download signed daily timesheet PDF for ${r.caregiverName} on ${api.fmtDate(r.workDate)}`}
+                    >
+                      {dlDaily?.has(r.tc.id) ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileDown className="w-4 h-4" />}
+                    </Button>
+                  )}
                 </TableCell>
               </TableRow>
             );
@@ -908,7 +1092,7 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
   );
 }
 
-function AttentionCard({ row, onApprove, onReject, onEdit }) {
+function AttentionCard({ row, onApprove, onReject, onEdit, onDownloadDaily, dlDaily }) {
   const a = row.attention;
   const tc = row.tc || {};
   const tcId = row.tc && (row.statusKey === 'submitted' || row.statusKey === 'admin_manual') ? row.tc.id : null;
@@ -927,6 +1111,16 @@ function AttentionCard({ row, onApprove, onReject, onEdit }) {
               <Button size="sm" variant="outline" onClick={() => onReject(tcId)}>Reject</Button>
             </>}
             {row.tc && <Button size="sm" variant="ghost" onClick={() => onEdit(row)}><PenLine className="w-4 h-4" /></Button>}
+            {row.tc && onDownloadDaily && (
+              <Button
+                size="sm" variant="ghost"
+                onClick={() => onDownloadDaily(row)} disabled={dlDaily?.has(row.tc.id)}
+                title="Download signed daily timesheet PDF"
+                aria-label={`Download signed daily timesheet PDF for ${row.caregiverName} on ${api.fmtDate(row.workDate)}`}
+              >
+                {dlDaily?.has(row.tc.id) ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileDown className="w-4 h-4" />}
+              </Button>
+            )}
           </div>
         </div>
         <div className="mt-2 grid md:grid-cols-2 gap-x-6 gap-y-1 text-xs">
