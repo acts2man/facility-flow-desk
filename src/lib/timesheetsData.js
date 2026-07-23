@@ -343,10 +343,16 @@ export async function createManualTimecard({ row, reasonCode, reasonNote, times,
     signature_name: null,
     signed_at: null,
   };
+  // Write only fully-populated break pairs. A row with just one side filled is a
+  // data-entry slip, not a break — drop it rather than persist a half break
+  // (break_out set with a NULL break_in, or vice-versa). Blank rows are dropped.
   BREAK_COLS.forEach(([outCol, inCol], i) => {
-    if (breaks && breaks[i]) {
-      payload[outCol] = anchorWall(row.workDate, breaks[i].out, null);
-      payload[inCol] = anchorWall(row.workDate, breaks[i].in, null);
+    const b = breaks && breaks[i];
+    const out = typeof b?.out === 'string' ? b.out.trim() : '';
+    const back = typeof b?.in === 'string' ? b.in.trim() : '';
+    if (out && back) {
+      payload[outCol] = anchorWall(row.workDate, out, null);
+      payload[inCol] = anchorWall(row.workDate, back, null);
     }
   });
   return base44.entities.Timecard.create(payload);
