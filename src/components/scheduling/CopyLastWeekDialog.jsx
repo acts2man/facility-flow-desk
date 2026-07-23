@@ -30,15 +30,26 @@ function shiftISO(iso, days) {
   return `${dt.getUTCFullYear()}-${mm}-${dd}`;
 }
 
+// Inclusive day-span of [startISO, endISO] (a 7/25–8/7 period → 14).
+function inclusiveDays(startISO, endISO) {
+  const [Y1, M1, D1] = startISO.split("-").map(Number);
+  const [Y2, M2, D2] = endISO.split("-").map(Number);
+  return Math.round((Date.UTC(Y2, M2 - 1, D2) - Date.UTC(Y1, M1 - 1, D1)) / 86400000) + 1;
+}
+
 const fmt = (iso) => {
   try { return format(parseISO(iso), "MMM d"); } catch { return iso; }
 };
 
 /**
- * Copy last week (BUILD 1). Copies Week 1 of the current pay period forward
- * exactly 7 days into Week 2, scoped to the whole board, one LLC, or one home.
- * The engine (copyWeekScoped) is time-faithful and idempotent, so re-running is
- * a no-op — a repeat click or a page refresh can never double-insert.
+ * Copy last week (BUILD 1). Copies the PREVIOUS pay period forward into the
+ * period currently on the board (offset = the period length, ~14 days), scoped
+ * to the whole board, one LLC, or one home. This is how the next period is
+ * scaffolded: the target is normally empty, so nothing is skipped and every
+ * source shift is copied. The engine (copyWeekScoped) is time-faithful (source
+ * shift times shifted by the period length, preserving 07:00 → next-day 06:59)
+ * and idempotent — its skip check compares against the TARGET only, so a repeat
+ * click or a page refresh can never double-insert.
  */
 export default function CopyLastWeekDialog({
   open,
@@ -54,16 +65,20 @@ export default function CopyLastWeekDialog({
   const [llcId, setLlcId] = useState("");
   const [homeId, setHomeId] = useState("");
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState(null); // { copied, skipped } | null
+  const [result, setResult] = useState(null); // { copied, skipped, found } | null
 
-  // Source = Week 1, target = Week 2 (+7 days), both inside the visible period.
+  // Target = the pay period on the board; source = the period immediately before
+  // it, shifted forward by the period's own length. period_end is inclusive, so
+  // a 7/25–8/7 period is 14 days and the source is 7/11–7/24. The engine derives
+  // the day offset from sourceStart → targetStart, so times land correctly even
+  // if a period is ever a non-standard length.
   const windows = useMemo(() => {
     if (!period?.period_start || !period?.period_end) return null;
-    const week2Start = period.week2_start || shiftISO(period.period_start, 7);
-    const sourceStart = period.week1_start || period.period_start;
-    const sourceEnd = shiftISO(week2Start, -1);
-    const targetStart = week2Start;
+    const periodLen = inclusiveDays(period.period_start, period.period_end);
+    const targetStart = period.period_start;
     const targetEnd = period.period_end;
+    const sourceStart = shiftISO(period.period_start, -periodLen);
+    const sourceEnd = shiftISO(period.period_end, -periodLen);
     return { sourceStart, sourceEnd, targetStart, targetEnd };
   }, [period]);
 
@@ -98,9 +113,21 @@ export default function CopyLastWeekDialog({
         facilityIds,
       );
       setResult(r);
+      const found = r.found ?? r.copied + r.skipped;
+      // Never echo an llc_id or a legal entity name on this screen — the LLC
+      // branch stays generic; homes are named by their (hash-stripped) home name.
+      const scopeLabel =
+        scope === "board"
+          ? "the whole board"
+          : scope === "llc"
+          ? "the selected LLC"
+          : (homes.find((h) => h.id === homeId)?.name || "the selected home");
       toast({
-        title: "Copy complete",
-        description: `${r.copied} shift${r.copied === 1 ? "" : "s"} copied, ${r.skipped} skipped (already scheduled).`,
+        title: found === 0 ? "Nothing to copy" : "Copy complete",
+        description:
+          `${r.copied} shift${r.copied === 1 ? "" : "s"} copied, ` +
+          `${r.skipped} skipped (already scheduled), ` +
+          `${found} source shift${found === 1 ? "" : "s"} found — ${scopeLabel}.`,
       });
       if (onDone) await onDone();
     } catch (err) {
@@ -126,19 +153,20 @@ export default function CopyLastWeekDialog({
             <CopyPlus className="h-5 w-5" /> Copy last week
           </DialogTitle>
           <DialogDescription>
-            Copies Week 1 of this pay period forward 7 days into Week 2. Shifts
-            already scheduled in Week 2 are kept — re-running only fills gaps.
+            Copies the previous pay period forward into the period on the board,
+            keeping each shift's time of day. Shifts already scheduled in the
+            target period are kept — re-running only fills gaps.
           </DialogDescription>
         </DialogHeader>
 
         {windows && (
           <div className="flex items-center justify-center gap-3 rounded-md bg-muted/60 p-2 text-sm">
             <span className="font-medium">
-              Week 1: {fmt(windows.sourceStart)} – {fmt(windows.sourceEnd)}
+              Last period: {fmt(windows.sourceStart)} – {fmt(windows.sourceEnd)}
             </span>
             <ArrowRight className="h-4 w-4 text-muted-foreground" />
             <span className="font-medium">
-              Week 2: {fmt(windows.targetStart)} – {fmt(windows.targetEnd)}
+              This period: {fmt(windows.targetStart)} – {fmt(windows.targetEnd)}
             </span>
           </div>
         )}
@@ -185,14 +213,32 @@ export default function CopyLastWeekDialog({
           )}
         </div>
 
-        {result && (
-          <div className="rounded-md border border-emerald-300 bg-emerald-50 p-3 text-sm text-emerald-900">
-            <span className="font-semibold">{result.copied}</span> shift
-            {result.copied === 1 ? "" : "s"} copied,{" "}
-            <span className="font-semibold">{result.skipped}</span> skipped
-            (already scheduled).
-          </div>
-        )}
+        {result && (() => {
+          const found = result.found ?? result.copied + result.skipped;
+          const nothing = found === 0;
+          return (
+            <div
+              className={
+                nothing
+                  ? "rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900"
+                  : "rounded-md border border-emerald-300 bg-emerald-50 p-3 text-sm text-emerald-900"
+              }
+            >
+              <span className="font-semibold">{result.copied}</span> shift
+              {result.copied === 1 ? "" : "s"} copied,{" "}
+              <span className="font-semibold">{result.skipped}</span> skipped
+              (already scheduled),{" "}
+              <span className="font-semibold">{found}</span> source shift
+              {found === 1 ? "" : "s"} found.
+              {nothing && (
+                <span className="mt-1 block text-xs">
+                  Nothing was scheduled in the previous period for this scope, so
+                  there was nothing to copy.
+                </span>
+              )}
+            </div>
+          );
+        })()}
 
         <DialogFooter>
           <Button variant="outline" onClick={() => { onOpenChange(false); reset(); }} disabled={busy}>
@@ -200,7 +246,7 @@ export default function CopyLastWeekDialog({
           </Button>
           <Button onClick={run} disabled={!caps.canManage || !scopeReady || busy || !windows}>
             {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            {result ? "Copy again" : "Copy Week 1 → Week 2"}
+            {result ? "Copy again" : "Copy last period → this period"}
           </Button>
         </DialogFooter>
       </DialogContent>
