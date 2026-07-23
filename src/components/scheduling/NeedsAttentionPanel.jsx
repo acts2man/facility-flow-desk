@@ -81,21 +81,31 @@ export default function NeedsAttentionPanel({ issues = [], onJump, onClose, acti
                   <span className="ml-auto rounded bg-muted px-1.5 py-0.5 tabular-nums text-muted-foreground">{g.list.length}</span>
                 </button>
                 <ul className="space-y-1">
-                  {g.list.map((it) => (
-                    <li key={it.key}>
-                      <button
-                        type="button"
-                        onClick={() => onJump?.(it)}
-                        className="flex w-full items-stretch gap-2 rounded border border-transparent bg-muted/50 text-left hover:border-border hover:bg-muted"
-                      >
-                        <span className={["w-1 shrink-0 rounded-l", TONE_BAR[tone]].join(" ")} aria-hidden="true" />
-                        <span className="min-w-0 flex-1 px-1.5 py-1.5">
-                          <span className="block truncate text-sm font-medium">{it.title}</span>
-                          <span className="block truncate text-xs text-muted-foreground">{it.detail}</span>
-                        </span>
-                      </button>
-                    </li>
-                  ))}
+                  {g.list.map((it) => {
+                    // The full, unclipped description — also the hover tooltip so the
+                    // complete conflict (both homes + date) is always reachable.
+                    const full = it.detail ? `${it.title} — ${it.detail}` : it.title;
+                    return (
+                      <li key={it.key}>
+                        <button
+                          type="button"
+                          onClick={() => onJump?.(it)}
+                          title={full}
+                          className="flex w-full items-stretch gap-2 rounded border border-transparent bg-muted/50 text-left hover:border-border hover:bg-muted"
+                        >
+                          <span className={["w-1 shrink-0 self-stretch rounded-l", TONE_BAR[tone]].join(" ")} aria-hidden="true" />
+                          <span className="min-w-0 flex-1 px-1.5 py-1.5">
+                            {/* No truncation: rows wrap so the part naming the
+                                conflicting home is never clipped. */}
+                            <span className="block break-words text-sm font-medium">{it.title}</span>
+                            {it.detail && (
+                              <span className="block break-words text-xs text-muted-foreground">{it.detail}</span>
+                            )}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             );

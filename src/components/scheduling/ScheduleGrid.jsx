@@ -141,6 +141,7 @@ export default function ScheduleGrid({
   highlightStaffIds,
   dayCountByStaff,
   copiedCellKey,
+  conflictCellKeys,
 }) {
   const [dropKey, setDropKey] = useState(null); // "facilityId|iso" being hovered
   const cellKey = (facilityId, iso) => `${facilityId}|${iso}`;
@@ -215,6 +216,9 @@ export default function ScheduleGrid({
                 const muted = !cellMatches(k);
                 const focused = focusedCell && focusedCell.r === r && focusedCell.c === c;
                 const copied = copiedCellKey === k;
+                // Both sides of a double-booking, revealed from the Needs-attention
+                // panel — a distinct red ring so the paired cells stand out.
+                const conflict = conflictCellKeys ? conflictCellKeys.has(k) : false;
                 return (
                   <td
                     key={d.iso}
@@ -225,11 +229,12 @@ export default function ScheduleGrid({
                       weekStart ? "border-l-2 border-l-border" : "",
                       cellSev ? SEV_CELL_BORDER[cellSev] : "",
                       isToday ? "bg-primary/5" : d.weekend ? "bg-muted/40" : "",
-                      muted ? "opacity-30" : "",
+                      muted && !conflict ? "opacity-30" : "",
                       onCellClick ? "cursor-pointer hover:bg-accent/50" : "",
                       dropActive ? "outline outline-2 outline-primary/60" : "",
                       focused ? "outline outline-2 outline-primary" : "",
                       copied ? "ring-2 ring-inset ring-sky-400" : "",
+                      conflict ? "bg-red-500/10 ring-2 ring-inset ring-red-500" : "",
                     ].join(" ")}
                     onClick={onCellClick ? () => { onFocusCell?.(r, c); onCellClick(home, d, rows); } : undefined}
                     onDragOver={canManage && onCellDrop ? (e) => { e.preventDefault(); setDropKey(k); } : undefined}

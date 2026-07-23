@@ -108,6 +108,7 @@ export default function Scheduling() {
   const [showStaffRail, setShowStaffRail] = useState(false);
   // Keyboard + copy/paste (BUILD 4).
   const [focusedCell, setFocusedCell] = useState(null); // { r, c } into filteredHomes × days
+  const [conflictCells, setConflictCells] = useState(null); // Set of "facilityId|iso" — both sides of a double-booking
   const [clipboard, setClipboard] = useState(null); // { rows: [{ staff_id, source_name }] }
   const [copiedCellKey, setCopiedCellKey] = useState(null);
   const gridWrapRef = useRef(null);
@@ -419,22 +420,41 @@ export default function Scheduling() {
     }
   };
 
+  const scrollCellIntoView = (ck) => {
+    const sep = ck.lastIndexOf("|");
+    const el = document.getElementById(cellDomId(ck.slice(0, sep), ck.slice(sep + 1)));
+    if (el) el.scrollIntoView({ block: "center", inline: "center" });
+  };
+
   // ── Jump from the Needs-attention panel to the offending cell ───────────────
   const onJumpToIssue = (issue) => {
+    // A double-booking is TWO cells. Jumping to one is useless — reveal both:
+    // narrow the board to just this caregiver (the search already collapses to
+    // the involved homes) and highlight both conflicting cells so the clash is
+    // visible side by side without hunting.
+    if (issue?.type === "double_booked" && Array.isArray(issue.cells) && issue.cells.length > 1) {
+      setBoardFilter(null); // drop any issue-type filter so BOTH homes stay visible
+      setLlcFilter("all");
+      setHomeFilter("all");
+      setSearch(staffById[issue.staffId]?.name || issue.title || "");
+      setFocusedCell(null);
+      setConflictCells(new Set(issue.cells));
+      setTimeout(() => scrollCellIntoView(issue.cells[0]), 60);
+      return;
+    }
+
+    // Single-cell issues: keep the existing jump-to-cell behaviour.
+    setConflictCells(null);
     const ck = issue?.jumpCell;
     if (!ck) return;
     const sep = ck.lastIndexOf("|");
     const fid = ck.slice(0, sep);
     const iso = ck.slice(sep + 1);
-    const land = () => {
-      const el = document.getElementById(cellDomId(fid, iso));
-      if (el) el.scrollIntoView({ block: "center", inline: "center" });
-    };
     const r = filteredHomes.findIndex((h) => h.id === fid);
     const c = days.findIndex((d) => d.iso === iso);
     if (r >= 0 && c >= 0) {
       setFocusedCell({ r, c });
-      setTimeout(land, 0);
+      setTimeout(() => scrollCellIntoView(ck), 0);
       gridWrapRef.current?.focus();
       return;
     }
@@ -443,7 +463,7 @@ export default function Scheduling() {
     setLlcFilter("all");
     setHomeFilter("all");
     setSearch("");
-    setTimeout(land, 60);
+    setTimeout(() => scrollCellIntoView(ck), 60);
   };
 
   // Step 7 — export the (filtered) grid for the visible range to CSV.
@@ -519,7 +539,7 @@ export default function Scheduling() {
           <Input
             placeholder="Search homes or caregivers…"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => { setSearch(e.target.value); setConflictCells(null); }}
             className="w-[220px]"
           />
 
@@ -618,6 +638,7 @@ export default function Scheduling() {
               highlightStaffIds={matchedStaffIds}
               dayCountByStaff={dayCountByStaff}
               copiedCellKey={copiedCellKey}
+              conflictCellKeys={conflictCells}
               onCellClick={(home, day) => setSelectedCell({ home, day })}
               onChipClick={onChipClick}
               onChipRemove={onChipRemove}

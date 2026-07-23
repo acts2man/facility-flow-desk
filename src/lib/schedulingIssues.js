@@ -152,6 +152,8 @@ export function detectIssues({
     const staffId = k.slice(0, sep);
     const date = k.slice(sep + 1);
     const cells = rows.map((r) => cellKey(r.facility_id, r.service_date));
+    // Every conflicting home by display name (never a raw llc_id / legal entity).
+    const homeNames = uniq(rows.map((r) => facName(r.facility_id)));
     rows.forEach((r) => {
       const others = uniq(rows.filter((o) => o.facility_id !== r.facility_id).map((o) => facName(o.facility_id)));
       addCell(cellKey(r.facility_id, r.service_date), {
@@ -171,7 +173,9 @@ export function detectIssues({
       cells,
       jumpCell: cells[0],
       title: staffName(staffId),
-      detail: `Double-booked ${fmtDate(date)} · ${uniq(rows.map((r) => facName(r.facility_id))).join(' + ')}`,
+      // State the whole conflict on the row so it reads without clicking:
+      // "<date> — <home A> AND <home B>". Both sides are always named.
+      detail: `${fmtDate(date)} — ${homeNames.join(' AND ')}`,
     });
   }
 
