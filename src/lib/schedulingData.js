@@ -205,6 +205,27 @@ export async function getSchedulingBootstrap() {
   return { staff, staffById, homes, facById, llcOptions, llcLabelFor };
 }
 
+// ── Staff who HAVE a pay rate on file (id-only — never an amount) ───────────
+// Used by the board's NO-PAY-RATE issue detector. A scheduler / Team Lead may
+// not see pay AMOUNTS (payRateVisibility gates the columns), but they must be
+// able to see WHO would be paid $0. This returns only the set of staff ids that
+// carry a rate SOMEWHERE — on `staff.pay_rate` OR on any `staff_role_assignment`
+// row — by FILTERING on the pay column without ever SELECTING it. The dollar
+// figure never crosses the wire; only ids do. Enhancement-only: on any error it
+// returns an empty set and the detector simply skips the rule (see caller).
+export async function getStaffWithPayRate() {
+  const ids = new Set();
+  const [staffR, sraR] = await Promise.all([
+    supabase.from('staff').select('id').not('pay_rate', 'is', null),
+    supabase.from('staff_role_assignment').select('staff_id').not('pay_rate', 'is', null),
+  ]);
+  if (staffR.error) throw staffR.error;
+  (staffR.data || []).forEach((r) => { if (r.id) ids.add(r.id); });
+  // staff_role_assignment is enhancement data — degrade gracefully if it errors.
+  if (!sraR.error) (sraR.data || []).forEach((r) => { if (r.staff_id) ids.add(r.staff_id); });
+  return ids;
+}
+
 // ── Period assignments (grid cells) ─────────────────────────────────────────
 // Every editable field the grid needs for a [startISO, endISO] window.
 export async function getPeriodAssignments(startISO, endISO) {

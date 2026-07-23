@@ -1,6 +1,24 @@
 import React, { useState } from "react";
-import { Check, Lock, StickyNote, MessageSquare, AlertTriangle, X } from "lucide-react";
+import { Check, Lock, StickyNote, MessageSquare, X } from "lucide-react";
 import { getStaffColor } from "@/lib/staffColor";
+import { topSeverity } from "@/lib/schedulingIssues";
+
+// Severity → colour tokens for the at-a-glance issue markers (BUILD 3).
+const SEV_DOT = {
+  blocking: "bg-red-500",
+  payroll: "bg-amber-500",
+  coverage: "bg-sky-500",
+  advisory: "bg-slate-400",
+};
+const SEV_CELL_BORDER = {
+  blocking: "border-l-2 border-l-red-500",
+  payroll: "border-l-2 border-l-amber-500",
+  coverage: "border-l-2 border-l-sky-400",
+  advisory: "border-l-2 border-l-slate-300",
+};
+
+// Stable id so the Needs-attention panel can scrollIntoView + flash a cell.
+export const cellDomId = (facilityId, iso) => `sched-cell-${facilityId}-${iso}`;
 
 // Resolve the label shown on a slot chip: linked staff name wins, then the raw
 // spreadsheet source_name, then "Unassigned" (never a bare blank).
@@ -11,12 +29,14 @@ function staffLabel(row, staffById) {
   return "Unassigned";
 }
 
-// aka + note tooltip text for a slot chip (native title — cheap across the
-// hundreds of chips a full period renders).
-function chipTitle(row, staffById) {
+// Tooltip text for a slot chip: aka/notes/lock/confirm PLUS any issue messages
+// affecting THIS caregiver in THIS cell, plus their day-count for the range.
+function chipTitle(row, staffById, chipEntries, dayCount) {
   const parts = [];
   const s = row.staff_id ? staffById[row.staff_id] : null;
   if (s?.aka?.length) parts.push(`Also known as: ${s.aka.join(", ")}`);
+  (chipEntries || []).forEach((e) => parts.push(`⚠ ${e.message}`));
+  if (typeof dayCount === "number") parts.push(`${dayCount} day${dayCount === 1 ? "" : "s"} scheduled this range`);
   if (row.note) parts.push(`Note: ${row.note}`);
   if (row.lead_note) parts.push(`Lead note: ${row.lead_note}`);
   if (row.locked) parts.push("Locked");
@@ -24,18 +44,15 @@ function chipTitle(row, staffById) {
   return parts.join("\n");
 }
 
-function SlotChip({ row, staffById, warned, draggable, onChipClick, onChipRemove, onDragStartRow }) {
+function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggable, onChipClick, onChipRemove, onDragStartRow }) {
   const confirmed = !!row.confirmed_at;
-  // BUILD 5 — stable per-caregiver colour: a solid identity dot + coloured left
-  // edge. Text stays on the theme foreground, so contrast is never harmed and
-  // confirmed/warned background states stay legible.
   const color = getStaffColor(row.staff_id);
-  // A remove affordance is offered only when the caller can manage AND the cell
-  // isn't locked (a locked cell is read-only until unlocked from the dialog).
   const canRemove = !!onChipRemove && draggable;
+  const sev = topSeverity(chipEntries);
+  const overworked = typeof dayCount === "number" && dayCount >= 12;
   return (
     <div
-      title={chipTitle(row, staffById)}
+      title={chipTitle(row, staffById, chipEntries, dayCount)}
       draggable={draggable}
       onDragStart={draggable ? (e) => onDragStartRow(e, row) : undefined}
       onClick={onChipClick ? (e) => { e.stopPropagation(); onChipClick(row); } : undefined}
@@ -43,24 +60,29 @@ function SlotChip({ row, staffById, warned, draggable, onChipClick, onChipRemove
       className={[
         "group/chip flex items-center gap-1 rounded px-1.5 py-1 text-[11px] leading-tight",
         draggable ? "cursor-grab active:cursor-grabbing" : onChipClick ? "cursor-pointer" : "",
-        warned
-          ? "bg-red-50 text-red-800 ring-1 ring-red-300"
+        highlighted ? "ring-2 ring-primary ring-offset-1" : "",
+        sev
+          ? "bg-red-50/40 text-foreground"
           : confirmed
             ? "bg-emerald-50 text-emerald-800"
             : "bg-muted text-foreground",
       ].join(" ")}
     >
       {row.staff_id && (
-        <span
-          className="h-2 w-2 shrink-0 rounded-full"
-          style={{ backgroundColor: color.swatch }}
-          aria-hidden="true"
-        />
+        <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color.swatch }} aria-hidden="true" />
       )}
       {confirmed && <Check className="h-3 w-3 shrink-0 text-emerald-600" />}
-      {warned && <AlertTriangle className="h-3 w-3 shrink-0 text-red-600" />}
+      {sev && (
+        <span
+          className={["h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white", SEV_DOT[sev]].join(" ")}
+          aria-label="Has a scheduling issue"
+        />
+      )}
       <span className="truncate">{staffLabel(row, staffById)}</span>
       <span className="ml-auto flex items-center gap-0.5 text-muted-foreground">
+        {typeof dayCount === "number" && (
+          <span className={["tabular-nums", overworked ? "font-semibold text-amber-600" : ""].join(" ")}>{dayCount}d</span>
+        )}
         {row.note && <StickyNote className="h-3 w-3" />}
         {row.lead_note && <MessageSquare className="h-3 w-3 text-sky-600" />}
         {row.locked && <Lock className="h-3 w-3" />}
@@ -82,14 +104,15 @@ function SlotChip({ row, staffById, warned, draggable, onChipClick, onChipRemove
 }
 
 /**
- * Schedule grid. Rows = homes, columns = the period's days, cells = slots 1-4
- * stacked. Interactions:
- *   • Click a caregiver chip → onChipClick(row) (opens the detail panel).
- *   • Click the cell background → onCellClick(home, day) (cell actions dialog:
- *     the accessible/touch assign · remove path).
- *   • Drag a chip onto another cell → move; drag from the staff rail onto a cell
- *     → assign. Both surface through onCellDrop(home, day, payload).
- * `warnings` is a Set of "staffId|serviceDate" keys from the double-pay guard.
+ * Schedule grid. Rows = homes, columns = the visible days, cells = slots 1-4.
+ * Restores issue surfacing (BUILD 2/3) and daily-driver usability (BUILD 4):
+ *   • Per-chip issue dot + tooltip, cell-level severity border, uncovered marker.
+ *   • Sticky home column + sticky date header; today's column is marked; a faint
+ *     divider starts each new week.
+ *   • Keyboard focus outline driven by the page (focusedCell / onFocusCell).
+ *   • Filter muting: when a board filter is active, non-matching cells dim.
+ *   • Caregiver highlight (search) rings every matching chip.
+ *   • Per-caregiver day count is shown on each chip so overwork is visible.
  */
 export default function ScheduleGrid({
   days = [],
@@ -101,13 +124,21 @@ export default function ScheduleGrid({
   onChipRemove,
   onCellDrop,
   canManage = false,
-  warnings,
+  cellIssues,
   loading,
+  todayISO,
+  focusedCell,
+  onFocusCell,
+  matchCell,
+  filterActive = false,
+  highlightStaffIds,
+  dayCountByStaff,
+  copiedCellKey,
 }) {
   const [dropKey, setDropKey] = useState(null); // "facilityId|iso" being hovered
   const cellKey = (facilityId, iso) => `${facilityId}|${iso}`;
-  const isWarned = (row, iso) =>
-    warnings && row.staff_id ? warnings.has(`${row.staff_id}|${iso}`) : false;
+  const entriesFor = (ck) => (cellIssues ? cellIssues.get(ck) : null) || null;
+  const cellMatches = (ck) => (!filterActive || !matchCell ? true : matchCell(ck));
 
   const onDragStartRow = (e, row) => {
     e.dataTransfer.effectAllowed = "move";
@@ -128,74 +159,107 @@ export default function ScheduleGrid({
   };
 
   return (
-    <div className="overflow-x-auto rounded-lg border border-border">
+    <div className="max-h-[74vh] overflow-auto rounded-lg border border-border">
       <table className="w-full border-collapse text-sm">
-        <thead>
-          <tr className="bg-muted/60">
-            <th className="sticky left-0 z-10 min-w-[220px] border-b border-r border-border bg-muted/60 p-2 text-left font-semibold">
+        <thead className="sticky top-0 z-20">
+          <tr className="bg-muted">
+            <th className="sticky left-0 z-30 min-w-[220px] border-b border-r border-border bg-muted p-2 text-left font-semibold">
               Home
             </th>
-            {days.map((d, i) => (
-              <th
-                key={d.iso}
-                className={[
-                  "min-w-[110px] border-b border-border p-2 text-center font-medium",
-                  i === 7 ? "border-l-2 border-l-border" : "",
-                  d.weekend ? "bg-muted" : "",
-                ].join(" ")}
-              >
-                <div className="text-xs text-muted-foreground">{d.dow}</div>
-                <div>{d.label}</div>
-              </th>
-            ))}
+            {days.map((d, i) => {
+              const isToday = todayISO && d.iso === todayISO;
+              const weekStart = i > 0 && i % 7 === 0;
+              return (
+                <th
+                  key={d.iso}
+                  className={[
+                    "min-w-[116px] border-b border-border p-2 text-center font-medium",
+                    weekStart ? "border-l-2 border-l-border" : "",
+                    isToday ? "bg-primary/10" : d.weekend ? "bg-muted" : "bg-muted",
+                  ].join(" ")}
+                >
+                  <div className={["text-xs", isToday ? "font-semibold text-primary" : "text-muted-foreground"].join(" ")}>
+                    {d.dow}{isToday ? " · Today" : ""}
+                  </div>
+                  <div>{d.label}</div>
+                </th>
+              );
+            })}
           </tr>
         </thead>
         <tbody>
-          {homes.map((home) => (
+          {homes.map((home, r) => (
             <tr key={home.id} className="align-top">
-              <th className="sticky left-0 z-10 border-b border-r border-border bg-card p-2 text-left font-normal">
+              <th className="sticky left-0 z-10 min-w-[220px] border-b border-r border-border bg-card p-2 text-left font-normal">
                 <div className="font-semibold">
                   H{home.home_number} — {home.name}
                 </div>
                 <div className="text-xs text-muted-foreground">{home.llc_label}</div>
               </th>
-              {days.map((d, i) => {
-                const rows = cellIndex[cellKey(home.id, d.iso)] || [];
+              {days.map((d, c) => {
                 const k = cellKey(home.id, d.iso);
+                const rows = cellIndex[k] || [];
+                const entries = entriesFor(k);
+                const cellSev = topSeverity(entries);
+                const uncovered = rows.length === 0 && entries && entries.some((e) => e.type === "uncovered");
                 const dropActive = canManage && dropKey === k;
+                const isToday = todayISO && d.iso === todayISO;
+                const weekStart = c > 0 && c % 7 === 0;
+                const muted = !cellMatches(k);
+                const focused = focusedCell && focusedCell.r === r && focusedCell.c === c;
+                const copied = copiedCellKey === k;
                 return (
                   <td
                     key={d.iso}
+                    id={cellDomId(home.id, d.iso)}
+                    tabIndex={-1}
                     className={[
                       "border-b border-border p-1 align-top",
-                      i === 7 ? "border-l-2 border-l-border" : "",
-                      d.weekend ? "bg-muted/40" : "",
+                      weekStart ? "border-l-2 border-l-border" : "",
+                      cellSev ? SEV_CELL_BORDER[cellSev] : "",
+                      isToday ? "bg-primary/5" : d.weekend ? "bg-muted/40" : "",
+                      muted ? "opacity-30" : "",
                       onCellClick ? "cursor-pointer hover:bg-accent/50" : "",
                       dropActive ? "outline outline-2 outline-primary/60" : "",
+                      focused ? "outline outline-2 outline-primary" : "",
+                      copied ? "ring-2 ring-inset ring-sky-400" : "",
                     ].join(" ")}
-                    onClick={onCellClick ? () => onCellClick(home, d, rows) : undefined}
+                    onClick={onCellClick ? () => { onFocusCell?.(r, c); onCellClick(home, d, rows); } : undefined}
                     onDragOver={canManage && onCellDrop ? (e) => { e.preventDefault(); setDropKey(k); } : undefined}
                     onDragLeave={canManage && onCellDrop ? () => setDropKey((cur) => (cur === k ? null : cur)) : undefined}
                     onDrop={canManage && onCellDrop ? (e) => handleDrop(e, home, d) : undefined}
                   >
                     <div className="flex flex-col gap-1">
                       {rows.length === 0 ? (
-                        <div className="rounded border border-dashed border-border px-1.5 py-1 text-center text-[11px] text-muted-foreground">
-                          {onCellClick ? "+ assign" : "—"}
+                        <div
+                          title={uncovered ? "No caregiver scheduled" : undefined}
+                          className={[
+                            "rounded border border-dashed px-1.5 py-1 text-center text-[11px]",
+                            uncovered ? "border-sky-400 bg-sky-50/50 text-sky-700" : "border-border text-muted-foreground",
+                          ].join(" ")}
+                        >
+                          {uncovered ? "uncovered" : onCellClick ? "+ assign" : "—"}
                         </div>
                       ) : (
-                        rows.map((row) => (
-                          <SlotChip
-                            key={row.id}
-                            row={row}
-                            staffById={staffById}
-                            warned={isWarned(row, d.iso)}
-                            draggable={canManage && !row.locked}
-                            onChipClick={onChipClick}
-                            onChipRemove={canManage ? onChipRemove : undefined}
-                            onDragStartRow={onDragStartRow}
-                          />
-                        ))
+                        rows.map((row) => {
+                          const chipEntries = entries ? entries.filter((e) => e.staffId && e.staffId === row.staff_id) : null;
+                          const highlighted = highlightStaffIds && row.staff_id ? highlightStaffIds.has(row.staff_id) : false;
+                          const dayCount = dayCountByStaff && row.staff_id ? dayCountByStaff[row.staff_id] : undefined;
+                          return (
+                            <SlotChip
+                              key={row.id}
+                              row={row}
+                              staffById={staffById}
+                              chipEntries={chipEntries}
+                              dayCount={dayCount}
+                              highlighted={highlighted}
+                              draggable={canManage && !row.locked}
+                              onChipClick={onChipClick}
+                              onChipRemove={canManage ? onChipRemove : undefined}
+                              onDragStartRow={onDragStartRow}
+                            />
+                          );
+                        })
                       )}
                     </div>
                   </td>
