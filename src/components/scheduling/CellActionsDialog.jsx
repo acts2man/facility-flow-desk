@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Check, Lock, LockOpen, Trash2, AlertTriangle, Plus, Loader2 } from "lucide-react";
+import { Check, Lock, LockOpen, Trash2, AlertTriangle, Plus, Loader2, PhoneOff, Clock, UserX, X } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -21,6 +21,7 @@ import {
   setCellConfirmed,
   setCellLocked,
   setCellBreaks,
+  setCellAck,
 } from "@/lib/schedulingData";
 
 const MAX_SLOTS = 4;
@@ -28,6 +29,110 @@ const MAX_SLOTS = 4;
 // Postgres `time` comes back "HH:MM:SS"; <input type=time> wants "HH:MM".
 const toTimeInput = (v) => (v ? String(v).slice(0, 5) : "");
 const fromTimeInput = (v) => (v && v.trim() ? v.trim() : null);
+
+// Current attendance state of a cell, as a small badge.
+function ackBadge(row) {
+  if (row.exception_type === "no_call_no_show")
+    return { cls: "bg-red-600 text-white", label: "No-call-no-show (office)" };
+  switch (row.ack_status) {
+    case "confirmed":
+      return { cls: "bg-emerald-100 text-emerald-800", label: "Confirmed" };
+    case "late":
+      return {
+        cls: "bg-yellow-100 text-yellow-800",
+        label: `Late${row.expected_arrival ? ` — expected ${toTimeInput(row.expected_arrival)}` : ""}`,
+      };
+    case "absent":
+      return { cls: "bg-amber-100 text-amber-800", label: `Absent${row.absence_reason ? ` — ${row.absence_reason}` : ""}` };
+    default:
+      return { cls: "bg-slate-100 text-slate-600", label: "No response yet" };
+  }
+}
+
+// Office attendance recorder (BUILD 2). Writes the SAME ack fields a caregiver's
+// emailed link writes, via setCellAck. Late needs an expected arrival; Absent /
+// No-show take an optional reason. All writes go through the parent onWrite so
+// errors toast and the grid refreshes.
+function AttendancePanel({ row, editable, busy, onWrite }) {
+  const [mode, setMode] = useState(null); // null | 'late' | 'absent' | 'no_show'
+  const [arrival, setArrival] = useState(toTimeInput(row.expected_arrival) || "07:00");
+  const [reason, setReason] = useState("");
+
+  const write = (payload, msg) =>
+    onWrite(() => setCellAck(row.id, payload), msg).then(() => { setMode(null); setReason(""); });
+
+  const badge = ackBadge(row);
+
+  return (
+    <div className="mt-2 rounded-md border border-dashed border-border p-2">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <Label className="text-xs text-muted-foreground">Attendance</Label>
+        <span className={`rounded px-1.5 py-0.5 text-xs ${badge.cls}`}>{badge.label}</span>
+      </div>
+
+      {editable && (
+        <>
+          <div className="flex flex-wrap gap-1.5">
+            <Button type="button" size="sm" variant="outline" disabled={busy}
+              onClick={() => write({ ack_status: "confirmed" }, "Marked confirmed")}>
+              <Check className="mr-1 h-3.5 w-3.5" /> Confirmed
+            </Button>
+            <Button type="button" size="sm" variant={mode === "late" ? "secondary" : "outline"} disabled={busy}
+              onClick={() => setMode(mode === "late" ? null : "late")}>
+              <Clock className="mr-1 h-3.5 w-3.5" /> Late
+            </Button>
+            <Button type="button" size="sm" variant={mode === "absent" ? "secondary" : "outline"} disabled={busy}
+              onClick={() => setMode(mode === "absent" ? null : "absent")}>
+              <UserX className="mr-1 h-3.5 w-3.5" /> Absent
+            </Button>
+            <Button type="button" size="sm" variant={mode === "no_show" ? "secondary" : "outline"}
+              className="text-red-700" disabled={busy}
+              onClick={() => setMode(mode === "no_show" ? null : "no_show")}>
+              <PhoneOff className="mr-1 h-3.5 w-3.5" /> No-call-no-show
+            </Button>
+            {(row.ack_status || row.exception_type === "no_call_no_show") && (
+              <Button type="button" size="sm" variant="ghost" className="text-muted-foreground" disabled={busy}
+                onClick={() => write({ ack_status: null }, "Attendance cleared")}>
+                <X className="mr-1 h-3.5 w-3.5" /> Clear
+              </Button>
+            )}
+          </div>
+
+          {mode === "late" && (
+            <div className="mt-2 flex items-center gap-2">
+              <Label className="text-xs text-muted-foreground">Expected arrival</Label>
+              <Input type="time" className="w-[120px]" value={arrival}
+                onChange={(e) => setArrival(e.target.value)} />
+              <Button type="button" size="sm" disabled={busy || !arrival}
+                onClick={() => write({ ack_status: "late", expected_arrival: fromTimeInput(arrival) }, "Marked late")}>
+                Save
+              </Button>
+            </div>
+          )}
+
+          {(mode === "absent" || mode === "no_show") && (
+            <div className="mt-2 flex items-center gap-2">
+              <Input
+                placeholder={mode === "absent" ? "Reason for absence…" : "Note (optional)…"}
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+              />
+              <Button type="button" size="sm" disabled={busy || (mode === "absent" && !reason.trim())}
+                onClick={() =>
+                  write(
+                    { ack_status: mode, absence_reason: reason },
+                    mode === "absent" ? "Marked absent" : "Marked no-call-no-show",
+                  )
+                }>
+                Save
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
 
 // Lowest unused slot 1..4 for this cell, or 0 when full.
 function nextFreeSlot(rows) {
@@ -153,6 +258,12 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, warned, onW
           <div className="text-sm">{label}</div>
         )}
       </div>
+
+      {/* Attendance (office-recorded ack — BUILD 2). Only meaningful for an
+          assigned caregiver; an empty slot has nobody to hold accountable. */}
+      {row.staff_id && (
+        <AttendancePanel row={row} editable={editable} busy={busy} onWrite={onWrite} />
+      )}
 
       {/* Existing spreadsheet/import note (read-only display) */}
       {row.note && (

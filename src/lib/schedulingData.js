@@ -37,6 +37,23 @@ const ASSIGNMENT_UPDATE_COLS = [
   'break_1_start', 'break_1_end', 'break_2_start', 'break_2_end',
   'confirmed_at', 'confirmed_by', 'locked',
 ];
+// Attendance ack fields. Caregivers write these from their emailed shift link;
+// the office writes the SAME fields from the Scheduling cell menu when a
+// caregiver phones in or simply doesn't show.
+//   ack_status is CHECK-constrained to (NULL | 'confirmed' | 'late' | 'absent').
+//   There is NO enum value for no-call-no-show and NO migration in this PR, so
+//   an explicit office no-call-no-show is recorded on the table's generic,
+//   otherwise-unused exception_type/exception_reason columns instead of forcing
+//   a value the CHECK would reject. (The report ALSO derives NCNS once a shift
+//   ends with no timecard, so this flag is only for marking it proactively.)
+//   There is NO column that records WHO set the ack (office vs caregiver). We
+//   deliberately do not overload confirmed_by / source / acknowledged_by for
+//   that; a dedicated `ack_source` column is proposed in the PR for a later
+//   migration.
+const ASSIGNMENT_ACK_COLS = [
+  'ack_status', 'ack_at', 'expected_arrival', 'absence_reason',
+  'exception_type', 'exception_reason',
+];
 // Moving an assignment cell→cell rewrites its placement (facility/date/slot) and
 // its shift instants (kept in step with the new date). These are real columns;
 // the allowlist keeps a stray field from ever reaching the table.
@@ -200,7 +217,7 @@ export async function getPeriodAssignments(startISO, endISO) {
   return fetchAll(() =>
     supabase
       .from('schedule_assignment')
-      .select('id,facility_id,service_date,slot,staff_id,source_name,note,lead_note,status,shift_start,shift_end,break_1_start,break_1_end,break_2_start,break_2_end,confirmed_at,confirmed_by,locked,exception_type,exception_reason')
+      .select('id,facility_id,service_date,slot,staff_id,source_name,note,lead_note,status,shift_start,shift_end,break_1_start,break_1_end,break_2_start,break_2_end,confirmed_at,confirmed_by,locked,exception_type,exception_reason,ack_status,ack_at,expected_arrival,absence_reason')
       .gte('service_date', startISO)
       .lte('service_date', endISO)
       .order('service_date', { ascending: true })
@@ -295,6 +312,36 @@ export async function setCellConfirmed(id, { confirmed, confirmed_by, nowISO }) 
       : { confirmed_at: null, confirmed_by: null },
     ASSIGNMENT_UPDATE_COLS,
   );
+  const { data, error } = await supabase.from('schedule_assignment').update(payload).eq('id', id).select().single();
+  if (error) throw error;
+  return data;
+}
+
+// Record an attendance ack on a cell from the OFFICE (BUILD 2). Writes the same
+// columns the caregiver's emailed link writes, so the Attendance Exceptions
+// report treats an office-recorded and a caregiver-reported ack identically.
+// One call keeps the ack group and the no-show flag mutually consistent:
+//   'confirmed' → ack_status='confirmed'; clear arrival/reason + no-show flag
+//   'late'      → ack_status='late', expected_arrival set; clear the rest
+//   'absent'    → ack_status='absent', absence_reason set; clear the rest
+//   'no_show'   → CHECK forbids this ack_status, so record it on the generic
+//                 exception_type='no_call_no_show' (+ optional reason) and leave
+//                 ack_status NULL (the caregiver never responded)
+//   null        → clear the ack entirely (both groups)
+// ack_at is stamped for any real ack so "has responded" logic sees it.
+export async function setCellAck(id, { ack_status, expected_arrival, absence_reason, nowISO } = {}) {
+  const norm = ack_status || null;
+  const isAck = norm === 'confirmed' || norm === 'late' || norm === 'absent';
+  const now = nowISO || new Date().toISOString();
+  const reason = absence_reason?.trim() ? absence_reason.trim() : null;
+  const payload = pick({
+    ack_status: isAck ? norm : null,
+    ack_at: isAck ? now : null,
+    expected_arrival: norm === 'late' ? (expected_arrival || null) : null,
+    absence_reason: norm === 'absent' ? reason : null,
+    exception_type: norm === 'no_show' ? 'no_call_no_show' : null,
+    exception_reason: norm === 'no_show' ? reason : null,
+  }, ASSIGNMENT_ACK_COLS);
   const { data, error } = await supabase.from('schedule_assignment').update(payload).eq('id', id).select().single();
   if (error) throw error;
   return data;
