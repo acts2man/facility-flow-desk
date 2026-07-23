@@ -1,5 +1,6 @@
-import React from "react";
+import React, { useState } from "react";
 import { Check, Lock, StickyNote, MessageSquare, AlertTriangle } from "lucide-react";
+import { getStaffColor } from "@/lib/staffColor";
 
 // Resolve the label shown on a slot chip: linked staff name wins, then the raw
 // spreadsheet source_name, then "Unassigned" (never a bare blank).
@@ -23,13 +24,22 @@ function chipTitle(row, staffById) {
   return parts.join("\n");
 }
 
-function SlotChip({ row, staffById, warned }) {
+function SlotChip({ row, staffById, warned, draggable, onChipClick, onDragStartRow }) {
   const confirmed = !!row.confirmed_at;
+  // BUILD 5 — stable per-caregiver colour: a solid identity dot + coloured left
+  // edge. Text stays on the theme foreground, so contrast is never harmed and
+  // confirmed/warned background states stay legible.
+  const color = getStaffColor(row.staff_id);
   return (
     <div
       title={chipTitle(row, staffById)}
+      draggable={draggable}
+      onDragStart={draggable ? (e) => onDragStartRow(e, row) : undefined}
+      onClick={onChipClick ? (e) => { e.stopPropagation(); onChipClick(row); } : undefined}
+      style={row.staff_id ? { borderLeft: `3px solid ${color.border}` } : undefined}
       className={[
         "flex items-center gap-1 rounded px-1.5 py-1 text-[11px] leading-tight",
+        draggable ? "cursor-grab active:cursor-grabbing" : onChipClick ? "cursor-pointer" : "",
         warned
           ? "bg-red-50 text-red-800 ring-1 ring-red-300"
           : confirmed
@@ -37,6 +47,13 @@ function SlotChip({ row, staffById, warned }) {
             : "bg-muted text-foreground",
       ].join(" ")}
     >
+      {row.staff_id && (
+        <span
+          className="h-2 w-2 shrink-0 rounded-full"
+          style={{ backgroundColor: color.swatch }}
+          aria-hidden="true"
+        />
+      )}
       {confirmed && <Check className="h-3 w-3 shrink-0 text-emerald-600" />}
       {warned && <AlertTriangle className="h-3 w-3 shrink-0 text-red-600" />}
       <span className="truncate">{staffLabel(row, staffById)}</span>
@@ -50,10 +67,14 @@ function SlotChip({ row, staffById, warned }) {
 }
 
 /**
- * Schedule grid (step 2). Rows = homes, columns = the period's days, cells =
- * slots 1-4 stacked. Read-only presentation; interactivity (cell actions) is
- * layered on via onCellClick. `warnings` is a Set of "staffId|serviceDate" keys
- * flagged by the double-pay guard (step 4).
+ * Schedule grid. Rows = homes, columns = the period's days, cells = slots 1-4
+ * stacked. Interactions:
+ *   • Click a caregiver chip → onChipClick(row) (opens the detail panel).
+ *   • Click the cell background → onCellClick(home, day) (cell actions dialog:
+ *     the accessible/touch assign · remove path).
+ *   • Drag a chip onto another cell → move; drag from the staff rail onto a cell
+ *     → assign. Both surface through onCellDrop(home, day, payload).
+ * `warnings` is a Set of "staffId|serviceDate" keys from the double-pay guard.
  */
 export default function ScheduleGrid({
   days = [],
@@ -61,12 +82,34 @@ export default function ScheduleGrid({
   cellIndex = {},
   staffById = {},
   onCellClick,
+  onChipClick,
+  onCellDrop,
+  canManage = false,
   warnings,
   loading,
 }) {
+  const [dropKey, setDropKey] = useState(null); // "facilityId|iso" being hovered
   const cellKey = (facilityId, iso) => `${facilityId}|${iso}`;
   const isWarned = (row, iso) =>
     warnings && row.staff_id ? warnings.has(`${row.staff_id}|${iso}`) : false;
+
+  const onDragStartRow = (e, row) => {
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("application/json", JSON.stringify({ type: "move", id: row.id }));
+  };
+
+  const handleDrop = (e, home, day) => {
+    e.preventDefault();
+    setDropKey(null);
+    if (!onCellDrop) return;
+    let payload = null;
+    try {
+      payload = JSON.parse(e.dataTransfer.getData("application/json"));
+    } catch {
+      return;
+    }
+    if (payload) onCellDrop(home, day, payload);
+  };
 
   return (
     <div className="overflow-x-auto rounded-lg border border-border">
@@ -102,6 +145,8 @@ export default function ScheduleGrid({
               </th>
               {days.map((d, i) => {
                 const rows = cellIndex[cellKey(home.id, d.iso)] || [];
+                const k = cellKey(home.id, d.iso);
+                const dropActive = canManage && dropKey === k;
                 return (
                   <td
                     key={d.iso}
@@ -110,8 +155,12 @@ export default function ScheduleGrid({
                       i === 7 ? "border-l-2 border-l-border" : "",
                       d.weekend ? "bg-muted/40" : "",
                       onCellClick ? "cursor-pointer hover:bg-accent/50" : "",
+                      dropActive ? "outline outline-2 outline-primary/60" : "",
                     ].join(" ")}
                     onClick={onCellClick ? () => onCellClick(home, d, rows) : undefined}
+                    onDragOver={canManage && onCellDrop ? (e) => { e.preventDefault(); setDropKey(k); } : undefined}
+                    onDragLeave={canManage && onCellDrop ? () => setDropKey((cur) => (cur === k ? null : cur)) : undefined}
+                    onDrop={canManage && onCellDrop ? (e) => handleDrop(e, home, d) : undefined}
                   >
                     <div className="flex flex-col gap-1">
                       {rows.length === 0 ? (
@@ -125,6 +174,9 @@ export default function ScheduleGrid({
                             row={row}
                             staffById={staffById}
                             warned={isWarned(row, d.iso)}
+                            draggable={canManage && !row.locked}
+                            onChipClick={onChipClick}
+                            onDragStartRow={onDragStartRow}
                           />
                         ))
                       )}
