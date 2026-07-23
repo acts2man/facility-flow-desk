@@ -112,6 +112,48 @@ describe('detectIssues — uncovered shifts', () => {
   });
 });
 
+describe('detectIssues — coverage percentage never rounds up into 100 (or down into 0)', () => {
+  const bigHomes = (n) => Array.from({ length: n }, (_, i) => ({ id: `h${i}`, home_number: String(i + 1), name: `Home ${i}` }));
+  // Cover the first `coveredCount` homes on a single day; leave the rest uncovered.
+  const grid = (homes, coveredCount) => {
+    const days = range('2026-07-11', 1);
+    const assignments = homes.slice(0, coveredCount).map((h) => asg(h.id, '2026-07-11', 's1'));
+    const staffById = { s1: { id: 's1', name: 'A', status: 'active', email: 'a@x.com' } };
+    return detectIssues({ assignments, staffById, facById: {}, homes, days, staffWithPayRate: new Set(['s1']) });
+  };
+
+  it('floors just-below-100 to 99, never rounds up to 100', () => {
+    const homes = bigHomes(200); // 199/200 = 99.5% — Math.round would give 100
+    const { summary } = grid(homes, 199);
+    expect(summary.coveragePct).toBe(99);
+  });
+
+  it('shows 100 only when every home-day is covered', () => {
+    const homes = bigHomes(200);
+    const { summary } = grid(homes, 200);
+    expect(summary.coveragePct).toBe(100);
+  });
+
+  it('a single covered day out of hundreds reads 1, never 0', () => {
+    const homes = bigHomes(500); // 1/500 = 0.2% — floor alone would give 0
+    const { summary } = grid(homes, 1);
+    expect(summary.coveragePct).toBe(1);
+  });
+
+  it('shows 0 only when nothing is covered', () => {
+    const homes = bigHomes(200);
+    const { summary } = grid(homes, 0);
+    expect(summary.coveragePct).toBe(0);
+  });
+
+  it('renders null (→ "—") when there are no home-days', () => {
+    const days = range('2026-07-11', 1);
+    const { summary } = detectIssues({ assignments: [], staffById: {}, facById: {}, homes: [], days, staffWithPayRate: new Set() });
+    expect(summary.totalHomeDays).toBe(0);
+    expect(summary.coveragePct).toBe(null);
+  });
+});
+
 describe('detectIssues — long stretch', () => {
   it('flags 14+ consecutive scheduled days, not a broken run', () => {
     const days = range('2026-07-11', 20);
