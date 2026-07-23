@@ -302,7 +302,21 @@ export function detectIssues({
   // ── Summary tiles ─────────────────────────────────────────────────────────
   const totalHomeDays = homes.length * dayISOs.length;
   const coveredHomeDays = totalHomeDays - uncoveredCount;
-  const coveragePct = totalHomeDays ? Math.round((coveredHomeDays / totalHomeDays) * 100) : 0;
+  // Coverage % must never round UP into 100 — this metric exists to surface
+  // gaps, so 404/406 (99.5%) has to read 99%, not a falsely-reassuring 100%.
+  // 100% only when every home-day is covered; 0% only when none are. Between
+  // those, floor (never round) and clamp to 1..99 so a single uncovered day
+  // can't read 100% and a single covered day can't read 0%. null → render "—".
+  let coveragePct;
+  if (!totalHomeDays) {
+    coveragePct = null;
+  } else if (coveredHomeDays >= totalHomeDays) {
+    coveragePct = 100;
+  } else if (coveredHomeDays <= 0) {
+    coveragePct = 0;
+  } else {
+    coveragePct = Math.min(99, Math.max(1, Math.floor((coveredHomeDays / totalHomeDays) * 100)));
+  }
   // "Issues" tile = every problem EXCEPT uncovered coverage gaps (which have
   // their own tile).
   const issuesCount = issues.filter((i) => i.type !== 'uncovered').length;

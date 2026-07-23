@@ -47,7 +47,7 @@ export default function SummaryTiles({ summary, filter, onPick }) {
       <Tile
         icon={Gauge}
         label="Coverage"
-        value={`${s.coveragePct ?? 0}%`}
+        value={s.coveragePct == null ? "—" : `${s.coveragePct}%`}
         sub={s.totalHomeDays ? `${s.coveredHomeDays}/${s.totalHomeDays} home-days` : undefined}
         tone="ok"
         active={filter == null}
