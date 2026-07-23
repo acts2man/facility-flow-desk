@@ -165,6 +165,12 @@ const KNOWN_TABLES = new Set([
   "schedule_assignment",
   "timesheet_link",
   "pay_period",
+  // End-of-period recap ledger (/timesheets "Send recaps"). One row per
+  // staff_id + llc_id + pay period, written by the send-period-recaps edge
+  // function (queue) and its delivery cron. Read-only in the app — the screen
+  // reads status / sent_at to show per-caregiver recap progress. TimesheetRecap
+  // snake_cases cleanly to timesheet_recap, so no ENTITY_ALIASES pin is needed.
+  "timesheet_recap",
   "disbursement_batch",
   "disbursement_entry",
   "resident_note",
