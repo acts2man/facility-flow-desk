@@ -13,6 +13,7 @@ import PayPeriodHeader from "@/components/scheduling/PayPeriodHeader";
 import ScheduleGrid, { cellDomId } from "@/components/scheduling/ScheduleGrid";
 import SummaryTiles from "@/components/scheduling/SummaryTiles";
 import NeedsAttentionPanel from "@/components/scheduling/NeedsAttentionPanel";
+import IssueBanner from "@/components/scheduling/IssueBanner";
 import CellActionsDialog from "@/components/scheduling/CellActionsDialog";
 import BreakWindowsPanel from "@/components/scheduling/BreakWindowsPanel";
 import CopyLastWeekDialog from "@/components/scheduling/CopyLastWeekDialog";
@@ -169,6 +170,13 @@ export default function Scheduling() {
   );
   const cellIssues = detection.cellIssues;
   const availableSet = useMemo(() => new Set(detection.availableStaffIds), [detection.availableStaffIds]);
+
+  // Per-issue-type counts for the colour-coded banner (one pill per type).
+  const issueCountsByType = useMemo(() => {
+    const c = {};
+    detection.issues.forEach((i) => { c[i.type] = (c[i.type] || 0) + 1; });
+    return c;
+  }, [detection.issues]);
 
   // Per-caregiver day count across the visible range (BUILD 4 — overwork).
   const dayCountByStaff = useMemo(() => {
@@ -570,6 +578,13 @@ export default function Scheduling() {
             <span>Read-only view. Click a name for details.</span>
           )}
         </div>
+
+        {/* Colour-coded issue banner — problem counts as clickable pills. */}
+        <IssueBanner
+          counts={issueCountsByType}
+          activeType={boardFilter && ISSUE_TYPES[boardFilter] ? boardFilter : null}
+          onFilterType={(t) => setBoardFilter((prev) => (prev === t ? null : t))}
+        />
 
         <div className="flex items-start gap-3">
           {caps.canManage && showStaffRail && (

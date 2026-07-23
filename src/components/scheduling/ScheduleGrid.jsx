@@ -46,36 +46,43 @@ function chipTitle(row, staffById, chipEntries, dayCount) {
 
 function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggable, onChipClick, onChipRemove, onDragStartRow }) {
   const confirmed = !!row.confirmed_at;
+  const linked = !!row.staff_id;
   const color = getStaffColor(row.staff_id);
   const canRemove = !!onChipRemove && draggable;
   const sev = topSeverity(chipEntries);
   const overworked = typeof dayCount === "number" && dayCount >= 12;
+  // The single severity dot's own tooltip names the specific problem(s).
+  const dotTitle = (chipEntries || []).map((e) => e.message).join("\n");
   return (
     <div
       title={chipTitle(row, staffById, chipEntries, dayCount)}
       draggable={draggable}
       onDragStart={draggable ? (e) => onDragStartRow(e, row) : undefined}
       onClick={onChipClick ? (e) => { e.stopPropagation(); onChipClick(row); } : undefined}
-      style={row.staff_id ? { borderLeft: `3px solid ${color.border}` } : undefined}
+      // Linked caregivers: the WHOLE chip carries their identity — a soft tint
+      // fill plus a matching left border. Text stays on the theme foreground
+      // colour, so it reads in both light and dark mode. Unlinked rows keep the
+      // neutral confirmed/issue/muted backgrounds below.
+      style={linked ? { backgroundColor: color.tint, borderLeft: `3px solid ${color.border}` } : undefined}
       className={[
         "group/chip flex items-center gap-1 rounded px-1.5 py-1 text-[11px] leading-tight",
         draggable ? "cursor-grab active:cursor-grabbing" : onChipClick ? "cursor-pointer" : "",
         highlighted ? "ring-2 ring-primary ring-offset-1" : "",
-        sev
-          ? "bg-red-50/40 text-foreground"
+        linked
+          ? "text-foreground"
           : confirmed
             ? "bg-emerald-50 text-emerald-800"
-            : "bg-muted text-foreground",
+            : sev
+              ? "bg-red-50/40 text-foreground"
+              : "bg-muted text-foreground",
       ].join(" ")}
     >
-      {row.staff_id && (
-        <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color.swatch }} aria-hidden="true" />
-      )}
       {confirmed && <Check className="h-3 w-3 shrink-0 text-emerald-600" />}
       {sev && (
         <span
           className={["h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white", SEV_DOT[sev]].join(" ")}
-          aria-label="Has a scheduling issue"
+          title={dotTitle || undefined}
+          aria-label={dotTitle ? `Scheduling issue: ${dotTitle}` : "Has a scheduling issue"}
         />
       )}
       <span className="truncate">{staffLabel(row, staffById)}</span>
