@@ -68,11 +68,17 @@ export const ALL_NAV_ITEMS = [
   { group: "Workforce", label: "Timecard Approval",     path: "/timecard-approval",              icon: FileText },
   { group: "Workforce", label: "PTO",                   path: "/time-off",                       icon: UserCheck },
   { group: "Workforce", label: "PTO Balances",          path: "/pto-balances",                   icon: Clock },
-  { group: "Workforce", label: "Contractors",           path: "/contractor-portal",              icon: Briefcase },
   { group: "Workforce", label: "Training",              path: "/training-dashboard",             icon: Award },
   { group: "Workforce", label: "Attendance Exceptions", path: "/attendance-exceptions",          icon: AlertTriangle },
-  { group: "Workforce", label: "Payroll Dashboard",     path: "/payroll-dashboard",              icon: DollarSign },
-  { group: "Workforce", label: "Disbursement Export",   path: "/contractor-disbursement-export", icon: DatabaseZap },
+
+  // ── Payroll (pay-rate tier only — gated by canViewPayRates / PAYROLL_PATHS) ──
+  // Moved out of Workforce so pay data is a distinct, role-locked section.
+  // "Contractors" is the filtered vendor view (people paid for labour), NOT the
+  // old contractor self-portal (/contractor-portal).
+  { group: "Payroll", label: "Payout Preview",       path: "/payout-preview",                 icon: DollarSign },
+  { group: "Payroll", label: "Payroll Dashboard",    path: "/payroll-dashboard",              icon: LayoutDashboard },
+  { group: "Payroll", label: "Disbursement Export",  path: "/contractor-disbursement-export", icon: DatabaseZap },
+  { group: "Payroll", label: "Contractors",          path: "/contractors",                    icon: Briefcase },
 
   { group: "System", label: "System Health", path: "/system-health", icon: ShieldCheck },
   { group: "System", label: "Impersonation Audit", path: "/admin/impersonation-audit", icon: Shield },
@@ -262,6 +268,7 @@ export const GROUP_ORDER = [
   "Residents",
   "Facilities",
   "Workforce",
+  "Payroll",
   "Compliance",
   // Finance cluster (Phase 1A nav restructure): the old "Finance" group was
   // dismantled and split into Bank Activity + Setup; Reports pulled adjacent.

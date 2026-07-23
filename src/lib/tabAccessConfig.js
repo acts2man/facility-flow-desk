@@ -59,15 +59,13 @@ export const TAB_CHILDREN = {
     { key: "timecard-approval",     label: "Timecard Approval",     paths: ["/timecard-approval"] },
     { key: "pto",                   label: "PTO",                   paths: ["/time-off"] },
     { key: "pto-balances",          label: "PTO Balances",          paths: ["/pto-balances"] },
-    { key: "contractors",           label: "Contractors",           paths: ["/contractor-portal"] },
     { key: "training",              label: "Training",              paths: ["/training-dashboard"] },
     { key: "attendance-exceptions", label: "Attendance Exceptions", paths: ["/attendance-exceptions"] },
-    // Payroll Dashboard + Disbursement Export are ALSO role-locked via
-    // PAYROLL_PATHS / canAccessPayroll in permissions.js. Listing them here makes
-    // a tab grant ADDITIONALLY open them (the payroll deny-guard now yields to a
-    // covering tab grant) without removing the existing role-tier access.
-    { key: "payroll-dashboard",     label: "Payroll Dashboard",     paths: ["/payroll-dashboard"] },
-    { key: "disbursement-export",   label: "Disbursement Export",   paths: ["/contractor-disbursement-export"] },
+    // NOTE: Payroll Dashboard, Disbursement Export, Payout Preview, and
+    // Contractors are NO LONGER Workforce children. They live in the Payroll
+    // section, gated STRICTLY by the pay-rate tier (canViewPayRates / PAYROLL_PATHS
+    // in permissions.js). A Workforce tab grant must NOT open them — pay data is
+    // role-locked, not obtainable via a Workforce grant.
   ],
 };
 

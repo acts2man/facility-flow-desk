@@ -15,6 +15,7 @@
 //   schedule_assignment                        -> the editable grid rows
 // ============================================================================
 import { supabase } from '@/lib/supabaseClient';
+import { getPayRateVisibility } from '@/lib/payRateVisibility';
 // Time helpers reused from the vetted v7 data layer (single source of truth for
 // Pacific wall-clock math). laTimestamp builds a UTC instant for a Pacific hour;
 // shiftTimestampDays shifts a timestamp N whole days preserving time-of-day
@@ -115,10 +116,19 @@ export async function getPayCycleSetting() {
 // the active staff directory (assign pool + display/aka lookup), and friendly
 // LLC labels (row sub-label, filters, "Paid by" badges).
 export async function getSchedulingBootstrap() {
+  // FETCH-level pay-rate enforcement: only include the pay columns in the SELECT
+  // when the viewer is authorized (payRateVisibility.js). This query bypasses the
+  // Supabase entity adapter, so it must gate the columns itself — otherwise a
+  // scheduler / Team Lead loading the coverage board would receive pay_rate in
+  // the network response even though the Payout Preview page is gated away.
+  const canSeePay = getPayRateVisibility();
+  const staffCols = canSeePay
+    ? 'id,first_name,last_name,aka_names,role,status,contact_phone,contact_email,pay_rate,payment_method,payout_llc_override'
+    : 'id,first_name,last_name,aka_names,role,status,contact_phone,contact_email';
   const [staffR, facR, senderR, llcR] = await Promise.all([
     supabase
       .from('staff')
-      .select('id,first_name,last_name,aka_names,role,status,contact_phone,contact_email,pay_rate,payment_method,payout_llc_override')
+      .select(staffCols)
       .order('first_name', { ascending: true }),
     supabase.from('facility').select('id,home_number,name,display_name,capacity,llc_id,status,facility_type'),
     supabase.from('llc_sender').select('llc_id,display_name'),
@@ -140,9 +150,10 @@ export async function getSchedulingBootstrap() {
     status: s.status || 'active',
     phone: s.contact_phone || null,
     email: s.contact_email || null,
-    pay_rate: s.pay_rate,
-    payment_method: s.payment_method || null,
-    payout_llc_override: s.payout_llc_override || null,
+    // Only present when authorized (the columns aren't even selected otherwise).
+    pay_rate: canSeePay ? s.pay_rate : undefined,
+    payment_method: canSeePay ? (s.payment_method || null) : undefined,
+    payout_llc_override: canSeePay ? (s.payout_llc_override || null) : undefined,
   }));
   const staffById = {};
   staff.forEach((s) => { staffById[s.id] = s; });

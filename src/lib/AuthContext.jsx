@@ -5,7 +5,8 @@ import { supabase } from '@/lib/supabaseClient';
 // Imported from permissions.js (NOT facilityAccess.js) on purpose:
 // facilityAccess.js imports useAuth from this module, so importing from it here
 // would create a circular dependency. permissions.js has no such back-edge.
-import { FACILITY_SCOPED_ROLES } from '@/lib/permissions';
+import { FACILITY_SCOPED_ROLES, canViewPayRates } from '@/lib/permissions';
+import { setPayRateVisibility } from '@/lib/payRateVisibility';
 
 const AuthContext = createContext();
 
@@ -461,6 +462,14 @@ export const AuthProvider = ({ children }) => {
   const effectiveAllowedFacilityIds = isImpersonating ? viewAsAllowedFacilityIds : actualAllowedFacilityIds;
   const effectiveTabAccess = isImpersonating ? viewAsTabAccess : (actualUser?.tab_access || []);
   const canViewAs = canImpersonate(actualUser, actualFunctionalRole);
+
+  // Keep the shared data-layer pay-rate guard in lockstep with the EFFECTIVE
+  // functional role (so "View As" a lower role also strips rates). Set
+  // SYNCHRONOUSLY during render — not in a useEffect — because child effects run
+  // before parent effects, so an effect here could lose the race and briefly ship
+  // pay_rate to an authorized page's first query, or (worse) leave the fail-closed
+  // default in place. The call is idempotent and derived purely from the role.
+  setPayRateVisibility(canViewPayRates(effectiveFunctionalRole));
 
   // True only after the auth bootstrap finished SUCCESSFULLY (role + facility
   // access actually fetched, not silently defaulted on error). Dependent

@@ -1,32 +1,22 @@
-import React, { useEffect, useState } from "react";
-import { base44 } from "@/api/base44Client";
+import React from "react";
 import { AlertCircle } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
+import { useAuth } from "@/lib/AuthContext";
+import { canViewPayRates } from "@/lib/permissions";
 
-// Only app_manager and executive_director may access payroll data
-const PAYROLL_ALLOWED_FUNCTIONAL_ROLES = new Set(["app_manager", "executive_director"]);
+// Component-level gate for every Payroll page (Payout Preview, Payroll Dashboard,
+// Disbursement Export, Contractors). Blocks direct-URL access for anyone outside
+// the pay-rate tier — the same enforcement pattern already used on the payroll
+// pages, now driven by the single canViewPayRates concept via the resolved
+// effective role (so it honors "View As" and needs no extra fetch).
+export default function PayrollAccessGuard({ children }) {
+  const { functionalRole, isAuthReady } = useAuth();
 
-export default function PayrollAccessGuard({ children, requireAction = "read" }) {
-  const [authorized, setAuthorized] = useState(null);
+  // Wait for the role to resolve before deciding (avoids a flash of Access
+  // Denied during bootstrap).
+  if (!isAuthReady) return null;
 
-  useEffect(() => {
-    const checkAuth = async () => {
-      try {
-        const user = await base44.auth.me();
-        // Check functional role via FunctionalAssignment entity
-        const assignments = await base44.entities.FunctionalAssignment.filter({ user_email: user.email });
-        const functionalRole = assignments?.[0]?.assigned_role || null;
-        setAuthorized(PAYROLL_ALLOWED_FUNCTIONAL_ROLES.has(functionalRole));
-      } catch {
-        setAuthorized(false);
-      }
-    };
-    checkAuth();
-  }, [requireAction]);
-
-  if (authorized === null) return null;
-
-  if (!authorized) {
+  if (!canViewPayRates(functionalRole)) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-background p-4">
         <Card className="max-w-md">
