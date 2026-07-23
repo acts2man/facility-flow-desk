@@ -109,6 +109,10 @@ const supabaseAuth = {
       // Per-user email signature (HTML), appended to outgoing mail. Pulled by
       // the select('*') above; exposed app-wide via useAuth() like inbox_email.
       email_signature: profile.email_signature ?? "",
+      // Per-user UI theme ('light' | 'dark'), persisted on the user_profile row
+      // and applied app-wide by ThemeContext. null when unset → defaults to
+      // light. Written via auth.updateMe({ theme }); see ThemeContext.jsx.
+      theme: profile.theme ?? null,
     };
   },
 

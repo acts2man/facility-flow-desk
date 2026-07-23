@@ -26,6 +26,7 @@ import DeliveryQueueBadge from "@/components/DeliveryQueueBadge";
 import ViewAsPicker from "@/components/ViewAsPicker";
 import ImpersonationRouteLogger from "@/components/ImpersonationRouteLogger";
 import GlobalSearchBar from "@/components/search/GlobalSearchBar";
+import ThemeToggle from "@/components/ThemeToggle";
 import MobileTopBar from "@/components/mobile/MobileTopBar";
 import MobileBottomTabBar from "@/components/mobile/MobileBottomTabBar";
 import MobileDrawer from "@/components/mobile/MobileDrawer";
@@ -784,6 +785,7 @@ function LayoutShell() {
             )}
             <div className="flex-1" />
             <GlobalSearchBar />
+            <ThemeToggle />
           </header>
 
           <main className="flex-1 overflow-y-auto p-6">

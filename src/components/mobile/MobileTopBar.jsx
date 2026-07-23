@@ -2,6 +2,7 @@ import { Menu, Bell } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import GlobalSearchBar from "@/components/search/GlobalSearchBar";
+import ThemeToggle from "@/components/ThemeToggle";
 import AlertBadge from "@/components/AlertBadge";
 import { useMobileDrawer } from "@/contexts/MobileDrawerContext";
 import { useMobileTitleValue } from "@/contexts/MobileTitleContext";
@@ -37,6 +38,8 @@ export default function MobileTopBar() {
         </h1>
 
         <GlobalSearchBar />
+
+        <ThemeToggle className="h-11 w-11" />
 
         <Link
           to="/alerts"

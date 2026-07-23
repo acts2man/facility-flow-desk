@@ -33,11 +33,11 @@ import {
 } from "@/lib/schedulingData";
 
 const MAX_SLOTS = 4;
-// The board shows a rolling 4-week horizon anchored at the pay-period start, so
-// coverage gaps and multi-week problems (e.g. a 14+ day stretch) are visible in
-// one scroll. The pay-period header + period-scoped actions (breaks, copy last
-// week) stay on the 14-day period; only the grid horizon is widened.
-const HORIZON_DAYS = 28;
+// The board is scoped to the selected pay period (period_start → period_end, 14
+// days) — the range shown in the header and navigated with the arrows. Grid,
+// summary tiles, and issue detection all operate on this period only; scheduling
+// the next period has not happened yet, so widening the horizon reports coverage
+// gaps and issues for shifts nobody has built.
 
 // Lowest unused slot 1..4 for a cell's current rows, or 0 when the cell is full.
 function nextFreeSlot(rows) {
@@ -124,9 +124,9 @@ export default function Scheduling() {
   });
   const period = periodQ.data;
 
-  // The visible range: 4 weeks from the pay-period start.
+  // The visible range is the selected pay period (14 days), start to end.
   const rangeStart = period?.period_start || null;
-  const rangeEnd = rangeStart ? shiftISO(rangeStart, HORIZON_DAYS - 1) : null;
+  const rangeEnd = period?.period_end || null;
 
   const assignmentsQ = useQuery({
     queryKey: ["sched-assignments", rangeStart, rangeEnd],
@@ -557,7 +557,7 @@ export default function Scheduling() {
 
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
           <span>
-            {filteredHomes.length} home{filteredHomes.length === 1 ? "" : "s"} · {days.length} days · {rangeLabel} (4-week view)
+            {filteredHomes.length} home{filteredHomes.length === 1 ? "" : "s"} · {days.length} days · {rangeLabel} (pay period)
           </span>
           {boardFilter && boardFilter !== "available" && (
             <button type="button" onClick={() => setBoardFilter(null)} className="rounded bg-accent px-2 py-0.5 font-medium text-foreground hover:bg-accent/70">
