@@ -29,6 +29,7 @@ const CATEGORY_LABELS = {
   placement: "Placement",
   system: "System",
   finance: "Finance",
+  task: "Tasks",
 };
 
 const fmt = (n) => "$" + (n || 0).toLocaleString("en-US", { minimumFractionDigits: 2 });
@@ -60,9 +61,19 @@ export default function AlertCenter() {
 
   // Fetch all system alerts
   const { data: systemAlerts = [], isLoading: systemAlertsLoading } = useQuery({
-    queryKey: ["system-alerts-full"],
+    queryKey: ["system-alerts-full", user?.id],
     queryFn: async () => {
-      const all = await base44.entities.SystemAlert.list("-triggered_at", 1000);
+      const raw = await base44.entities.SystemAlert.list("-triggered_at", 1000);
+      // Task-domain scoping (v1): a task alert is visible ONLY to its assignee
+      // (assigned_to_user_id === current user id). Applied to EVERY user,
+      // including admins, and BEFORE the admin/placement gates so it never
+      // widens. assigned_to_user_id is text; compare as strings. Every other
+      // alert_domain keeps its existing (unfiltered) visibility.
+      const uid = user?.id != null ? String(user.id) : null;
+      const all = raw.filter(a =>
+        a.alert_domain !== "task" ||
+        (uid && String(a.assigned_to_user_id) === uid),
+      );
       if (isAdmin) return all;
       return all.filter(a => {
         // Placement-approval alerts are visible only to the approver roles
@@ -563,6 +574,7 @@ export default function AlertCenter() {
                 <SelectItem value="insurance">Insurance</SelectItem>
                 <SelectItem value="placement">Placement</SelectItem>
                 <SelectItem value="system">System</SelectItem>
+                <SelectItem value="task">Tasks</SelectItem>
               </SelectContent>
             </Select>
           </div>

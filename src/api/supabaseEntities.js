@@ -72,7 +72,7 @@ const ENTITY_ALIASES = {
   LIC602Alert: "lic602_alert",
   LIC603Alert: "lic603_alert",
   LIC625Alert: "lic625_alert",
-  ComplianceTask: "compliance_task",
+  Task: "task",
   IncidentReport: "incident_report",
   // LLC change/audit history. snakeCase('LLCAuditLog') collapses the LLCA
   // acronym run to "llcaudit_log" (only the t->L boundary splits), so pin it.
@@ -211,7 +211,7 @@ const KNOWN_TABLES = new Set([
   "lic602_alert",
   "lic603_alert",
   "lic625_alert",
-  "compliance_task",
+  "task",
   "incident_report",
   "care_home",
   "system_alert",

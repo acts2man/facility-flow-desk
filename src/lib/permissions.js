@@ -958,6 +958,12 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // detail routes (/support/:ticketId).
   if (path === "/support" || path.startsWith("/support/")) return true;
 
+  // Tasks (general-purpose task module) is available to EVERY authenticated
+  // role — no role gating in v1 (anyone can assign to anyone). Grant it before
+  // the role-specific logic so no role is excluded, mirroring /team-hub and
+  // /support above.
+  if (path === "/tasks" || path.startsWith("/tasks/")) return true;
+
   // Functional role always wins for nav filtering.
   // Platform "admin" alone does NOT bypass nav — only app_manager functional role does.
   // it_department is intentionally NOT a blanket-grant role: it is restricted to
