@@ -2,11 +2,12 @@ import React, { useState, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
 import PayrollAccessGuard from "@/components/PayrollAccessGuard";
 import PageHeader from "@/components/PageHeader";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Clock, AlertTriangle, CheckCircle, XCircle } from "lucide-react";
-import { format, parseISO, differenceInMinutes } from "date-fns";
+import { format, parseISO } from "date-fns";
+import DoubleShiftBadge from "@/components/workforce/DoubleShiftBadge";
 
 export default function TimecardApproval() {
   const [timecards, setTimecards] = useState([]);
@@ -96,7 +97,10 @@ export default function TimecardApproval() {
                         {timecard.contractor_id?.substring(0, 2).toUpperCase()}
                       </div>
                       <div>
-                        <p className="font-medium text-foreground">{timecard.contractor_id}</p>
+                        <div className="flex items-center gap-2">
+                          <p className="font-medium text-foreground">{timecard.contractor_id}</p>
+                          <DoubleShiftBadge tc={timecard} />
+                        </div>
                         {timecard.overtime_hours > 0 && (
                           <Badge className="bg-amber-100 text-amber-800 border-amber-200 text-xs">
                             Overtime Approval Needed

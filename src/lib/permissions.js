@@ -686,6 +686,35 @@ export function canAccessPayroll(functionalRole) {
 }
 
 /**
+ * Source-of-truth predicate for approving a "double shift" on an individual
+ * timecard (pay that single work_date at 2× the flat daily rate).
+ *
+ * This is a MANAGEMENT approval, NOT a pay-rate-visibility concept — it never
+ * reveals a dollar amount (the "2× DOUBLE SHIFT" badge and the checkbox carry no
+ * rate), so it is deliberately DISTINCT from canViewPayRates. Allowed:
+ *   • executive_director
+ *   • home_director   — NOT in the pay-rate tier, but owns floor staffing, so it
+ *                       must be able to approve the coverage-caused double shift.
+ *   • office_manager
+ *   • app_manager     — the Owner (Troy); every predicate in this file grants
+ *                       app_manager, and §17.10 requires he always has access.
+ *
+ * Everyone else is excluded — most importantly `caregiver` and `compliance_manager`
+ * (relabeled "Team Lead"), who must not even SEE the checkbox.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @returns {boolean}
+ */
+export function canApproveDoubleShift(functionalRole) {
+  return (
+    functionalRole === "executive_director" ||
+    functionalRole === "home_director" ||
+    functionalRole === "office_manager" ||
+    functionalRole === "app_manager"
+  );
+}
+
+/**
  * Source-of-truth predicate for SSN reveal/edit access.
  * Only these functional roles may set a PIN, view, or edit SSNs.
  * Platform `admin` is a fallback for users not yet assigned a functional role.
