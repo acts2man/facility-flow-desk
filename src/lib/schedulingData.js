@@ -154,8 +154,8 @@ export async function getSchedulingBootstrap() {
   // the network response even though the Payout Preview page is gated away.
   const canSeePay = getPayRateVisibility();
   const staffCols = canSeePay
-    ? 'id,first_name,last_name,aka_names,role,status,contact_phone,contact_email,pay_rate,payment_method,payout_llc_override'
-    : 'id,first_name,last_name,aka_names,role,status,contact_phone,contact_email';
+    ? 'id,first_name,last_name,aka_names,role,status,do_not_rehire,contact_phone,contact_email,pay_rate,payment_method,payout_llc_override'
+    : 'id,first_name,last_name,aka_names,role,status,do_not_rehire,contact_phone,contact_email';
   const [staffR, facR, senderR, llcR] = await Promise.all([
     supabase
       .from('staff')
@@ -179,6 +179,10 @@ export async function getSchedulingBootstrap() {
     aka: Array.isArray(s.aka_names) ? s.aka_names.filter(Boolean) : [],
     role: s.role || '',
     status: s.status || 'active',
+    // DO NOT REHIRE: kept on the directory record so existing chips still
+    // resolve a name/label, but the pickers/rails exclude flagged staff so they
+    // can never be newly scheduled. See StaffPicker / AvailableStaffPanel.
+    do_not_rehire: !!s.do_not_rehire,
     phone: s.contact_phone || null,
     email: s.contact_email || null,
     // Only present when authorized (the columns aren't even selected otherwise).

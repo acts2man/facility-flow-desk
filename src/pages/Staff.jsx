@@ -24,6 +24,7 @@ export default function Staff() {
   const [facilityFilter, setFacilityFilter] = useState("all");
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [showUnassigned, setShowUnassigned] = useState(() => searchParams.get("unassigned") === "true");
+  const [showDoNotRehire, setShowDoNotRehire] = useState(() => searchParams.get("do_not_rehire") === "true");
   const [selectedContractors, setSelectedContractors] = useState([]);
   const [bulkFacilityIds, setBulkFacilityIds] = useState([]);
   const [bulkAssignOpen, setBulkAssignOpen] = useState(false);
@@ -61,10 +62,13 @@ export default function Staff() {
 
   const facilityMap = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f.name])), [facilities]);
 
+  const doNotRehireCount = useMemo(() => staffList.filter(s => s.do_not_rehire).length, [staffList]);
+
   const filtered = useMemo(() => {
-    const list = facilityFilter === "all" ? staffList : staffList.filter(s => s.assigned_facility_id === facilityFilter);
+    let list = facilityFilter === "all" ? staffList : staffList.filter(s => s.assigned_facility_id === facilityFilter);
+    if (showDoNotRehire) list = list.filter(s => s.do_not_rehire);
     return [...list].sort((a, b) => (a.first_name || "").localeCompare(b.first_name || ""));
-  }, [staffList, facilityFilter]);
+  }, [staffList, facilityFilter, showDoNotRehire]);
 
   const deleteMutation = useMutation({
     mutationFn: (id) => base44.entities.Staff.delete(id),
@@ -138,6 +142,16 @@ export default function Staff() {
             onClick={() => { setShowUnassigned(p => !p); setSelectedContractors([]); }}
           >
             Needs Facility Assignment ({unassignedContractors.length})
+          </Button>
+        )}
+        {doNotRehireCount > 0 && (
+          <Button
+            variant={showDoNotRehire ? "default" : "outline"}
+            size="sm"
+            className={showDoNotRehire ? "bg-red-600 hover:bg-red-700 text-white" : "border-red-300 text-red-700 hover:bg-red-50"}
+            onClick={() => { setShowDoNotRehire(p => !p); setShowUnassigned(false); }}
+          >
+            DO NOT REHIRE ({doNotRehireCount})
           </Button>
         )}
       </div>
@@ -222,6 +236,11 @@ export default function Staff() {
                       )}
                       {s.first_name} {s.last_name}
                     </Link>
+                    {s.do_not_rehire && (
+                      <span className="ml-2 inline-flex items-center rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white align-middle">
+                        Do Not Rehire
+                      </span>
+                    )}
                   </TableCell>
                   <TableCell>
                     {rolesByStaff[s.id]?.length ? (

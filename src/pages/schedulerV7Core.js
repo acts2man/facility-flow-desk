@@ -316,7 +316,7 @@ export function initScheduler(root, api) {
     evt.stopPropagation();
     var free = nextFreeSlot(home, day);
     if (!free) { toast('All ' + MAX_SLOTS + ' slots filled for Home ' + home + ' · ' + DAYS[day].d, null, 'warn'); return; }
-    var sorted = STAFF.slice().sort(function (a, b) { var ai = a.st === 'active' ? 0 : 1, bi = b.st === 'active' ? 0 : 1; if (ai !== bi) return ai - bi; return a.name.localeCompare(b.name); });
+    var sorted = STAFF.filter(function (s) { return !s.dnr; }).sort(function (a, b) { var ai = a.st === 'active' ? 0 : 1, bi = b.st === 'active' ? 0 : 1; if (ai !== bi) return ai - bi; return a.name.localeCompare(b.name); }); // DO NOT REHIRE staff are excluded from the picker entirely.
     editpop.innerHTML = '<h4>Add caregiver · Home ' + home + ' · ' + DAYS[day].d + ' ' + DAYS[day].dt + '</h4><div class="editcur">Fills <b>slot ' + free + ' of ' + MAX_SLOTS + '</b>. Pick a staff member, or type an off-directory name.</div><input class="editsearch" id="editsearch" placeholder="Search staff, or type a name…"><div class="editlist" id="editlist"></div>';
     function drawList(f) {
       f = (f || '').trim(); var fl = f.toLowerCase();
@@ -338,7 +338,7 @@ export function initScheduler(root, api) {
     var si = byId('editsearch'); if (si) si.focus();
   }
 
-  byId('addcg').style.display = 'none'; byId('addcg').onclick = function (e) { e.stopPropagation(); var inSched = {}; scheduledNames().forEach(function (n) { inSched[n] = 1; }); var cand = STAFF.filter(function (s) { return s.st === 'active' && POOL.indexOf(s.name) < 0 && !inSched[s.name]; }); var html = '<h4>Add active staff to pool</h4>'; if (!cand.length) html += '<div class="empty">All active staff already on the board</div>'; cand.slice(0, 8).forEach(function (s) { html += '<div class="sug" data-add="' + esc(s.name) + '">' + avatar(s.name, 28) + '<div><div>' + esc(s.name) + '</div><div class="sub">' + esc(s.role || 'Staff') + (s.ph ? ' · ' + esc(s.ph) : ' · no phone') + '</div></div><span class="why">Add</span></div>'; }); pop.innerHTML = html; pop.style.display = 'block'; var r = e.target.getBoundingClientRect(), top = r.bottom + 8, left = Math.min(r.left, window.innerWidth - 286); if (top + 320 > window.innerHeight - 10) top = Math.max(10, r.top - 320); pop.style.top = top + 'px'; pop.style.left = left + 'px'; pop.querySelectorAll('[data-add]').forEach(function (el) { el.onclick = function (ev) { ev.stopPropagation(); POOL.push(el.getAttribute('data-add')); closePop(); render(); toast(esc(el.getAttribute('data-add').split(' ')[0]) + ' added to pool'); }; }); };
+  byId('addcg').style.display = 'none'; byId('addcg').onclick = function (e) { e.stopPropagation(); var inSched = {}; scheduledNames().forEach(function (n) { inSched[n] = 1; }); var cand = STAFF.filter(function (s) { return s.st === 'active' && !s.dnr && POOL.indexOf(s.name) < 0 && !inSched[s.name]; }); var html = '<h4>Add active staff to pool</h4>'; if (!cand.length) html += '<div class="empty">All active staff already on the board</div>'; cand.slice(0, 8).forEach(function (s) { html += '<div class="sug" data-add="' + esc(s.name) + '">' + avatar(s.name, 28) + '<div><div>' + esc(s.name) + '</div><div class="sub">' + esc(s.role || 'Staff') + (s.ph ? ' · ' + esc(s.ph) : ' · no phone') + '</div></div><span class="why">Add</span></div>'; }); pop.innerHTML = html; pop.style.display = 'block'; var r = e.target.getBoundingClientRect(), top = r.bottom + 8, left = Math.min(r.left, window.innerWidth - 286); if (top + 320 > window.innerHeight - 10) top = Math.max(10, r.top - 320); pop.style.top = top + 'px'; pop.style.left = left + 'px'; pop.querySelectorAll('[data-add]').forEach(function (el) { el.onclick = function (ev) { ev.stopPropagation(); POOL.push(el.getAttribute('data-add')); closePop(); render(); toast(esc(el.getAttribute('data-add').split(' ')[0]) + ' added to pool'); }; }); };
 
   /* ===== NAME EDITOR (per-shift correction + switchboard relink) ===== */
   var editpop = byId('editpop');
@@ -347,7 +347,7 @@ export function initScheduler(root, api) {
   // "change just this shift" scope); scope 'all' re-points every occurrence.
   function openEdit(sourceName, aid, evt) {
     var cur = (NAMEINFO[sourceName] && NAMEINFO[sourceName].staff_id) || null;
-    var sorted = STAFF.slice().sort(function (a, b) { var ai = a.st === 'active' ? 0 : 1, bi = b.st === 'active' ? 0 : 1; if (ai !== bi) return ai - bi; return a.name.localeCompare(b.name); });
+    var sorted = STAFF.filter(function (s) { return !s.dnr; }).sort(function (a, b) { var ai = a.st === 'active' ? 0 : 1, bi = b.st === 'active' ? 0 : 1; if (ai !== bi) return ai - bi; return a.name.localeCompare(b.name); }); // DO NOT REHIRE staff are excluded from the picker entirely.
     var scope = aid ? 'shift' : 'all';
     editpop.innerHTML = '<h4>Change caregiver</h4>' +
       (aid ? '<div class="editscope" id="editscope"><button data-scope="shift" class="on">Change just this shift</button><button data-scope="all">Re-link every “' + esc(shortSN(sourceName)) + '”</button></div>' : '') +
@@ -590,7 +590,7 @@ export function initScheduler(root, api) {
     // POOL: active staff not scheduled this week (by name or by linked id)
     var schedSet = {}; FAC.forEach(function (f) { for (var d = 0; d < 7; d++) A[f.n][d].forEach(function (n) { schedSet[n] = 1; }); });
     var schedIds = {}; Object.keys(nameInfo).forEach(function (sn) { if (nameInfo[sn].staff_id) schedIds[nameInfo[sn].staff_id] = 1; });
-    POOL = STAFF.filter(function (s) { return s.st === 'active' && !schedSet[s.name] && !schedIds[s.id]; }).map(function (s) { return s.name; });
+    POOL = STAFF.filter(function (s) { return s.st === 'active' && !s.dnr && !schedSet[s.name] && !schedIds[s.id]; }).map(function (s) { return s.name; });
     // META: reset per week; map any time_off overlapping the week to off blocks
     META = {};
     (timeOff || []).forEach(function (t) {

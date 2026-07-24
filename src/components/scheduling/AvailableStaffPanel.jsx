@@ -23,9 +23,10 @@ export default function AvailableStaffPanel({ staffList = [], onClose, onSelect 
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    // BUILD 7 — inactive staff STAY in the drag list (they can still be
-    // scheduled), sorted after the active ones and clearly tagged in red below.
-    const rows = [...staffList].sort((a, b) => {
+    // DO NOT REHIRE staff are removed entirely — they can never be dragged onto a
+    // cell. (Inactive-but-not-flagged staff STAY, per BUILD 7, sorted after the
+    // active ones and tagged in red below.)
+    const rows = [...staffList].filter((s) => !s.do_not_rehire).sort((a, b) => {
       const ai = a.status && a.status !== "active" ? 1 : 0;
       const bi = b.status && b.status !== "active" ? 1 : 0;
       if (ai !== bi) return ai - bi;

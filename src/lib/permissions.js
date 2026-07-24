@@ -972,6 +972,39 @@ export function canManageExpenseCategories(functionalRole) {
 }
 
 /**
+ * Source-of-truth predicate for SETTING or CLEARING the permanent
+ * "DO NOT REHIRE" flag on a staff member.
+ *
+ * This is deliberately a NARROW, high-trust tier — narrower than ordinary staff
+ * management. Once set, the flag hard-blocks scheduling and reactivation, and
+ * clearing it is the entire escape hatch, so the SAME small tier governs both
+ * set and clear. Home Directors and Team Leads (compliance_manager) manage
+ * staff day to day but MUST NOT be able to clear a DO-NOT-REHIRE flag — that is
+ * the whole point of the feature.
+ *
+ * Allowed: executive_director, office_manager, app_manager (the Owner, Troy —
+ * always granted, per CLAUDE.md §10/§17.10). Everyone else is excluded.
+ *
+ * This is the CLIENT gate (shows/hides the control). The database is the real
+ * authority: block_reactivate_do_not_rehire() rejects reactivation of a flagged
+ * staff member regardless of client, and block_schedule_for_do_not_rehire()
+ * rejects scheduling them. See 20260728000000_staff_do_not_rehire.sql.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string|null|undefined} platformRole  "admin" | "user"
+ * @returns {boolean}
+ */
+export function canSetDoNotRehire(functionalRole, platformRole) {
+  if (
+    functionalRole === "executive_director" ||
+    functionalRole === "office_manager" ||
+    functionalRole === "app_manager"
+  ) return true;
+  if (!functionalRole && platformRole === "admin") return true;
+  return false;
+}
+
+/**
  * Check if a user can access a given path.
  * @param {string} functionalRole
  * @param {string} platformRole  "admin" | "user"

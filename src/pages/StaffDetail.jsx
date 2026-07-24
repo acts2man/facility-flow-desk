@@ -14,6 +14,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatDateOnly, formatDateTimePT, formatHHMM } from "@/lib/timezone";
 import StaffFormDialog from "@/components/workforce/StaffFormDialog";
+import { DoNotRehireBanner, DoNotRehireControl } from "@/components/workforce/DoNotRehireControls";
 import ClockInOutButton from "@/components/workforce/ClockInOutButton";
 import ShiftFormDialog from "@/components/workforce/ShiftFormDialog";
 import StaffDocumentsTab from "@/components/workforce/StaffDocumentsTab";
@@ -222,6 +223,8 @@ export default function StaffDetail() {
         <ArrowLeft className="w-4 h-4" /> Back to Staff
       </Link>
 
+      <DoNotRehireBanner staff={staff} />
+
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div className="flex items-center gap-4">
           {/* Profile Photo */}
@@ -272,6 +275,7 @@ export default function StaffDetail() {
             )
           )}
           <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>Edit</Button>
+          <DoNotRehireControl staff={staff} onChanged={() => qc.invalidateQueries({ queryKey: ["staff", id] })} />
         </div>
       </div>
 

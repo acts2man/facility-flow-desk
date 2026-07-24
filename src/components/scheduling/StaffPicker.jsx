@@ -24,7 +24,11 @@ export default function StaffPicker({
   allowUnassign = true,
 }) {
   const [open, setOpen] = useState(false);
+  // The current assignee (may resolve to a flagged staff member on a pre-existing
+  // row) still labels the trigger, but DO NOT REHIRE staff are removed from the
+  // selectable list so they can never be newly assigned from this picker.
   const selected = staffList.find((s) => s.id === value) || null;
+  const selectableStaff = staffList.filter((s) => !s.do_not_rehire);
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -63,7 +67,7 @@ export default function StaffPicker({
               </CommandGroup>
             )}
             <CommandGroup heading="Staff">
-              {staffList.map((s) => {
+              {selectableStaff.map((s) => {
                 // BUILD 7 — inactive staff remain selectable (they can still be
                 // scheduled) but are clearly flagged red with an "inactive" tag.
                 const inactive = !!(s.status && s.status !== "active");
