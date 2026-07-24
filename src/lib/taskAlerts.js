@@ -17,6 +17,7 @@
 // same key — matching the "already processed" guard the SQL generators use.
 
 import { format } from "date-fns";
+import { sendTaskAlertEmail } from "./taskAlertEmails";
 
 // Alert types owned by this module (alert_domain='task').
 export const TASK_ALERT_TYPES = {
@@ -74,15 +75,23 @@ function copyFor(alertType, task) {
  * there is no target user, or an unresolved alert with the same context_key
  * already exists.
  *
+ * On a FRESH insert (not an idempotency skip) we also fire an outbound email
+ * notification to the same target — see sendTaskAlertEmail. The email inherits
+ * this function's idempotency for free: if the context_key guard trips, we
+ * return early and never send. The email is best-effort (its own try/catch) and
+ * never blocks or fails alert creation. `actorName` (who performed the action)
+ * is passed straight through to the email body; it has no effect on the in-app
+ * alert.
+ *
  * @returns the created (or existing) alert row, or null when skipped.
  */
-export async function createTaskAlert(base44, { task, alertType, severity, assignedToUserId }) {
+export async function createTaskAlert(base44, { task, alertType, severity, assignedToUserId, actorName }) {
   if (!task?.id || !assignedToUserId) return null;
 
   const context_key = contextKeyFor(alertType, task.id);
 
   // "Already processed" guard — never stack a second unresolved alert of the
-  // same kind for the same task.
+  // same kind for the same task. (Also gates the email: no second email either.)
   const existing = await base44.entities.SystemAlert.filter({
     context_key,
     resolved_at: null,
@@ -91,7 +100,7 @@ export async function createTaskAlert(base44, { task, alertType, severity, assig
 
   const { title, description } = copyFor(alertType, task);
 
-  return base44.entities.SystemAlert.create({
+  const created = await base44.entities.SystemAlert.create({
     alert_type: alertType,
     alert_domain: "task",
     severity,
@@ -105,6 +114,18 @@ export async function createTaskAlert(base44, { task, alertType, severity, assig
     triggered_by_action: "task_module",
     escalation_status: "none",
   });
+
+  // Fresh alert → send the matching email (best-effort, non-blocking). We do NOT
+  // await this so a slow/failed send never delays the task mutation; the email
+  // module swallows its own errors.
+  sendTaskAlertEmail(base44, {
+    task,
+    alertType,
+    recipientUserId: assignedToUserId,
+    actorName,
+  });
+
+  return created;
 }
 
 /**

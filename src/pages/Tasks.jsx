@@ -157,6 +157,7 @@ export default function Tasks() {
         alertType: TASK_ALERT_TYPES.ASSIGNED,
         severity: "info",
         assignedToUserId: form.assigned_to,
+        actorName: displayName(user),
       });
       return created;
     },
@@ -171,9 +172,10 @@ export default function Tasks() {
   const submitMutation = useMutation({
     mutationFn: async (task) => {
       if (task.reviewer_id) {
+        const submittedAt = new Date().toISOString();
         await base44.entities.Task.update(task.id, {
           status: "submitted",
-          submitted_at: new Date().toISOString(),
+          submitted_at: submittedAt,
         });
         // Assignee no longer has an actionable item — clear their alerts,
         // notify the reviewer.
@@ -182,10 +184,13 @@ export default function Tasks() {
           resolvedBy: user?.email,
         });
         await createTaskAlert(base44, {
-          task,
+          // Pass the just-set submitted_at so the review email shows it (the
+          // in-memory `task` predates the update above).
+          task: { ...task, submitted_at: submittedAt },
           alertType: TASK_ALERT_TYPES.REVIEW_PENDING,
           severity: "info",
           assignedToUserId: task.reviewer_id,
+          actorName: displayName(user),
         });
       } else {
         // No reviewer → assignee self-closes.
@@ -236,6 +241,7 @@ export default function Tasks() {
         alertType: TASK_ALERT_TYPES.REWORK,
         severity: "warning",
         assignedToUserId: task.assigned_to,
+        actorName: displayName(user),
       });
     },
     onSuccess: () => {
