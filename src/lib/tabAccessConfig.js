@@ -2,6 +2,13 @@
 export const AVAILABLE_TABS = [
   "Workforce",
   "Billing",
+  // Bank Activity + Setup were previously ungrantable (they had route entries in
+  // permissions.TAB_ACCESS_PATHS but no AVAILABLE_TABS entry, so the grant UI
+  // never surfaced them). Exposed here so they can be granted DELIBERATELY, the
+  // same way every other finance group is — nav visibility is default-deny, so
+  // adding them here does NOT grant anyone access; it only makes a grant possible.
+  "Bank Activity",
+  "Setup",
   "Finance",
   "Compliance",
   "Communications",
@@ -17,6 +24,8 @@ export const AVAILABLE_TABS = [
 export const TAB_DESCRIPTIONS = {
   "Workforce": "Staff directory, scheduling, time tracking, payroll",
   "Billing": "Billing profiles, invoices, transactions, rates",
+  "Bank Activity": "Bank import, expense coding, deposit matching, reconciliation, journal entries",
+  "Setup": "Bank accounts, card holders, expense categories, vendors",
   "Finance": "Bank accounts, reconciliation, GL coding, reports",
   "Compliance": "LIC-602, wrap packets, assessments, documentation",
   "Communications": "Conversations, contacts, IVR, call recordings",
@@ -29,13 +38,13 @@ export const TAB_DESCRIPTIONS = {
   "System Settings": "Users, roles, integrations, settings",
 };
 
-// ── Granular child access (Facilities & Workforce only) ──────────────────────
+// ── Granular child access (Facilities, Workforce, Bank Activity, Setup) ──────
 // Groups listed here support per-child grants; all other groups remain
 // all-or-nothing. The union of a group's child `paths` MUST equal that group's
 // TAB_ACCESS_PATHS entry in permissions.js — and to guarantee they can't drift,
 // permissions.js DERIVES the group's path list from this registry (via the
-// flattened child paths) for these two groups. `paths` may include :param route
-// patterns (e.g. "/staff/:id").
+// flattened child paths) for every group listed here. `paths` may include
+// :param route patterns (e.g. "/staff/:id").
 //
 // TOKEN MODEL (stored in user_profile.tab_access, JSONB array of strings):
 //   • A bare group string ("Facilities" / "Workforce") = ALL children of the
@@ -66,6 +75,35 @@ export const TAB_CHILDREN = {
     // section, gated STRICTLY by the pay-rate tier (canViewPayRates / PAYROLL_PATHS
     // in permissions.js). A Workforce tab grant must NOT open them — pay data is
     // role-locked, not obtainable via a Workforce grant.
+  ],
+  // The child `paths` unions below reproduce EXACTLY the former hardcoded
+  // TAB_ACCESS_PATHS["Bank Activity"] / ["Setup"] lists (now derived from here),
+  // so exposing these groups as grantable changes no route access — only who can
+  // be granted them, and how granularly. Two Bank Activity routes have no nav
+  // item of their own (/finance-reconciliation, /finance/recurring); they are
+  // folded into the reconciliation and journal-entries children respectively so
+  // the union stays complete.
+  "Bank Activity": [
+    { key: "overview",               label: "Overview",               paths: ["/bank-activity"] },
+    { key: "bank-import",            label: "Import Bank CSV",        paths: ["/bank-import"] },
+    { key: "expense-coding",         label: "Expense Coding",         paths: ["/expense-coding"] },
+    { key: "deposit-matching",       label: "Deposit Matching",       paths: ["/deposit-matching"] },
+    { key: "receipts-review",        label: "Receipts Review",        paths: ["/receipts-review"] },
+    { key: "reconciliation",         label: "Reconciliation",         paths: ["/transaction-reconciliation", "/finance-reconciliation"] },
+    { key: "check-register",         label: "Check Register",         paths: ["/check-register"] },
+    { key: "payee-matching",         label: "Payee Matching",         paths: ["/payee-matching"] },
+    { key: "intercompany-transfers", label: "Intercompany Transfers", paths: ["/intercompany-transfers"] },
+    { key: "coded-transactions",     label: "Coded Transactions",     paths: ["/coded-transactions"] },
+    { key: "journal-entries",        label: "Journal Entries",        paths: ["/finance-gl", "/finance/recurring"] },
+  ],
+  Setup: [
+    { key: "bank-accounts",      label: "Bank Accounts",      paths: ["/bank-accounts"] },
+    { key: "bank-connections",   label: "Bank Connections",   paths: ["/bank-connections"] },
+    { key: "cardholders",        label: "Card Holders",       paths: ["/cardholders"] },
+    { key: "expense-categories", label: "Expense Categories", paths: ["/expense-categories"] },
+    { key: "vendor-rules",       label: "Vendor Rules",       paths: ["/vendor-rules"] },
+    { key: "vendors",            label: "Vendors",            paths: ["/vendors"] },
+    { key: "bulk-vendor-setup",  label: "Bulk Vendor Setup",  paths: ["/bulk-vendor-setup"] },
   ],
 };
 
