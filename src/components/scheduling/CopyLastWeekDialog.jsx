@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -57,6 +58,7 @@ export default function CopyLastWeekDialog({
   period,
   homes = [],
   llcOptions = [],
+  staffById = {},
   caps = { canManage: false },
   onDone,
 }) {
@@ -66,6 +68,10 @@ export default function CopyLastWeekDialog({
   const [homeId, setHomeId] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null); // { copied, skipped, found } | null
+  // Approved-PTO conflicts surfaced before commit; the copy writes nothing until
+  // the scheduler supplies a single override reason for all of them.
+  const [conflicts, setConflicts] = useState(null); // array | null
+  const [overrideReason, setOverrideReason] = useState("");
 
   // Target = the pay period on the board; source = the period immediately before
   // it, shifted forward by the period's own length. period_end is inclusive, so
@@ -98,49 +104,81 @@ export default function CopyLastWeekDialog({
   const reset = () => {
     setResult(null);
     setBusy(false);
+    setConflicts(null);
+    setOverrideReason("");
   };
 
+  const scopeLabel =
+    scope === "board"
+      ? "the whole board"
+      : scope === "llc"
+      ? "the selected LLC"
+      // Never echo an llc_id or a legal entity name on this screen — the LLC
+      // branch stays generic; homes are named by their (hash-stripped) name.
+      : (homes.find((h) => h.id === homeId)?.name || "the selected home");
+
+  // Finish a copy that actually wrote rows: toast, refresh, clear conflicts.
+  const finish = async (r, overrodeCount) => {
+    setResult(r);
+    setConflicts(null);
+    const found = r.found ?? r.copied + r.skipped;
+    toast({
+      title: found === 0 ? "Nothing to copy" : "Copy complete",
+      description:
+        `${r.copied} shift${r.copied === 1 ? "" : "s"} copied, ` +
+        `${r.skipped} skipped (already scheduled), ` +
+        `${found} source shift${found === 1 ? "" : "s"} found — ${scopeLabel}` +
+        (overrodeCount ? ` · ${overrodeCount} scheduled over approved PTO.` : "."),
+    });
+    if (onDone) await onDone();
+  };
+
+  // First pass: no override reason. If any planned shift lands on approved PTO,
+  // copyWeekScoped writes NOTHING and returns the conflict list to confirm.
   const run = async () => {
     if (!windows || !scopeReady || busy) return;
     setBusy(true);
     setResult(null);
+    setConflicts(null);
     try {
       const r = await copyWeekScoped(
-        windows.sourceStart,
-        windows.sourceEnd,
-        windows.targetStart,
-        windows.targetEnd,
+        windows.sourceStart, windows.sourceEnd, windows.targetStart, windows.targetEnd,
         facilityIds,
       );
-      setResult(r);
-      const found = r.found ?? r.copied + r.skipped;
-      // Never echo an llc_id or a legal entity name on this screen — the LLC
-      // branch stays generic; homes are named by their (hash-stripped) home name.
-      const scopeLabel =
-        scope === "board"
-          ? "the whole board"
-          : scope === "llc"
-          ? "the selected LLC"
-          : (homes.find((h) => h.id === homeId)?.name || "the selected home");
-      toast({
-        title: found === 0 ? "Nothing to copy" : "Copy complete",
-        description:
-          `${r.copied} shift${r.copied === 1 ? "" : "s"} copied, ` +
-          `${r.skipped} skipped (already scheduled), ` +
-          `${found} source shift${found === 1 ? "" : "s"} found — ${scopeLabel}.`,
-      });
-      if (onDone) await onDone();
+      if (r.needsOverride) { setConflicts(r.conflicts || []); return; }
+      await finish(r, 0);
     } catch (err) {
       console.error("[Scheduling] copy last week failed:", err);
-      toast({
-        variant: "destructive",
-        title: "Copy failed",
-        description: err?.message || err?.details || String(err),
-      });
+      toast({ variant: "destructive", title: "Copy failed", description: err?.message || err?.details || String(err) });
     } finally {
       setBusy(false);
     }
   };
+
+  // Second pass: commit everything, stamping "PTO OVERRIDE: <reason>" on the
+  // conflicting rows.
+  const runWithOverride = async () => {
+    if (busy || !windows) return;
+    if (!overrideReason.trim()) {
+      toast({ variant: "destructive", title: "Reason required", description: "A reason is required to schedule over approved time off." });
+      return;
+    }
+    setBusy(true);
+    try {
+      const r = await copyWeekScoped(
+        windows.sourceStart, windows.sourceEnd, windows.targetStart, windows.targetEnd,
+        facilityIds, { overrideReason: overrideReason.trim() },
+      );
+      await finish(r, (conflicts || []).length);
+    } catch (err) {
+      console.error("[Scheduling] copy last week (override) failed:", err);
+      toast({ variant: "destructive", title: "Copy failed", description: err?.message || err?.details || String(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const staffName = (c) => (c.staff_id && staffById[c.staff_id]?.name) || c.source_name || "Caregiver";
 
   return (
     <Dialog
@@ -213,6 +251,34 @@ export default function CopyLastWeekDialog({
           )}
         </div>
 
+        {conflicts && !result && (
+          <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 p-3 text-sm">
+            <div className="font-semibold text-amber-900 dark:text-amber-200 mb-1">
+              {conflicts.length} shift{conflicts.length === 1 ? "" : "s"} would land on approved time off
+            </div>
+            <p className="text-xs text-amber-800 dark:text-amber-300 mb-2">
+              Nothing has been copied yet. Review the conflicts, then add a reason to schedule over them (or cancel).
+            </p>
+            <div className="max-h-40 overflow-y-auto rounded border border-amber-200 dark:border-amber-900 divide-y divide-amber-100 dark:divide-amber-950 bg-white/60 dark:bg-transparent mb-2">
+              {conflicts.map((c, i) => (
+                <div key={i} className="flex items-center justify-between gap-2 px-2 py-1 text-xs">
+                  <span className="font-medium">{staffName(c)}</span>
+                  <span className="text-muted-foreground text-right">{fmt(c.service_date)}{c.reason ? ` · ${c.reason}` : ""}</span>
+                </div>
+              ))}
+            </div>
+            <Label className="text-xs">Override reason (required)</Label>
+            <Textarea
+              rows={2}
+              value={overrideReason}
+              onChange={(e) => setOverrideReason(e.target.value)}
+              placeholder="e.g. Coverage emergency — no other caregiver available"
+              disabled={busy}
+            />
+            <p className="text-[11px] text-muted-foreground mt-1">Saved as “PTO OVERRIDE: …” on each conflicting shift.</p>
+          </div>
+        )}
+
         {result && (() => {
           const found = result.found ?? result.copied + result.skipped;
           const nothing = found === 0;
@@ -244,10 +310,21 @@ export default function CopyLastWeekDialog({
           <Button variant="outline" onClick={() => { onOpenChange(false); reset(); }} disabled={busy}>
             {result ? "Close" : "Cancel"}
           </Button>
-          <Button onClick={run} disabled={!caps.canManage || !scopeReady || busy || !windows}>
-            {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            {result ? "Copy again" : "Copy last period → this period"}
-          </Button>
+          {conflicts && !result ? (
+            <Button
+              className="bg-amber-600 hover:bg-amber-700 text-white"
+              onClick={runWithOverride}
+              disabled={!caps.canManage || busy || !overrideReason.trim()}
+            >
+              {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Copy anyway (override PTO)
+            </Button>
+          ) : (
+            <Button onClick={run} disabled={!caps.canManage || !scopeReady || busy || !windows}>
+              {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              {result ? "Copy again" : "Copy last period → this period"}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

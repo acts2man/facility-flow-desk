@@ -6,7 +6,7 @@ import { laTimestamp, shiftDateDays } from "@/lib/schedulerV7Data";
 // gte/lte(service_date) window filter (that's how getPeriodAssignments scopes
 // source vs target), and inserts are captured so we can assert exactly what the
 // copy planned. No network, no live data.
-const store = { rows: [], inserts: [] };
+const store = { rows: [], inserts: [], timeOff: [] };
 
 function makeQuery() {
   const q = { _gte: null, _lte: null };
@@ -24,15 +24,32 @@ function makeQuery() {
   return q;
 }
 
+// time_off reads terminate on `.or(...)` (never `.range`) and return the
+// approved-PTO rows staged in store.timeOff for the test.
+function makeTimeOffQuery() {
+  const q = {};
+  q.select = () => q;
+  q.eq = () => q;
+  q.gte = () => q;
+  q.lte = () => q;
+  q.or = () => Promise.resolve({ data: store.timeOff, error: null });
+  return q;
+}
+
 vi.mock("@/lib/supabaseClient", () => ({
   supabase: {
-    from: () => ({
-      select: (...a) => makeQuery().select(...a),
-      insert: (row) => {
-        store.inserts.push(row);
-        return Promise.resolve({ data: null, error: null });
-      },
-    }),
+    from: (table) => {
+      if (table === "time_off") {
+        return { select: (...a) => makeTimeOffQuery().select(...a) };
+      }
+      return {
+        select: (...a) => makeQuery().select(...a),
+        insert: (row) => {
+          store.inserts.push(row);
+          return Promise.resolve({ data: null, error: null });
+        },
+      };
+    },
   },
 }));
 
@@ -67,6 +84,7 @@ const TARGET_END = "2026-08-07";
 beforeEach(() => {
   store.rows = [];
   store.inserts = [];
+  store.timeOff = [];
 });
 
 describe("copyWeekScoped — copy last period into the (empty) next period", () => {
@@ -80,7 +98,7 @@ describe("copyWeekScoped — copy last period into the (empty) next period", () 
 
     const r = await copyWeekScoped(SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, [LS2]);
 
-    expect(r).toEqual({ copied: 3, skipped: 0, found: 3 });
+    expect(r).toMatchObject({ copied: 3, skipped: 0, found: 3, needsOverride: false });
     expect(store.inserts).toHaveLength(3);
 
     // 7/11 lands on 7/25 (+14), and the times are the SOURCE times shifted +14
@@ -108,7 +126,7 @@ describe("copyWeekScoped — copy last period into the (empty) next period", () 
 
     const r = await copyWeekScoped(SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, [LS2]);
 
-    expect(r).toEqual({ copied: 0, skipped: 3, found: 3 });
+    expect(r).toMatchObject({ copied: 0, skipped: 3, found: 3, needsOverride: false });
     expect(store.inserts).toHaveLength(0);
   });
 
@@ -128,7 +146,32 @@ describe("copyWeekScoped — copy last period into the (empty) next period", () 
   it("reports found=0 when nothing was scheduled last period (honest empty outcome)", async () => {
     store.rows = [];
     const r = await copyWeekScoped(SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, [LS2]);
-    expect(r).toEqual({ copied: 0, skipped: 0, found: 0 });
+    expect(r).toMatchObject({ copied: 0, skipped: 0, found: 0 });
+  });
+
+  it("approved PTO blocks the copy until an override reason is given, then stamps the note", async () => {
+    // s1's 7/11 shift copies to 7/25 — where s1 has APPROVED time off.
+    store.rows = [src("2026-07-11", "s1", 7, 1, 6), src("2026-07-18", "s2", 7, 1, 6)];
+    store.timeOff = [
+      { id: "t1", staff_id: "s1", starts_on: "2026-07-24", ends_on: "2026-07-27", reason: "Vacation" },
+    ];
+
+    // First pass: no override reason → NOTHING is written, conflict reported.
+    const blocked = await copyWeekScoped(SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, [LS2]);
+    expect(blocked.needsOverride).toBe(true);
+    expect(blocked.copied).toBe(0);
+    expect(store.inserts).toHaveLength(0);
+    expect(blocked.conflicts).toHaveLength(1);
+    expect(blocked.conflicts[0]).toMatchObject({ staff_id: "s1", service_date: "2026-07-25", reason: "Vacation" });
+
+    // Second pass: override reason supplied → everything writes; the conflicting
+    // row carries the "PTO OVERRIDE: …" marker, the clean row does not.
+    const done = await copyWeekScoped(SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, [LS2], { overrideReason: "Coverage emergency" });
+    expect(done).toMatchObject({ copied: 2, needsOverride: false });
+    const s1Row = store.inserts.find((r) => r.service_date === "2026-07-25");
+    const s2Row = store.inserts.find((r) => r.service_date === "2026-08-01");
+    expect(s1Row.note).toBe("PTO OVERRIDE: Coverage emergency");
+    expect(s2Row.note).toBeUndefined();
   });
 
   it("scope filter limits the copy to the chosen home", async () => {
