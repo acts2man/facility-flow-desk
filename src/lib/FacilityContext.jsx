@@ -5,6 +5,7 @@ import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { useFacilityAccess } from "@/lib/facilityAccess";
 import { CARE_HOME_ROLES } from "@/lib/navConfig";
+import { isCareHomeFacility } from "@/lib/myHomesNav";
 
 // ─── Active-facility switcher context ────────────────────────────────────────
 //
@@ -35,12 +36,16 @@ export function isActiveFacility(f) {
 }
 
 // Resolve the visible home set from the raw facility list + the user's access
-// scope. null scope → all active facilities; array scope → only those ids.
+// scope. My Homes lists CARE HOMES ONLY, so bed-lease facilities are excluded
+// up front (isCareHomeFacility) regardless of scope — the sidebar, mobile
+// drawer, and dashboard card all inherit this from here. null scope → all active
+// care homes; array scope → only the scoped care homes.
 export function resolveMyFacilities(facilities, allowedFacilityIds) {
   if (!Array.isArray(facilities)) return [];
-  if (allowedFacilityIds == null) return facilities.filter(isActiveFacility);
+  const careHomes = facilities.filter(isCareHomeFacility);
+  if (allowedFacilityIds == null) return careHomes.filter(isActiveFacility);
   const set = allowedFacilityIds instanceof Set ? allowedFacilityIds : new Set(allowedFacilityIds);
-  return facilities.filter((f) => set.has(f.id));
+  return careHomes.filter((f) => set.has(f.id));
 }
 
 // Choose the initial active facility id. URL wins over stored; both must be in

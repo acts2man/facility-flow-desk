@@ -86,6 +86,30 @@ describe("resolveMyFacilities — home set from access scope", () => {
   });
 });
 
+describe("resolveMyFacilities — CARE HOMES ONLY (bed_lease excluded)", () => {
+  // All three active facility_type values in the system.
+  const TYPED = [
+    { id: "m1", name: "Main One",   status: "active", facility_type: "main" },
+    { id: "bl1", name: "Bed Lease", status: "active", facility_type: "bed_lease" },
+    { id: "rb1", name: "Room & Board", status: "active", facility_type: "room_and_board" },
+  ];
+
+  it("null scope → only main + room_and_board (bed_lease dropped, room_and_board kept)", () => {
+    const result = resolveMyFacilities(TYPED, null);
+    expect(result.map((f) => f.id)).toEqual(["m1", "rb1"]);
+  });
+
+  it("array scope → bed_lease excluded even when its id is in the allowed set", () => {
+    const result = resolveMyFacilities(TYPED, ["m1", "bl1", "rb1"]);
+    expect(result.map((f) => f.id)).toEqual(["m1", "rb1"]);
+  });
+
+  it("a facility with no facility_type is treated as a care home (kept)", () => {
+    const result = resolveMyFacilities([{ id: "x", status: "active" }], null);
+    expect(result.map((f) => f.id)).toEqual(["x"]);
+  });
+});
+
 describe("pickInitialFacilityId — seeding (never auto-picks facilities[0])", () => {
   const allowed = new Set(["f1", "f2", "f4"]);
 
@@ -129,6 +153,21 @@ describe("evictActiveFacilityId — drop a now-invalid selection", () => {
 
   it("null active id stays null", () => {
     expect(evictActiveFacilityId(null, ["f1"])).toBe(null);
+  });
+
+  it("evicts a bed_lease id now that My Homes lists care homes only", () => {
+    // The provider derives its allowed set from resolveMyFacilities, which now
+    // excludes bed_lease. A stored/URL bed_lease id therefore falls outside the
+    // set and must be cleared; a care-home id in the set survives.
+    const TYPED = [
+      { id: "m1", status: "active", facility_type: "main" },
+      { id: "bl1", status: "active", facility_type: "bed_lease" },
+      { id: "rb1", status: "active", facility_type: "room_and_board" },
+    ];
+    const allowedIds = resolveMyFacilities(TYPED, null).map((f) => f.id); // ["m1","rb1"]
+    expect(evictActiveFacilityId("bl1", allowedIds)).toBe(null);
+    expect(evictActiveFacilityId("m1", allowedIds)).toBe("m1");
+    expect(evictActiveFacilityId("rb1", allowedIds)).toBe("rb1");
   });
 });
 
