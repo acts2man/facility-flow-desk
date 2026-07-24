@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import PageHeader from "@/components/PageHeader";
 import MyHomesCard from "@/components/dashboard/MyHomesCard";
+import TaskDashboardCards from "@/components/dashboard/TaskDashboardCards";
 import { useFacilityAccess, filterByFacility } from "@/lib/facilityAccess";
 
 function StatCard({ icon: Icon, label, value, sub, accent }) {
@@ -113,6 +114,8 @@ export default function HomeDirectorDashboard({ user }) {
         title="Director Overview"
         description={`${myFacilities.length} facilit${myFacilities.length !== 1 ? "ies" : "y"} under your supervision`}
       />
+
+      <TaskDashboardCards />
 
       {/* Summary */}
       <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">System Summary</h2>

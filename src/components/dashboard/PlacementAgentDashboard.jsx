@@ -8,6 +8,7 @@ import {
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import PageHeader from "@/components/PageHeader";
+import TaskDashboardCards from "@/components/dashboard/TaskDashboardCards";
 import { useAuth } from "@/lib/AuthContext";
 
 function StatCard({ icon: Icon, label, value, sub, accent }) {
@@ -67,6 +68,8 @@ export default function PlacementAgentDashboard({ user }) {
   return (
     <div>
       <PageHeader title="Placement Dashboard" description="Leads, pipeline, assessments, and facility matching" />
+
+      <TaskDashboardCards />
 
       <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">Pipeline Overview</h2>
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-8">
