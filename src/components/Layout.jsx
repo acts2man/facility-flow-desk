@@ -24,6 +24,7 @@ import UserProfileModal from "@/components/UserProfileModal";
 import AlertBadge from "@/components/AlertBadge";
 import DeliveryQueueBadge from "@/components/DeliveryQueueBadge";
 import TasksNavBadge from "@/components/TasksNavBadge";
+import AttendanceAlertsBadge from "@/components/AttendanceAlertsBadge";
 import ViewAsPicker from "@/components/ViewAsPicker";
 import ImpersonationRouteLogger from "@/components/ImpersonationRouteLogger";
 import GlobalSearchBar from "@/components/search/GlobalSearchBar";
@@ -195,6 +196,11 @@ function NavItem({ item, onNavigate, iconOnly = false }) {
             <TasksNavBadge />
           </span>
         )}
+        {item.attendanceBadge && (
+          <span style={{ position: "absolute", top: 3, right: 3 }}>
+            <AttendanceAlertsBadge />
+          </span>
+        )}
       </Link>
     );
   }
@@ -227,6 +233,7 @@ function NavItem({ item, onNavigate, iconOnly = false }) {
       {item.supportBadge && <SupportAdminNavBadge />}
       {item.deliveryBadge && <DeliveryQueueBadge deliveryStatus={item.deliveryBadge} />}
       {item.tasksBadge && <TasksNavBadge />}
+      {item.attendanceBadge && <AttendanceAlertsBadge />}
     </Link>
   );
 }
