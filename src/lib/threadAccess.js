@@ -15,6 +15,63 @@ export function isSupervisorAccess(functionalRole, platformRole) {
   return SUPERVISOR_FUNCTIONAL_ROLES.has(functionalRole);
 }
 
+// Team inbox key for the per-LLC "timesheet"/workforce inboxes. These are the
+// ONLY per-entity team inboxes: rows with inbox_type='team',
+// department_key='workforce', department_inbox_id=<LLC code> (e.g. 'LLC-0002').
+// Every other team inbox (billing, placement, …) has department_inbox_id null.
+export const WORKFORCE_DEPARTMENT_KEY = "workforce";
+
+// Sentinel returned by getWorkforceInboxScope: "every LLC inbox".
+export const WORKFORCE_ALL_LLCS = "__all__";
+
+// ── Workforce / LLC inbox class ──────────────────────────────────────────────
+// Roles that may see the workforce/LLC inbox class (department_key='workforce')
+// WITHOUT being full supervisors — deliberately NOT the supervisor set, so this
+// grants ONLY the LLC inboxes and never billing/placement/etc. Both roles below
+// are unscoped today (not in FACILITY_SCOPED_ROLES), so each sees ALL LLC
+// inboxes:
+//   • home_director   — home directors oversee facilities across LLCs.
+//   • compliance_manager — the "Team Lead" seat (display-only relabel).
+// Adding a role to the supervisor set would expose every department inbox; this
+// list is the narrow, explicit alternative.
+const WORKFORCE_INBOX_ROLES = new Set(["home_director", "compliance_manager"]);
+
+/**
+ * The LLC/workforce inbox scope for a NON-supervisor user:
+ *   • WORKFORCE_ALL_LLCS — sees every LLC inbox (the unscoped roles above).
+ *   • a Set of LLC codes — sees only those inboxes (reserved for a future
+ *       facility-scoped role that derives its LLC set from its facilities;
+ *       filterThreadsByAccess / the query layer already handle a Set by
+ *       matching thread.department_inbox_id).
+ *   • null — no special grant (falls back to normal department membership, so a
+ *       user with 'workforce' in their departments array is unaffected).
+ * Supervisors are intentionally not handled here — they already see everything.
+ */
+export function getWorkforceInboxScope(functionalRole) {
+  if (WORKFORCE_INBOX_ROLES.has(functionalRole)) return WORKFORCE_ALL_LLCS;
+  return null;
+}
+
+/**
+ * Whether the user should be offered the LLC/workforce inboxes in the
+ * Communications UI (supervisors, the workforce-inbox roles, or anyone whose
+ * departments already include 'workforce'). Used to surface the inbox list.
+ */
+export function canSeeWorkforceInboxes(functionalRole, platformRole, user) {
+  if (isSupervisorAccess(functionalRole, platformRole)) return true;
+  if (getWorkforceInboxScope(functionalRole) !== null) return true;
+  return getUserDepartments(user).includes(WORKFORCE_DEPARTMENT_KEY);
+}
+
+// Whether a single workforce thread is visible under a resolved scope
+// (WORKFORCE_ALL_LLCS or a Set of LLC codes). Kept here so the query layer and
+// the client safety net apply identical logic.
+function workforceThreadInScope(thread, scope) {
+  if (scope === WORKFORCE_ALL_LLCS) return true;
+  if (scope instanceof Set) return !!thread.department_inbox_id && scope.has(thread.department_inbox_id);
+  return false;
+}
+
 /**
  * Returns the canonical list of departments a user belongs to.
  * Source of truth is `user.departments` (array). Falls back to the legacy
@@ -103,8 +160,17 @@ export function filterThreadsByAccess(threads, user, functionalRole) {
     if (t.inbox_type === "personal") {
       return t.assigned_to === user?.id || t.assigned_to === user?.email;
     }
-    // Team inbox: any of the user's assigned departments.
+    // Team inbox.
     if (t.inbox_type === "team") {
+      // Workforce/LLC inbox class: granted to the workforce-inbox roles
+      // (home_director, compliance_manager) on top of their normal department
+      // scope, WITHOUT exposing any other department inbox. A user whose
+      // departments already include 'workforce' still matches via the
+      // department check below, so this is purely additive.
+      if (t.department_key === WORKFORCE_DEPARTMENT_KEY) {
+        const scope = getWorkforceInboxScope(functionalRole);
+        if (scope !== null && workforceThreadInScope(t, scope)) return true;
+      }
       return userDepts.size > 0 && userDepts.has(t.department_key);
     }
     return false;

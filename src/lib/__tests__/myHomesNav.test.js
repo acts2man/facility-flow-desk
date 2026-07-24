@@ -75,13 +75,17 @@ describe("isCareHomeFacility — bed_lease exclusion", () => {
   });
 });
 
-describe("canSeeMyHomes — role gate (home_admin / home_director only)", () => {
+describe("canSeeMyHomes — role gate (home_admin / home_director / compliance_manager)", () => {
   it("renders the switcher for home_admin", () => {
     expect(canSeeMyHomes("home_admin")).toBe(true);
   });
 
   it("renders the switcher for home_director", () => {
     expect(canSeeMyHomes("home_director")).toBe(true);
+  });
+
+  it("renders the switcher for compliance_manager (the 'Team Lead' seat)", () => {
+    expect(canSeeMyHomes("compliance_manager")).toBe(true);
   });
 
   it("does NOT render for app_manager (unrestricted → would otherwise get all homes)", () => {
@@ -99,8 +103,8 @@ describe("canSeeMyHomes — role gate (home_admin / home_director only)", () => 
     expect(canSeeMyHomes("accounting_manager")).toBe(false);
   });
 
-  it("MY_HOMES_ROLES is exactly {home_admin, home_director}", () => {
-    expect([...MY_HOMES_ROLES].sort()).toEqual(["home_admin", "home_director"]);
+  it("MY_HOMES_ROLES is exactly {home_admin, home_director, compliance_manager}", () => {
+    expect([...MY_HOMES_ROLES].sort()).toEqual(["compliance_manager", "home_admin", "home_director"]);
   });
 });
 

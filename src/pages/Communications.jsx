@@ -11,7 +11,7 @@ import NewDirectMessageModal from "@/components/communications/NewDirectMessageM
 import ComposeEmailModal from "@/components/communications/ComposeEmailModal";
 import SignatureEditorModal from "@/components/communications/SignatureEditorModal";
 import ContactsTab from "@/components/communications/ContactsTab";
-import { isSupervisorAccess, filterThreadsByAccess, isInternalParticipant, getUserDepartments } from "@/lib/threadAccess";
+import { isSupervisorAccess, filterThreadsByAccess, isInternalParticipant, getUserDepartments, getWorkforceInboxScope, canSeeWorkforceInboxes } from "@/lib/threadAccess";
 import FolderRail from "@/components/communications/workspace/FolderRail";
 import ReadingPaneActionBar from "@/components/communications/workspace/ReadingPaneActionBar";
 import ResizeHandle from "@/components/communications/workspace/ResizeHandle";
@@ -64,10 +64,11 @@ export default function Communications() {
   const [selectedLlcId, setSelectedLlcId] = useState(null);
 
   // LLC "timesheet" inboxes. Only surfaced to users who can access workforce
-  // threads (supervisors, or anyone whose departments include "workforce") —
-  // the threads themselves are already access-gated, this just keeps the
-  // section out of the sidebar for everyone else.
-  const canSeeLlcInboxes = isSupervisor || userDepartments.includes(WORKFORCE_DEPARTMENT_KEY);
+  // threads: supervisors, the workforce-inbox roles (home_director,
+  // compliance_manager — see threadAccess.getWorkforceInboxScope), or anyone
+  // whose departments include "workforce". The threads themselves are already
+  // access-gated; this just keeps the section out of the sidebar for everyone else.
+  const canSeeLlcInboxes = canSeeWorkforceInboxes(functionalRole, user?.role, user);
   const { data: llcSendersRaw = [] } = useLlcSenders(!!user && canSeeLlcInboxes);
   const llcSenders = canSeeLlcInboxes ? llcSendersRaw : [];
 
@@ -308,6 +309,26 @@ export default function Communications() {
     [internalThreadsRaw, user]
   );
 
+  // Workforce/LLC inbox class for the workforce-inbox roles (home_director,
+  // compliance_manager). These roles are unscoped, so this fetches ALL workforce
+  // team threads (every LLC). Skipped when the user is a supervisor (covered by
+  // the all-threads query) or already has "workforce" in their departments
+  // (covered by teamThreads) — dedup below handles any overlap regardless.
+  // filterThreadsByAccess re-applies the same rule as the safety net.
+  const { data: workforceThreads = [], isLoading: loadingWorkforce } = useQuery({
+    queryKey: ["comm-threads-workforce"],
+    queryFn: () => base44.entities.CommunicationThread.filter(
+      { inbox_type: "team", department_key: WORKFORCE_DEPARTMENT_KEY },
+      "-last_message_at", 300
+    ),
+    enabled:
+      !!user &&
+      !isSupervisor &&
+      getWorkforceInboxScope(functionalRole) !== null &&
+      !userDepartments.includes(WORKFORCE_DEPARTMENT_KEY),
+    refetchInterval: 20000,
+  });
+
   const { data: supervisorThreads = [], isLoading: loadingSupervisor } = useQuery({
     queryKey: ["comm-threads-main", "all"],
     queryFn: () => base44.entities.CommunicationThread.filter({}, "-last_message_at", 500),
@@ -330,14 +351,14 @@ export default function Communications() {
   // Merge and deduplicate; apply safety-net filter
   const allThreadsRaw = isSupervisor
     ? supervisorThreads
-    : [...personalThreads, ...teamThreads, ...internalThreads].filter(
+    : [...personalThreads, ...teamThreads, ...workforceThreads, ...internalThreads].filter(
         (t, i, arr) => arr.findIndex(x => x.id === t.id) === i
       );
 
   // Always run results through filterThreadsByAccess so a misconfigured query
   // can never leak threads from another department to a non-supervisor user.
   const allThreads = filterThreadsByAccess(allThreadsRaw, user, functionalRole);
-  const isLoading = isSupervisor ? loadingSupervisor : (loadingPersonal || loadingTeam || loadingInternal);
+  const isLoading = isSupervisor ? loadingSupervisor : (loadingPersonal || loadingTeam || loadingWorkforce || loadingInternal);
 
   // Derive threads for the center panel based on selected view / inbox mode.
   // Trash/Junk are cross-folder views; every normal folder hides both

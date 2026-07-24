@@ -12,12 +12,17 @@ export const MY_HOMES_LABEL = "My Homes";
 
 // Functional roles that get the "My Homes" switcher. Single source of truth for
 // the desktop sidebar (Layout.jsx), the mobile drawer (MobileDrawer.jsx), and
-// the dashboard card (MyHomesCard.jsx). Deliberately role-gated: unrestricted
-// back-office roles (app_manager, executive_director, …) resolve
-// allowedFacilityIds === null and would otherwise get an all-homes (~47-item)
-// group. Inside this gate the group is still purely scope-driven (no tab_access
-// dependency), so a newly provisioned home_admin sees their homes immediately.
-export const MY_HOMES_ROLES = new Set(["home_admin", "home_director"]);
+// the dashboard card (MyHomesCard.jsx). Deliberately role-gated: most
+// unrestricted back-office roles (app_manager, executive_director, …) resolve
+// allowedFacilityIds === null and would otherwise get an all-homes group. Inside
+// this gate the group is still purely scope-driven (no tab_access dependency),
+// so a newly provisioned home_admin sees their homes immediately.
+//
+// compliance_manager is the functional-role key for the "Team Lead" seat (a
+// display-only relabel — see ROLE_LABELS in permissions.js). It is unscoped
+// (not in FACILITY_SCOPED_ROLES), so it also resolves allowedFacilityIds ===
+// null → all active care homes (bed_lease already excluded by resolveMyFacilities).
+export const MY_HOMES_ROLES = new Set(["home_admin", "home_director", "compliance_manager"]);
 
 // Threshold above which the My Homes group shows a search/filter input. A
 // home_director can supervise ~47 homes; an unfiltered list that long is
