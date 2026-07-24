@@ -61,6 +61,7 @@ export const TAB_CHILDREN = {
     { key: "pto-balances",          label: "PTO Balances",          paths: ["/pto-balances"] },
     { key: "training",              label: "Training",              paths: ["/training-dashboard"] },
     { key: "attendance-exceptions", label: "Attendance Exceptions", paths: ["/attendance-exceptions"] },
+    { key: "attendance-alerts",     label: "Attendance Alerts",     paths: ["/attendance-alerts"] },
     // NOTE: Payroll Dashboard, Disbursement Export, Payout Preview, and
     // Contractors are NO LONGER Workforce children. They live in the Payroll
     // section, gated STRICTLY by the pay-rate tier (canViewPayRates / PAYROLL_PATHS
