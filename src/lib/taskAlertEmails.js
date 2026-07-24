@@ -32,7 +32,16 @@ const ALERT = {
   REWORK: "task_rework",
   REVIEW_PENDING: "task_review_pending",
   OVERDUE: "task_overdue",
+  COMMENT: "task_comment",
 };
+
+// Trim a comment body to a sane length for the email preview so a long update
+// doesn't bloat the message (the full text always lives on the task timeline).
+function previewBody(body) {
+  const s = String(body ?? "").trim();
+  if (!s) return "(no message)";
+  return s.length > 600 ? `${s.slice(0, 600)}…` : s;
+}
 
 // Verified sending identity on the sacseniorcarecrm.com domain (same domain the
 // department senders use). Sandbox redirect still applies on top of this.
@@ -80,7 +89,7 @@ function fmtDateTime(iso) {
  * lines } where `lines` is an array of paragraph strings. Deliberately plain —
  * no marketing styling, no logo, no priority in the subject.
  */
-function buildEmail(alertType, { task, recipient, actorName }) {
+function buildEmail(alertType, { task, recipient, actorName, commentBody }) {
   const title = task.title || "Task";
   const first = firstNameOf(recipient);
   const doneWhen = task.acceptance_criteria?.trim() || "(no acceptance criteria specified)";
@@ -89,6 +98,17 @@ function buildEmail(alertType, { task, recipient, actorName }) {
   const actor = actorName || "A teammate";
 
   switch (alertType) {
+    case ALERT.COMMENT:
+      return {
+        subject: `New update on: ${title}`,
+        lines: [
+          `Hi ${first},`,
+          `${actor} posted an update on a task you're on.`,
+          `Task: ${title}`,
+          `${actor}: ${previewBody(commentBody)}`,
+          `Open the thread here: ${link}`,
+        ],
+      };
     case ALERT.ASSIGNED:
       return {
         subject: `New task: ${title} — due ${due}`,
@@ -196,8 +216,9 @@ async function getOrCreateTaskThread(base44, task) {
  * @param opts.alertType  one of TASK_ALERT_TYPES
  * @param opts.recipientUserId  user_profile.id of the person to email
  * @param opts.actorName  display name of who performed the action (optional)
+ * @param opts.commentBody  the comment text, for ALERT.COMMENT only (optional)
  */
-export async function sendTaskAlertEmail(base44, { task, alertType, recipientUserId, actorName }) {
+export async function sendTaskAlertEmail(base44, { task, alertType, recipientUserId, actorName, commentBody }) {
   try {
     if (!task?.id || !recipientUserId) return;
 
@@ -212,7 +233,7 @@ export async function sendTaskAlertEmail(base44, { task, alertType, recipientUse
     const to = recipient?.email?.trim();
     if (!to) return; // no email on file → skip silently (in-app alert still stands)
 
-    const built = buildEmail(alertType, { task, recipient, actorName });
+    const built = buildEmail(alertType, { task, recipient, actorName, commentBody });
     if (!built) return;
 
     // Attach to the hidden per-task thread so the send is logged like other mail.

@@ -24,6 +24,11 @@ export const TASK_ALERT_TYPES = {
   REWORK: "task_rework",
   REVIEW_PENDING: "task_review_pending",
   OVERDUE: "task_overdue",
+  // New-comment notification to the OTHER parties on a task. Unlike the alerts
+  // above (one per task, each targeting a single role), a comment alert is
+  // per-recipient — see notifyTaskComment in src/lib/taskComments.js — so its
+  // context_key includes the recipient id.
+  COMMENT: "task_comment",
   // Created server-side by the task-reminder-sweep edge function. Listed here so
   // the on-submit/approve resolve logic can clear them; the frontend never
   // creates these itself.
