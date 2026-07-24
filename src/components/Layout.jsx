@@ -23,6 +23,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import UserProfileModal from "@/components/UserProfileModal";
 import AlertBadge from "@/components/AlertBadge";
 import DeliveryQueueBadge from "@/components/DeliveryQueueBadge";
+import TasksNavBadge from "@/components/TasksNavBadge";
 import ViewAsPicker from "@/components/ViewAsPicker";
 import ImpersonationRouteLogger from "@/components/ImpersonationRouteLogger";
 import GlobalSearchBar from "@/components/search/GlobalSearchBar";
@@ -189,6 +190,11 @@ function NavItem({ item, onNavigate, iconOnly = false }) {
             <SupportAdminNavBadge />
           </span>
         )}
+        {item.tasksBadge && (
+          <span style={{ position: "absolute", top: 3, right: 3 }}>
+            <TasksNavBadge />
+          </span>
+        )}
       </Link>
     );
   }
@@ -220,6 +226,7 @@ function NavItem({ item, onNavigate, iconOnly = false }) {
       {item.supportBadge && <SupportNavBadge />}
       {item.supportBadge && <SupportAdminNavBadge />}
       {item.deliveryBadge && <DeliveryQueueBadge deliveryStatus={item.deliveryBadge} />}
+      {item.tasksBadge && <TasksNavBadge />}
     </Link>
   );
 }

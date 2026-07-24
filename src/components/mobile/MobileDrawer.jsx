@@ -5,6 +5,7 @@ import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import AlertBadge from "@/components/AlertBadge";
 import DeliveryQueueBadge from "@/components/DeliveryQueueBadge";
+import TasksNavBadge from "@/components/TasksNavBadge";
 import { SupportNavBadge } from "@/components/support/SupportNotificationsProvider";
 import { SupportAdminNavBadge } from "@/components/support/SupportAdminNotificationsProvider";
 import { base44 } from "@/api/base44Client";
@@ -435,6 +436,7 @@ function DrawerNavItem({ item, active, onNavigate }) {
       {item.supportBadge ? <SupportNavBadge /> : null}
       {item.supportBadge ? <SupportAdminNavBadge /> : null}
       {item.deliveryBadge ? <DeliveryQueueBadge deliveryStatus={item.deliveryBadge} /> : null}
+      {item.tasksBadge ? <TasksNavBadge /> : null}
       <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/60 shrink-0" />
     </Link>
   );

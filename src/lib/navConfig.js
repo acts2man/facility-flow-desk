@@ -39,7 +39,7 @@ export const ALL_NAV_ITEMS = [
   // Tasks — general-purpose task module. Ungrouped (top-level, like Dashboard /
   // Team Hub / Help & Support); visible to every authenticated role via the
   // universal /tasks grant in permissions.canAccess (no role gating in v1).
-  { group: null, label: "Tasks", path: "/tasks", icon: ClipboardCheck },
+  { group: null, label: "Tasks", path: "/tasks", icon: ClipboardCheck, tasksBadge: true },
 
   { group: "Alerts", label: "All Alerts", path: "/alerts", icon: Bell, badge: "all" },
   { group: "Alerts", label: "Billing Alerts", path: "/alerts?category=billing", icon: AlertTriangle, badge: "billing" },
