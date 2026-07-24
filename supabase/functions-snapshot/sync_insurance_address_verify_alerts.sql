@@ -19,7 +19,7 @@ begin
       where 'medi_cal_addr_' || ip.id::text = sa.context_key
         and ip.policy_name ilike '%medi-cal%'
         and ip.insurance_expiration_date is not null
-        and (ip.insurance_expiration_date - current_date) between 0 and 90
+        and (ip.insurance_expiration_date - (now() at time zone 'America/Los_Angeles')::date) between 0 and 90
         and not (ip.address_verified_at is not null
                  and ip.address_verified_at::date >= (ip.insurance_expiration_date - 90))
     );
@@ -40,13 +40,13 @@ begin
            'Verify Medi-Cal mailing address — ' ||
              trim(coalesce(res.first_name,'') || ' ' || coalesce(res.last_name,'')) title,
            'Medi-Cal (' || ip.policy_name || ') renews ' || ip.insurance_expiration_date::text ||
-             ' (' || (ip.insurance_expiration_date - current_date)::text ||
+             ' (' || (ip.insurance_expiration_date - (now() at time zone 'America/Los_Angeles')::date)::text ||
              ' days). Confirm the resident''s mailing address on file with Medi-Cal is correct so the renewal packet is not mailed to the wrong address.' description
     from public.insurance_policy ip
     join public.resident res on res.id = ip.resident_id
     where ip.policy_name ilike '%medi-cal%'
       and ip.insurance_expiration_date is not null
-      and (ip.insurance_expiration_date - current_date) between 0 and 90
+      and (ip.insurance_expiration_date - (now() at time zone 'America/Los_Angeles')::date) between 0 and 90
       and not (ip.address_verified_at is not null
                and ip.address_verified_at::date >= (ip.insurance_expiration_date - 90))
   ) s
@@ -74,13 +74,13 @@ begin
            'Verify Medi-Cal mailing address — ' ||
              trim(coalesce(res.first_name,'') || ' ' || coalesce(res.last_name,'')) title,
            'Medi-Cal (' || ip.policy_name || ') renews ' || ip.insurance_expiration_date::text ||
-             ' (' || (ip.insurance_expiration_date - current_date)::text ||
+             ' (' || (ip.insurance_expiration_date - (now() at time zone 'America/Los_Angeles')::date)::text ||
              ' days). Confirm the resident''s mailing address on file with Medi-Cal is correct so the renewal packet is not mailed to the wrong address.' description
     from public.insurance_policy ip
     join public.resident res on res.id = ip.resident_id
     where ip.policy_name ilike '%medi-cal%'
       and ip.insurance_expiration_date is not null
-      and (ip.insurance_expiration_date - current_date) between 0 and 90
+      and (ip.insurance_expiration_date - (now() at time zone 'America/Los_Angeles')::date) between 0 and 90
       and not (ip.address_verified_at is not null
                and ip.address_verified_at::date >= (ip.insurance_expiration_date - 90))
   ) s

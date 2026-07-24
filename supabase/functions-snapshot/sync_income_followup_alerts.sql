@@ -15,7 +15,7 @@ begin
       where 'income_followup_'||r.id = sa.context_key
         and r.income_setup_status = 'submitted_to_payee'
         and r.income_followup_date is not null
-        and r.income_followup_date < current_date
+        and r.income_followup_date < (now() at time zone 'America/Los_Angeles')::date
     );
   get diagnostics n = row_count; res_count := n;
 
@@ -35,7 +35,7 @@ begin
   from public.resident r
   where r.income_setup_status = 'submitted_to_payee'
     and r.income_followup_date is not null
-    and r.income_followup_date < current_date
+    and r.income_followup_date < (now() at time zone 'America/Los_Angeles')::date
     and not exists (select 1 from public.system_alert sa
                     where sa.context_key = 'income_followup_'||r.id
                       and sa.alert_domain = 'compliance' and sa.resolved_at is null);
