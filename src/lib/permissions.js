@@ -168,7 +168,7 @@ export const ROLE_NAV_ACCESS = {
   // (AuthContext LEGACY_ROLE_ALIASES), so the effective role that reaches
   // canAccess is always home_director. This entry is a defensive fallback for
   // any un-normalized value; kept in sync with home_director below.
-  care_home_director: ["/", "/training-dashboard", "/attendance-alerts"],
+  care_home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health"],
 
   home_admin: ["/"],
   // Home Directors manage their own staff's training. Training is a Workforce
@@ -177,7 +177,9 @@ export const ROLE_NAV_ACCESS = {
   // /attendance-alerts surfaces the workforce attendance alerts assigned to
   // home_director (no-show / absent / late), scoped to their own homes. This is
   // operational (not pay) data, so it is intentionally NOT payroll-gated.
-  home_director: ["/", "/training-dashboard", "/attendance-alerts"],
+  // /staff-data-health surfaces contact/pay-SETUP completeness (Set/MISSING
+  // only — never a pay amount, so it is safe for this non-pay-rate role).
+  home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health"],
 
   // Full access — null means unrestricted
   executive_director: null,
