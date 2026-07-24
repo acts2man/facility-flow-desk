@@ -1,5 +1,5 @@
 import React from "react";
-import { SEVERITY, ISSUE_TYPES } from "@/lib/schedulingIssues";
+import { SEVERITY, ISSUE_TYPES, ISSUE_EXPLAIN } from "@/lib/schedulingIssues";
 
 // Compact, colour-coded issue banner that sits between the toolbar and the grid.
 // It surfaces the per-issue-type counts for the current pay period as clickable
@@ -23,18 +23,21 @@ const TONE_PILL = {
   amber: "bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300",
   blue: "bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300",
   slate: "bg-slate-200 text-slate-700 dark:bg-slate-500/25 dark:text-slate-200",
+  purple: "bg-purple-100 text-purple-700 dark:bg-purple-500/15 dark:text-purple-300",
 };
 const TONE_DOT = {
   red: "bg-red-500",
   amber: "bg-amber-500",
   blue: "bg-sky-500",
   slate: "bg-slate-400",
+  purple: "bg-purple-500",
 };
 const TONE_RING = {
   red: "ring-red-400 dark:ring-red-400/60",
   amber: "ring-amber-400 dark:ring-amber-400/60",
   blue: "ring-sky-400 dark:ring-sky-400/60",
   slate: "ring-slate-400 dark:ring-slate-400/60",
+  purple: "ring-purple-400 dark:ring-purple-400/60",
 };
 
 // Ordered list of the issue types, following the registry's own display order
@@ -60,7 +63,9 @@ export default function IssueBanner({ counts = {}, activeType, onFilterType }) {
             type="button"
             onClick={() => onFilterType?.(meta.type)}
             aria-pressed={isActive}
-            title="Filter the board to this problem"
+            // BUILD 6 — hover explains what each flag means (e.g. Long stretch =
+            // "Scheduled 14 or more days in a row without a day off").
+            title={`${ISSUE_EXPLAIN[meta.type] || meta.label} — click to filter the board to it`}
             className={[
               "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-shadow",
               TONE_PILL[tone],

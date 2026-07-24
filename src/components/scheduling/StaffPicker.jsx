@@ -62,33 +62,45 @@ export default function StaffPicker({
                 </CommandItem>
               </CommandGroup>
             )}
-            <CommandGroup heading="Active staff">
-              {staffList.map((s) => (
-                <CommandItem
-                  key={s.id}
-                  // include aka + role in the searchable value string
-                  value={`${s.name} ${s.aka?.join(" ") || ""} ${s.role || ""} ${s.id}`}
-                  onSelect={() => {
-                    onSelect(s);
-                    setOpen(false);
-                  }}
-                >
-                  <Check
-                    className={`mr-2 h-4 w-4 ${s.id === value ? "opacity-100" : "opacity-0"}`}
-                  />
-                  <div className="flex flex-col">
-                    <span>{s.name}</span>
-                    {s.aka?.length > 0 && (
-                      <span className="text-xs text-muted-foreground">
-                        aka {s.aka.join(", ")}
+            <CommandGroup heading="Staff">
+              {staffList.map((s) => {
+                // BUILD 7 — inactive staff remain selectable (they can still be
+                // scheduled) but are clearly flagged red with an "inactive" tag.
+                const inactive = !!(s.status && s.status !== "active");
+                return (
+                  <CommandItem
+                    key={s.id}
+                    // include aka + role + status in the searchable value string
+                    value={`${s.name} ${s.aka?.join(" ") || ""} ${s.role || ""} ${inactive ? "inactive" : ""} ${s.id}`}
+                    onSelect={() => {
+                      onSelect(s);
+                      setOpen(false);
+                    }}
+                  >
+                    <Check
+                      className={`mr-2 h-4 w-4 ${s.id === value ? "opacity-100" : "opacity-0"}`}
+                    />
+                    <div className="flex flex-col">
+                      <span className={inactive ? "flex items-center gap-1 text-red-600 dark:text-red-400" : ""}>
+                        {s.name}
+                        {inactive && (
+                          <span className="rounded bg-red-600 px-1 py-0.5 text-[9px] font-semibold uppercase leading-none text-white">
+                            inactive
+                          </span>
+                        )}
                       </span>
+                      {s.aka?.length > 0 && (
+                        <span className="text-xs text-muted-foreground">
+                          aka {s.aka.join(", ")}
+                        </span>
+                      )}
+                    </div>
+                    {s.role && (
+                      <span className="ml-auto text-xs text-muted-foreground">{s.role}</span>
                     )}
-                  </div>
-                  {s.role && (
-                    <span className="ml-auto text-xs text-muted-foreground">{s.role}</span>
-                  )}
-                </CommandItem>
-              ))}
+                  </CommandItem>
+                );
+              })}
             </CommandGroup>
           </CommandList>
         </Command>

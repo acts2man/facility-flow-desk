@@ -1,20 +1,15 @@
 import React, { useState } from "react";
-import { Check, Lock, StickyNote, MessageSquare, X } from "lucide-react";
-import { getStaffColor } from "@/lib/staffColor";
+import { Check, Lock, StickyNote, MessageSquare, X, Split } from "lucide-react";
 import { topSeverity } from "@/lib/schedulingIssues";
 
-// Severity → colour tokens for the at-a-glance issue markers (BUILD 3).
+// Severity → colour token for the at-a-glance chip dot. The dot is the ONLY
+// per-caregiver colour on a chip (BUILD 3); the chip body itself stays neutral.
 const SEV_DOT = {
   blocking: "bg-red-500",
   payroll: "bg-amber-500",
   coverage: "bg-sky-500",
   advisory: "bg-slate-400",
-};
-const SEV_CELL_BORDER = {
-  blocking: "border-l-2 border-l-red-500",
-  payroll: "border-l-2 border-l-amber-500",
-  coverage: "border-l-2 border-l-sky-400",
-  advisory: "border-l-2 border-l-slate-300",
+  info: "bg-purple-500",
 };
 
 // Stable id so the Needs-attention panel can scrollIntoView + flash a cell.
@@ -44,10 +39,12 @@ function chipTitle(row, staffById, chipEntries, dayCount) {
   return parts.join("\n");
 }
 
-function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggable, onChipClick, onChipRemove, onDragStartRow }) {
+function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggable, noTimesheet, onChipClick, onChipRemove, onDragStartRow }) {
   const confirmed = !!row.confirmed_at;
-  const linked = !!row.staff_id;
-  const color = getStaffColor(row.staff_id);
+  const staff = row.staff_id ? staffById[row.staff_id] : null;
+  // BUILD 7 — a linked caregiver whose directory record is inactive reads red
+  // with an explicit "inactive" tag, on the chip as well as in the drag list.
+  const inactive = !!(staff && staff.status && staff.status !== "active");
   const canRemove = !!onChipRemove && draggable;
   const sev = topSeverity(chipEntries);
   const overworked = typeof dayCount === "number" && dayCount >= 12;
@@ -59,25 +56,22 @@ function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggabl
       draggable={draggable}
       onDragStart={draggable ? (e) => onDragStartRow(e, row) : undefined}
       onClick={onChipClick ? (e) => { e.stopPropagation(); onChipClick(row); } : undefined}
-      // Linked caregivers: the WHOLE chip carries their identity — a soft tint
-      // fill plus a matching left border. Text stays on the theme foreground
-      // colour, so it reads in both light and dark mode. Unlinked rows keep the
-      // neutral confirmed/issue/muted backgrounds below.
-      style={linked ? { backgroundColor: color.tint, borderLeft: `3px solid ${color.border}` } : undefined}
+      // BUILD 3 — chips carry NO caregiver identity colour. They return to the
+      // neutral default (white/muted); the confirmed state is the only body tint,
+      // and severity is shown by the dot alone. Inactive staff are the one
+      // exception (red), because that is a hard scheduling error, not identity.
       className={[
-        "group/chip flex items-center gap-1 rounded px-1.5 py-1 text-[11px] leading-tight",
+        "group/chip flex items-center gap-1 rounded border px-1.5 py-1 text-[11px] leading-tight",
         draggable ? "cursor-grab active:cursor-grabbing" : onChipClick ? "cursor-pointer" : "",
         highlighted ? "ring-2 ring-primary ring-offset-1" : "",
-        linked
-          ? "text-foreground"
+        inactive
+          ? "border-red-300 bg-red-50 text-red-700 dark:border-red-500/40 dark:bg-red-500/10 dark:text-red-300"
           : confirmed
-            ? "bg-emerald-50 text-emerald-800"
-            : sev
-              ? "bg-red-50/40 text-foreground"
-              : "bg-muted text-foreground",
+            ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200"
+            : "border-border bg-card text-foreground",
       ].join(" ")}
     >
-      {confirmed && <Check className="h-3 w-3 shrink-0 text-emerald-600" />}
+      {confirmed && !inactive && <Check className="h-3 w-3 shrink-0 text-emerald-600" />}
       {sev && (
         <span
           className={["h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white", SEV_DOT[sev]].join(" ")}
@@ -86,9 +80,26 @@ function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggabl
         />
       )}
       <span className="truncate">{staffLabel(row, staffById)}</span>
+      {inactive && (
+        <span className="shrink-0 rounded bg-red-600 px-1 py-0.5 text-[9px] font-semibold uppercase leading-none text-white">
+          inactive
+        </span>
+      )}
       <span className="ml-auto flex items-center gap-0.5 text-muted-foreground">
         {typeof dayCount === "number" && (
           <span className={["tabular-nums", overworked ? "font-semibold text-amber-600" : ""].join(" ")}>{dayCount}d</span>
+        )}
+        {chipEntries && chipEntries.some((e) => e.type === "split_shift") && (
+          <Split className="h-3 w-3 text-purple-600" />
+        )}
+        {noTimesheet && (
+          <span
+            title="No timesheet issued for this shift"
+            aria-label="No timesheet issued"
+            className="shrink-0 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-semibold uppercase leading-none text-amber-700 dark:bg-amber-500/20 dark:text-amber-300"
+          >
+            no ts
+          </span>
         )}
         {row.note && <StickyNote className="h-3 w-3" />}
         {row.lead_note && <MessageSquare className="h-3 w-3 text-sky-600" />}
@@ -142,6 +153,7 @@ export default function ScheduleGrid({
   dayCountByStaff,
   copiedCellKey,
   conflictCellKeys,
+  noTimesheetIds,
 }) {
   const [dropKey, setDropKey] = useState(null); // "facilityId|iso" being hovered
   const cellKey = (facilityId, iso) => `${facilityId}|${iso}`;
@@ -208,8 +220,10 @@ export default function ScheduleGrid({
                 const k = cellKey(home.id, d.iso);
                 const rows = cellIndex[k] || [];
                 const entries = entriesFor(k);
-                const cellSev = topSeverity(entries);
                 const uncovered = rows.length === 0 && entries && entries.some((e) => e.type === "uncovered");
+                // BUILD 3 — a split shift is the ONE thing that tints a whole
+                // tile, and it is purple. No other tile carries a fill colour.
+                const isSplit = entries && entries.some((e) => e.type === "split_shift");
                 const dropActive = canManage && dropKey === k;
                 const isToday = todayISO && d.iso === todayISO;
                 const weekStart = c > 0 && c % 7 === 0;
@@ -227,8 +241,11 @@ export default function ScheduleGrid({
                     className={[
                       "border-b border-border p-1 align-top",
                       weekStart ? "border-l-2 border-l-border" : "",
-                      cellSev ? SEV_CELL_BORDER[cellSev] : "",
-                      isToday ? "bg-primary/5" : d.weekend ? "bg-muted/40" : "",
+                      // Split shift = the only coloured tile (purple). It wins over
+                      // the neutral today/weekend shading below.
+                      isSplit
+                        ? "bg-purple-100 dark:bg-purple-500/15"
+                        : isToday ? "bg-primary/5" : d.weekend ? "bg-muted/40" : "",
                       muted && !conflict ? "opacity-30" : "",
                       onCellClick ? "cursor-pointer hover:bg-accent/50" : "",
                       dropActive ? "outline outline-2 outline-primary/60" : "",
@@ -257,6 +274,7 @@ export default function ScheduleGrid({
                           const chipEntries = entries ? entries.filter((e) => e.staffId && e.staffId === row.staff_id) : null;
                           const highlighted = highlightStaffIds && row.staff_id ? highlightStaffIds.has(row.staff_id) : false;
                           const dayCount = dayCountByStaff && row.staff_id ? dayCountByStaff[row.staff_id] : undefined;
+                          const noTimesheet = noTimesheetIds ? noTimesheetIds.has(row.id) : false;
                           return (
                             <SlotChip
                               key={row.id}
@@ -265,6 +283,7 @@ export default function ScheduleGrid({
                               chipEntries={chipEntries}
                               dayCount={dayCount}
                               highlighted={highlighted}
+                              noTimesheet={noTimesheet}
                               draggable={canManage && !row.locked}
                               onChipClick={onChipClick}
                               onChipRemove={canManage ? onChipRemove : undefined}

@@ -190,7 +190,58 @@ describe('helpers', () => {
   });
 
   it('every ISSUE_TYPES entry has a known severity', () => {
-    for (const t of Object.values(ISSUE_TYPES)) expect(['blocking', 'payroll', 'coverage', 'advisory']).toContain(t.severity);
+    for (const t of Object.values(ISSUE_TYPES)) expect(['blocking', 'payroll', 'coverage', 'advisory', 'info']).toContain(t.severity);
+  });
+});
+
+describe('detectIssues — split shift (BUILD 2)', () => {
+  it('linked split does NOT count as double-booked and gets a split_shift issue', () => {
+    const days = range('2026-07-11', 1);
+    const assignments = [
+      asg('f1', '2026-07-11', 's1', { split_group_id: 'g1', is_pay_home: true }),
+      asg('f2', '2026-07-11', 's1', { split_group_id: 'g1', is_pay_home: false }),
+    ];
+    const staffById = { s1: { id: 's1', name: 'Seru', status: 'active', email: 's@x.com' } };
+    const { issues, cellIssues, summary } = detectIssues({
+      assignments, staffById, facById: FAC, homes: HOMES, days, staffWithPayRate: new Set(['s1']),
+    });
+    expect(issues.filter((i) => i.type === 'double_booked')).toHaveLength(0);
+    const split = issues.filter((i) => i.type === 'split_shift');
+    expect(split).toHaveLength(1);
+    expect(split[0].cells).toHaveLength(2);
+    // The pay home is named explicitly (Alpha = f1, is_pay_home).
+    expect(split[0].detail).toMatch(/Alpha/);
+    // Both cells carry the informational split entry.
+    expect(cellIssues.get(cellKey('f1', '2026-07-11')).some((e) => e.type === 'split_shift')).toBe(true);
+    expect(cellIssues.get(cellKey('f2', '2026-07-11')).some((e) => e.type === 'split_shift')).toBe(true);
+    // A split is not a "problem": it drops out of the issues count.
+    expect(summary.issuesCount).toBe(0);
+    expect(summary.splitCount).toBe(1);
+  });
+
+  it('two homes NOT linked as a split still flag as double-booked', () => {
+    const days = range('2026-07-11', 1);
+    const assignments = [asg('f1', '2026-07-11', 's1'), asg('f2', '2026-07-11', 's1')];
+    const staffById = { s1: { id: 's1', name: 'Seru', status: 'active', email: 's@x.com' } };
+    const { issues } = detectIssues({
+      assignments, staffById, facById: FAC, homes: HOMES, days, staffWithPayRate: new Set(['s1']),
+    });
+    expect(issues.filter((i) => i.type === 'double_booked')).toHaveLength(1);
+    expect(issues.filter((i) => i.type === 'split_shift')).toHaveLength(0);
+  });
+
+  it('partial link (only one row marked) is treated as a real double-booking', () => {
+    const days = range('2026-07-11', 1);
+    const assignments = [
+      asg('f1', '2026-07-11', 's1', { split_group_id: 'g1', is_pay_home: true }),
+      asg('f2', '2026-07-11', 's1'), // NOT linked
+    ];
+    const staffById = { s1: { id: 's1', name: 'Seru', status: 'active', email: 's@x.com' } };
+    const { issues } = detectIssues({
+      assignments, staffById, facById: FAC, homes: HOMES, days, staffWithPayRate: new Set(['s1']),
+    });
+    expect(issues.filter((i) => i.type === 'double_booked')).toHaveLength(1);
+    expect(issues.filter((i) => i.type === 'split_shift')).toHaveLength(0);
   });
 });
 
