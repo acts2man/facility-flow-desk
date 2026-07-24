@@ -19,7 +19,6 @@ import {
   MailCheck, Loader2, Ban, FileDown, ExternalLink,
 } from 'lucide-react';
 import * as api from '@/lib/timesheetsData';
-import MyTimeOffPanel from '@/components/timeoff/MyTimeOffPanel';
 
 const STATUS_FILTERS = [
   { value: 'all', label: 'All statuses' },
@@ -956,9 +955,6 @@ export default function Timesheets() {
           <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${statusTone}`}>{periodStatus.charAt(0).toUpperCase() + periodStatus.slice(1)}</span>
         </div>
       )}
-
-      {/* My time off — caregiver self-service request + status of own requests */}
-      <MyTimeOffPanel />
 
       {/* Summary tiles */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
