@@ -168,13 +168,16 @@ export const ROLE_NAV_ACCESS = {
   // (AuthContext LEGACY_ROLE_ALIASES), so the effective role that reaches
   // canAccess is always home_director. This entry is a defensive fallback for
   // any un-normalized value; kept in sync with home_director below.
-  care_home_director: ["/", "/training-dashboard"],
+  care_home_director: ["/", "/training-dashboard", "/attendance-alerts"],
 
   home_admin: ["/"],
   // Home Directors manage their own staff's training. Training is a Workforce
   // page (compliance/training hours), gated by the standard route ACL — NOT
   // pay data (canViewPayRates is unchanged; no payroll access granted).
-  home_director: ["/", "/training-dashboard"],
+  // /attendance-alerts surfaces the workforce attendance alerts assigned to
+  // home_director (no-show / absent / late), scoped to their own homes. This is
+  // operational (not pay) data, so it is intentionally NOT payroll-gated.
+  home_director: ["/", "/training-dashboard", "/attendance-alerts"],
 
   // Full access — null means unrestricted
   executive_director: null,

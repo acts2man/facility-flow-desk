@@ -75,6 +75,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Workforce", label: "PTO Balances",          path: "/pto-balances",                   icon: Clock },
   { group: "Workforce", label: "Training",              path: "/training-dashboard",             icon: Award },
   { group: "Workforce", label: "Attendance Exceptions", path: "/attendance-exceptions",          icon: AlertTriangle },
+  { group: "Workforce", label: "Attendance Alerts",     path: "/attendance-alerts",              icon: Bell, attendanceBadge: true },
 
   // ── Payroll (pay-rate tier only — gated by canViewPayRates / PAYROLL_PATHS) ──
   // Moved out of Workforce so pay data is a distinct, role-locked section.
