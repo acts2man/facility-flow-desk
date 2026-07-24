@@ -587,6 +587,11 @@ function hmMinutes(hhmm) {
   return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
 }
 
+// A caregiver needs at least this many minutes to travel between two homes, so
+// the arrival at the second home must be at least this far after the departure
+// from the first. (Mirrors MIN_TRAVEL_MINUTES in SplitShiftDialog — keep in step.)
+const MIN_TRAVEL_MINUTES = 15;
+
 // A Supabase error that means the split columns aren't in the table yet.
 function isMissingSplitColumn(err) {
   const code = err?.code;
@@ -629,18 +634,29 @@ export async function getPeriodSplitMeta(startISO, endISO) {
 //   serviceDate      — the shared service_date (YYYY-MM-DD)
 //   leaveTime        — 'HH:MM' they leave the pay home  → pay row shift_end
 //   arriveTime       — 'HH:MM' they reach the 2nd home  → move row shift_start
-// BUILD 4 integrity: arriveTime must be AT OR AFTER leaveTime — a person cannot
-// be in two homes at once. Overlap throws SPLIT_TIME_OVERLAP and writes nothing.
+// BUILD 4 integrity: arriveTime must be at least MIN_TRAVEL_MINUTES after
+// leaveTime — a person cannot be in two homes at once, and needs time to travel
+// between them. An arrival earlier than the departure throws SPLIT_TIME_OVERLAP;
+// an arrival less than the travel gap after it throws SPLIT_TRAVEL_GAP. Either
+// writes nothing.
 export async function markDayAsSplit({ payAssignmentId, moveAssignmentId, serviceDate, leaveTime, arriveTime, moveShiftEnd }) {
   if (!payAssignmentId || !moveAssignmentId || payAssignmentId === moveAssignmentId) {
     throw new Error('A split needs two distinct assignments (a start home and a second home).');
   }
   if (!leaveTime || !arriveTime) throw new Error('Enter both the leave time and the arrival time.');
-  if (hmMinutes(arriveTime) < hmMinutes(leaveTime)) {
+  const travelGap = hmMinutes(arriveTime) - hmMinutes(leaveTime);
+  if (travelGap < 0) {
     const err = new Error(
       `Times overlap: they arrive at the second home (${arriveTime}) before they leave the first (${leaveTime}). A caregiver can’t be in two homes at once.`,
     );
     err.code = 'SPLIT_TIME_OVERLAP';
+    throw err;
+  }
+  if (travelGap < MIN_TRAVEL_MINUTES) {
+    const err = new Error(
+      'They need time to travel between homes — the arrival must be at least 15 minutes after they leave.',
+    );
+    err.code = 'SPLIT_TRAVEL_GAP';
     throw err;
   }
 
