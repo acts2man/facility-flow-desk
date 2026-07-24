@@ -30,18 +30,19 @@ export const MY_HOMES_ROLES = new Set(["home_admin", "home_director", "complianc
 // and MyHomesCard.jsx (kept alongside MY_HOMES_ROLES on purpose).
 export const MY_HOMES_SEARCH_THRESHOLD = 8;
 
-// My Homes lists CARE HOMES ONLY. Bed-lease facilities (facility_type
-// 'bed_lease') are a separate leasing product, not an operational care home, so
-// they are excluded. We EXCLUDE by type rather than include only 'main' — that
-// keeps the single active 'room_and_board' home (and any future care-home type)
-// visible instead of silently dropping it. Applied once in
-// FacilityContext.resolveMyFacilities so the sidebar, mobile drawer, and
-// dashboard card all inherit it.
-export const MY_HOMES_EXCLUDED_FACILITY_TYPES = new Set(["bed_lease"]);
+// My Homes lists CARE HOMES ONLY — facility_type === 'main'. This is a POSITIVE
+// allow-list, matching the "Care Homes" tab in Facilities.jsx (which tests
+// facility_type === 'main'), so the sidebar switcher and that page can never
+// drift apart. Both bed_lease (a separate leasing product) and room_and_board
+// (which the Facilities page already shows in NEITHER tab) are excluded.
+// A facility with no facility_type is NOT a care home under this definition.
+// Applied once in FacilityContext.resolveMyFacilities so the sidebar, mobile
+// drawer, and dashboard card all inherit it, and reused by Facilities.jsx.
+export const CARE_HOME_FACILITY_TYPES = new Set(["main"]);
 
-// Whether a facility belongs in the My Homes list (a care home, not a bed lease).
+// Whether a facility belongs in the My Homes list (an operational care home).
 export function isCareHomeFacility(f) {
-  return !MY_HOMES_EXCLUDED_FACILITY_TYPES.has(f?.facility_type);
+  return CARE_HOME_FACILITY_TYPES.has(f?.facility_type);
 }
 
 // Whether the current user's (impersonation-aware) functional role gets the
