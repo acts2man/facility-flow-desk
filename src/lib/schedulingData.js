@@ -61,6 +61,20 @@ const ASSIGNMENT_ACK_COLS = [
 const ASSIGNMENT_MOVE_COLS = [
   'facility_id', 'service_date', 'slot', 'shift_start', 'shift_end',
 ];
+// Split-shift columns (BUILD 1). These are NOT yet on schedule_assignment — the
+// PR reports the one-time additive migration and this UI degrades gracefully
+// until it is applied (reads return empty, writes surface a clear message). When
+// the migration lands, splits light up with no further code change.
+//   split_group_id uuid  — links the caregiver's two rows for one split day
+//                          (NULL = a normal, single-home day).
+//   is_pay_home    bool   — TRUE on the START home row (the 07:00 clock); this is
+//                          the home whose LLC pays the single daily rate. Stored
+//                          explicitly, never inferred from row ordering.
+// Leave/arrive times reuse the existing shift_end (leave the pay home) and
+// shift_start (arrive at the second home) instants — no new time columns needed.
+const ASSIGNMENT_SPLIT_COLS = [
+  'split_group_id', 'is_pay_home', 'shift_start', 'shift_end',
+];
 function pick(obj, allow) {
   const out = {};
   for (const k of allow) if (obj[k] !== undefined) out[k] = obj[k];
@@ -549,6 +563,197 @@ export async function moveAssignment(row, { facility_id, service_date, slot }) {
     .select()
     .single();
   if (error) throw error;
+  return data;
+}
+
+// ── Split shifts (BUILD 1 / 2 / 4) ──────────────────────────────────────────
+// A split day = one caregiver covering two homes on one date. The two
+// schedule_assignment rows (one per home) are LINKED by a shared split_group_id;
+// the START/pay home carries is_pay_home=true. Reads and writes here are
+// enhancement-only: they never break the board if the columns are not present.
+
+// Build a Pacific wall-clock timestamp for `HH:MM` on `dateISO`. Reuses the
+// vetted laTimestamp (hour, DST-safe) and adds the minutes on top — the UTC
+// offset is constant within an hour, so this is exact for daytime split times.
+function laTimeStampHM(dateISO, hhmm) {
+  const [h, m] = String(hhmm || '').split(':').map((n) => parseInt(n, 10));
+  const base = laTimestamp(dateISO, Number.isFinite(h) ? h : 7);
+  return new Date(new Date(base).getTime() + (Number.isFinite(m) ? m : 0) * 60000).toISOString();
+}
+
+// Minutes-since-midnight for an 'HH:MM' string (for the overlap check).
+function hmMinutes(hhmm) {
+  const [h, m] = String(hhmm || '').split(':').map((n) => parseInt(n, 10));
+  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+}
+
+// A Supabase error that means the split columns aren't in the table yet.
+function isMissingSplitColumn(err) {
+  const code = err?.code;
+  const msg = `${err?.message || ''} ${err?.details || ''}`.toLowerCase();
+  return code === '42703' || code === 'PGRST204' ||
+    (msg.includes('split_group_id') || msg.includes('is_pay_home')) &&
+    (msg.includes('does not exist') || msg.includes('column') || msg.includes('schema cache'));
+}
+function splitColumnsError() {
+  const err = new Error(
+    'Split shifts need a one-time database update (columns split_group_id and is_pay_home on schedule_assignment). See the PR notes — nothing was changed.',
+  );
+  err.code = 'SPLIT_COLUMNS_MISSING';
+  return err;
+}
+
+// Read split metadata for the visible range. Best-effort: if the columns don't
+// exist yet, returns [] and the board simply shows no splits. Only returns rows
+// that ARE part of a split (split_group_id not null).
+export async function getPeriodSplitMeta(startISO, endISO) {
+  try {
+    const { data, error } = await supabase
+      .from('schedule_assignment')
+      .select('id,split_group_id,is_pay_home')
+      .gte('service_date', startISO)
+      .lte('service_date', endISO)
+      .not('split_group_id', 'is', null);
+    if (error) throw error;
+    return data || [];
+  } catch (err) {
+    if (isMissingSplitColumn(err)) return []; // migration not applied — degrade
+    console.error('[Scheduling] split meta read failed:', err);
+    return [];
+  }
+}
+
+// Mark a caregiver's day as a split across two homes.
+//   payAssignmentId  — the START / PAY home row (the 07:00 clock)
+//   moveAssignmentId — the SECOND home row (covered later the same day)
+//   serviceDate      — the shared service_date (YYYY-MM-DD)
+//   leaveTime        — 'HH:MM' they leave the pay home  → pay row shift_end
+//   arriveTime       — 'HH:MM' they reach the 2nd home  → move row shift_start
+// BUILD 4 integrity: arriveTime must be AT OR AFTER leaveTime — a person cannot
+// be in two homes at once. Overlap throws SPLIT_TIME_OVERLAP and writes nothing.
+export async function markDayAsSplit({ payAssignmentId, moveAssignmentId, serviceDate, leaveTime, arriveTime, moveShiftEnd }) {
+  if (!payAssignmentId || !moveAssignmentId || payAssignmentId === moveAssignmentId) {
+    throw new Error('A split needs two distinct assignments (a start home and a second home).');
+  }
+  if (!leaveTime || !arriveTime) throw new Error('Enter both the leave time and the arrival time.');
+  if (hmMinutes(arriveTime) < hmMinutes(leaveTime)) {
+    const err = new Error(
+      `Times overlap: they arrive at the second home (${arriveTime}) before they leave the first (${leaveTime}). A caregiver can’t be in two homes at once.`,
+    );
+    err.code = 'SPLIT_TIME_OVERLAP';
+    throw err;
+  }
+
+  const splitGroupId = (typeof crypto !== 'undefined' && crypto.randomUUID)
+    ? crypto.randomUUID()
+    : `${payAssignmentId}-${moveAssignmentId}`;
+
+  const leaveTs = laTimeStampHM(serviceDate, leaveTime);
+  const arriveTs = laTimeStampHM(serviceDate, arriveTime);
+  // The move row must satisfy shift_end > shift_start. Keep its EXISTING end when
+  // that is already after the new arrival (don't needlessly reshape the shift);
+  // otherwise run it to the documented overnight boundary (next-day 06:59 PT) so
+  // the constraint always holds.
+  let moveEnd;
+  if (moveShiftEnd && new Date(moveShiftEnd).getTime() > new Date(arriveTs).getTime()) {
+    moveEnd = moveShiftEnd;
+  } else {
+    const nextDay = shiftDateDays(serviceDate, 1);
+    moveEnd = laTimeStampHM(nextDay, '06:59');
+  }
+
+  const payPayload = pick({ split_group_id: splitGroupId, is_pay_home: true, shift_end: leaveTs }, ASSIGNMENT_SPLIT_COLS);
+  const movePayload = pick({ split_group_id: splitGroupId, is_pay_home: false, shift_start: arriveTs, shift_end: moveEnd }, ASSIGNMENT_SPLIT_COLS);
+
+  try {
+    const payR = await supabase.from('schedule_assignment').update(payPayload).eq('id', payAssignmentId).select('id').single();
+    if (payR.error) throw payR.error;
+    const moveR = await supabase.from('schedule_assignment').update(movePayload).eq('id', moveAssignmentId).select('id').single();
+    if (moveR.error) {
+      // Roll back the pay row so we never leave a half-linked split behind.
+      await supabase.from('schedule_assignment').update(pick({ split_group_id: null, is_pay_home: false }, ASSIGNMENT_SPLIT_COLS)).eq('id', payAssignmentId);
+      throw moveR.error;
+    }
+    return { split_group_id: splitGroupId };
+  } catch (err) {
+    if (isMissingSplitColumn(err)) throw splitColumnsError();
+    throw err;
+  }
+}
+
+// Clear a split: unlink both rows (split_group_id → null, is_pay_home → false).
+// Shift instants are left as-is (the scheduler can re-time them from the cell).
+export async function clearSplit(splitGroupId) {
+  if (!splitGroupId) return 0;
+  try {
+    const { data, error } = await supabase
+      .from('schedule_assignment')
+      .update(pick({ split_group_id: null, is_pay_home: false }, ASSIGNMENT_SPLIT_COLS))
+      .eq('split_group_id', splitGroupId)
+      .select('id');
+    if (error) throw error;
+    return (data || []).length;
+  } catch (err) {
+    if (isMissingSplitColumn(err)) throw splitColumnsError();
+    throw err;
+  }
+}
+
+// ── Timesheet links for the visible range (BUILD 5) ─────────────────────────
+// Which shifts already had a timesheet link issued. Keyed by
+// schedule_assignment_id → the strongest status seen ('used' > 'issued'). Used to
+// paint the "no timesheet issued" marker on same-day shifts that slipped past the
+// 15-hour dispatch window. Best-effort: any failure degrades to an empty map.
+export async function getPeriodTimesheetLinks(startISO, endISO) {
+  try {
+    // Links are stamped valid_from ≈ send time (~15h before the shift), so a
+    // period's links fall a little before its start; widen the low bound a day.
+    const lo = shiftDateDays(startISO, -1);
+    const hi = shiftDateDays(endISO, 1);
+    const { data, error } = await supabase
+      .from('timesheet_link')
+      .select('schedule_assignment_id,status,sent_at,valid_from')
+      .gte('valid_from', `${lo}T00:00:00Z`)
+      .lte('valid_from', `${hi}T23:59:59Z`);
+    if (error) throw error;
+    const byAssignment = {};
+    (data || []).forEach((l) => {
+      if (!l.schedule_assignment_id) return;
+      const prev = byAssignment[l.schedule_assignment_id];
+      // 'used' beats 'issued' beats 'revoked'; keep the strongest.
+      const rank = { used: 3, issued: 2, sent: 2, revoked: 1 };
+      if (!prev || (rank[l.status] || 0) > (rank[prev.status] || 0)) {
+        byAssignment[l.schedule_assignment_id] = { status: l.status, sent_at: l.sent_at };
+      }
+    });
+    return byAssignment;
+  } catch (err) {
+    console.error('[Scheduling] timesheet link read failed:', err);
+    return {};
+  }
+}
+
+// Send the timesheet for ONE shift right now (BUILD 5 — "Send the timesheet
+// now?"). The hourly dispatcher (issue-timesheet-links) only picks up shifts
+// ~15h out, so a same-day add would otherwise get nothing. This calls the
+// authenticated `send-timesheet-now` edge function (source included in this PR;
+// deploy separately) which proxies to the dispatcher for this single shift.
+// Idempotent server-side: if a link already exists it is a no-op.
+export async function sendTimesheetNow(scheduleAssignmentId) {
+  if (!scheduleAssignmentId) throw new Error('Missing shift id.');
+  const { data, error } = await supabase.functions.invoke('send-timesheet-now', {
+    body: { schedule_assignment_id: scheduleAssignmentId },
+  });
+  if (error) {
+    // Surface a clean message; the function may not be deployed yet.
+    const e = new Error(
+      error.message?.includes('Failed to send') || error.message?.includes('404')
+        ? 'The send-timesheet-now function isn’t deployed yet (see PR notes). The shift is saved; the timesheet was not sent.'
+        : (error.message || 'Could not send the timesheet.'),
+    );
+    e.code = 'SEND_NOW_FAILED';
+    throw e;
+  }
   return data;
 }
 

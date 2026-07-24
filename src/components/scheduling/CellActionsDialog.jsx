@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Check, Lock, LockOpen, Trash2, AlertTriangle, Plus, Loader2, PhoneOff, Clock, UserX, X } from "lucide-react";
+import { Check, Lock, LockOpen, Trash2, AlertTriangle, Plus, Loader2, PhoneOff, Clock, UserX, X, Split } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -141,7 +141,7 @@ function nextFreeSlot(rows) {
   return 0;
 }
 
-function AssignmentRow({ row, staffList, staffById, caps, userEmail, warned, onWrite, busy }) {
+function AssignmentRow({ row, staffList, staffById, caps, userEmail, warned, onWrite, busy, onMarkSplit }) {
   const [leadNote, setLeadNoteVal] = useState(row.lead_note || "");
   const [b, setB] = useState({
     b1s: toTimeInput(row.break_1_start),
@@ -174,8 +174,27 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, warned, onW
               <Lock className="h-3 w-3" /> Locked
             </span>
           )}
+          {row.split_group_id && (
+            <span className="flex items-center gap-1 rounded bg-purple-100 px-1.5 py-0.5 text-xs text-purple-700 dark:bg-purple-500/15 dark:text-purple-300">
+              <Split className="h-3 w-3" /> Split{row.is_pay_home ? " · pay home" : ""}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-1">
+          {editable && row.staff_id && onMarkSplit && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="text-purple-700 hover:text-purple-800 dark:text-purple-300"
+              disabled={busy}
+              title="Mark this caregiver's day as a split across two homes"
+              onClick={() => onMarkSplit(row)}
+            >
+              <Split className="mr-1 h-3.5 w-3.5" />
+              {row.split_group_id ? "Edit split" : "Split"}
+            </Button>
+          )}
           {editable && (
             <>
               <Button
@@ -364,6 +383,8 @@ export default function CellActionsDialog({
   userEmail,
   warnedStaffIds,
   onChanged,
+  onMarkSplit,
+  onCreated,
 }) {
   const { toast } = useToast();
   const [busy, setBusy] = useState(false);
@@ -391,6 +412,26 @@ export default function CellActionsDialog({
 
   const freeSlot = nextFreeSlot(rows);
   const isWarned = (staffId) => !!(warnedStaffIds && staffId && warnedStaffIds.has(staffId));
+
+  // Add to a free slot AND surface the created row so the page can offer the
+  // same-day timesheet prompt (BUILD 5) when the shift starts inside 15 hours.
+  const handleAdd = async (s) => {
+    if (!s || !freeSlot) return;
+    setBusy(true);
+    try {
+      const created = await createAssignment({
+        facility_id: home.id, service_date: day.iso, slot: freeSlot, staff_id: s.id, source_name: s.name,
+      });
+      toast({ title: `Assigned ${s.name} to slot ${freeSlot}` });
+      if (onChanged) await onChanged();
+      if (onCreated && created) onCreated(created);
+    } catch (err) {
+      console.error("[Scheduling] assign failed:", err);
+      toast({ variant: "destructive", title: "Save failed", description: err?.message || err?.details || String(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -430,6 +471,7 @@ export default function CellActionsDialog({
               warned={isWarned(row.staff_id)}
               onWrite={onWrite}
               busy={busy}
+              onMarkSplit={onMarkSplit}
             />
           ))}
 
@@ -447,20 +489,7 @@ export default function CellActionsDialog({
                   allowUnassign={false}
                   placeholder="Pick staff to assign…"
                   disabled={busy}
-                  onSelect={(s) =>
-                    s &&
-                    onWrite(
-                      () =>
-                        createAssignment({
-                          facility_id: home.id,
-                          service_date: day.iso,
-                          slot: freeSlot,
-                          staff_id: s.id,
-                          source_name: s.name,
-                        }),
-                      `Assigned ${s.name} to slot ${freeSlot}`,
-                    )
-                  }
+                  onSelect={handleAdd}
                 />
               </div>
             ) : (

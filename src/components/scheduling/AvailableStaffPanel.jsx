@@ -23,7 +23,14 @@ export default function AvailableStaffPanel({ staffList = [], onClose, onSelect 
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    const rows = staffList.filter((s) => s.status !== "inactive");
+    // BUILD 7 — inactive staff STAY in the drag list (they can still be
+    // scheduled), sorted after the active ones and clearly tagged in red below.
+    const rows = [...staffList].sort((a, b) => {
+      const ai = a.status && a.status !== "active" ? 1 : 0;
+      const bi = b.status && b.status !== "active" ? 1 : 0;
+      if (ai !== bi) return ai - bi;
+      return String(a.name).localeCompare(String(b.name));
+    });
     if (!needle) return rows;
     return rows.filter((s) =>
       `${s.name} ${(s.aka || []).join(" ")} ${s.role || ""} ${s.role ? staffRoleLabel(s.role) : ""}`
@@ -65,8 +72,9 @@ export default function AvailableStaffPanel({ staffList = [], onClose, onSelect 
           <ul className="space-y-1">
             {filtered.map((s) => {
               const color = getStaffColor(s.id);
+              const inactive = !!(s.status && s.status !== "active");
               const roleLabel = s.role ? staffRoleLabel(s.role) : "";
-              const title = [s.name, s.aka?.length ? `aka ${s.aka.join(", ")}` : "", roleLabel]
+              const title = [s.name, inactive ? "(inactive)" : "", s.aka?.length ? `aka ${s.aka.join(", ")}` : "", roleLabel]
                 .filter(Boolean)
                 .join(" · ");
               return (
@@ -83,16 +91,30 @@ export default function AvailableStaffPanel({ staffList = [], onClose, onSelect 
                   }}
                   role="button"
                   tabIndex={0}
-                  style={{ borderLeft: `3px solid ${color.border}` }}
-                  className="flex cursor-pointer items-start gap-1.5 rounded bg-muted/60 px-2 py-1 text-xs active:cursor-grabbing hover:bg-muted focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  style={inactive ? undefined : { borderLeft: `3px solid ${color.border}` }}
+                  className={[
+                    "flex cursor-pointer items-start gap-1.5 rounded px-2 py-1 text-xs active:cursor-grabbing focus:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                    inactive
+                      ? "border-l-[3px] border-l-red-500 bg-red-50 hover:bg-red-100 dark:bg-red-500/10 dark:hover:bg-red-500/20"
+                      : "bg-muted/60 hover:bg-muted",
+                  ].join(" ")}
                   title={title}
                 >
-                  <GripVertical className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                  <span className="mt-1 h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color.swatch }} aria-hidden="true" />
+                  <GripVertical className={["mt-0.5 h-3.5 w-3.5 shrink-0", inactive ? "text-red-400" : "text-muted-foreground"].join(" ")} />
+                  {!inactive && (
+                    <span className="mt-1 h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color.swatch }} aria-hidden="true" />
+                  )}
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate font-medium">{s.name}</span>
+                    <span className={["flex items-center gap-1 truncate font-medium", inactive ? "text-red-700 dark:text-red-300" : ""].join(" ")}>
+                      <span className="truncate">{s.name}</span>
+                      {inactive && (
+                        <span className="shrink-0 rounded bg-red-600 px-1 py-0.5 text-[9px] font-semibold uppercase leading-none text-white">
+                          inactive
+                        </span>
+                      )}
+                    </span>
                     {roleLabel && (
-                      <span className="block truncate text-[10px] text-muted-foreground">{roleLabel}</span>
+                      <span className={["block truncate text-[10px]", inactive ? "text-red-500/80" : "text-muted-foreground"].join(" ")}>{roleLabel}</span>
                     )}
                   </span>
                 </li>

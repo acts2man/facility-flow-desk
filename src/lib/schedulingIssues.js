@@ -36,6 +36,11 @@ export const SEVERITY = {
   payroll: { rank: 1, key: 'payroll', label: 'Payroll', tone: 'amber' },
   coverage: { rank: 2, key: 'coverage', label: 'Coverage', tone: 'blue' },
   advisory: { rank: 3, key: 'advisory', label: 'Advisory', tone: 'slate' },
+  // Informational, NOT a problem. A split shift is normal operations (a caregiver
+  // covers two homes in one day); it is surfaced so the board reads it as
+  // intentional — never as an error. Ranked last so a real issue on the same cell
+  // always wins the severity dot. Tone is purple (BUILD 3 — the sole tile colour).
+  info: { rank: 4, key: 'info', label: 'Info', tone: 'purple' },
 };
 
 // One entry per issue type: its severity, a short label and the grouping order
@@ -47,6 +52,22 @@ export const ISSUE_TYPES = {
   no_email: { type: 'no_email', severity: 'payroll', label: 'No email', order: 3 },
   uncovered: { type: 'uncovered', severity: 'coverage', label: 'Uncovered shift', order: 4 },
   long_stretch: { type: 'long_stretch', severity: 'advisory', label: 'Long stretch', order: 5 },
+  // Intentional split day (BUILD 2). Same person, two homes, one date, explicitly
+  // marked as a split — it does NOT count as a double-booking and carries its own
+  // purple badge so the board shows it is deliberate.
+  split_shift: { type: 'split_shift', severity: 'info', label: 'Split shift', order: 6 },
+};
+
+// A tooltip/explanation string per issue type (BUILD 6). Shown on hover so the
+// board explains what a flag means without the scheduler guessing.
+export const ISSUE_EXPLAIN = {
+  double_booked: 'Same caregiver scheduled at two different homes on the same day, not marked as a split.',
+  inactive_scheduled: 'A caregiver whose directory record is inactive is still on the schedule.',
+  no_pay_rate: 'No pay rate on file for this caregiver — they would be paid nothing.',
+  no_email: 'No email on file — this caregiver can’t be sent a timesheet link.',
+  uncovered: 'A care home has no caregiver scheduled on this day.',
+  long_stretch: 'Scheduled 14 or more days in a row without a day off.',
+  split_shift: 'Intentional split day — the caregiver starts at their pay home, then covers a second home. Paid one daily rate by the home where their day started.',
 };
 
 export const cellKey = (facilityId, serviceDate) => `${facilityId}|${serviceDate}`;
@@ -152,6 +173,51 @@ export function detectIssues({
     const staffId = k.slice(0, sep);
     const date = k.slice(sep + 1);
     const cells = rows.map((r) => cellKey(r.facility_id, r.service_date));
+
+    // ── Split shift (BUILD 2) ───────────────────────────────────────────────
+    // An intentional split is same-person/two-homes/one-day where BOTH rows are
+    // explicitly linked into ONE split group (split_group_id). When that holds we
+    // treat it as normal operations: it drops out of the DOUBLE-BOOKED count and
+    // gets its own purple, informational badge instead. The pay home (the row
+    // flagged is_pay_home — the home where the day started) is stated explicitly,
+    // never inferred from ordering.
+    const groupIds = uniq(rows.map((r) => r.split_group_id || null));
+    const isLinkedSplit = rows.every((r) => r.split_group_id) && groupIds.length === 1 && !!groupIds[0];
+    if (isLinkedSplit) {
+      const payRow = rows.find((r) => r.is_pay_home) || null;
+      const payName = payRow ? facName(payRow.facility_id) : null;
+      rows.forEach((r) => {
+        const isPay = !!r.is_pay_home;
+        addCell(cellKey(r.facility_id, r.service_date), {
+          type: 'split_shift',
+          severity: 'info',
+          staffId,
+          message: isPay
+            ? 'Split shift — starts here (pay home for the day)'
+            : `Split shift — moves here later${payName ? ` from ${payName}` : ''}`,
+        });
+      });
+      markStaff(staffId, 'split_shift');
+      const otherNames = uniq(
+        rows.filter((r) => !r.is_pay_home).map((r) => facName(r.facility_id)),
+      );
+      issues.push({
+        key: `split_shift|${k}`,
+        type: 'split_shift',
+        severity: 'info',
+        staffId,
+        serviceDate: date,
+        cells,
+        jumpCell: cells[0],
+        title: staffName(staffId),
+        detail: payName
+          ? `${fmtDate(date)} — starts ${payName} (pay), then ${otherNames.join(', ')}`
+          : `${fmtDate(date)} — split across ${uniq(rows.map((r) => facName(r.facility_id))).join(', ')}`,
+      });
+      continue; // never also flag as double-booked
+    }
+
+    // ── Genuine double-booking (blocking) ───────────────────────────────────
     // Every conflicting home by display name (never a raw llc_id / legal entity).
     const homeNames = uniq(rows.map((r) => facName(r.facility_id)));
     rows.forEach((r) => {
@@ -318,8 +384,9 @@ export function detectIssues({
     coveragePct = Math.min(99, Math.max(1, Math.floor((coveredHomeDays / totalHomeDays) * 100)));
   }
   // "Issues" tile = every problem EXCEPT uncovered coverage gaps (which have
-  // their own tile).
-  const issuesCount = issues.filter((i) => i.type !== 'uncovered').length;
+  // their own tile) and split shifts (which are intentional, not problems).
+  const issuesCount = issues.filter((i) => i.type !== 'uncovered' && i.type !== 'split_shift').length;
+  const splitCount = issues.filter((i) => i.type === 'split_shift').length;
 
   const scheduledIds = new Set(datesByStaff.keys());
   const availableStaff = activeStaff.filter((s) => !scheduledIds.has(s.id));
@@ -335,6 +402,7 @@ export function detectIssues({
       totalHomeDays,
       uncoveredCount,
       issuesCount,
+      splitCount,
       availableCount: availableStaff.length,
     },
   };

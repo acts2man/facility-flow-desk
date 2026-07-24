@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { eachDayOfInterval, parseISO, format, getDay } from "date-fns";
-import { Coffee, Download, CopyPlus, Users, ListChecks, Filter } from "lucide-react";
+import { Coffee, Download, CopyPlus, Users, ListChecks, Filter, CalendarDays, CalendarRange, Calendar, ChevronLeft, ChevronRight } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
@@ -19,6 +19,8 @@ import BreakWindowsPanel from "@/components/scheduling/BreakWindowsPanel";
 import CopyLastWeekDialog from "@/components/scheduling/CopyLastWeekDialog";
 import CaregiverDetailPanel from "@/components/scheduling/CaregiverDetailPanel";
 import AvailableStaffPanel from "@/components/scheduling/AvailableStaffPanel";
+import SplitShiftDialog from "@/components/scheduling/SplitShiftDialog";
+import SameDayTimesheetPrompt from "@/components/scheduling/SameDayTimesheetPrompt";
 import { exportCSV } from "@/lib/reportExporters";
 import { computeDoublePayWarnings } from "@/lib/schedulingValidation";
 import { detectIssues, ISSUE_TYPES } from "@/lib/schedulingIssues";
@@ -31,6 +33,8 @@ import {
   createAssignment,
   moveAssignment,
   removeAssignmentGuarded,
+  getPeriodSplitMeta,
+  getPeriodTimesheetLinks,
 } from "@/lib/schedulingData";
 
 const MAX_SLOTS = 4;
@@ -71,6 +75,35 @@ function pacificTodayISO() {
   }
 }
 
+// First/last calendar day of the month containing `iso` (UTC calendar math).
+function monthRange(iso) {
+  const [Y, M] = iso.split("-").map(Number);
+  const mm = `${M}`.padStart(2, "0");
+  const lastDay = new Date(Date.UTC(Y, M, 0)).getUTCDate();
+  return { start: `${Y}-${mm}-01`, end: `${Y}-${mm}-${`${lastDay}`.padStart(2, "0")}` };
+}
+
+// Shift a YYYY-MM-DD by N whole months, clamped to the month's last day.
+function shiftMonthISO(iso, months) {
+  const [Y, M, D] = iso.split("-").map(Number);
+  const base = new Date(Date.UTC(Y, M - 1 + months, 1));
+  const y = base.getUTCFullYear();
+  const m = base.getUTCMonth(); // 0-based
+  const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  const d = Math.min(D, lastDay);
+  return `${y}-${`${m + 1}`.padStart(2, "0")}-${`${d}`.padStart(2, "0")}`;
+}
+
+// Hours until a shift starts (negative if already begun). Normalises a bare
+// timestamp to UTC first. Returns Infinity when unknown so it never prompts.
+function hoursUntil(shiftStart, nowMs) {
+  if (!shiftStart) return Infinity;
+  const s = typeof shiftStart === "string" && !shiftStart.endsWith("Z") && !shiftStart.includes("+") ? shiftStart + "Z" : shiftStart;
+  const t = new Date(s).getTime();
+  if (isNaN(t)) return Infinity;
+  return (t - nowMs) / 3600000;
+}
+
 // Build the ordered day columns for [startISO, endISO].
 function buildDays(startISO, endISO) {
   if (!startISO || !endISO) return [];
@@ -91,8 +124,17 @@ export default function Scheduling() {
   const { user, functionalRole } = useAuth();
   const caps = useMemo(() => schedulingCaps({ functionalRole, user }), [functionalRole, user]);
 
+  // View horizon (BUILD 8): 'day' (one date, every home — the single-day fix
+  // view), 'period' (the 14-day pay period, default), or 'month'.
+  const [viewMode, setViewMode] = useState("period");
   // Anchor date inside the displayed period. null → current period (today).
   const [anchor, setAnchor] = useState(null);
+  // Anchor date for the day / month views (independent of the pay period).
+  const [viewDate, setViewDate] = useState(null); // null → today
+
+  // Split-shift dialog (BUILD 1) + same-day timesheet prompt (BUILD 5).
+  const [splitCtx, setSplitCtx] = useState(null); // { staff, serviceDate, dayLabel, dayRows }
+  const [tsPrompt, setTsPrompt] = useState(null); // { assignmentId, staffName, homeLabel, whenLabel }
   // Grid filters.
   const [llcFilter, setLlcFilter] = useState("all");
   const [homeFilter, setHomeFilter] = useState("all");
@@ -126,9 +168,18 @@ export default function Scheduling() {
   });
   const period = periodQ.data;
 
-  // The visible range is the selected pay period (14 days), start to end.
-  const rangeStart = period?.period_start || null;
-  const rangeEnd = period?.period_end || null;
+  // The visible range depends on the view (BUILD 8): a single day, the 14-day
+  // pay period, or the whole month. Day/month key off viewDate (default today);
+  // the pay period comes from the RPC as before.
+  const effViewDate = viewDate || todayISO;
+  const { rangeStart, rangeEnd } = useMemo(() => {
+    if (viewMode === "day") return { rangeStart: effViewDate, rangeEnd: effViewDate };
+    if (viewMode === "month") {
+      const m = monthRange(effViewDate);
+      return { rangeStart: m.start, rangeEnd: m.end };
+    }
+    return { rangeStart: period?.period_start || null, rangeEnd: period?.period_end || null };
+  }, [viewMode, effViewDate, period?.period_start, period?.period_end]);
 
   const assignmentsQ = useQuery({
     queryKey: ["sched-assignments", rangeStart, rangeEnd],
@@ -137,29 +188,70 @@ export default function Scheduling() {
     placeholderData: keepPreviousData,
   });
 
+  // Split-shift metadata (BUILD 1/2) — best-effort; empty until the additive
+  // migration lands, so the board never breaks. Merged onto assignment rows by id.
+  const splitMetaQ = useQuery({
+    queryKey: ["sched-split", rangeStart, rangeEnd],
+    queryFn: () => getPeriodSplitMeta(rangeStart, rangeEnd),
+    enabled: !!rangeStart && !!rangeEnd,
+    placeholderData: keepPreviousData,
+  });
+
+  // Which shifts already had a timesheet link issued (BUILD 5).
+  const tsLinksQ = useQuery({
+    queryKey: ["sched-tslinks", rangeStart, rangeEnd],
+    queryFn: () => getPeriodTimesheetLinks(rangeStart, rangeEnd),
+    enabled: !!rangeStart && !!rangeEnd,
+    placeholderData: keepPreviousData,
+  });
+
+  // Assignment rows enriched with split metadata (split_group_id, is_pay_home).
+  const assignments = useMemo(() => {
+    const base = assignmentsQ.data || [];
+    const meta = splitMetaQ.data || [];
+    if (!meta.length) return base;
+    const byId = {};
+    meta.forEach((m) => { byId[m.id] = m; });
+    return base.map((a) => (byId[a.id]
+      ? { ...a, split_group_id: byId[a.id].split_group_id, is_pay_home: byId[a.id].is_pay_home }
+      : a));
+  }, [assignmentsQ.data, splitMetaQ.data]);
+
   const days = useMemo(() => buildDays(rangeStart, rangeEnd), [rangeStart, rangeEnd]);
 
   const { staffById = {}, homes = [], facById = {}, llcOptions = [] } = bootstrapQ.data || {};
+  // Active staff only — feeds coverage/"available" detection.
   const staffList = useMemo(
     () => (bootstrapQ.data?.staff || []).filter((s) => s.status === "active"),
     [bootstrapQ.data],
   );
+  // Everyone schedulable — active first, inactive last (BUILD 7 keeps inactive in
+  // the drag list + pickers so they can still be scheduled, shown clearly in red).
+  const assignableStaff = useMemo(() => {
+    const all = bootstrapQ.data?.staff || [];
+    return [...all].sort((a, b) => {
+      const ai = a.status && a.status !== "active" ? 1 : 0;
+      const bi = b.status && b.status !== "active" ? 1 : 0;
+      if (ai !== bi) return ai - bi;
+      return String(a.name).localeCompare(String(b.name));
+    });
+  }, [bootstrapQ.data]);
 
   // cellIndex: "facilityId|serviceDate" → assignment rows (already slot-sorted).
   const cellIndex = useMemo(() => {
     const idx = {};
-    (assignmentsQ.data || []).forEach((row) => {
+    assignments.forEach((row) => {
       const k = `${row.facility_id}|${row.service_date}`;
       (idx[k] || (idx[k] = [])).push(row);
     });
     return idx;
-  }, [assignmentsQ.data]);
+  }, [assignments]);
 
   // ── Issue detection (BUILD 1) — the single source of truth for problems ─────
   const detection = useMemo(
     () =>
       detectIssues({
-        assignments: assignmentsQ.data || [],
+        assignments,
         staffById,
         facById,
         homes,
@@ -167,7 +259,7 @@ export default function Scheduling() {
         staffWithPayRate: payRateQ.data || null,
         activeStaff: staffList,
       }),
-    [assignmentsQ.data, staffById, facById, homes, days, payRateQ.data, staffList],
+    [assignments, staffById, facById, homes, days, payRateQ.data, staffList],
   );
   const cellIssues = detection.cellIssues;
   const availableSet = useMemo(() => new Set(detection.availableStaffIds), [detection.availableStaffIds]);
@@ -182,23 +274,23 @@ export default function Scheduling() {
   // Per-caregiver day count across the visible range (BUILD 4 — overwork).
   const dayCountByStaff = useMemo(() => {
     const seen = {};
-    (assignmentsQ.data || []).forEach((a) => {
+    assignments.forEach((a) => {
       if (!a.staff_id) return;
       (seen[a.staff_id] || (seen[a.staff_id] = new Set())).add(a.service_date);
     });
     const out = {};
     Object.keys(seen).forEach((id) => { out[id] = seen[id].size; });
     return out;
-  }, [assignmentsQ.data]);
+  }, [assignments]);
 
   // Which staff occupy each home (for the caregiver search filter).
   const staffByHome = useMemo(() => {
     const m = {};
-    (assignmentsQ.data || []).forEach((a) => {
+    assignments.forEach((a) => {
       if (a.staff_id) (m[a.facility_id] || (m[a.facility_id] = new Set())).add(a.staff_id);
     });
     return m;
-  }, [assignmentsQ.data]);
+  }, [assignments]);
 
   // Staff ids whose name/aka matches the search (highlighted across the board).
   const matchedStaffIds = useMemo(() => {
@@ -215,8 +307,8 @@ export default function Scheduling() {
   // Step 4 — same-LLC double-pay guard (finer than double-booking; feeds the
   // cell dialog's warning of same-staff/same-LLC/same-day).
   const { byDate: warnByDate } = useMemo(
-    () => computeDoublePayWarnings(assignmentsQ.data || [], facById),
-    [assignmentsQ.data, facById],
+    () => computeDoublePayWarnings(assignments, facById),
+    [assignments, facById],
   );
 
   // Grid issue-filter predicate.
@@ -225,8 +317,10 @@ export default function Scheduling() {
     const entries = cellIssues.get(ck);
     if (!entries) return false;
     if (boardFilter === "uncovered") return entries.some((e) => e.type === "uncovered");
-    if (boardFilter === "issues") return entries.some((e) => e.type !== "uncovered");
+    // "Issues only" = real problems: neither coverage gaps nor intentional splits.
+    if (boardFilter === "issues") return entries.some((e) => e.type !== "uncovered" && e.type !== "split_shift");
     return entries.some((e) => e.type === boardFilter); // a specific issue type
+
   };
 
   // Apply LLC / home / search / issue filters to the grid rows.
@@ -257,13 +351,35 @@ export default function Scheduling() {
   const loadError = bootstrapQ.error || periodQ.error || assignmentsQ.error;
   if (loadError) console.error("[Scheduling] load error", loadError);
 
-  const refreshAssignments = () => qc.invalidateQueries({ queryKey: ["sched-assignments", rangeStart, rangeEnd] });
+  const refreshAssignments = () => {
+    qc.invalidateQueries({ queryKey: ["sched-assignments", rangeStart, rangeEnd] });
+    qc.invalidateQueries({ queryKey: ["sched-split", rangeStart, rangeEnd] });
+    qc.invalidateQueries({ queryKey: ["sched-tslinks", rangeStart, rangeEnd] });
+  };
 
   const assignmentsById = useMemo(() => {
     const idx = {};
-    (assignmentsQ.data || []).forEach((r) => { idx[r.id] = r; });
+    assignments.forEach((r) => { idx[r.id] = r; });
     return idx;
-  }, [assignmentsQ.data]);
+  }, [assignments]);
+
+  // BUILD 5 — shifts that have NO timesheet link yet AND start within the 15-hour
+  // dispatch window (or already started). These are the same-day adds the hourly
+  // job can't reach, so the board marks them "no timesheet issued".
+  const noTimesheetIds = useMemo(() => {
+    const links = tsLinksQ.data || {};
+    const nowMs = Date.now();
+    const out = new Set();
+    assignments.forEach((a) => {
+      if (!a.staff_id) return; // an empty slot has nobody to email
+      const link = links[a.id];
+      const issued = link && (link.status === "issued" || link.status === "used" || link.status === "sent" || link.sent_at);
+      if (issued) return;
+      const h = hoursUntil(a.shift_start, nowMs);
+      if (h < 15) out.add(a.id); // within window or already begun, still no link
+    });
+    return out;
+  }, [assignments, tsLinksQ.data]);
 
   const onChipClick = (row) => {
     if (row.staff_id && staffById[row.staff_id]) setCaregiver(staffById[row.staff_id]);
@@ -287,6 +403,22 @@ export default function Scheduling() {
     }
   };
 
+  // BUILD 5 — after a same-day assignment, offer to send the timesheet now if the
+  // shift starts inside the 15-hour dispatch window.
+  const maybePromptTimesheet = (createdRow, home, day) => {
+    if (!createdRow?.staff_id) return;
+    const h = hoursUntil(createdRow.shift_start, Date.now());
+    if (h >= 15) return; // dispatcher will handle it normally
+    if (h < -18) return; // long past — no point offering
+    const staff = staffById[createdRow.staff_id];
+    setTsPrompt({
+      assignmentId: createdRow.id,
+      staffName: staff?.name || createdRow.source_name || "",
+      homeLabel: home ? `H${home.home_number} ${home.name}` : "",
+      whenLabel: day ? `${day.dow} ${day.label}` : "",
+    });
+  };
+
   const onCellDrop = async (home, day, payload) => {
     if (!caps.canManage || !payload) return;
     const targetRows = cellIndex[`${home.id}|${day.iso}`] || [];
@@ -299,8 +431,11 @@ export default function Scheduling() {
           toast({ variant: "destructive", title: "Cell is full", description: `All ${MAX_SLOTS} slots are filled — free one first.` });
           return;
         }
-        await createAssignment({ facility_id: home.id, service_date: day.iso, slot, staff_id: staff.id, source_name: staff.name });
+        const created = await createAssignment({ facility_id: home.id, service_date: day.iso, slot, staff_id: staff.id, source_name: staff.name });
         toast({ title: `Assigned ${staff.name}` });
+        await refreshAssignments();
+        maybePromptTimesheet(created, home, day);
+        return;
       } else if (payload.type === "move") {
         const row = assignmentsById[payload.id];
         if (!row) return;
@@ -327,10 +462,40 @@ export default function Scheduling() {
     }
   };
 
-  const goPrev = () => { if (period?.period_start) setAnchor(shiftISO(period.period_start, -1)); };
-  const goNext = () => { if (period?.period_end) setAnchor(shiftISO(period.period_end, 1)); };
+  // View-aware navigation: ±1 day, ±1 pay period, or ±1 month.
+  const goPrev = () => {
+    if (viewMode === "day") setViewDate(shiftISO(effViewDate, -1));
+    else if (viewMode === "month") setViewDate(shiftMonthISO(effViewDate, -1));
+    else if (period?.period_start) setAnchor(shiftISO(period.period_start, -1));
+  };
+  const goNext = () => {
+    if (viewMode === "day") setViewDate(shiftISO(effViewDate, 1));
+    else if (viewMode === "month") setViewDate(shiftMonthISO(effViewDate, 1));
+    else if (period?.period_end) setAnchor(shiftISO(period.period_end, 1));
+  };
+  const goToday = () => { setViewDate(null); setAnchor(null); };
 
   const selectedRows = selectedCell ? cellIndex[`${selectedCell.home.id}|${selectedCell.day.iso}`] || [] : [];
+
+  // Open the split dialog for a caregiver's whole day (BUILD 1). Gathers every
+  // home they're on that date so the dialog can offer the two homes to link.
+  const homeLabelFor = (id) => {
+    const h = facById[id];
+    return h ? `H${h.home_number} ${h.name}` : id;
+  };
+  const openSplitForRow = (row) => {
+    if (!row?.staff_id) return;
+    const dayRows = assignments.filter((a) => a.staff_id === row.staff_id && a.service_date === row.service_date);
+    const staff = staffById[row.staff_id] || { id: row.staff_id, name: row.source_name || "Caregiver" };
+    const dayObj = days.find((d) => d.iso === row.service_date);
+    setSelectedCell(null); // close the cell dialog so the split dialog is unobstructed
+    setSplitCtx({
+      staff,
+      serviceDate: row.service_date,
+      dayLabel: dayObj ? `${dayObj.dow} ${dayObj.label}` : row.service_date,
+      dayRows,
+    });
+  };
 
   // ── Summary tiles → board filter ────────────────────────────────────────────
   const onPickTile = (kind) => {
@@ -495,8 +660,8 @@ export default function Scheduling() {
   // Staff shown in the rail: everyone active, or only the unscheduled ("available")
   // when the Available tile is active.
   const staffRailList = useMemo(
-    () => (boardFilter === "available" ? staffList.filter((s) => availableSet.has(s.id)) : staffList),
-    [boardFilter, staffList, availableSet],
+    () => (boardFilter === "available" ? staffList.filter((s) => availableSet.has(s.id)) : assignableStaff),
+    [boardFilter, staffList, assignableStaff, availableSet],
   );
 
   const rangeLabel = rangeStart && rangeEnd
@@ -507,7 +672,51 @@ export default function Scheduling() {
     <div className="p-4 md:p-6 space-y-4">
       <PageHeader title="Scheduling" description="Coverage grid, issue detection, shift confirmation, and breaks." />
 
-      <PayPeriodHeader payPeriod={period} loading={periodQ.isFetching} onPrev={goPrev} onNext={goNext} />
+      {/* View switcher (BUILD 8) — Day (fix one date), the 14-day pay period, or Month. */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex rounded-md border border-border p-0.5">
+          {[
+            { key: "day", label: "Day", icon: CalendarDays },
+            { key: "period", label: "Pay period", icon: CalendarRange },
+            { key: "month", label: "Month", icon: Calendar },
+          ].map((v) => (
+            <button
+              key={v.key}
+              type="button"
+              onClick={() => setViewMode(v.key)}
+              aria-pressed={viewMode === v.key}
+              className={[
+                "inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-sm font-medium transition-colors",
+                viewMode === v.key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-accent",
+              ].join(" ")}
+            >
+              <v.icon className="h-4 w-4" /> {v.label}
+            </button>
+          ))}
+        </div>
+        {viewMode !== "period" && (
+          <div className="flex items-center gap-1.5">
+            <Button variant="outline" size="sm" onClick={goPrev} aria-label="Previous">
+              <ChevronLeft className="h-4 w-4" />
+            </Button>
+            <div className="min-w-[190px] text-center text-sm font-medium">
+              {rangeStart
+                ? viewMode === "day"
+                  ? format(parseISO(rangeStart), "EEEE, MMM d, yyyy")
+                  : format(parseISO(rangeStart), "MMMM yyyy")
+                : "—"}
+            </div>
+            <Button variant="outline" size="sm" onClick={goNext} aria-label="Next">
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+            <Button variant="ghost" size="sm" onClick={goToday}>Today</Button>
+          </div>
+        )}
+      </div>
+
+      {viewMode === "period" && (
+        <PayPeriodHeader payPeriod={period} loading={periodQ.isFetching} onPrev={goPrev} onNext={goNext} />
+      )}
 
       {loadError && (
         <div className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-800">
@@ -585,7 +794,8 @@ export default function Scheduling() {
 
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
           <span>
-            {filteredHomes.length} home{filteredHomes.length === 1 ? "" : "s"} · {days.length} days · {rangeLabel} (pay period)
+            {filteredHomes.length} home{filteredHomes.length === 1 ? "" : "s"} · {days.length} day{days.length === 1 ? "" : "s"} · {rangeLabel}
+            {viewMode === "period" ? " (pay period)" : viewMode === "month" ? " (month)" : ""}
           </span>
           {boardFilter && boardFilter !== "available" && (
             <button type="button" onClick={() => setBoardFilter(null)} className="rounded bg-accent px-2 py-0.5 font-medium text-foreground hover:bg-accent/70">
@@ -639,6 +849,7 @@ export default function Scheduling() {
               dayCountByStaff={dayCountByStaff}
               copiedCellKey={copiedCellKey}
               conflictCellKeys={conflictCells}
+              noTimesheetIds={noTimesheetIds}
               onCellClick={(home, day) => setSelectedCell({ home, day })}
               onChipClick={onChipClick}
               onChipRemove={onChipRemove}
@@ -663,12 +874,14 @@ export default function Scheduling() {
         home={selectedCell?.home}
         day={selectedCell?.day}
         rows={selectedRows}
-        staffList={staffList}
+        staffList={assignableStaff}
         staffById={staffById}
         caps={caps}
         userEmail={user?.email}
         warnedStaffIds={selectedCell ? warnByDate[selectedCell.day.iso] : undefined}
         onChanged={refreshAssignments}
+        onMarkSplit={openSplitForRow}
+        onCreated={(created) => selectedCell && maybePromptTimesheet(created, selectedCell.home, selectedCell.day)}
       />
 
       <BreakWindowsPanel
@@ -696,8 +909,28 @@ export default function Scheduling() {
         open={!!caregiver}
         onOpenChange={(o) => !o && setCaregiver(null)}
         staff={caregiver}
-        assignments={assignmentsQ.data || []}
+        assignments={assignments}
         facById={facById}
+      />
+
+      {/* Split shift (BUILD 1 + 4) */}
+      <SplitShiftDialog
+        open={!!splitCtx}
+        onOpenChange={(o) => !o && setSplitCtx(null)}
+        staff={splitCtx?.staff}
+        serviceDate={splitCtx?.serviceDate}
+        dayLabel={splitCtx?.dayLabel}
+        dayRows={splitCtx?.dayRows || []}
+        homeLabelFor={homeLabelFor}
+        onSaved={refreshAssignments}
+      />
+
+      {/* Same-day timesheet prompt (BUILD 5) */}
+      <SameDayTimesheetPrompt
+        open={!!tsPrompt}
+        onOpenChange={(o) => !o && setTsPrompt(null)}
+        info={tsPrompt}
+        onDone={refreshAssignments}
       />
     </div>
   );

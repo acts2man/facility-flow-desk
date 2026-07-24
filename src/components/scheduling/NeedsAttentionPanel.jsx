@@ -1,6 +1,6 @@
 import React, { useMemo } from "react";
 import { AlertTriangle, X } from "lucide-react";
-import { SEVERITY, ISSUE_TYPES, issueSort } from "@/lib/schedulingIssues";
+import { SEVERITY, ISSUE_TYPES, ISSUE_EXPLAIN, issueSort } from "@/lib/schedulingIssues";
 
 // The one-click problem list the old scheduler carried, restored. Every detected
 // issue is a row; rows are grouped by type and the groups are ordered by
@@ -13,12 +13,14 @@ const TONE_BAR = {
   amber: "bg-amber-500",
   blue: "bg-sky-500",
   slate: "bg-slate-400",
+  purple: "bg-purple-500",
 };
 const TONE_TEXT = {
   red: "text-red-700",
   amber: "text-amber-700",
   blue: "text-sky-700",
   slate: "text-slate-600",
+  purple: "text-purple-700",
 };
 
 export default function NeedsAttentionPanel({ issues = [], onJump, onClose, activeType, onFilterType }) {
@@ -69,7 +71,8 @@ export default function NeedsAttentionPanel({ issues = [], onJump, onClose, acti
                   type="button"
                   onClick={() => onFilterType?.(isActive ? null : g.type)}
                   aria-pressed={isActive}
-                  title="Filter the board to this problem"
+                  // BUILD 6 — hover explains the flag (e.g. Long stretch).
+                  title={ISSUE_EXPLAIN[g.type] || "Filter the board to this problem"}
                   className={[
                     "mb-1 flex w-full items-center gap-2 rounded px-1.5 py-1 text-left text-xs font-semibold uppercase tracking-wide",
                     isActive ? "bg-accent" : "hover:bg-accent/50",
