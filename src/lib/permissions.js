@@ -689,6 +689,40 @@ export function canAccessPayroll(functionalRole) {
 }
 
 /**
+ * Who may review (approve/deny) PTO requests in the /time-off queue.
+ * Executive Director, Home Director, and Office Manager — plus the platform
+ * super-roles (app_manager / admin) that carry full access everywhere.
+ *
+ * Reviewers are HOME-SCOPED (they see requests for their own homes) EXCEPT the
+ * Executive Director, who sees every home. That home-scoping is applied by the
+ * page from the reviewer's UserFacilityAccess rows, not by this predicate.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string|null|undefined} platformRole  "admin" | "user"
+ */
+export function canReviewTimeOff(functionalRole, platformRole) {
+  return (
+    functionalRole === "executive_director" ||
+    functionalRole === "home_director" ||
+    functionalRole === "office_manager" ||
+    functionalRole === "app_manager" ||
+    platformRole === "admin"
+  );
+}
+
+/**
+ * Whether a reviewer sees EVERY home's PTO requests (true) or only their own
+ * homes (false). Only the Executive Director (and platform super-roles) see all.
+ */
+export function canReviewAllHomesTimeOff(functionalRole, platformRole) {
+  return (
+    functionalRole === "executive_director" ||
+    functionalRole === "app_manager" ||
+    platformRole === "admin"
+  );
+}
+
+/**
  * Source-of-truth predicate for approving a "double shift" on an individual
  * timecard (pay that single work_date at 2× the flat daily rate).
  *

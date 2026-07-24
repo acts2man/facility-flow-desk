@@ -22,6 +22,7 @@ import { getPayRateVisibility } from '@/lib/payRateVisibility';
 // across DST; shiftDateDays shifts a YYYY-MM-DD by N days. These are the crux of
 // PR #485's time-faithful "Copy last week" and are reused verbatim here.
 import { laTimestamp, shiftTimestampDays, shiftDateDays } from '@/lib/schedulerV7Data';
+import { fetchApprovedTimeOff, buildPtoIndex, findPtoConflict, ptoOverrideNote } from '@/lib/timeOffConflicts';
 
 // UI-only "#NN " prefix is stripped for display (CLAUDE.md rule 8).
 const stripHash = (name) => (name || '').replace(/^#\d+\s*/, '').trim();
@@ -32,6 +33,10 @@ const stripHash = (name) => (name || '').replace(/^#\d+\s*/, '').trim();
 const ASSIGNMENT_INSERT_COLS = [
   'facility_id', 'service_date', 'slot', 'staff_id', 'source_name',
   'source', 'status', 'shift_start', 'shift_end',
+  // `note` carries the "PTO OVERRIDE: <reason>" marker when a scheduler books a
+  // shift over a caregiver's APPROVED time off (warn-and-override). It's a real
+  // column; the allowlist keeps every other stray field out.
+  'note',
 ];
 const ASSIGNMENT_UPDATE_COLS = [
   'staff_id', 'source_name', 'lead_note',
@@ -60,6 +65,8 @@ const ASSIGNMENT_ACK_COLS = [
 // the allowlist keeps a stray field from ever reaching the table.
 const ASSIGNMENT_MOVE_COLS = [
   'facility_id', 'service_date', 'slot', 'shift_start', 'shift_end',
+  // Moving a shift onto an approved-PTO date records the override reason too.
+  'note',
 ];
 // Split-shift columns (BUILD 1). These are NOT yet on schedule_assignment — the
 // PR reports the one-time additive migration and this UI degrades gracefully
@@ -276,7 +283,7 @@ export async function getPeriodAssignments(startISO, endISO) {
 // Create a new assignment in `slot` (caller computes the next free slot).
 // Default shift 07:00–19:00 Pacific unless overridden — satisfies the NOT NULL
 // + shift_end > shift_start constraints.
-export async function createAssignment({ facility_id, service_date, slot, staff_id, source_name, shift_start, shift_end }) {
+export async function createAssignment({ facility_id, service_date, slot, staff_id, source_name, shift_start, shift_end, note }) {
   const payload = pick({
     facility_id,
     service_date,
@@ -287,6 +294,7 @@ export async function createAssignment({ facility_id, service_date, slot, staff_
     status: 'scheduled',
     shift_start: shift_start || laTimestamp(service_date, 7),
     shift_end: shift_end || laTimestamp(service_date, 19),
+    note: note?.trim() ? note.trim() : undefined,
   }, ASSIGNMENT_INSERT_COLS);
   const { data, error } = await supabase.from('schedule_assignment').insert(payload).select().single();
   if (error) throw error;
@@ -465,7 +473,14 @@ export async function applyBreaksToPeriod(startISO, endISO, breaks, facilityIds 
 // in those facilities are copied (one LLC's homes, or a single home).
 // Returns { copied, skipped, found } — `found` is the number of source shifts in
 // scope, so the caller can always report an outcome even when nothing was written.
-export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartISO, targetEndISO, facilityIds = null) {
+// PTO guard (BUILD — schedule guard): before committing, every planned insert is
+// checked against APPROVED time off in the target window. If any land on a
+// caregiver's approved PTO the copy does NOT write — it returns
+// { needsOverride:true, conflicts } so the caller can surface a conflict summary
+// and collect a single typed override reason. Re-called with `overrideReason`,
+// it writes everything and stamps "PTO OVERRIDE: <reason>" on the note of each
+// conflicting row (a warn-and-override, never a silent skip).
+export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartISO, targetEndISO, facilityIds = null, { overrideReason = null } = {}) {
   const scope = Array.isArray(facilityIds) && facilityIds.length ? new Set(facilityIds) : null;
   // Whole-day offset between the two windows' starts = the period length. Every
   // source row (date + times) is shifted forward by this, so the copy lands in
@@ -529,15 +544,52 @@ export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartIS
     noteSlot(r.facility_id, service_date, slot);
   }
 
+  // ── Approved-PTO conflict check ─────────────────────────────────────────────
+  // Detect which planned inserts land on a caregiver's APPROVED time off in the
+  // target window. Only linked rows (staff_id) can conflict, so skip the fetch
+  // entirely when nothing planned is linked to a staff member.
+  const anyLinked = toInsert.some((r) => r.staff_id);
+  const ptoIndex = anyLinked
+    ? buildPtoIndex(await fetchApprovedTimeOff(targetStartISO, targetEndISO))
+    : new Map();
+  const conflicts = [];
+  toInsert.forEach((row) => {
+    if (!row.staff_id) return;
+    const block = findPtoConflict(ptoIndex, row.staff_id, row.service_date);
+    if (block) {
+      row.__ptoBlock = block; // transient marker, stripped before insert
+      conflicts.push({
+        staff_id: row.staff_id,
+        source_name: row.source_name || null,
+        service_date: row.service_date,
+        facility_id: row.facility_id,
+        reason: block.reason || null,
+        starts_on: block.starts_on,
+        ends_on: block.ends_on,
+      });
+    }
+  });
+
+  // Conflicts present and no override reason yet → commit NOTHING and hand the
+  // conflict summary back so the caller can confirm before anything is written.
+  if (conflicts.length && !overrideReason?.trim()) {
+    return { needsOverride: true, conflicts, copied: 0, skipped: 0, found: srcRows.length };
+  }
+
+  const note = overrideReason?.trim() ? ptoOverrideNote(overrideReason) : null;
   let copied = 0;
   for (const row of toInsert) {
+    const hadConflict = !!row.__ptoBlock;
+    delete row.__ptoBlock;
+    // Stamp the override marker only on the rows that actually conflict.
+    const finalRow = hadConflict && note ? pick({ ...row, note }, ASSIGNMENT_INSERT_COLS) : row;
     // UNIQUE(facility_id, service_date, slot) is the final backstop: a
     // duplicate/racing insert that trips it is counted skipped, never retried.
-    const { error } = await supabase.from('schedule_assignment').insert(row);
+    const { error } = await supabase.from('schedule_assignment').insert(finalRow);
     if (error) { skipped++; continue; }
     copied++;
   }
-  return { copied, skipped, found: srcRows.length };
+  return { needsOverride: false, copied, skipped, found: srcRows.length, conflicts };
 }
 
 // ── Move an assignment cell → cell (BUILD 3) ────────────────────────────────
@@ -547,7 +599,7 @@ export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartIS
 // the target cell + a pre-computed free slot; UNIQUE(facility_id, service_date,
 // slot) is respected by the caller (free-slot lookup) and enforced by the DB —
 // a conflict throws (Postgres 23505) and is surfaced, never slot-hopped.
-export async function moveAssignment(row, { facility_id, service_date, slot }) {
+export async function moveAssignment(row, { facility_id, service_date, slot, note }) {
   const [Y1, M1, D1] = String(row.service_date).split('-').map(Number);
   const [Y2, M2, D2] = String(service_date).split('-').map(Number);
   const dayDelta = Math.round(
@@ -555,7 +607,12 @@ export async function moveAssignment(row, { facility_id, service_date, slot }) {
   );
   const shift_start = dayDelta && row.shift_start ? shiftTimestampDays(row.shift_start, dayDelta) : row.shift_start;
   const shift_end = dayDelta && row.shift_end ? shiftTimestampDays(row.shift_end, dayDelta) : row.shift_end;
-  const payload = pick({ facility_id, service_date, slot, shift_start, shift_end }, ASSIGNMENT_MOVE_COLS);
+  // Only rewrite note when an override reason is supplied — a normal move never
+  // clobbers an existing note.
+  const payload = pick({
+    facility_id, service_date, slot, shift_start, shift_end,
+    note: note?.trim() ? note.trim() : undefined,
+  }, ASSIGNMENT_MOVE_COLS);
   const { data, error } = await supabase
     .from('schedule_assignment')
     .update(payload)

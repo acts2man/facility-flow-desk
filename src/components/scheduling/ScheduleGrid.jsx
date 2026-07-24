@@ -39,7 +39,7 @@ function chipTitle(row, staffById, chipEntries, dayCount) {
   return parts.join("\n");
 }
 
-function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggable, noTimesheet, onChipClick, onChipRemove, onDragStartRow }) {
+function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggable, noTimesheet, onApprovedPto, onChipClick, onChipRemove, onDragStartRow }) {
   const confirmed = !!row.confirmed_at;
   const staff = row.staff_id ? staffById[row.staff_id] : null;
   // BUILD 7 — a linked caregiver whose directory record is inactive reads red
@@ -83,6 +83,15 @@ function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggabl
       {inactive && (
         <span className="shrink-0 rounded bg-red-600 px-1 py-0.5 text-[9px] font-semibold uppercase leading-none text-white">
           inactive
+        </span>
+      )}
+      {onApprovedPto && (
+        <span
+          title="Scheduled over approved time off"
+          aria-label="Scheduled over approved time off"
+          className="shrink-0 rounded bg-amber-200 px-1 py-0.5 text-[9px] font-bold uppercase leading-none text-amber-900 dark:bg-amber-500/30 dark:text-amber-200"
+        >
+          PTO
         </span>
       )}
       <span className="ml-auto flex items-center gap-0.5 text-muted-foreground">
@@ -154,6 +163,7 @@ export default function ScheduleGrid({
   copiedCellKey,
   conflictCellKeys,
   noTimesheetIds,
+  ptoStaffDates,
 }) {
   const [dropKey, setDropKey] = useState(null); // "facilityId|iso" being hovered
   const cellKey = (facilityId, iso) => `${facilityId}|${iso}`;
@@ -275,6 +285,10 @@ export default function ScheduleGrid({
                           const highlighted = highlightStaffIds && row.staff_id ? highlightStaffIds.has(row.staff_id) : false;
                           const dayCount = dayCountByStaff && row.staff_id ? dayCountByStaff[row.staff_id] : undefined;
                           const noTimesheet = noTimesheetIds ? noTimesheetIds.has(row.id) : false;
+                          // Booked over the caregiver's APPROVED time off — either
+                          // pre-existing or via an override. Surfaced so the person
+                          // building the schedule sees it in the cell.
+                          const onApprovedPto = ptoStaffDates && row.staff_id ? ptoStaffDates.has(`${row.staff_id}|${d.iso}`) : false;
                           return (
                             <SlotChip
                               key={row.id}
@@ -284,6 +298,7 @@ export default function ScheduleGrid({
                               dayCount={dayCount}
                               highlighted={highlighted}
                               noTimesheet={noTimesheet}
+                              onApprovedPto={onApprovedPto}
                               draggable={canManage && !row.locked}
                               onChipClick={onChipClick}
                               onChipRemove={canManage ? onChipRemove : undefined}
