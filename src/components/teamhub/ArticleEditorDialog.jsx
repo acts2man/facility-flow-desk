@@ -74,10 +74,27 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
 
-  // Reset the form each time the dialog opens (either to the edited article's
-  // values, or to sensible new-article defaults with the SOP scaffold).
+  // Tracks which article the form was last seeded for during the current open
+  // ("__new__" for the create form). Guards the effect below so it seeds the
+  // fields exactly ONCE per open — never re-applying the stored record over the
+  // author's live edits. Without this, a background refetch of the article query
+  // (refetchOnWindowFocus is on) hands back a new `article` object mid-edit and
+  // clobbers the textarea with the saved body, making deletions/replacements
+  // appear to revert. Reset to null on close so the next open re-seeds.
+  const seededForRef = useRef(null);
+
+  // Seed the form ONCE when the dialog opens (to the edited article's values, or
+  // to new-article defaults with the SOP scaffold). Intentionally keyed on the
+  // article id, not object identity, so query refetches that return an equal
+  // record do not re-run the body reset and wipe in-progress edits.
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      seededForRef.current = null;
+      return;
+    }
+    const key = article ? article.id : "__new__";
+    if (seededForRef.current === key) return;
+    seededForRef.current = key;
     if (article) {
       setTitle(article.title || "");
       setCategoryId(article.category_id || "");
@@ -88,14 +105,23 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
       setBody(article.body_markdown || "");
     } else {
       setTitle("");
-      setCategoryId(categories?.[0]?.id || "");
+      setCategoryId("");
       setStatus("published");
       setPinned(false);
       setRequiresAck(true);
       setTargetRoles([]);
       setBody(SOP_TEMPLATE);
     }
-  }, [open, article, categories]);
+  }, [open, article]);
+
+  // For a NEW article, default the category once the list loads. Kept separate
+  // from the seed effect so it can never disturb the body or any other field the
+  // author is already editing; only fills the select when it is still empty.
+  useEffect(() => {
+    if (!open || isEdit || categoryId) return;
+    const first = categories?.[0]?.id;
+    if (first) setCategoryId(first);
+  }, [open, isEdit, categoryId, categories]);
 
   const toggleRole = (value) => {
     setTargetRoles((prev) => (prev.includes(value) ? prev.filter((r) => r !== value) : [...prev, value]));
