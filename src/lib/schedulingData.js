@@ -736,25 +736,47 @@ export async function getPeriodTimesheetLinks(startISO, endISO) {
 // Send the timesheet for ONE shift right now (BUILD 5 — "Send the timesheet
 // now?"). The hourly dispatcher (issue-timesheet-links) only picks up shifts
 // ~15h out, so a same-day add would otherwise get nothing. This calls the
-// authenticated `send-timesheet-now` edge function (source included in this PR;
-// deploy separately) which proxies to the dispatcher for this single shift.
-// Idempotent server-side: if a link already exists it is a no-op.
+// dispatcher DIRECTLY as the signed-in CRM user: supabase.functions.invoke
+// attaches their Supabase access token as the Authorization bearer, and the
+// function accepts a single-shift, user-initiated send via only_shift_ids. The
+// cron_token is server-only and is NEVER sent from the browser.
+// The function enforces (for user calls): only_shift_ids required, ≤10 ids,
+// override_to rejected. It is idempotent — an existing link comes back as a
+// skip (link_exists), not a re-send. Returns { ok, sent, skipped, results,
+// sent_by }; the caller reads results[0].skipped for the reason when sent === 0.
 export async function sendTimesheetNow(scheduleAssignmentId) {
   if (!scheduleAssignmentId) throw new Error('Missing shift id.');
-  const { data, error } = await supabase.functions.invoke('send-timesheet-now', {
-    body: { schedule_assignment_id: scheduleAssignmentId },
+  const { data, error } = await supabase.functions.invoke('issue-timesheet-links', {
+    body: { only_shift_ids: [scheduleAssignmentId] },
   });
   if (error) {
-    // Surface a clean message; the function may not be deployed yet.
-    const e = new Error(
-      error.message?.includes('Failed to send') || error.message?.includes('404')
-        ? 'The send-timesheet-now function isn’t deployed yet (see PR notes). The shift is saved; the timesheet was not sent.'
-        : (error.message || 'Could not send the timesheet.'),
-    );
+    const e = new Error(error.message || 'Could not send the timesheet.');
     e.code = 'SEND_NOW_FAILED';
     throw e;
   }
-  return data;
+  if (data && data.ok === false) {
+    const e = new Error(data.error || 'Could not send the timesheet.');
+    e.code = 'SEND_NOW_FAILED';
+    throw e;
+  }
+  return data || { ok: true, sent: 0, skipped: 0, results: [] };
+}
+
+// Human-readable reason a single-shift send was skipped (results[0].skipped),
+// so the prompt can explain why nothing went out instead of just "not sent".
+export function timesheetSkipMessage(reason) {
+  switch (reason) {
+    case 'link_exists': return 'A timesheet was already issued for this shift.';
+    case 'already_submitted': return 'A timesheet has already been submitted for this shift.';
+    case 'no_email': return 'No email on file for this caregiver — nothing could be sent.';
+    case 'domain_not_verified': return 'This home’s sending domain isn’t verified yet — nothing could be sent.';
+    case 'no_portal_url': return 'No timesheet portal URL is configured for this home’s LLC.';
+    case 'no_sender': return 'No active sender is configured for this home’s LLC.';
+    case 'not_a_care_home': return 'This shift isn’t at an active care home.';
+    case 'no_resend_key': return 'Email sending isn’t configured — nothing could be sent.';
+    case 'send_failed': return 'The email provider rejected the send. Try again shortly.';
+    default: return reason ? `The timesheet was not sent (${reason}).` : 'The timesheet was not sent.';
+  }
 }
 
 // ── SSN context for a caregiver (BUILD 2) ───────────────────────────────────

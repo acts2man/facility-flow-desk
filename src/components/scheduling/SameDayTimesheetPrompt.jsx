@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/use-toast";
-import { sendTimesheetNow } from "@/lib/schedulingData";
+import { sendTimesheetNow, timesheetSkipMessage } from "@/lib/schedulingData";
 
 /**
  * Same-day timesheet prompt (BUILD 5).
@@ -18,7 +18,8 @@ import { sendTimesheetNow } from "@/lib/schedulingData";
  * The hourly dispatcher issues a timesheet link ~15 hours before a shift. When a
  * caregiver is added to the board INSIDE that window they would otherwise get
  * nothing, so we ask right after the assignment is made:
- *   • Yes → send the timesheet now (send-timesheet-now edge function).
+ *   • Yes → send the timesheet now (calls the issue-timesheet-links dispatcher
+ *           directly as the signed-in user, for this one shift).
  *   • No  → leave it unsent; the shift then shows a "no timesheet issued" badge.
  *
  * `info` = { assignmentId, staffName, homeLabel, whenLabel }.
@@ -33,8 +34,14 @@ export default function SameDayTimesheetPrompt({ open, onOpenChange, info, onDon
     if (!info?.assignmentId) { onOpenChange(false); return; }
     setBusy(true);
     try {
-      await sendTimesheetNow(info.assignmentId);
-      toast({ title: "Timesheet sent", description: info.staffName ? `Sent to ${info.staffName}.` : undefined });
+      const res = await sendTimesheetNow(info.assignmentId);
+      if ((res?.sent ?? 0) >= 1) {
+        toast({ title: "Timesheet sent", description: info.staffName ? `Sent to ${info.staffName}.` : undefined });
+      } else {
+        // ok, but nothing went out — surface the skip reason for this one shift.
+        const reason = res?.results?.[0]?.skipped;
+        toast({ title: "Timesheet not sent", description: timesheetSkipMessage(reason) });
+      }
       if (onDone) await onDone();
       onOpenChange(false);
     } catch (err) {
