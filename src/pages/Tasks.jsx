@@ -2,11 +2,11 @@ import React, { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams, Link } from "react-router-dom";
 import { format } from "date-fns";
 import {
   Plus, Paperclip, Send, CheckCircle2, Undo2, Clock, AlertTriangle,
-  Inbox, ListChecks, Loader2, MessageSquare, Pencil, X,
+  Inbox, ListChecks, Loader2, MessageSquare, Pencil, X, Link2,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -618,6 +618,39 @@ function PriorityBadge({ priority }) {
   );
 }
 
+// Route to view a single source record, or null when the app has no
+// id-addressable route for that entity type yet. Today there is no per-timecard
+// record route (/timecard-approval is a review queue, not a single-timecard
+// view), so this returns null and the chip renders as a plain label. Wire the
+// mapping here once such a route exists — the chip picks it up automatically.
+// (_type/_id are reserved for that future route mapping.)
+function sourceEntityRoute(_type, _id) {
+  return null;
+}
+
+// Display-only "From timecard" chip for source-linked tasks (Step 2 scope).
+// Only source_entity_type === 'timecard' renders a chip; any other or null type
+// shows nothing. This surfaces the linkage the migration adds — it does NOT
+// create source-linked tasks (that flow lives in the origin lane).
+function SourceChip({ task }) {
+  if (task?.source_entity_type !== "timecard") return null;
+  const to = sourceEntityRoute(task.source_entity_type, task.source_entity_id);
+  const cls = "border-0 bg-violet-100 text-violet-700 gap-1 inline-flex items-center";
+  const inner = (
+    <>
+      <Link2 className="w-3 h-3" /> From timecard
+    </>
+  );
+  if (to) {
+    return (
+      <Link to={to} className="no-underline">
+        <Badge className={`${cls} hover:bg-violet-200`} title="Open the source timecard">{inner}</Badge>
+      </Link>
+    );
+  }
+  return <Badge className={cls} title="Raised from a timecard">{inner}</Badge>;
+}
+
 function AttachmentsRow({ task }) {
   const files = Array.isArray(task.attachments) ? task.attachments : [];
   if (files.length === 0) return null;
@@ -696,6 +729,7 @@ function QueueCard({ task, focused, daysSinceActivity, onSubmit, onAttach, onOpe
               </button>
               <PriorityBadge priority={task.priority} />
               <StatusBadge status={task.status} />
+              <SourceChip task={task} />
               {overdue && (
                 <Badge className="bg-red-100 text-red-700 border-0 gap-1">
                   <Clock className="w-3 h-3" /> Overdue
@@ -753,6 +787,7 @@ function ReviewCard({ task, assigneeName, focused, daysSinceActivity, onApprove,
                 {task.title}
               </button>
               <PriorityBadge priority={task.priority} />
+              <SourceChip task={task} />
               {task.rework_count > 0 && (
                 <Badge className="bg-amber-100 text-amber-700 border-0">rework ×{task.rework_count}</Badge>
               )}
@@ -1237,6 +1272,7 @@ function TaskDetailDialog({
             {task.title}
             <PriorityBadge priority={task.priority} />
             <StatusBadge status={task.status} />
+            <SourceChip task={task} />
             {isOverdue(task) && (
               <Badge className="bg-red-100 text-red-700 border-0 gap-1">
                 <Clock className="w-3 h-3" /> Overdue
