@@ -98,7 +98,7 @@ export function laWallToISO(dateISO, hhmm) {
   utc = wall - laOffsetMinutesAt(utc) * 60000;
   return new Date(utc).toISOString();
 }
-function addDaysISO(dateISO, days) {
+export function addDaysISO(dateISO, days) {
   const [Y, M, D] = dateISO.split('-').map(Number);
   const dt = new Date(Date.UTC(Y, M - 1, D + days));
   const mm = ('0' + (dt.getUTCMonth() + 1)).slice(-2);
@@ -209,7 +209,13 @@ export async function loadPeriod(periodStart, periodEnd) {
   const facById = {};
   (facilities || []).forEach(f => { facById[f.id] = f; });
   const staffById = {};
-  (staff || []).forEach(s => { staffById[s.id] = `${s.first_name || ''} ${s.last_name || ''}`.trim() || s.email || '(unknown)'; });
+  (staff || []).forEach(s => {
+    staffById[s.id] = {
+      name: `${s.first_name || ''} ${s.last_name || ''}`.trim() || s.email || '(unknown)',
+      // contact_email is the caregiver's address (blank for ~34 active staff).
+      email: (s.contact_email || '').trim() || null,
+    };
+  });
   const llcNameById = {};
   (llcSenders || []).forEach(l => { if (l.llc_id && l.display_name) llcNameById[l.llc_id] = l.display_name; });
 
@@ -232,7 +238,8 @@ export async function loadPeriod(periodStart, periodEnd) {
       staffId: shift.staff_id || null,
       facilityId: shift.facility_id || null,
       workDate: shift.service_date,
-      caregiverName: shift.staff_id ? (staffById[shift.staff_id] || '(unknown)') : '(unassigned)',
+      caregiverName: shift.staff_id ? (staffById[shift.staff_id]?.name || '(unknown)') : '(unassigned)',
+      caregiverEmail: shift.staff_id ? (staffById[shift.staff_id]?.email || null) : null,
       homeName: fac.display_name || '(home)',
       llcName,
       llcId: fac.llc_id || null,
