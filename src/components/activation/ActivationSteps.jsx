@@ -428,6 +428,7 @@ export function Step2BillingSetup({ residentId, moveInDate, inPersonAssessment, 
             <ValidatedDateInput value={draft?.auth_start_date || ""} onChange={e => {
               const start = e.target.value;
               let expDate = "";
+              // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
               if (start) { const d = new Date(start + "T00:00:00"); d.setFullYear(d.getFullYear() + 1); expDate = d.toISOString().split("T")[0]; }
               onDraftChange({ auth_start_date: start, auth_end_date: expDate });
             }} className="mt-1" />
@@ -638,6 +639,7 @@ export function Step2BillingSetup({ residentId, moveInDate, inPersonAssessment, 
                     if (start && selectedAlias?.renewal_period_months) {
                       const d = new Date(start + "T00:00:00");
                       d.setMonth(d.getMonth() + selectedAlias.renewal_period_months);
+                      // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
                       endDate = d.toISOString().split("T")[0];
                     }
                     onDraftChange({ authorization_start_date: start, authorization_exp_date: endDate });

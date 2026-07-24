@@ -138,6 +138,7 @@ export default function LLCEditDialog({ open, onOpenChange, llc, onSuccess }) {
         license_number: formData.license_number,
         pending_license_change: formData.pending_license_change,
         change_notes: formData.change_notes,
+        // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
         effective_date: new Date().toISOString().split("T")[0],
       });
 

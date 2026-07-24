@@ -197,6 +197,7 @@ export default function PreplacementAppraisalGenerator({ onBack, editingDocument
     const content = generateContent();
     const lastName = f.applicant_name?.trim().split(/\s+/).slice(-1)[0] || "Resident";
     const firstName = f.applicant_name?.trim().split(/\s+/)[0] || "";
+    // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
     const dateStr = new Date().toISOString().split("T")[0];
     const docName = `LIC 603 — ${lastName}${firstName ? `, ${firstName}` : ""} — ${dateStr}`;
 

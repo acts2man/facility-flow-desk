@@ -296,6 +296,7 @@ export default function InsuranceWorkflowPanel({ workflow: workflowProp, policy,
   };
 
   const handleMC382 = () => {
+    // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
     const today = new Date().toISOString().slice(0, 10);
     base44.entities.InsuranceWorkflow.update(workflow.id, {
       mc382_submitted_date: today,
@@ -317,6 +318,7 @@ export default function InsuranceWorkflowPanel({ workflow: workflowProp, policy,
 
   const handleCaseNumber = async () => {
     if (!caseNumber.trim()) return;
+    // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
     const today = new Date().toISOString().slice(0, 10);
     await base44.entities.InsuranceWorkflow.update(workflow.id, {
       case_number: caseNumber.trim(),
@@ -590,6 +592,7 @@ export default function InsuranceWorkflowPanel({ workflow: workflowProp, policy,
                 type="date"
                 value={callFollowUp}
                 onChange={(e) => setCallFollowUp(e.target.value)}
+                /* eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres */
                 min={new Date().toISOString().slice(0, 10)}
               />
             </div>

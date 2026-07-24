@@ -115,6 +115,7 @@ export default function ReserveBedSheet({ open, onOpenChange, bed, room, facilit
       const assignment = await base44.entities.Assignment.create({
         resident_id: selectedResident.id,
         bed_id: bed?.id,
+        // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
         start_date: moveInDate || new Date().toISOString().slice(0, 10),
         status: "reserved",
         ...(payloadNotes ? { notes: payloadNotes } : {}),

@@ -94,6 +94,7 @@ export default function W9StatusCard({ vendor, onUpdated, onDraftUpload }) {
         setUploading(false);
       }
       const today = new Date();
+      // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
       const todayISO = today.toISOString().slice(0, 10);
       const patch = {
         w9_url: file_url,

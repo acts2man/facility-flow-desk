@@ -151,12 +151,15 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved, autoOp
     if (profile.authorization_exp_date) {
       const e = new Date(profile.authorization_exp_date + "T00:00:00");
       e.setDate(e.getDate() + 1);
+      // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
       defEff = e.toISOString().split("T")[0];
     } else {
+      // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
       defEff = new Date().toISOString().split("T")[0];
     }
     const e2 = new Date(defEff + "T00:00:00");
     e2.setMonth(e2.getMonth() + renewalMonths);
+    // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
     const defExp = e2.toISOString().split("T")[0];
     setRenewForm({
       effective_date: defEff,
@@ -174,6 +177,7 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved, autoOp
       if (val && renewalMonths) {
         const d = new Date(val + "T00:00:00");
         d.setMonth(d.getMonth() + renewalMonths);
+        // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
         next.expiration_date = d.toISOString().split("T")[0];
       }
       return next;
@@ -333,6 +337,7 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved, autoOp
     if (val) {
       const d = new Date(val + "T00:00:00");
       d.setMonth(d.getMonth() + renewalMonths);
+      // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
       setEndDate(d.toISOString().split("T")[0]);
     }
   };
@@ -747,6 +752,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
       // Auto-disable recurring if profile is being closed.
       // Only force-off when status is inactive/paused, or end_date is already in the past.
       // A future end_date means the profile is still active now — do NOT override the operator's choice.
+      // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
       const endDateIsPast = payload.end_date && payload.end_date < new Date().toISOString().slice(0, 10);
       if (payload.status === 'inactive' || payload.status === 'paused' || endDateIsPast) {
         payload.recurring_enabled = false;
@@ -1698,6 +1704,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                         if (start) {
                           const d = new Date(start + "T00:00:00");
                           d.setFullYear(d.getFullYear() + 1);
+                          // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
                           expDate = d.toISOString().split("T")[0];
                         }
                         setForm({ ...form, authorization_start_date: start, authorization_exp_date: expDate });

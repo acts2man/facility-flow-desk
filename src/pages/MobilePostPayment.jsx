@@ -54,6 +54,7 @@ export default function MobilePostPayment() {
 
   // Form state
   const [amount, setAmount] = useState("");
+  // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [method, setMethod] = useState("");
   const [referenceNumber, setReferenceNumber] = useState("");

@@ -42,6 +42,7 @@ const STATUS_BADGE = {
   closed:         "bg-slate-100 text-slate-700",
 };
 
+// eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
 const todayISO = () => new Date().toISOString().slice(0, 10);
 
 const EMPTY_FORM = {
