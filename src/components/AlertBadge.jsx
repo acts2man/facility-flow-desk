@@ -4,13 +4,19 @@ import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { Badge } from "@/components/ui/badge";
 import { differenceInDays, parseISO } from "date-fns";
+import { filterVisibleAlerts, canSeeAlertCategory } from "@/lib/alertVisibility";
 
 /**
  * AlertBadge component
  * Displays unresolved alert count for a given category
  * All users see every alert (per-role filter removed) EXCEPT placement_approval
- * alerts, which stay restricted to home_director / executive_director + admin
- * 
+ * alerts, which stay restricted to home_director / executive_director + admin.
+ *
+ * Home Director and Team Lead (compliance_manager) get a trimmed view: the
+ * billing / billing_setup / finance / placement categories are hidden entirely
+ * and the alerts they still see are scoped to their own role/user (shared with
+ * AlertCenter via src/lib/alertVisibility.js so counts and lists agree).
+ *
  * Special handling for "finance" category: computes count from invoices, transactions, collections
  */
 export default function AlertBadge({ category = null, showZero = false }) {
@@ -19,9 +25,16 @@ export default function AlertBadge({ category = null, showZero = false }) {
   const today = new Date();
   const queryClient = useQueryClient();
 
+  // Restricted roles (Home Director / Team Lead) never see the billing /
+  // billing_setup / finance / placement categories — nav entry, badge, and the
+  // computed finance branch alike (STEP 1). Suppress the whole component for
+  // those (category, role) pairs before any fetch or render.
+  const categoryHiddenForRole = category != null && !canSeeAlertCategory(functionalRole, category);
+
   // For "finance" category, fetch financial data
   const { data: financeData = null } = useQuery({
     queryKey: ["finance-alerts", category],
+    enabled: !categoryHiddenForRole,
     queryFn: async () => {
       if (category !== "finance") return null;
       const invoices = await base44.entities.AccountingInvoice.list("-date", 2000);
@@ -64,32 +77,21 @@ export default function AlertBadge({ category = null, showZero = false }) {
 
   // For system alerts, use standard domain filter
   const { data: systemAlerts = [] } = useQuery({
-    queryKey: ["system-alerts", category, user?.role, user?.id],
+    queryKey: ["system-alerts", category, user?.role, user?.id, functionalRole],
+    enabled: !categoryHiddenForRole,
     queryFn: async () => {
       if (category === "finance") return []; // finance handled separately above
       const queryFilter = { resolved_at: null };
       if (category) queryFilter.alert_domain = category;
       const raw = await base44.entities.SystemAlert.filter(queryFilter);
-      // Task-domain scoping (v1): a task alert is visible ONLY to its assignee
-      // (assigned_to_user_id === current user id). Applied to EVERY user,
-      // including admins, and BEFORE the admin/placement gates below so it
-      // never widens. assigned_to_user_id is text; compare as strings. Every
-      // other alert_domain is untouched.
-      const uid = user?.id != null ? String(user.id) : null;
-      const all = raw.filter(a =>
-        a.alert_domain !== "task" ||
-        (uid && String(a.assigned_to_user_id) === uid),
-      );
-      if (isAdmin) return all;
-      return all.filter(a => {
-        // Placement-approval alerts are visible only to the approver roles
-        // (Home Director / Executive Director) + admin (handled above).
-        // Generic per-role filter removed so badge counts match the
-        // now-unfiltered Alert Center page.
-        if (a.alert_type === "placement_approval") {
-          return functionalRole === "home_director" || functionalRole === "executive_director";
-        }
-        return true;
+      // Shared visibility rules (task-assignee scope, admin short-circuit,
+      // placement_approval gate, and the Home Director / Team Lead trim) live in
+      // filterVisibleAlerts so this badge and the Alert Center list never
+      // disagree. See src/lib/alertVisibility.js.
+      return filterVisibleAlerts(raw, {
+        functionalRole,
+        userId: user?.id,
+        isAdmin,
       });
     },
     staleTime: 5000,
@@ -112,6 +114,9 @@ export default function AlertBadge({ category = null, showZero = false }) {
     });
     financeCount = overdueInvoices.length + uncoded.length + missingReceipts.length + staleCases.length;
   }
+
+  // Hidden category for this role → render nothing at all (STEP 1).
+  if (categoryHiddenForRole) return null;
 
   const alerts = category === "finance" ? [] : systemAlerts;
   const totalCount = category === "finance" ? financeCount : alerts.length;

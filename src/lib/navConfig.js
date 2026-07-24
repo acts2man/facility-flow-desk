@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { canAccess, canAccessSecurity, hasFullNavAccess, hasExplicitRouteAccess } from "@/lib/permissions";
 import { childToken, findChildKeyForPath } from "@/lib/tabAccessConfig";
+import { isRestrictedAlertRole, RESTRICTED_HIDDEN_CATEGORIES } from "@/lib/alertVisibility";
 
 export const ALL_NAV_ITEMS = [
   { group: null, label: "Dashboard", path: "/", icon: LayoutDashboard },
@@ -351,6 +352,18 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
   // never group-gated — they resolve exactly as before.
   const fullNav = hasFullNavAccess(functionalRole, platformRole);
   const visible = ALL_NAV_ITEMS.filter(item => {
+    // Home Director / Team Lead (compliance_manager) never see the billing /
+    // finance / placement Alert nav entries (or their badges, which live inside
+    // the entry). Removes the entry outright, regardless of any tab_access /
+    // route grant. See STEP 1 of alert-visibility-by-role.
+    if (
+      item.group === "Alerts" &&
+      item.badge &&
+      isRestrictedAlertRole(functionalRole) &&
+      RESTRICTED_HIDDEN_CATEGORIES.has(item.badge)
+    ) {
+      return false;
+    }
     const path = item.path.split("?")[0];
     const hasRoleAccess = canAccess(functionalRole, platformRole, path, additionalRoles);
     const hasTabAccess = itemHasTabAccess(item, tabAccess);
