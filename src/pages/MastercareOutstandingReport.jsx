@@ -50,18 +50,51 @@ function formatDateOnly(value) {
   return format(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])), "MMM d, yyyy");
 }
 
+// Normalize a Postgres timestamptz string for the JS Date parser. Postgres
+// serializes timestamps with a space between date and time (e.g.
+// "2026-07-24 16:34:22.151-07"); Safari (and other strict parsers) require the
+// ISO 'T' separator and a colon in the timezone offset, otherwise new Date()
+// returns Invalid Date.
+function normalizeTimestampString(value) {
+  let s = String(value ?? "").trim();
+  if (!s) return s;
+  // Space → 'T' between the date and time components.
+  s = s.replace(" ", "T");
+  // Give a bare numeric offset a colon so strict parsers accept it
+  // ("-07" → "-07:00", "-0700" → "-07:00"); already-colonized offsets and a
+  // trailing "Z" are left untouched.
+  s = s.replace(/([+-]\d{2})(\d{2})?$/, (_, hh, mm) => `${hh}:${mm ?? "00"}`);
+  // No timezone designator at all → assume UTC (matches prior behavior for
+  // naive timestamps).
+  if (!/[zZ]$/.test(s) && !/[+-]\d{2}:\d{2}$/.test(s)) {
+    s = `${s}Z`;
+  }
+  return s;
+}
+
+// Safely parse a timestamptz value to a Date, or null if it cannot be parsed.
+function parseTimestamp(value) {
+  if (value === null || value === undefined || value === "") return null;
+  let d = new Date(normalizeTimestampString(value));
+  if (isNaN(d.getTime())) {
+    // Last resort: try the raw value exactly as given.
+    d = new Date(String(value));
+  }
+  return isNaN(d.getTime()) ? null : d;
+}
+
 // Friendly timestamp for the "Sent by … · <when>" banner.
 function formatSentAt(value) {
-  if (!value) return "";
-  const ts = String(value).endsWith("Z") || String(value).includes("+") ? value : `${value}Z`;
-  try {
-    return new Date(ts).toLocaleString("en-US", {
-      timeZone: "America/Los_Angeles",
-      month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit",
-    });
-  } catch {
-    return String(value);
+  const d = parseTimestamp(value);
+  if (!d) {
+    // Fall back to the raw date portion rather than showing "Invalid Date".
+    const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(value ?? ""));
+    return m ? m[1] : "";
   }
+  return d.toLocaleString("en-US", {
+    timeZone: "America/Los_Angeles",
+    month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit",
+  });
 }
 
 // ── Filter option definitions (label + RPC value) ────────────────────────────
