@@ -36,6 +36,10 @@ export const ALL_NAV_ITEMS = [
   // Dashboard / Team Hub); visible to every authenticated role via the
   // universal /support grant in permissions.canAccess.
   { group: null, label: "Help & Support", path: "/support", icon: LifeBuoy, supportBadge: true },
+  // Tasks — general-purpose task module. Ungrouped (top-level, like Dashboard /
+  // Team Hub / Help & Support); visible to every authenticated role via the
+  // universal /tasks grant in permissions.canAccess (no role gating in v1).
+  { group: null, label: "Tasks", path: "/tasks", icon: ClipboardCheck },
 
   { group: "Alerts", label: "All Alerts", path: "/alerts", icon: Bell, badge: "all" },
   { group: "Alerts", label: "Billing Alerts", path: "/alerts?category=billing", icon: AlertTriangle, badge: "billing" },
@@ -44,6 +48,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Alerts", label: "Insurance Alerts", path: "/alerts?category=insurance", icon: ShieldCheck, badge: "insurance" },
   { group: "Alerts", label: "Placement Alerts", path: "/alerts?category=placement", icon: AlertTriangle, badge: "placement" },
   { group: "Alerts", label: "System Alerts", path: "/alerts?category=system", icon: AlertTriangle, badge: "system" },
+  { group: "Alerts", label: "Task Alerts", path: "/alerts?category=task", icon: ClipboardCheck, badge: "task" },
 
   { group: "Placement", label: "Placement Pipeline", path: "/pipeline",          icon: Kanban },
   { group: "Placement", label: "Pending Activations", path: "/pending-activations", icon: AlertTriangle },

@@ -64,12 +64,22 @@ export default function AlertBadge({ category = null, showZero = false }) {
 
   // For system alerts, use standard domain filter
   const { data: systemAlerts = [] } = useQuery({
-    queryKey: ["system-alerts", category, user?.role],
+    queryKey: ["system-alerts", category, user?.role, user?.id],
     queryFn: async () => {
       if (category === "finance") return []; // finance handled separately above
       const queryFilter = { resolved_at: null };
       if (category) queryFilter.alert_domain = category;
-      const all = await base44.entities.SystemAlert.filter(queryFilter);
+      const raw = await base44.entities.SystemAlert.filter(queryFilter);
+      // Task-domain scoping (v1): a task alert is visible ONLY to its assignee
+      // (assigned_to_user_id === current user id). Applied to EVERY user,
+      // including admins, and BEFORE the admin/placement gates below so it
+      // never widens. assigned_to_user_id is text; compare as strings. Every
+      // other alert_domain is untouched.
+      const uid = user?.id != null ? String(user.id) : null;
+      const all = raw.filter(a =>
+        a.alert_domain !== "task" ||
+        (uid && String(a.assigned_to_user_id) === uid),
+      );
       if (isAdmin) return all;
       return all.filter(a => {
         // Placement-approval alerts are visible only to the approver roles

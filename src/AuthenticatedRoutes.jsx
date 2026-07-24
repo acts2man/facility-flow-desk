@@ -164,6 +164,7 @@ import CRMDocumentation from '@/pages/CRMDocumentation';
 import ImpersonationAudit from '@/pages/ImpersonationAudit';
 import PCPOverrideReport from '@/pages/PCPOverrideReport';
 import AlertCenter from '@/pages/AlertCenter';
+import Tasks from '@/pages/Tasks';
 import ResendWebhookDebug from '@/pages/ResendWebhookDebug';
 import InboundEmailDiagnostics from '@/pages/InboundEmailDiagnostics';
 import EmailOperationsSetup from '@/pages/EmailOperationsSetup';
@@ -311,6 +312,7 @@ export default function AuthenticatedRoutes() {
           element={<ResponsiveContainer mobileView={<MobileHome />} desktopView={<Dashboard />} />}
         />
         <Route path="/alerts" element={<AlertCenter />} />
+        <Route path="/tasks" element={<Tasks />} />
         <Route path="/team-hub" element={<TeamHub />} />
         <Route path="/team-hub/article/:slug" element={<TeamHubArticle />} />
         <Route path="/account/security" element={<AccountSecurity />} />
