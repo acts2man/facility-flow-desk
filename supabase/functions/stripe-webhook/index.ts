@@ -85,6 +85,20 @@ function json(body: Record<string, unknown>, status = 200): Response {
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
 
+// Today's calendar date in America/Los_Angeles as 'YYYY-MM-DD'. Deno's
+// `new Date()` runs in UTC, so `new Date().toISOString().slice(0,10)` records
+// payments against "tomorrow" between ~4pm PT and midnight. This mirrors
+// todayLA() in src/lib/dateLA.js and todayPT() in
+// supabase/functions/triggerCatchUpOnProfileCreate/index.ts. See CLAUDE.md
+// timezone rule.
+const todayLA = (): string =>
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Los_Angeles",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+
 // ── Signature verification ───────────────────────────────────────────────────
 // Verify the `Stripe-Signature` header the way Stripe's own libraries do:
 //   header = "t=<ts>,v1=<hex>,v1=<hex>,..."
@@ -311,7 +325,7 @@ Deno.serve(async (req) => {
         customer_id: invoice.customer_id,
         payer_alias_id: invoice.payer_alias_id,
         amount,
-        payment_date: new Date().toISOString().slice(0, 10),
+        payment_date: todayLA(),
         method: settlement.method,
         reference_number: invoice.number || null,
         status: "completed",

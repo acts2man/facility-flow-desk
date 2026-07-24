@@ -4,6 +4,7 @@ import { supabase } from '@/lib/supabaseClient';
 import { makeSupabaseEntities, mapEntityRead, mapEntityWrite } from '@/api/supabaseEntities';
 import { buildInvoicePdfBase64 } from '@/lib/invoicePdfGenerator';
 import { generateStatementPdf } from '@/lib/statementPdfGenerator';
+import { todayLA } from '@/lib/dateLA';
 
 const { appId, token, functionsVersion, appBaseUrl } = appParams;
 
@@ -143,9 +144,13 @@ const supabaseAuth = {
 };
 
 // Today's date as YYYY-MM-DD, used as a default run/invoice date when a routed
-// call omits one.
+// call omits one. MUST be the America/Los_Angeles calendar date (never UTC):
+// this value defaults p_run_date / p_date for run_recurring_billing,
+// claim_invoice_number, and generate_loa_invoice, so a UTC-derived date would
+// bill/number against "tomorrow" between ~4pm PT and midnight. See CLAUDE.md
+// timezone rule and src/lib/dateLA.js.
 function today() {
-  return new Date().toISOString().slice(0, 10);
+  return todayLA();
 }
 
 // ---------------------------------------------------------------------------
