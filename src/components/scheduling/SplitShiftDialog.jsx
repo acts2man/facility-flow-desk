@@ -32,6 +32,11 @@ function hmMinutes(hhmm) {
   return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
 }
 
+// A caregiver needs at least this many minutes to travel between homes, so the
+// arrival at the second home must be at least this far after leaving the first.
+// (Mirrors the same guard in markDayAsSplit — keep the two in step.)
+const MIN_TRAVEL_MINUTES = 15;
+
 /**
  * Mark a caregiver's day as a SPLIT across two homes (BUILD 1 + BUILD 4).
  *
@@ -94,9 +99,13 @@ export default function SplitShiftDialog({
     setArriveTime(laHM(moveRowForTime?.shift_start) || "20:00");
   }, [open, dayHomes, dayRows]);
 
-  const overlap = leaveTime && arriveTime && hmMinutes(arriveTime) < hmMinutes(leaveTime);
+  // Travel-time gap between leaving the first home and arriving at the second.
+  const gapMinutes = leaveTime && arriveTime ? hmMinutes(arriveTime) - hmMinutes(leaveTime) : null;
+  const overlap = gapMinutes != null && gapMinutes < 0; // arrival earlier than departure
+  const tooClose = gapMinutes != null && gapMinutes >= 0 && gapMinutes < MIN_TRAVEL_MINUTES; // no travel time
+  const timeInvalid = overlap || tooClose;
   const sameHome = payHomeId && moveHomeId && payHomeId === moveHomeId;
-  const canSave = dayHomes.length >= 2 && payHomeId && moveHomeId && !sameHome && leaveTime && arriveTime && !overlap && !busy;
+  const canSave = dayHomes.length >= 2 && payHomeId && moveHomeId && !sameHome && leaveTime && arriveTime && !timeInvalid && !busy;
 
   const payRow = dayRows.find((r) => r.facility_id === payHomeId) || null;
   const moveRow = dayRows.find((r) => r.facility_id === moveHomeId) || null;
@@ -124,6 +133,7 @@ export default function SplitShiftDialog({
       toast({
         variant: "destructive",
         title: err?.code === "SPLIT_TIME_OVERLAP" ? "Times overlap"
+          : err?.code === "SPLIT_TRAVEL_GAP" ? "Not enough travel time"
           : err?.code === "SPLIT_COLUMNS_MISSING" ? "Database update needed"
           : "Couldn’t mark split",
         description: err?.message || String(err),
@@ -220,6 +230,12 @@ export default function SplitShiftDialog({
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 They arrive at the second home ({arriveTime}) before they leave the first ({leaveTime}).
                 A caregiver can’t be in two homes at once — adjust the times to save.
+              </div>
+            )}
+            {tooClose && (
+              <div className="flex items-start gap-1.5 rounded-md border border-red-300 bg-red-50 p-2 text-xs text-red-700">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                They need time to travel between homes — the arrival must be at least 15 minutes after they leave.
               </div>
             )}
           </div>
