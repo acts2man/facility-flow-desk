@@ -23,6 +23,7 @@ import PendingActivations from '@/pages/PendingActivations';
 import IntakeQueue from '@/pages/IntakeQueue';
 import LeadDetail from '@/pages/LeadDetail';
 import ActivationWizard from '@/pages/ActivationWizard';
+import ReactivationWizard from '@/pages/ReactivationWizard';
 import BackfillPlans from '@/pages/BackfillPlans';
 import BackfillPlanDetail from '@/pages/BackfillPlanDetail';
 import Revenue from '@/pages/Revenue';
@@ -351,6 +352,7 @@ export default function AuthenticatedRoutes() {
           element={<ResponsiveContainer mobileView={<MobileLeadDetail />} desktopView={<LeadDetail />} />}
         />
         <Route path="/activation/:residentId" element={<ActivationWizard />} />
+        <Route path="/reactivate/:residentId" element={<ReactivationWizard />} />
         <Route path="/backfill/:id" element={<BackfillPlanDetail />} />
         <Route path="/revenue" element={<Revenue />} />
         <Route path="/staff" element={<Staff />} />

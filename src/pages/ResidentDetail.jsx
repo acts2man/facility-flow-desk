@@ -3,7 +3,7 @@ import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useReturnTo } from "@/hooks/useReturnTo";
-import { ArrowLeft, Pencil, ArrowRightLeft, CalendarOff, Trash2, PauseCircle, LogOut, StickyNote, Upload, RotateCcw } from "lucide-react";
+import { ArrowLeft, Pencil, ArrowRightLeft, CalendarOff, Trash2, PauseCircle, LogOut, StickyNote, Upload, RotateCcw, RefreshCw } from "lucide-react";
 import HoldEventDialog from "@/components/billing/HoldEventDialog.jsx";
 import { Button } from "@/components/ui/button";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -39,7 +39,9 @@ import BedLeasePayoutActiveBadge from "@/components/residents/BedLeasePayoutActi
 import DoNotReadmitBanner from "@/components/residents/DoNotReadmitBanner";
 import ActiveHoldBanner from "@/components/billing/ActiveHoldBanner";
 import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicationsTab";
+import StayHistorySection from "@/components/residents/StayHistorySection";
 import { isInactiveResident } from "@/lib/residentStatus";
+import { canReactivateResident } from "@/lib/permissions";
 
 export default function ResidentDetail() {
   const { id } = useParams();
@@ -65,6 +67,7 @@ export default function ResidentDetail() {
   const [noteForm, setNoteForm] = useState({ note_type: "care", note_text: "" });
   const [searchParams] = useSearchParams();
   const { actualFunctionalRole, actualUser } = useAuth();
+  const canReactivate = canReactivateResident(actualFunctionalRole, actualUser?.role, actualUser);
   // Notes tab is hidden entirely for placement_agent.
   const notesHidden = actualFunctionalRole === "placement_agent";
   const focusNoteId = searchParams.get("note") || null;
@@ -327,6 +330,11 @@ export default function ResidentDetail() {
             <LogOut className="w-3.5 h-3.5 mr-1.5" />Discharge
           </Button>
         )}
+        {isInactiveResident(resident.status) && canReactivate && (
+          <Button size="sm" variant="outline" className="border-emerald-300 text-emerald-700 hover:bg-emerald-50" onClick={() => navigate(`/reactivate/${resident.id}`)}>
+            <RefreshCw className="w-3.5 h-3.5 mr-1.5" />Reactivate
+          </Button>
+        )}
         <Button size="sm" variant="outline" onClick={() => setNoteOpen(true)}>
           <StickyNote className="w-3.5 h-3.5 mr-1.5" />Add Note
         </Button>
@@ -417,12 +425,15 @@ export default function ResidentDetail() {
         </TabsContent>
 
         <TabsContent value="history">
-          <AssignmentHistory
-            assignments={allAssignments}
-            bedMap={bedMap}
-            roomMap={roomMap}
-            facilityMap={facilityMap}
-          />
+          <div className="space-y-4">
+            <StayHistorySection residentId={id} />
+            <AssignmentHistory
+              assignments={allAssignments}
+              bedMap={bedMap}
+              roomMap={roomMap}
+              facilityMap={facilityMap}
+            />
+          </div>
         </TabsContent>
       </Tabs>
 
