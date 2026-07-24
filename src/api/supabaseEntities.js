@@ -73,6 +73,11 @@ const ENTITY_ALIASES = {
   LIC603Alert: "lic603_alert",
   LIC625Alert: "lic625_alert",
   Task: "task",
+  // Task lifecycle audit (created/submitted/approved/sent_back/reminded/
+  // escalated/cancelled) and the basis for cycle-time metrics.
+  TaskEvent: "task_event",
+  // Read-only per-task cycle-time view (days to submit/close, days late, etc.).
+  VTaskMetrics: "v_task_metrics",
   IncidentReport: "incident_report",
   // LLC change/audit history. snakeCase('LLCAuditLog') collapses the LLCA
   // acronym run to "llcaudit_log" (only the t->L boundary splits), so pin it.
@@ -212,6 +217,8 @@ const KNOWN_TABLES = new Set([
   "lic603_alert",
   "lic625_alert",
   "task",
+  "task_event",
+  "v_task_metrics",
   "incident_report",
   "care_home",
   "system_alert",

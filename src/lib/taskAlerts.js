@@ -16,7 +16,6 @@
 // (`${alert_type}_${task.id}`); we never insert a second unresolved row for the
 // same key — matching the "already processed" guard the SQL generators use.
 
-import { format } from "date-fns";
 import { sendTaskAlertEmail } from "./taskAlertEmails";
 
 // Alert types owned by this module (alert_domain='task').
@@ -25,6 +24,11 @@ export const TASK_ALERT_TYPES = {
   REWORK: "task_rework",
   REVIEW_PENDING: "task_review_pending",
   OVERDUE: "task_overdue",
+  // Created server-side by the task-reminder-sweep edge function. Listed here so
+  // the on-submit/approve resolve logic can clear them; the frontend never
+  // creates these itself.
+  REMINDER: "task_reminder",
+  ESCALATED: "task_escalated",
 };
 
 // Deep-link target for a task alert. The Tasks page reads ?task=<id> to focus a
@@ -157,33 +161,26 @@ export async function resolveTaskAlerts(base44, taskId, opts = {}) {
 }
 
 /**
- * v1 overdue generation "on read". There is intentionally NO pg_cron job in this
- * PR (see PR description) — instead, when the assignee loads their queue we
- * ensure a task_overdue alert exists for each of their still-open, past-due
- * tasks. Idempotent via createTaskAlert's context_key guard.
+ * Append one row to the task_event lifecycle audit (the basis for cycle-time
+ * metrics — see v_task_metrics). Best-effort: a logging hiccup must never block
+ * the task mutation that triggered it. Status changes from the UI pass an
+ * actorId (the acting user); the scheduled sweep writes its own reminded/
+ * escalated rows server-side with a null actor.
  *
- * TODO(phase 2): replace this read-time generation with a scheduled
- * (pg_cron / edge-function) sweep so overdue alerts fire even when the assignee
- * never opens the page.
+ * @param {string} event  created|submitted|approved|sent_back|reminded|escalated|cancelled
  */
-export async function syncOverdueTaskAlerts(base44, tasks, userId) {
-  if (!userId || !Array.isArray(tasks)) return;
-  const todayStr = format(new Date(), "yyyy-MM-dd");
-  const overdue = tasks.filter(
-    (t) =>
-      t.assigned_to === userId &&
-      ["pending", "rework"].includes(t.status) &&
-      t.due_date &&
-      t.due_date < todayStr,
-  );
-  await Promise.all(
-    overdue.map((t) =>
-      createTaskAlert(base44, {
-        task: t,
-        alertType: TASK_ALERT_TYPES.OVERDUE,
-        severity: "warning",
-        assignedToUserId: userId,
-      }),
-    ),
-  );
+export async function writeTaskEvent(base44, { taskId, event, fromStatus, toStatus, actorId, detail }) {
+  if (!taskId || !event) return;
+  try {
+    await base44.entities.TaskEvent.create({
+      task_id: taskId,
+      event,
+      from_status: fromStatus || null,
+      to_status: toStatus || null,
+      actor_id: actorId || null,
+      detail: detail || null,
+    });
+  } catch (e) {
+    console.warn("[taskAlerts] writeTaskEvent failed (non-blocking)", e);
+  }
 }
