@@ -25,7 +25,7 @@ import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import {
   createTaskAlert,
   resolveTaskAlerts,
-  syncOverdueTaskAlerts,
+  writeTaskEvent,
   TASK_ALERT_TYPES,
 } from "@/lib/taskAlerts";
 
@@ -94,6 +94,22 @@ export default function Tasks() {
     },
   });
 
+  // Per-task cycle-time metrics (read-only view) — drives the All Tasks
+  // per-person rollups. Best-effort: pre-migration the view doesn't exist yet,
+  // so a failure just yields an empty rollup rather than breaking the page.
+  const { data: metrics = [] } = useQuery({
+    queryKey: ["task-metrics"],
+    queryFn: async () => {
+      try {
+        const rows = await base44.entities.VTaskMetrics.list();
+        return Array.isArray(rows) ? rows : [];
+      } catch {
+        return [];
+      }
+    },
+    staleTime: 5000,
+  });
+
   const userMap = useMemo(
     () => Object.fromEntries(activeUsers.map((u) => [u.id, u])),
     [activeUsers],
@@ -119,17 +135,10 @@ export default function Tasks() {
   };
   const nameFor = (id) => displayName(userMap[id]);
 
-  // Overdue alerts are generated "on read" for the current user's queue (v1 —
-  // no pg_cron). Fire-and-forget; refresh alert badges when it settles.
-  React.useEffect(() => {
-    if (!user?.id || tasksLoading) return;
-    syncOverdueTaskAlerts(base44, tasks, user.id)
-      .then(() => {
-        qc.invalidateQueries({ queryKey: ["system-alerts"] });
-        qc.invalidateQueries({ queryKey: ["system-alerts-full"] });
-      })
-      .catch((e) => console.warn("[Tasks] overdue alert sync failed", e));
-  }, [user?.id, tasksLoading, tasks.length]);
+  // NOTE: overdue alerts are no longer generated "on read". The daily
+  // task-reminder-sweep edge function (pg_cron: task-reminder-sweep-daily) is
+  // now the single source of overdue reminders + escalation, so they fire even
+  // when the assignee never opens this page.
 
   const invalidateAll = () => {
     qc.invalidateQueries({ queryKey: ["tasks"] });
@@ -159,6 +168,12 @@ export default function Tasks() {
         assignedToUserId: form.assigned_to,
         actorName: displayName(user),
       });
+      await writeTaskEvent(base44, {
+        taskId: created.id,
+        event: "created",
+        toStatus: "pending",
+        actorId: user?.id,
+      });
       return created;
     },
     onSuccess: () => {
@@ -171,32 +186,57 @@ export default function Tasks() {
 
   const submitMutation = useMutation({
     mutationFn: async (task) => {
+      const nowIso = new Date().toISOString();
+      // first_submitted_at is stamped on the FIRST submit only, never overwritten
+      // on a resubmit-after-rework (submitted_at tracks the latest submit).
+      const firstSubmit = task.first_submitted_at ? {} : { first_submitted_at: nowIso };
       if (task.reviewer_id) {
-        const submittedAt = new Date().toISOString();
         await base44.entities.Task.update(task.id, {
           status: "submitted",
-          submitted_at: submittedAt,
+          submitted_at: nowIso,
+          ...firstSubmit,
+        });
+        await writeTaskEvent(base44, {
+          taskId: task.id, event: "submitted",
+          fromStatus: task.status, toStatus: "submitted", actorId: user?.id,
         });
         // Assignee no longer has an actionable item — clear their alerts,
         // notify the reviewer.
         await resolveTaskAlerts(base44, task.id, {
-          types: [TASK_ALERT_TYPES.ASSIGNED, TASK_ALERT_TYPES.REWORK, TASK_ALERT_TYPES.OVERDUE],
+          types: [
+            TASK_ALERT_TYPES.ASSIGNED,
+            TASK_ALERT_TYPES.REWORK,
+            TASK_ALERT_TYPES.OVERDUE,
+            TASK_ALERT_TYPES.REMINDER,
+          ],
           resolvedBy: user?.email,
         });
         await createTaskAlert(base44, {
           // Pass the just-set submitted_at so the review email shows it (the
           // in-memory `task` predates the update above).
-          task: { ...task, submitted_at: submittedAt },
+          task: { ...task, submitted_at: nowIso },
           alertType: TASK_ALERT_TYPES.REVIEW_PENDING,
           severity: "info",
           assignedToUserId: task.reviewer_id,
           actorName: displayName(user),
         });
       } else {
-        // No reviewer → assignee self-closes.
+        // No reviewer → assignee self-closes (submit + approve in one step).
         await base44.entities.Task.update(task.id, {
           status: "approved",
-          reviewed_at: new Date().toISOString(),
+          reviewed_at: nowIso,
+          closed_at: nowIso,
+          ...firstSubmit,
+        });
+        await writeTaskEvent(base44, {
+          taskId: task.id, event: "submitted",
+          fromStatus: task.status, toStatus: "approved", actorId: user?.id,
+          detail: "self-closed (no reviewer)",
+        });
+        await writeTaskEvent(base44, {
+          taskId: task.id, event: "approved",
+          fromStatus: task.status, toStatus: "approved", actorId: user?.id,
+          detail: "self-closed (no reviewer)",
         });
         await resolveTaskAlerts(base44, task.id, { resolvedBy: user?.email });
       }
@@ -210,9 +250,15 @@ export default function Tasks() {
 
   const approveMutation = useMutation({
     mutationFn: async (task) => {
+      const nowIso = new Date().toISOString();
       await base44.entities.Task.update(task.id, {
         status: "approved",
-        reviewed_at: new Date().toISOString(),
+        reviewed_at: nowIso,
+        closed_at: nowIso,
+      });
+      await writeTaskEvent(base44, {
+        taskId: task.id, event: "approved",
+        fromStatus: task.status, toStatus: "approved", actorId: user?.id,
       });
       await resolveTaskAlerts(base44, task.id, { resolvedBy: user?.email });
     },
@@ -230,6 +276,10 @@ export default function Tasks() {
         review_note: note,
         reviewed_at: new Date().toISOString(),
         rework_count: (task.rework_count || 0) + 1,
+      });
+      await writeTaskEvent(base44, {
+        taskId: task.id, event: "sent_back",
+        fromStatus: task.status, toStatus: "rework", actorId: user?.id, detail: note,
       });
       // Reviewer's pending alert is done; assignee gets a rework alert.
       await resolveTaskAlerts(base44, task.id, {
@@ -311,6 +361,20 @@ export default function Tasks() {
     sentBack: myQueue.filter((t) => t.status === "rework").length,
   };
 
+  // Passive oversight visibility (from day zero, no alert/email/escalation
+  // needed): overdue tasks belonging to OTHER people that the current user
+  // reviews or assigned. View only.
+  const overseenOverdue = useMemo(
+    () =>
+      tasks.filter(
+        (t) =>
+          (t.reviewer_id === user?.id || t.assigned_by === user?.id) &&
+          t.assigned_to !== user?.id &&
+          isOverdue(t),
+      ),
+    [tasks, user?.id],
+  );
+
   if (tasksLoading) {
     return (
       <div className="flex justify-center py-16">
@@ -326,6 +390,22 @@ export default function Tasks() {
           <Plus className="w-4 h-4" /> New Task
         </Button>
       </PageHeader>
+
+      {overseenOverdue.length > 0 && (
+        <button
+          type="button"
+          onClick={() => setTab("all")}
+          className="w-full text-left mt-2 flex items-center gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 hover:bg-amber-100 transition-colors"
+        >
+          <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0" />
+          <div className="text-sm">
+            <span className="font-semibold text-amber-800">
+              {overseenOverdue.length} overdue {overseenOverdue.length === 1 ? "task" : "tasks"}
+            </span>
+            <span className="text-amber-700"> assigned by you or awaiting your review — view in All Tasks.</span>
+          </div>
+        </button>
+      )}
 
       <Tabs value={tab} onValueChange={setTab} className="mt-2">
         <TabsList>
@@ -395,6 +475,7 @@ export default function Tasks() {
             tasks={tasks}
             activeUsers={activeUsers}
             nameFor={nameFor}
+            metrics={metrics}
             focusTaskId={focusTaskId}
           />
         </TabsContent>
@@ -628,7 +709,83 @@ function ReviewCard({ task, assigneeName, focused, onApprove, onSendBack, busy }
   );
 }
 
-function AllTasksTable({ tasks, activeUsers, nameFor, focusTaskId }) {
+// Per-person cycle-time rollups, computed from the v_task_metrics view: average
+// days to close, on-time %, rework rate, and count currently overdue. Read-only.
+function PerPersonRollup({ metrics, nameFor }) {
+  const rows = useMemo(() => {
+    const byPerson = new Map();
+    for (const m of metrics) {
+      const id = m.assignee;
+      if (!id) continue;
+      if (!byPerson.has(id)) byPerson.set(id, []);
+      byPerson.get(id).push(m);
+    }
+    const out = [];
+    for (const [id, list] of byPerson) {
+      const closed = list.filter((m) => m.closed_at != null && m.days_to_close != null);
+      const avgClose = closed.length
+        ? closed.reduce((s, m) => s + Number(m.days_to_close || 0), 0) / closed.length
+        : null;
+      const onTime = closed.length
+        ? Math.round((100 * closed.filter((m) => Number(m.days_late || 0) === 0).length) / closed.length)
+        : null;
+      const reworkRate = list.length
+        ? Math.round((100 * list.filter((m) => Number(m.rework_count || 0) > 0).length) / list.length)
+        : 0;
+      const overdue = list.filter((m) => m.is_overdue === true).length;
+      out.push({
+        id,
+        name: nameFor(id),
+        total: list.length,
+        avgClose: avgClose == null ? null : Math.round(avgClose * 10) / 10,
+        onTime,
+        reworkRate,
+        overdue,
+      });
+    }
+    return out.sort((a, b) => b.overdue - a.overdue || a.name.localeCompare(b.name));
+  }, [metrics, nameFor]);
+
+  if (rows.length === 0) return null;
+
+  return (
+    <Card className="mb-4">
+      <CardContent className="pt-5">
+        <p className="text-sm font-semibold mb-3">Per-person performance</p>
+        <div className="overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Person</TableHead>
+                <TableHead className="text-right">Tasks</TableHead>
+                <TableHead className="text-right">Avg days to close</TableHead>
+                <TableHead className="text-right">On-time %</TableHead>
+                <TableHead className="text-right">Rework rate</TableHead>
+                <TableHead className="text-right">Overdue now</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((r) => (
+                <TableRow key={r.id}>
+                  <TableCell className="font-medium">{r.name}</TableCell>
+                  <TableCell className="text-right text-sm">{r.total}</TableCell>
+                  <TableCell className="text-right text-sm">{r.avgClose == null ? "—" : r.avgClose}</TableCell>
+                  <TableCell className="text-right text-sm">{r.onTime == null ? "—" : `${r.onTime}%`}</TableCell>
+                  <TableCell className="text-right text-sm">{r.reworkRate}%</TableCell>
+                  <TableCell className={`text-right text-sm ${r.overdue > 0 ? "text-red-600 font-semibold" : ""}`}>
+                    {r.overdue}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function AllTasksTable({ tasks, activeUsers, nameFor, metrics = [], focusTaskId }) {
   const [assigneeFilter, setAssigneeFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [sortBy, setSortBy] = useState("due_date");
@@ -662,6 +819,8 @@ function AllTasksTable({ tasks, activeUsers, nameFor, focusTaskId }) {
 
   return (
     <div>
+      <PerPersonRollup metrics={metrics} nameFor={nameFor} />
+
       <div className="flex flex-wrap gap-3 items-center mb-4">
         <div className="flex items-center gap-2">
           <Label className="text-xs">Assignee</Label>
