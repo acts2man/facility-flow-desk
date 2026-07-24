@@ -436,30 +436,12 @@ const TAB_ACCESS_PATHS = {
     "/test-billing-run",
     "/transactions",
   ],
-  "Bank Activity": [
-    "/bank-activity",
-    "/bank-import",
-    "/expense-coding",
-    "/deposit-matching",
-    "/receipts-review",
-    "/transaction-reconciliation",
-    "/finance-reconciliation",
-    "/check-register",
-    "/payee-matching",
-    "/intercompany-transfers",
-    "/coded-transactions",
-    "/finance-gl",
-    "/finance/recurring",
-  ],
-  "Setup": [
-    "/bank-accounts",
-    "/bank-connections",
-    "/cardholders",
-    "/expense-categories",
-    "/vendor-rules",
-    "/vendors",
-    "/bulk-vendor-setup",
-  ],
+  // Derived from TAB_CHILDREN (union of child paths) — same as Facilities /
+  // Workforce — so the granular child registry and the route gate cannot drift.
+  // The union reproduces the exact former hardcoded lists (incl. the two
+  // nav-less routes /finance-reconciliation and /finance/recurring).
+  "Bank Activity": flattenChildPaths("Bank Activity"),
+  "Setup": flattenChildPaths("Setup"),
   // Legacy alias — kept for backward compatibility with stored tab_access grants.
   "Finance": [
     "/transactions",
@@ -1092,6 +1074,70 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (allAllowedPaths.length === 0) return path === "/";
 
   return allAllowedPaths.some(allowedPath => {
+    if (allowedPath === path) return true;
+    const pattern = allowedPath.replace(/:[^/]+/g, "[^/]+");
+    return new RegExp(`^${pattern}$`).test(path);
+  });
+}
+
+// ── Sidebar nav-group visibility (default deny) ──────────────────────────────
+// The sidebar decides GROUP visibility separately from route-guarding. A group
+// renders only via a REAL grant — never because a role is a blanket short-circuit
+// in canAccess. Two predicates below give buildNavGroups exactly that:
+//
+//   • hasFullNavAccess  — the seats that see EVERY nav group. These are the
+//     blanket-grant roles whose sidebar SHOULD be the whole app. NOTE this set
+//     is DELIBERATELY smaller than the blanket set inside canAccess: it excludes
+//     `compliance_manager` (relabeled "Team Lead"). compliance_manager keeps its
+//     blanket ROUTE access in canAccess (unchanged — its guards/actions are
+//     untouched), but its SIDEBAR is tab_access-gated like every other non-full
+//     seat. This is the fix for the "Team Lead sees Billing/Bank Activity/Reports/
+//     Setup/System/System Settings" bug.
+//
+//   • hasExplicitRouteAccess — allow-list membership WITHOUT the blanket
+//     short-circuit. A role whose ROLE_NAV_ACCESS is `null` (blanket) contributes
+//     NOTHING here, so compliance_manager resolves to "no explicit route grants"
+//     and its groups come purely from tab_access. Array allow-list roles
+//     (accounting_manager, placement_agent, resident_services_coordinator, home_*,
+//     it_department, caregiver) behave exactly as before.
+
+// Roles whose sidebar is the ENTIRE operational nav (every group renders).
+const FULL_NAV_ROLES = new Set([
+  "app_manager",
+  "executive_director",
+  "office_manager",
+]);
+
+/**
+ * True when the seat should see every nav group (blanket sidebar). Mirrors the
+ * "no functional role + platform admin" fallback in canAccess. compliance_manager
+ * is intentionally excluded — see the note above.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string|null|undefined} platformRole  "admin" | "user"
+ * @returns {boolean}
+ */
+export function hasFullNavAccess(functionalRole, platformRole) {
+  if (FULL_NAV_ROLES.has(functionalRole)) return true;
+  if (!functionalRole && platformRole === "admin") return true;
+  return false;
+}
+
+/**
+ * True when `path` is reached through an EXPLICIT ROLE_NAV_ACCESS allow-list
+ * entry for the given roles. A `null` (blanket) allow-list contributes nothing,
+ * so this never fires for the blanket short-circuit roles — it is the signal the
+ * sidebar uses to default-deny groups for non-full-nav seats.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string[]} additionalRoles
+ * @param {string} path
+ * @returns {boolean}
+ */
+export function hasExplicitRouteAccess(functionalRole, additionalRoles = [], path) {
+  const allRoles = [functionalRole, ...additionalRoles].filter(Boolean);
+  const allowed = allRoles.flatMap(r => (Array.isArray(ROLE_NAV_ACCESS[r]) ? ROLE_NAV_ACCESS[r] : []));
+  return allowed.some(allowedPath => {
     if (allowedPath === path) return true;
     const pattern = allowedPath.replace(/:[^/]+/g, "[^/]+");
     return new RegExp(`^${pattern}$`).test(path);

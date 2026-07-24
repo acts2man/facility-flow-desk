@@ -1,0 +1,86 @@
+import { describe, it, expect } from "vitest";
+import { buildNavGroups } from "@/lib/navConfig";
+
+// Regression: top-level sidebar groups are DEFAULT DENY and gated on tab_access
+// for non-full-nav seats. compliance_manager ("Team Lead") is a blanket ROUTE
+// role but its SIDEBAR must resolve purely from tab_access — it must NOT light
+// Billing / Bank Activity / Reports / Setup / System / System Settings just
+// because canAccess blanket-grants those routes.
+
+const groupLabels = (groups) => groups.map(g => g.label);
+const labelsFor = (groups, groupLabel) =>
+  (groups.find(g => g.label === groupLabel)?.items || []).map(i => i.label);
+
+// The exact 12 tokens the two affected Team Lead users carry in production.
+const TEAM_LEAD_TOKENS = [
+  "Residents", "Documents", "Communications", "Facilities:care-homes",
+  "Workforce:scheduling", "Workforce:time-clock", "Workforce:timesheets", "Workforce:timecard-approval",
+  "Workforce:pto", "Workforce:pto-balances", "Workforce:training", "Workforce:attendance-exceptions",
+];
+
+const UNGATED_FOR_TEAM_LEAD = ["Billing", "Bank Activity", "Reports", "Setup", "System", "System Settings"];
+
+describe("compliance_manager (Team Lead) sidebar is tab_access-gated (default deny)", () => {
+  const groups = buildNavGroups("compliance_manager", "user", [], TEAM_LEAD_TOKENS);
+  const labels = groupLabels(groups);
+
+  it("shows ONLY the groups granted by the 12 tokens", () => {
+    // null = the ungrouped top-level cluster (Dashboard / Team Hub / Support / Tasks).
+    expect(labels).toEqual([null, "Residents", "Facilities", "Workforce", "Documents", "Communications"]);
+  });
+
+  it("does NOT render any of the previously-ungated finance/admin groups", () => {
+    for (const g of UNGATED_FOR_TEAM_LEAD) {
+      expect(labels, `${g} must not render for Team Lead`).not.toContain(g);
+    }
+  });
+
+  it("never renders Payroll (pay data is off-limits to this role)", () => {
+    expect(labels).not.toContain("Payroll");
+  });
+
+  it("Facilities shows only the granted Care Homes child", () => {
+    expect(labelsFor(groups, "Facilities")).toEqual(["Care Homes"]);
+  });
+
+  it("Workforce shows only the granted children, not Staff Directory", () => {
+    const wf = labelsFor(groups, "Workforce");
+    expect(wf).toContain("Scheduling");
+    expect(wf).toContain("PTO");
+    expect(wf).not.toContain("Staff Directory");
+  });
+});
+
+describe("compliance_manager with NO tab_access sees only the universal top-level items", () => {
+  it("renders just the ungrouped cluster, no operational groups", () => {
+    const labels = groupLabels(buildNavGroups("compliance_manager", "user", [], []));
+    expect(labels).toEqual([null]);
+  });
+});
+
+describe("full-nav seats lose nothing (blanket sidebar preserved)", () => {
+  for (const role of ["app_manager", "executive_director", "office_manager"]) {
+    it(`${role} still sees the finance/admin groups`, () => {
+      const labels = groupLabels(buildNavGroups(role, "user", [], []));
+      for (const g of ["Billing", "Bank Activity", "Reports", "Setup", "System", "System Settings", "Payroll"]) {
+        expect(labels, `${role} should keep ${g}`).toContain(g);
+      }
+    });
+  }
+});
+
+describe("allow-list roles are unchanged by the default-deny group gate", () => {
+  it("accounting_manager keeps its Billing/Bank Activity/Setup groups", () => {
+    const labels = groupLabels(buildNavGroups("accounting_manager", "user", [], []));
+    expect(labels).toContain("Billing");
+    expect(labels).toContain("Bank Activity");
+    expect(labels).toContain("Setup");
+    // But NOT blanket admin groups it never had.
+    expect(labels).not.toContain("System");
+  });
+
+  it("placement_agent keeps Placement/Residents/Facilities, gains nothing", () => {
+    const labels = groupLabels(buildNavGroups("placement_agent", "user", [], []));
+    expect(labels).toEqual([null, "Placement", "Residents", "Facilities", "Reports", "Documents", "Communications"]);
+  });
+});

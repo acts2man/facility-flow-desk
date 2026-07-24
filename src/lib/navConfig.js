@@ -23,7 +23,7 @@ import {
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
   GraduationCap, History, PauseCircle, LifeBuoy, Wallet,
 } from "lucide-react";
-import { canAccess, canAccessSecurity } from "@/lib/permissions";
+import { canAccess, canAccessSecurity, hasFullNavAccess, hasExplicitRouteAccess } from "@/lib/permissions";
 import { childToken, findChildKeyForPath } from "@/lib/tabAccessConfig";
 
 export const ALL_NAV_ITEMS = [
@@ -327,11 +327,35 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
     ];
   }
 
+  // GROUP VISIBILITY IS DEFAULT DENY. A grouped nav item renders only via a REAL
+  // grant — a tab_access token or an EXPLICIT allow-list route — never because a
+  // role is a blanket short-circuit inside canAccess. This is what stops
+  // compliance_manager ("Team Lead"), a blanket ROUTE role, from lighting every
+  // sidebar group (Billing / Bank Activity / Reports / Setup / System / System
+  // Settings) despite a narrow tab_access grant.
+  //
+  //   • full-nav seats (app_manager / executive_director / office_manager /
+  //     no-role platform admin) keep the ENTIRE sidebar: canAccess stays
+  //     authoritative for them (still honoring its deny-guards — payroll,
+  //     app-manager-only, audit-log, …), OR'd with tab_access exactly as before,
+  //     so they lose nothing.
+  //   • every other seat: a grouped item needs `hasTabAccess`, OR a real
+  //     allow-list grant (`hasRoleAccess && hasExplicitRouteAccess`). The
+  //     `hasExplicitRouteAccess` conjunct strips the blanket short-circuit, so a
+  //     null-allow-list blanket role (compliance_manager) resolves purely from
+  //     tab_access; the `hasRoleAccess` conjunct keeps every canAccess deny-guard
+  //     in force. Array allow-list roles behave exactly as before.
+  //
+  // Ungrouped universal items (Dashboard / Team Hub / Help & Support / Tasks) are
+  // never group-gated — they resolve exactly as before.
+  const fullNav = hasFullNavAccess(functionalRole, platformRole);
   const visible = ALL_NAV_ITEMS.filter(item => {
     const path = item.path.split("?")[0];
     const hasRoleAccess = canAccess(functionalRole, platformRole, path, additionalRoles);
     const hasTabAccess = itemHasTabAccess(item, tabAccess);
-    return hasRoleAccess || hasTabAccess;
+    if (item.group === null) return hasRoleAccess || hasTabAccess;
+    if (fullNav) return hasRoleAccess || hasTabAccess;
+    return hasTabAccess || (hasRoleAccess && hasExplicitRouteAccess(functionalRole, additionalRoles, path));
   });
   const grouped = {};
   visible.forEach(item => {

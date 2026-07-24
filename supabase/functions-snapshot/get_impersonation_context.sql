@@ -12,7 +12,7 @@ begin
          coalesce((select jsonb_agg(normalize_role(x)) from jsonb_array_elements_text(coalesce(additional_roles,'[]'::jsonb)) x),'[]'::jsonb)
     into v_role, v_addl
     from functional_assignment where user_email = t.email limit 1;
-  if v_role in ('caregiver','home_admin','home_director') then
+  if v_role in ('caregiver','home_admin','home_director','compliance_manager') then
     v_fac := coalesce((select jsonb_agg(facility_id) from user_facility_access where user_email = t.email),'[]'::jsonb);
   else
     v_fac := coalesce((select jsonb_agg(id) from facility),'[]'::jsonb);  -- unscoped target sees all facilities
