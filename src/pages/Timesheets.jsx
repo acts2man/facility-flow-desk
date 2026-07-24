@@ -19,6 +19,8 @@ import {
   MailCheck, Loader2, Ban, FileDown, ExternalLink, Layers,
 } from 'lucide-react';
 import * as api from '@/lib/timesheetsData';
+import { rejectTimecard } from '@/lib/timecardReject';
+import RejectTimecardDialog from '@/components/timesheets/RejectTimecardDialog';
 import { canApproveDoubleShift } from '@/lib/permissions';
 import DoubleShiftBadge from '@/components/workforce/DoubleShiftBadge';
 
@@ -997,6 +999,34 @@ export default function Timesheets() {
       refetch();
     } catch (e) { toast({ title: 'Action failed', description: String(e?.message || e), variant: 'destructive' }); }
   };
+
+  // Reject flow: open a dialog that requires a written comment, then fan out to
+  // rejection write + caregiver email + follow-up task (see lib/timecardReject).
+  const [rejectRow, setRejectRow] = useState(null);
+  const [rejecting, setRejecting] = useState(false);
+  const openRejectFor = (tcId) => {
+    const r = rows.find((x) => x.tc?.id === tcId);
+    if (r) setRejectRow(r);
+  };
+  const submitReject = async (comment) => {
+    if (!rejectRow) return;
+    setRejecting(true);
+    try {
+      const res = await rejectTimecard({ tc: rejectRow.tc, row: rejectRow, comment, user });
+      toast({
+        title: 'Timesheet rejected',
+        description: res.emailed
+          ? 'Caregiver emailed and a follow-up task was created.'
+          : 'No email on file — caregiver not notified. Follow-up task created (flagged NO EMAIL).',
+      });
+      setRejectRow(null);
+      refetch();
+    } catch (e) {
+      toast({ title: 'Reject failed', description: String(e?.message || e), variant: 'destructive' });
+    } finally {
+      setRejecting(false);
+    }
+  };
   const bulkApprove = async () => {
     const ids = Array.from(selected);
     if (!ids.length) return;
@@ -1108,7 +1138,7 @@ export default function Timesheets() {
             selectable selected={selected} onToggleRow={toggleRow} onToggleAll={toggleAll}
             selectableRows={selectableRows}
             sort={sort} onSort={toggleSort} recapByKey={recapByKey}
-            onApprove={id => doStatus(id, 'approved')} onReject={id => doStatus(id, 'rejected')}
+            onApprove={id => doStatus(id, 'approved')} onReject={openRejectFor}
             onEnter={setEnterRow} onEdit={setEditRow}
             onDownloadDaily={downloadDaily} dlDaily={dlDaily}
             onDownloadPeriod={downloadPeriod} dlPeriod={dlPeriod}
@@ -1122,7 +1152,7 @@ export default function Timesheets() {
             <EmptyState text="Nothing needs attention in this view." />
           ) : (
             <div className="space-y-2">
-              {attentionRows.map(r => <AttentionCard key={r.assignmentId} row={r} onApprove={id => doStatus(id, 'approved')} onReject={id => doStatus(id, 'rejected')} onEdit={setEditRow} onDownloadDaily={downloadDaily} dlDaily={dlDaily} canDoubleShift={canDoubleShift} onDoubleShift={setDsRow} />)}
+              {attentionRows.map(r => <AttentionCard key={r.assignmentId} row={r} onApprove={id => doStatus(id, 'approved')} onReject={openRejectFor} onEdit={setEditRow} onDownloadDaily={downloadDaily} dlDaily={dlDaily} canDoubleShift={canDoubleShift} onDoubleShift={setDsRow} />)}
             </div>
           )}
         </TabsContent>
@@ -1175,6 +1205,13 @@ export default function Timesheets() {
       {dsRow && <DoubleShiftDialog row={dsRow} period={period} onClose={() => setDsRow(null)} onSaved={() => { setDsRow(null); refetch(); }} />}
       {showRecap && <SendRecapsModal period={period} rows={rows} onClose={() => setShowRecap(false)} onQueued={refetchRecaps} />}
       {showBulk && <BulkDownloadModal period={period} rows={filtered} onClose={() => setShowBulk(false)} />}
+      <RejectTimecardDialog
+        row={rejectRow}
+        open={!!rejectRow}
+        submitting={rejecting}
+        onClose={() => { if (!rejecting) setRejectRow(null); }}
+        onConfirm={submitReject}
+      />
     </div>
   );
 }
