@@ -50,6 +50,14 @@ export function SupportNotificationsProvider({ children }) {
 
   const [unreadCount, setUnreadCount] = useState(0);
 
+  // Always holds the CURRENTLY viewed user id. refreshUnread compares against
+  // this before committing, so a query that resolves after an impersonation
+  // switch can never write a prior user's count onto the current badge.
+  const userIdRef = useRef(userId);
+  useEffect(() => {
+    userIdRef.current = userId;
+  }, [userId]);
+
   // The ticket the reporter is currently looking at. When an incoming message
   // belongs to it, we skip the toast (the open thread updates itself + marks it
   // seen) so the user isn't toasted about the reply they're already reading.
@@ -66,20 +74,26 @@ export function SupportNotificationsProvider({ children }) {
   // failure. (Computed client-side so the badge can never surface tickets the
   // user does not own; RLS/permissions are untouched — this is COUNT-only.)
   const refreshUnread = useCallback(async () => {
-    if (!userId) {
+    const forUser = userId;
+    if (!forUser) {
       setUnreadCount(0);
       return;
     }
+    // Only write if `forUser` is still the viewed identity — drop results from a
+    // refresh that was superseded by an impersonation switch mid-flight.
+    const commit = (n) => {
+      if (userIdRef.current === forUser) setUnreadCount(n);
+    };
     try {
       // 1) The user's own tickets. No owned tickets → nothing to count.
       const { data: myTickets, error: tErr } = await supabase
         .from("support_ticket")
         .select("id")
-        .eq("reporter_id", userId);
+        .eq("reporter_id", forUser);
       if (tErr) throw tErr;
       const ticketIds = (myTickets || []).map((t) => t.id);
       if (ticketIds.length === 0) {
-        setUnreadCount(0);
+        commit(0);
         return;
       }
 
@@ -87,7 +101,7 @@ export function SupportNotificationsProvider({ children }) {
       const { data: seenRows, error: sErr } = await supabase
         .from("ticket_seen")
         .select("ticket_id,last_seen_at")
-        .eq("user_id", userId)
+        .eq("user_id", forUser)
         .in("ticket_id", ticketIds);
       if (sErr) throw sErr;
       const seenAt = new Map();
@@ -111,7 +125,7 @@ export function SupportNotificationsProvider({ children }) {
           unread.add(m.ticket_id);
         }
       });
-      setUnreadCount(unread.size);
+      commit(unread.size);
     } catch (e) {
       console.warn("support unread count refresh failed", e);
     }
@@ -154,7 +168,9 @@ export function SupportNotificationsProvider({ children }) {
       return undefined;
     }
 
-    // Seed the badge.
+    // Clear immediately on identity change so a prior (e.g. just-impersonated)
+    // user's count never lingers while the fresh count loads. Seed the badge.
+    setUnreadCount(0);
     refreshUnread();
 
     const handleInsert = (payload) => {
