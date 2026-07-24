@@ -4,7 +4,7 @@ import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
 import {
   Upload, ChevronRight, ChevronLeft, Check,
-  AlertCircle, Info, FileText, ShieldCheck, Eye, Users,
+  AlertCircle, Info, FileText, ShieldCheck, Eye, Users, Ban,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
@@ -90,11 +90,17 @@ const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const PREVIEW_ROWS = 10;
 
 const STATUS_CFG = {
-  new:       { label: "🟢 New",       cls: "bg-green-100 text-green-700" },
-  warning:   { label: "🟡 Warning",   cls: "bg-amber-100 text-amber-700" },
-  error:     { label: "🔴 Error",     cls: "bg-red-100 text-red-700" },
-  duplicate: { label: "🔴 Duplicate", cls: "bg-red-100 text-red-700" },
+  new:            { label: "🟢 New",           cls: "bg-green-100 text-green-700" },
+  warning:        { label: "🟡 Warning",       cls: "bg-amber-100 text-amber-700" },
+  error:          { label: "🔴 Error",         cls: "bg-red-100 text-red-700" },
+  duplicate:      { label: "🔴 Duplicate",     cls: "bg-red-100 text-red-700" },
+  do_not_rehire:  { label: "🚫 DO NOT REHIRE", cls: "bg-red-600 text-white" },
 };
+
+// Normalize a person's name/email for matching import rows against existing
+// DO-NOT-REHIRE staff records.
+const dnrNormName = (f, l) => `${(f || "").trim().toLowerCase()} ${(l || "").trim().toLowerCase()}`.trim();
+const dnrNormEmail = (e) => (e || "").trim().toLowerCase();
 
 // ─── CSV parser ───────────────────────────────────────────────────────────────
 
@@ -421,8 +427,49 @@ function Step3Validate({ parsed, mapping, facilities, onValidated, onBack }) {
         headers: parsed.headers,
       });
       if (res.data?.error) throw new Error(res.data.error);
-      setResults(res.data.results || []);
-      setSummary(res.data.summary || {});
+      const serverResults = res.data.results || [];
+
+      // DO NOT REHIRE hard block (client guard). A "possible match" row is
+      // imported as a NEW record by importStaff — that is the silent-reactivation
+      // hole for a flagged person. Reject any row that matches an existing
+      // DO-NOT-REHIRE staff member, by the server's own match_record OR by
+      // name/email against the flagged directory, before it can be imported.
+      let flagged = [];
+      try {
+        flagged = (await base44.entities.Staff.filter({ do_not_rehire: true }, undefined, 1000)) || [];
+      } catch {
+        flagged = [];
+      }
+      const flaggedNames = new Set(flagged.map((s) => dnrNormName(s.first_name, s.last_name)));
+      const flaggedEmails = new Set(
+        flagged.map((s) => dnrNormEmail(s.contact_email || s.email)).filter(Boolean),
+      );
+      let dnrCount = 0;
+      const results = serverResults.map((r) => {
+        const matchFlagged = !!r.match_record?.do_not_rehire;
+        const nameHit = flaggedNames.has(dnrNormName(r.first_name, r.last_name));
+        const emailHit = flaggedEmails.has(dnrNormEmail(r.email || r.contact_email));
+        if (matchFlagged || nameHit || emailHit) {
+          dnrCount++;
+          return {
+            ...r,
+            status: "do_not_rehire",
+            do_not_rehire_block: true,
+            issues: [
+              ...(Array.isArray(r.issues) ? r.issues : []),
+              {
+                severity: "error",
+                message:
+                  "Matches a staff member flagged DO NOT REHIRE — rejected, not imported. Clear the flag on their staff profile to allow rehire.",
+              },
+            ],
+          };
+        }
+        return r;
+      });
+
+      setResults(results);
+      setSummary({ ...(res.data.summary || {}), do_not_rehire: dnrCount });
       setBatchId(res.data.batch_id ?? null);
       setPhase("done");
     } catch (err) {
@@ -436,7 +483,7 @@ function Step3Validate({ parsed, mapping, facilities, onValidated, onBack }) {
     switch (filter) {
       case "new":                return results.filter(r => r.status === "new");
       case "warnings":           return results.filter(r => r.status === "warning");
-      case "errors_duplicates":  return results.filter(r => r.status === "error" || r.status === "duplicate");
+      case "errors_duplicates":  return results.filter(r => r.status === "error" || r.status === "duplicate" || r.do_not_rehire_block);
       case "unassigned":         return results.filter(r => !r.primary_facility_name);
       default:                   return results;
     }
@@ -496,6 +543,17 @@ function Step3Validate({ parsed, mapping, facilities, onValidated, onBack }) {
           <AlertDescription>
             <strong>{blockingErrorCount} row{blockingErrorCount !== 1 ? "s have" : " has"} errors</strong> that must be fixed
             in your CSV before importing. Errors are typically missing first or last name. Re-upload the corrected file.
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {summary.do_not_rehire > 0 && (
+        <Alert variant="destructive">
+          <Ban className="w-4 h-4" />
+          <AlertDescription>
+            <strong>{summary.do_not_rehire} row{summary.do_not_rehire !== 1 ? "s match" : " matches"} a staff member flagged DO NOT REHIRE</strong>{" "}
+            and {summary.do_not_rehire !== 1 ? "were" : "was"} rejected — they will NOT be imported or reactivated. To rehire, an
+            Executive Director or Office Manager must first clear the DO NOT REHIRE flag on that staff profile.
           </AlertDescription>
         </Alert>
       )}
@@ -691,16 +749,21 @@ function Step5Import({ validationData, onBack, onReset }) {
 
   const { results = [], summary = {}, batchId, facilityOverrides = {} } = validationData || {};
 
-  const toCreate  = results.filter(r => r.status !== "error" && r.dup_status !== "duplicate").length;
-  const toSkipDup = results.filter(r => r.dup_status === "duplicate").length;
+  const toCreate  = results.filter(r => r.status !== "error" && r.dup_status !== "duplicate" && !r.do_not_rehire_block).length;
+  const toSkipDup = results.filter(r => r.dup_status === "duplicate" && !r.do_not_rehire_block).length;
   const toSkipErr = results.filter(r => r.status === "error").length;
+  const toRejectRehire = results.filter(r => r.do_not_rehire_block).length;
 
   const runImport = async () => {
     setPhase("importing");
     setErrorMsg(null);
     try {
+      // Belt-and-suspenders: never send DO-NOT-REHIRE-blocked rows to importStaff,
+      // even though they are also flagged status='do_not_rehire'. The DB
+      // reactivation trigger is the final backstop if a matched existing record
+      // would be reactivated.
       const res = await base44.functions.invoke("importStaff", {
-        validated_rows: results,
+        validated_rows: results.filter(r => !r.do_not_rehire_block),
         facility_overrides: facilityOverrides,
         batch_id: batchId || null,
       });
@@ -743,6 +806,12 @@ function Step5Import({ validationData, onBack, onReset }) {
             <div className="flex items-center justify-between px-4 py-3">
               <span className="text-sm text-muted-foreground">🔴 Rows with errors — will skip</span>
               <Badge variant="outline" className="bg-red-100 text-red-700 font-bold text-sm">{toSkipErr}</Badge>
+            </div>
+          )}
+          {toRejectRehire > 0 && (
+            <div className="flex items-center justify-between px-4 py-3 bg-red-50">
+              <span className="text-sm font-medium text-red-700">🚫 DO NOT REHIRE — rejected (never reactivated)</span>
+              <Badge variant="outline" className="bg-red-600 text-white font-bold text-sm">{toRejectRehire}</Badge>
             </div>
           )}
         </div>

@@ -228,6 +228,21 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
 
   const mutation = useMutation({
     mutationFn: async (data) => {
+      // DO NOT REHIRE hard block: a flagged staff member cannot be reactivated
+      // through this form. Setting status to anything other than inactive/
+      // terminated is refused here with a clear message, and the DB trigger
+      // (block_reactivate_do_not_rehire) refuses it too if this is bypassed.
+      // Clearing the flag is done from the profile's "Clear DO NOT REHIRE"
+      // control (canSetDoNotRehire tier), never by editing status here.
+      if (staff?.do_not_rehire) {
+        const nextStatus = data.status || "active";
+        if (nextStatus !== "inactive" && nextStatus !== "terminated") {
+          throw new Error(
+            `${staff.first_name} ${staff.last_name} is flagged DO NOT REHIRE and cannot be reactivated. ` +
+            `An Executive Director or Office Manager must clear the DO NOT REHIRE flag first (from the staff profile).`,
+          );
+        }
+      }
       // Choose the primary role group: prefer a primary group that actually has
       // a facility, else the first group with a facility, else any primary/first.
       const primaryGroup =
@@ -441,7 +456,7 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
           {/* Status */}
           <div>
             <Label>Status *</Label>
-            <Select value={form.status} onValueChange={f("status")}>
+            <Select value={form.status} onValueChange={f("status")} disabled={!!staff?.do_not_rehire}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="active">Active</SelectItem>
@@ -449,6 +464,12 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
                 <SelectItem value="on_leave">On Leave</SelectItem>
               </SelectContent>
             </Select>
+            {staff?.do_not_rehire && (
+              <p className="text-xs text-red-600 mt-1">
+                Locked — this person is flagged DO NOT REHIRE and cannot be reactivated.
+                Clear the flag from the staff profile first.
+              </p>
+            )}
           </div>
 
           {/* Roles & Facilities — group by role, each role spans 1+ facilities */}

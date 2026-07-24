@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
+import { useToast } from "@/components/ui/use-toast";
 import EmptyState from "@/components/EmptyState";
 import CareHomeFilesSection from "@/components/carehome/CareHomeFilesSection";
 import {
@@ -25,6 +26,7 @@ const ADMIN_STAFF_ROLES = new Set([
 
 export default function StaffTab({ careHome, canManage }) {
   const qc = useQueryClient();
+  const { toast } = useToast();
   const [addOpen, setAddOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState("");
   const [selectedRole, setSelectedRole] = useState("caregiver");
@@ -64,6 +66,15 @@ export default function StaffTab({ careHome, canManage }) {
       const user = users.find(u => u.id === selectedUser);
       if (!user) return;
       const existing = allStaff.find(s => s.user_email === user.email);
+      // DO NOT REHIRE hard block: a flagged staff member cannot be re-linked to a
+      // facility (which would restore scheduling/payroll eligibility). Refuse
+      // before any write. The DB triggers are the ultimate backstop.
+      if (existing?.do_not_rehire) {
+        throw new Error(
+          `${existing.first_name} ${existing.last_name} is flagged DO NOT REHIRE and cannot be added to a facility. ` +
+          `Clear the DO NOT REHIRE flag on their staff profile first.`,
+        );
+      }
       let staffId;
       if (existing) {
         // Allowlist discipline: `care_home_assignments` is NOT a real staff
@@ -117,6 +128,9 @@ export default function StaffTab({ careHome, canManage }) {
       }
     },
     onSuccess: () => { qc.invalidateQueries(["all-staff"]); qc.invalidateQueries(["staff-role-assignments"]); setAddOpen(false); },
+    onError: (err) => {
+      toast({ title: "Cannot add staff", description: err?.message || String(err), variant: "destructive" });
+    },
   });
 
   return (

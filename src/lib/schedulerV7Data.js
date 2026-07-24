@@ -47,7 +47,7 @@ export async function getBootstrap() {
   const [staffR, facR, senderR, llcR, ppR] = await Promise.all([
     supabase
       .from('staff')
-      .select('id,first_name,last_name,role,status,contact_phone,contact_email')
+      .select('id,first_name,last_name,role,status,do_not_rehire,contact_phone,contact_email')
       .order('first_name', { ascending: true }),
     supabase.from('facility').select('id,home_number,name,capacity,llc_id,status,facility_type'),
     // llc_sender = friendly operating names for the LLC filter/badges.
@@ -79,6 +79,10 @@ export async function getBootstrap() {
     name: `${s.first_name || ''} ${s.last_name || ''}`.trim(),
     role: s.role || '',
     st: s.status || 'active',
+    // DO NOT REHIRE: retained on the directory record so existing chips still
+    // resolve a name, but the add/edit pickers and the pool rail exclude flagged
+    // staff (see schedulerV7Core.js) so they can never be newly scheduled.
+    dnr: !!s.do_not_rehire,
     ph: s.contact_phone || null,
     em: s.contact_email || null,
   }));

@@ -43,6 +43,8 @@ import PTOBalances from '@/pages/PTOBalances';
 import ContractorPortal from '@/pages/ContractorPortal';
 import TrainingDashboard from '@/pages/TrainingDashboard';
 import AttendanceExceptions from '@/pages/AttendanceExceptions';
+import AttendanceAlerts from '@/pages/AttendanceAlerts';
+import StaffDataHealth from '@/pages/StaffDataHealth';
 import PayrollDashboard from '@/pages/PayrollDashboard';
 import ContractorDisbursementExport from '@/pages/ContractorDisbursementExport';
 import PayoutPreview from '@/pages/PayoutPreview';
@@ -368,6 +370,8 @@ export default function AuthenticatedRoutes() {
         <Route path="/contractor-portal" element={<ContractorPortal />} />
         <Route path="/training-dashboard" element={<TrainingDashboard />} />
         <Route path="/attendance-exceptions" element={<AttendanceExceptions />} />
+        <Route path="/attendance-alerts" element={<AttendanceAlerts />} />
+        <Route path="/staff-data-health" element={<StaffDataHealth />} />
         <Route path="/payroll-dashboard" element={<PayrollDashboard />} />
         <Route path="/contractor-disbursement-export" element={<ContractorDisbursementExport />} />
         <Route path="/payout-preview" element={<PayoutPreview />} />

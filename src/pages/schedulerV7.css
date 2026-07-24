@@ -109,6 +109,11 @@
 .ssc-sched-v7 .chip:hover{border-color:var(--teal)}
 .ssc-sched-v7 .chip.clash{background:var(--clash-bg);border-color:var(--clash)}
 .ssc-sched-v7 .chip.ghost{background:var(--clash-bg);border:1px dashed var(--clash);color:#ffd7da}
+/* DO NOT REHIRE — an existing shift for a flagged staff member. Never
+   auto-removed; must be pulled by hand. A HARD red treatment (stronger than a
+   clash) so it is impossible to miss on the board. */
+.ssc-sched-v7 .chip.dnr{background:var(--clash-bg);border:2px solid var(--clash);box-shadow:0 0 0 1px var(--clash);color:var(--clash);font-weight:800}
+.ssc-sched-v7 .warn.dnr{color:var(--clash);font-weight:800;text-transform:uppercase;letter-spacing:.02em}
 /* Card label = full source_name. Take the available width and wrap to 2 lines,
    ellipsing only very long free-text — never clip to a single glyph. The action
    buttons collapse to zero width until hover (below) so they don't steal the
