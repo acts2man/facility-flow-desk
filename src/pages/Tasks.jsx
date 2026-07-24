@@ -98,6 +98,17 @@ export default function Tasks() {
     () => Object.fromEntries(activeUsers.map((u) => [u.id, u])),
     [activeUsers],
   );
+  // Users offered in the "Assign to" / "Reviewer" dropdowns: active AND not
+  // opted out via exclude_from_task_assignment. This is deliberately LOCAL to
+  // the Tasks page and applied ONLY to those two pickers — `activeUsers` (and
+  // `userMap` / `nameFor`) stay unfiltered so flagged users still resolve by
+  // name on existing tasks and remain in the All Tasks assignee filter. The
+  // flag has no effect anywhere else in the CRM. (Pre-migration the column is
+  // undefined, so this is a no-op until the migration is applied.)
+  const assignableUsers = useMemo(
+    () => activeUsers.filter((u) => !u.exclude_from_task_assignment),
+    [activeUsers],
+  );
   const roleByEmail = useMemo(
     () => Object.fromEntries(assignments.map((a) => [a.user_email, a.assigned_role])),
     [assignments],
@@ -386,7 +397,7 @@ export default function Tasks() {
       <CreateTaskDialog
         open={createOpen}
         onOpenChange={setCreateOpen}
-        activeUsers={activeUsers}
+        activeUsers={assignableUsers}
         roleFor={roleFor}
         onSubmit={(form) => createMutation.mutate(form)}
         submitting={createMutation.isPending}
