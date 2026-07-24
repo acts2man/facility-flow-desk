@@ -48,6 +48,7 @@ function fmtWhen(ts) {
 }
 const prettyVia = (via) => {
   if (!via) return "—";
+  if (via === "caregiver_link") return "Caregiver link";
   if (via === "caregiver_portal") return "Caregiver portal";
   return String(via).replace(/_/g, " ");
 };
