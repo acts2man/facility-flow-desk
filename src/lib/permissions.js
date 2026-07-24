@@ -840,6 +840,35 @@ export function canManageSensitiveResidentData(functionalRole, platformRole) {
 }
 
 /**
+ * Source-of-truth predicate for reactivating a discharged resident via the
+ * Resident Reactivation wizard. Gated to admins + resident services, mirroring
+ * the server-side gate on the `reactivate_resident` RPC (which is the real
+ * authority — this client predicate only decides whether the entry point is
+ * shown). Accepts either the coarse `department`/`departments` values on the
+ * user profile OR the resolved functional role, so a user marked as
+ * resident_services by department OR by functional role passes.
+ *
+ * Allowed: platform admin (or app_manager, its resolved functional role),
+ * resident_services_coordinator, or a user whose department/departments include
+ * "admin" or "resident_services".
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string|null|undefined} platformRole  "admin" | "user"
+ * @param {object|null} user  the effective user object (for department fields)
+ */
+export function canReactivateResident(functionalRole, platformRole, user = null) {
+  if (
+    functionalRole === "app_manager" ||
+    functionalRole === "resident_services_coordinator"
+  ) return true;
+  if (platformRole === "admin" || user?.role === "admin" || user?.is_admin === true) return true;
+  const depts = [user?.department, ...(Array.isArray(user?.departments) ? user.departments : [])]
+    .filter(Boolean);
+  if (depts.some((d) => d === "admin" || d === "resident_services")) return true;
+  return false;
+}
+
+/**
  * Scoped predicate for editing a resident's PCP (Primary Care Physician)
  * status, appointments, and bypass on the PCP & Transportation tab.
  *
