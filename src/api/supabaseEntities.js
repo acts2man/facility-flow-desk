@@ -76,6 +76,8 @@ const ENTITY_ALIASES = {
   // Task lifecycle audit (created/submitted/approved/sent_back/reminded/
   // escalated/cancelled) and the basis for cycle-time metrics.
   TaskEvent: "task_event",
+  // Assignee<->reviewer comment thread (progress updates + review discussion).
+  TaskComment: "task_comment",
   // Read-only per-task cycle-time view (days to submit/close, days late, etc.).
   VTaskMetrics: "v_task_metrics",
   IncidentReport: "incident_report",
@@ -218,6 +220,7 @@ const KNOWN_TABLES = new Set([
   "lic625_alert",
   "task",
   "task_event",
+  "task_comment",
   "v_task_metrics",
   "incident_report",
   "care_home",
