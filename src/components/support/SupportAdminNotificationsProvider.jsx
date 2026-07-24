@@ -60,21 +60,83 @@ export function SupportAdminNotificationsProvider({ children }) {
     activeTicketRef.current = ticketId || null;
   }, []);
 
-  // Re-pull the admin unread count. The RPC resolves the current admin
-  // server-side via auth.uid(), so it needs no argument. Best-effort.
+  // Re-pull the admin unread count for the EFFECTIVE viewed user — `userId` is
+  // AuthContext's effective identity (the impersonated user while impersonating,
+  // the authenticated user otherwise).
+  //
+  // Computed client-side rather than via the get_admin_unread_support_count RPC:
+  // that RPC resolves the admin from auth.uid(), which stays the ACTING user
+  // during (client-side) impersonation and would surface the impersonator's
+  // queue on the viewed user's badge. This mirrors the RPC's logic exactly, so
+  // when not impersonating (effective === auth.uid()) the result is identical.
+  // Count-only; RLS is untouched (the support tables are authenticated-all).
+  // Best-effort — quiet on failure.
   const refreshUnread = useCallback(async () => {
-    if (!isAdmin) {
+    if (!isAdmin || !userId) {
       setUnreadCount(0);
       return;
     }
     try {
-      const { data, error } = await supabase.rpc("get_admin_unread_support_count");
-      if (error) throw error;
-      setUnreadCount(typeof data === "number" ? data : Number(data) || 0);
+      // The default admin owns unassigned tickets (mirrors the RPC's
+      // support_default_admin_id branch).
+      const { data: cfg } = await supabase
+        .from("app_config")
+        .select("value")
+        .eq("key", "support_default_admin_id")
+        .maybeSingle();
+      const defaultAdminId = cfg?.value || null;
+      const isDefaultAdmin = !!defaultAdminId && String(defaultAdminId) === String(userId);
+
+      // Tickets this admin owns: assigned_to = me, plus unassigned ones when I'm
+      // the default admin. Archived tickets never count.
+      let ticketQuery = supabase
+        .from("support_ticket")
+        .select("id")
+        .is("archived_at", null);
+      ticketQuery = isDefaultAdmin
+        ? ticketQuery.or(`assigned_to.eq.${userId},assigned_to.is.null`)
+        : ticketQuery.eq("assigned_to", userId);
+      const { data: myTickets, error: tErr } = await ticketQuery;
+      if (tErr) throw tErr;
+      const ticketIds = (myTickets || []).map((t) => t.id);
+      if (ticketIds.length === 0) {
+        setUnreadCount(0);
+        return;
+      }
+
+      // When this admin identity last saw each of those tickets.
+      const { data: seenRows, error: sErr } = await supabase
+        .from("ticket_seen")
+        .select("ticket_id,last_seen_at")
+        .eq("user_id", userId)
+        .in("ticket_id", ticketIds);
+      if (sErr) throw sErr;
+      const seenAt = new Map();
+      (seenRows || []).forEach((r) => seenAt.set(r.ticket_id, r.last_seen_at));
+
+      // Reporter messages on those tickets. A ticket is unread when it has at
+      // least one such message newer than this admin's last_seen_at (or ever,
+      // if never seen).
+      const { data: msgs, error: mErr } = await supabase
+        .from("ticket_message")
+        .select("ticket_id,created_at")
+        .in("ticket_id", ticketIds)
+        .eq("author_kind", "user")
+        .eq("is_internal", false);
+      if (mErr) throw mErr;
+
+      const unread = new Set();
+      (msgs || []).forEach((m) => {
+        const seen = seenAt.get(m.ticket_id);
+        if (!seen || new Date(m.created_at) > new Date(seen)) {
+          unread.add(m.ticket_id);
+        }
+      });
+      setUnreadCount(unread.size);
     } catch (e) {
       console.warn("admin support unread count refresh failed", e);
     }
-  }, [isAdmin]);
+  }, [isAdmin, userId]);
 
   // Mark a ticket seen for the current user, then refresh the admin badge.
   // Called from the ticket detail view when an admin opens / reads a ticket.
