@@ -132,6 +132,12 @@ If a fix cannot be fully verified (e.g. no network to run tests), say so explici
 
 9. **1 AccountingPayment row = 1 invoice.** Multi-invoice payments are represented as multiple `AccountingPayment` rows sharing the same `reference_number`. There is NO junction table.
 
+10. **Calendar dates are derived in Postgres, in Pacific Time — never from a UTC ISO slice.** Supabase runs in UTC, so `current_date` / `now()::date` and JS `new Date().toISOString().slice(0,10)` / `.split("T")[0]` all yield the **UTC** date, which rolls forward to "tomorrow" between ~4pm PT and midnight (and back a day at month/year boundaries). This corrupts billing, invoice numbers, payment dates, compliance-expiry windows, and alert/email timing.
+    - **In SQL:** derive calendar dates as `(now() at time zone 'America/Los_Angeles')::date`. Never bare `current_date` / `now()::date` / `CURRENT_TIMESTAMP::date`.
+    - **On the client:** import `todayLA()` from [`src/lib/dateLA.js`](src/lib/dateLA.js) — the single source of truth. Never write the `Intl` conversion inline.
+    - **In edge functions (Deno, runs in UTC):** use a local `todayLA()`/`todayPT()` helper (see `triggerCatchUpOnProfileCreate/index.ts`), never `new Date().toISOString().slice(0,10)`.
+    - An ESLint rule (`no-restricted-syntax` in `eslint.config.js`) **errors** on `.toISOString().slice(0, 10)` and `.toISOString().split("T")[0]`. Do not weaken it; fix the call site with `todayLA()` or Postgres instead.
+
 ---
 
 ## 4. SOURCE OF TRUTH MAP

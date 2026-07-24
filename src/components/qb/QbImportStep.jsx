@@ -21,6 +21,7 @@ const PHASES = [
 
 function generateBatchId() {
   const now = new Date();
+  // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
   const date = now.toISOString().slice(0,10).replace(/-/g,"");
   const rand = Math.random().toString(36).slice(2,6).toUpperCase();
   return `QBM-${date}-${rand}`;

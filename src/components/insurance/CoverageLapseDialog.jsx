@@ -18,6 +18,7 @@ const LAPSE_REASONS = [
   { value: "other",               label: "Other" },
 ];
 
+// eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
 const todayStr = () => new Date().toISOString().slice(0, 10);
 
 // True when a profile is backed by a MasterCare payer (canonical first, with a

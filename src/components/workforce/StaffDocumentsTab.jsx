@@ -34,6 +34,7 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
   const [uploading, setUploading] = useState(false);
   const [activeTab, setActiveTab] = useState("Time Cards");
   // Time card date — defaults to today
+  // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
   const todayStr = new Date().toISOString().split("T")[0];
   const [timecardDate, setTimecardDate] = useState(todayStr);
 

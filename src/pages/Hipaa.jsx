@@ -22,6 +22,7 @@ function pretty(s) {
   return (s || "").replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
 }
 function todayISO() {
+  // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
   return new Date().toISOString().slice(0, 10);
 }
 function addYearsISO(dateISO, years) {
@@ -29,6 +30,7 @@ function addYearsISO(dateISO, years) {
   const d = new Date(dateISO);
   if (Number.isNaN(d.getTime())) return "";
   d.setFullYear(d.getFullYear() + years);
+  // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
   return d.toISOString().slice(0, 10);
 }
 

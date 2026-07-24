@@ -95,6 +95,7 @@ export default function CollectionCaseActionModal({ open, onOpenChange, collecti
   const [disputeReason, setDisputeReason] = useState('');
   const [followUpDate, setFollowUpDate] = useState('');
 
+  // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
   const today = new Date().toISOString().split('T')[0];
   const residentName = resident ? `${resident.first_name} ${resident.last_name}`.trim() : 'Unknown';
   const balanceFormatted = outstandingBalance ? `$${Number(outstandingBalance).toLocaleString('en-US', { minimumFractionDigits: 2 })}` : '$0.00';

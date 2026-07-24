@@ -39,6 +39,7 @@ function fmtMoney(n) {
   return v.toLocaleString("en-US", { style: "currency", currency: "USD" });
 }
 function todayISO() {
+  // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
   return new Date().toISOString().slice(0, 10);
 }
 

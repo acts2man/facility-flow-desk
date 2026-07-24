@@ -55,6 +55,28 @@ export default [
         { ignore: ["cmdk-input-wrapper", "toast-close"] },
       ],
       "react-hooks/rules-of-hooks": "error",
+      // TIMEZONE RULE — see CLAUDE.md. Calendar dates must be derived in
+      // Postgres ((now() at time zone 'America/Los_Angeles')::date) or, on the
+      // client, via todayLA() in src/lib/dateLA.js. Slicing a UTC ISO string
+      // yields the UTC date, which rolls to "tomorrow" between ~4pm PT and
+      // midnight. These two selectors ban the exact deviating forms.
+      "no-restricted-syntax": [
+        "error",
+        {
+          // X.toISOString().slice(0, 10)
+          selector:
+            "CallExpression[callee.property.name='slice'][callee.object.callee.property.name='toISOString'][arguments.0.value=0][arguments.1.value=10]",
+          message:
+            "Calendar dates must come from todayLA() in src/lib/dateLA.js or from Postgres. See CLAUDE.md timezone rule.",
+        },
+        {
+          // X.toISOString().split("T")[0]
+          selector:
+            "CallExpression[callee.property.name='split'][callee.object.callee.property.name='toISOString'][arguments.0.value='T']",
+          message:
+            "Calendar dates must come from todayLA() in src/lib/dateLA.js or from Postgres. See CLAUDE.md timezone rule.",
+        },
+      ],
     },
   },
 ];

@@ -162,6 +162,7 @@ export function useGeneratorActions(generateContent, docName, docType, editingDo
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
+    // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
     const date = new Date().toISOString().split("T")[0];
     link.download = `${docType}_${date}.txt`;
     link.click();

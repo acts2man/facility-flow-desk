@@ -158,6 +158,7 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
     mutationFn: async (data) => {
       const prev = resident.status;
       const isDischarge = !DISCHARGE_STATUSES.has(prev) && DISCHARGE_STATUSES.has(data.status);
+      // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
       const dischargeDate = new Date().toISOString().split("T")[0];
 
       // ── Do-Not-Readmit patch ──────────────────────────────────────────────
