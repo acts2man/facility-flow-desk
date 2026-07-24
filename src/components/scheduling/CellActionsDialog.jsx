@@ -23,6 +23,7 @@ import {
   setCellBreaks,
   setCellAck,
 } from "@/lib/schedulingData";
+import { findPtoConflict, ptoOverrideNote } from "@/lib/timeOffConflicts";
 
 const MAX_SLOTS = 4;
 
@@ -382,6 +383,8 @@ export default function CellActionsDialog({
   caps = { canManage: false, isAdmin: false },
   userEmail,
   warnedStaffIds,
+  ptoIndex,
+  requestPtoOverride,
   onChanged,
   onMarkSplit,
   onCreated,
@@ -417,10 +420,19 @@ export default function CellActionsDialog({
   // same-day timesheet prompt (BUILD 5) when the shift starts inside 15 hours.
   const handleAdd = async (s) => {
     if (!s || !freeSlot) return;
+    // Approved-PTO guard: if this caregiver is on approved time off this day,
+    // require a typed override reason before booking (warn-and-override).
+    let overrideNote;
+    const block = ptoIndex && requestPtoOverride ? findPtoConflict(ptoIndex, s.id, day.iso) : null;
+    if (block) {
+      const reason = await requestPtoOverride({ mode: "single", name: s.name, block });
+      if (!reason) return; // backed out of overriding
+      overrideNote = ptoOverrideNote(reason);
+    }
     setBusy(true);
     try {
       const created = await createAssignment({
-        facility_id: home.id, service_date: day.iso, slot: freeSlot, staff_id: s.id, source_name: s.name,
+        facility_id: home.id, service_date: day.iso, slot: freeSlot, staff_id: s.id, source_name: s.name, note: overrideNote,
       });
       toast({ title: `Assigned ${s.name} to slot ${freeSlot}` });
       if (onChanged) await onChanged();

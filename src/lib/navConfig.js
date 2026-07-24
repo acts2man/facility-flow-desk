@@ -23,7 +23,7 @@ import {
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
   GraduationCap, History, PauseCircle, LifeBuoy, Wallet,
 } from "lucide-react";
-import { canAccess, canAccessSecurity } from "@/lib/permissions";
+import { canAccess, canAccessSecurity, hasFullNavAccess, hasExplicitRouteAccess } from "@/lib/permissions";
 import { childToken, findChildKeyForPath } from "@/lib/tabAccessConfig";
 
 export const ALL_NAV_ITEMS = [
@@ -67,7 +67,6 @@ export const ALL_NAV_ITEMS = [
   { group: "Facilities", label: "Partner Facilities", path: "/partner-facilities", icon: MapPin },
 
   { group: "Workforce", label: "Staff Directory",       path: "/staff",                          icon: UserCog },
-  { group: "Workforce", label: "Staff Data Health",     path: "/staff-data-health",              icon: DatabaseZap },
   { group: "Workforce", label: "Scheduling",            path: "/scheduling",                     icon: CalendarDays },
   { group: "Workforce", label: "Time Clock",            path: "/timelogs",                       icon: Clock },
   { group: "Workforce", label: "Timesheets",           path: "/timesheets",                     icon: ClipboardCheck },
@@ -77,6 +76,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Workforce", label: "Training",              path: "/training-dashboard",             icon: Award },
   { group: "Workforce", label: "Attendance Exceptions", path: "/attendance-exceptions",          icon: AlertTriangle },
   { group: "Workforce", label: "Attendance Alerts",     path: "/attendance-alerts",              icon: Bell, attendanceBadge: true },
+  { group: "Workforce", label: "Staff Data Health",     path: "/staff-data-health",              icon: Stethoscope },
 
   // ── Payroll (pay-rate tier only — gated by canViewPayRates / PAYROLL_PATHS) ──
   // Moved out of Workforce so pay data is a distinct, role-locked section.
@@ -328,11 +328,35 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
     ];
   }
 
+  // GROUP VISIBILITY IS DEFAULT DENY. A grouped nav item renders only via a REAL
+  // grant — a tab_access token or an EXPLICIT allow-list route — never because a
+  // role is a blanket short-circuit inside canAccess. This is what stops
+  // compliance_manager ("Team Lead"), a blanket ROUTE role, from lighting every
+  // sidebar group (Billing / Bank Activity / Reports / Setup / System / System
+  // Settings) despite a narrow tab_access grant.
+  //
+  //   • full-nav seats (app_manager / executive_director / office_manager /
+  //     no-role platform admin) keep the ENTIRE sidebar: canAccess stays
+  //     authoritative for them (still honoring its deny-guards — payroll,
+  //     app-manager-only, audit-log, …), OR'd with tab_access exactly as before,
+  //     so they lose nothing.
+  //   • every other seat: a grouped item needs `hasTabAccess`, OR a real
+  //     allow-list grant (`hasRoleAccess && hasExplicitRouteAccess`). The
+  //     `hasExplicitRouteAccess` conjunct strips the blanket short-circuit, so a
+  //     null-allow-list blanket role (compliance_manager) resolves purely from
+  //     tab_access; the `hasRoleAccess` conjunct keeps every canAccess deny-guard
+  //     in force. Array allow-list roles behave exactly as before.
+  //
+  // Ungrouped universal items (Dashboard / Team Hub / Help & Support / Tasks) are
+  // never group-gated — they resolve exactly as before.
+  const fullNav = hasFullNavAccess(functionalRole, platformRole);
   const visible = ALL_NAV_ITEMS.filter(item => {
     const path = item.path.split("?")[0];
     const hasRoleAccess = canAccess(functionalRole, platformRole, path, additionalRoles);
     const hasTabAccess = itemHasTabAccess(item, tabAccess);
-    return hasRoleAccess || hasTabAccess;
+    if (item.group === null) return hasRoleAccess || hasTabAccess;
+    if (fullNav) return hasRoleAccess || hasTabAccess;
+    return hasTabAccess || (hasRoleAccess && hasExplicitRouteAccess(functionalRole, additionalRoles, path));
   });
   const grouped = {};
   visible.forEach(item => {

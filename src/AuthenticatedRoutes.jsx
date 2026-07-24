@@ -44,6 +44,7 @@ import ContractorPortal from '@/pages/ContractorPortal';
 import TrainingDashboard from '@/pages/TrainingDashboard';
 import AttendanceExceptions from '@/pages/AttendanceExceptions';
 import AttendanceAlerts from '@/pages/AttendanceAlerts';
+import StaffDataHealth from '@/pages/StaffDataHealth';
 import PayrollDashboard from '@/pages/PayrollDashboard';
 import ContractorDisbursementExport from '@/pages/ContractorDisbursementExport';
 import PayoutPreview from '@/pages/PayoutPreview';
@@ -87,7 +88,6 @@ import BedCleanup from '@/pages/BedCleanup';
 import BedReset from '@/pages/BedReset';
 import ResidentImport from '@/pages/ResidentImport';
 import StaffImport from '@/pages/StaffImport';
-import StaffDataHealth from '@/pages/StaffDataHealth';
 import BillingProfileImport from '@/pages/BillingProfileImport';
 import ResidentDuplicateManager from '@/pages/ResidentDuplicateManager';
 import ResidentPhotosImport from '@/pages/ResidentPhotosImport';
@@ -360,7 +360,6 @@ export default function AuthenticatedRoutes() {
         <Route path="/staff" element={<Staff />} />
         <Route path="/staff/:id" element={<StaffDetail />} />
         <Route path="/staff-import" element={<StaffImport />} />
-        <Route path="/staff-data-health" element={<StaffDataHealth />} />
         <Route path="/scheduling" element={<Scheduling />} />
         <Route path="/scheduling/board" element={<SchedulerV7 />} />
         <Route path="/timelogs" element={<TimeLogs />} />
@@ -372,6 +371,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/training-dashboard" element={<TrainingDashboard />} />
         <Route path="/attendance-exceptions" element={<AttendanceExceptions />} />
         <Route path="/attendance-alerts" element={<AttendanceAlerts />} />
+        <Route path="/staff-data-health" element={<StaffDataHealth />} />
         <Route path="/payroll-dashboard" element={<PayrollDashboard />} />
         <Route path="/contractor-disbursement-export" element={<ContractorDisbursementExport />} />
         <Route path="/payout-preview" element={<PayoutPreview />} />
