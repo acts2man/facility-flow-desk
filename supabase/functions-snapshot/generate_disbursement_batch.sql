@@ -18,8 +18,12 @@ begin
   end if;
 
   -- PASS 1: daily-rate from approved timecards
+  -- days = SUM(pay_days) so an approved double shift (pay_days=2.0) pays two daily
+  -- rates for its single work_date; backfilled rows are 1.0 so this equals the
+  -- historical count(*) for all pre-existing data. See migration
+  -- 20260727000000_timecard_double_shift_pay.sql.
   for rec in
-    select t.staff_id, t.facility_id, count(*)::numeric as days
+    select t.staff_id, t.facility_id, sum(coalesce(t.pay_days, 1.0))::numeric as days
     from timecard t
     where t.status='approved' and t.is_time_off=false and coalesce(t.pay_code,'regular')='regular'
       and t.work_date between p_period_start and p_period_end

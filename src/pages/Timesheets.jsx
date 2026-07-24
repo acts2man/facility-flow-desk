@@ -16,11 +16,13 @@ import {
   AlertTriangle, Download, Clock, CheckCircle2, XCircle, PenLine,
   Moon, UserPlus, Send, ClipboardCheck, Lock, ShieldAlert, FileWarning,
   ChevronUp, ChevronDown, ChevronsUpDown,
-  MailCheck, Loader2, Ban, FileDown, ExternalLink,
+  MailCheck, Loader2, Ban, FileDown, ExternalLink, Layers,
 } from 'lucide-react';
 import * as api from '@/lib/timesheetsData';
 import { rejectTimecard } from '@/lib/timecardReject';
 import RejectTimecardDialog from '@/components/timesheets/RejectTimecardDialog';
+import { canApproveDoubleShift } from '@/lib/permissions';
+import DoubleShiftBadge from '@/components/workforce/DoubleShiftBadge';
 
 const STATUS_FILTERS = [
   { value: 'all', label: 'All statuses' },
@@ -250,6 +252,90 @@ function EditModal({ row, onClose, onSaved }) {
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
           <Button onClick={submit} disabled={saving}>{saving ? 'Saving…' : 'Save change'}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ── Approve / adjust a double shift on one timecard ─────────────────────────
+// Rendered ONLY for authorized roles (executive_director / home_director /
+// office_manager / app_manager — see canApproveDoubleShift). The checkbox sets
+// pay_days=2.0 and requires a free-text reason; unchecking reverts to 1.0 and
+// clears the reason/approver. Approver + timestamp are stamped server-side by
+// api.setDoubleShift. The checkbox is DISABLED once the card is pay-locked
+// (on a disbursement batch, already paid, or its period locked/finalized).
+function DoubleShiftDialog({ row, period, onClose, onSaved }) {
+  const { user } = useAuth();
+  const { toast } = useToast();
+  const tc = row.tc;
+  const locked = api.isTimecardPayLocked(tc, period);
+  const [checked, setChecked] = useState(!!tc.double_shift);
+  const [reason, setReason] = useState(tc.double_shift_reason || '');
+  const [saving, setSaving] = useState(false);
+
+  const reasonMissing = checked && !reason.trim();
+  const unchanged = checked === !!tc.double_shift && reason.trim() === (tc.double_shift_reason || '').trim();
+
+  const submit = async () => {
+    if (reasonMissing) { toast({ title: 'Reason required', description: 'Add why this double shift is approved.', variant: 'destructive' }); return; }
+    setSaving(true);
+    try {
+      await api.setDoubleShift(tc, { on: checked, reason }, user, period);
+      toast({
+        title: checked ? 'Double shift approved' : 'Double shift removed',
+        description: checked
+          ? `${row.caregiverName} · ${api.fmtDate(row.workDate)} — pays 2× the daily rate for this day.`
+          : `${row.caregiverName} · ${api.fmtDate(row.workDate)} — back to a single day.`,
+      });
+      onSaved();
+    } catch (e) {
+      toast({ title: 'Could not save', description: String(e?.message || e), variant: 'destructive' });
+    } finally { setSaving(false); }
+  };
+
+  return (
+    <Dialog open onOpenChange={o => { if (!o) onClose(); }}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><Layers className="w-5 h-5" />Pay double shift — {row.caregiverName}</DialogTitle>
+          <DialogDescription>
+            {row.homeName}{row.llcName ? ` · ${row.llcName}` : ''} · {api.fmtDate(row.workDate)}
+          </DialogDescription>
+        </DialogHeader>
+
+        {locked ? (
+          <div className="rounded-md border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 text-sm text-amber-800 dark:text-amber-200 flex items-start gap-2">
+            <Lock className="w-4 h-4 mt-0.5 shrink-0" />
+            <span>This timecard is locked or already on a disbursement batch. Its pay can no longer be changed.{tc.double_shift ? ' It is currently paid as a double shift.' : ''}</span>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <label className="flex items-start gap-2 cursor-pointer">
+              <Checkbox checked={checked} onCheckedChange={v => setChecked(!!v)} className="mt-0.5" aria-label="Pay double shift" />
+              <span className="text-sm">
+                <span className="font-medium">Pay double shift (2× daily rate)</span>
+                <span className="block text-xs text-muted-foreground">
+                  Use only when this caregiver carried the home alone because the second caregiver did not show. Pays two daily rates for this one day — never hourly.
+                </span>
+              </span>
+            </label>
+            {checked && (
+              <div>
+                <Label className="text-xs">Reason (required)</Label>
+                <Textarea value={reason} onChange={e => setReason(e.target.value)} rows={2} placeholder="e.g. 2nd caregiver no-showed; covered #14 solo all shift." />
+              </div>
+            )}
+          </div>
+        )}
+
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={saving}>{locked ? 'Close' : 'Cancel'}</Button>
+          {!locked && (
+            <Button onClick={submit} disabled={saving || reasonMissing || unchanged}>
+              {saving ? 'Saving…' : checked ? 'Approve double shift' : (tc.double_shift ? 'Remove double shift' : 'Save')}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -729,9 +815,11 @@ function BulkDownloadModal({ period, rows, onClose }) {
 }
 
 export default function Timesheets() {
-  const { user } = useAuth();
+  const { user, functionalRole } = useAuth();
   const { toast } = useToast();
   const qc = useQueryClient();
+  // Only management may approve a double shift; caregivers / Team Leads never see it.
+  const canDoubleShift = canApproveDoubleShift(functionalRole);
 
   const todayISO = useMemo(() => new Date().toLocaleDateString('en-CA', { timeZone: api.LA_TZ }), []);
   const { data: periods = [], isLoading: loadingPeriods } = useQuery({ queryKey: ['pay_periods'], queryFn: api.getPayPeriods });
@@ -780,6 +868,7 @@ export default function Timesheets() {
 
   const [enterRow, setEnterRow] = useState(null);
   const [editRow, setEditRow] = useState(null);
+  const [dsRow, setDsRow] = useState(null); // timecard row whose double-shift is being set
   const [showRecap, setShowRecap] = useState(false);
   const [showBulk, setShowBulk] = useState(false);
   const [tab, setTab] = useState('all');
@@ -1053,6 +1142,7 @@ export default function Timesheets() {
             onEnter={setEnterRow} onEdit={setEditRow}
             onDownloadDaily={downloadDaily} dlDaily={dlDaily}
             onDownloadPeriod={downloadPeriod} dlPeriod={dlPeriod}
+            canDoubleShift={canDoubleShift} onDoubleShift={setDsRow}
           />
         </TabsContent>
 
@@ -1062,7 +1152,7 @@ export default function Timesheets() {
             <EmptyState text="Nothing needs attention in this view." />
           ) : (
             <div className="space-y-2">
-              {attentionRows.map(r => <AttentionCard key={r.assignmentId} row={r} onApprove={id => doStatus(id, 'approved')} onReject={openRejectFor} onEdit={setEditRow} onDownloadDaily={downloadDaily} dlDaily={dlDaily} />)}
+              {attentionRows.map(r => <AttentionCard key={r.assignmentId} row={r} onApprove={id => doStatus(id, 'approved')} onReject={openRejectFor} onEdit={setEditRow} onDownloadDaily={downloadDaily} dlDaily={dlDaily} canDoubleShift={canDoubleShift} onDoubleShift={setDsRow} />)}
             </div>
           )}
         </TabsContent>
@@ -1112,6 +1202,7 @@ export default function Timesheets() {
 
       {enterRow && <EnterModal row={enterRow} onClose={() => setEnterRow(null)} onSaved={() => { setEnterRow(null); refetch(); }} />}
       {editRow && <EditModal row={editRow} onClose={() => setEditRow(null)} onSaved={() => { setEditRow(null); refetch(); }} />}
+      {dsRow && <DoubleShiftDialog row={dsRow} period={period} onClose={() => setDsRow(null)} onSaved={() => { setDsRow(null); refetch(); }} />}
       {showRecap && <SendRecapsModal period={period} rows={rows} onClose={() => setShowRecap(false)} onQueued={refetchRecaps} />}
       {showBulk && <BulkDownloadModal period={period} rows={filtered} onClose={() => setShowBulk(false)} />}
       <RejectTimecardDialog
@@ -1156,7 +1247,7 @@ function SortHead({ label, sortKey, sort, onSort, className }) {
   );
 }
 
-function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggleAll, selectableRows, sort, onSort, recapByKey = {}, onApprove, onReject, onEnter, onEdit, onDownloadDaily, dlDaily, onDownloadPeriod, dlPeriod }) {
+function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggleAll, selectableRows, sort, onSort, recapByKey = {}, onApprove, onReject, onEnter, onEdit, onDownloadDaily, dlDaily, onDownloadPeriod, dlPeriod, canDoubleShift, onDoubleShift }) {
   if (isLoading) return <div className="text-center text-sm text-muted-foreground py-12">Loading timesheets…</div>;
   if (!rows.length) return <EmptyState text="No shifts match the current filters." />;
   const hasSelectable = selectableRows.length > 0;
@@ -1188,6 +1279,7 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
                 {selectable && <TableCell>{tcId ? <Checkbox checked={selected.has(tcId)} onCheckedChange={() => onToggleRow(tcId)} aria-label="Select row" /> : null}</TableCell>}
                 <TableCell className={`font-medium break-words ${nameToneClass(r)}`}>
                   {r.caregiverName}
+                  {r.tc?.double_shift && <div className="mt-1"><DoubleShiftBadge tc={r.tc} /></div>}
                   {r.attention && <div className="mt-1"><AttentionChips attention={r.attention} /></div>}
                 </TableCell>
                 <TableCell className="break-words">{r.homeName}</TableCell>
@@ -1227,6 +1319,18 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
                     <Button size="sm" variant="ghost" className="text-red-700 dark:text-red-400" onClick={() => onReject(tcId)}><XCircle className="w-4 h-4" /></Button>
                   </>}
                   {r.tc && <Button size="sm" variant="ghost" onClick={() => onEdit(r)}><PenLine className="w-4 h-4" /></Button>}
+                  {/* Double-shift approval — management roles only (canDoubleShift). */}
+                  {canDoubleShift && r.tc && (
+                    <Button
+                      size="sm" variant="ghost"
+                      className={r.tc.double_shift ? 'text-orange-700 dark:text-orange-400' : ''}
+                      onClick={() => onDoubleShift(r)}
+                      title={r.tc.double_shift ? 'Adjust double shift (2× daily rate)' : 'Approve double shift (2× daily rate)'}
+                      aria-label={`${r.tc.double_shift ? 'Adjust' : 'Approve'} double shift for ${r.caregiverName} on ${api.fmtDate(r.workDate)}`}
+                    >
+                      <Layers className="w-4 h-4" />
+                    </Button>
+                  )}
                   {/* BUILD 1: signed daily sheet — only on rows that have a timecard. */}
                   {r.tc && (
                     <Button
@@ -1248,7 +1352,7 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
   );
 }
 
-function AttentionCard({ row, onApprove, onReject, onEdit, onDownloadDaily, dlDaily }) {
+function AttentionCard({ row, onApprove, onReject, onEdit, onDownloadDaily, dlDaily, canDoubleShift, onDoubleShift }) {
   const a = row.attention;
   const tc = row.tc || {};
   const tcId = row.tc && (row.statusKey === 'submitted' || row.statusKey === 'admin_manual') ? row.tc.id : null;
@@ -1258,7 +1362,7 @@ function AttentionCard({ row, onApprove, onReject, onEdit, onDownloadDaily, dlDa
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <div className="font-semibold"><span className={nameToneClass(row)}>{row.caregiverName}</span> <span className="text-muted-foreground font-normal">· {row.homeName}{row.llcName ? ` · ${row.llcName}` : ''} · {api.fmtDate(row.workDate)}</span></div>
-            <div className="mt-1"><AttentionChips attention={a} /></div>
+            <div className="mt-1 flex flex-wrap items-center gap-1"><DoubleShiftBadge tc={row.tc} /><AttentionChips attention={a} /></div>
           </div>
           <div className="flex items-center gap-1">
             <StatusBadge statusKey={row.statusKey} label={row.statusLabel} />
@@ -1267,6 +1371,17 @@ function AttentionCard({ row, onApprove, onReject, onEdit, onDownloadDaily, dlDa
               <Button size="sm" variant="outline" onClick={() => onReject(tcId)}>Reject</Button>
             </>}
             {row.tc && <Button size="sm" variant="ghost" onClick={() => onEdit(row)}><PenLine className="w-4 h-4" /></Button>}
+            {canDoubleShift && row.tc && (
+              <Button
+                size="sm" variant="ghost"
+                className={row.tc.double_shift ? 'text-orange-700 dark:text-orange-400' : ''}
+                onClick={() => onDoubleShift(row)}
+                title={row.tc.double_shift ? 'Adjust double shift (2× daily rate)' : 'Approve double shift (2× daily rate)'}
+                aria-label={`${row.tc.double_shift ? 'Adjust' : 'Approve'} double shift for ${row.caregiverName}`}
+              >
+                <Layers className="w-4 h-4" />
+              </Button>
+            )}
             {row.tc && onDownloadDaily && (
               <Button
                 size="sm" variant="ghost"

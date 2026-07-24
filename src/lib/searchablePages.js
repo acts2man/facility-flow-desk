@@ -46,6 +46,7 @@ export const SEARCHABLE_PAGES = [
   { label: "Contractors", path: "/contractor-portal", section: "Workforce", keywords: ["1099", "contractors"] },
   { label: "Training", path: "/training-dashboard", section: "Workforce", keywords: ["training", "certifications"] },
   { label: "Attendance Exceptions", path: "/attendance-exceptions", section: "Workforce", keywords: ["attendance", "exceptions", "missed"] },
+  { label: "Attendance Alerts", path: "/attendance-alerts", section: "Workforce", keywords: ["attendance", "alerts", "no-show", "ncns", "absent", "late", "caregiver"] },
   { label: "Payroll Dashboard", path: "/payroll-dashboard", section: "Workforce", keywords: ["payroll", "wages"] },
   { label: "Disbursement Export", path: "/contractor-disbursement-export", section: "Workforce", keywords: ["disbursement", "contractor pay", "1099 export"] },
 

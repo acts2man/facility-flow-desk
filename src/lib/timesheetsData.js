@@ -430,6 +430,52 @@ export async function bulkSetStatus(ids, status, user) {
   return Promise.all((ids || []).map(id => base44.entities.Timecard.update(id, { status, approved_by, approved_at })));
 }
 
+// ── Double shift (2× daily rate for one work_date) ──────────────────────────
+// Once a caregiver has already been paid for a card, its pay must never move.
+// A card is pay-locked when it is attached to a disbursement batch, already
+// marked paid, OR its pay period is locked/finalized. The double-shift control
+// is disabled in that state, and this predicate is ALSO enforced inside
+// setDoubleShift so a stale UI can never slip a change past the lock.
+// NOTE: this is deliberately NOT `timecard.is_locked` — that flag is set on
+// signed/office-edited cards that are still fully approvable (the Edit modal
+// keeps is_locked=true while editing), so it is not a pay-settlement lock.
+export function isTimecardPayLocked(tc, period) {
+  if (!tc) return true;
+  if (tc.disbursement_batch_id) return true;
+  if (tc.status === 'paid') return true;
+  if (period && (period.status === 'locked' || period.status === 'finalized')) return true;
+  return false;
+}
+
+// Approve (on=true) or revert (on=false) a double shift on ONE timecard.
+//   on=true  → pay_days=2.0, double_shift=true, reason + approver + timestamp.
+//   on=false → pay_days=1.0, double_shift=false, reason/approver/timestamp cleared.
+// A reason is REQUIRED to approve. Refuses outright on a pay-locked card.
+export async function setDoubleShift(tc, { on, reason }, user, period = null) {
+  if (!tc?.id) throw new Error('Missing timecard.');
+  if (isTimecardPayLocked(tc, period)) {
+    throw new Error('This timecard is locked or already on a disbursement batch — its pay can no longer be changed.');
+  }
+  if (on) {
+    const r = (reason || '').trim();
+    if (!r) throw new Error('A reason is required to approve a double shift.');
+    return base44.entities.Timecard.update(tc.id, {
+      pay_days: 2.0,
+      double_shift: true,
+      double_shift_reason: r,
+      double_shift_approved_by: user?.id || null,
+      double_shift_approved_at: new Date().toISOString(),
+    });
+  }
+  return base44.entities.Timecard.update(tc.id, {
+    pay_days: 1.0,
+    double_shift: false,
+    double_shift_reason: null,
+    double_shift_approved_by: null,
+    double_shift_approved_at: null,
+  });
+}
+
 function auditValue(field, v) {
   if (v == null || v === '') return '∅';
   if (/^(clock_|scheduled_|break\d_|expected_arrival|signed_at)/.test(field)) return fmtTime(v) || String(v);
@@ -466,7 +512,7 @@ export function rowsToCsv(rows) {
     'Caregiver', 'Home', 'LLC', 'Date',
     'Scheduled start', 'Scheduled end', 'Actual start', 'Actual end',
     'Break 1 out', 'Break 1 in', 'Break 2 out', 'Break 2 in', 'Break 3 out', 'Break 3 in',
-    'Status', 'Signature name', 'Signed at', 'Source',
+    'Status', 'Signature name', 'Signed at', 'Source', 'Pay days', 'Double shift', 'Double shift reason',
   ];
   const lines = [header.map(csvCell).join(',')];
   rows.forEach(r => {
@@ -477,6 +523,9 @@ export function rowsToCsv(rows) {
       fmtTime(tc.break1_out), fmtTime(tc.break1_in), fmtTime(tc.break2_out), fmtTime(tc.break2_in), fmtTime(tc.break3_out), fmtTime(tc.break3_in),
       r.statusLabel, r.signatureName || '', fmtDateTime(r.signedAt),
       r.source === 'admin_manual' ? 'Entered by office' : (r.source === 'caregiver_self' ? 'Caregiver' : ''),
+      tc.double_shift ? '2.0' : (tc.id ? '1.0' : ''),
+      tc.double_shift ? 'YES' : '',
+      tc.double_shift ? (tc.double_shift_reason || '') : '',
     ].map(csvCell).join(','));
   });
   return lines.join('\n');

@@ -168,13 +168,16 @@ export const ROLE_NAV_ACCESS = {
   // (AuthContext LEGACY_ROLE_ALIASES), so the effective role that reaches
   // canAccess is always home_director. This entry is a defensive fallback for
   // any un-normalized value; kept in sync with home_director below.
-  care_home_director: ["/", "/training-dashboard"],
+  care_home_director: ["/", "/training-dashboard", "/attendance-alerts"],
 
   home_admin: ["/"],
   // Home Directors manage their own staff's training. Training is a Workforce
   // page (compliance/training hours), gated by the standard route ACL — NOT
   // pay data (canViewPayRates is unchanged; no payroll access granted).
-  home_director: ["/", "/training-dashboard"],
+  // /attendance-alerts surfaces the workforce attendance alerts assigned to
+  // home_director (no-show / absent / late), scoped to their own homes. This is
+  // operational (not pay) data, so it is intentionally NOT payroll-gated.
+  home_director: ["/", "/training-dashboard", "/attendance-alerts"],
 
   // Full access — null means unrestricted
   executive_director: null,
@@ -683,6 +686,35 @@ export function canViewPayRates(functionalRole) {
  */
 export function canAccessPayroll(functionalRole) {
   return canViewPayRates(functionalRole);
+}
+
+/**
+ * Source-of-truth predicate for approving a "double shift" on an individual
+ * timecard (pay that single work_date at 2× the flat daily rate).
+ *
+ * This is a MANAGEMENT approval, NOT a pay-rate-visibility concept — it never
+ * reveals a dollar amount (the "2× DOUBLE SHIFT" badge and the checkbox carry no
+ * rate), so it is deliberately DISTINCT from canViewPayRates. Allowed:
+ *   • executive_director
+ *   • home_director   — NOT in the pay-rate tier, but owns floor staffing, so it
+ *                       must be able to approve the coverage-caused double shift.
+ *   • office_manager
+ *   • app_manager     — the Owner (Troy); every predicate in this file grants
+ *                       app_manager, and §17.10 requires he always has access.
+ *
+ * Everyone else is excluded — most importantly `caregiver` and `compliance_manager`
+ * (relabeled "Team Lead"), who must not even SEE the checkbox.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @returns {boolean}
+ */
+export function canApproveDoubleShift(functionalRole) {
+  return (
+    functionalRole === "executive_director" ||
+    functionalRole === "home_director" ||
+    functionalRole === "office_manager" ||
+    functionalRole === "app_manager"
+  );
 }
 
 /**
