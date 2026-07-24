@@ -41,7 +41,7 @@ import {
   isItemActive,
 } from "@/lib/navConfig";
 import { useFacility } from "@/lib/FacilityContext";
-import { insertMyHomesGroup, activeCareHomeFacilityId, canSeeMyHomes } from "@/lib/myHomesNav";
+import { insertMyHomesGroup, activeCareHomeFacilityId, canSeeMyHomes, filterFacilitiesByName, MY_HOMES_SEARCH_THRESHOLD } from "@/lib/myHomesNav";
 import { useRecentlyVisited } from "@/hooks/useRecentlyVisited";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useQuery } from "@tanstack/react-query";
@@ -330,7 +330,11 @@ function NavGroup({ group, location, onNavigate, openDropdowns, toggleDropdown }
 // Desktop "My Homes" sidebar group. Data-driven (from FacilityContext), styled
 // to match NavGroup's dark collapsible. Clicking a home sets it active and
 // navigates to its full workspace at /care-home?facility_id=<id>.
-function MyHomesNavGroup({ myFacilities, activeFacilityId, urlFacilityId, onSelect, onNavigate }) {
+// Exported for render-regression tests (see myHomesSidebar.test.jsx). This is
+// the desktop "My Homes" group whose render path reads MY_HOMES_SEARCH_THRESHOLD
+// + filterFacilitiesByName — the identifiers that shipped unimported and crashed
+// home_director login.
+export function MyHomesNavGroup({ myFacilities, activeFacilityId, urlFacilityId, onSelect, onNavigate }) {
   const [open, setOpen] = useState(true);
   const [query, setQuery] = useState("");
   const showSearch = myFacilities.length > MY_HOMES_SEARCH_THRESHOLD;
