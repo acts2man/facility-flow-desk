@@ -8,6 +8,7 @@ import { ThemeProvider } from '@/lib/ThemeContext';
 import { MobileTitleProvider } from '@/contexts/MobileTitleContext';
 import { MobileDrawerProvider } from '@/contexts/MobileDrawerContext';
 import { PWAInstallProvider } from '@/contexts/PWAInstallContext';
+import { FacilityProvider } from '@/lib/FacilityContext';
 import ErrorBoundary from '@/components/ui/ErrorBoundary';
 
 const AuthenticatedRoutes = React.lazy(() => import('@/AuthenticatedRoutes'));
@@ -34,9 +35,14 @@ export default function AuthenticatedApp() {
                     title="Something went wrong."
                     message="An unexpected error interrupted the page. Reload to recover."
                   >
-                    <React.Suspense fallback={<AppLoadingScreen />}>
-                      <AuthenticatedRoutes />
-                    </React.Suspense>
+                    {/* FacilityProvider lives above the router outlet so the
+                        active-home selection survives navigation. It reads the
+                        URL (useSearchParams) so it must be inside <Router>. */}
+                    <FacilityProvider>
+                      <React.Suspense fallback={<AppLoadingScreen />}>
+                        <AuthenticatedRoutes />
+                      </React.Suspense>
+                    </FacilityProvider>
                   </ErrorBoundary>
                 </Router>
                 <Toaster />

@@ -1,0 +1,66 @@
+// Shared helpers for the data-driven "My Homes" sidebar group, used by both the
+// desktop sidebar (Layout.jsx) and the mobile drawer (MobileDrawer.jsx).
+//
+// The group is NOT part of ALL_NAV_ITEMS — it is injected at render time from
+// user_facility_access scope (via FacilityContext), following the same
+// inject-a-group precedent as buildNavGroups' Security group. These helpers keep
+// the placement + active-detection logic in one testable place.
+
+import { GROUP_ORDER } from "@/lib/navConfig";
+
+export const MY_HOMES_LABEL = "My Homes";
+
+// Insert `sentinel` into a built navGroups array at the canonical GROUP_ORDER
+// slot directly AFTER "Facilities" — whether or not a Facilities group is
+// actually present (a newly-provisioned home_admin may not have the Facilities
+// nav item, but must still see My Homes in the right position). Groups whose
+// label is not in GROUP_ORDER (ungrouped items, the injected Security group) are
+// skipped when scanning for the slot. Returns a new array; never mutates input.
+export function insertMyHomesGroup(navGroups, sentinel) {
+  if (!Array.isArray(navGroups)) return [sentinel];
+  const out = [...navGroups];
+
+  // If a Facilities group is present, place My Homes immediately after it.
+  const facIdx = out.findIndex((g) => g.label === "Facilities");
+  if (facIdx !== -1) {
+    out.splice(facIdx + 1, 0, sentinel);
+    return out;
+  }
+
+  // No Facilities group (e.g. a newly-provisioned home_admin without the
+  // Facilities nav item) — insert at the canonical GROUP_ORDER slot: before the
+  // first group ordered after Facilities. Groups whose label is not in
+  // GROUP_ORDER (ungrouped items, injected Security) are skipped when scanning.
+  const facOrder = GROUP_ORDER.indexOf("Facilities");
+  let insertAt = out.length;
+  for (let i = 0; i < out.length; i++) {
+    const order = GROUP_ORDER.indexOf(out[i].label);
+    if (order === -1) continue;
+    if (order > facOrder) {
+      insertAt = i;
+      break;
+    }
+  }
+  out.splice(insertAt, 0, sentinel);
+  return out;
+}
+
+// When the user is on the care-home workspace, return the facility_id in the URL
+// so the sidebar can highlight the matching home even before the context state
+// catches up (e.g. deep link / plain navigation). Null otherwise.
+export function activeCareHomeFacilityId(location) {
+  if (!location || location.pathname !== "/care-home") return null;
+  return new URLSearchParams(location.search || "").get("facility_id") || null;
+}
+
+// Case-insensitive name filter for the My Homes search box.
+export function filterFacilitiesByName(facilities, query) {
+  const q = (query || "").trim().toLowerCase();
+  if (!q) return facilities;
+  return facilities.filter((f) => (f.name || "").toLowerCase().includes(q));
+}
+
+// Threshold above which the My Homes group shows a search/filter input. A
+// home_director can supervise ~47 homes; an unfiltered list that long is
+// unusable.
+export const MY_HOMES_SEARCH_THRESHOLD = 8;

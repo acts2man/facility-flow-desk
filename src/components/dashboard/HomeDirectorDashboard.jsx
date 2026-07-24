@@ -6,6 +6,7 @@ import { Building2, Users, Bed, Clock, AlertTriangle, ChevronRight, BarChart2, S
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import PageHeader from "@/components/PageHeader";
+import MyHomesCard from "@/components/dashboard/MyHomesCard";
 import { useFacilityAccess, filterByFacility } from "@/lib/facilityAccess";
 
 function StatCard({ icon: Icon, label, value, sub, accent }) {
@@ -160,6 +161,9 @@ export default function HomeDirectorDashboard({ user }) {
           <p className="text-sm text-muted-foreground text-center py-6">No facilities assigned. Contact your App Manager.</p>
         )}
       </div>
+
+      {/* My Homes switcher (secondary entry point; sidebar is primary) */}
+      <MyHomesCard />
 
       {/* Quick Links */}
       <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">Quick Actions</h2>
