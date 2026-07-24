@@ -4,7 +4,9 @@ import {
   activeCareHomeFacilityId,
   filterFacilitiesByName,
   canSeeMyHomes,
+  isCareHomeFacility,
   MY_HOMES_ROLES,
+  MY_HOMES_EXCLUDED_FACILITY_TYPES,
   MY_HOMES_LABEL,
 } from "@/lib/myHomesNav";
 
@@ -50,6 +52,26 @@ describe("insertMyHomesGroup — placement directly under Facilities", () => {
     const copy = [...groups];
     insertMyHomesGroup(groups, SENTINEL);
     expect(groups).toEqual(copy);
+  });
+});
+
+describe("isCareHomeFacility — bed_lease exclusion", () => {
+  it("excludes bed_lease", () => {
+    expect(isCareHomeFacility({ facility_type: "bed_lease" })).toBe(false);
+  });
+
+  it("keeps main and room_and_board", () => {
+    expect(isCareHomeFacility({ facility_type: "main" })).toBe(true);
+    expect(isCareHomeFacility({ facility_type: "room_and_board" })).toBe(true);
+  });
+
+  it("keeps a facility with no facility_type (undefined is not excluded)", () => {
+    expect(isCareHomeFacility({})).toBe(true);
+    expect(isCareHomeFacility({ facility_type: null })).toBe(true);
+  });
+
+  it("MY_HOMES_EXCLUDED_FACILITY_TYPES is exactly {bed_lease}", () => {
+    expect([...MY_HOMES_EXCLUDED_FACILITY_TYPES]).toEqual(["bed_lease"]);
   });
 });
 
