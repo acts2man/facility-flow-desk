@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
-import { Link, useLocation } from "react-router-dom";
-import { ChevronRight, LogOut, DownloadCloud, Share, Plus, X } from "lucide-react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { ChevronRight, LogOut, DownloadCloud, Share, Plus, X, Home, Search } from "lucide-react";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import AlertBadge from "@/components/AlertBadge";
@@ -16,6 +16,15 @@ import {
   isItemActive,
 } from "@/lib/navConfig";
 import { roleDisplayName } from "@/lib/permissions";
+import { useFacility } from "@/lib/FacilityContext";
+import {
+  insertMyHomesGroup,
+  activeCareHomeFacilityId,
+  filterFacilitiesByName,
+  canSeeMyHomes,
+  MY_HOMES_LABEL,
+  MY_HOMES_SEARCH_THRESHOLD,
+} from "@/lib/myHomesNav";
 import { useMobileDrawer } from "@/contexts/MobileDrawerContext";
 import { usePWAInstall } from "@/contexts/PWAInstallContext";
 
@@ -58,9 +67,19 @@ export default function MobileDrawer() {
         : null;
 
   const isCaregiver = CARE_HOME_ROLES.has(functionalRole);
-  const navGroups = useMemo(
+  const { myFacilities } = useFacility();
+  const baseNavGroups = useMemo(
     () => buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess),
     [functionalRole, authUser?.role, additionalRoles, tabAccess],
+  );
+  // Inject the data-driven "My Homes" group under Facilities — gated to
+  // home_admin / home_director, then scope-driven. Mirrors the desktop sidebar.
+  const showMyHomes = canSeeMyHomes(functionalRole) && myFacilities.length > 0;
+  const navGroups = useMemo(
+    () => (showMyHomes
+      ? insertMyHomesGroup(baseNavGroups, { label: MY_HOMES_LABEL, __myHomes: true, items: [] })
+      : baseNavGroups),
+    [baseNavGroups, showMyHomes],
   );
 
   const handleLogout = async () => {
@@ -93,12 +112,15 @@ export default function MobileDrawer() {
     ? displayUser.first_name.substring(0, 1).toUpperCase()
     : "?";
 
-  // Groups that should default-expand: any group containing the active route.
+  // Groups that should default-expand: any group containing the active route,
+  // plus My Homes (so the switcher is visible without an extra tap).
   const defaultOpenGroups = useMemo(() => {
-    return navGroups
-      .filter(g => g.label && g.items.some(item => isItemActive(item, location)))
+    const open = navGroups
+      .filter(g => g.label && !g.__myHomes && g.items.some(item => isItemActive(item, location)))
       .map(g => g.label);
-  }, [navGroups, location]);
+    if (showMyHomes) open.push(MY_HOMES_LABEL);
+    return open;
+  }, [navGroups, location, showMyHomes]);
 
   return (
     <Sheet open={open} onOpenChange={v => (v ? null : closeDrawer())}>
@@ -300,27 +322,97 @@ function DrawerNavGroups({ groups, defaultOpenGroups, location, onNavigate }) {
         className="px-2"
       >
         {labelled.map(group => (
-          <AccordionItem key={group.label} value={group.label} className="border-b-0">
-            <AccordionTrigger className="px-2 py-2 hover:no-underline text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-              <span className="flex-1 text-left">{group.label}</span>
-              {group.label === "Alerts" ? <AlertBadge category={null} showZero={false} /> : null}
-            </AccordionTrigger>
-            <AccordionContent className="pb-1">
-              <div className="border-l-2 border-border ml-2 pl-2">
-                {group.items.map(item => (
-                  <DrawerNavItem
-                    key={item.path}
-                    item={item}
-                    active={isItemActive(item, location)}
-                    onNavigate={onNavigate}
-                  />
-                ))}
-              </div>
-            </AccordionContent>
-          </AccordionItem>
+          group.__myHomes ? (
+            <MobileMyHomesAccordion key="my-homes" location={location} onNavigate={onNavigate} />
+          ) : (
+            <AccordionItem key={group.label} value={group.label} className="border-b-0">
+              <AccordionTrigger className="px-2 py-2 hover:no-underline text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                <span className="flex-1 text-left">{group.label}</span>
+                {group.label === "Alerts" ? <AlertBadge category={null} showZero={false} /> : null}
+              </AccordionTrigger>
+              <AccordionContent className="pb-1">
+                <div className="border-l-2 border-border ml-2 pl-2">
+                  {group.items.map(item => (
+                    <DrawerNavItem
+                      key={item.path}
+                      item={item}
+                      active={isItemActive(item, location)}
+                      onNavigate={onNavigate}
+                    />
+                  ))}
+                </div>
+              </AccordionContent>
+            </AccordionItem>
+          )
         ))}
       </Accordion>
     </div>
+  );
+}
+
+// Mobile "My Homes" accordion — data-driven from FacilityContext. Tapping a
+// home sets it active and opens its full workspace at /care-home?facility_id=.
+function MobileMyHomesAccordion({ location, onNavigate }) {
+  const navigate = useNavigate();
+  const { myFacilities, activeFacilityId, setActiveFacility } = useFacility();
+  const [query, setQuery] = useState("");
+  const urlFacilityId = activeCareHomeFacilityId(location);
+  const showSearch = myFacilities.length > MY_HOMES_SEARCH_THRESHOLD;
+  const visible = filterFacilitiesByName(myFacilities, query);
+
+  const onSelect = (id) => {
+    setActiveFacility(id);
+    navigate(`/care-home?facility_id=${id}`);
+    onNavigate?.();
+  };
+
+  return (
+    <AccordionItem value={MY_HOMES_LABEL} className="border-b-0">
+      <AccordionTrigger className="px-2 py-2 hover:no-underline text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+        <span className="flex-1 text-left flex items-center gap-1.5">
+          <Home className="w-3.5 h-3.5" />
+          My Homes
+          <span className="text-muted-foreground/60 font-semibold">({myFacilities.length})</span>
+        </span>
+      </AccordionTrigger>
+      <AccordionContent className="pb-1">
+        <div className="border-l-2 border-border ml-2 pl-2">
+          {showSearch ? (
+            <div className="flex items-center gap-2 px-2 py-1.5">
+              <Search className="w-4 h-4 text-muted-foreground shrink-0" />
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Filter homes…"
+                className="flex-1 min-w-0 bg-muted/50 border border-border rounded-md px-2 py-1.5 text-sm text-foreground outline-none"
+              />
+            </div>
+          ) : null}
+          {visible.length === 0 ? (
+            <p className="text-sm text-muted-foreground italic px-2 py-2">No homes match.</p>
+          ) : (
+            visible.map((f) => {
+              const active = f.id === activeFacilityId || f.id === urlFacilityId;
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => onSelect(f.id)}
+                  aria-current={active ? "true" : undefined}
+                  className={`w-full flex items-center gap-3 px-2 py-3 rounded-md min-h-[44px] text-sm text-left transition-colors ${
+                    active ? "bg-accent text-foreground font-semibold" : "text-foreground/80 hover:bg-accent/60"
+                  }`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${active ? "bg-primary" : "bg-muted-foreground/40"}`} />
+                  <span className="flex-1 truncate">{f.name}</span>
+                  <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/60 shrink-0" />
+                </button>
+              );
+            })
+          )}
+        </div>
+      </AccordionContent>
+    </AccordionItem>
   );
 }
 
