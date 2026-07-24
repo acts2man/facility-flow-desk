@@ -2,8 +2,9 @@ import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Home, Building2, ChevronRight, Search } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
+import { useAuth } from "@/lib/AuthContext";
 import { useFacility } from "@/lib/FacilityContext";
-import { filterFacilitiesByName, MY_HOMES_SEARCH_THRESHOLD } from "@/lib/myHomesNav";
+import { filterFacilitiesByName, canSeeMyHomes, MY_HOMES_SEARCH_THRESHOLD } from "@/lib/myHomesNav";
 
 // Secondary entry point for the home switcher — a compact card grid rendered
 // above the dashboard's Quick Actions. The SIDEBAR "My Homes" group is the
@@ -14,8 +15,14 @@ import { filterFacilitiesByName, MY_HOMES_SEARCH_THRESHOLD } from "@/lib/myHomes
 // card (NOT a dead-end like CaregiverPortal.jsx:117-123).
 export default function MyHomesCard() {
   const navigate = useNavigate();
+  const { functionalRole } = useAuth();
   const { myFacilities, activeFacilityId, setActiveFacility } = useFacility();
   const [query, setQuery] = useState("");
+
+  // Role gate (single source of truth in myHomesNav). Defensive: these
+  // dashboards only render for home roles, but keep the switcher consistent
+  // with the sidebar so it never appears for a non-home role.
+  if (!canSeeMyHomes(functionalRole)) return null;
 
   if (myFacilities.length === 0) {
     return (

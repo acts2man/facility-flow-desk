@@ -41,7 +41,7 @@ import {
   isItemActive,
 } from "@/lib/navConfig";
 import { useFacility } from "@/lib/FacilityContext";
-import { insertMyHomesGroup, activeCareHomeFacilityId } from "@/lib/myHomesNav";
+import { insertMyHomesGroup, activeCareHomeFacilityId, canSeeMyHomes } from "@/lib/myHomesNav";
 import { useRecentlyVisited } from "@/hooks/useRecentlyVisited";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useQuery } from "@tanstack/react-query";
@@ -526,11 +526,12 @@ function LayoutShell() {
   }
   const baseNavGroups = buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess);
 
-  // Inject the data-driven "My Homes" group directly under Facilities. Driven
-  // purely by user_facility_access scope (myFacilities) — NOT by tab_access /
-  // ROLE_NAV_ACCESS — so a newly provisioned home_admin sees their homes at
-  // once. Never shown to caregiver-shell roles (they keep the ?section= nav).
-  const showMyHomes = !isCaregiver && myFacilities.length > 0;
+  // Inject the data-driven "My Homes" group directly under Facilities. Gated to
+  // home_admin / home_director (MY_HOMES_ROLES) so unrestricted back-office roles
+  // don't get an all-homes group; inside that gate it is driven purely by
+  // user_facility_access scope (myFacilities) — NOT by tab_access /
+  // ROLE_NAV_ACCESS — so a newly provisioned home_admin sees their homes at once.
+  const showMyHomes = canSeeMyHomes(functionalRole) && myFacilities.length > 0;
   const urlFacilityId = activeCareHomeFacilityId(location);
   const navGroups = showMyHomes
     ? insertMyHomesGroup(baseNavGroups, { label: "My Homes", __myHomes: true, items: [] })

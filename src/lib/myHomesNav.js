@@ -10,6 +10,21 @@ import { GROUP_ORDER } from "@/lib/navConfig";
 
 export const MY_HOMES_LABEL = "My Homes";
 
+// Functional roles that get the "My Homes" switcher. Single source of truth for
+// the desktop sidebar (Layout.jsx), the mobile drawer (MobileDrawer.jsx), and
+// the dashboard card (MyHomesCard.jsx). Deliberately role-gated: unrestricted
+// back-office roles (app_manager, executive_director, …) resolve
+// allowedFacilityIds === null and would otherwise get an all-homes (~47-item)
+// group. Inside this gate the group is still purely scope-driven (no tab_access
+// dependency), so a newly provisioned home_admin sees their homes immediately.
+export const MY_HOMES_ROLES = new Set(["home_admin", "home_director"]);
+
+// Whether the current user's (impersonation-aware) functional role gets the
+// My Homes switcher. Callers still additionally require myFacilities.length > 0.
+export function canSeeMyHomes(functionalRole) {
+  return MY_HOMES_ROLES.has(functionalRole);
+}
+
 // Insert `sentinel` into a built navGroups array at the canonical GROUP_ORDER
 // slot directly AFTER "Facilities" — whether or not a Facilities group is
 // actually present (a newly-provisioned home_admin may not have the Facilities

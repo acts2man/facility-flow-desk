@@ -3,6 +3,8 @@ import {
   insertMyHomesGroup,
   activeCareHomeFacilityId,
   filterFacilitiesByName,
+  canSeeMyHomes,
+  MY_HOMES_ROLES,
   MY_HOMES_LABEL,
 } from "@/lib/myHomesNav";
 
@@ -48,6 +50,35 @@ describe("insertMyHomesGroup — placement directly under Facilities", () => {
     const copy = [...groups];
     insertMyHomesGroup(groups, SENTINEL);
     expect(groups).toEqual(copy);
+  });
+});
+
+describe("canSeeMyHomes — role gate (home_admin / home_director only)", () => {
+  it("renders the switcher for home_admin", () => {
+    expect(canSeeMyHomes("home_admin")).toBe(true);
+  });
+
+  it("renders the switcher for home_director", () => {
+    expect(canSeeMyHomes("home_director")).toBe(true);
+  });
+
+  it("does NOT render for app_manager (unrestricted → would otherwise get all homes)", () => {
+    expect(canSeeMyHomes("app_manager")).toBe(false);
+  });
+
+  it("does NOT render for executive_director", () => {
+    expect(canSeeMyHomes("executive_director")).toBe(false);
+  });
+
+  it("does NOT render for caregiver / null / unknown roles", () => {
+    expect(canSeeMyHomes("caregiver")).toBe(false);
+    expect(canSeeMyHomes(null)).toBe(false);
+    expect(canSeeMyHomes(undefined)).toBe(false);
+    expect(canSeeMyHomes("accounting_manager")).toBe(false);
+  });
+
+  it("MY_HOMES_ROLES is exactly {home_admin, home_director}", () => {
+    expect([...MY_HOMES_ROLES].sort()).toEqual(["home_admin", "home_director"]);
   });
 });
 

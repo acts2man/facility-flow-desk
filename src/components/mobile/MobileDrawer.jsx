@@ -21,6 +21,7 @@ import {
   insertMyHomesGroup,
   activeCareHomeFacilityId,
   filterFacilitiesByName,
+  canSeeMyHomes,
   MY_HOMES_LABEL,
   MY_HOMES_SEARCH_THRESHOLD,
 } from "@/lib/myHomesNav";
@@ -71,9 +72,9 @@ export default function MobileDrawer() {
     () => buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess),
     [functionalRole, authUser?.role, additionalRoles, tabAccess],
   );
-  // Inject the data-driven "My Homes" group under Facilities — scope-driven,
-  // never for caregiver-shell roles. Mirrors the desktop sidebar.
-  const showMyHomes = !isCaregiver && myFacilities.length > 0;
+  // Inject the data-driven "My Homes" group under Facilities — gated to
+  // home_admin / home_director, then scope-driven. Mirrors the desktop sidebar.
+  const showMyHomes = canSeeMyHomes(functionalRole) && myFacilities.length > 0;
   const navGroups = useMemo(
     () => (showMyHomes
       ? insertMyHomesGroup(baseNavGroups, { label: MY_HOMES_LABEL, __myHomes: true, items: [] })
