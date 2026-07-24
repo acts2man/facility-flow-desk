@@ -5,6 +5,7 @@ import { useSearchParams } from "react-router-dom";
 import { useFacilityAccess } from "@/lib/facilityAccess";
 import { useAuth } from "@/lib/AuthContext";
 import MyFollowUpsWidget from "@/components/dashboard/MyFollowUpsWidget";
+import TaskDashboardCards from "@/components/dashboard/TaskDashboardCards";
 
 // Care home tab components
 import OverviewTab from "@/components/carehome/OverviewTab";
@@ -141,6 +142,7 @@ export default function CaregiverPortal() {
   switch (section) {
     case "overview":     return (
       <>
+        <TaskDashboardCards />
         {showFollowUps && (
           <div className="mb-6 grid grid-cols-1 lg:grid-cols-2 gap-4">
             <MyFollowUpsWidget />

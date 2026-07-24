@@ -11,6 +11,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import PageHeader from "@/components/PageHeader";
 import MyFollowUpsWidget from "@/components/dashboard/MyFollowUpsWidget";
+import TaskDashboardCards from "@/components/dashboard/TaskDashboardCards";
 import { calcRecuperativeStatus, calcRecuperativeDays, RECUPERATIVE_STATUS_LABELS } from "@/lib/recuperative";
 import ReceiptsPendingWidget from "@/components/finance/ReceiptsPendingWidget";
 import ReconciliationStatusWidget from "@/components/finance/ReconciliationStatusWidget";
@@ -84,6 +85,8 @@ export default function AppManagerDashboard({ user }) {
       ) : (
         <PageHeader title="System Administration" description="Full system access — manage users, settings, and infrastructure" />
       )}
+
+      <TaskDashboardCards />
 
       <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">My Follow-ups</h2>
       <div className="mb-8 grid grid-cols-1 lg:grid-cols-2 gap-4">

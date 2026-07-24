@@ -7,6 +7,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import PageHeader from "@/components/PageHeader";
 import MyHomesCard from "@/components/dashboard/MyHomesCard";
+import TaskDashboardCards from "@/components/dashboard/TaskDashboardCards";
 import { useFacilityAccess, filterByFacility } from "@/lib/facilityAccess";
 
 function StatCard({ icon: Icon, label, value, sub, accent }) {
@@ -87,6 +88,8 @@ export default function HomeAdminDashboard({ user }) {
         title="Facility Operations Dashboard"
         description={myFacilities.map(f => f.name).join(" · ") || "No facilities assigned"}
       />
+
+      <TaskDashboardCards />
 
       {/* Occupancy */}
       <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">Occupancy</h2>

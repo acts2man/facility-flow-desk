@@ -16,6 +16,7 @@ import ReconciliationStatusWidget from "@/components/finance/ReconciliationStatu
 import DeliveryQueuesWidget from "@/components/finance/DeliveryQueuesWidget";
 import MasterCareReportReadyCard from "@/components/finance/MasterCareReportReadyCard";
 import MyFollowUpsWidget from "@/components/dashboard/MyFollowUpsWidget";
+import TaskDashboardCards from "@/components/dashboard/TaskDashboardCards";
 import { useIntakeQueue } from "@/hooks/useIntakeQueue";
 import { useFinanceAlerts } from "@/hooks/useFinanceAlerts";
 
@@ -122,6 +123,8 @@ export default function AccountingManagerDashboard() {
   return (
     <div>
       <PageHeader title="Billing Hub" description="Billing workload, alerts, invoices, and collections in one place" />
+
+      <TaskDashboardCards />
 
       {/* My Follow-ups — top of the dashboard, above all alert sections */}
       <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">My Follow-ups</h2>
