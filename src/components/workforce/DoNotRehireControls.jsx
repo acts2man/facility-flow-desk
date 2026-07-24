@@ -24,6 +24,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { canSetDoNotRehire } from "@/lib/permissions";
 import { logActivity } from "@/lib/activityLog";
 import { formatDateTimePT } from "@/lib/timezone";
+import { getFutureAssignmentCountForStaff } from "@/lib/doNotRehireData";
 
 // Resolve the display name of whoever set the flag (do_not_rehire_by is a uuid).
 // Falls back gracefully — the banner must render even if the lookup fails.
@@ -89,9 +90,18 @@ export function DoNotRehireControl({ staff, onChanged }) {
   const [saving, setSaving] = useState(false);
 
   const allowed = canSetDoNotRehire(functionalRole, user?.role);
-  if (!allowed || !staff) return null;
 
-  const isFlagged = !!staff.do_not_rehire;
+  const isFlagged = !!staff?.do_not_rehire;
+
+  // How many FUTURE shifts this person still holds. Flagging never deletes them —
+  // the dialog states the number plainly so a human removes them by hand.
+  const { data: futureShifts = 0 } = useQuery({
+    queryKey: ["dnr-future-shifts", staff?.id],
+    queryFn: () => getFutureAssignmentCountForStaff(staff.id),
+    enabled: !!staff?.id && open && !isFlagged,
+  });
+
+  if (!allowed || !staff) return null;
 
   const close = () => {
     if (saving) return;
@@ -185,6 +195,18 @@ export function DoNotRehireControl({ staff, onChanged }) {
                 : "This is a permanent hard block. The staff member will be set to inactive, cannot be scheduled, cannot be reactivated, and will not appear in any staff picker. A typed reason is required."}
             </DialogDescription>
           </DialogHeader>
+
+          {!isFlagged && futureShifts > 0 && (
+            <div className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800">
+              <p className="font-semibold">
+                {futureShifts} future shift{futureShifts === 1 ? "" : "s"} still scheduled.
+              </p>
+              <p className="mt-0.5">
+                Flagging does <span className="font-semibold">not</span> remove existing shifts — these {futureShifts === 1 ? "shift" : "shifts"} stay
+                on the board (marked red as "Needs attention") and must be removed manually.
+              </p>
+            </div>
+          )}
 
           <div className="space-y-2">
             <Label htmlFor="dnr-reason">Reason <span className="text-red-600">*</span></Label>

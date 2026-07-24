@@ -15,6 +15,7 @@ import EmptyState from "@/components/EmptyState";
 import StaffFormDialog from "@/components/workforce/StaffFormDialog";
 import { useToast } from "@/components/ui/use-toast";
 import { STAFF_ROLE_COLORS, normalizeStaffRole, staffRoleLabel } from "@/lib/staffRoles";
+import { getFutureAssignmentCounts } from "@/lib/doNotRehireData";
 
 export default function Staff() {
   const navigate = useNavigate();
@@ -63,6 +64,14 @@ export default function Staff() {
   const facilityMap = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f.name])), [facilities]);
 
   const doNotRehireCount = useMemo(() => staffList.filter(s => s.do_not_rehire).length, [staffList]);
+  const flaggedIds = useMemo(() => staffList.filter(s => s.do_not_rehire).map(s => s.id), [staffList]);
+  // Remaining FUTURE shifts per flagged staff member. Flagging never deletes
+  // existing rows — these counts surface how many still need manual cleanup.
+  const { data: futureShiftCounts = {} } = useQuery({
+    queryKey: ["dnr-future-counts", flaggedIds],
+    queryFn: () => getFutureAssignmentCounts(flaggedIds),
+    enabled: flaggedIds.length > 0,
+  });
 
   const filtered = useMemo(() => {
     let list = facilityFilter === "all" ? staffList : staffList.filter(s => s.assigned_facility_id === facilityFilter);
@@ -237,8 +246,18 @@ export default function Staff() {
                       {s.first_name} {s.last_name}
                     </Link>
                     {s.do_not_rehire && (
-                      <span className="ml-2 inline-flex items-center rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white align-middle">
-                        Do Not Rehire
+                      <span className="ml-2 inline-flex items-center gap-1.5 align-middle">
+                        <span className="inline-flex items-center rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
+                          Do Not Rehire
+                        </span>
+                        {(futureShiftCounts[s.id] || 0) > 0 && (
+                          <span
+                            title="Existing future shifts that must be removed manually"
+                            className="inline-flex items-center rounded border border-red-300 bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold text-red-700"
+                          >
+                            {futureShiftCounts[s.id]} future shift{futureShiftCounts[s.id] === 1 ? "" : "s"}
+                          </span>
+                        )}
                       </span>
                     )}
                   </TableCell>

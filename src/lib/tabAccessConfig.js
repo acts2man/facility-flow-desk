@@ -52,7 +52,7 @@ export const TAB_CHILDREN = {
     { key: "partner-facilities", label: "Partner Facilities", paths: ["/partner-facilities"] },
   ],
   Workforce: [
-    { key: "staff-directory",       label: "Staff Directory",       paths: ["/staff", "/staff/:id", "/staff-import"] },
+    { key: "staff-directory",       label: "Staff Directory",       paths: ["/staff", "/staff/:id", "/staff-import", "/staff-data-health"] },
     { key: "scheduling",            label: "Scheduling",            paths: ["/scheduling"] },
     { key: "time-clock",            label: "Time Clock",            paths: ["/timelogs"] },
     { key: "timesheets",            label: "Timesheets",            paths: ["/timesheets"] },

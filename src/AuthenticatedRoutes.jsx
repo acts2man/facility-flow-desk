@@ -87,6 +87,7 @@ import BedCleanup from '@/pages/BedCleanup';
 import BedReset from '@/pages/BedReset';
 import ResidentImport from '@/pages/ResidentImport';
 import StaffImport from '@/pages/StaffImport';
+import StaffDataHealth from '@/pages/StaffDataHealth';
 import BillingProfileImport from '@/pages/BillingProfileImport';
 import ResidentDuplicateManager from '@/pages/ResidentDuplicateManager';
 import ResidentPhotosImport from '@/pages/ResidentPhotosImport';
@@ -359,6 +360,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/staff" element={<Staff />} />
         <Route path="/staff/:id" element={<StaffDetail />} />
         <Route path="/staff-import" element={<StaffImport />} />
+        <Route path="/staff-data-health" element={<StaffDataHealth />} />
         <Route path="/scheduling" element={<Scheduling />} />
         <Route path="/scheduling/board" element={<SchedulerV7 />} />
         <Route path="/timelogs" element={<TimeLogs />} />

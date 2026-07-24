@@ -67,6 +67,12 @@ CREATE INDEX IF NOT EXISTS idx_staff_do_not_rehire
 --     changed staff_id and IS blocked.
 --
 -- Unlinked rows (staff_id IS NULL — raw spreadsheet names) are never affected.
+--
+-- DELETE IS DELIBERATELY NOT GUARDED. The trigger fires on INSERT and UPDATE
+-- only. Flagging a staff member never removes their existing shifts — a human
+-- pulls them off the board by hand — so a DELETE of a flagged person's row must
+-- ALWAYS succeed. Do not add DELETE to this trigger, or the rows can never be
+-- cleaned up.
 CREATE OR REPLACE FUNCTION public.block_schedule_for_do_not_rehire()
  RETURNS trigger
  LANGUAGE plpgsql

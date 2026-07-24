@@ -67,6 +67,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Facilities", label: "Partner Facilities", path: "/partner-facilities", icon: MapPin },
 
   { group: "Workforce", label: "Staff Directory",       path: "/staff",                          icon: UserCog },
+  { group: "Workforce", label: "Staff Data Health",     path: "/staff-data-health",              icon: DatabaseZap },
   { group: "Workforce", label: "Scheduling",            path: "/scheduling",                     icon: CalendarDays },
   { group: "Workforce", label: "Time Clock",            path: "/timelogs",                       icon: Clock },
   { group: "Workforce", label: "Timesheets",           path: "/timesheets",                     icon: ClipboardCheck },

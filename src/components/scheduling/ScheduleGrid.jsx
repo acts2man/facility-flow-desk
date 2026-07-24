@@ -42,6 +42,11 @@ function chipTitle(row, staffById, chipEntries, dayCount) {
 function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggable, noTimesheet, onChipClick, onChipRemove, onDragStartRow }) {
   const confirmed = !!row.confirmed_at;
   const staff = row.staff_id ? staffById[row.staff_id] : null;
+  // DO NOT REHIRE — an EXISTING shift for a flagged staff member is never
+  // auto-removed; it must be pulled by hand. Make it impossible to miss: a hard
+  // red chip and a "NEEDS ATTENTION — DO NOT REHIRE" label. Takes precedence
+  // over the plain inactive styling below.
+  const doNotRehire = !!(staff && staff.do_not_rehire);
   // BUILD 7 — a linked caregiver whose directory record is inactive reads red
   // with an explicit "inactive" tag, on the chip as well as in the drag list.
   const inactive = !!(staff && staff.status && staff.status !== "active");
@@ -50,9 +55,12 @@ function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggabl
   const overworked = typeof dayCount === "number" && dayCount >= 12;
   // The single severity dot's own tooltip names the specific problem(s).
   const dotTitle = (chipEntries || []).map((e) => e.message).join("\n");
+  const chipTitleText = doNotRehire
+    ? `NEEDS ATTENTION — DO NOT REHIRE. This shift must be removed manually.\n${chipTitle(row, staffById, chipEntries, dayCount)}`
+    : chipTitle(row, staffById, chipEntries, dayCount);
   return (
     <div
-      title={chipTitle(row, staffById, chipEntries, dayCount)}
+      title={chipTitleText}
       draggable={draggable}
       onDragStart={draggable ? (e) => onDragStartRow(e, row) : undefined}
       onClick={onChipClick ? (e) => { e.stopPropagation(); onChipClick(row); } : undefined}
@@ -60,18 +68,21 @@ function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggabl
       // neutral default (white/muted); the confirmed state is the only body tint,
       // and severity is shown by the dot alone. Inactive staff are the one
       // exception (red), because that is a hard scheduling error, not identity.
+      // DO NOT REHIRE is a HARDER red still (it must be cleaned up by hand).
       className={[
         "group/chip flex items-center gap-1 rounded border px-1.5 py-1 text-[11px] leading-tight",
         draggable ? "cursor-grab active:cursor-grabbing" : onChipClick ? "cursor-pointer" : "",
         highlighted ? "ring-2 ring-primary ring-offset-1" : "",
-        inactive
-          ? "border-red-300 bg-red-50 text-red-700 dark:border-red-500/40 dark:bg-red-500/10 dark:text-red-300"
-          : confirmed
-            ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200"
-            : "border-border bg-card text-foreground",
+        doNotRehire
+          ? "border-2 border-red-600 bg-red-100 text-red-900 ring-1 ring-red-600 dark:border-red-500 dark:bg-red-500/20 dark:text-red-200"
+          : inactive
+            ? "border-red-300 bg-red-50 text-red-700 dark:border-red-500/40 dark:bg-red-500/10 dark:text-red-300"
+            : confirmed
+              ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200"
+              : "border-border bg-card text-foreground",
       ].join(" ")}
     >
-      {confirmed && !inactive && <Check className="h-3 w-3 shrink-0 text-emerald-600" />}
+      {confirmed && !inactive && !doNotRehire && <Check className="h-3 w-3 shrink-0 text-emerald-600" />}
       {sev && (
         <span
           className={["h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white", SEV_DOT[sev]].join(" ")}
@@ -80,7 +91,14 @@ function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggabl
         />
       )}
       <span className="truncate">{staffLabel(row, staffById)}</span>
-      {inactive && (
+      {doNotRehire ? (
+        <span
+          title="NEEDS ATTENTION — DO NOT REHIRE. Remove this shift manually."
+          className="shrink-0 rounded bg-red-600 px-1 py-0.5 text-[9px] font-bold uppercase leading-none text-white"
+        >
+          ⚠ Needs attention — Do Not Rehire
+        </span>
+      ) : inactive && (
         <span className="shrink-0 rounded bg-red-600 px-1 py-0.5 text-[9px] font-semibold uppercase leading-none text-white">
           inactive
         </span>
