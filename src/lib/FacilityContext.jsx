@@ -36,10 +36,11 @@ export function isActiveFacility(f) {
 }
 
 // Resolve the visible home set from the raw facility list + the user's access
-// scope. My Homes lists CARE HOMES ONLY, so bed-lease facilities are excluded
-// up front (isCareHomeFacility) regardless of scope — the sidebar, mobile
-// drawer, and dashboard card all inherit this from here. null scope → all active
-// care homes; array scope → only the scoped care homes.
+// scope. My Homes lists CARE HOMES ONLY (facility_type === 'main', via
+// isCareHomeFacility), so bed_lease and room_and_board are excluded up front
+// regardless of scope — the sidebar, mobile drawer, and dashboard card all
+// inherit this from here. null scope → all active care homes; array scope →
+// only the scoped care homes.
 export function resolveMyFacilities(facilities, allowedFacilityIds) {
   if (!Array.isArray(facilities)) return [];
   const careHomes = facilities.filter(isCareHomeFacility);

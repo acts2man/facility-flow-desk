@@ -42,11 +42,14 @@ import {
   ACTIVE_FACILITY_STORAGE_KEY,
 } from "@/lib/FacilityContext";
 
+// These fixtures exercise the SCOPE + active-status logic, which is orthogonal
+// to the care-home type filter — so they are all facility_type 'main' (care
+// homes). The facility_type filter itself is covered by its own describe block.
 const FACILITIES = [
-  { id: "f1", name: "Home One", status: "active" },
-  { id: "f2", name: "Home Two", status: "active" },
-  { id: "f3", name: "Home Three", status: "inactive" },
-  { id: "f4", name: "Home Four" }, // no status → treated active
+  { id: "f1", name: "Home One", status: "active", facility_type: "main" },
+  { id: "f2", name: "Home Two", status: "active", facility_type: "main" },
+  { id: "f3", name: "Home Three", status: "inactive", facility_type: "main" },
+  { id: "f4", name: "Home Four", facility_type: "main" }, // no status → treated active
 ];
 
 // Simple in-memory Storage double for persistence tests.
@@ -86,27 +89,28 @@ describe("resolveMyFacilities — home set from access scope", () => {
   });
 });
 
-describe("resolveMyFacilities — CARE HOMES ONLY (bed_lease excluded)", () => {
+describe("resolveMyFacilities — CARE HOMES ONLY (facility_type === 'main')", () => {
   // All three active facility_type values in the system.
   const TYPED = [
     { id: "m1", name: "Main One",   status: "active", facility_type: "main" },
+    { id: "m2", name: "Main Two",   status: "active", facility_type: "main" },
     { id: "bl1", name: "Bed Lease", status: "active", facility_type: "bed_lease" },
     { id: "rb1", name: "Room & Board", status: "active", facility_type: "room_and_board" },
   ];
 
-  it("null scope → only main + room_and_board (bed_lease dropped, room_and_board kept)", () => {
+  it("null scope → only 'main' facilities (bed_lease AND room_and_board dropped)", () => {
     const result = resolveMyFacilities(TYPED, null);
-    expect(result.map((f) => f.id)).toEqual(["m1", "rb1"]);
+    expect(result.map((f) => f.id)).toEqual(["m1", "m2"]);
   });
 
-  it("array scope → bed_lease excluded even when its id is in the allowed set", () => {
+  it("array scope → non-main excluded even when their ids are in the allowed set", () => {
     const result = resolveMyFacilities(TYPED, ["m1", "bl1", "rb1"]);
-    expect(result.map((f) => f.id)).toEqual(["m1", "rb1"]);
+    expect(result.map((f) => f.id)).toEqual(["m1"]);
   });
 
-  it("a facility with no facility_type is treated as a care home (kept)", () => {
+  it("a facility with no facility_type is NOT a care home (excluded)", () => {
     const result = resolveMyFacilities([{ id: "x", status: "active" }], null);
-    expect(result.map((f) => f.id)).toEqual(["x"]);
+    expect(result.map((f) => f.id)).toEqual([]);
   });
 });
 
@@ -155,19 +159,20 @@ describe("evictActiveFacilityId — drop a now-invalid selection", () => {
     expect(evictActiveFacilityId(null, ["f1"])).toBe(null);
   });
 
-  it("evicts a bed_lease id now that My Homes lists care homes only", () => {
+  it("evicts a bed_lease AND a room_and_board id (My Homes lists 'main' only)", () => {
     // The provider derives its allowed set from resolveMyFacilities, which now
-    // excludes bed_lease. A stored/URL bed_lease id therefore falls outside the
-    // set and must be cleared; a care-home id in the set survives.
+    // keeps only facility_type === 'main'. A stored/URL id for a bed_lease OR a
+    // room_and_board facility therefore falls outside the set and must be
+    // cleared; a 'main' care-home id in the set survives.
     const TYPED = [
       { id: "m1", status: "active", facility_type: "main" },
       { id: "bl1", status: "active", facility_type: "bed_lease" },
       { id: "rb1", status: "active", facility_type: "room_and_board" },
     ];
-    const allowedIds = resolveMyFacilities(TYPED, null).map((f) => f.id); // ["m1","rb1"]
+    const allowedIds = resolveMyFacilities(TYPED, null).map((f) => f.id); // ["m1"]
     expect(evictActiveFacilityId("bl1", allowedIds)).toBe(null);
+    expect(evictActiveFacilityId("rb1", allowedIds)).toBe(null);
     expect(evictActiveFacilityId("m1", allowedIds)).toBe("m1");
-    expect(evictActiveFacilityId("rb1", allowedIds)).toBe("rb1");
   });
 });
 

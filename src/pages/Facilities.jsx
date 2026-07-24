@@ -15,6 +15,7 @@ import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import OccupancyBar from "@/components/facility/OccupancyBar";
 import { useAuth } from "@/lib/AuthContext";
+import { isCareHomeFacility } from "@/lib/myHomesNav";
 
 const emptyFacility = { name: "", address: "", administrator_name: "", administrator_contact: "", facility_type: "main" };
 
@@ -88,7 +89,10 @@ export default function Facilities() {
 
   // Split by facility_type. Bed-lease facilities are outside homes we rent beds
   // in; they get their own tab and never mix with the main care-home list.
-  const mainFacilities     = useMemo(() => sortedFacilities.filter(f => f.facility_type === "main"), [sortedFacilities]);
+  // The Care Homes list uses the SHARED isCareHomeFacility helper (facility_type
+  // === 'main') so this page and the My Homes sidebar switcher can never drift
+  // apart. Behavior is unchanged — this page already tested facility_type === 'main'.
+  const mainFacilities     = useMemo(() => sortedFacilities.filter(isCareHomeFacility), [sortedFacilities]);
   const bedLeaseFacilities = useMemo(() => sortedFacilities.filter(f => f.facility_type === "bed_lease"), [sortedFacilities]);
   const displayedFacilities = activeTab === "bed_lease" ? bedLeaseFacilities : mainFacilities;
 

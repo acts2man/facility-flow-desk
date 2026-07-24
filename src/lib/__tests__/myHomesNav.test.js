@@ -6,7 +6,7 @@ import {
   canSeeMyHomes,
   isCareHomeFacility,
   MY_HOMES_ROLES,
-  MY_HOMES_EXCLUDED_FACILITY_TYPES,
+  CARE_HOME_FACILITY_TYPES,
   MY_HOMES_LABEL,
 } from "@/lib/myHomesNav";
 
@@ -55,23 +55,26 @@ describe("insertMyHomesGroup — placement directly under Facilities", () => {
   });
 });
 
-describe("isCareHomeFacility — bed_lease exclusion", () => {
+describe("isCareHomeFacility — care homes only (facility_type === 'main')", () => {
+  it("keeps 'main'", () => {
+    expect(isCareHomeFacility({ facility_type: "main" })).toBe(true);
+  });
+
   it("excludes bed_lease", () => {
     expect(isCareHomeFacility({ facility_type: "bed_lease" })).toBe(false);
   });
 
-  it("keeps main and room_and_board", () => {
-    expect(isCareHomeFacility({ facility_type: "main" })).toBe(true);
-    expect(isCareHomeFacility({ facility_type: "room_and_board" })).toBe(true);
+  it("excludes room_and_board (the Dorothy Hisatake record)", () => {
+    expect(isCareHomeFacility({ facility_type: "room_and_board" })).toBe(false);
   });
 
-  it("keeps a facility with no facility_type (undefined is not excluded)", () => {
-    expect(isCareHomeFacility({})).toBe(true);
-    expect(isCareHomeFacility({ facility_type: null })).toBe(true);
+  it("excludes a facility with no facility_type (positive allow-list, so undefined/null are not 'main')", () => {
+    expect(isCareHomeFacility({})).toBe(false);
+    expect(isCareHomeFacility({ facility_type: null })).toBe(false);
   });
 
-  it("MY_HOMES_EXCLUDED_FACILITY_TYPES is exactly {bed_lease}", () => {
-    expect([...MY_HOMES_EXCLUDED_FACILITY_TYPES]).toEqual(["bed_lease"]);
+  it("CARE_HOME_FACILITY_TYPES is exactly {main}", () => {
+    expect([...CARE_HOME_FACILITY_TYPES]).toEqual(["main"]);
   });
 });
 
