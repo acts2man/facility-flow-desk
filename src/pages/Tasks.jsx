@@ -6,7 +6,7 @@ import { useSearchParams } from "react-router-dom";
 import { format } from "date-fns";
 import {
   Plus, Paperclip, Send, CheckCircle2, Undo2, Clock, AlertTriangle,
-  Inbox, ListChecks, StickyNote, Loader2,
+  Inbox, ListChecks, Loader2, MessageSquare, Pencil, X,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -28,6 +28,13 @@ import {
   writeTaskEvent,
   TASK_ALERT_TYPES,
 } from "@/lib/taskAlerts";
+import {
+  postTaskComment,
+  editTaskComment,
+  stampActivity,
+  markTaskCommentsViewed,
+  canEditComment,
+} from "@/lib/taskComments";
 
 const PRIORITY_BADGE = {
   low: "bg-slate-100 text-slate-600",
@@ -67,6 +74,9 @@ export default function Tasks() {
 
   const [tab, setTab] = useState(focusTaskId ? "all" : "queue");
   const [createOpen, setCreateOpen] = useState(false);
+  // Which task's detail/timeline dialog is open. A ?task=<id> deep link (from a
+  // task alert email) opens it straight away.
+  const [detailTaskId, setDetailTaskId] = useState(focusTaskId || null);
 
   // ── Data ────────────────────────────────────────────────────────────────
   const { data: tasks = [], isLoading: tasksLoading } = useQuery({
@@ -114,6 +124,18 @@ export default function Tasks() {
     () => Object.fromEntries(activeUsers.map((u) => [u.id, u])),
     [activeUsers],
   );
+  // task_id -> days_since_activity, from the v_task_metrics view (derived in
+  // Postgres in Pacific time — see the migration). Drives the "no update in N
+  // days" silence marker. Empty pre-migration → no marker shown (graceful).
+  const daysSinceActivityByTask = useMemo(() => {
+    const m = {};
+    for (const row of metrics) {
+      if (row?.task_id != null && row.days_since_activity != null) {
+        m[row.task_id] = Number(row.days_since_activity);
+      }
+    }
+    return m;
+  }, [metrics]);
   // Users offered in the "Assign to" / "Reviewer" dropdowns: active AND not
   // opted out via exclude_from_task_assignment. This is deliberately LOCAL to
   // the Tasks page and applied ONLY to those two pickers — `activeUsers` (and
@@ -194,6 +216,7 @@ export default function Tasks() {
         await base44.entities.Task.update(task.id, {
           status: "submitted",
           submitted_at: nowIso,
+          last_activity_at: nowIso,
           ...firstSubmit,
         });
         await writeTaskEvent(base44, {
@@ -226,6 +249,7 @@ export default function Tasks() {
           status: "approved",
           reviewed_at: nowIso,
           closed_at: nowIso,
+          last_activity_at: nowIso,
           ...firstSubmit,
         });
         await writeTaskEvent(base44, {
@@ -255,6 +279,7 @@ export default function Tasks() {
         status: "approved",
         reviewed_at: nowIso,
         closed_at: nowIso,
+        last_activity_at: nowIso,
       });
       await writeTaskEvent(base44, {
         taskId: task.id, event: "approved",
@@ -271,10 +296,12 @@ export default function Tasks() {
 
   const sendBackMutation = useMutation({
     mutationFn: async ({ task, note }) => {
+      const nowIso = new Date().toISOString();
       await base44.entities.Task.update(task.id, {
         status: "rework",
         review_note: note,
-        reviewed_at: new Date().toISOString(),
+        reviewed_at: nowIso,
+        last_activity_at: nowIso,
         rework_count: (task.rework_count || 0) + 1,
       });
       await writeTaskEvent(base44, {
@@ -325,21 +352,39 @@ export default function Tasks() {
     onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
 
-  // v1 "add note": appended to the task description as a timestamped line. There
-  // is no dedicated task_note table in v1.
-  // TODO(phase 2): move notes to a proper task_note / activity table instead of
-  // appending to the description field.
-  const noteMutation = useMutation({
-    mutationFn: async ({ task, note }) => {
-      const stamp = `[${format(new Date(), "MMM d, h:mma")} · ${user?.email || "me"}] ${note}`;
-      const next = task.description ? `${task.description}\n${stamp}` : stamp;
-      await base44.entities.Task.update(task.id, { description: next });
-    },
-    onSuccess: () => {
+  // "Post update" — the report-progress-without-submitting path. Writes a real
+  // task_comment row (replaces the v1 hack of appending a timestamped line to
+  // the description), stamps last_activity_at, and notifies the other parties.
+  // Status is deliberately untouched: the task stays in the assignee's queue.
+  const postUpdateMutation = useMutation({
+    mutationFn: async ({ task, body, attachments }) =>
+      postTaskComment(base44, {
+        task,
+        body,
+        attachments,
+        author: user,
+        authorName: displayName(user),
+      }),
+    onSuccess: (_d, { task }) => {
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
       qc.invalidateQueries({ queryKey: ["tasks"] });
-      toast({ title: "Note added" });
+      qc.invalidateQueries({ queryKey: ["task-metrics"] });
+      qc.invalidateQueries({ queryKey: ["system-alerts"] });
+      qc.invalidateQueries({ queryKey: ["system-alerts-full"] });
+      toast({ title: "Update posted" });
     },
     onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // Author-only edit of one's own comment within 15 minutes (records edited_at).
+  const editCommentMutation = useMutation({
+    mutationFn: async ({ comment, body }) =>
+      editTaskComment(base44, { comment, body, userId: user?.id }),
+    onSuccess: (_d, { taskId }) => {
+      qc.invalidateQueries({ queryKey: ["task-thread", taskId] });
+      toast({ title: "Comment updated" });
+    },
+    onError: (e) => toast({ title: "Can't edit", description: e.message, variant: "destructive" }),
   });
 
   // ── Derived views ─────────────────────────────────────────────────────────
@@ -438,10 +483,11 @@ export default function Tasks() {
                   key={t.id}
                   task={t}
                   focused={t.id === focusTaskId}
+                  daysSinceActivity={daysSinceActivityByTask[t.id]}
                   onSubmit={() => submitMutation.mutate(t)}
                   onAttach={(file) => attachMutation.mutate({ task: t, file })}
-                  onNote={(note) => noteMutation.mutate({ task: t, note })}
-                  busy={submitMutation.isPending || attachMutation.isPending || noteMutation.isPending}
+                  onOpen={() => setDetailTaskId(t.id)}
+                  busy={submitMutation.isPending || attachMutation.isPending}
                 />
               ))}
             </div>
@@ -460,8 +506,10 @@ export default function Tasks() {
                   task={t}
                   assigneeName={nameFor(t.assigned_to)}
                   focused={t.id === focusTaskId}
+                  daysSinceActivity={daysSinceActivityByTask[t.id]}
                   onApprove={() => approveMutation.mutate(t)}
                   onSendBack={(note) => sendBackMutation.mutate({ task: t, note })}
+                  onOpen={() => setDetailTaskId(t.id)}
                   busy={approveMutation.isPending || sendBackMutation.isPending}
                 />
               ))}
@@ -477,6 +525,8 @@ export default function Tasks() {
             nameFor={nameFor}
             metrics={metrics}
             focusTaskId={focusTaskId}
+            daysSinceActivityByTask={daysSinceActivityByTask}
+            onOpen={(id) => setDetailTaskId(id)}
           />
         </TabsContent>
       </Tabs>
@@ -488,6 +538,41 @@ export default function Tasks() {
         roleFor={roleFor}
         onSubmit={(form) => createMutation.mutate(form)}
         submitting={createMutation.isPending}
+      />
+
+      <TaskDetailDialog
+        task={tasks.find((t) => t.id === detailTaskId) || null}
+        open={!!detailTaskId}
+        onOpenChange={(v) => setDetailTaskId(v ? detailTaskId : null)}
+        currentUser={user}
+        nameFor={nameFor}
+        daysSinceActivity={detailTaskId ? daysSinceActivityByTask[detailTaskId] : undefined}
+        onPostUpdate={(body, attachments) =>
+          postUpdateMutation.mutateAsync({
+            task: tasks.find((t) => t.id === detailTaskId),
+            body,
+            attachments,
+          })
+        }
+        onEditComment={(comment, body) =>
+          editCommentMutation.mutateAsync({ comment, body, taskId: detailTaskId })
+        }
+        onSubmit={() => submitMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
+        onApprove={() => approveMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
+        onSendBack={(note) =>
+          sendBackMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), note })
+        }
+        onAttachToTask={(file) =>
+          attachMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), file })
+        }
+        busy={
+          postUpdateMutation.isPending ||
+          editCommentMutation.isPending ||
+          submitMutation.isPending ||
+          approveMutation.isPending ||
+          sendBackMutation.isPending ||
+          attachMutation.isPending
+        }
       />
     </div>
   );
@@ -553,11 +638,23 @@ function AttachmentsRow({ task }) {
   );
 }
 
-// Inline note / attach controls shared by My Queue rows.
-function InlineActions({ onAttach, onNote, busy }) {
-  const [note, setNote] = useState("");
+// Quiet "no update in N days" marker. Display only — no alert, no email, no
+// escalation. Shown for open (non-terminal) tasks whose Postgres-derived
+// days_since_activity is >= 3.
+function SilenceMarker({ status, daysSinceActivity }) {
+  const terminal = status === "approved" || status === "cancelled";
+  if (terminal || daysSinceActivity == null || daysSinceActivity < 3) return null;
   return (
-    <div className="flex flex-wrap items-center gap-2 mt-3">
+    <span className="inline-flex items-center gap-1 text-xs text-muted-foreground" title="No comment or status change recently">
+      <Clock className="w-3 h-3" /> no update in {daysSinceActivity} day{daysSinceActivity === 1 ? "" : "s"}
+    </span>
+  );
+}
+
+// Card footer: attach a file to the task + open the discussion thread.
+function CardFooterActions({ onAttach, onOpen, busy }) {
+  return (
+    <div className="flex flex-wrap items-center gap-3 mt-3">
       <label className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer text-muted-foreground hover:text-foreground">
         <Paperclip className="w-3.5 h-3.5" /> Attach
         <input
@@ -571,31 +668,18 @@ function InlineActions({ onAttach, onNote, busy }) {
           }}
         />
       </label>
-      <div className="flex items-center gap-1.5 flex-1 min-w-[200px]">
-        <Input
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          placeholder="Add a note…"
-          className="h-8 text-xs"
-        />
-        <Button
-          size="sm"
-          variant="outline"
-          className="h-8"
-          disabled={busy || !note.trim()}
-          onClick={() => {
-            onNote(note.trim());
-            setNote("");
-          }}
-        >
-          <StickyNote className="w-3.5 h-3.5" />
-        </Button>
-      </div>
+      <button
+        type="button"
+        onClick={onOpen}
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+      >
+        <MessageSquare className="w-3.5 h-3.5" /> Open thread / post update
+      </button>
     </div>
   );
 }
 
-function QueueCard({ task, focused, onSubmit, onAttach, onNote, busy }) {
+function QueueCard({ task, focused, daysSinceActivity, onSubmit, onAttach, onOpen, busy }) {
   const overdue = isOverdue(task);
   return (
     <Card className={focused ? "ring-2 ring-primary" : ""}>
@@ -603,7 +687,13 @@ function QueueCard({ task, focused, onSubmit, onAttach, onNote, busy }) {
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-semibold">{task.title}</span>
+              <button
+                type="button"
+                onClick={onOpen}
+                className="font-semibold hover:underline text-left"
+              >
+                {task.title}
+              </button>
               <PriorityBadge priority={task.priority} />
               <StatusBadge status={task.status} />
               {overdue && (
@@ -611,6 +701,7 @@ function QueueCard({ task, focused, onSubmit, onAttach, onNote, busy }) {
                   <Clock className="w-3 h-3" /> Overdue
                 </Badge>
               )}
+              <SilenceMarker status={task.status} daysSinceActivity={daysSinceActivity} />
             </div>
             <p className="text-sm text-muted-foreground mt-1">
               <span className="font-medium text-foreground">Done when:</span> {task.acceptance_criteria}
@@ -639,13 +730,13 @@ function QueueCard({ task, focused, onSubmit, onAttach, onNote, busy }) {
             )}
           </Button>
         </div>
-        <InlineActions onAttach={onAttach} onNote={onNote} busy={busy} />
+        <CardFooterActions onAttach={onAttach} onOpen={onOpen} busy={busy} />
       </CardContent>
     </Card>
   );
 }
 
-function ReviewCard({ task, assigneeName, focused, onApprove, onSendBack, busy }) {
+function ReviewCard({ task, assigneeName, focused, daysSinceActivity, onApprove, onSendBack, onOpen, busy }) {
   const [note, setNote] = useState("");
   const [sendingBack, setSendingBack] = useState(false);
   return (
@@ -654,11 +745,18 @@ function ReviewCard({ task, assigneeName, focused, onApprove, onSendBack, busy }
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-semibold">{task.title}</span>
+              <button
+                type="button"
+                onClick={onOpen}
+                className="font-semibold hover:underline text-left"
+              >
+                {task.title}
+              </button>
               <PriorityBadge priority={task.priority} />
               {task.rework_count > 0 && (
                 <Badge className="bg-amber-100 text-amber-700 border-0">rework ×{task.rework_count}</Badge>
               )}
+              <SilenceMarker status={task.status} daysSinceActivity={daysSinceActivity} />
             </div>
             <p className="text-sm text-muted-foreground mt-1">
               <span className="font-medium text-foreground">Done when:</span> {task.acceptance_criteria}
@@ -670,6 +768,13 @@ function ReviewCard({ task, assigneeName, focused, onApprove, onSendBack, busy }
               Submitted by {assigneeName} · due {task.due_date || "—"}
             </p>
             <AttachmentsRow task={task} />
+            <button
+              type="button"
+              onClick={onOpen}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground mt-2"
+            >
+              <MessageSquare className="w-3.5 h-3.5" /> Open thread / post update
+            </button>
           </div>
           <div className="flex flex-col gap-2 flex-shrink-0">
             <Button size="sm" onClick={onApprove} disabled={busy} className="gap-1.5 bg-emerald-600 hover:bg-emerald-700">
@@ -785,7 +890,7 @@ function PerPersonRollup({ metrics, nameFor }) {
   );
 }
 
-function AllTasksTable({ tasks, activeUsers, nameFor, metrics = [], focusTaskId }) {
+function AllTasksTable({ tasks, activeUsers, nameFor, metrics = [], focusTaskId, daysSinceActivityByTask = {}, onOpen }) {
   const [assigneeFilter, setAssigneeFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [sortBy, setSortBy] = useState("due_date");
@@ -870,8 +975,17 @@ function AllTasksTable({ tasks, activeUsers, nameFor, metrics = [], focusTaskId 
               rows.map((t) => (
                 <TableRow key={t.id} className={t.id === focusTaskId ? "bg-primary/5" : ""}>
                   <TableCell>
-                    <div className="font-medium">{t.title}</div>
+                    <button
+                      type="button"
+                      onClick={() => onOpen?.(t.id)}
+                      className="font-medium hover:underline text-left"
+                    >
+                      {t.title}
+                    </button>
                     <div className="text-xs text-muted-foreground line-clamp-1">{t.acceptance_criteria}</div>
+                    <div className="mt-0.5">
+                      <SilenceMarker status={t.status} daysSinceActivity={daysSinceActivityByTask[t.id]} />
+                    </div>
                   </TableCell>
                   <TableCell className="text-sm">{nameFor(t.assigned_to)}</TableCell>
                   <TableCell><PriorityBadge priority={t.priority} /></TableCell>
@@ -1020,5 +1134,388 @@ function CreateTaskDialog({ open, onOpenChange, activeUsers, roleFor, onSubmit, 
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+// ── Task detail + unified timeline ──────────────────────────────────────────
+
+// Display an ISO timestamp in Pacific time (standing TZ rule: display formatting
+// uses America/Los_Angeles explicitly). Bare timestamps are normalized to UTC
+// first (CLAUDE.md §15).
+function fmtWhen(iso) {
+  if (!iso) return "";
+  const hasZone = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(iso);
+  const norm = hasZone ? iso : `${iso}Z`;
+  try {
+    return new Date(norm).toLocaleString("en-US", {
+      timeZone: "America/Los_Angeles",
+      month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+    });
+  } catch {
+    return iso;
+  }
+}
+
+// Human line for a task_event row. actor_id null = the scheduled sweep (System).
+function eventLine(ev, nameOf) {
+  const who = ev.actor_id ? nameOf(ev.actor_id) : "System";
+  const selfClosed = (ev.detail || "").includes("self-closed");
+  switch (ev.event) {
+    case "created": return `${who} created this task`;
+    case "submitted": return selfClosed ? `${who} completed this task (no reviewer)` : `${who} submitted for review`;
+    case "approved": return selfClosed ? null : `${who} approved this task`;
+    case "sent_back": return `${who} sent it back${ev.detail ? `: ${ev.detail}` : ""}`;
+    case "reminded": return `Reminder sent${ev.detail ? ` (${ev.detail})` : ""}`;
+    case "escalated": return `Escalated${ev.detail ? ` (${ev.detail})` : ""}`;
+    case "cancelled": return `${who} cancelled this task`;
+    default: return `${who} · ${ev.event}`;
+  }
+}
+
+function TaskDetailDialog({
+  task, open, onOpenChange, currentUser, nameFor, daysSinceActivity,
+  onPostUpdate, onEditComment, onSubmit, onApprove, onSendBack, onAttachToTask, busy,
+}) {
+  const qc = useQueryClient();
+  const taskId = task?.id || null;
+
+  // Thread = task_comment rows + task_event rows for this task, fetched together.
+  const { data: thread = { comments: [], events: [] }, isLoading } = useQuery({
+    queryKey: ["task-thread", taskId],
+    enabled: !!taskId && open,
+    staleTime: 3000,
+    queryFn: async () => {
+      const [comments, events] = await Promise.all([
+        base44.entities.TaskComment.filter({ task_id: taskId }, "created_at", 1000).catch(() => []),
+        base44.entities.TaskEvent.filter({ task_id: taskId }, "created_at", 1000).catch(() => []),
+      ]);
+      return {
+        comments: Array.isArray(comments) ? comments : [],
+        events: Array.isArray(events) ? events : [],
+      };
+    },
+  });
+
+  // Opening the thread = the viewer has "seen" it → resolve their unresolved
+  // task_comment alert so the next comment re-arms an email (Step 4 throttle).
+  React.useEffect(() => {
+    if (!open || !taskId || !currentUser?.id) return;
+    markTaskCommentsViewed(base44, { taskId, viewerId: currentUser.id }).then(() => {
+      qc.invalidateQueries({ queryKey: ["system-alerts"] });
+      qc.invalidateQueries({ queryKey: ["system-alerts-full"] });
+    });
+  }, [open, taskId, currentUser?.id, qc]);
+
+  // Merge into ONE chronological timeline, oldest→newest (newest last, chat
+  // style). approved-on-self-close returns null from eventLine and is dropped so
+  // a self-close reads as a single "completed" line.
+  const timeline = useMemo(() => {
+    const items = [];
+    for (const c of thread.comments) {
+      items.push({ kind: "comment", id: `c_${c.id}`, at: c.created_at, comment: c });
+    }
+    for (const e of thread.events) {
+      const line = eventLine(e, nameFor);
+      if (line) items.push({ kind: "event", id: `e_${e.id}`, at: e.created_at, line });
+    }
+    items.sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")));
+    return items;
+  }, [thread, nameFor]);
+
+  if (!task) return null;
+
+  const isAssignee = currentUser?.id && currentUser.id === task.assigned_to;
+  const isReviewer = currentUser?.id && currentUser.id === task.reviewer_id;
+  const canSubmit = isAssignee && ["pending", "rework"].includes(task.status);
+  const canReview = isReviewer && task.status === "submitted";
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 flex-wrap pr-6">
+            {task.title}
+            <PriorityBadge priority={task.priority} />
+            <StatusBadge status={task.status} />
+            {isOverdue(task) && (
+              <Badge className="bg-red-100 text-red-700 border-0 gap-1">
+                <Clock className="w-3 h-3" /> Overdue
+              </Badge>
+            )}
+            <SilenceMarker status={task.status} daysSinceActivity={daysSinceActivity} />
+          </DialogTitle>
+        </DialogHeader>
+
+        {/* Task facts */}
+        <div className="text-sm space-y-1">
+          <p><span className="font-medium">Done when:</span> {task.acceptance_criteria}</p>
+          {task.description && (
+            <p className="text-xs text-muted-foreground whitespace-pre-wrap">{task.description}</p>
+          )}
+          <p className="text-xs text-muted-foreground">
+            Assignee: {nameFor(task.assigned_to)}
+            {" · "}Reviewer: {task.reviewer_id ? nameFor(task.reviewer_id) : "— (self-close)"}
+            {" · "}Due {task.due_date || "—"}
+          </p>
+          <AttachmentsRow task={task} />
+        </div>
+
+        {/* Unified timeline */}
+        <div className="border-t pt-3 mt-1">
+          <p className="text-xs font-semibold text-muted-foreground mb-2">Activity</p>
+          {isLoading ? (
+            <div className="flex justify-center py-6">
+              <Loader2 className="w-5 h-5 animate-spin text-muted-foreground" />
+            </div>
+          ) : timeline.length === 0 ? (
+            <p className="text-xs text-muted-foreground py-4 text-center">No activity yet. Post the first update below.</p>
+          ) : (
+            <div className="space-y-3">
+              {timeline.map((item) =>
+                item.kind === "event" ? (
+                  <TimelineEvent key={item.id} when={fmtWhen(item.at)} line={item.line} />
+                ) : (
+                  <TimelineComment
+                    key={item.id}
+                    comment={item.comment}
+                    authorName={nameFor(item.comment.author_id)}
+                    canEdit={canEditComment(item.comment, currentUser?.id)}
+                    onEdit={(body) => onEditComment(item.comment, body)}
+                    busy={busy}
+                  />
+                ),
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Composer + role actions */}
+        <TaskComposer
+          key={taskId}
+          taskId={taskId}
+          canSubmit={canSubmit}
+          canReview={canReview}
+          hasReviewer={!!task.reviewer_id}
+          onPostUpdate={onPostUpdate}
+          onSubmit={onSubmit}
+          onApprove={onApprove}
+          onSendBack={onSendBack}
+          onAttachToTask={onAttachToTask}
+          uploadedBy={currentUser?.email}
+          busy={busy}
+        />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function TimelineEvent({ when, line }) {
+  return (
+    <div className="flex items-center gap-2 text-xs text-muted-foreground">
+      <span className="w-1.5 h-1.5 rounded-full bg-slate-300 flex-shrink-0" />
+      <span>{line}</span>
+      <span className="text-slate-400">· {when}</span>
+    </div>
+  );
+}
+
+function TimelineComment({ comment, authorName, canEdit, onEdit, busy }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(comment.body || "");
+  const files = Array.isArray(comment.attachments) ? comment.attachments : [];
+
+  return (
+    <div className="rounded-lg border bg-muted/30 px-3 py-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold">{authorName}</span>
+        <span className="text-xs text-slate-400">
+          {fmtWhen(comment.created_at)}
+          {comment.edited_at ? " · edited" : ""}
+        </span>
+      </div>
+      {editing ? (
+        <div className="mt-1 space-y-2">
+          <Textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={2} className="text-sm" />
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              disabled={busy || !draft.trim()}
+              onClick={async () => {
+                await onEdit(draft.trim());
+                setEditing(false);
+              }}
+            >
+              Save
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => { setDraft(comment.body || ""); setEditing(false); }}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <p className="text-sm mt-0.5 whitespace-pre-wrap">{comment.body}</p>
+          {files.length > 0 && (
+            <div className="flex flex-wrap gap-2 mt-1.5">
+              {files.map((f, i) => (
+                <a
+                  key={i}
+                  href={f.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-xs text-blue-600 hover:underline bg-blue-50 rounded px-2 py-1"
+                >
+                  <Paperclip className="w-3 h-3" /> {f.name || "attachment"}
+                </a>
+              ))}
+            </div>
+          )}
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => { setDraft(comment.body || ""); setEditing(true); }}
+              className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground mt-1"
+            >
+              <Pencil className="w-3 h-3" /> Edit
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+// Composer for the detail dialog: post a progress update (comment, no status
+// change) with optional attachments, plus the viewer's role action (submit /
+// approve / send back). On submit, any staged comment text is posted first, so
+// "submit with a comment attached" works in one click.
+function TaskComposer({
+  taskId, canSubmit, canReview, hasReviewer,
+  onPostUpdate, onSubmit, onApprove, onSendBack, onAttachToTask, uploadedBy, busy,
+}) {
+  const { toast } = useToast();
+  const [body, setBody] = useState("");
+  const [attachments, setAttachments] = useState([]);
+  const [uploading, setUploading] = useState(false);
+  const [sendingBack, setSendingBack] = useState(false);
+  const [sendBackNote, setSendBackNote] = useState("");
+
+  const reset = () => { setBody(""); setAttachments([]); };
+
+  const handleUpload = async (file) => {
+    if (!file) return;
+    setUploading(true);
+    try {
+      const res = await uploadFileToSupabase(file, "uploadStaffDocument", { primary_entity_id: taskId });
+      if (!res.success) throw new Error(res.error || "Upload failed");
+      setAttachments((prev) => [
+        ...prev,
+        { name: res.filename, url: res.file_url, uploaded_at: new Date().toISOString(), uploaded_by: uploadedBy },
+      ]);
+    } catch (e) {
+      toast({ title: "Upload failed", description: e.message, variant: "destructive" });
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const post = async () => {
+    if (!body.trim() && attachments.length === 0) return;
+    await onPostUpdate(body.trim(), attachments);
+    reset();
+  };
+
+  // Submit for review / mark done. Posts the composer text as a comment first if
+  // present (Step 2: "optionally with a comment attached").
+  const submit = async () => {
+    if (body.trim() || attachments.length > 0) {
+      await onPostUpdate(body.trim(), attachments);
+      reset();
+    }
+    onSubmit();
+  };
+
+  return (
+    <div className="border-t pt-3 mt-1 space-y-2">
+      <Label className="text-xs">Post an update</Label>
+      <Textarea
+        value={body}
+        onChange={(e) => setBody(e.target.value)}
+        placeholder="Report progress here — this notifies the others but does not submit for review."
+        rows={2}
+        className="text-sm"
+      />
+      {attachments.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {attachments.map((f, i) => (
+            <span key={i} className="inline-flex items-center gap-1 text-xs bg-blue-50 text-blue-700 rounded px-2 py-1">
+              <Paperclip className="w-3 h-3" /> {f.name}
+              <button type="button" onClick={() => setAttachments((p) => p.filter((_, j) => j !== i))}>
+                <X className="w-3 h-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer text-muted-foreground hover:text-foreground">
+          <Paperclip className="w-3.5 h-3.5" /> {uploading ? "Uploading…" : "Attach"}
+          <input
+            type="file"
+            className="hidden"
+            disabled={busy || uploading}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) handleUpload(file);
+              e.target.value = "";
+            }}
+          />
+        </label>
+        <Button size="sm" variant="outline" disabled={busy || uploading || (!body.trim() && attachments.length === 0)} onClick={post} className="gap-1.5">
+          <MessageSquare className="w-4 h-4" /> Post update
+        </Button>
+
+        <div className="flex-1" />
+
+        {canSubmit && (
+          <Button size="sm" disabled={busy || uploading} onClick={submit} className="gap-1.5">
+            {hasReviewer ? <><Send className="w-4 h-4" /> Submit for review</> : <><CheckCircle2 className="w-4 h-4" /> Mark done</>}
+          </Button>
+        )}
+        {canReview && (
+          <>
+            <Button size="sm" disabled={busy} onClick={onApprove} className="gap-1.5 bg-emerald-600 hover:bg-emerald-700">
+              <CheckCircle2 className="w-4 h-4" /> Approve
+            </Button>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => setSendingBack((v) => !v)} className="gap-1.5">
+              <Undo2 className="w-4 h-4" /> Send back
+            </Button>
+          </>
+        )}
+      </div>
+
+      {canReview && sendingBack && (
+        <div className="flex items-center gap-2">
+          <Input
+            value={sendBackNote}
+            onChange={(e) => setSendBackNote(e.target.value)}
+            placeholder="Why is this going back? (required)"
+            className="h-9 text-sm"
+          />
+          <Button
+            size="sm"
+            variant="destructive"
+            disabled={busy || !sendBackNote.trim()}
+            onClick={() => {
+              onSendBack(sendBackNote.trim());
+              setSendBackNote("");
+              setSendingBack(false);
+            }}
+          >
+            Send back
+          </Button>
+        </div>
+      )}
+    </div>
   );
 }
