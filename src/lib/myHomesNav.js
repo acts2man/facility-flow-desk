@@ -19,6 +19,12 @@ export const MY_HOMES_LABEL = "My Homes";
 // dependency), so a newly provisioned home_admin sees their homes immediately.
 export const MY_HOMES_ROLES = new Set(["home_admin", "home_director"]);
 
+// Threshold above which the My Homes group shows a search/filter input. A
+// home_director can supervise ~47 homes; an unfiltered list that long is
+// unusable. Single source of truth — imported by Layout.jsx, MobileDrawer.jsx,
+// and MyHomesCard.jsx (kept alongside MY_HOMES_ROLES on purpose).
+export const MY_HOMES_SEARCH_THRESHOLD = 8;
+
 // Whether the current user's (impersonation-aware) functional role gets the
 // My Homes switcher. Callers still additionally require myFacilities.length > 0.
 export function canSeeMyHomes(functionalRole) {
@@ -74,8 +80,3 @@ export function filterFacilitiesByName(facilities, query) {
   if (!q) return facilities;
   return facilities.filter((f) => (f.name || "").toLowerCase().includes(q));
 }
-
-// Threshold above which the My Homes group shows a search/filter input. A
-// home_director can supervise ~47 homes; an unfiltered list that long is
-// unusable.
-export const MY_HOMES_SEARCH_THRESHOLD = 8;
