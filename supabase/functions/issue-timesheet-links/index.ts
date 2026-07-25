@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { renderLinkEmail } from "../_shared/caregiverEmails.ts";
 
 const CRON_TOKEN = "tsk_9f3c1a7e42b84d6ea05c8bd371fe2946";
 const LEAD_HOURS = 15;
@@ -10,39 +11,13 @@ const cors = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
-const esc = (s: string) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
 const laDate = (iso: string) => new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", weekday: "long", month: "long", day: "numeric" }).format(new Date(iso));
 const laTime = (iso: string) => new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(iso));
 const shortDate = (d: string) => new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", month: "short", day: "numeric" }).format(new Date(`${d}T12:00:00Z`));
 
-type Brand = { color: string; button: string; font: string };
-
-function emailHtml(o: { llc: string; first: string; facility: string; address: string; date: string; shift: string; url: string; replyTo: string; brand: Brand }) {
-  const b = o.brand;
-  const addressLine = o.address ? `<div style="font-size:12px;color:#6E6759;margin:-4px 0 8px">${esc(o.address)}</div>` : "";
-  return `<!doctype html><html><body style="margin:0;background:#EDEAE3;padding:24px 12px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#16302C">
-<div style="max-width:430px;margin:0 auto;background:#FBFAF7;border:1px solid #E4E0D7;border-radius:16px;overflow:hidden">
-<div style="background:${esc(b.color)};color:#FFFFFF;padding:16px 20px">
-<div style="font-family:${b.font};font-size:20px;font-weight:700;letter-spacing:.2px">${esc(o.llc)}</div>
-<div style="font-size:10.5px;letter-spacing:.13em;text-transform:uppercase;opacity:.85;margin-top:2px">Daily timesheet</div></div>
-<div style="padding:20px">
-<p style="margin:0 0 6px;font-size:15.5px">Hi ${esc(o.first)},</p>
-<p style="margin:0 0 18px;font-size:14px;color:#16302C;line-height:1.5">Here's your timesheet for tomorrow's shift to review, sign, and submit.</p>
-<div style="border:1px solid #E4E0D7;border-radius:12px;padding:12px 14px;margin-bottom:20px;font-size:13.5px">
-<div style="color:#6E6759">Facility</div><div style="font-weight:600">${esc(o.facility)}</div>${addressLine}
-<div style="color:#6E6759">Date</div><div style="font-weight:600;margin-bottom:8px">${esc(o.date)}</div>
-<div style="color:#6E6759">Shift</div><div style="font-family:${b.font};font-size:18px;font-weight:700">${esc(o.shift)}</div></div>
-<a href="${esc(o.url)}" style="display:block;text-align:center;background:${esc(b.button)};color:#ffffff;text-decoration:none;padding:16px;border-radius:10px;font-weight:700;font-size:16px">Open my timesheet</a>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:14px"><tr>
-<td width="50%" style="padding-right:6px" valign="top">
-<a href="${esc(o.url)}?a=late" style="display:block;text-align:center;background:#FBFAF7;color:#9A6B22;text-decoration:none;padding:12px 6px;border-radius:9px;font-weight:600;font-size:13.5px;border:1.5px solid #C79A45">I'll be late</a></td>
-<td width="50%" style="padding-left:6px" valign="top">
-<a href="${esc(o.url)}?a=absent" style="display:block;text-align:center;background:#FBFAF7;color:#A63D3D;text-decoration:none;padding:12px 6px;border-radius:9px;font-weight:600;font-size:13.5px;border:1.5px solid #D89191">Can't come in</a></td>
-</tr></table>
-<p style="margin:18px 0 0;font-size:11.5px;color:#6E6759;line-height:1.55">This link is just for you \u2014 please don't share it. It stops working shortly after your shift ends.</p>
-<p style="margin:12px 0 0;font-size:11.5px;color:#6E6759;line-height:1.55">If you're unable to work a shift or expect to be late, please let us know at least 12 hours in advance whenever possible. Questions? Email ${esc(o.replyTo)}</p>
-</div></div></body></html>`;
-}
+// All caregiver-facing email markup and copy now live in the shared,
+// data-driven renderer (see ../_shared/caregiverEmails.ts). This function
+// only assembles the structured facts and hands them off.
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -119,7 +94,7 @@ Deno.serve(async (req) => {
     if (!fac || fac.status !== "active" || fac.facility_type !== "main") { skip("not_a_care_home"); continue; }
 
     const { data: sender } = await supabase.from("llc_sender")
-      .select("llc_id, display_name, from_address, reply_to, domain_verified, is_active, portal_base_url, brand_color, brand_button, brand_font")
+      .select("llc_id, display_name, from_address, reply_to, domain_verified, is_active, portal_base_url, brand_color, brand_button, brand_font, doc_noun, email_variant, email_copy")
       .eq("llc_id", fac.llc_id).maybeSingle();
     if (!sender || !sender.is_active) { skip("no_sender", { llc: fac.llc_id }); continue; }
     if (!sender.domain_verified) { skip("domain_not_verified", { llc: fac.llc_id }); continue; }
@@ -143,21 +118,22 @@ Deno.serve(async (req) => {
     const token = crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "").slice(0, 8);
     const url = `${base}/t/${token}`;
     const validUntil = new Date(new Date(s.shift_end).getTime() + GRACE_MIN * 60_000).toISOString();
-    const subject = `Your timesheet \u2014 ${laDate(s.shift_start)}`;
 
-    const payload = {
-      llc: sender.display_name, first: staff.first_name, facility: fac.display_name,
-      address: fac.address ?? "",
-      date: laDate(s.shift_start), shift: `${laTime(s.shift_start)} \u2013 ${laTime(s.shift_end)}`,
-      url, replyTo: sender.reply_to || sender.from_address,
-      brand: { color: sender.brand_color, button: sender.brand_button, font: sender.brand_font } as Brand,
-    };
+    const dateLabel = laDate(s.shift_start);
+    const shiftLabel = `${laTime(s.shift_start)} \u2013 ${laTime(s.shift_end)}`;
+    const replyTo = sender.reply_to || sender.from_address;
+    // Subject + body come entirely from the LLC's email_variant / email_copy /
+    // doc_noun via the shared data-driven renderer.
+    const { subject, html } = renderLinkEmail({
+      sender, first: staff.first_name, facility: fac.display_name,
+      address: fac.address ?? "", dateLabel, shiftLabel, url, replyTo,
+    });
 
     if (dryRun) {
       sent++;
       results.push({ shift: s.id, date: s.service_date, would_send_to: recipient,
         from: `${sender.display_name} <${sender.from_address}>`, facility: fac.display_name,
-        shift_label: payload.shift, url, valid_until: validUntil });
+        shift_label: shiftLabel, url, valid_until: validUntil });
       continue;
     }
 
@@ -168,7 +144,6 @@ Deno.serve(async (req) => {
     if (linkErr) { skip("link_insert_failed", { detail: linkErr.message }); continue; }
 
     if (!RESEND_KEY) { skip("no_resend_key"); continue; }
-    const html = emailHtml(payload);
     const r = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { Authorization: `Bearer ${RESEND_KEY}`, "Content-Type": "application/json" },
@@ -225,7 +200,7 @@ Deno.serve(async (req) => {
           thread_id: threadId, channel: "email", direction: "outbound",
           from_email: sender.from_address, from_name: sender.display_name,
           to_email: recipient, subject, body_html: html,
-          body_text: `${preview} \u2014 ${fac.display_name} \u2014 ${payload.shift}`,
+          body_text: `${preview} \u2014 ${fac.display_name} \u2014 ${shiftLabel}`,
           resend_email_id: rj?.id ?? null, attachment_count: 0,
         });
       }
