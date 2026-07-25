@@ -983,6 +983,11 @@ export default function Scheduling() {
               onChipClick={onChipClick}
               onChipRemove={requestRemove}
               onCellDrop={onCellDrop}
+              emptyMessage={
+                manualOnly && manualBreak.count === 0
+                  ? "No manual break overrides in this range."
+                  : "No homes match the current filter."
+              }
             />
           </div>
           {showAttention && (

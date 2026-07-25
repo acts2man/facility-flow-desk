@@ -594,7 +594,7 @@ export default function CellActionsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
+      <DialogContent className="flex max-h-[85dvh] max-w-2xl flex-col overflow-hidden">
         <DialogHeader>
           <DialogTitle>
             H{home.home_number} — {home.name}
@@ -615,7 +615,10 @@ export default function CellActionsDialog({
           </div>
         )}
 
-        <div className="space-y-3">
+        {/* Own scroll region so the whole dialog body — including the break
+            editor at the very bottom of the last AssignmentRow — stays reachable
+            on a narrow / short (phone) viewport. The header above stays pinned. */}
+        <div className="-mr-2 min-h-0 flex-1 space-y-3 overflow-y-auto pr-2 pb-1">
           {rows.length === 0 && (
             <div className="text-sm text-muted-foreground">No staff assigned to this cell yet.</div>
           )}
