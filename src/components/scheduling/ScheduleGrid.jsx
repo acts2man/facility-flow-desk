@@ -1,7 +1,14 @@
 import React, { useState } from "react";
-import { Check, Lock, StickyNote, MessageSquare, X, Split, Coffee } from "lucide-react";
+import { Check, Lock, StickyNote, MessageSquare, X, Split, Coffee, Pin } from "lucide-react";
 import { topSeverity } from "@/lib/schedulingIssues";
 
+// Compact "Jul 25" for a manual-override timestamp tooltip.
+function fmtWhenShort(ts) {
+  if (!ts) return "";
+  const s = String(ts).endsWith("Z") || String(ts).includes("+") ? ts : ts + "Z";
+  const d = new Date(s);
+  return isNaN(d) ? "" : d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
 // A stored `time` value ("HH:MM:SS" | "HH:MM" | null) as compact "H:MM".
 function fmtBrk(t) {
   if (!t) return null;
@@ -56,7 +63,8 @@ function chipTitle(row, staffById, chipEntries, dayCount) {
   (chipEntries || []).forEach((e) => parts.push(`⚠ ${e.message}`));
   if (typeof dayCount === "number") parts.push(`${dayCount} day${dayCount === 1 ? "" : "s"} scheduled this range`);
   const wins = breakWindows(row);
-  if (wins.length) parts.push(`Breaks: ${wins.join(", ")}`);
+  if (wins.length) parts.push(`${row.breaks_manual ? "Breaks (manual): " : "Breaks: "}${wins.join(", ")}`);
+  if (row.breaks_manual) parts.push(`Manual break — ${row.breaks_manual_reason || "no reason recorded"}${row.breaks_manual_at ? ` · set ${fmtWhenShort(row.breaks_manual_at)}` : ""}`);
   if (row.note) parts.push(`Note: ${row.note}`);
   if (row.lead_note) parts.push(`Lead note: ${row.lead_note}`);
   if (row.locked) parts.push("Locked");
@@ -156,9 +164,19 @@ function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggabl
           </span>
         )}
         {brkWins.length > 0 && (
-          <span title={`Breaks: ${brkWins.join(", ")}`} aria-label={`Breaks: ${brkWins.join(", ")}`} className="flex items-center">
-            <Coffee className="h-3 w-3 text-amber-700" />
-          </span>
+          row.breaks_manual ? (
+            <span
+              title={`Manual break — ${row.breaks_manual_reason || "no reason recorded"} · ${brkWins.join(", ")}${row.breaks_manual_at ? ` · set ${fmtWhenShort(row.breaks_manual_at)}` : ""}`}
+              aria-label={`Manual break override: ${brkWins.join(", ")}`}
+              className="flex items-center gap-0.5 rounded bg-violet-100 px-1 text-[9px] font-semibold uppercase leading-none text-violet-700 dark:bg-violet-500/20 dark:text-violet-300"
+            >
+              <Pin className="h-3 w-3" />set
+            </span>
+          ) : (
+            <span title={`Breaks: ${brkWins.join(", ")}`} aria-label={`Breaks: ${brkWins.join(", ")}`} className="flex items-center">
+              <Coffee className="h-3 w-3 text-amber-700" />
+            </span>
+          )
         )}
         {row.note && <StickyNote className="h-3 w-3" />}
         {row.lead_note && <MessageSquare className="h-3 w-3 text-sky-600" />}
