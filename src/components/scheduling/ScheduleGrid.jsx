@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { Check, Lock, StickyNote, MessageSquare, X, Split, Coffee, Pin } from "lucide-react";
+import { Check, Lock, StickyNote, MessageSquare, X, Split, Coffee, Pin, SlidersHorizontal } from "lucide-react";
 import { topSeverity } from "@/lib/schedulingIssues";
 
 // A chip carries several tiny affordances (break icon, remove ×) packed side by
@@ -304,6 +304,7 @@ export default function ScheduleGrid({
   conflictCellKeys,
   noTimesheetIds,
   ptoStaffDates,
+  emptyMessage = "No homes match the current filter.",
 }) {
   const [dropKey, setDropKey] = useState(null); // "facilityId|iso" being hovered
   const cellKey = (facilityId, iso) => `${facilityId}|${iso}`;
@@ -447,6 +448,31 @@ export default function ScheduleGrid({
                           );
                         })
                       )}
+                      {/* Explicit, labelled way into the cell's details dialog
+                          (breaks, attendance, lead note, split). Before this, the
+                          ONLY way in was tapping the unlabelled blank area below the
+                          chip — undiscoverable, especially on touch. This control
+                          takes over that blank zone with a visible label. Like the
+                          break badge, it swallows its own events so it can never
+                          reach the cell's click / drag / delete handlers. */}
+                      {rows.length > 0 && onCellClick && (
+                        <button
+                          type="button"
+                          aria-label="Open shift details — breaks, attendance, notes, split"
+                          title="Open details — breaks, attendance, notes, split"
+                          draggable={false}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onDragStart={(e) => e.preventDefault()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onFocusCell?.(r, c);
+                            onCellClick(home, d, rows);
+                          }}
+                          className="mt-0.5 flex w-full items-center justify-center gap-1 rounded border border-dashed border-border px-1.5 py-1 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/60 hover:bg-accent hover:text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                        >
+                          <SlidersHorizontal className="h-3 w-3" /> Details
+                        </button>
+                      )}
                     </div>
                   </td>
                 );
@@ -456,7 +482,7 @@ export default function ScheduleGrid({
           {homes.length === 0 && !loading && (
             <tr>
               <td colSpan={days.length + 1} className="p-6 text-center text-muted-foreground">
-                No homes match the current filter.
+                {emptyMessage}
               </td>
             </tr>
           )}
