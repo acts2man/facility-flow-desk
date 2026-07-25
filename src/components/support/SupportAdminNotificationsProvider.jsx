@@ -45,11 +45,20 @@ export function useSupportAdminNotifications() {
 }
 
 export function SupportAdminNotificationsProvider({ children }) {
-  const { user } = useAuth();
+  const { user, isImpersonating } = useAuth();
   const isAdmin = useSupportAdmin();
   const userId = user?.id || null;
   const navigate = useNavigate();
   const { toast } = useToast();
+
+  // The admin-queue count comes from get_admin_unread_support_count(), which
+  // resolves the admin server-side via auth.uid(). During impersonation auth.uid()
+  // is the REAL logged-in admin (the impersonator), NOT the viewed user — so this
+  // count belongs to the impersonator and must never be painted onto the viewed
+  // identity. Treat "admin badge active" as admin AND not impersonating; while
+  // impersonating we suppress it and the reporter badge (keyed on the viewed
+  // user's own tickets) takes over instead.
+  const adminBadgeActive = isAdmin && !isImpersonating;
 
   const [unreadCount, setUnreadCount] = useState(0);
 
@@ -63,7 +72,7 @@ export function SupportAdminNotificationsProvider({ children }) {
   // Re-pull the admin unread count. The RPC resolves the current admin
   // server-side via auth.uid(), so it needs no argument. Best-effort.
   const refreshUnread = useCallback(async () => {
-    if (!isAdmin) {
+    if (!adminBadgeActive) {
       setUnreadCount(0);
       return;
     }
@@ -74,13 +83,13 @@ export function SupportAdminNotificationsProvider({ children }) {
     } catch (e) {
       console.warn("admin support unread count refresh failed", e);
     }
-  }, [isAdmin]);
+  }, [adminBadgeActive]);
 
   // Mark a ticket seen for the current user, then refresh the admin badge.
   // Called from the ticket detail view when an admin opens / reads a ticket.
   const markSeen = useCallback(
     async (ticketId) => {
-      if (!ticketId || !isAdmin) return;
+      if (!ticketId || !adminBadgeActive) return;
       try {
         const { error } = await supabase.rpc("mark_ticket_seen", {
           p_ticket_id: ticketId,
@@ -91,7 +100,7 @@ export function SupportAdminNotificationsProvider({ children }) {
       }
       refreshUnread();
     },
-    [isAdmin, refreshUnread]
+    [adminBadgeActive, refreshUnread]
   );
 
   // Stable refs so the Realtime handler doesn't force a re-subscribe when
@@ -105,9 +114,11 @@ export function SupportAdminNotificationsProvider({ children }) {
     refreshRef.current = refreshUnread;
   }, [navigate, toast, refreshUnread]);
 
-  // Initial load + Realtime subscription, keyed on the signed-in admin.
+  // Initial load + Realtime subscription, keyed on the signed-in admin. Inactive
+  // while impersonating (adminBadgeActive) so the impersonator's queue is never
+  // subscribed or counted under a viewed identity.
   useEffect(() => {
-    if (!userId || !isAdmin) {
+    if (!userId || !adminBadgeActive) {
       setUnreadCount(0);
       return undefined;
     }
@@ -182,7 +193,7 @@ export function SupportAdminNotificationsProvider({ children }) {
         }
       }
     };
-  }, [userId, isAdmin, refreshUnread]);
+  }, [userId, adminBadgeActive, refreshUnread]);
 
   const value = {
     unreadCount,
@@ -205,8 +216,12 @@ export function SupportAdminNotificationsProvider({ children }) {
  */
 export function SupportAdminNavBadge() {
   const isAdmin = useSupportAdmin();
+  const { isImpersonating } = useAuth();
   const { unreadCount } = useSupportAdminNotifications();
-  if (!isAdmin || !unreadCount || unreadCount <= 0) return null;
+  // Never render the auth.uid()-based admin queue count under a viewed identity
+  // (STEP 5): while impersonating, the reporter badge (viewed user's own tickets)
+  // is the only Help & Support badge shown.
+  if (!isAdmin || isImpersonating || !unreadCount || unreadCount <= 0) return null;
   return (
     <Badge className="text-xs border-0 ml-auto bg-blue-100 text-blue-700">
       {unreadCount > 99 ? "99+" : unreadCount}

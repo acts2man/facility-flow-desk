@@ -257,10 +257,14 @@ export function SupportNotificationsProvider({ children }) {
  */
 export function SupportNavBadge() {
   const isAdmin = useSupportAdmin();
+  const { isImpersonating } = useAuth();
   const { unreadCount } = useSupportNotifications();
   // Admins see the admin-unread badge (SupportAdminNavBadge) instead of the
-  // reporter count, so this reporter badge hides for them.
-  if (isAdmin) return null;
+  // reporter count, so this reporter badge hides for them — EXCEPT while
+  // impersonating: the admin badge (auth.uid()-based) is suppressed during
+  // impersonation, so the viewed user's own reporter count (keyed on the
+  // effective user id, DB-backed against their identity) is what shows (STEP 5).
+  if (isAdmin && !isImpersonating) return null;
   if (!unreadCount || unreadCount <= 0) return null;
   return (
     <Badge className="text-xs border-0 ml-auto bg-blue-100 text-blue-700">
