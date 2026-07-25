@@ -148,7 +148,11 @@ function nextFreeSlot(rows) {
   return 0;
 }
 
-function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, siblings = [], warned, onWrite, busy, onMarkSplit }) {
+function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, siblings = [], warned, onWrite, busy, onMarkSplit, home, day }) {
+  // Removing a shift is destructive with no undo here, so the trash button arms
+  // an inline confirmation (naming caregiver, home, and date) instead of
+  // deleting on the first click.
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
   const { toast } = useToast();
   const [leadNote, setLeadNoteVal] = useState(row.lead_note || "");
   // Breaks auto-stagger by slot; a scheduler can PIN one person's window with a
@@ -297,9 +301,7 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, sib
                 className="text-red-600 hover:text-red-700"
                 disabled={busy}
                 title="Remove from this shift"
-                onClick={() =>
-                  onWrite(() => removeAssignmentGuarded(row), "Removed from shift")
-                }
+                onClick={() => setConfirmingRemove(true)}
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </Button>
@@ -307,6 +309,46 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, sib
           )}
         </div>
       </div>
+
+      {confirmingRemove && (
+        <div className="mb-2 rounded-md border-l-4 border-red-600 bg-red-50 px-3 py-2 dark:bg-red-500/10">
+          <p className="text-sm font-semibold text-red-900 dark:text-red-200">
+            Remove this shift?
+          </p>
+          <p className="mt-0.5 text-xs text-red-800 dark:text-red-300">
+            {label}
+            {home ? ` · H${home.home_number} ${home.name}` : ""}
+            {day ? ` · ${day.dow || ""} ${day.label || ""}`.trimEnd() : ""}
+          </p>
+          <p className="mt-0.5 text-xs text-red-700/80 dark:text-red-300/80">
+            This cannot be undone from this screen.
+          </p>
+          <div className="mt-2 flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => setConfirmingRemove(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              className="bg-red-600 text-white hover:bg-red-700"
+              disabled={busy}
+              onClick={() => {
+                setConfirmingRemove(false);
+                onWrite(() => removeAssignmentGuarded(row), "Removed from shift");
+              }}
+            >
+              <Trash2 className="mr-1 h-3.5 w-3.5" />
+              Remove shift
+            </Button>
+          </div>
+        </div>
+      )}
 
       {warned && (
         <div className="mb-2 flex items-center gap-1 text-xs text-red-700">
@@ -591,6 +633,8 @@ export default function CellActionsDialog({
               onWrite={onWrite}
               busy={busy}
               onMarkSplit={onMarkSplit}
+              home={home}
+              day={day}
             />
           ))}
 

@@ -1,6 +1,16 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Check, Lock, StickyNote, MessageSquare, X, Split, Coffee, Pin } from "lucide-react";
 import { topSeverity } from "@/lib/schedulingIssues";
+
+// A chip carries several tiny affordances (break icon, remove ×) packed side by
+// side. Any of them that has its own behaviour MUST swallow the event fully so
+// it can never bubble up to the chip's select handler or the cell's click /
+// keydown / delete behaviour. One stray click on a break icon deleted a shift in
+// production (it bubbled to the cell); this helper makes that impossible.
+const swallow = (e) => {
+  e.stopPropagation();
+  e.preventDefault();
+};
 
 // Compact "Jul 25" for a manual-override timestamp tooltip.
 function fmtWhenShort(ts) {
@@ -70,6 +80,75 @@ function chipTitle(row, staffById, chipEntries, dayCount) {
   if (row.locked) parts.push("Locked");
   if (row.confirmed_at) parts.push("Confirmed");
   return parts.join("\n");
+}
+
+// The break-times affordance on a chip. Clicking it (or Enter/Space when
+// focused) shows the caregiver's break windows in a small popover and does
+// NOTHING else — it never selects the chip, opens the cell, or removes the
+// shift. Every relevant event (mousedown, click, keydown, dragstart) is
+// swallowed so it cannot reach the chip or cell handlers.
+function BreakBadge({ brkWins, manual, manualReason, manualAt }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+
+  // Close when a click lands anywhere outside this badge.
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, [open]);
+
+  const label = manual
+    ? `Manual break — ${manualReason || "no reason recorded"} · ${brkWins.join(", ")}${manualAt ? ` · set ${fmtWhenShort(manualAt)}` : ""}`
+    : `Breaks: ${brkWins.join(", ")}`;
+
+  return (
+    <span className="relative flex items-center" ref={ref}>
+      <button
+        type="button"
+        title={label}
+        aria-label={label}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        draggable={false}
+        onMouseDown={swallow}
+        onDragStart={swallow}
+        onClick={(e) => { swallow(e); setOpen((v) => !v); }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " " || e.key === "Spacebar") { swallow(e); setOpen((v) => !v); }
+          else if (e.key === "Escape") { setOpen(false); }
+        }}
+        className={[
+          "flex items-center gap-0.5 rounded leading-none focus:outline-none focus:ring-1 focus:ring-primary",
+          manual
+            ? "bg-violet-100 px-1 text-[9px] font-semibold uppercase text-violet-700 dark:bg-violet-500/20 dark:text-violet-300"
+            : "text-amber-700",
+        ].join(" ")}
+      >
+        {manual ? (<><Pin className="h-3 w-3" />set</>) : (<Coffee className="h-3 w-3" />)}
+      </button>
+      {open && (
+        <span
+          role="dialog"
+          onMouseDown={swallow}
+          onClick={swallow}
+          className="absolute right-0 top-full z-40 mt-1 w-max max-w-[200px] rounded-md border border-border bg-popover px-2 py-1.5 text-left text-[11px] normal-case leading-snug text-popover-foreground shadow-md"
+        >
+          <span className="block font-semibold">{manual ? "Breaks (manual)" : "Breaks"}</span>
+          {brkWins.map((w) => (
+            <span key={w} className="block tabular-nums">{w}</span>
+          ))}
+          {manual && (
+            <span className="mt-1 block text-muted-foreground">
+              {manualReason || "no reason recorded"}
+              {manualAt ? ` · set ${fmtWhenShort(manualAt)}` : ""}
+            </span>
+          )}
+        </span>
+      )}
+    </span>
+  );
 }
 
 function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggable, noTimesheet, onApprovedPto, onChipClick, onChipRemove, onDragStartRow }) {
@@ -164,19 +243,12 @@ function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggabl
           </span>
         )}
         {brkWins.length > 0 && (
-          row.breaks_manual ? (
-            <span
-              title={`Manual break — ${row.breaks_manual_reason || "no reason recorded"} · ${brkWins.join(", ")}${row.breaks_manual_at ? ` · set ${fmtWhenShort(row.breaks_manual_at)}` : ""}`}
-              aria-label={`Manual break override: ${brkWins.join(", ")}`}
-              className="flex items-center gap-0.5 rounded bg-violet-100 px-1 text-[9px] font-semibold uppercase leading-none text-violet-700 dark:bg-violet-500/20 dark:text-violet-300"
-            >
-              <Pin className="h-3 w-3" />set
-            </span>
-          ) : (
-            <span title={`Breaks: ${brkWins.join(", ")}`} aria-label={`Breaks: ${brkWins.join(", ")}`} className="flex items-center">
-              <Coffee className="h-3 w-3 text-amber-700" />
-            </span>
-          )
+          <BreakBadge
+            brkWins={brkWins}
+            manual={!!row.breaks_manual}
+            manualReason={row.breaks_manual_reason}
+            manualAt={row.breaks_manual_at}
+          />
         )}
         {row.note && <StickyNote className="h-3 w-3" />}
         {row.lead_note && <MessageSquare className="h-3 w-3 text-sky-600" />}
