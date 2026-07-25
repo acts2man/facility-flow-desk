@@ -13,6 +13,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { canAccessPayroll } from "@/lib/permissions";
 import { provisionVendorFromStaff } from "@/lib/provisionVendorFromStaff";
 import { STAFF_ROLE_OPTIONS, normalizeStaffRole } from "@/lib/staffRoles";
+import { akaList } from "@/lib/staffAka";
 import { findSimilarNames } from "@/lib/nameSimilarity";
 import SimilarNameWarning from "@/components/common/SimilarNameWarning";
 import SSNField from "@/components/security/SSNField";
@@ -41,6 +42,8 @@ const EMPTY = {
 
 export default function StaffFormDialog({ open, onOpenChange, staff }) {
   const [form, setForm] = useState(EMPTY);
+  // aka_names (TEXT[]) is edited as a comma-separated string, parsed on save.
+  const [akaText, setAkaText] = useState("");
   const [taxIdInput, setTaxIdInput] = useState("");
   const [showTaxId, setShowTaxId] = useState(false);
   const [taxIdChanged, setTaxIdChanged] = useState(false);
@@ -103,6 +106,7 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
       // Address is not a staff column; it is overlaid from the linked vendor by
       // the effect below once that query resolves.
       setForm(staff ? { ...EMPTY, ...staff } : EMPTY);
+      setAkaText(akaList(staff).join(", "));
       setTaxIdInput("");
       setTaxIdChanged(false);
       setShowTaxId(false);
@@ -257,14 +261,22 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
       // A single unknown column makes Postgres reject the ENTIRE update, so we
       // never spread the form (which carries phantom keys like address_* /
       // assigned_facility_ids / tax_id_encrypted). We also OMIT every field the
-      // dialog does not manage — aka_names, payout_llc_override, notes,
-      // payment_method, pay_*, needs_facility_assignment — so a save can never
-      // blank live production data. Pay is written to staff_role_assignment
-      // (below), never mirrored here.
+      // dialog does not manage — payout_llc_override, notes, payment_method,
+      // pay_*, needs_facility_assignment — so a save can never blank live
+      // production data. `aka_names` IS managed here (parsed from akaText, below).
+      // Pay is written to staff_role_assignment (below), never mirrored here.
+      //
+      // aka_names: comma-separated aliases -> deduped TEXT[]. Seeded from the
+      // existing value on open, so a normal save preserves them; an empty array
+      // only when the editor deliberately clears the field.
+      const akaNames = [...new Set(
+        akaText.split(",").map(a => a.trim()).filter(Boolean),
+      )];
       const staffPayload = {
         first_name: (data.first_name || "").trim(),
         last_name: (data.last_name || "").trim(),
         status: data.status || "active",
+        aka_names: akaNames,
         contact_phone: (data.contact_phone || "").trim() || null,
         contact_email: (data.contact_email || "").trim() || null,
         // Denormalized mirrors of the primary assignment (kept in sync per the
@@ -640,6 +652,20 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
               <Label>Email</Label>
               <Input type="email" value={form.contact_email || ""} onChange={e => f("contact_email")(e.target.value)} placeholder="email@example.com" />
             </div>
+          </div>
+
+          {/* Also-known-as — aliases used to tell same-surname staff apart and
+              to match them in search/pickers. Comma-separated. */}
+          <div>
+            <Label>Also known as (aliases)</Label>
+            <Input
+              value={akaText}
+              onChange={e => setAkaText(e.target.value)}
+              placeholder="e.g. Donovan Sr, Sr, Dillion"
+            />
+            <p className="text-xs text-muted-foreground mt-1">
+              Comma-separated. Used to distinguish staff who share a last name and to match search.
+            </p>
           </div>
 
           {/* Address — stored on the linked VENDOR row (staff has no address

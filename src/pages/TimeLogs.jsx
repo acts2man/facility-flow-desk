@@ -10,6 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import { formatDateTimePT, formatDateOnly } from "@/lib/timezone";
+import { buildAkaDisambiguator } from "@/lib/staffAka";
 
 function calcHours(log) {
   if (!log.clock_out_time) return null;
@@ -33,6 +34,9 @@ export default function TimeLogs() {
 
   const facilityMap = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f.name])), [facilities]);
   const staffMap    = useMemo(() => Object.fromEntries(allStaff.map(s => [s.id, s])), [allStaff]);
+  // Distinguish same-surname staff in the filter dropdown so the wrong person's
+  // logs aren't pulled up.
+  const akaFor = useMemo(() => buildAkaDisambiguator(allStaff), [allStaff]);
 
   const filtered = useMemo(() => {
     return timeLogs.filter(log => {
@@ -96,7 +100,14 @@ export default function TimeLogs() {
           <SelectTrigger className="w-44"><SelectValue placeholder="All Staff" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Staff</SelectItem>
-            {allStaff.map(s => <SelectItem key={s.id} value={s.id}>{s.first_name} {s.last_name}</SelectItem>)}
+            {allStaff.map(s => {
+              const aka = akaFor(s);
+              return (
+                <SelectItem key={s.id} value={s.id}>
+                  {s.first_name} {s.last_name}{aka ? ` (${aka})` : ""}
+                </SelectItem>
+              );
+            })}
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>

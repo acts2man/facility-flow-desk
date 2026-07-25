@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { buildAkaDisambiguator } from "@/lib/staffAka";
 
 const EMPTY = { staff_id: "", facility_id: "", shift_date: "", start_time: "", end_time: "", status: "scheduled" };
 
@@ -20,6 +21,10 @@ export default function ShiftFormDialog({ open, onOpenChange, shift, preselected
   const facilityStaff = form.facility_id
     ? allStaff.filter(s => s.assigned_facility_id === form.facility_id && s.status === "active")
     : allStaff.filter(s => s.status === "active");
+  // Disambiguate same-surname caregivers in the options — a mix-up here is a
+  // payroll error (different people, different rates/homes). Built over the
+  // options actually shown so the "shared last name" test matches the list.
+  const akaFor = buildAkaDisambiguator(facilityStaff);
 
   useEffect(() => {
     if (shift) {
@@ -57,7 +62,14 @@ export default function ShiftFormDialog({ open, onOpenChange, shift, preselected
             <Select value={form.staff_id} onValueChange={f("staff_id")}>
               <SelectTrigger><SelectValue placeholder="Select staff" /></SelectTrigger>
               <SelectContent>
-                {facilityStaff.map(s => <SelectItem key={s.id} value={s.id}>{staffName(s)} — {s.role}</SelectItem>)}
+                {facilityStaff.map(s => {
+                  const aka = akaFor(s);
+                  return (
+                    <SelectItem key={s.id} value={s.id}>
+                      {staffName(s)}{aka ? ` (${aka})` : ""} — {s.role}
+                    </SelectItem>
+                  );
+                })}
               </SelectContent>
             </Select>
           </div>
