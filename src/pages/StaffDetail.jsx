@@ -18,6 +18,21 @@ import { DoNotRehireBanner, DoNotRehireControl } from "@/components/workforce/Do
 import ClockInOutButton from "@/components/workforce/ClockInOutButton";
 import ShiftFormDialog from "@/components/workforce/ShiftFormDialog";
 import StaffDocumentsTab from "@/components/workforce/StaffDocumentsTab";
+import TimecardDetailModal from "@/components/timesheets/TimecardDetailModal";
+import { akaList } from "@/lib/staffAka";
+import { loadStaffTimecards } from "@/lib/timesheetsData";
+
+// How many timecards to list inline on the profile before linking through to
+// the full, pre-filtered Timesheets page.
+const TIMECARD_PREVIEW_LIMIT = 25;
+
+const TIMECARD_STATUS_COLORS = {
+  approved: "bg-emerald-100 text-emerald-700",
+  submitted: "bg-blue-100 text-blue-700",
+  admin_manual: "bg-indigo-100 text-indigo-700",
+  rejected: "bg-red-100 text-red-600",
+  not_submitted: "bg-gray-100 text-gray-500",
+};
 
 const SHIFT_COLORS = {
   scheduled: "bg-blue-100 text-blue-700",
@@ -45,6 +60,7 @@ export default function StaffDetail() {
   const canManageVendors = canAccess(functionalRole, user?.role, "/vendors");
   const [editOpen, setEditOpen] = useState(false);
   const [shiftOpen, setShiftOpen] = useState(false);
+  const [timecardRow, setTimecardRow] = useState(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [creatingVendor, setCreatingVendor] = useState(false);
   const [existingVendor, setExistingVendor] = useState(null);
@@ -66,6 +82,20 @@ export default function StaffDetail() {
   const { data: timeLogs = [] } = useQuery({
     queryKey: ["timelogs", id],
     queryFn: () => base44.entities.TimeLog.filter({ staff_id: id }),
+    enabled: !!id,
+  });
+  // Scheduled shifts = schedule_assignment rows (the live scheduling source of
+  // truth). The old Summary card counted the legacy Shift entity, which is empty
+  // for staff scheduled through the current system — hence "Total Shifts: 0".
+  const { data: scheduleAssignments = [] } = useQuery({
+    queryKey: ["schedule-assignments", id],
+    queryFn: () => base44.entities.ScheduleAssignment.filter({ staff_id: id }, "-service_date", 5000),
+    enabled: !!id,
+  });
+  // This caregiver's own timecards, newest first, shaped for the shared viewer.
+  const { data: timecardData = { rows: [], total: 0 } } = useQuery({
+    queryKey: ["staff-timecards", id],
+    queryFn: () => loadStaffTimecards(id, TIMECARD_PREVIEW_LIMIT),
     enabled: !!id,
   });
   const { data: roleAssignments = [] } = useQuery({
@@ -205,6 +235,8 @@ export default function StaffDetail() {
   }
   const recentShifts = [...shifts].sort((a, b) => b.shift_date.localeCompare(a.shift_date)).slice(0, 10);
   const recentLogs = [...timeLogs].sort((a, b) => new Date(b.clock_in_time) - new Date(a.clock_in_time)).slice(0, 10);
+  const akaNames = akaList(staff);
+  const caregiverFullName = `${staff?.first_name || ""} ${staff?.last_name || ""}`.trim();
 
   const hoursWorked = (log) => {
     if (!log.clock_out_time) return "—";
@@ -257,6 +289,11 @@ export default function StaffDetail() {
               <Badge variant="outline" className={`text-xs ${STAFF_ROLE_COLORS[normalizeStaffRole(staff.role)] || ""}`}>{staffRoleLabel(staff.role)}</Badge>
               <Badge variant="outline" className={staff.status === "active" ? "bg-emerald-100 text-emerald-700" : "bg-gray-100 text-gray-500"}>{staff.status}</Badge>
             </div>
+            {akaNames.length > 0 && (
+              <p className="text-sm text-muted-foreground mt-1">
+                <span className="font-medium">Also known as:</span> {akaNames.join(", ")}
+              </p>
+            )}
             {facility && <p className="text-sm text-muted-foreground mt-1">{facility.name}</p>}
           </div>
         </div>
@@ -291,8 +328,10 @@ export default function StaffDetail() {
         <Card>
           <CardHeader className="pb-3"><CardTitle className="text-sm text-muted-foreground">Summary</CardTitle></CardHeader>
           <CardContent className="space-y-2">
-            <Row label="Total Shifts" value={shifts.length} />
-            <Row label="Completed" value={shifts.filter(s => s.status === "completed").length} />
+            {/* Counts the live schedule_assignment rows, not the legacy Shift
+                entity (which was empty, so this read 0 for scheduled staff). */}
+            <Row label="Scheduled Shifts" value={scheduleAssignments.length} />
+            <Row label="Timecards" value={timecardData.total} />
             <Row label="Time Logs" value={timeLogs.length} />
           </CardContent>
         </Card>
@@ -431,6 +470,76 @@ export default function StaffDetail() {
         </Card>
       )}
 
+      {/* Timesheet History — this caregiver's own timecards, newest first.
+          "View" opens the exact same drawer used on the Timesheets page
+          (TimecardDetailModal). Shows no pay — work date, home, status, signed. */}
+      <Card className="mb-4">
+        <CardHeader className="pb-3 flex flex-row items-center justify-between">
+          <CardTitle className="text-sm text-muted-foreground flex items-center gap-2">
+            <Clock className="w-4 h-4" /> Timesheet History
+          </CardTitle>
+          {timecardData.total > 0 && (
+            <Link
+              to={`/timesheets?caregiver=${encodeURIComponent(caregiverFullName)}`}
+              className="text-xs text-primary hover:underline"
+            >
+              View all in Timesheets →
+            </Link>
+          )}
+        </CardHeader>
+        <CardContent className="p-0">
+          {timecardData.rows.length === 0 ? (
+            <p className="text-sm text-muted-foreground text-center py-6">No timecards yet.</p>
+          ) : (
+            <>
+              <div className="max-h-96 overflow-y-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Work Date</TableHead>
+                      <TableHead>Home</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Signed</TableHead>
+                      <TableHead className="text-right">View</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {timecardData.rows.map(r => (
+                      <TableRow key={r.tc.id}>
+                        <TableCell className="text-sm whitespace-nowrap">{formatDateOnly(r.workDate)}</TableCell>
+                        <TableCell className="text-sm">{r.homeName}</TableCell>
+                        <TableCell>
+                          <Badge variant="outline" className={`text-xs capitalize ${TIMECARD_STATUS_COLORS[r.statusKey] || ""}`}>
+                            {r.statusLabel}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-sm text-muted-foreground whitespace-nowrap">
+                          {r.signedAt ? formatDateTimePT(r.signedAt) : "—"}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Button size="sm" variant="ghost" onClick={() => setTimecardRow(r)}>View</Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+              {timecardData.total > timecardData.rows.length && (
+                <div className="px-4 py-3 text-xs text-muted-foreground border-t border-border">
+                  Showing {timecardData.rows.length} of {timecardData.total}.{" "}
+                  <Link
+                    to={`/timesheets?caregiver=${encodeURIComponent(caregiverFullName)}`}
+                    className="text-primary hover:underline"
+                  >
+                    View all in Timesheets →
+                  </Link>
+                </div>
+              )}
+            </>
+          )}
+        </CardContent>
+      </Card>
+
       {/* Shifts */}
       <Card className="mb-4">
         <CardHeader className="pb-3 flex flex-row items-center justify-between">
@@ -508,6 +617,13 @@ export default function StaffDetail() {
 
       <StaffFormDialog open={editOpen} onOpenChange={setEditOpen} staff={staff} />
       <ShiftFormDialog open={shiftOpen} onOpenChange={setShiftOpen} preselectedStaffId={staff.id} />
+      {timecardRow && (
+        <TimecardDetailModal
+          row={timecardRow}
+          onClose={() => setTimecardRow(null)}
+          onSaved={() => { setTimecardRow(null); qc.invalidateQueries({ queryKey: ["staff-timecards", id] }); }}
+        />
+      )}
     </div>
   );
 }

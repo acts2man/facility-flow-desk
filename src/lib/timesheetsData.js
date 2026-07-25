@@ -268,6 +268,81 @@ export async function loadPeriod(periodStart, periodEnd) {
   return { rows, summary };
 }
 
+// One caregiver's own timecards, newest first, shaped EXACTLY like loadPeriod's
+// rows so the staff profile's Timesheet History can render them and open the
+// shared TimecardDetailModal without a second viewer. Unlike loadPeriod (which
+// starts from expected shifts), this starts from the caregiver's actual
+// timecards, then joins each to its facility (home name + break count), its LLC
+// sender (label), and the matching schedule_assignment (scheduled span) on
+// (facility_id, work_date) for the scheduled-time reference the viewer needs.
+export async function loadStaffTimecards(staffId, limit = 100) {
+  if (!staffId) return { rows: [], total: 0 };
+  const timecards = await base44.entities.Timecard.filter(
+    { staff_id: staffId }, '-work_date', 5000,
+  ) || [];
+  if (timecards.length === 0) return { rows: [], total: 0 };
+
+  const dates = timecards.map(t => t.work_date).filter(Boolean);
+  const minDate = dates.reduce((a, b) => (a < b ? a : b), dates[0]);
+  const maxDate = dates.reduce((a, b) => (a > b ? a : b), dates[0]);
+
+  const [facilities, llcSenders, staffRow, assignments] = await Promise.all([
+    base44.entities.Facility.list('display_name', 2000),
+    base44.entities.LlcSender.list('llc_id', 500),
+    base44.entities.Staff.filter({ id: staffId }).then(r => r[0] || null),
+    base44.entities.ScheduleAssignment.filter(
+      { staff_id: staffId, service_date: { $gte: minDate, $lte: maxDate } }, 'service_date', 5000,
+    ),
+  ]);
+
+  const facById = {};
+  (facilities || []).forEach(f => { facById[f.id] = f; });
+  const llcNameById = {};
+  (llcSenders || []).forEach(l => { if (l.llc_id && l.display_name) llcNameById[l.llc_id] = l.display_name; });
+  const caregiverName =
+    `${staffRow?.first_name || ''} ${staffRow?.last_name || ''}`.trim() || staffRow?.email || '(unknown)';
+
+  // Scheduled span lookup: first assignment per (facility_id, service_date).
+  const asgByKey = {};
+  (assignments || []).forEach(a => {
+    const k = `${a.facility_id}|${a.service_date}`;
+    if (!asgByKey[k]) asgByKey[k] = a;
+  });
+
+  // Timecards already arrived work_date-descending; keep that as newest-first.
+  const rows = timecards.map(tc => {
+    const fac = facById[tc.facility_id] || {};
+    const llcName = llcNameById[fac.llc_id] || null;
+    const status = deriveStatus(tc);
+    const breakCount = fac.break_count || 0;
+    const asg = asgByKey[`${tc.facility_id}|${tc.work_date}`] || null;
+    return {
+      assignmentId: asg?.id || tc.id,
+      staffId,
+      facilityId: tc.facility_id || null,
+      workDate: tc.work_date,
+      caregiverName,
+      caregiverEmail: (staffRow?.contact_email || '').trim() || null,
+      homeName: fac.display_name || '(home)',
+      llcName,
+      llcId: fac.llc_id || null,
+      breakCount,
+      scheduledStart: asg?.shift_start || null,
+      scheduledEnd: asg?.shift_end || null,
+      tc,
+      link: null,
+      statusKey: status.key,
+      statusLabel: status.label,
+      attention: computeAttention(tc, breakCount),
+      signatureName: tc?.signature_name || null,
+      signedAt: tc?.signed_at || null,
+      source: tc ? tc.entry_source : null,
+    };
+  });
+
+  return { rows: rows.slice(0, limit), total: rows.length };
+}
+
 // ── end-of-period recaps ────────────────────────────────────────────────────
 // The recap emails themselves are composed + delivered by the send-period-recaps
 // edge function (never rebuilt here); the app only previews, queues, and reads

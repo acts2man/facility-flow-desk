@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/lib/AuthContext';
 import { useToast } from '@/components/ui/use-toast';
@@ -21,6 +22,7 @@ import {
 import * as api from '@/lib/timesheetsData';
 import { rejectTimecard } from '@/lib/timecardReject';
 import RejectTimecardDialog from '@/components/timesheets/RejectTimecardDialog';
+import TimecardDetailModal from '@/components/timesheets/TimecardDetailModal';
 import { canApproveDoubleShift } from '@/lib/permissions';
 import DoubleShiftBadge from '@/components/workforce/DoubleShiftBadge';
 
@@ -179,84 +181,9 @@ function EnterModal({ row, onClose, onSaved }) {
   );
 }
 
-// ── Audited edit of a submitted / signed timecard ───────────────────────────
-function EditModal({ row, onClose, onSaved }) {
-  const { user } = useAuth();
-  const { toast } = useToast();
-  const tc = row.tc;
-  const startHHMM = api.laHHMM(row.scheduledStart);
-  const [clockIn, setClockIn] = useState(api.laHHMM(tc.clock_in) || '');
-  const [clockOut, setClockOut] = useState(api.laHHMM(tc.clock_out) || '');
-  const cols = [['break1_out', 'break1_in'], ['break2_out', 'break2_in'], ['break3_out', 'break3_in']];
-  const nBreaks = Math.min(row.breakCount || 0, cols.length);
-  const [breaks, setBreaks] = useState(
-    cols.slice(0, nBreaks).map(([o, i]) => ({ out: api.laHHMM(tc[o]) || '', in: api.laHHMM(tc[i]) || '' }))
-  );
-  const [saving, setSaving] = useState(false);
-  const setBreak = (idx, key, val) => setBreaks(prev => prev.map((b, i) => (i === idx ? { ...b, [key]: val } : b)));
-
-  const submit = async () => {
-    setSaving(true);
-    try {
-      const changes = {};
-      const ci = clockIn ? api.anchorWall(row.workDate, clockIn, null) : null;
-      const co = clockOut ? api.anchorWall(row.workDate, clockOut, startHHMM) : null;
-      if (ci !== tc.clock_in) changes.clock_in = ci;
-      if (co !== tc.clock_out) changes.clock_out = co;
-      breaks.forEach((b, i) => {
-        const [o, inn] = cols[i];
-        const outv = b.out ? api.anchorWall(row.workDate, b.out, null) : null;
-        const inv = b.in ? api.anchorWall(row.workDate, b.in, null) : null;
-        if (outv !== tc[o]) changes[o] = outv;
-        if (inv !== tc[inn]) changes[inn] = inv;
-      });
-      await api.updateTimecardWithAudit(tc, changes, user);
-      toast({ title: 'Timecard updated', description: 'Original values preserved; change recorded in the audit trail.' });
-      onSaved();
-    } catch (e) {
-      toast({ title: 'Could not update', description: String(e?.message || e), variant: 'destructive' });
-    } finally { setSaving(false); }
-  };
-
-  return (
-    <Dialog open onOpenChange={o => { if (!o) onClose(); }}>
-      <DialogContent className="max-w-lg">
-        <DialogHeader>
-          <DialogTitle>Edit timecard — {row.caregiverName}</DialogTitle>
-          <DialogDescription>
-            {row.homeName} · {api.fmtDate(row.workDate)} · scheduled {api.fmtSpan(row.scheduledStart, row.scheduledEnd)}
-          </DialogDescription>
-        </DialogHeader>
-        {row.signatureName && (
-          <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs flex items-center gap-2">
-            <PenLine className="w-4 h-4 text-muted-foreground shrink-0" />
-            <span>Signed by <b>{row.signatureName}</b>{row.signedAt ? ` · ${api.fmtDateTime(row.signedAt)} PT` : ''}. The signature is never overwritten; edits are logged.</span>
-          </div>
-        )}
-        <div className="grid grid-cols-2 gap-3 text-xs">
-          <div className="rounded bg-muted/40 px-2 py-1">Original in: <b>{api.fmtTime(tc.clock_in) || '—'}</b></div>
-          <div className="rounded bg-muted/40 px-2 py-1">Original out: <b>{api.fmtTime(tc.clock_out) || '—'}</b></div>
-        </div>
-        <div className="space-y-3">
-          <div className="grid grid-cols-2 gap-3">
-            <div><Label className="text-xs">Actual start</Label><Input type="time" value={clockIn} onChange={e => setClockIn(e.target.value)} /></div>
-            <div><Label className="text-xs">Actual end</Label><Input type="time" value={clockOut} onChange={e => setClockOut(e.target.value)} /></div>
-          </div>
-          {breaks.map((b, i) => (
-            <div key={i} className="grid grid-cols-2 gap-3">
-              <div><Label className="text-xs">Break {i + 1} out</Label><Input type="time" value={b.out} onChange={e => setBreak(i, 'out', e.target.value)} /></div>
-              <div><Label className="text-xs">Break {i + 1} in</Label><Input type="time" value={b.in} onChange={e => setBreak(i, 'in', e.target.value)} /></div>
-            </div>
-          ))}
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
-          <Button onClick={submit} disabled={saving}>{saving ? 'Saving…' : 'Save change'}</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
+// The audited timecard viewer/editor lives in its own file so the staff
+// profile's Timesheet History can reuse the exact same drawer — see
+// components/timesheets/TimecardDetailModal.jsx.
 
 // ── Approve / adjust a double shift on one timecard ─────────────────────────
 // Rendered ONLY for authorized roles (executive_director / home_director /
@@ -852,10 +779,13 @@ export default function Timesheets() {
   const recapByKey = recapData?.byKey || {};
   const refetchRecaps = () => qc.invalidateQueries({ queryKey: ['timesheet_recaps'] });
 
-  // Filters — default range follows the selected period.
+  // Filters — default range follows the selected period. The caregiver filter
+  // seeds from ?caregiver= so the staff profile's "View all in Timesheets" link
+  // lands here pre-filtered to that person.
+  const [searchParams] = useSearchParams();
   const [fLlc, setFLlc] = useState('all');
   const [fHome, setFHome] = useState('all');
-  const [fCaregiver, setFCaregiver] = useState('');
+  const [fCaregiver, setFCaregiver] = useState(() => searchParams.get('caregiver') || '');
   const [fStatus, setFStatus] = useState('all');
   const [fFrom, setFFrom] = useState('');
   const [fTo, setFTo] = useState('');
@@ -1201,7 +1131,7 @@ export default function Timesheets() {
       </Tabs>
 
       {enterRow && <EnterModal row={enterRow} onClose={() => setEnterRow(null)} onSaved={() => { setEnterRow(null); refetch(); }} />}
-      {editRow && <EditModal row={editRow} onClose={() => setEditRow(null)} onSaved={() => { setEditRow(null); refetch(); }} />}
+      {editRow && <TimecardDetailModal row={editRow} onClose={() => setEditRow(null)} onSaved={() => { setEditRow(null); refetch(); }} />}
       {dsRow && <DoubleShiftDialog row={dsRow} period={period} onClose={() => setDsRow(null)} onSaved={() => { setDsRow(null); refetch(); }} />}
       {showRecap && <SendRecapsModal period={period} rows={rows} onClose={() => setShowRecap(false)} onQueued={refetchRecaps} />}
       {showBulk && <BulkDownloadModal period={period} rows={filtered} onClose={() => setShowBulk(false)} />}
