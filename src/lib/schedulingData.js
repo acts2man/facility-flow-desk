@@ -44,6 +44,8 @@ const ASSIGNMENT_UPDATE_COLS = [
   // off each caregiver's slot; these stay in the read/allowlist so the board can
   // render them and legacy manual writers keep working on guarded (past/locked) days.
   'break_1_start', 'break_1_end', 'break_2_start', 'break_2_end', 'break_3_start', 'break_3_end',
+  // Manual break override: pins a hand-set window past the auto-stagger trigger.
+  'breaks_manual', 'breaks_manual_reason', 'breaks_manual_by', 'breaks_manual_at',
   'confirmed_at', 'confirmed_by', 'locked',
 ];
 // Attendance ack fields. Caregivers write these from their emailed shift link;
@@ -277,7 +279,7 @@ export async function getPeriodAssignments(startISO, endISO) {
   return fetchAll(() =>
     supabase
       .from('schedule_assignment')
-      .select('id,facility_id,service_date,slot,staff_id,source_name,note,lead_note,status,shift_start,shift_end,break_1_start,break_1_end,break_2_start,break_2_end,break_3_start,break_3_end,confirmed_at,confirmed_by,locked,exception_type,exception_reason,ack_status,ack_at,expected_arrival,absence_reason')
+      .select('id,facility_id,service_date,slot,staff_id,source_name,note,lead_note,status,shift_start,shift_end,break_1_start,break_1_end,break_2_start,break_2_end,break_3_start,break_3_end,breaks_manual,breaks_manual_reason,breaks_manual_by,breaks_manual_at,confirmed_at,confirmed_by,locked,exception_type,exception_reason,ack_status,ack_at,expected_arrival,absence_reason')
       .gte('service_date', startISO)
       .lte('service_date', endISO)
       .order('service_date', { ascending: true })
@@ -416,41 +418,49 @@ export async function setCellLocked(id, locked) {
   return data;
 }
 
-// Update the break windows on one cell. Times are 'HH:MM' or 'HH:MM:SS'
-// strings (Postgres `time`), or null to clear a window.
-export async function setCellBreaks(id, breaks) {
+// ── Manual break overrides ──────────────────────────────────────────────────
+// Breaks are auto-staggered by the DB trigger off each caregiver's slot. A
+// scheduler can PIN one person's breaks (a medical appointment, a resident
+// crisis, a shift swap): recompute_staggered_breaks skips rows with
+// breaks_manual=true, so a pinned window survives every later write. The other
+// caregivers on the day keep restaggering around the pinned one.
+// The collision guardrail lives in the pure, unit-tested breakStagger module.
+
+// PIN one cell's breaks: write the three windows plus breaks_manual=true and the
+// provenance (reason, who, when). A non-empty reason is REQUIRED. The trigger
+// fires but recompute skips this (now-manual) row, so the windows stick.
+export async function setCellBreaksManual(id, { breaks, reason, userId }) {
+  const r = (reason || '').trim();
+  if (!r) throw new Error('A reason is required to hand-set a break.');
   const payload = pick({
     break_1_start: breaks.break_1_start ?? null,
     break_1_end: breaks.break_1_end ?? null,
     break_2_start: breaks.break_2_start ?? null,
     break_2_end: breaks.break_2_end ?? null,
+    break_3_start: breaks.break_3_start ?? null,
+    break_3_end: breaks.break_3_end ?? null,
+    breaks_manual: true,
+    breaks_manual_reason: r,
+    breaks_manual_by: userId || null,
+    breaks_manual_at: new Date().toISOString(),
   }, ASSIGNMENT_UPDATE_COLS);
   const { data, error } = await supabase.from('schedule_assignment').update(payload).eq('id', id).select().single();
   if (error) throw error;
   return data;
 }
 
-// Bulk-apply one set of break windows to every assignment in [startISO,endISO],
-// optionally scoped to a set of facility ids (one LLC's homes, or a single home).
-// Only break_1/break_2 exist on the table today, so only those two windows are
-// written here (see BreakWindowsPanel for the up-to-4 UI + the migration note).
-// Returns the number of rows updated.
-export async function applyBreaksToPeriod(startISO, endISO, breaks, facilityIds = null) {
+// Unpin ("Reset to auto"): clear the flag + provenance. This is an ordinary
+// UPDATE, so the trigger re-runs and the row restages to the computed pattern.
+export async function clearCellBreaksManual(id) {
   const payload = pick({
-    break_1_start: breaks.break_1_start ?? null,
-    break_1_end: breaks.break_1_end ?? null,
-    break_2_start: breaks.break_2_start ?? null,
-    break_2_end: breaks.break_2_end ?? null,
+    breaks_manual: false,
+    breaks_manual_reason: null,
+    breaks_manual_by: null,
+    breaks_manual_at: null,
   }, ASSIGNMENT_UPDATE_COLS);
-  let q = supabase
-    .from('schedule_assignment')
-    .update(payload)
-    .gte('service_date', startISO)
-    .lte('service_date', endISO);
-  if (Array.isArray(facilityIds) && facilityIds.length) q = q.in('facility_id', facilityIds);
-  const { data, error } = await q.select('id');
+  const { data, error } = await supabase.from('schedule_assignment').update(payload).eq('id', id).select().single();
   if (error) throw error;
-  return (data || []).length;
+  return data;
 }
 
 // ── Copy last period (scoped) ───────────────────────────────────────────────

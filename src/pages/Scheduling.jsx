@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { eachDayOfInterval, parseISO, format, getDay } from "date-fns";
-import { Coffee, Download, CopyPlus, Users, ListChecks, Filter, CalendarDays, CalendarRange, Calendar, ChevronLeft, ChevronRight } from "lucide-react";
+import { Pin, Download, CopyPlus, Users, ListChecks, Filter, CalendarDays, CalendarRange, Calendar, ChevronLeft, ChevronRight } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
@@ -15,7 +15,6 @@ import SummaryTiles from "@/components/scheduling/SummaryTiles";
 import NeedsAttentionPanel from "@/components/scheduling/NeedsAttentionPanel";
 import IssueBanner from "@/components/scheduling/IssueBanner";
 import CellActionsDialog from "@/components/scheduling/CellActionsDialog";
-import BreakWindowsPanel from "@/components/scheduling/BreakWindowsPanel";
 import CopyLastWeekDialog from "@/components/scheduling/CopyLastWeekDialog";
 import CaregiverDetailPanel from "@/components/scheduling/CaregiverDetailPanel";
 import AvailableStaffPanel from "@/components/scheduling/AvailableStaffPanel";
@@ -36,7 +35,6 @@ import {
   getPayPeriod,
   getSchedulingBootstrap,
   getPeriodAssignments,
-  getPayCycleSetting,
   getStaffWithPayRate,
   createAssignment,
   moveAssignment,
@@ -152,7 +150,7 @@ export default function Scheduling() {
   const [showAttention, setShowAttention] = useState(true);
   // Cell dialog + side panels.
   const [selectedCell, setSelectedCell] = useState(null); // { home, day }
-  const [breaksOpen, setBreaksOpen] = useState(false);
+  const [manualOnly, setManualOnly] = useState(false); // review filter: manual break overrides only
   const [copyOpen, setCopyOpen] = useState(false);
   const [caregiver, setCaregiver] = useState(null);
   const [showStaffRail, setShowStaffRail] = useState(false);
@@ -166,7 +164,6 @@ export default function Scheduling() {
   const todayISO = useMemo(() => pacificTodayISO(), []);
 
   const bootstrapQ = useQuery({ queryKey: ["sched-bootstrap"], queryFn: getSchedulingBootstrap, staleTime: 5 * 60 * 1000 });
-  const settingQ = useQuery({ queryKey: ["sched-cycle-setting"], queryFn: getPayCycleSetting, staleTime: 5 * 60 * 1000 });
   const payRateQ = useQuery({ queryKey: ["sched-has-payrate"], queryFn: getStaffWithPayRate, staleTime: 5 * 60 * 1000 });
 
   const periodQ = useQuery({
@@ -296,6 +293,19 @@ export default function Scheduling() {
     return idx;
   }, [assignments]);
 
+  // Manual break overrides in view (review filter): cell keys that carry ≥1
+  // pinned break, and the total count for the toolbar badge.
+  const manualBreak = useMemo(() => {
+    const keys = new Set();
+    let count = 0;
+    assignments.forEach((row) => {
+      if (!row.breaks_manual) return;
+      count += 1;
+      keys.add(`${row.facility_id}|${row.service_date}`);
+    });
+    return { keys, count };
+  }, [assignments]);
+
   // ── Issue detection (BUILD 1) — the single source of truth for problems ─────
   const detection = useMemo(
     () =>
@@ -372,7 +382,16 @@ export default function Scheduling() {
 
   };
 
-  // Apply LLC / home / search / issue filters to the grid rows.
+  // Combined cell predicate: the issue filter (when active) AND the manual-break
+  // review filter (when active). Drives both cell dimming and home filtering.
+  const anyGridFilter = gridFilterActive || manualOnly;
+  const matchCellCombined = (ck) => {
+    if (gridFilterActive && !matchCell(ck)) return false;
+    if (manualOnly && !manualBreak.keys.has(ck)) return false;
+    return true;
+  };
+
+  // Apply LLC / home / search / issue / manual-break filters to the grid rows.
   const filteredHomes = useMemo(() => {
     const q = search.trim().toLowerCase();
     return homes.filter((h) => {
@@ -383,13 +402,13 @@ export default function Scheduling() {
         const staffHit = matchedStaffIds && staffByHome[h.id] && [...staffByHome[h.id]].some((id) => matchedStaffIds.has(id));
         if (!homeHit && !staffHit) return false;
       }
-      if (gridFilterActive) {
-        const anyMatch = days.some((d) => matchCell(`${h.id}|${d.iso}`));
+      if (anyGridFilter) {
+        const anyMatch = days.some((d) => matchCellCombined(`${h.id}|${d.iso}`));
         if (!anyMatch) return false;
       }
       return true;
     });
-  }, [homes, llcFilter, homeFilter, search, matchedStaffIds, staffByHome, gridFilterActive, boardFilter, days, cellIssues]);
+  }, [homes, llcFilter, homeFilter, search, matchedStaffIds, staffByHome, anyGridFilter, gridFilterActive, manualOnly, manualBreak, boardFilter, days, cellIssues]);
 
   // Keep the focused cell inside the (possibly re-filtered) bounds.
   useEffect(() => {
@@ -859,8 +878,13 @@ export default function Scheduling() {
                 </Button>
               </>
             )}
-            <Button variant="outline" size="sm" onClick={() => setBreaksOpen(true)}>
-              <Coffee className="mr-2 h-4 w-4" /> Breaks
+            <Button
+              variant={manualOnly ? "secondary" : "outline"}
+              size="sm"
+              onClick={() => setManualOnly((v) => !v)}
+              title="Show only home-days with a hand-set (manual) break override"
+            >
+              <Pin className="mr-2 h-4 w-4" /> Manual breaks{manualBreak.count ? ` (${manualBreak.count})` : ""}
             </Button>
             <Button variant="outline" size="sm" onClick={exportGridCsv} disabled={!rangeStart}>
               <Download className="mr-2 h-4 w-4" /> Export CSV
@@ -919,8 +943,8 @@ export default function Scheduling() {
               todayISO={todayISO}
               focusedCell={focusedCell}
               onFocusCell={(r, c) => setFocusedCell({ r, c })}
-              matchCell={matchCell}
-              filterActive={gridFilterActive}
+              matchCell={matchCellCombined}
+              filterActive={anyGridFilter}
               highlightStaffIds={matchedStaffIds}
               dayCountByStaff={dayCountByStaff}
               copiedCellKey={copiedCellKey}
@@ -955,23 +979,13 @@ export default function Scheduling() {
         staffById={staffById}
         caps={caps}
         userEmail={user?.email}
+        userId={user?.id}
         warnedStaffIds={selectedCell ? warnByDate[selectedCell.day.iso] : undefined}
         ptoIndex={ptoIndex}
         requestPtoOverride={requestPtoOverride}
         onChanged={refreshAssignments}
         onMarkSplit={openSplitForRow}
         onCreated={(created) => selectedCell && maybePromptTimesheet(created, selectedCell.home, selectedCell.day)}
-      />
-
-      <BreakWindowsPanel
-        open={breaksOpen}
-        onOpenChange={setBreaksOpen}
-        defaults={settingQ.data}
-        period={period}
-        homes={homes}
-        llcOptions={llcOptions}
-        caps={caps}
-        onApplied={refreshAssignments}
       />
 
       <CopyLastWeekDialog

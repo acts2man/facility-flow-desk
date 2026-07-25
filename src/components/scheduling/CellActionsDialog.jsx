@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Check, Lock, LockOpen, Trash2, AlertTriangle, Plus, Loader2, PhoneOff, Clock, UserX, X, Split, Coffee } from "lucide-react";
+import { Check, Lock, LockOpen, Trash2, AlertTriangle, Plus, Loader2, PhoneOff, Clock, UserX, X, Split, Coffee, Pin, RotateCcw } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -21,7 +21,10 @@ import {
   setCellConfirmed,
   setCellLocked,
   setCellAck,
+  setCellBreaksManual,
+  clearCellBreaksManual,
 } from "@/lib/schedulingData";
+import { breakCollisions } from "@/lib/breakStagger";
 import { findPtoConflict, ptoOverrideNote } from "@/lib/timeOffConflicts";
 
 const MAX_SLOTS = 4;
@@ -31,6 +34,8 @@ const toTimeInput = (v) => (v ? String(v).slice(0, 5) : "");
 const fromTimeInput = (v) => (v && v.trim() ? v.trim() : null);
 // A stored `time` value ("HH:MM:SS" | "HH:MM") as compact "H:MM".
 const fmtBreak = (v) => { const [h, m] = String(v).split(":"); return `${Number(h)}:${m}`; };
+// Compact "Jul 25, 3:12 PM" for the override audit line.
+const fmtWhen = (ts) => { if (!ts) return ""; const s = String(ts).endsWith("Z") || String(ts).includes("+") ? ts : ts + "Z"; const d = new Date(s); return isNaN(d) ? "" : d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); };
 
 // Current attendance state of a cell, as a small badge.
 function ackBadge(row) {
@@ -143,10 +148,12 @@ function nextFreeSlot(rows) {
   return 0;
 }
 
-function AssignmentRow({ row, staffList, staffById, caps, userEmail, warned, onWrite, busy, onMarkSplit }) {
+function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, siblings = [], warned, onWrite, busy, onMarkSplit }) {
+  const { toast } = useToast();
   const [leadNote, setLeadNoteVal] = useState(row.lead_note || "");
-  // Break windows are auto-staggered by the DB trigger off each caregiver's slot
-  // (recompute_staggered_breaks) — read-only here, never hand-entered.
+  // Breaks auto-stagger by slot; a scheduler can PIN one person's window with a
+  // reason (breaks_manual=true) so the trigger stops overwriting it.
+  const isManual = !!row.breaks_manual;
   const breakWins = [
     [row.break_1_start, row.break_1_end],
     [row.break_2_start, row.break_2_end],
@@ -157,6 +164,50 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, warned, onW
 
   const lockedOut = row.locked && !caps.isAdmin; // locked & not admin → read-only
   const editable = caps.canManage && !lockedOut;
+
+  // ── Manual break override editor ──────────────────────────────────────────
+  const [editBreaks, setEditBreaks] = useState(false);
+  const [bw, setBw] = useState({
+    b1s: toTimeInput(row.break_1_start), b1e: toTimeInput(row.break_1_end),
+    b2s: toTimeInput(row.break_2_start), b2e: toTimeInput(row.break_2_end),
+    b3s: toTimeInput(row.break_3_start), b3e: toTimeInput(row.break_3_end),
+  });
+  const [breakReason, setBreakReason] = useState(row.breaks_manual_reason || "");
+  const [pendingWarn, setPendingWarn] = useState(null); // 4+ overlap message awaiting "Save anyway"
+  const dayCount = siblings.length + 1; // caregivers on this home-day, incl. this row
+  const overrideBy = row.breaks_manual_by && userId && row.breaks_manual_by === userId ? (userEmail || "you") : (row.breaks_manual_by ? "office" : "");
+
+  const saveBreaks = (force = false) => {
+    const proposed = [
+      { start: bw.b1s, end: bw.b1e },
+      { start: bw.b2s, end: bw.b2e },
+      { start: bw.b3s, end: bw.b3e },
+    ].filter((w) => w.start && w.end);
+    if (!proposed.length) { toast({ variant: "destructive", title: "Enter at least one break", description: "Set a start and end time for each break you want to pin." }); return; }
+    if (proposed.some((w) => w.end <= w.start)) { toast({ variant: "destructive", title: "Check the times", description: "Each break's end must be after its start." }); return; }
+    if (!breakReason.trim()) { toast({ variant: "destructive", title: "Reason required", description: "Say why this break is hand-set (e.g. medical appointment)." }); return; }
+    // COLLISION CHECK — never leave a 1-3 caregiver home unattended on paper.
+    const hits = breakCollisions(proposed, siblings, staffById);
+    if (hits.length) {
+      const h = hits[0];
+      if (dayCount <= 3) {
+        toast({ variant: "destructive", title: "Break overlaps coverage",
+          description: `${h.window} overlaps ${h.name}'s break (${h.otherWindow}). At a ${dayCount}-caregiver home the day can't be left uncovered — pick a non-overlapping time.` });
+        return;
+      }
+      if (!force) { setPendingWarn(`${h.window} overlaps ${h.name}'s break (${h.otherWindow}). Sharing is allowed at a ${dayCount}-caregiver home because coverage still holds.`); return; }
+    }
+    onWrite(() => setCellBreaksManual(row.id, {
+      breaks: {
+        break_1_start: fromTimeInput(bw.b1s), break_1_end: fromTimeInput(bw.b1e),
+        break_2_start: fromTimeInput(bw.b2s), break_2_end: fromTimeInput(bw.b2e),
+        break_3_start: fromTimeInput(bw.b3s), break_3_end: fromTimeInput(bw.b3e),
+      },
+      reason: breakReason.trim(),
+      userId,
+    }), "Break override saved");
+    setEditBreaks(false); setPendingWarn(null);
+  };
   const confirmed = !!row.confirmed_at;
   const staff = row.staff_id ? staffById[row.staff_id] : null;
   const label = staff ? staff.name : row.source_name || "Unassigned";
@@ -323,24 +374,96 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, warned, onW
         )}
       </div>
 
-      {/* Break windows — auto-staggered by slot, read-only (no manual entry). */}
+      {/* Break windows — auto-staggered by slot, with an optional manual pin. */}
       <div>
-        <Label className="text-xs text-muted-foreground">Breaks · auto-staggered by slot</Label>
-        {breakWins.length ? (
-          <div className="mt-1 flex flex-wrap gap-1.5">
-            {breakWins.map((w, i) => (
-              <span
-                key={i}
-                className="inline-flex items-center gap-1 rounded border border-border bg-muted/40 px-1.5 py-0.5 text-xs tabular-nums"
-              >
-                <Coffee className="h-3 w-3 text-amber-700" />
-                {w}
-              </span>
-            ))}
-          </div>
+        <div className="flex items-center justify-between">
+          <Label className="text-xs text-muted-foreground">
+            {isManual ? "Breaks · manually set" : "Breaks · auto-staggered by slot"}
+          </Label>
+          {editable && !editBreaks && (
+            <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" disabled={busy}
+              onClick={() => { setBw({
+                b1s: toTimeInput(row.break_1_start), b1e: toTimeInput(row.break_1_end),
+                b2s: toTimeInput(row.break_2_start), b2e: toTimeInput(row.break_2_end),
+                b3s: toTimeInput(row.break_3_start), b3e: toTimeInput(row.break_3_end),
+              }); setBreakReason(row.breaks_manual_reason || ""); setPendingWarn(null); setEditBreaks(true); }}>
+              {isManual ? "Edit override" : "Move a break"}
+            </Button>
+          )}
+        </div>
+
+        {!editBreaks ? (
+          <>
+            {breakWins.length ? (
+              <div className="mt-1 flex flex-wrap gap-1.5">
+                {breakWins.map((w, i) => (
+                  <span key={i}
+                    className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-xs tabular-nums ${isManual ? "border-violet-300 bg-violet-50 text-violet-800 dark:border-violet-500/40 dark:bg-violet-500/10 dark:text-violet-200" : "border-border bg-muted/40"}`}>
+                    {isManual ? <Pin className="h-3 w-3" /> : <Coffee className="h-3 w-3 text-amber-700" />}
+                    {w}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <div className="mt-1 text-xs text-muted-foreground">
+                No breaks staged yet — they stagger automatically from the schedule (slot {row.slot} of the day).
+              </div>
+            )}
+            {isManual && (
+              <div className="mt-1.5 flex items-start justify-between gap-2">
+                <div className="text-[11px] leading-tight text-violet-700 dark:text-violet-300">
+                  <span className="font-semibold">Manual override.</span>{" "}
+                  {row.breaks_manual_reason || "No reason recorded"}
+                  {row.breaks_manual_at ? ` · set ${fmtWhen(row.breaks_manual_at)}` : ""}
+                  {overrideBy ? ` · by ${overrideBy}` : ""}
+                </div>
+                {editable && (
+                  <Button type="button" variant="outline" size="sm" className="h-6 shrink-0 px-2 text-xs" disabled={busy}
+                    onClick={() => onWrite(() => clearCellBreaksManual(row.id), "Reset to auto-staggered breaks")}>
+                    <RotateCcw className="mr-1 h-3 w-3" /> Reset to auto
+                  </Button>
+                )}
+              </div>
+            )}
+          </>
         ) : (
-          <div className="mt-1 text-xs text-muted-foreground">
-            No breaks staged yet — they stagger automatically from the schedule (slot {row.slot} of the day).
+          <div className="mt-2 space-y-2 rounded-md border border-violet-200 bg-violet-50/50 p-2 dark:border-violet-500/30 dark:bg-violet-500/5">
+            {[["b1s", "b1e", "1"], ["b2s", "b2e", "2"], ["b3s", "b3e", "3"]].map(([sk, ek, n]) => (
+              <div key={n} className="flex items-center gap-1">
+                <span className="w-3 text-xs text-muted-foreground">{n}</span>
+                <Input type="time" className="w-[120px]" value={bw[sk]} disabled={busy}
+                  onChange={(e) => setBw({ ...bw, [sk]: e.target.value })} />
+                <span className="text-xs">–</span>
+                <Input type="time" className="w-[120px]" value={bw[ek]} disabled={busy}
+                  onChange={(e) => setBw({ ...bw, [ek]: e.target.value })} />
+              </div>
+            ))}
+            <div>
+              <Label className="text-xs text-muted-foreground">Reason (required)</Label>
+              <Textarea rows={2} value={breakReason} disabled={busy} className="min-h-[38px]"
+                placeholder="Why is this break hand-set? (medical appointment, resident crisis, shift swap…)"
+                onChange={(e) => { setBreakReason(e.target.value); setPendingWarn(null); }} />
+            </div>
+            {pendingWarn && (
+              <div className="flex items-start gap-1.5 rounded border border-amber-300 bg-amber-50 p-1.5 text-[11px] text-amber-800">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{pendingWarn}</span>
+              </div>
+            )}
+            <div className="flex items-center gap-2">
+              <Button type="button" size="sm" disabled={busy} onClick={() => saveBreaks(false)}>
+                <Pin className="mr-1 h-3.5 w-3.5" /> Save override
+              </Button>
+              {pendingWarn && (
+                <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => saveBreaks(true)}>
+                  Save anyway
+                </Button>
+              )}
+              <Button type="button" size="sm" variant="ghost" disabled={busy}
+                onClick={() => { setEditBreaks(false); setPendingWarn(null); }}>
+                Cancel
+              </Button>
+            </div>
           </div>
         )}
       </div>
@@ -363,6 +486,7 @@ export default function CellActionsDialog({
   staffById = {},
   caps = { canManage: false, isAdmin: false },
   userEmail,
+  userId,
   warnedStaffIds,
   ptoIndex,
   requestPtoOverride,
@@ -461,6 +585,8 @@ export default function CellActionsDialog({
               staffById={staffById}
               caps={caps}
               userEmail={userEmail}
+              userId={userId}
+              siblings={rows.filter((r) => r.id !== row.id)}
               warned={isWarned(row.staff_id)}
               onWrite={onWrite}
               busy={busy}
