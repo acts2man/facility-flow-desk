@@ -40,7 +40,10 @@ const ASSIGNMENT_INSERT_COLS = [
 ];
 const ASSIGNMENT_UPDATE_COLS = [
   'staff_id', 'source_name', 'lead_note',
-  'break_1_start', 'break_1_end', 'break_2_start', 'break_2_end',
+  // Break windows are auto-staggered by the DB trigger (recompute_staggered_breaks)
+  // off each caregiver's slot; these stay in the read/allowlist so the board can
+  // render them and legacy manual writers keep working on guarded (past/locked) days.
+  'break_1_start', 'break_1_end', 'break_2_start', 'break_2_end', 'break_3_start', 'break_3_end',
   'confirmed_at', 'confirmed_by', 'locked',
 ];
 // Attendance ack fields. Caregivers write these from their emailed shift link;
@@ -274,7 +277,7 @@ export async function getPeriodAssignments(startISO, endISO) {
   return fetchAll(() =>
     supabase
       .from('schedule_assignment')
-      .select('id,facility_id,service_date,slot,staff_id,source_name,note,lead_note,status,shift_start,shift_end,break_1_start,break_1_end,break_2_start,break_2_end,confirmed_at,confirmed_by,locked,exception_type,exception_reason,ack_status,ack_at,expected_arrival,absence_reason')
+      .select('id,facility_id,service_date,slot,staff_id,source_name,note,lead_note,status,shift_start,shift_end,break_1_start,break_1_end,break_2_start,break_2_end,break_3_start,break_3_end,confirmed_at,confirmed_by,locked,exception_type,exception_reason,ack_status,ack_at,expected_arrival,absence_reason')
       .gte('service_date', startISO)
       .lte('service_date', endISO)
       .order('service_date', { ascending: true })

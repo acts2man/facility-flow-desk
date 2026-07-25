@@ -1,6 +1,29 @@
 import React, { useState } from "react";
-import { Check, Lock, StickyNote, MessageSquare, X, Split } from "lucide-react";
+import { Check, Lock, StickyNote, MessageSquare, X, Split, Coffee } from "lucide-react";
 import { topSeverity } from "@/lib/schedulingIssues";
+
+// A stored `time` value ("HH:MM:SS" | "HH:MM" | null) as compact "H:MM".
+function fmtBrk(t) {
+  if (!t) return null;
+  const [h, m] = String(t).split(":");
+  return `${Number(h)}:${m}`;
+}
+// The caregiver's assigned (auto-staggered) break windows, e.g.
+// ["7:30–8:30", "12:00–13:00", "16:00–17:00"]. Empty until the DB trigger has
+// staged them (or on a guarded past/locked day with none).
+export function breakWindows(row) {
+  const pairs = [
+    [row.break_1_start, row.break_1_end],
+    [row.break_2_start, row.break_2_end],
+    [row.break_3_start, row.break_3_end],
+  ];
+  const out = [];
+  for (const [s, e] of pairs) {
+    const a = fmtBrk(s), b = fmtBrk(e);
+    if (a && b) out.push(`${a}–${b}`);
+  }
+  return out;
+}
 
 // Severity → colour token for the at-a-glance chip dot. The dot is the ONLY
 // per-caregiver colour on a chip (BUILD 3); the chip body itself stays neutral.
@@ -32,6 +55,8 @@ function chipTitle(row, staffById, chipEntries, dayCount) {
   if (s?.aka?.length) parts.push(`Also known as: ${s.aka.join(", ")}`);
   (chipEntries || []).forEach((e) => parts.push(`⚠ ${e.message}`));
   if (typeof dayCount === "number") parts.push(`${dayCount} day${dayCount === 1 ? "" : "s"} scheduled this range`);
+  const wins = breakWindows(row);
+  if (wins.length) parts.push(`Breaks: ${wins.join(", ")}`);
   if (row.note) parts.push(`Note: ${row.note}`);
   if (row.lead_note) parts.push(`Lead note: ${row.lead_note}`);
   if (row.locked) parts.push("Locked");
@@ -53,6 +78,8 @@ function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggabl
   const canRemove = !!onChipRemove && draggable;
   const sev = topSeverity(chipEntries);
   const overworked = typeof dayCount === "number" && dayCount >= 12;
+  // Auto-staggered break windows for this caregiver (coverage at a glance).
+  const brkWins = breakWindows(row);
   // The single severity dot's own tooltip names the specific problem(s).
   const dotTitle = (chipEntries || []).map((e) => e.message).join("\n");
   const chipTitleText = doNotRehire
@@ -126,6 +153,11 @@ function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggabl
             className="shrink-0 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-semibold uppercase leading-none text-amber-700 dark:bg-amber-500/20 dark:text-amber-300"
           >
             no ts
+          </span>
+        )}
+        {brkWins.length > 0 && (
+          <span title={`Breaks: ${brkWins.join(", ")}`} aria-label={`Breaks: ${brkWins.join(", ")}`} className="flex items-center">
+            <Coffee className="h-3 w-3 text-amber-700" />
           </span>
         )}
         {row.note && <StickyNote className="h-3 w-3" />}

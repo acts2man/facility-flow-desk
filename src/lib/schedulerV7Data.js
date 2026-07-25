@@ -154,7 +154,7 @@ export async function getWeek(startISO, endISO) {
   return fetchAll(() =>
     supabase
       .from('schedule_assignment')
-      .select('id,service_date,slot,source_name,staff_id,facility_id,shift_start,shift_end')
+      .select('id,service_date,slot,source_name,staff_id,facility_id,shift_start,shift_end,break_1_start,break_1_end,break_2_start,break_2_end,break_3_start,break_3_end')
       .gte('service_date', startISO)
       .lte('service_date', endISO)
   );
