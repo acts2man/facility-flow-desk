@@ -21,6 +21,7 @@ import AvailableStaffPanel from "@/components/scheduling/AvailableStaffPanel";
 import SplitShiftDialog from "@/components/scheduling/SplitShiftDialog";
 import SameDayTimesheetPrompt from "@/components/scheduling/SameDayTimesheetPrompt";
 import PtoOverrideDialog from "@/components/scheduling/PtoOverrideDialog";
+import RemoveShiftConfirmDialog from "@/components/scheduling/RemoveShiftConfirmDialog";
 import {
   fetchApprovedTimeOff,
   buildPtoIndex,
@@ -150,6 +151,8 @@ export default function Scheduling() {
   const [showAttention, setShowAttention] = useState(true);
   // Cell dialog + side panels.
   const [selectedCell, setSelectedCell] = useState(null); // { home, day }
+  const [removeTarget, setRemoveTarget] = useState(null); // { row, caregiverName, homeLabel, dateLabel }
+  const [removing, setRemoving] = useState(false);
   const [manualOnly, setManualOnly] = useState(false); // review filter: manual break overrides only
   const [copyOpen, setCopyOpen] = useState(false);
   const [caregiver, setCaregiver] = useState(null);
@@ -454,11 +457,33 @@ export default function Scheduling() {
     else setCaregiver({ id: null, name: row.source_name || "Unassigned", role: "", aka: [] });
   };
 
-  const onChipRemove = async (row) => {
-    if (!caps.canManage) return;
+  // Removing a shift is destructive and has no undo here, so it always goes
+  // through a confirmation naming the caregiver, home, and date. requestRemove
+  // only OPENS the confirm; performRemove (below) does the actual delete once
+  // the user confirms. Both the chip's × button and the keyboard Delete/Backspace
+  // shortcut funnel through requestRemove — neither deletes on its own.
+  const requestRemove = (row) => {
+    if (!caps.canManage || !row) return;
+    const home = filteredHomes.find((h) => h.id === row.facility_id);
+    let dateLabel = row.service_date || "";
     try {
-      await removeAssignmentGuarded(row);
+      if (row.service_date) dateLabel = format(parseISO(row.service_date), "EEE, MMM d, yyyy");
+    } catch { /* fall back to the raw ISO date */ }
+    setRemoveTarget({
+      row,
+      caregiverName: (row.staff_id && staffById[row.staff_id]?.name) || row.source_name || "Unassigned",
+      homeLabel: home ? `H${home.home_number} ${home.name}` : "",
+      dateLabel,
+    });
+  };
+
+  const performRemove = async () => {
+    if (!removeTarget?.row) return;
+    setRemoving(true);
+    try {
+      await removeAssignmentGuarded(removeTarget.row);
       toast({ title: "Removed from shift" });
+      setRemoveTarget(null);
       await refreshAssignments();
     } catch (err) {
       console.error("[Scheduling] remove failed:", err);
@@ -468,6 +493,9 @@ export default function Scheduling() {
         title: timecard ? "Timesheet already submitted" : "Remove failed",
         description: err?.message || err?.details || String(err),
       });
+      setRemoveTarget(null);
+    } finally {
+      setRemoving(false);
     }
   };
 
@@ -661,7 +689,7 @@ export default function Scheduling() {
       e.preventDefault();
       const rows = cellIndex[`${home.id}|${day.iso}`] || [];
       const target = rows.find((r) => !r.locked);
-      if (target) await onChipRemove(target);
+      if (target) requestRemove(target); // opens the confirm — never deletes outright
       return;
     }
     if ((e.ctrlKey || e.metaKey) && (e.key === "c" || e.key === "C")) {
@@ -953,7 +981,7 @@ export default function Scheduling() {
               ptoStaffDates={ptoDayKeys}
               onCellClick={(home, day) => setSelectedCell({ home, day })}
               onChipClick={onChipClick}
-              onChipRemove={onChipRemove}
+              onChipRemove={requestRemove}
               onCellDrop={onCellDrop}
             />
           </div>
@@ -968,6 +996,16 @@ export default function Scheduling() {
           )}
         </div>
       </div>
+
+      <RemoveShiftConfirmDialog
+        open={!!removeTarget}
+        onOpenChange={(o) => !o && setRemoveTarget(null)}
+        caregiverName={removeTarget?.caregiverName}
+        homeLabel={removeTarget?.homeLabel}
+        dateLabel={removeTarget?.dateLabel}
+        onConfirm={performRemove}
+        busy={removing}
+      />
 
       <CellActionsDialog
         open={!!selectedCell}

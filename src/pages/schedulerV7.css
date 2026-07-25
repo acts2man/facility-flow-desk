@@ -329,6 +329,15 @@
 .ssc-sched-v7 .rmbtn:hover{color:var(--clash);background:var(--clash-bg)}
 .ssc-sched-v7 .crow .rmbtn{opacity:0}
 .ssc-sched-v7 .chip .rmbtn{position:absolute;top:50%;right:4px;margin-left:0;transform:translateY(-50%);background:var(--panel-3)}
+/* Break-times (☕) button — always visible info affordance. Clicking it only
+   surfaces the caregiver's break windows; it never selects, moves, or removes.
+   On the compact week chip the edit/remove buttons overlay the right edge, so
+   `.has-brk` reserves room and the ☕ sits just left of that hover zone. */
+.ssc-sched-v7 .brkbtn{flex-shrink:0;font-size:12px;line-height:1;color:var(--ink-3);cursor:pointer;padding:1px 3px;border-radius:6px;transition:.14s;background:none;border:none}
+.ssc-sched-v7 .brkbtn:hover{color:var(--ink);background:var(--panel-3)}
+.ssc-sched-v7 .brkbtn:focus-visible{outline:2px solid var(--teal);outline-offset:1px}
+.ssc-sched-v7 .chip.has-brk{padding-right:46px}
+.ssc-sched-v7 .crow .brkbtn{margin-left:6px}
 .ssc-sched-v7 .slot.addmore,.ssc-sched-v7 .dslot.addmore{border-style:dotted;border-color:var(--line);color:var(--ink-3);background:transparent}
 .ssc-sched-v7 .slot.addmore:hover,.ssc-sched-v7 .dslot.addmore:hover{border-color:var(--teal);color:var(--teal);filter:none}
 .ssc-sched-v7 .editscope{display:flex;gap:6px;margin:0 0 10px}
