@@ -78,7 +78,7 @@ Deno.serve(async (req) => {
   if (!link) return json({ ok: false, error: "invalid_link" }, 404);
 
   const [{ data: sa }, { data: staff }, { data: fac }, { data: sender }] = await Promise.all([
-    supabase.from("schedule_assignment").select("id, service_date, shift_start, shift_end, ack_status, ack_at, expected_arrival, absence_reason").eq("id", link.schedule_assignment_id).maybeSingle(),
+    supabase.from("schedule_assignment").select("id, service_date, shift_start, shift_end, ack_status, ack_at, expected_arrival, absence_reason, break_1_start, break_1_end, break_2_start, break_2_end, break_3_start, break_3_end").eq("id", link.schedule_assignment_id).maybeSingle(),
     supabase.from("staff").select("id, first_name, last_name, contact_email, esign_consent_at").eq("id", link.staff_id).maybeSingle(),
     supabase.from("facility").select("id, display_name, address, break_count").eq("id", link.facility_id).maybeSingle(),
     supabase.from("llc_sender").select("llc_id, display_name, from_address, reply_to, portal_base_url, brand_color, brand_button, brand_font").eq("llc_id", link.llc_id).maybeSingle(),
@@ -159,6 +159,16 @@ Deno.serve(async (req) => {
   const periodLocked = !!period && (period.status !== "open" || now > new Date(period.lock_at));
 
   const bc = Math.min(Math.max(fac.break_count ?? 2, 0), 3);
+  // Prefill the breaks the caregiver was ACTUALLY assigned on this shift's
+  // schedule_assignment row (auto-staggered by slot). `time` comes back
+  // "HH:MM:SS" — trim to "HH:MM". Fall back to STANDARD_BREAKS only when the row
+  // carries none (e.g. a guarded past day the trigger never staged).
+  const hm = (t: string | null) => (t ? String(t).slice(0, 5) : null);
+  const assignedBreaks = [
+    { out: hm(sa.break_1_start), in: hm(sa.break_1_end) },
+    { out: hm(sa.break_2_start), in: hm(sa.break_2_end) },
+    { out: hm(sa.break_3_start), in: hm(sa.break_3_end) },
+  ].filter((b) => b.out && b.in);
   const brand = { color: sender?.brand_color ?? "#134C3F", button: sender?.brand_button ?? "#1F6F5C", font: sender?.brand_font ?? "Georgia, serif" };
   const sheet = {
     llc_name: sender?.display_name ?? "", reply_to: sender?.reply_to || sender?.from_address || "", brand,
@@ -169,7 +179,7 @@ Deno.serve(async (req) => {
     shift_start: sa.shift_start, shift_end: sa.shift_end,
     shift_start_input: laInput(sa.shift_start), shift_end_input: laInput(sa.shift_end),
     shift_end_label: laStamp(sa.shift_end), total_label: "1 day worked",
-    breaks: STANDARD_BREAKS.slice(0, bc), cert_version: CERT_VERSION, cert_points: CERT_POINTS,
+    breaks: assignedBreaks.length ? assignedBreaks : STANDARD_BREAKS.slice(0, bc), cert_version: CERT_VERSION, cert_points: CERT_POINTS,
     sleep_disclosure: SLEEP_DISCLOSURE, needs_esign_consent: !staff.esign_consent_at,
     ack_status: sa.ack_status ?? null, expected_arrival: sa.expected_arrival ?? null,
   };

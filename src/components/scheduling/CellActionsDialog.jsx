@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Check, Lock, LockOpen, Trash2, AlertTriangle, Plus, Loader2, PhoneOff, Clock, UserX, X, Split } from "lucide-react";
+import { Check, Lock, LockOpen, Trash2, AlertTriangle, Plus, Loader2, PhoneOff, Clock, UserX, X, Split, Coffee } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -20,7 +20,6 @@ import {
   setLeadNote,
   setCellConfirmed,
   setCellLocked,
-  setCellBreaks,
   setCellAck,
 } from "@/lib/schedulingData";
 import { findPtoConflict, ptoOverrideNote } from "@/lib/timeOffConflicts";
@@ -30,6 +29,8 @@ const MAX_SLOTS = 4;
 // Postgres `time` comes back "HH:MM:SS"; <input type=time> wants "HH:MM".
 const toTimeInput = (v) => (v ? String(v).slice(0, 5) : "");
 const fromTimeInput = (v) => (v && v.trim() ? v.trim() : null);
+// A stored `time` value ("HH:MM:SS" | "HH:MM") as compact "H:MM".
+const fmtBreak = (v) => { const [h, m] = String(v).split(":"); return `${Number(h)}:${m}`; };
 
 // Current attendance state of a cell, as a small badge.
 function ackBadge(row) {
@@ -144,12 +145,15 @@ function nextFreeSlot(rows) {
 
 function AssignmentRow({ row, staffList, staffById, caps, userEmail, warned, onWrite, busy, onMarkSplit }) {
   const [leadNote, setLeadNoteVal] = useState(row.lead_note || "");
-  const [b, setB] = useState({
-    b1s: toTimeInput(row.break_1_start),
-    b1e: toTimeInput(row.break_1_end),
-    b2s: toTimeInput(row.break_2_start),
-    b2e: toTimeInput(row.break_2_end),
-  });
+  // Break windows are auto-staggered by the DB trigger off each caregiver's slot
+  // (recompute_staggered_breaks) — read-only here, never hand-entered.
+  const breakWins = [
+    [row.break_1_start, row.break_1_end],
+    [row.break_2_start, row.break_2_end],
+    [row.break_3_start, row.break_3_end],
+  ]
+    .map(([s, e]) => (s && e ? `${fmtBreak(s)}–${fmtBreak(e)}` : null))
+    .filter(Boolean);
 
   const lockedOut = row.locked && !caps.isAdmin; // locked & not admin → read-only
   const editable = caps.canManage && !lockedOut;
@@ -319,49 +323,26 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, warned, onW
         )}
       </div>
 
-      {/* Per-cell break windows (step 5) */}
+      {/* Break windows — auto-staggered by slot, read-only (no manual entry). */}
       <div>
-        <Label className="text-xs text-muted-foreground">Breaks</Label>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1">
-            <span className="text-xs text-muted-foreground">1</span>
-            <Input type="time" className="w-[110px]" value={b.b1s} disabled={!editable}
-              onChange={(e) => setB({ ...b, b1s: e.target.value })} />
-            <span className="text-xs">–</span>
-            <Input type="time" className="w-[110px]" value={b.b1e} disabled={!editable}
-              onChange={(e) => setB({ ...b, b1e: e.target.value })} />
+        <Label className="text-xs text-muted-foreground">Breaks · auto-staggered by slot</Label>
+        {breakWins.length ? (
+          <div className="mt-1 flex flex-wrap gap-1.5">
+            {breakWins.map((w, i) => (
+              <span
+                key={i}
+                className="inline-flex items-center gap-1 rounded border border-border bg-muted/40 px-1.5 py-0.5 text-xs tabular-nums"
+              >
+                <Coffee className="h-3 w-3 text-amber-700" />
+                {w}
+              </span>
+            ))}
           </div>
-          <div className="flex items-center gap-1">
-            <span className="text-xs text-muted-foreground">2</span>
-            <Input type="time" className="w-[110px]" value={b.b2s} disabled={!editable}
-              onChange={(e) => setB({ ...b, b2s: e.target.value })} />
-            <span className="text-xs">–</span>
-            <Input type="time" className="w-[110px]" value={b.b2e} disabled={!editable}
-              onChange={(e) => setB({ ...b, b2e: e.target.value })} />
+        ) : (
+          <div className="mt-1 text-xs text-muted-foreground">
+            No breaks staged yet — they stagger automatically from the schedule (slot {row.slot} of the day).
           </div>
-          {editable && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() =>
-                onWrite(
-                  () =>
-                    setCellBreaks(row.id, {
-                      break_1_start: fromTimeInput(b.b1s),
-                      break_1_end: fromTimeInput(b.b1e),
-                      break_2_start: fromTimeInput(b.b2s),
-                      break_2_end: fromTimeInput(b.b2e),
-                    }),
-                  "Breaks saved",
-                )
-              }
-            >
-              Save breaks
-            </Button>
-          )}
-        </div>
+        )}
       </div>
     </div>
   );
