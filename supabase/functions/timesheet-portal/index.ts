@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { renderReceiptEmail } from "../_shared/caregiverEmails.ts";
 
 // ============================================================================
 // timesheet-portal — anonymous (verify_jwt=false), service-role edge function
@@ -42,7 +43,6 @@ const PTO_MAX_OPEN_PENDING = 20;   // hard cap on outstanding pending requests
 
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { ...cors, "Content-Type": "application/json" } });
-const esc = (s: string) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
 const laDate = (i: string) => new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", weekday: "long", month: "short", day: "numeric", year: "numeric" }).format(new Date(i));
 const laTime = (i: string) => new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(i));
 const laStamp = (i: string) => new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(i));
@@ -52,14 +52,9 @@ const laInput = (i: string) => { const p = new Intl.DateTimeFormat("en-CA", { ti
 // YYYY-MM-DD calendar date validator for PTO request dates.
 const isYmd = (s: unknown) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s);
 
-function receiptHtml(o: any) {
-  const b = o.brand;
-  const addr = o.address ? `<div style="font-size:12px;color:#6E6759;margin:-4px 0 8px">${esc(o.address)}</div>` : "";
-  const brk = o.breaks.map((x: any, i: number) => `<tr><td style="color:#6E6759;padding:4px 0;font-size:13px">Break ${i + 1}</td><td style="text-align:right;padding:4px 0;font-size:13px;font-weight:600">${esc(hhmm(x.out) ?? "")} – ${esc(hhmm(x.in) ?? "")}</td></tr>`).join("");
-  const note = o.note ? `<div style="border:1px solid #E4E0D7;border-radius:10px;padding:10px 12px;margin-bottom:16px"><div style="font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:#6E6759;margin-bottom:4px">Your note</div><div style="font-size:13px">${esc(o.note)}</div></div>` : "";
-  const sleep = !o.sleepOk ? `<div style="background:#FBF3E4;border:1px solid #E3CFA3;border-radius:10px;padding:10px 12px;margin-bottom:16px;font-size:12.5px;color:#7A5518">You reported that you did not get five hours of uninterrupted sleep. We have received your disclosure.</div>` : "";
-  return `<!doctype html><html><body style="margin:0;background:#EDEAE3;padding:24px 12px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#16302C"><div style="max-width:430px;margin:0 auto;background:#FBFAF7;border:1px solid #E4E0D7;border-radius:16px;overflow:hidden"><div style="background:${esc(b.color)};color:#FFF;padding:16px 20px"><div style="font-family:${b.font};font-size:20px;font-weight:700">${esc(o.llc)}</div><div style="font-size:10.5px;letter-spacing:.13em;text-transform:uppercase;opacity:.85;margin-top:2px">Timesheet received</div></div><div style="padding:20px"><p style="margin:0 0 6px;font-size:15.5px">Thank you, ${esc(o.first)}.</p><p style="margin:0 0 18px;font-size:14px;line-height:1.5">Your timesheet has been received. Keep this email for your records.</p><div style="border:1px solid #E4E0D7;border-radius:12px;padding:12px 14px;margin-bottom:16px;font-size:13.5px"><div style="color:#6E6759">Facility</div><div style="font-weight:600">${esc(o.facility)}</div>${addr}<div style="color:#6E6759">Date</div><div style="font-weight:600;margin-bottom:8px">${esc(o.date)}</div><div style="color:#6E6759">Shift</div><div style="font-family:${b.font};font-size:18px;font-weight:700;margin-bottom:10px">${esc(o.shift)}</div><table width="100%" style="border-top:1px solid #E4E0D7">${brk}</table></div>${sleep}${note}<div style="border:1px solid #E4E0D7;border-radius:12px;padding:12px 14px;margin-bottom:18px"><div style="font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:#6E6759;margin-bottom:6px">Signed electronically</div><div style="font-family:${b.font};font-size:19px;color:${esc(b.color)}">${esc(o.signature)}</div><div style="font-size:12px;color:#6E6759;margin-top:4px">${esc(o.signedAt)}</div></div><a href="${esc(o.url)}" style="display:block;text-align:center;background:#FBFAF7;color:#9A6B22;text-decoration:none;padding:13px;border-radius:10px;font-weight:600;font-size:14px;border:1.5px solid #C79A45">Something wrong? Request a correction</a><p style="margin:16px 0 0;font-size:11.5px;color:#6E6759;line-height:1.55">Your timesheet stays exactly as you signed it unless a correction is approved. Questions? Email ${esc(o.replyTo)}</p></div></div></body></html>`;
-}
+// The submission-receipt email is rendered by the shared, data-driven renderer
+// (see ../_shared/caregiverEmails.ts) so it matches the LLC's link-email variant
+// and pulls every caregiver-facing phrase from llc_sender.email_copy / doc_noun.
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
@@ -81,7 +76,7 @@ Deno.serve(async (req) => {
     supabase.from("schedule_assignment").select("id, service_date, shift_start, shift_end, ack_status, ack_at, expected_arrival, absence_reason, break_1_start, break_1_end, break_2_start, break_2_end, break_3_start, break_3_end").eq("id", link.schedule_assignment_id).maybeSingle(),
     supabase.from("staff").select("id, first_name, last_name, contact_email, esign_consent_at").eq("id", link.staff_id).maybeSingle(),
     supabase.from("facility").select("id, display_name, address, break_count").eq("id", link.facility_id).maybeSingle(),
-    supabase.from("llc_sender").select("llc_id, display_name, from_address, reply_to, portal_base_url, brand_color, brand_button, brand_font").eq("llc_id", link.llc_id).maybeSingle(),
+    supabase.from("llc_sender").select("llc_id, display_name, from_address, reply_to, portal_base_url, brand_color, brand_button, brand_font, doc_noun, email_variant, email_copy").eq("llc_id", link.llc_id).maybeSingle(),
   ]);
   if (!sa || !staff || !fac) return json({ ok: false, error: "link_target_missing" }, 404);
 
@@ -278,16 +273,24 @@ Deno.serve(async (req) => {
     if (RESEND_KEY && staff.contact_email && sender?.from_address) {
       try {
         const base = (sender.portal_base_url ?? "").replace(/\/+$/, "");
-        const html = receiptHtml({ llc: sheet.llc_name, first: staff.first_name, facility: fac.display_name, address: fac.address ?? "", date: sheet.date_label, shift: `${laTime(row.clock_in as string)} – ${laTime(row.clock_out as string)}`, breaks: b, signature: sig, signedAt: laStamp(at), url: `${base}/t/${link.token}`, replyTo: sheet.reply_to, note: p.caregiver_note ?? null, sleepOk, brand });
-        const r = await fetch("https://api.resend.com/emails", { method: "POST", headers: { Authorization: `Bearer ${RESEND_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify({ from: `${sheet.llc_name} <${sender.from_address}>`, to: [staff.contact_email], reply_to: sheet.reply_to, subject: `Timesheet received — ${sheet.date_label}`, html }) });
+        const receiptBreaks = b.map((x: any) => ({ out: hhmm(x.out) ?? "", in: hhmm(x.in) ?? "" }));
+        // Subject + body come from the LLC's email_variant / email_copy / doc_noun
+        // via the shared renderer — same variant as the caregiver's link email.
+        const { subject, html } = renderReceiptEmail({
+          sender, first: staff.first_name, facility: fac.display_name, address: fac.address ?? "",
+          dateLabel: sheet.date_label, shiftLabel: `${laTime(row.clock_in as string)} – ${laTime(row.clock_out as string)}`,
+          signature: sig, signedAt: laStamp(at), breaks: receiptBreaks, note: p.caregiver_note ?? null,
+          sleepOk, correctionUrl: `${base}/t/${link.token}`, replyTo: sheet.reply_to,
+        });
+        const r = await fetch("https://api.resend.com/emails", { method: "POST", headers: { Authorization: `Bearer ${RESEND_KEY}`, "Content-Type": "application/json" }, body: JSON.stringify({ from: `${sheet.llc_name} <${sender.from_address}>`, to: [staff.contact_email], reply_to: sheet.reply_to, subject, html }) });
         if (r.ok) {
           const rj = await r.json().catch(() => ({}));
           await supabase.from("timecard").update({ copy_sent_at: at }).eq("id", c2.id);
           const threadKey = `timesheets:${staff.id}:${period?.period_start ?? sa.service_date}`;
           const { data: th } = await supabase.from("communication_thread").select("id, message_count").eq("department_key", "workforce").eq("department_inbox_id", link.llc_id).eq("normalized_subject", threadKey).maybeSingle();
           if (th?.id) {
-            await supabase.from("communication_message").insert({ thread_id: th.id, channel: "email", direction: "outbound", from_email: sender.from_address, from_name: sheet.llc_name, to_email: staff.contact_email, subject: `Timesheet received — ${sheet.date_label}`, body_html: html, body_text: `Timesheet received — ${sheet.date_label} — signed ${sig}`, resend_email_id: rj?.id ?? null, attachment_count: 0 });
-            await supabase.from("communication_thread").update({ last_message_at: at, last_message_preview: `Timesheet received — ${sheet.date_label}`, message_count: (th.message_count ?? 0) + 1 }).eq("id", th.id);
+            await supabase.from("communication_message").insert({ thread_id: th.id, channel: "email", direction: "outbound", from_email: sender.from_address, from_name: sheet.llc_name, to_email: staff.contact_email, subject, body_html: html, body_text: `${subject} — signed ${sig}`, resend_email_id: rj?.id ?? null, attachment_count: 0 });
+            await supabase.from("communication_thread").update({ last_message_at: at, last_message_preview: subject, message_count: (th.message_count ?? 0) + 1 }).eq("id", th.id);
           }
         }
       } catch (_) {}
