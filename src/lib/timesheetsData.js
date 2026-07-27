@@ -36,16 +36,56 @@ export const MANUAL_REASON_CODES = [
 ];
 
 // ── time helpers (all Pacific) ──────────────────────────────────────────────
+// A Postgres `time` value (no date, no zone): "H:MM", "HH:MM" or "HH:MM:SS[.f]".
+// The break columns (break1_out …) are this type — already Pacific wall-clock,
+// so they must render AS-IS and must never be routed through Date/UTC.
+const BARE_TIME_RE = /^(\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?$/;
+
+// Parse a timestamp to a Date. Handles the forms PostgREST actually returns:
+// this project's DB session runs in America/Los_Angeles, so timestamptz comes
+// back with a NEGATIVE offset ("2026-07-26T07:00:00-07:00") — the old check
+// (append "Z" unless it ends in "Z" or contains "+") corrupted every one of
+// those into "…-07:00Z" (Invalid Date). Also accepts the Postgres text form
+// with a space separator and a bare-hour offset ("… 07:00:00-07").
 function toDate(ts) {
   if (!ts) return null;
-  const s = typeof ts === 'string' && !ts.endsWith('Z') && !ts.includes('+') ? ts + 'Z' : ts;
+  if (ts instanceof Date) return isNaN(ts.getTime()) ? null : ts;
+  let s = String(ts).trim();
+  if (!s) return null;
+  s = s.replace(' ', 'T'); // Postgres uses a space before the time; ISO uses "T"
+  // A zone is present when the string ends in Z, or carries a ±HH / ±HHMM /
+  // ±HH:MM offset AFTER the time (anchored past a "T" so a bare date such as
+  // "2026-07-26", whose trailing "-26" resembles an offset, is not misread).
+  const off = /T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?([+-]\d{2}(?::?\d{2})?)$/.exec(s);
+  if (off) {
+    if (/^[+-]\d{2}$/.test(off[1])) s += ':00'; // "-07" -> "-07:00" (Safari/Firefox)
+  } else if (!/[zZ]$/.test(s)) {
+    s += 'Z'; // genuinely zoneless -> interpret as UTC (unchanged prior behaviour)
+  }
   const d = new Date(s);
   return isNaN(d.getTime()) ? null : d;
 }
-// "11:57 AM" or "" when missing/unparseable.
+// "11:57 AM" or "" when missing/unparseable. A bare `time` value (break column)
+// is formatted directly as Pacific wall-clock; a timestamp is converted UTC→PT.
 export function fmtTime(ts) {
+  if (!ts) return '';
+  if (typeof ts === 'string') {
+    const m = BARE_TIME_RE.exec(ts.trim());
+    if (m) {
+      let h = Number(m[1]) % 24;
+      const ampm = h >= 12 ? 'PM' : 'AM';
+      h = h % 12 || 12;
+      return `${h}:${m[2]} ${ampm}`;
+    }
+  }
   const d = toDate(ts);
   return d ? d.toLocaleTimeString('en-US', { timeZone: LA_TZ, hour: 'numeric', minute: '2-digit', hour12: true }) : '';
+}
+// Compact 12-hour clock with no AM/PM for the Breaks summary a reviewer scans,
+// e.g. "11:00–12:00, 2:00–3:00". Accepts a bare `time` value or a timestamp.
+export function fmtBreakTime(v) {
+  const s = fmtTime(v);
+  return s ? s.replace(/\s*[AP]M$/i, '') : '';
 }
 // "Jul 25, 2026, 7:15 AM" (Pacific).
 export function fmtDateTime(ts) {
@@ -76,6 +116,30 @@ export function fmtSpan(startTs, endTs) {
   const a = fmtTime(startTs), b = fmtTime(endTs);
   if (!a && !b) return '—';
   return `${a || '—'} – ${b || '—'}`;
+}
+
+// Scheduled span for a screen row — prefer the timecard's own stored scheduled
+// window, fall back to the schedule_assignment shift window. "7:00 AM – 7:00 PM".
+export function schedSpan(r) {
+  return fmtSpan(r?.tc?.scheduled_start || r?.scheduledStart, r?.tc?.scheduled_end || r?.scheduledEnd);
+}
+// Submitted span for a screen row — the actual clocked window, else the signed
+// shift window the caregiver certified (scheduled_start/end on the card). Returns
+// "—" when there is no timecard.
+export function submittedSpan(r) {
+  const tc = r?.tc;
+  if (!tc) return '—';
+  return fmtSpan(tc.clock_in || tc.scheduled_start, tc.clock_out || tc.scheduled_end);
+}
+// "11:00–12:00, 2:00–3:00" — the up-to-three break pairs on a card (Pacific).
+// "" when no breaks are recorded.
+export function breaksSummary(tc) {
+  if (!tc) return '';
+  const parts = [];
+  [['break1_out', 'break1_in'], ['break2_out', 'break2_in'], ['break3_out', 'break3_in']].forEach(([o, i]) => {
+    if (tc[o] || tc[i]) parts.push(`${fmtBreakTime(tc[o]) || '—'}–${fmtBreakTime(tc[i]) || '—'}`);
+  });
+  return parts.join(', ');
 }
 
 // Convert a Pacific wall-clock (dateISO 'YYYY-MM-DD' + 'HH:MM') to a UTC ISO
@@ -137,18 +201,23 @@ export function computeAttention(tc, breakCount) {
     if (out && (out !== STANDARD_BREAKS[i][0] || back !== STANDARD_BREAKS[i][1])) breakDiff = true;
   }
   const edited = ciEdited || coEdited || breakDiff;
-  const sleep = tc.sleep_disclosure_ok === false;
-  const selfReport = tc.self_report_type || null;
+  const sleep = tc.sleep_disclosure_ok === false || !!tc.sleep_disclosure_reason;
+  const selfReport = tc.self_report_type || tc.self_report_reason || null;
   const adminManual = tc.entry_source === 'admin_manual';
   const dispute = !!tc.dispute_note;
+  // A free-text caregiver note isn't otherwise surfaced by the chips above, but a
+  // reviewer needs to read it before approving — flag it. (dispute / sleep /
+  // self-report notes already trigger their own flags above.)
+  const note = !!tc.caregiver_note;
   const flags = [];
   if (edited) flags.push('edited');
   if (sleep) flags.push('sleep');
   if (selfReport) flags.push('self_report');
   if (adminManual) flags.push('admin_manual');
   if (dispute) flags.push('dispute');
+  if (note) flags.push('note');
   if (!flags.length) return null;
-  return { flags, edited, ciEdited, coEdited, breakDiff, sleep, selfReport, adminManual, dispute };
+  return { flags, edited, ciEdited, coEdited, breakDiff, sleep, selfReport, adminManual, dispute, note };
 }
 
 // Whether the link for a not-submitted shift has expired (valid_until passed
