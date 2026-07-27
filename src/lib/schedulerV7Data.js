@@ -196,6 +196,19 @@ export function laTimestamp(dateISO, hour) {
   return laTimestampFull(Y, M, D, hour, 0, 0);
 }
 
+// The default END of a live-in shift: 06:59 the NEXT calendar day, Pacific.
+// Sacramento shifts are 24-hour live-in — they run 07:00 → 06:59 the following
+// day (23h59m), never 07:00 → 19:00. This is DERIVED FROM THE service_date, not
+// computed as start + a fixed duration: that is precisely what keeps the end
+// correct for a shift that begins at a non-standard hour (an 11:00 start still
+// ends at 06:59 next day, not 23:00). D+1 may overflow the month; laTimestampFull
+// normalises it via Date.UTC and is DST-safe. Single source of truth for the
+// default end — every creation path uses this, never a hardcoded +12h / 19:00.
+export function defaultShiftEnd(dateISO) {
+  const [Y, M, D] = dateISO.split('-').map(Number);
+  return laTimestampFull(Y, M, D + 1, 6, 59, 0);
+}
+
 // Decompose a UTC ISO timestamp into its Los_Angeles wall-clock parts.
 function laPartsOf(iso) {
   const p = new Intl.DateTimeFormat('en-US', {
@@ -221,7 +234,9 @@ export function shiftDateDays(dateISO, days) {
   return dt.getUTCFullYear() + '-' + mm + '-' + dd;
 }
 
-// Create a single manual assignment (07:00–19:00 Pacific). Returns the new row.
+// Create a single manual assignment. Default shift is a 24-hour live-in day:
+// 07:00 → 06:59 the NEXT day, Pacific (end derived from service_date, never
+// start+12h). Returns the new row.
 export async function createAssignment({ facility_id, service_date, slot, staff_id, source_name }) {
   const row = {
     facility_id, service_date, slot,
@@ -229,7 +244,7 @@ export async function createAssignment({ facility_id, service_date, slot, staff_
     source_name: source_name || null,
     source: 'manual', status: 'scheduled', match_confidence: 'manual',
     shift_start: laTimestamp(service_date, 7),
-    shift_end: laTimestamp(service_date, 19),
+    shift_end: defaultShiftEnd(service_date),
   };
   const { data, error } = await supabase.from('schedule_assignment').insert(row).select().single();
   if (error) throw error;
@@ -290,7 +305,7 @@ export async function copyWeek(sourceStartISO, sourceEndISO, targetStartISO, tar
     const slot = freeSlot(r.facility_id, service_date);
     if (!slot) { skipped++; continue; } // no free slot — do not force-fit
     const shift_start = r.shift_start ? shiftTimestampDays(r.shift_start, 7) : laTimestamp(service_date, 7);
-    const shift_end = r.shift_end ? shiftTimestampDays(r.shift_end, 7) : laTimestamp(service_date, 19);
+    const shift_end = r.shift_end ? shiftTimestampDays(r.shift_end, 7) : defaultShiftEnd(service_date);
     toInsert.push({
       facility_id: r.facility_id,
       service_date,

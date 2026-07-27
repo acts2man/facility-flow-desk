@@ -21,7 +21,7 @@ import { getPayRateVisibility } from '@/lib/payRateVisibility';
 // shiftTimestampDays shifts a timestamp N whole days preserving time-of-day
 // across DST; shiftDateDays shifts a YYYY-MM-DD by N days. These are the crux of
 // PR #485's time-faithful "Copy last week" and are reused verbatim here.
-import { laTimestamp, shiftTimestampDays, shiftDateDays } from '@/lib/schedulerV7Data';
+import { laTimestamp, defaultShiftEnd, shiftTimestampDays, shiftDateDays } from '@/lib/schedulerV7Data';
 import { fetchApprovedTimeOff, buildPtoIndex, findPtoConflict, ptoOverrideNote } from '@/lib/timeOffConflicts';
 
 // UI-only "#NN " prefix is stripped for display (CLAUDE.md rule 8).
@@ -290,8 +290,10 @@ export async function getPeriodAssignments(startISO, endISO) {
 // ── Writes (all allowlisted) ────────────────────────────────────────────────
 
 // Create a new assignment in `slot` (caller computes the next free slot).
-// Default shift 07:00–19:00 Pacific unless overridden — satisfies the NOT NULL
-// + shift_end > shift_start constraints.
+// Default shift is a 24-hour live-in day: 07:00 → 06:59 the NEXT day, Pacific,
+// unless the caller passes explicit times (a hand-set custom shift is honored).
+// The end is derived from the service_date via defaultShiftEnd — never start+12h
+// — and satisfies the NOT NULL + shift_end > shift_start constraints.
 export async function createAssignment({ facility_id, service_date, slot, staff_id, source_name, shift_start, shift_end, note }) {
   const payload = pick({
     facility_id,
@@ -302,7 +304,7 @@ export async function createAssignment({ facility_id, service_date, slot, staff_
     source: 'manual',
     status: 'scheduled',
     shift_start: shift_start || laTimestamp(service_date, 7),
-    shift_end: shift_end || laTimestamp(service_date, 19),
+    shift_end: shift_end || defaultShiftEnd(service_date),
     note: note?.trim() ? note.trim() : undefined,
   }, ASSIGNMENT_INSERT_COLS);
   const { data, error } = await supabase.from('schedule_assignment').insert(payload).select().single();
@@ -545,7 +547,7 @@ export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartIS
     const slot = freeSlot(r.facility_id, service_date);
     if (!slot) { skipped++; continue; } // cell full — never force-fit
     const shift_start = r.shift_start ? shiftTimestampDays(r.shift_start, offsetDays) : laTimestamp(service_date, 7);
-    const shift_end = r.shift_end ? shiftTimestampDays(r.shift_end, offsetDays) : laTimestamp(service_date, 19);
+    const shift_end = r.shift_end ? shiftTimestampDays(r.shift_end, offsetDays) : defaultShiftEnd(service_date);
     toInsert.push(pick({
       facility_id: r.facility_id,
       service_date,
