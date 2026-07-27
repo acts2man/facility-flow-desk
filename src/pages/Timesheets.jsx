@@ -18,7 +18,7 @@ import {
   AlertTriangle, Download, Clock, CheckCircle2, XCircle, PenLine,
   Moon, UserPlus, Send, ClipboardCheck, Lock, ShieldAlert, FileWarning,
   ChevronUp, ChevronDown, ChevronsUpDown, RotateCcw, Fingerprint, FileText,
-  MailCheck, Loader2, Ban, FileDown, ExternalLink, Layers,
+  MailCheck, Loader2, Ban, FileDown, ExternalLink, Layers, Eye,
 } from 'lucide-react';
 import * as api from '@/lib/timesheetsData';
 import { rejectTimecard } from '@/lib/timecardReject';
@@ -76,6 +76,7 @@ function AttentionChips({ attention }) {
   if (attention.selfReport) chips.push(['Self-report note', 'bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200']);
   if (attention.adminManual) chips.push(['Office entry', 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300']);
   if (attention.dispute) chips.push(['Dispute', 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300']);
+  if (attention.note) chips.push(['Note', 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300']);
   return (
     <div className="flex flex-wrap gap-1">
       {chips.map(([text, cls]) => (
@@ -819,7 +820,7 @@ function TimesheetDrawer({ row, onClose, onApprove, onReject, onDownloadDaily, d
                       <DrawerRow label="Home">{r.homeName}</DrawerRow>
                       <DrawerRow label="LLC">{r.llcName || '—'}</DrawerRow>
                       <DrawerRow label="Work date">{api.fmtDate(r.workDate)}</DrawerRow>
-                      <DrawerRow label="Scheduled shift">{api.fmtSpan(r.scheduledStart, r.scheduledEnd)}</DrawerRow>
+                      <DrawerRow label="Scheduled shift">{api.schedSpan(r)}</DrawerRow>
                       <DrawerRow label="Link">
                         {r.link
                           ? <span>{r.link.sent_at ? `Sent ${api.fmtDateTime(r.link.sent_at)}` : 'Not sent'}{api.linkExpired(r.link) ? ' · ' : ''}{api.linkExpired(r.link) ? <span className="text-red-600 dark:text-red-400 font-semibold">expired</span> : ''}</span>
@@ -836,9 +837,9 @@ function TimesheetDrawer({ row, onClose, onApprove, onReject, onDownloadDaily, d
                     <DrawerRow label="Home">{r.homeName}</DrawerRow>
                     <DrawerRow label="LLC">{r.llcName || '—'}</DrawerRow>
                     <DrawerRow label="Work date">{api.fmtDate(r.workDate)}</DrawerRow>
-                    <DrawerRow label="Scheduled">{api.fmtSpan(r.scheduledStart, r.scheduledEnd)}</DrawerRow>
+                    <DrawerRow label="Scheduled">{api.schedSpan(r)}</DrawerRow>
                     <DrawerRow label="Actual clock in/out">
-                      {api.fmtSpan(tc.clock_in, tc.clock_out)}
+                      {api.submittedSpan(r)}
                       {r.attention?.edited && <span className="ml-2 text-[11px] text-amber-700 dark:text-amber-400">(edited vs scheduled)</span>}
                     </DrawerRow>
                     <DrawerRow label="Breaks">
@@ -1360,12 +1361,8 @@ function EmptyState({ text }) {
 }
 
 function BreaksCell({ tc }) {
-  if (!tc) return <span className="text-muted-foreground">—</span>;
-  const parts = [];
-  [['break1_out', 'break1_in'], ['break2_out', 'break2_in'], ['break3_out', 'break3_in']].forEach(([o, i]) => {
-    if (tc[o] || tc[i]) parts.push(`${api.fmtTime(tc[o]) || '—'}–${api.fmtTime(tc[i]) || '—'}`);
-  });
-  return parts.length ? <span className="text-xs">{parts.join(', ')}</span> : <span className="text-muted-foreground">—</span>;
+  const s = api.breaksSummary(tc);
+  return s ? <span className="text-xs">{s}</span> : <span className="text-muted-foreground">—</span>;
 }
 
 function SortHead({ label, sortKey, sort, onSort, className }) {
@@ -1416,7 +1413,7 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
             return (
               <TableRow key={r.assignmentId} className={r.attention ? 'bg-amber-50/40 dark:bg-amber-950/10' : ''}>
                 {selectable && <TableCell>{tcId ? <Checkbox checked={selected.has(tcId)} onCheckedChange={() => onToggleRow(tcId)} aria-label="Select row" /> : null}</TableCell>}
-                <TableCell className={`font-medium break-words ${nameToneClass(r)}`}>
+                <TableCell className={`break-words ${r.attention ? 'font-bold' : 'font-medium'} ${nameToneClass(r)}`}>
                   <button
                     type="button"
                     onClick={() => onOpenPreview?.(r)}
@@ -1432,8 +1429,8 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
                 <TableCell className="break-words">{r.homeName}</TableCell>
                 <TableCell className="break-words">{r.llcName || '—'}</TableCell>
                 <TableCell className="whitespace-nowrap">{api.fmtDate(r.workDate)}</TableCell>
-                <TableCell className="whitespace-nowrap text-xs">{api.fmtSpan(r.scheduledStart, r.scheduledEnd)}</TableCell>
-                <TableCell className="whitespace-nowrap text-xs">{r.tc ? api.fmtSpan(r.tc.clock_in, r.tc.clock_out) : <span className="text-muted-foreground">—</span>}</TableCell>
+                <TableCell className="whitespace-nowrap text-xs">{api.schedSpan(r)}</TableCell>
+                <TableCell className="whitespace-nowrap text-xs">{r.tc ? api.submittedSpan(r) : <span className="text-muted-foreground">—</span>}</TableCell>
                 <TableCell><BreaksCell tc={r.tc} /></TableCell>
                 <TableCell><StatusBadge statusKey={r.statusKey} label={r.statusLabel} />
                   {r.signatureName && <div className="text-[10px] text-muted-foreground mt-0.5 flex items-center gap-0.5"><PenLine className="w-2.5 h-2.5" />{r.signatureName}</div>}
@@ -1460,6 +1457,14 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
                 <TableCell className="whitespace-nowrap text-xs">{r.signedAt ? api.fmtDateTime(r.signedAt) : <span className="text-muted-foreground">—</span>}</TableCell>
                 <TableCell className="whitespace-nowrap text-xs">{r.source === 'admin_manual' ? 'Office' : r.source === 'caregiver_self' ? 'Caregiver' : '—'}</TableCell>
                 <TableCell className="text-right whitespace-nowrap">
+                  <Button
+                    size="sm" variant="ghost"
+                    onClick={() => onOpenPreview?.(r)}
+                    title="Preview the full timesheet on screen (no download)"
+                    aria-label={`Preview timesheet for ${r.caregiverName} on ${api.fmtDate(r.workDate)}`}
+                  >
+                    <Eye className="w-4 h-4" />
+                  </Button>
                   {!r.tc && <Button size="sm" variant="outline" onClick={() => onEnter(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter</Button>}
                   {tcId && <>
                     <Button size="sm" variant="ghost" className="text-green-700 dark:text-green-400" onClick={() => onApprove(tcId)}><CheckCircle2 className="w-4 h-4" /></Button>
@@ -1547,12 +1552,13 @@ function AttentionCard({ row, onApprove, onReject, onOpenPreview, onEdit, onDown
           </div>
         </div>
         <div className="mt-2 grid md:grid-cols-2 gap-x-6 gap-y-1 text-xs">
-          <div>Scheduled: <b>{api.fmtSpan(row.scheduledStart, row.scheduledEnd)}</b></div>
-          <div>Submitted: <b>{api.fmtSpan(tc.clock_in, tc.clock_out)}</b></div>
+          <div>Scheduled: <b>{api.schedSpan(row)}</b></div>
+          <div>Submitted: <b>{api.submittedSpan(row)}</b></div>
           {a.sleep && <div className="md:col-span-2 flex items-start gap-1 text-purple-700 dark:text-purple-300"><Moon className="w-3.5 h-3.5 mt-0.5 shrink-0" /><span>Sleep disclosure not OK{tc.sleep_disclosure_reason ? ` — ${tc.sleep_disclosure_reason}` : ''}{tc.sleep_reported_to ? ` (reported to ${tc.sleep_reported_to})` : ''}</span></div>}
           {a.selfReport && <div className="md:col-span-2 flex items-start gap-1"><ShieldAlert className="w-3.5 h-3.5 mt-0.5 shrink-0" /><span className="text-muted-foreground">Internal note — caregiver self-reported: {tc.self_report_type}{tc.expected_arrival ? ` · expected ${api.fmtTime(tc.expected_arrival)}` : ''}{tc.self_report_reason ? ` · ${tc.self_report_reason}` : ''}</span></div>}
           {a.adminManual && <div className="md:col-span-2">Entered by office: <b>{tc.entered_by_llc_name || '—'}</b>{tc.admin_entry_reason ? ` — ${tc.admin_entry_reason}` : ''}</div>}
           {a.dispute && <div className="md:col-span-2 text-red-700 dark:text-red-300">Dispute: {tc.dispute_note}</div>}
+          {tc.caregiver_note && <div className="md:col-span-2 flex items-start gap-1 text-amber-800 dark:text-amber-300"><FileText className="w-3.5 h-3.5 mt-0.5 shrink-0" /><span>Caregiver note: {tc.caregiver_note}</span></div>}
           {row.signatureName && <div className="md:col-span-2 flex items-center gap-1 text-muted-foreground"><PenLine className="w-3 h-3" />Signed by {row.signatureName}{row.signedAt ? ` · ${api.fmtDateTime(row.signedAt)} PT` : ''}</div>}
         </div>
       </CardContent>
