@@ -3,7 +3,14 @@ import { renderLinkEmail } from "../_shared/caregiverEmails.ts";
 
 const CRON_TOKEN = "tsk_9f3c1a7e42b84d6ea05c8bd371fe2946";
 const LEAD_HOURS = 15;
-const GRACE_MIN = 15;
+// How long a timesheet link stays valid AFTER the shift ends. Caregivers routinely
+// submit their hours after a 24-hour live-in shift ends — real submissions have
+// landed 68 minutes and 7 hours late, and the old 15-minute window locked 17 people
+// out entirely. 24 hours covers a full extra day of late submission.
+// MUST agree with public.enforce_timesheet_link_grace() — a BEFORE INSERT trigger on
+// timesheet_link, already live in production, which is the AUTHORITATIVE grace rule.
+// If either the trigger's grace or this constant changes, the other must change too.
+const GRACE_MINUTES_AFTER_SHIFT_END = 24 * 60; // 1440 min = 24 h
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -117,7 +124,9 @@ Deno.serve(async (req) => {
 
     const token = crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "").slice(0, 8);
     const url = `${base}/t/${token}`;
-    const validUntil = new Date(new Date(s.shift_end).getTime() + GRACE_MIN * 60_000).toISOString();
+    // Valid until 24 h after shift end so late submissions (routinely 1–7 h after a
+    // 24-hour live-in shift) still go through; must match enforce_timesheet_link_grace().
+    const validUntil = new Date(new Date(s.shift_end).getTime() + GRACE_MINUTES_AFTER_SHIFT_END * 60_000).toISOString();
 
     const dateLabel = laDate(s.shift_start);
     const shiftLabel = `${laTime(s.shift_start)} \u2013 ${laTime(s.shift_end)}`;
