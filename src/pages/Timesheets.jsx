@@ -52,15 +52,50 @@ function StatusBadge({ statusKey, label }) {
   );
 }
 
-// Colour tone for a caregiver name so submitted/approved shifts read green at a
-// glance. Never the sole signal — the Status column text always carries the
-// meaning; this is a scannability aid layered on top (WCAG-safe).
-//   submitted / approved -> green, needs attention / office entry -> amber,
-//   rejected -> red, not submitted -> default.
+// Tailwind classes per chip tone.
+const CHIP_TONE = {
+  red: 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300',
+  amber: 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300',
+  purple: 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300',
+  slate: 'bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200',
+};
+
+// The single source of truth for attention flags, most-severe first. `get` reads
+// the boolean off a row's attention object; `tone` drives the chip colour; sev 2
+// (red) sorts above sev 1 (amber) in Needs attention. Time-mismatch flags
+// (implausible / hours short / break changed / times changed) sit alongside the
+// existing note-based flags; each renders as its own chip and its own filter with
+// an independent count.
+const ATTENTION_FLAGS = [
+  { key: 'break_implausible', label: 'Break implausible', tone: 'red', sev: 2, get: (a) => a.breakImplausible },
+  { key: 'hours_short', label: 'Hours short', tone: 'red', sev: 2, get: (a) => a.hoursShort },
+  { key: 'dispute', label: 'Dispute', tone: 'red', sev: 2, get: (a) => a.dispute },
+  { key: 'break_changed', label: 'Break changed', tone: 'amber', sev: 1, get: (a) => a.breakChanged },
+  { key: 'times_changed', label: 'Times changed', tone: 'amber', sev: 1, get: (a) => a.timesChanged },
+  { key: 'sleep', label: 'Sleep disclosure', tone: 'purple', sev: 1, get: (a) => a.sleep },
+  { key: 'self_report', label: 'Self-report', tone: 'slate', sev: 1, get: (a) => !!a.selfReport },
+  { key: 'note', label: 'Note', tone: 'amber', sev: 1, get: (a) => a.note },
+  { key: 'admin_manual', label: 'Office entry', tone: 'amber', sev: 1, get: (a) => a.adminManual },
+];
+
+// The flags present on one row's attention object, most-severe first.
+function attentionFlagsFor(a) {
+  return a ? ATTENTION_FLAGS.filter((f) => f.get(a)) : [];
+}
+// 2 when any red flag is present, 1 for amber-only, 0 when nothing needs attention.
+function attentionSeverity(a) {
+  return attentionFlagsFor(a).reduce((m, f) => Math.max(m, f.sev), 0);
+}
+
+// Colour tone for a caregiver name so a reviewer can scan for trouble. Never the
+// sole signal — the Status column text always carries the meaning; this is a
+// scannability aid (WCAG-safe). Red flags (implausible / hours short) win, then
+// amber attention, then the status-based tone.
 function nameToneClass(r) {
   if (!r.tc) return 'text-foreground';
-  if (r.statusKey === 'approved') return 'text-green-700 dark:text-green-400';
+  if (attentionSeverity(r.attention) >= 2) return 'text-red-700 dark:text-red-400';
   if (r.attention) return 'text-amber-700 dark:text-amber-400';
+  if (r.statusKey === 'approved') return 'text-green-700 dark:text-green-400';
   if (r.statusKey === 'submitted') return 'text-green-700 dark:text-green-400';
   if (r.statusKey === 'rejected') return 'text-red-700 dark:text-red-400';
   return 'text-foreground';
@@ -69,21 +104,23 @@ function nameToneClass(r) {
 // Compact chips summarising why a row needs attention. Never labels the official
 // row as "late" — self-reports are surfaced as an internal note only.
 function AttentionChips({ attention }) {
-  if (!attention) return null;
-  const chips = [];
-  if (attention.edited) chips.push(['Edited vs scheduled', 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300']);
-  if (attention.sleep) chips.push(['Sleep disclosure', 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300']);
-  if (attention.selfReport) chips.push(['Self-report note', 'bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200']);
-  if (attention.adminManual) chips.push(['Office entry', 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300']);
-  if (attention.dispute) chips.push(['Dispute', 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300']);
-  if (attention.note) chips.push(['Note', 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300']);
+  const flags = attentionFlagsFor(attention);
+  if (!flags.length) return null;
   return (
     <div className="flex flex-wrap gap-1">
-      {chips.map(([text, cls]) => (
-        <span key={text} className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${cls}`}>{text}</span>
+      {flags.map((f) => (
+        <span key={f.key} className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${CHIP_TONE[f.tone]}`}>{f.label}</span>
       ))}
     </div>
   );
+}
+
+// "1h 30m" / "45m" from a minute count — the wall-clock span helpers a reviewer reads.
+function fmtDuration(min) {
+  if (min == null) return '—';
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return h ? `${h}h${m ? ` ${m}m` : ''}` : `${m}m`;
 }
 
 function Tile({ icon: Icon, label, value, tone }) {
@@ -1089,6 +1126,31 @@ export default function Timesheets() {
   const attentionRows = useMemo(() => filtered.filter(r => r.attention), [filtered]);
   const missingRows = useMemo(() => filtered.filter(r => !r.tc), [filtered]);
 
+  // Needs-attention flag filter (chip bar) + red-above-amber ordering.
+  const [attnFilters, setAttnFilters] = useState(() => new Set());
+  useEffect(() => { setAttnFilters(new Set()); }, [periodId]);
+  const toggleAttnFilter = (key) => setAttnFilters(prev => {
+    const n = new Set(prev); if (n.has(key)) n.delete(key); else n.add(key); return n;
+  });
+  // Per-flag counts across the current attention set (drives the chip badges).
+  const attentionCounts = useMemo(() => {
+    const m = {};
+    attentionRows.forEach(r => attentionFlagsFor(r.attention).forEach(f => { m[f.key] = (m[f.key] || 0) + 1; }));
+    return m;
+  }, [attentionRows]);
+  // Red (severity 2) first, then amber, then newest work_date, then name.
+  const attentionSorted = useMemo(() => [...attentionRows].sort((a, b) => {
+    const sa = attentionSeverity(a.attention), sb = attentionSeverity(b.attention);
+    if (sa !== sb) return sb - sa;
+    if (a.workDate !== b.workDate) return a.workDate < b.workDate ? 1 : -1;
+    return (a.caregiverName || '').localeCompare(b.caregiverName || '');
+  }), [attentionRows]);
+  // When one or more chips are active, show only rows carrying one of those flags.
+  const attentionShown = useMemo(() => (
+    attnFilters.size === 0 ? attentionSorted
+      : attentionSorted.filter(r => attentionFlagsFor(r.attention).some(f => attnFilters.has(f.key)))
+  ), [attentionSorted, attnFilters]);
+
   const refetch = () => qc.invalidateQueries({ queryKey: ['timesheets_period'] });
 
   const approvableId = (r) => (r.tc && (r.statusKey === 'submitted' || r.statusKey === 'admin_manual') ? r.tc.id : null);
@@ -1279,9 +1341,36 @@ export default function Timesheets() {
           {attentionRows.length === 0 ? (
             <EmptyState text="Nothing needs attention in this view." />
           ) : (
-            <div className="space-y-2">
-              {attentionRows.map(r => <AttentionCard key={r.assignmentId} row={r} onApprove={id => doStatus(id, 'approved')} onReject={openRejectFor} onOpenPreview={setPreviewRow} onEdit={setEditRow} onDownloadDaily={downloadDaily} dlDaily={dlDaily} canDoubleShift={canDoubleShift} onDoubleShift={setDsRow} />)}
-            </div>
+            <>
+              {/* Filter chips — one per flag present, with its own count. Click to
+                  narrow the list to that flag; red flags first. */}
+              <div className="flex flex-wrap items-center gap-1.5 mb-3">
+                {ATTENTION_FLAGS.filter(f => attentionCounts[f.key]).map(f => {
+                  const active = attnFilters.has(f.key);
+                  return (
+                    <button
+                      key={f.key} type="button" onClick={() => toggleAttnFilter(f.key)}
+                      aria-pressed={active}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold ${CHIP_TONE[f.tone]} ${active ? 'ring-2 ring-offset-1 ring-current' : 'opacity-80 hover:opacity-100'}`}
+                    >
+                      {f.label} <span className="tabular-nums">{attentionCounts[f.key]}</span>
+                    </button>
+                  );
+                })}
+                {attnFilters.size > 0 && (
+                  <Button size="sm" variant="ghost" onClick={() => setAttnFilters(new Set())}>
+                    <RotateCcw className="w-3.5 h-3.5 mr-1" />Clear
+                  </Button>
+                )}
+              </div>
+              {attentionShown.length === 0 ? (
+                <EmptyState text="No rows match the selected flags." />
+              ) : (
+                <div className="space-y-2">
+                  {attentionShown.map(r => <AttentionCard key={r.assignmentId} row={r} onApprove={id => doStatus(id, 'approved')} onReject={openRejectFor} onOpenPreview={setPreviewRow} onEdit={setEditRow} onDownloadDaily={downloadDaily} dlDaily={dlDaily} canDoubleShift={canDoubleShift} onDoubleShift={setDsRow} />)}
+                </div>
+              )}
+            </>
           )}
         </TabsContent>
 
@@ -1411,7 +1500,7 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
           {rows.map(r => {
             const tcId = r.tc && (r.statusKey === 'submitted' || r.statusKey === 'admin_manual') ? r.tc.id : null;
             return (
-              <TableRow key={r.assignmentId} className={r.attention ? 'bg-amber-50/40 dark:bg-amber-950/10' : ''}>
+              <TableRow key={r.assignmentId} className={attentionSeverity(r.attention) >= 2 ? 'bg-red-50/50 dark:bg-red-950/15' : r.attention ? 'bg-amber-50/40 dark:bg-amber-950/10' : ''}>
                 {selectable && <TableCell>{tcId ? <Checkbox checked={selected.has(tcId)} onCheckedChange={() => onToggleRow(tcId)} aria-label="Select row" /> : null}</TableCell>}
                 <TableCell className={`break-words ${r.attention ? 'font-bold' : 'font-medium'} ${nameToneClass(r)}`}>
                   <button
@@ -1553,7 +1642,32 @@ function AttentionCard({ row, onApprove, onReject, onOpenPreview, onEdit, onDown
         </div>
         <div className="mt-2 grid md:grid-cols-2 gap-x-6 gap-y-1 text-xs">
           <div>Scheduled: <b>{api.schedSpan(row)}</b></div>
-          <div>Submitted: <b>{api.submittedSpan(row)}</b></div>
+          <div>
+            Submitted: <b>{api.submittedSpan(row)}</b>
+            {a.hoursShort && <span className="ml-2 font-semibold text-red-700 dark:text-red-400">— only {fmtDuration(a.submittedSpanMin)} of {fmtDuration(a.schedSpanMin)} scheduled</span>}
+            {a.timesChanged && !a.hoursShort && <span className="ml-2 text-amber-700 dark:text-amber-400">(changed vs scheduled)</span>}
+          </div>
+          {/* Assigned vs submitted breaks, side by side — only the breaks that
+              changed or are implausible, so the reviewer sees the difference
+              without opening anything. Red = implausible, amber = changed. */}
+          {a.breakRows?.some(br => br.changed || br.implausible) && (
+            <div className="md:col-span-2 mt-0.5">
+              <div className="text-[11px] font-semibold text-muted-foreground">Breaks — assigned → submitted</div>
+              <div className="mt-0.5 space-y-0.5">
+                {a.breakRows.filter(br => br.changed || br.implausible).map(br => (
+                  <div key={br.n} className={`flex flex-wrap items-center gap-x-2 ${br.implausible ? 'text-red-700 dark:text-red-400' : 'text-amber-800 dark:text-amber-300'}`}>
+                    <span className="font-medium">Break {br.n}:</span>
+                    <span className="text-muted-foreground">{br.assigned || '—'}</span>
+                    <span aria-hidden="true">→</span>
+                    <span className="font-semibold">{br.submitted || '—'}</span>
+                    {br.implausible
+                      ? <span className="inline-flex items-center gap-0.5 font-semibold"><AlertTriangle className="w-3 h-3" />{br.reason}</span>
+                      : <span>(changed)</span>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           {a.sleep && <div className="md:col-span-2 flex items-start gap-1 text-purple-700 dark:text-purple-300"><Moon className="w-3.5 h-3.5 mt-0.5 shrink-0" /><span>Sleep disclosure not OK{tc.sleep_disclosure_reason ? ` — ${tc.sleep_disclosure_reason}` : ''}{tc.sleep_reported_to ? ` (reported to ${tc.sleep_reported_to})` : ''}</span></div>}
           {a.selfReport && <div className="md:col-span-2 flex items-start gap-1"><ShieldAlert className="w-3.5 h-3.5 mt-0.5 shrink-0" /><span className="text-muted-foreground">Internal note — caregiver self-reported: {tc.self_report_type}{tc.expected_arrival ? ` · expected ${api.fmtTime(tc.expected_arrival)}` : ''}{tc.self_report_reason ? ` · ${tc.self_report_reason}` : ''}</span></div>}
           {a.adminManual && <div className="md:col-span-2">Entered by office: <b>{tc.entered_by_llc_name || '—'}</b>{tc.admin_entry_reason ? ` — ${tc.admin_entry_reason}` : ''}</div>}

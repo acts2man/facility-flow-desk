@@ -87,6 +87,36 @@ export function fmtBreakTime(v) {
   const s = fmtTime(v);
   return s ? s.replace(/\s*[AP]M$/i, '') : '';
 }
+// 24h "HH:MM" wall-clock from EITHER a bare Postgres `time` ("09:00:00") or a
+// timestamp (converted to Pacific). null when missing/unparseable. This is the
+// comparison currency for time-mismatch detection — laHHMM alone can't read the
+// bare `time` break columns.
+export function wall24(v) {
+  if (!v) return null;
+  if (typeof v === 'string') {
+    const m = BARE_TIME_RE.exec(v.trim());
+    if (m) return `${String(Number(m[1]) % 24).padStart(2, '0')}:${m[2]}`;
+  }
+  return laHHMM(v);
+}
+// Minutes since midnight (Pacific wall-clock) for a bare time or a timestamp.
+function wallMinutes(v) {
+  const s = wall24(v);
+  if (!s) return null;
+  const [h, m] = s.split(':').map(Number);
+  return h * 60 + m;
+}
+// Wall-clock span in minutes between two timestamps, rolling past midnight when
+// the end is at/before the start (the 07:00 -> next-day 06:59 overnight shift).
+// Deliberately wall-clock ONLY: a card whose clock_out is stamped on the wrong
+// calendar day still reads as the intended shift length, which is what a
+// reviewer means by "a 90-minute day".
+export function wallSpanMinutes(startTs, endTs) {
+  const a = wallMinutes(startTs);
+  const b = wallMinutes(endTs);
+  if (a == null || b == null) return null;
+  return (b <= a ? b + 1440 : b) - a;
+}
 // "Jul 25, 2026, 7:15 AM" (Pacific).
 export function fmtDateTime(ts) {
   const d = toDate(ts);
@@ -188,36 +218,150 @@ export function deriveStatus(tc) {
 
 const BREAK_COLS = [['break1_out', 'break1_in'], ['break2_out', 'break2_in'], ['break3_out', 'break3_in']];
 
+// A submitted break must last at least this long and no longer than this to be
+// plausible; outside the band (or ending before it starts, or outside the shift)
+// is a red flag a reviewer must see before approving.
+const MIN_BREAK_MINUTES = 30;
+const MAX_BREAK_MINUTES = 180;
+
+// Compact a list of [out,in] pairs to the non-empty ones, keeping the raw value
+// (for display) and a 24h "HH:MM" (for comparison). Mirrors how the caregiver
+// portal prefills assigned breaks, so an unchanged submission lines up
+// position-for-position with the assignment.
+function compactBreakPairs(pairs) {
+  return pairs
+    .map(([rawOut, rawIn]) => ({ rawOut, rawIn, out: wall24(rawOut), in: wall24(rawIn) }))
+    .filter((b) => b.out || b.in);
+}
+
 // Detects the "needs attention" conditions for a submitted/entered card.
-export function computeAttention(tc, breakCount) {
+//
+// Time-mismatch flags compare the card to ITS OWN schedule_assignment (never a
+// constant): the portal prefills each caregiver's assigned staggered breaks +
+// shift window, so a caregiver who changes nothing submits values that match the
+// assignment exactly. Four flags result —
+//   timesChanged / breakChanged   → amber (differs from what was assigned)
+//   breakImplausible / hoursShort → red   (nonsensical, or a fraction of the shift)
+// alongside the unchanged note-based flags (sleep / self-report / office / dispute
+// / note). `assignment` is the schedule_assignment row (shift_start/end,
+// break_N_start/end); when absent (e.g. an unmatched staff-history card) the
+// assignment-relative "changed" checks are skipped, but intrinsic implausibility
+// is still detected.
+export function computeAttention(tc, assignment) {
   if (!tc) return null;
-  const ciEdited = !!(tc.clock_in && tc.scheduled_start && laHHMM(tc.clock_in) !== laHHMM(tc.scheduled_start));
-  const coEdited = !!(tc.clock_out && tc.scheduled_end && laHHMM(tc.clock_out) !== laHHMM(tc.scheduled_end));
-  let breakDiff = false;
-  const n = Math.min(breakCount || 0, STANDARD_BREAKS.length);
-  for (let i = 0; i < n; i++) {
-    const out = laHHMM(tc[BREAK_COLS[i][0]]);
-    const back = laHHMM(tc[BREAK_COLS[i][1]]);
-    if (out && (out !== STANDARD_BREAKS[i][0] || back !== STANDARD_BREAKS[i][1])) breakDiff = true;
+  const asg = assignment || {};
+  const haveAsg = !!assignment;
+
+  // ── breaks: submitted vs assigned, position for position ──
+  const assignedBreaks = compactBreakPairs([
+    [asg.break_1_start, asg.break_1_end],
+    [asg.break_2_start, asg.break_2_end],
+    [asg.break_3_start, asg.break_3_end],
+  ]);
+  const submittedBreaks = compactBreakPairs([
+    [tc.break1_out, tc.break1_in],
+    [tc.break2_out, tc.break2_in],
+    [tc.break3_out, tc.break3_in],
+  ]);
+
+  // Shift window (the signed scheduled window; fall back to the assignment's), as
+  // wall minutes with the end rolled past midnight for an overnight shift.
+  const winStart = wallMinutes(tc.scheduled_start || asg.shift_start);
+  let winEnd = wallMinutes(tc.scheduled_end || asg.shift_end);
+  if (winStart != null && winEnd != null && winEnd <= winStart) winEnd += 1440;
+
+  let breakChanged = false;
+  let breakImplausible = false;
+  const breakRows = [];
+  const nb = Math.max(assignedBreaks.length, submittedBreaks.length);
+  for (let i = 0; i < nb; i++) {
+    const a = assignedBreaks[i] || null;
+    const s = submittedBreaks[i] || null;
+    let changed = false;
+    let implausible = false;
+    const reasons = [];
+    if (haveAsg) {
+      if ((a && !s) || (!a && s)) changed = true;
+      else if (a && s && (a.out !== s.out || a.in !== s.in)) changed = true;
+    }
+    if (s) {
+      const so = wallMinutes(s.rawOut);
+      const si = wallMinutes(s.rawIn);
+      if (so == null || si == null) { implausible = true; reasons.push('incomplete break'); }
+      else if (si < so) { implausible = true; reasons.push('ends before it starts'); }
+      else {
+        const dur = si - so;
+        if (dur < MIN_BREAK_MINUTES) { implausible = true; reasons.push(`only ${dur} min long`); }
+        else if (dur > MAX_BREAK_MINUTES) { implausible = true; reasons.push(`${(dur / 60).toFixed(1)} h long`); }
+        if (winStart != null && winEnd != null) {
+          let bo = so;
+          let bi = si;
+          if (bo < winStart) { bo += 1440; bi += 1440; }
+          if (bo < winStart || bi > winEnd) { implausible = true; reasons.push('outside the shift'); }
+        }
+      }
+    }
+    if (changed) breakChanged = true;
+    if (implausible) breakImplausible = true;
+    breakRows.push({
+      n: i + 1,
+      assigned: a ? `${fmtTime(a.rawOut)}–${fmtTime(a.rawIn)}` : null,
+      submitted: s ? `${fmtTime(s.rawOut)}–${fmtTime(s.rawIn)}` : null,
+      changed,
+      implausible,
+      reason: reasons.join('; '),
+    });
   }
-  const edited = ciEdited || coEdited || breakDiff;
+
+  // ── clock times: submitted vs the signed scheduled window ──
+  const timesChanged = !!(
+    (tc.clock_in && tc.scheduled_start && wall24(tc.clock_in) !== wall24(tc.scheduled_start)) ||
+    (tc.clock_out && tc.scheduled_end && wall24(tc.clock_out) !== wall24(tc.scheduled_end))
+  );
+  const schedSpanMin = wallSpanMinutes(tc.scheduled_start || asg.shift_start, tc.scheduled_end || asg.shift_end);
+  const submittedSpanMin = wallSpanMinutes(tc.clock_in, tc.clock_out);
+  const hoursShort = !!(schedSpanMin && submittedSpanMin != null && submittedSpanMin < 0.5 * schedSpanMin);
+
+  // ── note-based flags (unchanged behaviour) ──
   const sleep = tc.sleep_disclosure_ok === false || !!tc.sleep_disclosure_reason;
   const selfReport = tc.self_report_type || tc.self_report_reason || null;
   const adminManual = tc.entry_source === 'admin_manual';
   const dispute = !!tc.dispute_note;
-  // A free-text caregiver note isn't otherwise surfaced by the chips above, but a
-  // reviewer needs to read it before approving — flag it. (dispute / sleep /
-  // self-report notes already trigger their own flags above.)
+  // A free-text caregiver note isn't otherwise surfaced by the flags above, but a
+  // reviewer needs to read it before approving — flag it.
   const note = !!tc.caregiver_note;
+
   const flags = [];
-  if (edited) flags.push('edited');
+  if (breakImplausible) flags.push('break_implausible');
+  if (hoursShort) flags.push('hours_short');
+  if (breakChanged) flags.push('break_changed');
+  if (timesChanged) flags.push('times_changed');
   if (sleep) flags.push('sleep');
-  if (selfReport) flags.push('self_report');
-  if (adminManual) flags.push('admin_manual');
   if (dispute) flags.push('dispute');
+  if (selfReport) flags.push('self_report');
   if (note) flags.push('note');
+  if (adminManual) flags.push('admin_manual');
   if (!flags.length) return null;
-  return { flags, edited, ciEdited, coEdited, breakDiff, sleep, selfReport, adminManual, dispute, note };
+
+  return {
+    flags,
+    // time-mismatch (new)
+    timesChanged,
+    breakChanged,
+    breakImplausible,
+    hoursShort,
+    breakRows,
+    schedSpanMin,
+    submittedSpanMin,
+    // legacy alias still read by the drawer's "(edited vs scheduled)" hint
+    edited: timesChanged || breakChanged,
+    // note-based (unchanged)
+    sleep,
+    selfReport,
+    adminManual,
+    dispute,
+    note,
+  };
 }
 
 // Whether the link for a not-submitted shift has expired (valid_until passed
@@ -319,7 +463,7 @@ export async function loadPeriod(periodStart, periodEnd) {
       link: linkByAssignment[shift.id] || null,
       statusKey: status.key,
       statusLabel: status.label,
-      attention: computeAttention(tc, breakCount),
+      attention: computeAttention(tc, shift),
       signatureName: tc?.signature_name || null,
       signedAt: tc?.signed_at || null,
       source: tc ? tc.entry_source : null,
@@ -402,7 +546,7 @@ export async function loadStaffTimecards(staffId, limit = 100) {
       link: null,
       statusKey: status.key,
       statusLabel: status.label,
-      attention: computeAttention(tc, breakCount),
+      attention: computeAttention(tc, asg),
       signatureName: tc?.signature_name || null,
       signedAt: tc?.signed_at || null,
       source: tc ? tc.entry_source : null,
