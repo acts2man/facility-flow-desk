@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { detectIssues, topSeverity, issueSort, cellKey, ISSUE_TYPES } from '@/lib/schedulingIssues';
+import { detectIssues, topSeverity, issueSort, cellKey, ISSUE_TYPES, evaluateShiftHours } from '@/lib/schedulingIssues';
 
 // Small builders so each test reads as data, not plumbing.
 const day = (iso) => ({ iso });
@@ -190,7 +190,7 @@ describe('helpers', () => {
   });
 
   it('every ISSUE_TYPES entry has a known severity', () => {
-    for (const t of Object.values(ISSUE_TYPES)) expect(['blocking', 'payroll', 'coverage', 'advisory', 'info']).toContain(t.severity);
+    for (const t of Object.values(ISSUE_TYPES)) expect(['blocking', 'payroll', 'nonstandard', 'coverage', 'advisory', 'info']).toContain(t.severity);
   });
 });
 
@@ -265,5 +265,109 @@ describe('count semantics match the live board definitions', () => {
     const { issues } = detectIssues({ assignments, staffById, facById: FAC, homes: HOMES, days, staffWithPayRate: new Set(['s1', 's2']) });
     expect(issues.filter((i) => i.type === 'double_booked')).toHaveLength(2);
     expect(issues.filter((i) => i.type === 'inactive_scheduled')).toHaveLength(3);
+  });
+});
+
+// ── NON-STANDARD HOURS ──────────────────────────────────────────────────────
+// The standard live-in shift is 07:00 Pacific → 06:59 Pacific the next day.
+// These July dates are PDT (UTC-7), so the authentic instants are:
+//   07:00 PDT = 14:00Z   ·   06:59-next-day PDT = 13:59Z next day
+//   11:00 PDT = 18:00Z   ·   09:00 PDT (same day) = 16:00Z
+const STD_START = '2026-07-30T14:00:00Z';       // 07:00 PDT on 2026-07-30
+const STD_END = '2026-07-31T13:59:00Z';         // 06:59 PDT on 2026-07-31 (next day)
+const LATE_START = '2026-07-30T18:00:00Z';      // 11:00 PDT on 2026-07-30
+const EARLY_END = '2026-07-30T16:00:00Z';       // 09:00 PDT on 2026-07-30 (same day)
+const std = (extra = {}) => ({ shift_start: STD_START, shift_end: STD_END, ...extra });
+
+describe('evaluateShiftHours (pure per-shift rule)', () => {
+  it('returns null for a standard 07:00 → 06:59-next-day live-in shift', () => {
+    expect(evaluateShiftHours({ service_date: '2026-07-30', shift_start: STD_START, shift_end: STD_END })).toBeNull();
+  });
+
+  it('flags a late (11:00 AM) start and reads the actual time', () => {
+    const nh = evaluateShiftHours({ service_date: '2026-07-30', shift_start: LATE_START, shift_end: STD_END });
+    expect(nh).not.toBeNull();
+    expect(nh.startOff).toBe(true);
+    expect(nh.endOff).toBe(false);
+    expect(nh.chipLabel).toBe('11:00 AM start');
+    expect(nh.timesLabel).toMatch(/^11:00 AM – 6:59 AM \(next day\)$/);
+    expect(nh.coverageGap).toBe('home uncovered 7:00 AM–11:00 AM');
+  });
+
+  it('flags an early end (a 07:00–09:00 two-hour cover), distinct from a late start', () => {
+    const nh = evaluateShiftHours({ service_date: '2026-07-30', shift_start: STD_START, shift_end: EARLY_END });
+    expect(nh).not.toBeNull();
+    expect(nh.startOff).toBe(false);
+    expect(nh.endOff).toBe(true);
+    expect(nh.chipLabel).toBe('ends 9:00 AM');
+  });
+
+  it('never flags an intentional split row (it carries its own badge)', () => {
+    expect(evaluateShiftHours({ service_date: '2026-07-30', shift_start: LATE_START, shift_end: STD_END, split_group_id: 'g1' })).toBeNull();
+  });
+
+  it('does not judge a row missing an instant (no false flag)', () => {
+    expect(evaluateShiftHours({ service_date: '2026-07-30', shift_start: null, shift_end: STD_END })).toBeNull();
+    expect(evaluateShiftHours({ service_date: '2026-07-30', shift_start: LATE_START, shift_end: null })).toBeNull();
+  });
+});
+
+describe('detectIssues — non-standard hours', () => {
+  const HDAY = [{ iso: '2026-07-30' }];
+  const staffOne = { s1: { id: 's1', name: 'Torika Cowa', status: 'active', email: 't@x.com' } };
+
+  it('flags the 11:00 AM start: issue, cell entry, red severity, needs-attention count', () => {
+    const assignments = [asg('f1', '2026-07-30', 's1', std({ shift_start: LATE_START }))];
+    const { issues, cellIssues, summary } = detectIssues({
+      assignments, staffById: staffOne, facById: FAC, homes: HOMES, days: HDAY, staffWithPayRate: new Set(['s1']),
+    });
+    const ns = issues.filter((i) => i.type === 'non_standard_hours');
+    expect(ns).toHaveLength(1);
+    expect(ns[0].severity).toBe('nonstandard');
+    expect(ns[0].title).toBe('Torika Cowa');
+    expect(ns[0].detail).toMatch(/11:00 AM/);
+    const entry = cellIssues.get(cellKey('f1', '2026-07-30')).find((e) => e.type === 'non_standard_hours');
+    expect(entry).toBeTruthy();
+    expect(entry.message).toMatch(/uncovered 7:00 AM–11:00 AM/);
+    // It counts as a real problem (the "Issues" tile), not a coverage gap or split.
+    expect(summary.issuesCount).toBeGreaterThanOrEqual(1);
+  });
+
+  it('does NOT flag a full 14-day period of standard shifts (only exceptions surface)', () => {
+    const days = range('2026-07-11', 14);
+    const assignments = days.map((d, i) =>
+      asg('f1', d.iso, 's1', {
+        shift_start: `${d.iso}T14:00:00Z`,      // 07:00 PDT
+        shift_end: `${range(d.iso, 2)[1].iso}T13:59:00Z`, // 06:59 PDT next day
+        slot: 1, id: `std${i}`,
+      }),
+    );
+    const { issues } = detectIssues({
+      assignments, staffById: staffOne, facById: FAC, homes: [HOMES[0]], days, staffWithPayRate: new Set(['s1']),
+    });
+    expect(issues.filter((i) => i.type === 'non_standard_hours')).toHaveLength(0);
+  });
+
+  it('needs-attention count rises by exactly the number of non-standard shifts', () => {
+    const days = range('2026-07-30', 3);
+    const assignments = [
+      asg('f1', '2026-07-30', 's1', { shift_start: LATE_START, shift_end: STD_END, slot: 1 }),            // non-standard
+      asg('f1', '2026-07-31', 's1', { shift_start: '2026-07-31T14:00:00Z', shift_end: '2026-08-01T13:59:00Z', slot: 1 }), // standard
+      asg('f2', '2026-07-30', 's1', { shift_start: STD_START, shift_end: EARLY_END, slot: 1 }),           // non-standard (early end)
+    ];
+    const { issues } = detectIssues({
+      assignments, staffById: staffOne, facById: FAC, homes: HOMES, days, staffWithPayRate: new Set(['s1']),
+    });
+    expect(issues.filter((i) => i.type === 'non_standard_hours')).toHaveLength(2);
+  });
+
+  it('flags an unlinked (spreadsheet-name) non-standard row too', () => {
+    const assignments = [asg('f1', '2026-07-30', null, std({ shift_start: LATE_START, source_name: 'Walk-in Aide' }))];
+    const { issues } = detectIssues({
+      assignments, staffById: {}, facById: FAC, homes: HOMES, days: HDAY, staffWithPayRate: new Set(),
+    });
+    const ns = issues.filter((i) => i.type === 'non_standard_hours');
+    expect(ns).toHaveLength(1);
+    expect(ns[0].title).toBe('Walk-in Aide');
   });
 });

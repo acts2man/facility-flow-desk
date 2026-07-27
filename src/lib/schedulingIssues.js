@@ -34,13 +34,20 @@
 export const SEVERITY = {
   blocking: { rank: 0, key: 'blocking', label: 'Blocking', tone: 'red' },
   payroll: { rank: 1, key: 'payroll', label: 'Payroll', tone: 'amber' },
-  coverage: { rank: 2, key: 'coverage', label: 'Coverage', tone: 'blue' },
-  advisory: { rank: 3, key: 'advisory', label: 'Advisory', tone: 'slate' },
+  // A non-standard shift (late start / early end) is COVERAGE RISK: the home is
+  // partly unstaffed for the off-standard window. Weighted just above a plain
+  // coverage gap — it IS partial uncoverage — but shown in RED, because unlike a
+  // fully-empty cell you have to READ the actual hours to see the exposure, so it
+  // must not read as a soft/blue note. Never a "blocking" tier: non-standard
+  // shifts are legitimate and are never prevented, only surfaced.
+  nonstandard: { rank: 2, key: 'nonstandard', label: 'Coverage risk', tone: 'red' },
+  coverage: { rank: 3, key: 'coverage', label: 'Coverage', tone: 'blue' },
+  advisory: { rank: 4, key: 'advisory', label: 'Advisory', tone: 'slate' },
   // Informational, NOT a problem. A split shift is normal operations (a caregiver
   // covers two homes in one day); it is surfaced so the board reads it as
   // intentional — never as an error. Ranked last so a real issue on the same cell
   // always wins the severity dot. Tone is purple (BUILD 3 — the sole tile colour).
-  info: { rank: 4, key: 'info', label: 'Info', tone: 'purple' },
+  info: { rank: 5, key: 'info', label: 'Info', tone: 'purple' },
 };
 
 // One entry per issue type: its severity, a short label and the grouping order
@@ -50,12 +57,17 @@ export const ISSUE_TYPES = {
   inactive_scheduled: { type: 'inactive_scheduled', severity: 'blocking', label: 'Inactive staff scheduled', order: 1 },
   no_pay_rate: { type: 'no_pay_rate', severity: 'payroll', label: 'No pay rate', order: 2 },
   no_email: { type: 'no_email', severity: 'payroll', label: 'No email', order: 3 },
-  uncovered: { type: 'uncovered', severity: 'coverage', label: 'Uncovered shift', order: 4 },
-  long_stretch: { type: 'long_stretch', severity: 'advisory', label: 'Long stretch', order: 5 },
+  // A shift whose start ≠ 07:00 local OR whose end ≠ 06:59 the next day. Distinct
+  // from — and never folded into — a short/uncovered shift: an 11:00 start and a
+  // 07:00–09:00 two-hour cover are BOTH non-standard and both must surface. Red,
+  // coverage-weight; ordered right before the plain uncovered gap.
+  non_standard_hours: { type: 'non_standard_hours', severity: 'nonstandard', label: 'Non-standard hours', order: 4 },
+  uncovered: { type: 'uncovered', severity: 'coverage', label: 'Uncovered shift', order: 5 },
+  long_stretch: { type: 'long_stretch', severity: 'advisory', label: 'Long stretch', order: 6 },
   // Intentional split day (BUILD 2). Same person, two homes, one date, explicitly
   // marked as a split — it does NOT count as a double-booking and carries its own
   // purple badge so the board shows it is deliberate.
-  split_shift: { type: 'split_shift', severity: 'info', label: 'Split shift', order: 6 },
+  split_shift: { type: 'split_shift', severity: 'info', label: 'Split shift', order: 7 },
 };
 
 // A tooltip/explanation string per issue type (BUILD 6). Shown on hover so the
@@ -65,6 +77,7 @@ export const ISSUE_EXPLAIN = {
   inactive_scheduled: 'A caregiver whose directory record is inactive is still on the schedule.',
   no_pay_rate: 'No pay rate on file for this caregiver — they would be paid nothing.',
   no_email: 'No email on file — this caregiver can’t be sent a timesheet link.',
+  non_standard_hours: 'Shift starts after 7:00 AM or ends before 6:59 AM the next day — the home is partly unstaffed. Live-in shifts run 7:00 AM to 6:59 AM the following day.',
   uncovered: 'A care home has no caregiver scheduled on this day.',
   long_stretch: 'Scheduled 14 or more days in a row without a day off.',
   split_shift: 'Intentional split day — the caregiver starts at their pay home, then covers a second home. Paid one daily rate by the home where their day started.',
@@ -91,6 +104,101 @@ function fmtDate(iso) {
 const uniq = (arr) => Array.from(new Set(arr));
 const hasEmail = (staff) => !!(staff && staff.email && String(staff.email).trim());
 const isInactive = (staff) => !!(staff && staff.status && staff.status !== 'active');
+
+// ── Non-standard-hours support ──────────────────────────────────────────────
+// shift_start / shift_end are stored as instants (UTC ISO). The STANDARD live-in
+// shift is 07:00 Pacific on service_date → 06:59 Pacific the NEXT calendar day
+// (see laTimestamp / defaultShiftEnd in schedulerV7Data.js). Detection compares
+// each row's real instants, decoded to Pacific wall-clock, against that.
+
+// A YYYY-MM-DD shifted N whole days (UTC calendar math → DST-safe).
+function addDaysISO(iso, n) {
+  const [Y, M, D] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(Y, M - 1, D + n));
+  const mm = `${dt.getUTCMonth() + 1}`.padStart(2, '0');
+  const dd = `${dt.getUTCDate()}`.padStart(2, '0');
+  return `${dt.getUTCFullYear()}-${mm}-${dd}`;
+}
+
+// Decode an instant into its America/Los_Angeles wall-clock parts. A bare
+// timestamp (no Z / offset) is read as UTC — the same normalisation the rest of
+// the board uses. Returns null when the value is missing or unparseable. The
+// formatter is built once (module scope) — evaluateShiftHours runs per grid chip,
+// so re-constructing an Intl.DateTimeFormat on every call would be wasteful.
+const LA_PARTS_FMT = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Los_Angeles', hour12: false,
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+});
+function laPartsOf(ts) {
+  if (!ts) return null;
+  const s = String(ts);
+  const norm = /[Zz]$|[+-]\d\d:?\d\d$/.test(s) ? s : `${s}Z`;
+  const d = new Date(norm);
+  if (isNaN(d.getTime())) return null;
+  const p = LA_PARTS_FMT.formatToParts(d).reduce((a, x) => { a[x.type] = x.value; return a; }, {});
+  return { Y: +p.year, M: +p.month, D: +p.day, h: (+p.hour) % 24, m: +p.minute };
+}
+const partsISO = (p) => `${p.Y}-${`${p.M}`.padStart(2, '0')}-${`${p.D}`.padStart(2, '0')}`;
+// A wall-clock hour/minute as compact 12-hour "11:00 AM".
+function fmt12(h, m) {
+  const ampm = h < 12 ? 'AM' : 'PM';
+  let hh = h % 12; if (hh === 0) hh = 12;
+  return `${hh}:${`${m}`.padStart(2, '0')} ${ampm}`;
+}
+
+/**
+ * Decide whether ONE assignment row runs non-standard hours, and describe it.
+ * The single source of truth for BOTH the aggregate detection below and the
+ * per-shift display on the board (the grid chip and the cell dialog import this).
+ *
+ * Returns null for a standard live-in shift, an intentional split (splits carry
+ * their own purple badge and explain their own hours), or a row missing either
+ * instant (can't judge → never a false flag). Otherwise an object describing the
+ * exception:
+ *   { startOff, endOff, startLabel, endLabel, timesLabel, chipLabel, coverageGap }
+ *   • chipLabel   — the SHORT, exception-only label for the grid chip
+ *                   ("11:00 AM start", "ends 9:00 AM", "11:00 AM–2:00 PM").
+ *   • timesLabel  — the full window ("11:00 AM – 6:59 AM (next day)").
+ *   • coverageGap — the unstaffed window in plain words, or null.
+ *
+ * @param {object} row schedule_assignment row (service_date, shift_start,
+ *                     shift_end, split_group_id).
+ */
+export function evaluateShiftHours(row) {
+  if (!row || row.split_group_id) return null; // splits are intentional, already badged
+  const sd = row.service_date;
+  const start = laPartsOf(row.shift_start);
+  const end = laPartsOf(row.shift_end);
+  if (!sd || !start || !end) return null; // missing instants → cannot judge
+  const nextISO = addDaysISO(sd, 1);
+  const startStd = partsISO(start) === sd && start.h === 7 && start.m === 0;
+  const endStd = partsISO(end) === nextISO && end.h === 6 && end.m === 59;
+  if (startStd && endStd) return null; // a normal 07:00 → 06:59-next-day live-in
+
+  const startOff = !startStd;
+  const endOff = !endStd;
+  const startLabel = fmt12(start.h, start.m);
+  const endLabel = fmt12(end.h, end.m);
+  const endNextDay = partsISO(end) !== sd;
+  const timesLabel = `${startLabel} – ${endLabel}${endNextDay ? ' (next day)' : ''}`;
+
+  let chipLabel;
+  if (startOff && endOff) chipLabel = `${startLabel}–${endLabel}`;
+  else if (startOff) chipLabel = `${startLabel} start`;
+  else chipLabel = `ends ${endLabel}`;
+
+  // The plainly-stated unstaffed window — the reason this matters. A late start
+  // leaves 07:00→start empty; an early (same-day) end leaves end→06:59-next-day
+  // empty. Only stated for the single-sided cases, where it's unambiguous.
+  let coverageGap = null;
+  if (startOff && !endOff && partsISO(start) === sd) {
+    coverageGap = `home uncovered 7:00 AM–${startLabel}`;
+  } else if (endOff && !startOff && !endNextDay) {
+    coverageGap = `home uncovered ${endLabel}–6:59 AM next day`;
+  }
+
+  return { startOff, endOff, startLabel, endLabel, timesLabel, chipLabel, coverageGap };
+}
 
 /**
  * Detect every scheduling problem in the visible range.
@@ -301,6 +409,35 @@ export function detectIssues({
         detail: 'No pay rate on file — they would be paid nothing',
       });
     }
+  }
+
+  // ── NON-STANDARD HOURS (coverage risk) ────────────────────────────────────
+  // One issue per assignment row whose hours are not the standard live-in day
+  // (07:00 → 06:59 next day, Pacific). This is DELIBERATELY separate from a short
+  // or uncovered shift: an 11:00 start and a 07:00–09:00 two-hour cover are both
+  // flagged. Splits and rows missing an instant are skipped by evaluateShiftHours.
+  // Every row is checked (linked OR unlinked) so an off-standard spreadsheet name
+  // surfaces too; the cell entry carries the labels the grid/dialog render.
+  for (const a of inRangeRows) {
+    const nh = evaluateShiftHours(a);
+    if (!nh) continue;
+    const ck = cellKey(a.facility_id, a.service_date);
+    const message = `Non-standard hours: ${nh.timesLabel} (standard 7:00 AM–6:59 AM next day)${nh.coverageGap ? ` — ${nh.coverageGap}` : ''}`;
+    addCell(ck, { type: 'non_standard_hours', severity: 'nonstandard', staffId: a.staff_id || null, message, hours: nh });
+    if (a.staff_id) markStaff(a.staff_id, 'non_standard_hours');
+    const who = (a.staff_id && staffById[a.staff_id]?.name) || a.source_name || 'Shift';
+    issues.push({
+      key: `non_standard_hours|${a.id}`,
+      type: 'non_standard_hours',
+      severity: 'nonstandard',
+      staffId: a.staff_id || null,
+      facilityId: a.facility_id,
+      serviceDate: a.service_date,
+      cells: [ck],
+      jumpCell: ck,
+      title: who,
+      detail: `${fmtDate(a.service_date)} · ${facName(a.facility_id)} · ${nh.timesLabel}`,
+    });
   }
 
   // ── UNCOVERED SHIFT (coverage) ────────────────────────────────────────────

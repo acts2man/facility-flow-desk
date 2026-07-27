@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { Check, Lock, StickyNote, MessageSquare, X, Split, Coffee, Pin, SlidersHorizontal } from "lucide-react";
-import { topSeverity } from "@/lib/schedulingIssues";
+import { topSeverity, evaluateShiftHours } from "@/lib/schedulingIssues";
 
 // A chip carries several tiny affordances (break icon, remove ×) packed side by
 // side. Any of them that has its own behaviour MUST swallow the event fully so
@@ -47,6 +47,7 @@ export function breakWindows(row) {
 const SEV_DOT = {
   blocking: "bg-red-500",
   payroll: "bg-amber-500",
+  nonstandard: "bg-red-500",
   coverage: "bg-sky-500",
   advisory: "bg-slate-400",
   info: "bg-purple-500",
@@ -165,6 +166,11 @@ function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggabl
   const canRemove = !!onChipRemove && draggable;
   const sev = topSeverity(chipEntries);
   const overworked = typeof dayCount === "number" && dayCount >= 12;
+  // Non-standard hours (late start / early end). The ACTUAL times ride on the
+  // chip in red so a Home Director reads "11:00 AM start" at a glance without
+  // opening anything. Standard 07:00→06:59 shifts return null here, so the vast
+  // majority of chips stay clean (no times) — only the exceptions show.
+  const hrs = evaluateShiftHours(row);
   // Auto-staggered break windows for this caregiver (coverage at a glance).
   const brkWins = breakWindows(row);
   // The single severity dot's own tooltip names the specific problem(s).
@@ -205,6 +211,15 @@ function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggabl
         />
       )}
       <span className="truncate">{staffLabel(row, staffById)}</span>
+      {hrs && (
+        <span
+          title={`Non-standard hours — ${hrs.timesLabel}. Standard live-in shift is 7:00 AM–6:59 AM next day.`}
+          aria-label={`Non-standard hours: ${hrs.timesLabel}`}
+          className="shrink-0 rounded bg-red-100 px-1 py-0.5 text-[10px] font-semibold uppercase leading-none tabular-nums text-red-700 dark:bg-red-500/20 dark:text-red-300"
+        >
+          {hrs.chipLabel}
+        </span>
+      )}
       {doNotRehire ? (
         <span
           title="NEEDS ATTENTION — DO NOT REHIRE. Remove this shift manually."

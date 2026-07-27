@@ -121,6 +121,13 @@
 .ssc-sched-v7 .chip{min-width:0}
 .ssc-sched-v7 .chip .nm{flex:1 1 auto;min-width:0;white-space:normal;overflow-wrap:break-word;line-height:1.2;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .ssc-sched-v7 .warn{font-size:9.5px;color:var(--clash);margin:-2px 0 5px 4px;font-weight:700}
+/* Non-standard hours (late start / early end). The ACTUAL times ride on the chip
+   in red so a Home Director reads "11:00 AM start" at a glance. Standard 07:00→
+   06:59-next-day shifts render nothing here, so only the rare exceptions show. */
+.ssc-sched-v7 .chip.nshours{border-color:var(--clash)}
+.ssc-sched-v7 .chip .nsh{flex:0 0 auto;background:var(--clash-bg);color:var(--clash);border-radius:6px;padding:1px 5px;font-size:9.5px;font-weight:800;letter-spacing:.01em;white-space:nowrap}
+.ssc-sched-v7 .crow .meta.nsh{color:var(--clash);font-weight:800}
+.ssc-sched-v7 .warn.nsw{color:var(--clash)}
 .ssc-sched-v7 .slot,.ssc-sched-v7 .dslot{border:1.5px dashed var(--gap);color:var(--gap);background:var(--gap-bg);border-radius:11px;padding:6px;font-size:11px;text-align:center;cursor:pointer;font-weight:700;transition:.14s}
 .ssc-sched-v7 .slot:hover,.ssc-sched-v7 .dslot:hover{filter:brightness(1.1)}
 .ssc-sched-v7 .dslot{padding:9px;font-size:11.5px;border-radius:12px}

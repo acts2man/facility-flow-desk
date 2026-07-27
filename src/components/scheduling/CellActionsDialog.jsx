@@ -26,6 +26,7 @@ import {
 } from "@/lib/schedulingData";
 import { breakCollisions } from "@/lib/breakStagger";
 import { findPtoConflict, ptoOverrideNote } from "@/lib/timeOffConflicts";
+import { evaluateShiftHours } from "@/lib/schedulingIssues";
 
 const MAX_SLOTS = 4;
 
@@ -215,6 +216,9 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, sib
   const confirmed = !!row.confirmed_at;
   const staff = row.staff_id ? staffById[row.staff_id] : null;
   const label = staff ? staff.name : row.source_name || "Unassigned";
+  // Non-standard hours (late start / early end) — the exact window, in red, so
+  // the detail view shows what the board chip flagged. null for standard shifts.
+  const hrs = evaluateShiftHours(row);
 
   return (
     <div
@@ -237,6 +241,14 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, sib
           {row.split_group_id && (
             <span className="flex items-center gap-1 rounded bg-purple-100 px-1.5 py-0.5 text-xs text-purple-700 dark:bg-purple-500/15 dark:text-purple-300">
               <Split className="h-3 w-3" /> Split{row.is_pay_home ? " · pay home" : ""}
+            </span>
+          )}
+          {hrs && (
+            <span
+              title={`Standard live-in shift is 7:00 AM–6:59 AM next day.${hrs.coverageGap ? ` This shift leaves the ${hrs.coverageGap}.` : ""}`}
+              className="flex items-center gap-1 rounded bg-red-100 px-1.5 py-0.5 text-xs font-medium text-red-700 dark:bg-red-500/15 dark:text-red-300"
+            >
+              <Clock className="h-3 w-3" /> {hrs.timesLabel}
             </span>
           )}
         </div>
