@@ -23,6 +23,7 @@ import { getPayRateVisibility } from '@/lib/payRateVisibility';
 // PR #485's time-faithful "Copy last week" and are reused verbatim here.
 import { laTimestamp, defaultShiftEnd, shiftTimestampDays, shiftDateDays } from '@/lib/schedulerV7Data';
 import { fetchApprovedTimeOff, buildPtoIndex, findPtoConflict, ptoOverrideNote } from '@/lib/timeOffConflicts';
+import { MAX_SLOTS } from '@/lib/schedulingConstants';
 
 // UI-only "#NN " prefix is stripped for display (CLAUDE.md rule 8).
 const stripHash = (name) => (name || '').replace(/^#\d+\s*/, '').trim();
@@ -47,6 +48,9 @@ const ASSIGNMENT_UPDATE_COLS = [
   // Manual break override: pins a hand-set window past the auto-stagger trigger.
   'breaks_manual', 'breaks_manual_reason', 'breaks_manual_by', 'breaks_manual_at',
   'confirmed_at', 'confirmed_by', 'locked',
+  // Per-shift trainee marker (boolean NOT NULL DEFAULT false). Visual/operational
+  // only — never touches pay, rates, or coverage math.
+  'is_trainee',
 ];
 // Attendance ack fields. Caregivers write these from their emailed shift link;
 // the office writes the SAME fields from the Scheduling cell menu when a
@@ -279,7 +283,7 @@ export async function getPeriodAssignments(startISO, endISO) {
   return fetchAll(() =>
     supabase
       .from('schedule_assignment')
-      .select('id,facility_id,service_date,slot,staff_id,source_name,note,lead_note,status,shift_start,shift_end,break_1_start,break_1_end,break_2_start,break_2_end,break_3_start,break_3_end,breaks_manual,breaks_manual_reason,breaks_manual_by,breaks_manual_at,confirmed_at,confirmed_by,locked,exception_type,exception_reason,ack_status,ack_at,expected_arrival,absence_reason')
+      .select('id,facility_id,service_date,slot,staff_id,source_name,note,lead_note,status,shift_start,shift_end,break_1_start,break_1_end,break_2_start,break_2_end,break_3_start,break_3_end,breaks_manual,breaks_manual_reason,breaks_manual_by,breaks_manual_at,confirmed_at,confirmed_by,locked,is_trainee,exception_type,exception_reason,ack_status,ack_at,expected_arrival,absence_reason')
       .gte('service_date', startISO)
       .lte('service_date', endISO)
       .order('service_date', { ascending: true })
@@ -420,6 +424,41 @@ export async function setCellLocked(id, locked) {
   return data;
 }
 
+// ── Trainee marker ──────────────────────────────────────────────────────────
+// is_trainee is a per-shift, visual/operational flag ONLY — it is never wired
+// into pay, rates, or payout. These writers just flip the boolean.
+
+// Flag / unflag ONE shift as a trainee shift.
+export async function setCellTrainee(id, isTrainee) {
+  const payload = pick({ is_trainee: !!isTrainee }, ASSIGNMENT_UPDATE_COLS);
+  const { data, error } = await supabase.from('schedule_assignment').update(payload).eq('id', id).select().single();
+  if (error) throw error;
+  return data;
+}
+
+// Flag / unflag a caregiver's remaining shifts at ONE home through the end of the
+// current pay period. Training typically runs a few days to a week, so the office
+// sets it once instead of touching every cell. The write matches
+// (staff_id, facility_id) with service_date in [fromDateISO, periodEndISO] — the
+// toggled date forward, never backward, and never past period_end. Returns the
+// number of rows updated.
+export async function setTraineeForRemainingShifts({ staff_id, facility_id, fromDateISO, periodEndISO, isTrainee }) {
+  if (!staff_id || !facility_id || !fromDateISO || !periodEndISO) {
+    throw new Error('setTraineeForRemainingShifts needs staff_id, facility_id, fromDateISO and periodEndISO.');
+  }
+  const payload = pick({ is_trainee: !!isTrainee }, ASSIGNMENT_UPDATE_COLS);
+  const { data, error } = await supabase
+    .from('schedule_assignment')
+    .update(payload)
+    .eq('staff_id', staff_id)
+    .eq('facility_id', facility_id)
+    .gte('service_date', fromDateISO)
+    .lte('service_date', periodEndISO)
+    .select('id');
+  if (error) throw error;
+  return (data || []).length;
+}
+
 // ── Manual break overrides ──────────────────────────────────────────────────
 // Breaks are auto-staggered by the DB trigger off each caregiver's slot. A
 // scheduler can PIN one person's breaks (a medical appointment, a resident
@@ -484,8 +523,8 @@ export async function clearCellBreaksManual(id) {
 //     from target rows, so an empty target (the normal "building next period"
 //     case) skips nothing. A repeat click / refresh is a no-op (server-side
 //     idempotency), never a double-insert.
-//   • slot is the lowest free value 1..4 per (facility, date); a full cell is
-//     skipped, never slot-hopped, so UNIQUE(facility_id, service_date, slot)
+//   • slot is the lowest free value 1..MAX_SLOTS per (facility, date); a full
+//     cell is skipped, never slot-hopped, so UNIQUE(facility_id, service_date, slot)
 //     is respected. The DB constraint is the final backstop (tripped inserts
 //     count as skipped).
 // `facilityIds` (array | null): null = entire board; otherwise only source rows
@@ -528,7 +567,7 @@ export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartIS
   };
   const freeSlot = (facility_id, service_date) => {
     const set = usedSlots[facility_id + '|' + service_date] || {};
-    for (let s = 1; s <= 4; s++) if (!set[s]) return s;
+    for (let s = 1; s <= MAX_SLOTS; s++) if (!set[s]) return s;
     return 0;
   };
 

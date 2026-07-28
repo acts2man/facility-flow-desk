@@ -1,4 +1,5 @@
 import React from "react";
+import { GraduationCap } from "lucide-react";
 import { SEVERITY, ISSUE_TYPES, ISSUE_EXPLAIN } from "@/lib/schedulingIssues";
 
 // Compact, colour-coded issue banner that sits between the toolbar and the grid.
@@ -44,13 +45,19 @@ const TONE_RING = {
 // (double-booked → inactive → no pay rate → no email → uncovered → long stretch).
 const ORDERED_TYPES = Object.values(ISSUE_TYPES).sort((a, b) => a.order - b.order);
 
-export default function IssueBanner({ counts = {}, activeType, onFilterType }) {
+export default function IssueBanner({ counts = {}, activeType, onFilterType, trainee }) {
   const pills = ORDERED_TYPES
     .map((meta) => ({ meta, count: counts[meta.type] || 0 }))
     .filter((p) => p.count > 0);
 
-  // Clean period → clean banner: render nothing so the grid isn't pushed down.
-  if (pills.length === 0) return null;
+  // The Trainee chip sits alongside the issue pills but is NOT an issue — it's an
+  // operational marker, so it carries its own orange styling and count of
+  // trainee-flagged shifts in the visible window. Hidden at zero, like the others.
+  const showTrainee = !!(trainee && trainee.count > 0);
+
+  // Clean period AND no trainees → clean banner: render nothing so the grid isn't
+  // pushed down.
+  if (pills.length === 0 && !showTrainee) return null;
 
   return (
     <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Issue summary">
@@ -78,6 +85,23 @@ export default function IssueBanner({ counts = {}, activeType, onFilterType }) {
           </button>
         );
       })}
+      {showTrainee && (
+        <button
+          type="button"
+          onClick={() => trainee.onToggle?.()}
+          aria-pressed={!!trainee.active}
+          title="Shifts marked as trainee in this window — click to filter the board to them"
+          className={[
+            "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-shadow",
+            "bg-orange-100 text-orange-700 dark:bg-orange-500/15 dark:text-orange-300",
+            trainee.active ? "ring-2 ring-offset-1 ring-offset-background ring-orange-400 dark:ring-orange-400/60" : "",
+          ].join(" ")}
+        >
+          <GraduationCap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>Trainee</span>
+          <span className="tabular-nums font-semibold">({trainee.count})</span>
+        </button>
+      )}
     </div>
   );
 }

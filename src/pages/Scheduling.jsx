@@ -32,6 +32,7 @@ import {
 import { exportCSV } from "@/lib/reportExporters";
 import { computeDoublePayWarnings } from "@/lib/schedulingValidation";
 import { detectIssues, ISSUE_TYPES } from "@/lib/schedulingIssues";
+import { MAX_SLOTS } from "@/lib/schedulingConstants";
 import {
   getPayPeriod,
   getSchedulingBootstrap,
@@ -44,14 +45,17 @@ import {
   getPeriodTimesheetLinks,
 } from "@/lib/schedulingData";
 
-const MAX_SLOTS = 4;
 // The board is scoped to the selected pay period (period_start → period_end, 14
 // days) — the range shown in the header and navigated with the arrows. Grid,
 // summary tiles, and issue detection all operate on this period only; scheduling
 // the next period has not happened yet, so widening the horizon reports coverage
 // gaps and issues for shifts nobody has built.
 
-// Lowest unused slot 1..4 for a cell's current rows, or 0 when the cell is full.
+// Lowest unused slot 1..MAX_SLOTS for a cell's current rows, or 0 when the cell
+// is full. Allocating the LOWEST FREE value (never rowIndex+1) is what keeps a
+// non-contiguous cell — after a middle delete leaves a gap — from colliding with
+// uq_assignment (facility_id, service_date, slot). Deletes never renumber; this
+// allocator simply reuses the freed number on the next add.
 function nextFreeSlot(rows) {
   const used = new Set((rows || []).map((r) => r.slot));
   for (let s = 1; s <= MAX_SLOTS; s++) if (!used.has(s)) return s;
@@ -309,6 +313,21 @@ export default function Scheduling() {
     return { keys, count };
   }, [assignments]);
 
+  // Trainee-flagged shifts in the visible window: the cell keys carrying ≥1
+  // trainee row (for the "Trainee" board filter) and the total count for the
+  // filter chip. is_trainee is a visual/operational marker only — it never
+  // touches pay, rates, or coverage math.
+  const trainee = useMemo(() => {
+    const keys = new Set();
+    let count = 0;
+    assignments.forEach((row) => {
+      if (!row.is_trainee) return;
+      count += 1;
+      keys.add(`${row.facility_id}|${row.service_date}`);
+    });
+    return { keys, count };
+  }, [assignments]);
+
   // ── Issue detection (BUILD 1) — the single source of truth for problems ─────
   const detection = useMemo(
     () =>
@@ -376,6 +395,8 @@ export default function Scheduling() {
   // Grid issue-filter predicate.
   const gridFilterActive = !!boardFilter && boardFilter !== "available";
   const matchCell = (ck) => {
+    // "Trainee" is not an issue — it filters to cells carrying a trainee shift.
+    if (boardFilter === "trainee") return trainee.keys.has(ck);
     const entries = cellIssues.get(ck);
     if (!entries) return false;
     if (boardFilter === "uncovered") return entries.some((e) => e.type === "uncovered");
@@ -411,7 +432,7 @@ export default function Scheduling() {
       }
       return true;
     });
-  }, [homes, llcFilter, homeFilter, search, matchedStaffIds, staffByHome, anyGridFilter, gridFilterActive, manualOnly, manualBreak, boardFilter, days, cellIssues]);
+  }, [homes, llcFilter, homeFilter, search, matchedStaffIds, staffByHome, anyGridFilter, gridFilterActive, manualOnly, manualBreak, boardFilter, days, cellIssues, trainee]);
 
   // Keep the focused cell inside the (possibly re-filtered) bounds.
   useEffect(() => {
@@ -927,7 +948,7 @@ export default function Scheduling() {
           </span>
           {boardFilter && boardFilter !== "available" && (
             <button type="button" onClick={() => setBoardFilter(null)} className="rounded bg-accent px-2 py-0.5 font-medium text-foreground hover:bg-accent/70">
-              Filter: {boardFilter === "issues" ? "Issues" : boardFilter === "uncovered" ? "Uncovered" : ISSUE_TYPES[boardFilter]?.label || boardFilter} · clear ✕
+              Filter: {boardFilter === "issues" ? "Issues" : boardFilter === "uncovered" ? "Uncovered" : boardFilter === "trainee" ? "Trainee" : ISSUE_TYPES[boardFilter]?.label || boardFilter} · clear ✕
             </button>
           )}
           {caps.canManage ? (
@@ -942,6 +963,11 @@ export default function Scheduling() {
           counts={issueCountsByType}
           activeType={boardFilter && ISSUE_TYPES[boardFilter] ? boardFilter : null}
           onFilterType={(t) => setBoardFilter((prev) => (prev === t ? null : t))}
+          trainee={{
+            count: trainee.count,
+            active: boardFilter === "trainee",
+            onToggle: () => setBoardFilter((prev) => (prev === "trainee" ? null : "trainee")),
+          }}
         />
 
         <div className="flex items-start gap-3">
@@ -1021,6 +1047,7 @@ export default function Scheduling() {
         staffList={assignableStaff}
         staffById={staffById}
         caps={caps}
+        periodEnd={period?.period_end}
         userEmail={user?.email}
         userId={user?.id}
         warnedStaffIds={selectedCell ? warnByDate[selectedCell.day.iso] : undefined}
