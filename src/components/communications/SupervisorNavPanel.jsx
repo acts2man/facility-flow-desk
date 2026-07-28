@@ -9,6 +9,7 @@ import { useThreadReadState } from "@/hooks/useThreadReadState";
 import FoldersSection from "./workspace/FoldersSection";
 import LlcInboxSection from "./workspace/LlcInboxSection";
 import { useThreadDropTarget } from "./workspace/useThreadDropTarget";
+import { makeUserVisibility } from "@/lib/userVisibility";
 
 const DEPARTMENTS = [
   { key: "placement",         label: "Placement" },
@@ -98,7 +99,7 @@ export default function SupervisorNavPanel({ allThreads, selectedView, onSelectV
   const { isThreadUnread } = useThreadReadState();
   const [usersExpanded, setUsersExpanded] = useState(false);
 
-  const { data: allUsers = [] } = useQuery({
+  const { data: rawAllUsers = [] } = useQuery({
     queryKey: ["all-users-inbox"],
     queryFn: async () => {
       const res = await base44.functions.invoke("listAllUsers", {});
@@ -106,6 +107,15 @@ export default function SupervisorNavPanel({ allThreads, selectedView, onSelectV
     },
     staleTime: 60000,
   });
+  // functional_assignment → case-insensitive role join, to hide system users
+  // (app_manager / it_department) from the Individual Inboxes directory.
+  const { data: functionalAssignments = [] } = useQuery({
+    queryKey: ["functional-assignments"],
+    queryFn: () => base44.entities.FunctionalAssignment.list().catch(() => []),
+    staleTime: 5 * 60 * 1000,
+  });
+  const vis = useMemo(() => makeUserVisibility(functionalAssignments), [functionalAssignments]);
+  const allUsers = useMemo(() => vis.visibleUsers(rawAllUsers), [vis, rawAllUsers]);
 
   const deptUnread = useMemo(() => {
     const counts = {};
