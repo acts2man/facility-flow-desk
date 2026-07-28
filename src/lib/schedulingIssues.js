@@ -19,7 +19,9 @@
 //   NO PAY RATE (6)        staff has no pay_rate anywhere (staff or
 //                          staff_role_assignment) — they would be paid $0.
 //   NO EMAIL (20)          staff.contact_email is null/empty — no timesheet link.
-//   UNCOVERED SHIFT        active 'main' facility with no assignment on a day.
+//   UNCOVERED SHIFT        active 'main' facility with no NON-TRAINEE assignment
+//                          on a day (a trainee-only day is shadowing, not
+//                          coverage, so it reads uncovered).
 //   LONG STRETCH (19)      14+ consecutive scheduled days without a day off.
 //
 // Pay-rate discipline (CLAUDE.md / task constraint): this module NEVER receives
@@ -78,7 +80,7 @@ export const ISSUE_EXPLAIN = {
   no_pay_rate: 'No pay rate on file for this caregiver — they would be paid nothing.',
   no_email: 'No email on file — this caregiver can’t be sent a timesheet link.',
   non_standard_hours: 'Shift starts after 7:00 AM or ends before 6:59 AM the next day — the home is partly unstaffed. Live-in shifts run 7:00 AM to 6:59 AM the following day.',
-  uncovered: 'A care home has no caregiver scheduled on this day.',
+  uncovered: 'A care home has no caregiver scheduled on this day. A trainee alone does not count — trainees are shadowing, not covering.',
   long_stretch: 'Scheduled 14 or more days in a row without a day off.',
   split_shift: 'Intentional split day — the caregiver starts at their pay home, then covers a second home. Paid one daily rate by the home where their day started.',
 };
@@ -251,9 +253,23 @@ export function detectIssues({
   // Linked rows only (issue rules that key off a staff record).
   const staffed = inRangeRows.filter((a) => a.staff_id);
 
-  // Which (facility|day) cells hold at least one assignment (linked OR unlinked)
-  // — a cell with an off-directory spreadsheet name is still "covered".
-  const coveredCells = new Set(inRangeRows.map((a) => cellKey(a.facility_id, a.service_date)));
+  // Which (facility|day) cells are COVERED. A cell is covered only when it holds
+  // at least one NON-TRAINEE assignment (linked OR unlinked — an off-directory
+  // spreadsheet name still counts). A trainee is shadowing, not staffing the
+  // home, so a home-day whose ONLY assignment(s) are trainee-flagged is a
+  // genuinely empty shift and must read UNCOVERED. This is the ONLY place
+  // is_trainee affects coverage; every other rule (double-booked, long stretch,
+  // no pay rate, no email, inactive, non-standard hours) still counts trainees.
+  //
+  // is_trainee is a real boolean column (NOT NULL DEFAULT false) read into every
+  // row by schedulingData.getPeriodAssignments, so it is present on these
+  // objects. We deliberately treat ONLY an explicit `true` as a trainee, so a row
+  // somehow missing the flag counts as real coverage — failing toward "covered"
+  // rather than ever falsely marking a staffed home as empty.
+  const isTrainee = (a) => a.is_trainee === true;
+  const coveredCells = new Set(
+    inRangeRows.filter((a) => !isTrainee(a)).map((a) => cellKey(a.facility_id, a.service_date)),
+  );
 
   // Every visible cell each staff member occupies (for the whole-person rules:
   // no pay rate, no email, long stretch all flag ALL of that person's cells).

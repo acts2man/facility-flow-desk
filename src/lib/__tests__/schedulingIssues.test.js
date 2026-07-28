@@ -112,6 +112,66 @@ describe('detectIssues — uncovered shifts', () => {
   });
 });
 
+describe('detectIssues — trainees do not count as coverage', () => {
+  const staffById = {
+    s1: { id: 's1', name: 'Mentor', status: 'active', email: 'm@x.com' },
+    s2: { id: 's2', name: 'Trainee', status: 'active', email: 't@x.com' },
+  };
+
+  it('a trainee-only home-day reads UNCOVERED', () => {
+    const days = range('2026-07-11', 1);
+    const assignments = [asg('f1', '2026-07-11', 's2', { is_trainee: true })];
+    const { issues, summary } = detectIssues({
+      assignments, staffById, facById: FAC, homes: [HOMES[0]], days, staffWithPayRate: new Set(['s2']),
+    });
+    expect(issues.some((i) => i.type === 'uncovered' && i.cells[0] === cellKey('f1', '2026-07-11'))).toBe(true);
+    expect(summary.uncoveredCount).toBe(1);
+    expect(summary.coveragePct).toBe(0);
+  });
+
+  it('a day with one non-trainee plus any trainees stays COVERED', () => {
+    const days = range('2026-07-11', 1);
+    const assignments = [
+      asg('f1', '2026-07-11', 's1', { slot: 1, is_trainee: false }),
+      asg('f1', '2026-07-11', 's2', { slot: 2, is_trainee: true }),
+    ];
+    const { issues, summary } = detectIssues({
+      assignments, staffById, facById: FAC, homes: [HOMES[0]], days, staffWithPayRate: new Set(['s1', 's2']),
+    });
+    expect(issues.some((i) => i.type === 'uncovered')).toBe(false);
+    expect(summary.uncoveredCount).toBe(0);
+    expect(summary.coveragePct).toBe(100);
+  });
+
+  it('a non-trainee-only day stays COVERED — explicit false AND a missing flag both count', () => {
+    const days = range('2026-07-11', 2);
+    const assignments = [
+      asg('f1', '2026-07-11', 's1', { is_trainee: false }),
+      asg('f1', '2026-07-12', 's1'), // flag absent → fail-safe: treated as real coverage
+    ];
+    const { issues, summary } = detectIssues({
+      assignments, staffById, facById: FAC, homes: [HOMES[0]], days, staffWithPayRate: new Set(['s1']),
+    });
+    expect(issues.some((i) => i.type === 'uncovered')).toBe(false);
+    expect(summary.uncoveredCount).toBe(0);
+  });
+
+  it('a trainee double-booked at two homes STILL fires double_booked (and both days read uncovered)', () => {
+    const days = range('2026-07-11', 1);
+    const assignments = [
+      asg('f1', '2026-07-11', 's2', { is_trainee: true }),
+      asg('f2', '2026-07-11', 's2', { is_trainee: true }),
+    ];
+    const { issues } = detectIssues({
+      assignments, staffById, facById: FAC, homes: HOMES, days, staffWithPayRate: new Set(['s2']),
+    });
+    // The conflict must keep firing — is_trainee changes coverage only.
+    expect(issues.filter((i) => i.type === 'double_booked')).toHaveLength(1);
+    // Neither trainee-only home-day is real coverage → both read uncovered.
+    expect(issues.filter((i) => i.type === 'uncovered')).toHaveLength(2);
+  });
+});
+
 describe('detectIssues — coverage percentage never rounds up into 100 (or down into 0)', () => {
   const bigHomes = (n) => Array.from({ length: n }, (_, i) => ({ id: `h${i}`, home_number: String(i + 1), name: `Home ${i}` }));
   // Cover the first `coveredCount` homes on a single day; leave the rest uncovered.
