@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { Check, Lock, StickyNote, MessageSquare, X, Split, Coffee, Pin, SlidersHorizontal } from "lucide-react";
 import { topSeverity, evaluateShiftHours } from "@/lib/schedulingIssues";
+import { MAX_SLOTS } from "@/lib/schedulingConstants";
 
 // A chip carries several tiny affordances (break icon, remove ×) packed side by
 // side. Any of them that has its own behaviour MUST swallow the event fully so
@@ -211,6 +212,18 @@ function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggabl
         />
       )}
       <span className="truncate">{staffLabel(row, staffById)}</span>
+      {row.is_trainee && (
+        // Trainee marker — a solid amber/orange pill, deliberately distinct from
+        // the severity status dot (small round) and the "14d" tenure badge (plain
+        // number, no fill). Purely visual/operational; never wired to pay.
+        <span
+          title="Trainee — in training at this home"
+          aria-label="Trainee"
+          className="shrink-0 rounded bg-orange-500 px-1 py-0.5 text-[9px] font-bold uppercase leading-none text-white dark:bg-orange-500/90"
+        >
+          Trainee
+        </span>
+      )}
       {hrs && (
         <span
           title={`Non-standard hours — ${hrs.timesLabel}. Standard live-in shift is 7:00 AM–6:59 AM next day.`}
@@ -286,7 +299,9 @@ function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggabl
 }
 
 /**
- * Schedule grid. Rows = homes, columns = the visible days, cells = slots 1-4.
+ * Schedule grid. Rows = homes, columns = the visible days, cells = slots
+ * 1..MAX_SLOTS (each cell renders its populated slots plus one trailing "+
+ * assign" row when it still has room).
  * Restores issue surfacing (BUILD 2/3) and daily-driver usability (BUILD 4):
  *   • Per-chip issue dot + tooltip, cell-level severity border, uncovered marker.
  *   • Sticky home column + sticky date header; today's column is marked; a faint
@@ -462,6 +477,31 @@ export default function ScheduleGrid({
                             />
                           );
                         })
+                      )}
+                      {/* Trailing "add the next person" row. Exactly ONE empty
+                          row is rendered — only when the cell has room (fewer
+                          than MAX_SLOTS assignments) and the viewer can manage —
+                          so the grid never balloons to MAX_SLOTS empty rows on
+                          every home. The lowest free slot is allocated on assign
+                          (see nextFreeSlot), so this stays correct even when a
+                          middle delete left a gap. */}
+                      {canManage && onCellClick && rows.length > 0 && rows.length < MAX_SLOTS && (
+                        <button
+                          type="button"
+                          aria-label="Assign the next caregiver to this cell"
+                          title="Assign the next caregiver"
+                          draggable={false}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onDragStart={(e) => e.preventDefault()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onFocusCell?.(r, c);
+                            onCellClick(home, d, rows);
+                          }}
+                          className="rounded border border-dashed border-border px-1.5 py-1 text-center text-[11px] text-muted-foreground transition-colors hover:border-primary/60 hover:bg-accent hover:text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                        >
+                          + assign
+                        </button>
                       )}
                       {/* Explicit, labelled way into the cell's details dialog
                           (breaks, attendance, lead note, split). Before this, the

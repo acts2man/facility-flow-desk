@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { Check, Lock, LockOpen, Trash2, AlertTriangle, Plus, Loader2, PhoneOff, Clock, UserX, X, Split, Coffee, Pin, RotateCcw } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Check, Lock, LockOpen, Trash2, AlertTriangle, Plus, Loader2, PhoneOff, Clock, UserX, X, Split, Coffee, Pin, RotateCcw, GraduationCap } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -23,12 +23,13 @@ import {
   setCellAck,
   setCellBreaksManual,
   clearCellBreaksManual,
+  setCellTrainee,
+  setTraineeForRemainingShifts,
 } from "@/lib/schedulingData";
 import { breakCollisions } from "@/lib/breakStagger";
 import { findPtoConflict, ptoOverrideNote } from "@/lib/timeOffConflicts";
 import { evaluateShiftHours } from "@/lib/schedulingIssues";
-
-const MAX_SLOTS = 4;
+import { MAX_SLOTS } from "@/lib/schedulingConstants";
 
 // Postgres `time` comes back "HH:MM:SS"; <input type=time> wants "HH:MM".
 const toTimeInput = (v) => (v ? String(v).slice(0, 5) : "");
@@ -142,19 +143,61 @@ function AttendancePanel({ row, editable, busy, onWrite }) {
   );
 }
 
-// Lowest unused slot 1..4 for this cell, or 0 when full.
+// Lowest unused slot 1..MAX_SLOTS for this cell, or 0 when full.
 function nextFreeSlot(rows) {
   const used = new Set(rows.map((r) => r.slot));
   for (let s = 1; s <= MAX_SLOTS; s++) if (!used.has(s)) return s;
   return 0;
 }
 
-function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, siblings = [], warned, onWrite, busy, onMarkSplit, home, day }) {
+function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, siblings = [], warned, onWrite, busy, onMarkSplit, home, day, periodEnd, onChanged }) {
   // Removing a shift is destructive with no undo here, so the trash button arms
   // an inline confirmation (naming caregiver, home, and date) instead of
   // deleting on the first click.
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const { toast } = useToast();
+
+  // ── Trainee toggle (per shift) ──────────────────────────────────────────────
+  // Optimistic: the pill flips immediately and reverts if the write fails.
+  // is_trainee is a visual/operational marker only — never wired to pay/rates.
+  const [traineeOn, setTraineeOn] = useState(!!row.is_trainee);
+  useEffect(() => { setTraineeOn(!!row.is_trainee); }, [row.is_trainee]);
+  const [applyRemaining, setApplyRemaining] = useState(false);
+  const [traineeBusy, setTraineeBusy] = useState(false);
+
+  const toggleTrainee = async () => {
+    if (traineeBusy) return;
+    const next = !traineeOn;
+    setTraineeOn(next); // optimistic
+    setTraineeBusy(true);
+    try {
+      // "Apply to remaining shifts" bulk-writes (staff_id, facility_id) from this
+      // shift's date through the pay period end. Only valid when the shift falls
+      // on/inside the period; otherwise fall back to a single-row write so the
+      // clicked shift always flips.
+      const canBulk = applyRemaining && periodEnd && row.service_date <= periodEnd;
+      if (canBulk) {
+        const n = await setTraineeForRemainingShifts({
+          staff_id: row.staff_id,
+          facility_id: row.facility_id,
+          fromDateISO: row.service_date,
+          periodEndISO: periodEnd,
+          isTrainee: next,
+        });
+        toast({ title: next ? `Marked trainee — ${n} shift${n === 1 ? "" : "s"}` : `Trainee cleared — ${n} shift${n === 1 ? "" : "s"}` });
+      } else {
+        await setCellTrainee(row.id, next);
+        toast({ title: next ? "Marked as trainee" : "Trainee cleared" });
+      }
+      if (onChanged) await onChanged();
+    } catch (err) {
+      console.error("[Scheduling] trainee toggle failed:", err);
+      setTraineeOn(!next); // revert on error
+      toast({ variant: "destructive", title: "Couldn’t update trainee", description: err?.message || err?.details || String(err) });
+    } finally {
+      setTraineeBusy(false);
+    }
+  };
   const [leadNote, setLeadNoteVal] = useState(row.lead_note || "");
   // Breaks auto-stagger by slot; a scheduler can PIN one person's window with a
   // reason (breaks_manual=true) so the trigger stops overwriting it.
@@ -369,6 +412,53 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, sib
         </div>
       )}
 
+      {/* Trainee toggle — per shift, optimistic. Only for a linked caregiver
+          (the bulk "remaining shifts" option keys on staff_id). Marker only:
+          never affects pay, rates, or payout. */}
+      {editable && row.staff_id && (
+        <div className="mb-2 rounded-md border border-dashed border-amber-300 bg-amber-50/60 p-2 dark:border-amber-500/30 dark:bg-amber-500/5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-sm font-medium">
+              <GraduationCap className="h-4 w-4 text-orange-600" /> Trainee
+              {traineeOn && (
+                <span className="rounded bg-orange-500 px-1.5 py-0.5 text-[10px] font-bold uppercase leading-none text-white">
+                  Trainee
+                </span>
+              )}
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={traineeOn}
+              aria-label="Mark this shift as a trainee shift"
+              disabled={busy || traineeBusy}
+              onClick={toggleTrainee}
+              className={[
+                "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-orange-400 focus:ring-offset-1 disabled:opacity-50",
+                traineeOn ? "bg-orange-500" : "bg-muted-foreground/30",
+              ].join(" ")}
+            >
+              <span
+                className={[
+                  "inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform",
+                  traineeOn ? "translate-x-4" : "translate-x-0.5",
+                ].join(" ")}
+              />
+            </button>
+          </div>
+          <label className="mt-1.5 flex items-start gap-1.5 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={applyRemaining}
+              disabled={busy || traineeBusy}
+              onChange={(e) => setApplyRemaining(e.target.checked)}
+            />
+            <span>Apply to this person’s remaining shifts at this home through the end of the pay period.</span>
+          </label>
+        </div>
+      )}
+
       {/* Reassign */}
       <div className="mb-2">
         <Label className="text-xs text-muted-foreground">Staff</Label>
@@ -539,6 +629,7 @@ export default function CellActionsDialog({
   staffList = [],
   staffById = {},
   caps = { canManage: false, isAdmin: false },
+  periodEnd,
   userEmail,
   userId,
   warnedStaffIds,
@@ -650,6 +741,8 @@ export default function CellActionsDialog({
               onMarkSplit={onMarkSplit}
               home={home}
               day={day}
+              periodEnd={periodEnd}
+              onChanged={onChanged}
             />
           ))}
 
