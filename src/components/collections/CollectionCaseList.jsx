@@ -3,7 +3,8 @@ import { format, parseISO, differenceInDays } from "date-fns";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Search } from "lucide-react";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { Info, Search } from "lucide-react";
 import {
   AGING_FILTER_OPTIONS,
   agingBucketBadgeClass,
@@ -90,6 +91,15 @@ export default function CollectionCaseList({
   // than fetching PayerAlias.list separately — that way the dropdown shows
   // only payers actually represented in the worklist, and new payers
   // automatically appear when their first case opens.
+  //
+  // IMPORTANT: collection_case.payer_name is the payer of whichever invoice was
+  // the OLDEST OVERDUE one when the case was created / last refreshed — a case
+  // is a per-resident rollup and can span several payers. So this filter is
+  // labelled "Oldest overdue payer" and carries a tooltip saying so: filtering
+  // on Kaiser will NOT surface a case whose oldest overdue invoice is Private
+  // Pay even when that case also contains an overdue Kaiser invoice. The
+  // filtering logic is intentionally left on the stored field; the case-detail
+  // header shows the case's full payer set derived from its invoices.
   const payerOptions = useMemo(() => {
     const names = new Set();
     for (const c of cases || []) {
@@ -190,6 +200,25 @@ export default function CollectionCaseList({
               {PTP_OPTIONS.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
             </SelectContent>
           </Select>
+        </div>
+        <div className="flex items-center gap-1">
+          <span className="text-[11px] font-medium text-muted-foreground">Oldest overdue payer</span>
+          <TooltipProvider delayDuration={150}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="About the oldest overdue payer filter"
+                  className="inline-flex items-center text-muted-foreground hover:text-foreground"
+                >
+                  <Info className="w-3 h-3" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent className="max-w-[240px]">
+                A case can include invoices from more than one payer. This filters on the oldest overdue invoice's payer only.
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
         </div>
         <Select value={payerFilter} onValueChange={setPayerFilter}>
           <SelectTrigger className="h-7 text-xs">
