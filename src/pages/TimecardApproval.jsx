@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { useToast } from "@/components/ui/use-toast";
 import PayrollAccessGuard from "@/components/PayrollAccessGuard";
@@ -8,76 +7,21 @@ import PageHeader from "@/components/PageHeader";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Clock, AlertTriangle, CheckCircle, XCircle, PenLine, History } from "lucide-react";
+import {
+  Clock, AlertTriangle, CheckCircle, XCircle, PenLine, History,
+  Eye, FileDown, Loader2, FileText, Moon,
+} from "lucide-react";
 import * as api from "@/lib/timesheetsData";
-import { classifyPeriod } from "@/lib/payPeriodClassify";
-import { todayLA } from "@/lib/dateLA";
+import { rejectTimecard } from "@/lib/timecardReject";
+import RejectTimecardDialog from "@/components/timesheets/RejectTimecardDialog";
+import TimecardDetailModal from "@/components/timesheets/TimecardDetailModal";
+import { TimesheetDrawer } from "@/components/timesheets/timesheetView";
 import DoubleShiftBadge from "@/components/workforce/DoubleShiftBadge";
-
-// FIX 2 — the pending queue must span ALL open pay periods, never just the one a
-// user happens to be viewing. A caregiver-signed card carries status='pending'
-// (there is no 'submitted' status in this DB — the old query matched nothing,
-// which is exactly why four signed cards read as "0 Pending / All Caught Up").
-// We query every unapproved status across every date, then tag each row with the
-// pay period its work_date falls in so a straggler from a prior period is
-// impossible to miss.
-const PENDING_STATUSES = ["pending", "submitted"];
 
 // Hours from the clocked span (Pacific wall-clock, DST-safe, overnight-aware).
 function hoursFor(tc) {
   const min = api.wallSpanMinutes(tc.clock_in, tc.clock_out);
   return min == null ? null : min / 60;
-}
-
-async function loadPendingApprovals() {
-  const [timecards, staff, facilities, llcSenders, payPeriods] = await Promise.all([
-    base44.entities.Timecard.filter({ status: { $in: PENDING_STATUSES } }, "-work_date", 5000),
-    base44.entities.Staff.list("first_name", 3000),
-    base44.entities.Facility.list("display_name", 2000),
-    base44.entities.LlcSender.list("llc_id", 500),
-    api.getPayPeriods(),
-  ]);
-
-  const staffById = {};
-  (staff || []).forEach((s) => {
-    staffById[s.id] = `${s.first_name || ""} ${s.last_name || ""}`.trim() || s.email || "(unknown)";
-  });
-  const facById = {};
-  (facilities || []).forEach((f) => { facById[f.id] = f; });
-  const llcNameById = {};
-  (llcSenders || []).forEach((l) => { if (l.llc_id && l.display_name) llcNameById[l.llc_id] = l.display_name; });
-
-  const periods = (payPeriods || []).slice().sort((a, b) => String(a.period_start).localeCompare(String(b.period_start)));
-  const periodFor = (workDate) =>
-    periods.find((p) => p.period_start <= workDate && p.period_end >= workDate) || null;
-
-  const rows = (timecards || []).map((tc) => {
-    const fac = facById[tc.facility_id] || {};
-    const period = periodFor(tc.work_date);
-    const kind = period ? classifyPeriod(period) : (tc.work_date && tc.work_date < todayLA() ? "previous" : null);
-    return {
-      tc,
-      id: tc.id,
-      caregiverName: tc.staff_id ? (staffById[tc.staff_id] || "(unknown)") : "(unassigned)",
-      homeName: fac.display_name || "(home)",
-      llcName: llcNameById[fac.llc_id] || null,
-      workDate: tc.work_date,
-      period,
-      periodKind: kind, // 'current' | 'previous' | 'next' | null
-      hours: hoursFor(tc),
-      signatureName: tc.signature_name || null,
-    };
-  });
-
-  // Overdue stragglers (a previous, closed period) sort to the very top, then
-  // newest work_date first.
-  rows.sort((a, b) => {
-    const ap = a.periodKind === "previous" ? 0 : 1;
-    const bp = b.periodKind === "previous" ? 0 : 1;
-    if (ap !== bp) return ap - bp;
-    return String(b.workDate).localeCompare(String(a.workDate));
-  });
-  return rows;
 }
 
 export default function TimecardApproval() {
@@ -87,13 +31,19 @@ export default function TimecardApproval() {
 
   const { data: rows = [], isLoading } = useQuery({
     queryKey: ["timecard_approval_pending"],
-    queryFn: loadPendingApprovals,
+    queryFn: api.loadPendingApprovals,
   });
-
-  const [busyId, setBusyId] = useState(null);
   const refetch = () => qc.invalidateQueries({ queryKey: ["timecard_approval_pending"] });
 
+  const [busyId, setBusyId] = useState(null);
+  const [previewRow, setPreviewRow] = useState(null); // read-only preview drawer
+  const [editRow, setEditRow] = useState(null);       // audited view/edit modal
+  const [rejectRow, setRejectRow] = useState(null);   // reject-with-comment dialog
+  const [rejecting, setRejecting] = useState(false);
+  const [dlDaily, setDlDaily] = useState(() => new Set()); // by timecard id
+
   const prevPeriodCount = useMemo(() => rows.filter((r) => r.periodKind === "previous").length, [rows]);
+  const noteCount = useMemo(() => rows.filter((r) => r.hasNote || r.hasSleep).length, [rows]);
   const overtimeCount = useMemo(() => rows.filter((r) => r.tc.overtime_hours > 0).length, [rows]);
 
   const handleApprove = async (row) => {
@@ -107,17 +57,48 @@ export default function TimecardApproval() {
     } finally { setBusyId(null); }
   };
 
-  const handleDeny = async (row) => {
-    const reason = prompt("Enter denial reason:");
-    if (!reason) return;
-    setBusyId(row.id);
+  // Reject uses the SAME shared flow as Timesheets: required comment, sets
+  // status='rejected' (reviewer-side note), emails the caregiver when an address
+  // exists, and creates the follow-up task (see lib/timecardReject).
+  const openRejectFor = (id) => {
+    const r = rows.find((x) => x.id === id);
+    if (r) setRejectRow(r);
+  };
+  const submitReject = async (comment) => {
+    if (!rejectRow) return;
+    setRejecting(true);
     try {
-      await base44.entities.Timecard.update(row.id, { status: "rejected", denied_reason: reason });
-      toast({ title: "Denied", description: `${row.caregiverName} · ${api.fmtDate(row.workDate)}` });
+      const res = await rejectTimecard({ tc: rejectRow.tc, row: rejectRow, comment, user });
+      toast({
+        title: "Timecard rejected",
+        description: res.emailed
+          ? "Caregiver emailed and a follow-up task was created."
+          : "No email on file — caregiver not notified. Follow-up task created (flagged NO EMAIL).",
+      });
+      setRejectRow(null);
       refetch();
     } catch (error) {
-      toast({ title: "Could not deny", description: String(error?.message || error), variant: "destructive" });
-    } finally { setBusyId(null); }
+      toast({ title: "Reject failed", description: String(error?.message || error), variant: "destructive" });
+    } finally { setRejecting(false); }
+  };
+
+  // Signed daily timecard PDF for one card — reuses the same edge-function
+  // wrapper the Timesheets row action uses. A convenience only; reading a card no
+  // longer requires it (see the inline preview drawer).
+  const openSigned = (url) => { if (url) window.open(url, "_blank", "noopener,noreferrer"); };
+  const downloadDaily = async (row) => {
+    const id = row?.tc?.id;
+    if (!id || dlDaily.has(id)) return;
+    setDlDaily((prev) => { const n = new Set(prev); n.add(id); return n; });
+    try {
+      const res = await api.renderDailyTimesheetPdf(id);
+      if (res?.ok && res.signed_url) openSigned(res.signed_url);
+      else toast({ title: "Could not generate PDF", description: api.timesheetPdfErrorText(res?.error), variant: "destructive" });
+    } catch (e) {
+      toast({ title: "Could not generate PDF", description: String(e?.message || e), variant: "destructive" });
+    } finally {
+      setDlDaily((prev) => { const n = new Set(prev); n.delete(id); return n; });
+    }
   };
 
   return (
@@ -134,6 +115,12 @@ export default function TimecardApproval() {
           <Badge variant="outline" className="gap-2 bg-red-100 text-red-800 border-red-200 dark:bg-red-950 dark:text-red-300">
             <History className="w-3 h-3" />
             {prevPeriodCount} pending from a previous period
+          </Badge>
+        )}
+        {noteCount > 0 && (
+          <Badge variant="outline" className="gap-2 bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-950 dark:text-amber-300">
+            <FileText className="w-3 h-3" />
+            {noteCount} with notes
           </Badge>
         )}
         {overtimeCount > 0 && (
@@ -159,6 +146,8 @@ export default function TimecardApproval() {
           {rows.map((row) => {
             const tc = row.tc;
             const isPrev = row.periodKind === "previous";
+            const busy = busyId === row.id;
+            const hrs = hoursFor(tc);
             return (
               <Card key={row.id} className={`hover:shadow-lg transition-shadow ${isPrev ? "border-red-300 dark:border-red-800" : ""}`}>
                 <CardContent className="pt-6">
@@ -170,12 +159,38 @@ export default function TimecardApproval() {
                         </div>
                         <div>
                           <div className="flex items-center gap-2 flex-wrap">
-                            <p className="font-medium text-foreground">{row.caregiverName}</p>
+                            <button
+                              type="button"
+                              onClick={() => setPreviewRow(row)}
+                              className="font-medium text-foreground text-left hover:underline focus:underline focus:outline-none"
+                              title="Open the full timecard preview (no download)"
+                            >
+                              {row.caregiverName}
+                            </button>
                             <DoubleShiftBadge tc={tc} />
                             {row.signatureName && (
                               <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
                                 <PenLine className="w-3 h-3" />{row.signatureName}
                               </span>
+                            )}
+                            {/* FIX 4 — a free-text note (caregiver / dispute / self-report)
+                                floats the card up and carries an amber bold badge. */}
+                            {row.hasNote && (
+                              <Badge className="gap-1 font-bold bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-950 dark:text-amber-300">
+                                <FileText className="w-3 h-3" />Note
+                              </Badge>
+                            )}
+                            {/* A sleep disclosure is a COMPLIANCE item, not a comment —
+                                its own distinct badge. */}
+                            {row.hasSleep && (
+                              <Badge className="gap-1 font-bold bg-purple-100 text-purple-800 border-purple-200 dark:bg-purple-950 dark:text-purple-300">
+                                <Moon className="w-3 h-3" />Sleep disclosure
+                              </Badge>
+                            )}
+                            {tc.overtime_hours > 0 && (
+                              <Badge className="bg-amber-100 text-amber-800 border-amber-200 text-xs">
+                                Overtime Approval Needed
+                              </Badge>
                             )}
                           </div>
                           <p className="text-xs text-muted-foreground">
@@ -210,26 +225,36 @@ export default function TimecardApproval() {
                         </div>
                         <div>
                           <p className="text-muted-foreground">Hours</p>
-                          <p className="text-lg font-bold">{row.hours == null ? "—" : `${row.hours.toFixed(1)} hrs`}</p>
+                          <p className="text-lg font-bold">{hrs == null ? "—" : `${hrs.toFixed(1)} hrs`}</p>
                         </div>
                       </div>
 
                       {tc.caregiver_note && (
                         <div className="bg-blue-50 dark:bg-blue-950/30 p-3 rounded-lg border border-blue-200 dark:border-blue-900">
-                          <p className="text-sm font-medium text-blue-900 dark:text-blue-200">Notes</p>
+                          <p className="text-sm font-medium text-blue-900 dark:text-blue-200">Caregiver note</p>
                           <p className="text-sm text-blue-800 dark:text-blue-300">{tc.caregiver_note}</p>
                         </div>
                       )}
                     </div>
 
+                    {/* FIX 1 — the full Timesheets action set: View, Approve, Reject,
+                        Edit, and the timecard document (signed PDF). */}
                     <div className="flex flex-col gap-2">
-                      <Button size="sm" onClick={() => handleApprove(row)} disabled={busyId === row.id} className="bg-green-600 hover:bg-green-700">
-                        <CheckCircle className="w-4 h-4 mr-1" />
-                        Approve
+                      <Button size="sm" variant="outline" onClick={() => setPreviewRow(row)} title="Preview the full timecard on screen (no download)">
+                        <Eye className="w-4 h-4 mr-1" />View
                       </Button>
-                      <Button size="sm" variant="destructive" onClick={() => handleDeny(row)} disabled={busyId === row.id}>
-                        <XCircle className="w-4 h-4 mr-1" />
-                        Deny
+                      <Button size="sm" onClick={() => handleApprove(row)} disabled={busy} className="bg-green-600 hover:bg-green-700">
+                        <CheckCircle className="w-4 h-4 mr-1" />Approve
+                      </Button>
+                      <Button size="sm" variant="destructive" onClick={() => openRejectFor(row.id)} disabled={busy}>
+                        <XCircle className="w-4 h-4 mr-1" />Reject
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => setEditRow(row)}>
+                        <PenLine className="w-4 h-4 mr-1" />Edit
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => downloadDaily(row)} disabled={dlDaily.has(tc.id)} title="Download the signed daily timecard PDF">
+                        {dlDaily.has(tc.id) ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <FileDown className="w-4 h-4 mr-1" />}
+                        PDF
                       </Button>
                     </div>
                   </div>
@@ -239,6 +264,25 @@ export default function TimecardApproval() {
           })}
         </div>
       )}
+
+      {/* FIX 2 — inline preview drawer, shared with Timesheets: full signed
+          timecard on screen, zero downloads. */}
+      <TimesheetDrawer
+        row={previewRow}
+        onClose={() => setPreviewRow(null)}
+        onApprove={(id) => { const r = rows.find((x) => x.id === id); setPreviewRow(null); if (r) handleApprove(r); }}
+        onReject={(id) => { setPreviewRow(null); openRejectFor(id); }}
+        onDownloadDaily={downloadDaily}
+        dlDaily={dlDaily}
+      />
+      {editRow && <TimecardDetailModal row={editRow} onClose={() => setEditRow(null)} onSaved={() => { setEditRow(null); refetch(); }} />}
+      <RejectTimecardDialog
+        row={rejectRow}
+        open={!!rejectRow}
+        submitting={rejecting}
+        onClose={() => { if (!rejecting) setRejectRow(null); }}
+        onConfirm={submitReject}
+      />
     </PayrollAccessGuard>
   );
 }

@@ -20,6 +20,14 @@ import { renderReceiptEmail, docNounOf } from "../_shared/caregiverEmails.ts";
 // ============================================================================
 
 const CERT_VERSION = "2026-07-22";
+// ⚠️ DUPLICATED SOURCE — SINGLE MEANING. This certification is mirrored in the
+// frontend at src/lib/timesheetsData.js (CERTIFICATION_TEXT, keyed by
+// CERT_VERSION) so the Timesheets / Timecard Approval preview drawer can show a
+// reviewer the exact attestation the caregiver agreed to. The two copies MUST
+// change together: whenever you edit CERT_VERSION or CERT_POINTS here, add the
+// matching version key + text there in the SAME change. The test
+// src/lib/__tests__/certificationText.test.js reads THIS file and FAILS if the
+// current version's frontend text does not match CERT_POINTS below.
 const CERT_POINTS = [
   "I personally worked at the facility and on the date shown above.",
   "The shift and break times shown are accurate; where they differed, I have edited them.",

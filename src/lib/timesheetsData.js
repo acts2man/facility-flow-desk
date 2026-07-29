@@ -15,6 +15,8 @@
 //   • All timestamps render in America/Los_Angeles (raw values are UTC).
 // ============================================================================
 import { base44 } from '@/api/base44Client';
+import { classifyPeriod } from '@/lib/payPeriodClassify';
+import { todayLA } from '@/lib/dateLA';
 
 export const LA_TZ = 'America/Los_Angeles';
 
@@ -34,6 +36,36 @@ export const MANUAL_REASON_CODES = [
   { value: 'on_leave', label: 'On leave' },
   { value: 'other', label: 'Other (add note)' },
 ];
+
+// The caregiver certification the timesheet portal presents at signing, mirrored
+// here so a reviewer reads the EXACT attestation the caregiver agreed to — the
+// portal stores only certification_version on the card, not the text itself.
+//
+// ⚠️ DUPLICATED SOURCE — SINGLE MEANING. This is a copy of CERT_POINTS in
+// supabase/functions/timesheet-portal/index.ts, keyed by that file's
+// CERT_VERSION. The two MUST change together: if they drift, the drawer renders,
+// next to a caregiver's signature, an attestation the caregiver never agreed to.
+// When you bump CERT_VERSION / CERT_POINTS there, add the matching key here in
+// the SAME edit. The test src/lib/__tests__/certificationText.test.js reads the
+// edge-function source and FAILS if the current version's text does not match.
+export const CERTIFICATION_TEXT = {
+  '2026-07-22': [
+    'I personally worked at the facility and on the date shown above.',
+    'The shift and break times shown are accurate; where they differed, I have edited them.',
+    'I received at least five hours of uninterrupted sleep, or I have completed the disclosure above.',
+    'I did not share my link with anyone, and no one submitted this timesheet on my behalf.',
+    'The information is true and complete, and I have not falsified any entry.',
+    'I understand this timesheet is the basis for my pay and may be shown to labor or licensing authorities.',
+  ],
+};
+// The certification points a signed card attested to, or NULL when the stored
+// version is not mirrored here. It deliberately NEVER falls back to another
+// version's text — showing the wrong attestation beside a signature is worse than
+// showing none. The drawer renders an explicit "unavailable for version X" notice
+// on null.
+export function certificationPoints(version) {
+  return (version && CERTIFICATION_TEXT[version]) ? CERTIFICATION_TEXT[version] : null;
+}
 
 // ── time helpers (all Pacific) ──────────────────────────────────────────────
 // A Postgres `time` value (no date, no zone): "H:MM", "HH:MM" or "HH:MM:SS[.f]".
@@ -554,6 +586,122 @@ export async function loadStaffTimecards(staffId, limit = 100) {
   });
 
   return { rows: rows.slice(0, limit), total: rows.length };
+}
+
+// ── pending-approval queue (Timecard Approval page) ─────────────────────────
+// A caregiver-signed card carries status='pending' (there is NO 'submitted'
+// status in this DB — the legacy query matched nothing, which is why signed
+// cards read as "0 Pending"). 'submitted' is kept defensively for any legacy row.
+export const PENDING_APPROVAL_STATUSES = ['pending', 'submitted'];
+
+// The note fields a reviewer must read before approving. Free-text COMMENTS
+// (caregiver_note / dispute_note / self_report_reason) drive the amber "Note"
+// badge. sleep_disclosure_reason is a COMPLIANCE disclosure, surfaced on its own
+// distinct badge — never lumped in with the comment notes. `hasFlag` is the OR
+// used to float a flagged card to the top of the pending queue.
+export function noteFlags(tc) {
+  if (!tc) return { hasNote: false, hasSleep: false, hasFlag: false };
+  const hasNote = !!(tc.caregiver_note || tc.dispute_note || tc.self_report_reason);
+  const hasSleep = !!tc.sleep_disclosure_reason;
+  return { hasNote, hasSleep, hasFlag: hasNote || hasSleep };
+}
+
+// Every timecard awaiting approval across EVERY open pay period (never just the
+// one being viewed). Rows are shaped EXACTLY like loadPeriod's, so the shared
+// TimesheetDrawer / TimecardDetailModal / reject flow render them unchanged: each
+// card is joined to its schedule_assignment (scheduled span + computed attention),
+// tagged with the pay period its work_date falls in (period + periodKind), and
+// carries note flags. Sort order: overdue stragglers from a PREVIOUS (closed)
+// period weigh highest, then note/sleep-flagged cards, then newest work_date.
+export async function loadPendingApprovals() {
+  const [timecards, facilities, staff, llcSenders, payPeriods] = await Promise.all([
+    base44.entities.Timecard.filter({ status: { $in: PENDING_APPROVAL_STATUSES } }, '-work_date', 5000),
+    base44.entities.Facility.list('display_name', 2000),
+    base44.entities.Staff.list('first_name', 3000),
+    base44.entities.LlcSender.list('llc_id', 500),
+    getPayPeriods(),
+  ]);
+
+  const list = timecards || [];
+  const facById = {};
+  (facilities || []).forEach(f => { facById[f.id] = f; });
+  const staffById = {};
+  (staff || []).forEach(s => {
+    staffById[s.id] = {
+      name: `${s.first_name || ''} ${s.last_name || ''}`.trim() || s.email || '(unknown)',
+      email: (s.contact_email || '').trim() || null,
+    };
+  });
+  const llcNameById = {};
+  (llcSenders || []).forEach(l => { if (l.llc_id && l.display_name) llcNameById[l.llc_id] = l.display_name; });
+
+  // Scheduled span + attention need each card's schedule_assignment. Fetch the
+  // assignments covering the pending set's date range, keyed exactly as
+  // loadPeriod keys them: staff_id | facility_id | service_date.
+  const dates = list.map(t => t.work_date).filter(Boolean);
+  const asgByKey = {};
+  if (dates.length) {
+    const minDate = dates.reduce((a, b) => (a < b ? a : b), dates[0]);
+    const maxDate = dates.reduce((a, b) => (a > b ? a : b), dates[0]);
+    const assignments = await base44.entities.ScheduleAssignment.filter(
+      { service_date: { $gte: minDate, $lte: maxDate } }, 'service_date', 5000,
+    ) || [];
+    assignments.forEach(a => {
+      const k = `${a.staff_id}|${a.facility_id}|${a.service_date}`;
+      if (!asgByKey[k]) asgByKey[k] = a;
+    });
+  }
+
+  const periods = (payPeriods || []).slice().sort((a, b) => String(a.period_start).localeCompare(String(b.period_start)));
+  const periodFor = (workDate) => periods.find(p => p.period_start <= workDate && p.period_end >= workDate) || null;
+  const today = todayLA();
+
+  const rows = list.map(tc => {
+    const fac = facById[tc.facility_id] || {};
+    const asg = asgByKey[`${tc.staff_id}|${tc.facility_id}|${tc.work_date}`] || null;
+    const status = deriveStatus(tc);
+    const period = periodFor(tc.work_date);
+    const periodKind = period ? classifyPeriod(period) : (tc.work_date && tc.work_date < today ? 'previous' : null);
+    const flags = noteFlags(tc);
+    return {
+      // `id` is the TIMECARD id — the approve/reject/PDF actions all key off it.
+      id: tc.id,
+      assignmentId: asg?.id || tc.id,
+      staffId: tc.staff_id || null,
+      facilityId: tc.facility_id || null,
+      workDate: tc.work_date,
+      caregiverName: tc.staff_id ? (staffById[tc.staff_id]?.name || '(unknown)') : '(unassigned)',
+      caregiverEmail: tc.staff_id ? (staffById[tc.staff_id]?.email || null) : null,
+      homeName: fac.display_name || '(home)',
+      llcName: llcNameById[fac.llc_id] || null,
+      llcId: fac.llc_id || null,
+      breakCount: fac.break_count || 0,
+      scheduledStart: asg?.shift_start || tc.scheduled_start || null,
+      scheduledEnd: asg?.shift_end || tc.scheduled_end || null,
+      tc,
+      link: null,
+      statusKey: status.key,
+      statusLabel: status.label,
+      attention: computeAttention(tc, asg),
+      signatureName: tc.signature_name || null,
+      signedAt: tc.signed_at || null,
+      source: tc ? tc.entry_source : null,
+      period,
+      periodKind,
+      hasNote: flags.hasNote,
+      hasSleep: flags.hasSleep,
+    };
+  });
+
+  // Overdue (previous, closed period) weighs highest, then note/sleep-flagged,
+  // then newest work_date first.
+  const score = (r) => (r.periodKind === 'previous' ? 2 : 0) + ((r.hasNote || r.hasSleep) ? 1 : 0);
+  rows.sort((a, b) => {
+    const d = score(b) - score(a);
+    if (d !== 0) return d;
+    return String(b.workDate).localeCompare(String(a.workDate));
+  });
+  return rows;
 }
 
 // ── end-of-period recaps ────────────────────────────────────────────────────
