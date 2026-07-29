@@ -279,8 +279,18 @@ export default function CustomRatesReport() {
               description="No active billing profile is flagged as an approved rate exception. Flag one from the resident's Billing tab."
             />
           ) : (
+            /* Horizontal scrolling at narrow widths comes from the shadcn Table
+               primitive, which wraps every table in its own
+               `div.relative.w-full.overflow-auto` — the enclosing div here is
+               belt-and-braces, not the scroller.
+               min-w-max sizes the table to max-content so cells keep their
+               natural width instead of being squeezed into two-line wraps
+               ("Kathleen / Martin") on a phone: at 380px it takes the table from
+               500px to 634px and the swipe range from 146px to 280px, with every
+               column reachable. At >=1024px the card is wider than max-content,
+               so w-full still wins and nothing changes. */
             <div className="overflow-x-auto">
-              <Table>
+              <Table className="min-w-max">
                 <TableHeader>
                   <TableRow>
                     <SortableHead label="Resident" sortKey="resident" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
