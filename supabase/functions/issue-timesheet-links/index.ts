@@ -12,12 +12,24 @@ const LEAD_HOURS = 15;
 // If either the trigger's grace or this constant changes, the other must change too.
 const GRACE_MINUTES_AFTER_SHIFT_END = 24 * 60; // 1440 min = 24 h
 
+// Resend caps at 10 requests/second and returns HTTP 429 ("rate_limit_exceeded")
+// when a burst exceeds it. On a 429 we retry the SAME send — never revoke, never
+// mark send_failed — up to RESEND_MAX_ATTEMPTS with growing backoff; only the
+// final failed attempt revokes and records the skip. SEND_SPACING_MS paces
+// sequential sends so a large batch stays under the cap in the first place.
+// Every NON-429 failure keeps its original behaviour (revoke + send_failed)
+// exactly. The token format, valid_until, and the idempotency check are untouched.
+const RESEND_MAX_ATTEMPTS = 3;
+const RESEND_BACKOFF_MS = [1000, 2000]; // waited after the 1st and 2nd failed 429 attempt
+const SEND_SPACING_MS = 120; // ~8.3 req/s ceiling — comfortably under Resend's 10/s
+
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
+const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
 const laDate = (iso: string) => new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", weekday: "long", month: "long", day: "numeric" }).format(new Date(iso));
 const laTime = (iso: string) => new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(iso));
 const shortDate = (d: string) => new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", month: "short", day: "numeric" }).format(new Date(`${d}T12:00:00Z`));
@@ -67,6 +79,27 @@ Deno.serve(async (req) => {
   const RESEND_KEY = Deno.env.get("RESEND_API_KEY");
   const FALLBACK_URL = Deno.env.get("TIMESHEET_PORTAL_URL") ?? "";
 
+  // Send one email through Resend, retrying ONLY on HTTP 429 (rate_limit_exceeded).
+  // A 429 means the caller briefly exceeded Resend's 10 req/s cap; the send is
+  // still valid, so we wait and retry the identical request. Any other non-2xx
+  // returns immediately so the caller reproduces the original revoke behaviour.
+  const sendViaResend = async (body: string) => {
+    let status = 0, detail = "";
+    for (let attempt = 1; attempt <= RESEND_MAX_ATTEMPTS; attempt++) {
+      const resp = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${RESEND_KEY}`, "Content-Type": "application/json" },
+        body,
+      });
+      if (resp.ok) return { ok: true as const, resp, attempts: attempt };
+      status = resp.status;
+      detail = await resp.text();
+      if (status !== 429) return { ok: false as const, status, detail, attempts: attempt };
+      if (attempt < RESEND_MAX_ATTEMPTS) await sleep(RESEND_BACKOFF_MS[attempt - 1]);
+    }
+    return { ok: false as const, status, detail, attempts: RESEND_MAX_ATTEMPTS };
+  };
+
   const dryRun = opts?.dry_run === true;
   const onlyStaff: string[] | null = Array.isArray(opts?.only_staff_ids) ? opts.only_staff_ids : null;
   const onlyShifts: string[] | null = Array.isArray(opts?.only_shift_ids) ? opts.only_shift_ids : null;
@@ -79,6 +112,9 @@ Deno.serve(async (req) => {
   const lo = new Date(target.getTime() - 30 * 60_000).toISOString();
   const hi = new Date(target.getTime() + 30 * 60_000).toISOString();
 
+  // ── PASS 1 — the normal ±30-min window (UNCHANGED) ──────────────────────────
+  // Shifts whose start is ~`windowHours` out. This path is untouched: same query,
+  // same lo/hi bounds. Explicit only_shift_ids sends resolve here too.
   let q = supabase.from("schedule_assignment")
     .select("id, staff_id, facility_id, service_date, shift_start, shift_end")
     .not("staff_id", "is", null);
@@ -88,13 +124,55 @@ Deno.serve(async (req) => {
   const { data: shifts, error: shiftErr } = await q;
   if (shiftErr) return json({ ok: false, error: shiftErr.message }, 500);
 
+  const windowShifts = (shifts ?? []).map((s: any) => ({ ...s, _catch_up: false }));
+
+  // ── PASS 2 — catch-up (NEW) ─────────────────────────────────────────────────
+  // A shift added to the schedule AFTER its ±30-min window already passed is never
+  // looked at again by Pass 1, so the caregiver never gets a link and cannot submit
+  // (live misses: Jone Tunidau Jul 28/29, Misivono Qadroka Jul 29, Filipe Naikaso
+  // Jul 25). This second, clearly separated pass sweeps every shift starting within
+  // the next `windowHours` hours and lets the shared per-shift loop below re-issue
+  // any that still lack an issued/used link, have no timecard, sit in an OPEN pay
+  // period and have a staff email. The main window bounds are NOT widened; catch-up
+  // rows are tagged `reason: "catch_up"` in the results array so they are auditable.
+  // Only the windowed (cron) path runs catch-up — explicit only_shift_ids sends are
+  // already exhaustive by definition.
+  let catchUpShifts: any[] = [];
+  if (!onlyShifts) {
+    const seen = new Set(windowShifts.map((s: any) => s.id));
+    const catchUpHi = target.toISOString(); // now + windowHours — "the next 15 hours"
+    let cq = supabase.from("schedule_assignment")
+      .select("id, staff_id, facility_id, service_date, shift_start, shift_end")
+      .not("staff_id", "is", null)
+      .gte("shift_start", nowIso).lte("shift_start", catchUpHi);
+    if (onlyStaff) cq = cq.in("staff_id", onlyStaff);
+    const { data: cData, error: cErr } = await cq;
+    if (cErr) return json({ ok: false, error: cErr.message }, 500);
+    catchUpShifts = (cData ?? [])
+      .filter((s: any) => !seen.has(s.id)) // Pass 1 already covers these
+      .map((s: any) => ({ ...s, _catch_up: true }));
+  }
+
+  const allShifts = [...windowShifts, ...catchUpShifts];
+
   const results: any[] = [];
   let sent = 0, skipped = 0;
 
-  for (const s of shifts ?? []) {
+  for (const s of allShifts) {
+    const isCatchUp = s._catch_up === true;
+    const tag = isCatchUp ? { reason: "catch_up" } : {};
     const skip = (reason: string, extra: Record<string, unknown> = {}) => {
-      skipped++; results.push({ shift: s.id, date: s.service_date, skipped: reason, ...extra });
+      skipped++; results.push({ shift: s.id, date: s.service_date, skipped: reason, ...tag, ...extra });
     };
+
+    // Catch-up only issues inside an OPEN pay period — a locked/finalized period
+    // must never be re-opened by a late link. Pass 1 keeps its original behaviour
+    // (no pay-period gate) so the normal path is byte-for-byte unchanged.
+    if (isCatchUp) {
+      const { data: pp } = await supabase.from("pay_period")
+        .select("status").lte("period_start", s.service_date).gte("period_end", s.service_date).maybeSingle();
+      if (pp && (pp.status ?? "open") !== "open") { skip("period_closed"); continue; }
+    }
 
     const { data: fac } = await supabase.from("facility")
       .select("id, display_name, address, llc_id, facility_type, status").eq("id", s.facility_id).maybeSingle();
@@ -142,7 +220,7 @@ Deno.serve(async (req) => {
       sent++;
       results.push({ shift: s.id, date: s.service_date, would_send_to: recipient,
         from: `${sender.display_name} <${sender.from_address}>`, facility: fac.display_name,
-        shift_label: shiftLabel, url, valid_until: validUntil });
+        shift_label: shiftLabel, url, valid_until: validUntil, ...tag });
       continue;
     }
 
@@ -153,22 +231,27 @@ Deno.serve(async (req) => {
     if (linkErr) { skip("link_insert_failed", { detail: linkErr.message }); continue; }
 
     if (!RESEND_KEY) { skip("no_resend_key"); continue; }
-    const r = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${RESEND_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        from: `${sender.display_name} <${sender.from_address}>`,
-        to: [recipient], reply_to: sender.reply_to || sender.from_address,
-        subject, html,
-      }),
-    });
 
-    if (!r.ok) {
-      const detail = await r.text();
+    // Pace sequential sends so a large batch cannot exceed Resend's 10 req/s cap.
+    await sleep(SEND_SPACING_MS);
+
+    const emailBody = JSON.stringify({
+      from: `${sender.display_name} <${sender.from_address}>`,
+      to: [recipient], reply_to: sender.reply_to || sender.from_address,
+      subject, html,
+    });
+    const send = await sendViaResend(emailBody);
+
+    if (!send.ok) {
+      // On a 429 sendViaResend has already retried up to the limit. Whether it was
+      // a rate-limit exhaustion or a plain non-429 failure, the terminal outcome is
+      // the SAME as before: revoke the just-issued link and record send_failed so a
+      // later run re-issues. (429 exhaustion additionally flags rate_limited.)
       await supabase.from("timesheet_link").update({ status: "revoked" }).eq("id", created.id);
-      skip("send_failed", { detail: detail.slice(0, 200) });
+      skip("send_failed", { detail: (send.detail ?? "").slice(0, 200), ...(send.status === 429 ? { rate_limited: true } : {}) });
       continue;
     }
+    const r = send.resp;
     const rj = await r.json().catch(() => ({}));
     await supabase.from("timesheet_link").update({ sent_at: nowIso }).eq("id", created.id);
 
@@ -216,9 +299,9 @@ Deno.serve(async (req) => {
     } catch (_) { /* logging must never block the send */ }
 
     sent++;
-    results.push({ shift: s.id, date: s.service_date, to: recipient, from: sender.from_address, resend_id: rj?.id ?? null });
+    results.push({ shift: s.id, date: s.service_date, to: recipient, from: sender.from_address, resend_id: rj?.id ?? null, ...tag });
   }
 
   return json({ ok: true, dry_run: dryRun, sent_by: actorEmail ?? "cron",
-    considered: shifts?.length ?? 0, sent, skipped, results });
+    considered: allShifts.length, catch_up_considered: catchUpShifts.length, sent, skipped, results });
 });
