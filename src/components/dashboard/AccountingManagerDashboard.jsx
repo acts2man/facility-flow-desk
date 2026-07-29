@@ -6,7 +6,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { useMyOpenFollowUps } from "@/hooks/useFollowUpAssignment";
 import {
   DollarSign, Receipt, AlertTriangle, TrendingUp, ChevronRight, FileText, Users, CreditCard,
-  Bell, ClipboardList,
+  Bell, ClipboardList, BadgeDollarSign,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -292,6 +292,7 @@ export default function AccountingManagerDashboard() {
           { label: "Financial Reports",   to: "/finance-reports",        icon: TrendingUp },
           { label: "Export Wizard",       to: "/finance-export",         icon: FileText },
           { label: "Collector Performance", to: "/collector-performance", icon: TrendingUp },
+          { label: "Custom Rates",        to: "/custom-rates",           icon: BadgeDollarSign },
         ].map(item => <QuickLink key={item.to} {...item} />)}
       </div>
     </div>

@@ -37,6 +37,7 @@ import ResidentBillingAlertBanner from "@/components/residents/ResidentBillingAl
 import DischargedResidentBanner from "@/components/residents/DischargedResidentBanner";
 import BedLeasePayoutActiveBadge from "@/components/residents/BedLeasePayoutActiveBadge";
 import DoNotReadmitBanner from "@/components/residents/DoNotReadmitBanner";
+import CustomRateBanner from "@/components/residents/CustomRateBanner";
 import ActiveHoldBanner from "@/components/billing/ActiveHoldBanner";
 import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicationsTab";
 import StayHistorySection from "@/components/residents/StayHistorySection";
@@ -269,6 +270,11 @@ export default function ResidentDetail() {
       <div className="mb-4 empty:mb-0">
         <BedLeasePayoutActiveBadge resident={resident} />
       </div>
+
+      {/* Informational (violet) — an active billing profile bills at an
+          approved exception to the standard rate. Renders nothing when no
+          active profile is flagged. */}
+      <CustomRateBanner residentId={resident?.id} />
 
       <ActiveHoldBanner
         holdEvent={activeHoldEvent}
