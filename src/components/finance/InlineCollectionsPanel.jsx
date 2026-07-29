@@ -65,11 +65,17 @@ export default function InlineCollectionsPanel({ collectionCase, onClose }) {
   const logMutation = useMutation({
     mutationFn: async () => {
       const user = await resolveCurrentActor(base44);
+      // NOTE: this inserts into collection_effort DIRECTLY rather than through
+      // the log_collection_effort RPC (which owns the payer-attribution rule and
+      // the case-counter side effects). Routing it through the RPC is tracked
+      // separately. Until then, apply the same rule here: no specific invoice is
+      // captured by this form, and the case's payer is only whoever owned its
+      // oldest overdue invoice, so leave the payer null instead of guessing.
       await base44.entities.CollectionEffort.create({
         collection_case_id: collectionCase.id,
         llc_id: collectionCase.llc_id,
         resident_id: collectionCase.resident_id,
-        payer_alias_id: collectionCase.payer_alias_id,
+        payer_alias_id: null,
         contact_date: logForm.contact_date,
         contact_method: logForm.contact_method,
         outcome: logForm.outcome,
@@ -109,12 +115,13 @@ export default function InlineCollectionsPanel({ collectionCase, onClose }) {
           status: "pending", // Reset to pending on edit
         });
       } else {
-        // Create new PTP
+        // Create new PTP. Payer left null — this form captures no specific
+        // invoice, and the case payer is only its oldest overdue invoice's payer.
         await base44.entities.PromiseToPay.create({
           collection_case_id: collectionCase.id,
           resident_id: collectionCase.resident_id,
-          payer_alias_id: collectionCase.payer_alias_id,
-          payer_name: collectionCase.payer_name,
+          payer_alias_id: null,
+          payer_name: null,
           llc_id: collectionCase.llc_id,
           amount,
           promise_date: ptpForm.promise_date,

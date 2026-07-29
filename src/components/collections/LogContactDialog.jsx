@@ -218,11 +218,15 @@ export default function LogContactDialog({ open, onOpenChange, collectionCase, r
 
       // 4. If disposition implies a PTP, create one (mirrors InlineCollectionsPanel's PTP path)
       if (disposition.promptsPTP) {
+        // Payer left null: this dialog never captures a specific invoice, and
+        // the case's payer is only whoever owned its oldest overdue invoice —
+        // copying it would invent an attribution. Null renders as "Not
+        // attributed". Same rule log_collection_effort applies server-side.
         await base44.entities.PromiseToPay.create({
           collection_case_id: collectionCase.id,
           resident_id: collectionCase.resident_id,
-          payer_alias_id: collectionCase.payer_alias_id,
-          payer_name: collectionCase.payer_name,
+          payer_alias_id: null,
+          payer_name: null,
           llc_id: collectionCase.llc_id,
           amount: parseFloat(form.amount_promised),
           promise_date: form.promise_date,
