@@ -6,6 +6,8 @@ const mock = {
   timecardUpdate: vi.fn(),
   taskCreate: vi.fn(),
   staffFilter: vi.fn(),
+  facilityFilter: vi.fn(),
+  llcSenderFilter: vi.fn(),
   threadFilter: vi.fn(),
   threadCreate: vi.fn(),
   invoke: vi.fn(),
@@ -17,6 +19,8 @@ vi.mock('@/api/base44Client', () => ({
       Timecard: { update: (...a) => mock.timecardUpdate(...a) },
       Task: { create: (...a) => mock.taskCreate(...a) },
       Staff: { filter: (...a) => mock.staffFilter(...a) },
+      Facility: { filter: (...a) => mock.facilityFilter(...a) },
+      LlcSender: { filter: (...a) => mock.llcSenderFilter(...a) },
       CommunicationThread: {
         filter: (...a) => mock.threadFilter(...a),
         create: (...a) => mock.threadCreate(...a),
@@ -44,6 +48,9 @@ beforeEach(() => {
   mock.timecardUpdate.mockResolvedValue({});
   mock.taskCreate.mockImplementation(async (payload) => ({ id: 'task1', ...payload }));
   mock.staffFilter.mockResolvedValue([]);
+  // Facility f1 belongs to an LLC whose caregiver-facing doc_noun is "Time Log".
+  mock.facilityFilter.mockResolvedValue([{ id: 'f1', llc_id: 'LLC-0010' }]);
+  mock.llcSenderFilter.mockResolvedValue([{ llc_id: 'LLC-0010', display_name: 'Sacramento Senior Living', doc_noun: 'Time Log' }]);
   mock.threadFilter.mockResolvedValue([]);
   mock.threadCreate.mockResolvedValue({ id: 'thread1' });
   mock.invoke.mockResolvedValue({ data: { ok: true } });
@@ -79,14 +86,19 @@ describe('rejectTimecard — caregiver WITH email', () => {
     const [fnName, body] = mock.invoke.mock.calls[0];
     expect(fnName).toBe('crmSendMessage');
     expect(body.to_email).toBe('dana@example.com');
-    expect(body.subject).toContain('Timesheet returned');
+    // Subject + body use the LLC's own doc_noun, never the word "timesheet".
+    expect(body.subject).toBe('Time Log returned — Jul 15, 2026');
+    expect(body.from_display_name).toBe('Sacramento Senior Care — Time Log');
+    expect(body.subject).not.toMatch(/timesheet/i);
+    expect(body.text).not.toMatch(/timesheet/i);
+    expect(body.text).toContain('Time Log');
     expect(body.text).toContain('Missing lunch break.');
     expect(body.text).toContain('Alpha Home');
 
     // 3. follow-up task assigned to the reviewer, due tomorrow, linked to the card.
     expect(mock.taskCreate).toHaveBeenCalledTimes(1);
     const task = mock.taskCreate.mock.calls[0][0];
-    expect(task.title).toBe('Follow up: revised timesheet — Dana Lopez Jul 15, 2026');
+    expect(task.title).toBe('Follow up: revised Time Log — Dana Lopez Jul 15, 2026');
     expect(task.title).not.toContain('NO EMAIL');
     expect(task.assigned_to).toBe('u-reviewer');
     expect(task.assigned_by).toBe('u-reviewer');
@@ -113,11 +125,37 @@ describe('rejectTimecard — caregiver with NO email', () => {
 
     expect(mock.taskCreate).toHaveBeenCalledTimes(1);       // task still created
     const task = mock.taskCreate.mock.calls[0][0];
-    expect(task.title).toBe('Follow up (NO EMAIL): revised timesheet — Dana Lopez Jul 15, 2026');
+    expect(task.title).toBe('Follow up (NO EMAIL): revised Time Log — Dana Lopez Jul 15, 2026');
     expect(task.source).toBe('timecard_reject');
     expect(task.timecard_id).toBe('tc1');
 
     expect(res.emailed).toBe(false);
+  });
+});
+
+describe('rejectTimecard — doc_noun is per-LLC', () => {
+  it('uses a different LLC’s doc_noun (Work Summary Report) throughout', async () => {
+    mock.llcSenderFilter.mockResolvedValue([
+      { llc_id: 'LLC-0003', display_name: 'Golden Heritage Senior Care', doc_noun: 'Work Summary Report' },
+    ]);
+    const row = { ...baseRow, caregiverEmail: 'dana@example.com' };
+    await rejectTimecard({ tc: TC, row, comment: 'Wrong home.', user: USER });
+
+    const body = mock.invoke.mock.calls[0][1];
+    expect(body.subject).toBe('Work Summary Report returned — Jul 15, 2026');
+    expect(body.from_display_name).toBe('Sacramento Senior Care — Work Summary Report');
+    expect(body.text).not.toMatch(/timesheet/i);
+    const task = mock.taskCreate.mock.calls[0][0];
+    expect(task.title).toBe('Follow up: revised Work Summary Report — Dana Lopez Jul 15, 2026');
+  });
+
+  it('falls back to "Timesheet" only when doc_noun is blank', async () => {
+    mock.llcSenderFilter.mockResolvedValue([{ llc_id: 'LLC-0010', display_name: 'x', doc_noun: '   ' }]);
+    const row = { ...baseRow, caregiverEmail: 'dana@example.com' };
+    await rejectTimecard({ tc: TC, row, comment: 'Fix it.', user: USER });
+
+    const body = mock.invoke.mock.calls[0][1];
+    expect(body.subject).toBe('Timesheet returned — Jul 15, 2026');
   });
 });
 

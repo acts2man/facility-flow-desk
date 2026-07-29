@@ -24,7 +24,9 @@ import { todayLA } from '@/lib/dateLA';
 // Verified sending identity on the sacseniorcarecrm.com domain (same domain the
 // department + task senders use). Sandbox redirect still applies on top of this.
 const FROM_EMAIL = 'support@sacseniorcarecrm.com';
-const FROM_NAME = 'Sacramento Senior Care — Timesheets';
+// The caregivers are 1099 contractors — the from-name must never say "Timesheets".
+// It is suffixed at send time with the LLC's own doc_noun (e.g. "Time Log").
+const FROM_ORG = 'Sacramento Senior Care';
 const REPLY_TO = 'support@inbox.sacseniorcarecrm.com';
 
 function esc(s) {
@@ -59,6 +61,29 @@ async function getOrCreateTimecardThread(tc, subject) {
     status: 'open',
     last_message_at: new Date().toISOString(),
   });
+}
+
+// Resolve the LLC's caregiver-facing document noun for this timecard's facility
+// (Facility → llc_id → llc_sender.doc_noun). Caregivers are 1099 contractors, so
+// the word "timesheet" must never reach them; every LLC names the document itself
+// ("Time Log", "Work Summary Report", …). Falls back to "Timesheet" ONLY when
+// doc_noun is null/blank — never an empty string — mirroring the shared
+// caregiverEmails renderer's rule.
+async function resolveDocNoun(row, tc) {
+  const facilityId = tc?.facility_id || row?.facilityId || null;
+  if (!facilityId) return 'Timesheet';
+  try {
+    const facs = await base44.entities.Facility.filter({ id: facilityId });
+    const llcId = (Array.isArray(facs) ? facs[0] : null)?.llc_id;
+    if (!llcId) return 'Timesheet';
+    const senders = await base44.entities.LlcSender.filter({ llc_id: llcId });
+    const noun = (Array.isArray(senders) ? senders[0] : null)?.doc_noun;
+    const trimmed = typeof noun === 'string' ? noun.trim() : '';
+    return trimmed || 'Timesheet';
+  } catch (e) {
+    console.warn('[timecardReject] doc_noun lookup failed; using default', e);
+    return 'Timesheet';
+  }
 }
 
 // Resolve the caregiver's email. Prefers the value already on the screen row
@@ -108,6 +133,7 @@ export async function rejectTimecard({ tc, row, comment, user }) {
   const staffName = row?.caregiverName || 'Caregiver';
   const homeName = row?.homeName || 'the home';
   const workDateLabel = fmtDate(row?.workDate || tc.work_date);
+  const docNoun = await resolveDocNoun(row, tc);
   const caregiverEmail = await resolveCaregiverEmail(row, tc.staff_id);
   const emailed = !!caregiverEmail;
 
@@ -115,13 +141,13 @@ export async function rejectTimecard({ tc, row, comment, user }) {
   //    let an email problem surface to (or undo) the rejection.
   if (emailed) {
     try {
-      const subject = `Timesheet returned — ${workDateLabel}`;
+      const subject = `${docNoun} returned — ${workDateLabel}`;
       const lines = [
         `Hi ${firstNameOf(staffName)},`,
-        `Your timesheet for ${workDateLabel} at ${homeName} was returned by the office and needs a correction.`,
+        `Your ${docNoun} for ${workDateLabel} at ${homeName} was returned by the office and needs a correction.`,
         `Reviewer's comment:`,
         note,
-        `Please correct your ${workDateLabel} timesheet and resubmit it.`,
+        `Please correct your ${workDateLabel} ${docNoun} and resubmit it.`,
       ];
       let threadId = null;
       try {
@@ -134,7 +160,7 @@ export async function rejectTimecard({ tc, row, comment, user }) {
         type: 'email',
         to_email: caregiverEmail,
         from_email: FROM_EMAIL,
-        from_display_name: FROM_NAME,
+        from_display_name: `${FROM_ORG} — ${docNoun}`,
         reply_to_email: REPLY_TO,
         thread_id: threadId || undefined,
         conversation_id: threadId || undefined,
@@ -151,10 +177,10 @@ export async function rejectTimecard({ tc, row, comment, user }) {
   //    Created whether or not the caregiver was emailed; title flags NO EMAIL so
   //    the reviewer knows they must reach the caregiver directly.
   const flag = emailed ? '' : ' (NO EMAIL)';
-  const title = `Follow up${flag}: revised timesheet — ${staffName} ${workDateLabel}`;
+  const title = `Follow up${flag}: revised ${docNoun} — ${staffName} ${workDateLabel}`;
   const acceptance = emailed
-    ? `${staffName} was emailed to correct and resubmit their ${workDateLabel} timesheet. Confirm the corrected timecard is resubmitted, then re-review it.`
-    : `No email on file for ${staffName} — contact them directly about the returned ${workDateLabel} timesheet, then confirm the corrected timecard is resubmitted and re-review it.`;
+    ? `${staffName} was emailed to correct and resubmit their ${workDateLabel} ${docNoun}. Confirm the corrected timecard is resubmitted, then re-review it.`
+    : `No email on file for ${staffName} — contact them directly about the returned ${workDateLabel} ${docNoun}, then confirm the corrected timecard is resubmitted and re-review it.`;
 
   let task = null;
   try {
