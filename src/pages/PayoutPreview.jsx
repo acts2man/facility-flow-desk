@@ -5,6 +5,7 @@ import PageHeader from "@/components/PageHeader";
 import PayPeriodHeader from "@/components/scheduling/PayPeriodHeader";
 import PayoutPreviewPanel from "@/components/scheduling/PayoutPreviewPanel";
 import { getPayPeriod, getSchedulingBootstrap } from "@/lib/schedulingData";
+import { todayLA } from "@/lib/dateLA";
 
 // Add N days to a YYYY-MM-DD string in UTC (DST-safe), returning YYYY-MM-DD.
 function shiftISO(iso, days) {
@@ -58,6 +59,11 @@ function PayoutPreviewContent() {
   const goNext = () => {
     if (period?.period_end) setAnchor(shiftISO(period.period_end, 1));
   };
+  // FIX 4 — quick toggle. Current = today's period (null anchor); Last = the
+  // period immediately before it (a date 14 days before today always lands in
+  // the prior biweekly period).
+  const goCurrent = () => setAnchor(null);
+  const goLast = () => setAnchor(shiftISO(todayLA(), -14));
 
   return (
     <div className="p-4 md:p-6 space-y-4">
@@ -71,6 +77,8 @@ function PayoutPreviewContent() {
         loading={periodQ.isFetching}
         onPrev={goPrev}
         onNext={goNext}
+        onCurrentPeriod={goCurrent}
+        onLastPeriod={goLast}
       />
 
       {periodQ.error && (

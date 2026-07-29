@@ -2,6 +2,8 @@ import React, { useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight, CalendarDays, Clock } from "lucide-react";
 import { format, parseISO, differenceInMinutes } from "date-fns";
 import { Button } from "@/components/ui/button";
+import PayPeriodBanner from "@/components/scheduling/PayPeriodBanner";
+import { classifyPeriod } from "@/lib/payPeriodClassify";
 
 const LA_TZ = "America/Los_Angeles";
 
@@ -68,8 +70,13 @@ const TIER_STYLES = {
 /**
  * Pay period header (step 1). Pure presentation — the parent owns the anchor
  * date and re-fetches get_pay_period() when the arrows fire.
+ *
+ * FIX 1 — renders the CURRENT / PREVIOUS / NEXT orientation banner on top.
+ * FIX 4 — when `onCurrentPeriod` / `onLastPeriod` are supplied, shows the
+ *          "Current period" / "Last period" quick toggle; the active one is
+ *          highlighted off the period's orientation to today.
  */
-export default function PayPeriodHeader({ payPeriod, loading, onPrev, onNext }) {
+export default function PayPeriodHeader({ payPeriod, loading, onPrev, onNext, onCurrentPeriod, onLastPeriod }) {
   // Re-render every 30s so the countdown stays live without a manual refresh.
   const [, setTick] = useState(0);
   useEffect(() => {
@@ -78,10 +85,36 @@ export default function PayPeriodHeader({ payPeriod, loading, onPrev, onNext }) 
   }, []);
 
   const c = countdown(payPeriod?.lock_at);
+  const kind = classifyPeriod(payPeriod);
+  const showToggle = !!(onCurrentPeriod || onLastPeriod);
 
   return (
-    <div className="rounded-lg border border-border bg-card p-4">
+    <div className="space-y-3">
+      <PayPeriodBanner period={payPeriod} />
+      <div className="rounded-lg border border-border bg-card p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
+        {showToggle && (
+          <div className="flex items-center gap-1 rounded-md border border-border p-0.5">
+            <Button
+              variant={kind === "current" ? "default" : "ghost"}
+              size="sm"
+              className="h-7"
+              onClick={onCurrentPeriod}
+              disabled={loading || !onCurrentPeriod}
+            >
+              Current period
+            </Button>
+            <Button
+              variant={kind === "previous" ? "default" : "ghost"}
+              size="sm"
+              className="h-7"
+              onClick={onLastPeriod}
+              disabled={loading || !onLastPeriod}
+            >
+              Last period
+            </Button>
+          </div>
+        )}
         <div className="flex items-center gap-2">
           <Button
             variant="outline"
@@ -137,6 +170,7 @@ export default function PayPeriodHeader({ payPeriod, loading, onPrev, onNext }) 
             Pay period closes {c.deadlineLabel}{c.label ? ` — ${c.label}` : ""}
           </span>
         </div>
+      </div>
       </div>
     </div>
   );

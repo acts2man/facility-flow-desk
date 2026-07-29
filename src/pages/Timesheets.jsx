@@ -21,6 +21,7 @@ import {
   MailCheck, Loader2, Ban, FileDown, ExternalLink, Layers, Eye,
 } from 'lucide-react';
 import * as api from '@/lib/timesheetsData';
+import PayPeriodBanner from '@/components/scheduling/PayPeriodBanner';
 import { rejectTimecard } from '@/lib/timecardReject';
 import RejectTimecardDialog from '@/components/timesheets/RejectTimecardDialog';
 import TimecardDetailModal from '@/components/timesheets/TimecardDetailModal';
@@ -967,6 +968,11 @@ export default function Timesheets() {
   const todayISO = useMemo(() => new Date().toLocaleDateString('en-CA', { timeZone: api.LA_TZ }), []);
   const { data: periods = [], isLoading: loadingPeriods } = useQuery({ queryKey: ['pay_periods'], queryFn: api.getPayPeriods });
 
+  // FIX 3 — the dropdown is clearable. `periodId` is either a real pay_period id,
+  // the CUSTOM sentinel ("All periods / Custom range"), or null before periods
+  // load. CUSTOM means the From/To inputs range freely and drive the data query,
+  // so the dropdown can never SILENTLY clip the From/To window again.
+  const CUSTOM = '__custom__';
   const [periodId, setPeriodId] = useState(null);
   useEffect(() => {
     if (!periodId && periods.length) {
@@ -975,12 +981,42 @@ export default function Timesheets() {
     }
   }, [periods, periodId, todayISO]);
   const period = useMemo(() => periods.find(p => p.id === periodId) || null, [periods, periodId]);
+  const isCustom = periodId === CUSTOM;
+
+  // Current / Last period targets for the quick toggle (FIX 4).
+  const sortedPeriods = useMemo(
+    () => [...periods].sort((a, b) => String(a.period_start).localeCompare(String(b.period_start))),
+    [periods],
+  );
+  const currentPeriod = useMemo(() => api.pickDefaultPeriod(sortedPeriods, todayISO), [sortedPeriods, todayISO]);
+  const lastPeriod = useMemo(() => {
+    if (!currentPeriod) return null;
+    const idx = sortedPeriods.findIndex(p => p.id === currentPeriod.id);
+    return idx > 0 ? sortedPeriods[idx - 1] : null;
+  }, [sortedPeriods, currentPeriod]);
+
+  // From/To filter state. In period mode these seed from the selected period and
+  // NARROW within it; in custom mode they DRIVE the loaded date window (FIX 3).
+  const [searchParams] = useSearchParams();
+  const [fFrom, setFFrom] = useState('');
+  const [fTo, setFTo] = useState('');
+  useEffect(() => {
+    // Only re-seed from a real period; never clobber a hand-set custom range.
+    if (period) { setFFrom(period.period_start); setFTo(period.period_end); }
+  }, [period]);
+
+  // Effective data window: a real period loads its own [start,end]; a custom
+  // range loads exactly the From/To the user typed (falling back to the current
+  // period's bounds so the query is never unbounded).
+  const dataStart = isCustom ? (fFrom || currentPeriod?.period_start || null) : (period?.period_start || null);
+  const dataEnd = isCustom ? (fTo || currentPeriod?.period_end || null) : (period?.period_end || null);
 
   const { data, isLoading, isFetching } = useQuery({
-    queryKey: ['timesheets_period', period?.period_start, period?.period_end],
-    queryFn: () => api.loadPeriod(period.period_start, period.period_end),
-    enabled: !!period,
+    queryKey: ['timesheets_period', dataStart, dataEnd],
+    queryFn: () => api.loadPeriod(dataStart, dataEnd),
+    enabled: !!dataStart && !!dataEnd,
   });
+
   const rows = data?.rows || [];
   const summary = data?.summary || { expected: 0, submitted: 0, missing: 0, needsAttention: 0 };
 
@@ -995,19 +1031,12 @@ export default function Timesheets() {
   const recapByKey = recapData?.byKey || {};
   const refetchRecaps = () => qc.invalidateQueries({ queryKey: ['timesheet_recaps'] });
 
-  // Filters — default range follows the selected period. The caregiver filter
-  // seeds from ?caregiver= so the staff profile's "View all in Timesheets" link
-  // lands here pre-filtered to that person.
-  const [searchParams] = useSearchParams();
+  // Filters. The caregiver filter seeds from ?caregiver= so the staff profile's
+  // "View all in Timesheets" link lands here pre-filtered to that person.
   const [fLlc, setFLlc] = useState('all');
   const [fHome, setFHome] = useState('all');
   const [fCaregiver, setFCaregiver] = useState(() => searchParams.get('caregiver') || '');
   const [fStatus, setFStatus] = useState('all');
-  const [fFrom, setFFrom] = useState('');
-  const [fTo, setFTo] = useState('');
-  useEffect(() => {
-    if (period) { setFFrom(period.period_start); setFTo(period.period_end); }
-  }, [period]);
 
   const [selected, setSelected] = useState(() => new Set());
   useEffect(() => { setSelected(new Set()); setPreviewRow(null); }, [periodId]);
@@ -1230,6 +1259,12 @@ export default function Timesheets() {
   const periodStatus = period?.status || 'open';
   const statusTone = { open: 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300', locked: 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300', finalized: 'bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200' }[periodStatus] || '';
 
+  // FIX 3 — a From/To that reaches outside the selected period is the classic
+  // silent-clip trap: the data query only holds this period's rows, so earlier /
+  // later dates return nothing without saying why. Surface it and offer the
+  // one-click switch to a free custom range.
+  const outOfPeriod = !!period && ((fFrom && fFrom < period.period_start) || (fTo && fTo > period.period_end));
+
   return (
     <div className="p-4 md:p-6 w-full space-y-5">
       {/* Header */}
@@ -1239,9 +1274,29 @@ export default function Timesheets() {
           <h1 className="text-xl font-bold">Timesheets</h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {/* FIX 4 — Current / Last period quick toggle. */}
+          <div className="flex items-center gap-1 rounded-md border border-border p-0.5">
+            <Button
+              variant={currentPeriod && periodId === currentPeriod.id ? 'default' : 'ghost'}
+              size="sm" className="h-7"
+              onClick={() => currentPeriod && setPeriodId(currentPeriod.id)}
+              disabled={!currentPeriod}
+            >
+              Current period
+            </Button>
+            <Button
+              variant={lastPeriod && periodId === lastPeriod.id ? 'default' : 'ghost'}
+              size="sm" className="h-7"
+              onClick={() => lastPeriod && setPeriodId(lastPeriod.id)}
+              disabled={!lastPeriod}
+            >
+              Last period
+            </Button>
+          </div>
           <Select value={periodId || ''} onValueChange={setPeriodId} disabled={loadingPeriods || !periods.length}>
             <SelectTrigger className="w-[280px]"><SelectValue placeholder={loadingPeriods ? 'Loading pay periods…' : 'Select pay period'} /></SelectTrigger>
             <SelectContent>
+              <SelectItem value={CUSTOM}>All periods / Custom range</SelectItem>
               {periods.map(p => (
                 <SelectItem key={p.id} value={p.id}>{api.fmtDate(p.period_start)} – {api.fmtDate(p.period_end)}</SelectItem>
               ))}
@@ -1251,11 +1306,29 @@ export default function Timesheets() {
         </div>
       </div>
 
+      {/* FIX 1 — pay-period orientation banner (only for a single real period). */}
+      {period && <PayPeriodBanner period={period} />}
+
       {period && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
           <span className="font-medium text-foreground">{api.fmtDate(period.period_start)} – {api.fmtDate(period.period_end)}</span>
           <span className="flex items-center gap-1"><Lock className="w-3.5 h-3.5" />Locks {api.fmtLockAt(period.lock_at) || '—'}</span>
           <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${statusTone}`}>{periodStatus.charAt(0).toUpperCase() + periodStatus.slice(1)}</span>
+        </div>
+      )}
+
+      {isCustom && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue-300 bg-blue-50 px-3 py-2 text-sm text-blue-900 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-200">
+          <span className="font-medium">Custom range</span>
+          <span>— showing every shift from {api.fmtDate(dataStart)} to {api.fmtDate(dataEnd)}, across pay periods. Set the From / To dates below.</span>
+        </div>
+      )}
+
+      {outOfPeriod && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-400 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>Your From / To dates fall outside the selected pay period, so only shifts within {api.fmtDate(period.period_start)} – {api.fmtDate(period.period_end)} are loaded.</span>
+          <Button size="sm" variant="outline" className="h-7" onClick={() => setPeriodId(CUSTOM)}>Search all dates</Button>
         </div>
       )}
 
