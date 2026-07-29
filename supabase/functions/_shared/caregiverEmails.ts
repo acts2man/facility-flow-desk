@@ -55,6 +55,16 @@ export interface Sender {
   brand_font?: string | null;
 }
 
+// The caregiver-facing noun for the document ("Service Log", "Time Log",
+// "Work Summary Report", …), taken from the LLC's own `doc_noun`. This is the
+// SINGLE place the "Timesheet" fallback lives: the literal word "timesheet" is
+// only ever emitted when an LLC's doc_noun is itself null/blank. Exported so
+// other caregiver-facing senders (e.g. the period-recap function) resolve the
+// noun the same way instead of hardcoding "timesheet".
+export function docNounOf(sender: Pick<Sender, "doc_noun">): string {
+  return (sender.doc_noun && sender.doc_noun.trim()) ? sender.doc_noun.trim() : "Timesheet";
+}
+
 // ── low-level helpers ───────────────────────────────────────────────────────
 const esc = (s: unknown) =>
   String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
@@ -90,7 +100,7 @@ interface Fields {
 
 function resolveFields(sender: Sender, firstRaw: string, dateRaw: string): Fields {
   const copy: EmailCopy = sender.email_copy ?? {};
-  const docNoun = (sender.doc_noun && sender.doc_noun.trim()) ? sender.doc_noun.trim() : "Timesheet";
+  const docNoun = docNounOf(sender);
   const variant = (sender.email_variant && sender.email_variant.trim()) ? sender.email_variant.trim() : "card";
   const brand: Brand = {
     color: sender.brand_color || "#134C3F",

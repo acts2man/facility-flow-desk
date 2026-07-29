@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { docNounOf } from "../_shared/caregiverEmails.ts";
 
 const CRON_TOKEN = "tsk_9f3c1a7e42b84d6ea05c8bd371fe2946";
 const DRAIN_BATCH = 3;
@@ -25,12 +26,12 @@ function recapHtml(o: any) {
     : `<tr><td style="padding:6px 4px;border-bottom:1px solid #F0EEE8;color:#B8B2A4">${esc(d.label)}</td><td style="padding:6px 4px;border-bottom:1px solid #F0EEE8;color:#CFC9BE">—</td><td style="padding:6px 4px;border-bottom:1px solid #F0EEE8;color:#CFC9BE">—</td><td style="padding:6px 4px;border-bottom:1px solid #F0EEE8;text-align:right;color:#CFC9BE">—</td></tr>`).join("");
   const payRows = o.pay.map((p: any) => `<tr><td style="color:#6E6759;padding:3px 0;font-size:13px">${esc(p.home)} · ${p.days} ${p.days === 1 ? "day" : "days"}</td><td style="text-align:right;font-weight:600;font-size:13px">${money(p.amount)}</td></tr>`).join("");
   const officeNote = o.officeDays.length
-    ? `<div style="background:#FBF3E4;border:1px solid #E3CFA3;border-radius:10px;padding:11px 13px;margin:16px 0;font-size:12.5px;color:#7A5518;line-height:1.55"><b>Please review</b><br>${esc(o.officeDays.join(", "))} ${o.officeDays.length === 1 ? "was" : "were"} entered for you because no timesheet was received. Please check ${o.officeDays.length === 1 ? "it" : "them"} carefully. If anything is wrong, reply to this email.</div>` : "";
+    ? `<div style="background:#FBF3E4;border:1px solid #E3CFA3;border-radius:10px;padding:11px 13px;margin:16px 0;font-size:12.5px;color:#7A5518;line-height:1.55"><b>Please review</b><br>${esc(o.officeDays.join(", "))} ${o.officeDays.length === 1 ? "was" : "were"} entered for you because no ${esc(o.docNoun)} was received. Please check ${o.officeDays.length === 1 ? "it" : "them"} carefully. If anything is wrong, reply to this email.</div>` : "";
   return `<!doctype html><html><body style="margin:0;background:#EDEAE3;padding:24px 12px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#16302C">
 <div style="max-width:520px;margin:0 auto;background:#FBFAF7;border:1px solid #E4E0D7;border-radius:16px;overflow:hidden">
 <div style="background:${esc(b.color)};color:#FFF;padding:16px 20px">
 <div style="font-family:${b.font};font-size:20px;font-weight:700">${esc(o.llc)}</div>
-<div style="font-size:10.5px;letter-spacing:.13em;text-transform:uppercase;opacity:.85;margin-top:2px">Confirmed timesheet · ${esc(o.periodLabel)}</div></div>
+<div style="font-size:10.5px;letter-spacing:.13em;text-transform:uppercase;opacity:.85;margin-top:2px">Confirmed ${esc(o.docNoun)} · ${esc(o.periodLabel)}</div></div>
 <div style="padding:20px">
 <p style="margin:0 0 4px;font-size:15.5px">${esc(o.fullName)}</p>
 <div style="font-size:12px;color:#6E6759;margin-bottom:16px">${esc(o.homeLine)}</div>
@@ -84,7 +85,7 @@ Deno.serve(async (req) => {
       if (!RESEND_KEY) break;
 
       const r = await fetch("https://api.resend.com/emails", { method: "POST", headers: { Authorization: `Bearer ${RESEND_KEY}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ from: `${built.llc} <${built.fromAddress}>`, to: [built.email], reply_to: built.replyTo, subject: `Your timesheet summary — ${built.periodLabel}`, html: recapHtml(built) }) });
+        body: JSON.stringify({ from: `${built.llc} <${built.fromAddress}>`, to: [built.email], reply_to: built.replyTo, subject: `Your ${built.docNoun} summary — ${built.periodLabel}`, html: recapHtml(built) }) });
       if (!r.ok) { await supabase.from("timesheet_recap").update({ status: "failed", error: (await r.text()).slice(0, 200) }).eq("id", q.id); continue; }
       const rj = await r.json().catch(() => ({}));
       await supabase.from("timesheet_recap").update({ status: "sent", sent_at: now.toISOString(), resend_id: rj?.id ?? null, days_count: built.totalDays, estimated_total: built.total }).eq("id", q.id);
@@ -95,7 +96,7 @@ Deno.serve(async (req) => {
         const threadKey = `timesheets:${q.staff_id}:${q.period_start}`;
         const { data: th } = await supabase.from("communication_thread").select("id, message_count").eq("department_key", "workforce").eq("department_inbox_id", q.llc_id).eq("normalized_subject", threadKey).maybeSingle();
         if (th?.id) {
-          await supabase.from("communication_message").insert({ thread_id: th.id, channel: "email", direction: "outbound", from_email: built.fromAddress, from_name: built.llc, to_email: built.email, subject: `Your timesheet summary — ${built.periodLabel}`, body_html: recapHtml(built), body_text: `Period recap sent — ${built.totalDays} days — ${money(built.total)}`, resend_email_id: rj?.id ?? null, attachment_count: 0 });
+          await supabase.from("communication_message").insert({ thread_id: th.id, channel: "email", direction: "outbound", from_email: built.fromAddress, from_name: built.llc, to_email: built.email, subject: `Your ${built.docNoun} summary — ${built.periodLabel}`, body_html: recapHtml(built), body_text: `Period recap sent — ${built.totalDays} days — ${money(built.total)}`, resend_email_id: rj?.id ?? null, attachment_count: 0 });
           await supabase.from("communication_thread").update({ last_message_at: now.toISOString(), last_message_preview: `Timesheet summary sent — ${built.periodLabel}`, message_count: (th.message_count ?? 0) + 1 }).eq("id", th.id);
         }
       } catch (_) {}
@@ -160,7 +161,7 @@ Deno.serve(async (req) => {
 
 async function buildRecap(supabase: any, staffId: string, llcId: string, periodStart: string, periodEnd: string) {
   const { data: st } = await supabase.from("staff").select("first_name, last_name, contact_email, pay_rate").eq("id", staffId).maybeSingle();
-  const { data: sd } = await supabase.from("llc_sender").select("display_name, from_address, reply_to, brand_color, brand_button, brand_font").eq("llc_id", llcId).maybeSingle();
+  const { data: sd } = await supabase.from("llc_sender").select("display_name, from_address, reply_to, brand_color, brand_button, brand_font, doc_noun").eq("llc_id", llcId).maybeSingle();
   if (!st?.contact_email || !sd?.from_address) return { ok: false, error: "missing staff email or sender" };
 
   const { data: facs } = await supabase.from("facility").select("id, display_name, address").eq("llc_id", llcId);
@@ -202,6 +203,7 @@ async function buildRecap(supabase: any, staffId: string, llcId: string, periodS
   const homeLine = [...new Set([...perHome.values()].map((p) => p.home))].join(" · ");
 
   return { ok: true, llc: sd.display_name, fromAddress: sd.from_address, replyTo: sd.reply_to || sd.from_address,
+    docNoun: docNounOf(sd),
     email: st.contact_email, fullName: `${st.first_name} ${st.last_name}`.trim(), homeLine,
     brand: { color: sd.brand_color, button: sd.brand_button, font: sd.brand_font },
     periodLabel: `${shortDate(periodStart)} – ${shortDate(periodEnd)}, ${periodEnd.slice(0, 4)}`,
