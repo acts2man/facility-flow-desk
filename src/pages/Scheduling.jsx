@@ -859,7 +859,14 @@ export default function Scheduling() {
       </div>
 
       {viewMode === "period" && (
-        <PayPeriodHeader payPeriod={period} loading={periodQ.isFetching} onPrev={goPrev} onNext={goNext} />
+        <PayPeriodHeader
+          payPeriod={period}
+          loading={periodQ.isFetching}
+          onPrev={goPrev}
+          onNext={goNext}
+          onCurrentPeriod={() => setAnchor(null)}
+          onLastPeriod={() => setAnchor(shiftISO(todayISO, -14))}
+        />
       )}
 
       {loadError && (
