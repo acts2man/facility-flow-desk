@@ -182,6 +182,7 @@ import PurgeTestResident from '@/pages/PurgeTestResident';
 import ExportDownload from '@/pages/ExportDownload';
 import IntercompanyTransfers from '@/pages/IntercompanyTransfers';
 import MastercareOutstandingReport from '@/pages/MastercareOutstandingReport';
+import PniOutstandingReport from '@/pages/PniOutstandingReport';
 import CashNotDepositedReport from '@/pages/CashNotDepositedReport';
 import AuditLog from '@/pages/AuditLog';
 import VacancyTracker from '@/pages/VacancyTracker';
@@ -497,6 +498,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/export-download" element={<ExportDownload />} />
         <Route path="/intercompany-transfers" element={<IntercompanyTransfers />} />
         <Route path="/mastercare-outstanding" element={<MastercareOutstandingReport />} />
+        <Route path="/reports/pni-outstanding" element={<PniOutstandingReport />} />
         <Route path="/cash-not-deposited" element={<CashNotDepositedReport />} />
         <Route path="/audit-log" element={<AuditLog />} />
         <Route path="/support" element={<Support />} />
