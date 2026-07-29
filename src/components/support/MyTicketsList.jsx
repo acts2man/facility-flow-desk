@@ -8,7 +8,8 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { StatusBadge, PriorityBadge } from "./TicketBadges";
-import { categoryLabel, formatPacific } from "./supportConstants";
+import { categoryLabel } from "./supportConstants";
+import { formatTimestamp } from "@/lib/dates";
 import { fetchMyTickets } from "./supportApi";
 
 export default function MyTicketsList() {
@@ -113,7 +114,7 @@ export default function MyTicketsList() {
                   <TableCell><StatusBadge status={t.status} /></TableCell>
                   <TableCell><PriorityBadge priority={t.priority} /></TableCell>
                   <TableCell className="whitespace-nowrap text-muted-foreground">
-                    {formatPacific(t.updated_at)}
+                    {formatTimestamp(t.updated_at)}
                   </TableCell>
                 </TableRow>
               ))}

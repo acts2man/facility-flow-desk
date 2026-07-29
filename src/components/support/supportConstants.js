@@ -75,24 +75,3 @@ export function supportAuthorDisplay(message = {}) {
   // staff, ai, and any unknown kind → one Help Desk identity (never leak names)
   return "Help Desk";
 }
-
-// Render a timestamptz in Pacific (the org's operating timezone), matching the
-// app-wide normalization pattern (append Z when the string lacks an offset).
-export function formatPacific(value, opts) {
-  if (!value) return "—";
-  const raw = String(value);
-  const ts = raw.endsWith("Z") || raw.includes("+") ? raw : `${raw}Z`;
-  try {
-    return new Date(ts).toLocaleString("en-US", {
-      timeZone: "America/Los_Angeles",
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-      ...(opts || {}),
-    });
-  } catch {
-    return raw;
-  }
-}
