@@ -673,16 +673,22 @@ const FUNCTION_ROUTES = {
   resendInvoice: {
     fn: async (p = {}) => {
       if (!p.invoice_id) throw new Error('resendInvoice: invoice_id required');
-      // Immediate REAL send through the live sender. Both "Send Now" (first send)
-      // and "Resend" (re-send an already-delivered invoice) take this path; only
-      // Resend sets require_prior_send so send-invoices can 422 a resend of an
-      // invoice that was never sent — a first-time Send Now is unaffected.
+      // Send through the live sender. Two modes share this path:
+      //   sendNow (first send)  → force_real:true, the pre-existing "Send Now"
+      //     contract: bypass app_config.email_sandbox for this one invoice.
+      //     UNCHANGED — Send Now, QueuedInvoiceFlush and InvoiceFormDialog's
+      //     "Save & Resend" all rely on it.
+      //   resend                → NO force_real, so the send respects
+      //     app_config.email_sandbox like every other send path (while the
+      //     sandbox is on it is redirected to bookkeeping, not the payer), plus
+      //     require_prior_send:true so send-invoices 422s a resend of an invoice
+      //     that has no prior email send.
       if (p.sendNow || p.resend) {
         const { data, error } = await supabase.functions.invoke('send-invoices', {
           body: {
             invoice_id: p.invoice_id,
-            force_real: true,
-            require_prior_send: p.resend === true,
+            ...(p.sendNow ? { force_real: true } : {}),
+            ...(p.resend ? { require_prior_send: true } : {}),
           },
         });
         if (error) {
@@ -695,7 +701,14 @@ const FUNCTION_ROUTES = {
         }
         const result = Array.isArray(data?.results) ? data.results[0] : null;
         if (data?.ok && (data.sent ?? 0) >= 1) {
-          return { success: true, resend_id: result?.resend_id ?? null };
+          // Surface the effective sandbox state so the caller can say where the
+          // mail actually went. A sandbox send is redirected to bookkeeping, NOT
+          // the payer — reporting it as a plain success would be misleading.
+          return {
+            success: true,
+            resend_id: result?.resend_id ?? null,
+            sandbox: data?.sandbox === true && !p.sendNow,
+          };
         }
         return {
           success: false,

@@ -150,10 +150,12 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
     setIsProcessing(false);
   };
 
-  // Resend — re-send an already-delivered invoice over email. Routed through the
-  // send-invoices edge function (require_prior_send:true), which now returns a
-  // structured { error } with CORS on the "nothing to resend" path, so the toast
-  // can show the server's message instead of a generic transport failure.
+  // Resend — re-send an already-emailed invoice. Routed through the send-invoices
+  // edge function with require_prior_send:true (which returns a structured 422
+  // { error } when there is no prior send) and WITHOUT force_real, so this send
+  // respects app_config.email_sandbox exactly like every other send path. While
+  // the sandbox is on, the resend is redirected to bookkeeping rather than the
+  // payer — the same contract the scheduled sweep and every other sender honour.
   const handleResend = async () => {
     setIsProcessing(true);
     try {
@@ -162,7 +164,14 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
         resend: true,
       });
       if (res.data?.success) {
-        toast({ title: "Invoice resent" });
+        // Be explicit when the email sandbox redirected the resend to
+        // bookkeeping — the payer did NOT receive it.
+        toast({
+          title: "Invoice resent",
+          description: res.data.sandbox
+            ? "Email sandbox is on — sent to bookkeeping, not the payer."
+            : undefined,
+        });
         qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
         onActionComplete?.();
       } else {
@@ -276,9 +285,34 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
       )}
 
       {deliveryStatus === "portal_required" && (
-        <Button size="sm" variant="outline" onClick={handleMarkUploaded} disabled={isProcessing}>
-          <Upload className="w-3 h-3 mr-1" />
-          Mark Uploaded
+        <>
+          <Button size="sm" variant="outline" onClick={handleDownloadPdf} disabled={isProcessing}>
+            <Download className="w-3 h-3 mr-1" />
+            Download PDF
+          </Button>
+          <Button size="sm" variant="outline" onClick={handleMarkUploaded} disabled={isProcessing}>
+            <Upload className="w-3 h-3 mr-1" />
+            Mark Uploaded
+          </Button>
+        </>
+      )}
+
+      {/* Terminal non-email delivery states. Both previously rendered NOTHING —
+          14 portal_uploaded and 75 manual_delivered rows had an empty action area
+          (this is why Annie Mannix's ASC invoice showed no buttons at all). Neither
+          is email-resendable (see EMAIL_RESENDABLE_STATUSES), so the only useful
+          action is re-obtaining the PDF: to re-upload to the payer's portal, or to
+          reprint a hand-delivered copy. */}
+      {(deliveryStatus === "portal_uploaded" || deliveryStatus === "manual_delivered") && (
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={handleDownloadPdf}
+          disabled={isProcessing}
+          title={capability.message || undefined}
+        >
+          <Download className="w-3 h-3 mr-1" />
+          Download PDF
         </Button>
       )}
 
