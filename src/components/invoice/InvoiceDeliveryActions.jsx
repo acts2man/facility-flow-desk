@@ -1,10 +1,11 @@
-import React, { useState } from "react";
+import React, { useState, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/use-toast";
-import { Send, X, Upload, RotateCw, HandCoins } from "lucide-react";
+import { Send, X, Upload, RotateCw, HandCoins, Download } from "lucide-react";
 import { reportDeliveryFailure, friendlyDeliveryError } from "@/lib/invoiceDeliveryErrors";
+import { getDeliveryCapability } from "@/lib/deliveryCapability";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 
 export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
@@ -13,6 +14,26 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
   const [isProcessing, setIsProcessing] = useState(false);
 
   const deliveryStatus = invoice?.delivery_status || "not_sent";
+
+  // Payer capability gate. PayerAlias is a tiny table; fetch it once under a
+  // shared query key so every rendered row reuses the same cached result instead
+  // of firing a request each. requires_manual_portal_upload lives on the alias,
+  // so we resolve the invoice's alias and let getDeliveryCapability() decide
+  // whether an electronic Resend is even possible. This is the SAME rule any
+  // future email-delivery action should call — see src/lib/deliveryCapability.js.
+  const { data: payerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases-all"],
+    queryFn: () => base44.entities.PayerAlias.list("alias", 1000),
+    staleTime: 5 * 60 * 1000,
+  });
+  const payerAlias = useMemo(
+    () => payerAliases.find((a) => a.id === invoice?.payer_alias_id) || null,
+    [payerAliases, invoice?.payer_alias_id],
+  );
+  const capability = useMemo(
+    () => getDeliveryCapability(invoice, payerAlias),
+    [invoice, payerAlias],
+  );
 
   // Send Now (bypass delay)
   const handleSendNow = async () => {
@@ -129,8 +150,43 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
     setIsProcessing(false);
   };
 
-  // Resend (retry failed)
+  // Resend — re-send an already-delivered invoice over email. Routed through the
+  // send-invoices edge function (require_prior_send:true), which now returns a
+  // structured { error } with CORS on the "nothing to resend" path, so the toast
+  // can show the server's message instead of a generic transport failure.
   const handleResend = async () => {
+    setIsProcessing(true);
+    try {
+      const res = await base44.functions.invoke("resendInvoice", {
+        invoice_id: invoice.id,
+        resend: true,
+      });
+      if (res.data?.success) {
+        toast({ title: "Invoice resent" });
+        qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
+        onActionComplete?.();
+      } else {
+        // Map the RETURNED message to the toast verbatim when present (e.g. the
+        // 422 "no prior send" guard), so the user sees WHY. Only fall back to the
+        // friendly categoriser when the backend gave us nothing to show.
+        const serverMsg = res.data?.error;
+        const description = serverMsg ? String(serverMsg) : friendlyDeliveryError(serverMsg);
+        // eslint-disable-next-line no-console
+        console.error("[invoice resend] failed:", res.data?.error);
+        toast({ title: "Resend failed", description, variant: "destructive" });
+      }
+    } catch (err) {
+      const friendly = reportDeliveryFailure(err, "invoice resend");
+      toast({ title: "Resend failed", description: friendly, variant: "destructive" });
+    }
+    setIsProcessing(false);
+  };
+
+  // Retry a FAILED send — requeue for the delivery sweep (~15 min). A failed
+  // invoice may never have sent successfully, so this must NOT carry the
+  // require_prior_send guard; it is a retry of the original delivery, not a
+  // re-send of a delivered one. Unchanged from the prior behaviour.
+  const handleRetry = async () => {
     setIsProcessing(true);
     try {
       const res = await base44.functions.invoke("resendInvoice", {
@@ -144,12 +200,42 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
       } else {
         const friendly = friendlyDeliveryError(res.data?.error);
         // eslint-disable-next-line no-console
-        console.error("[invoice resend] failed:", res.data?.error);
+        console.error("[invoice retry] failed:", res.data?.error);
         toast({ title: "Send failed", description: friendly, variant: "destructive" });
       }
     } catch (err) {
-      const friendly = reportDeliveryFailure(err, "invoice resend");
+      const friendly = reportDeliveryFailure(err, "invoice retry");
       toast({ title: "Send failed", description: friendly, variant: "destructive" });
+    }
+    setIsProcessing(false);
+  };
+
+  // Download PDF — the portal path's first step (download, then upload to the
+  // payer portal). Reuses the read-only generateInvoiceDocument generator and the
+  // same base64 -> blob -> download flow as ManualDeliveryQueue.
+  const handleDownloadPdf = async () => {
+    setIsProcessing(true);
+    try {
+      const res = await base44.functions.invoke("generateInvoiceDocument", {
+        invoice_id: invoice.id,
+      });
+      const b64 = res.data?.pdf_base64;
+      if (!b64) throw new Error(res.data?.error || "PDF not returned");
+      const byteChars = atob(b64);
+      const byteNums = new Array(byteChars.length);
+      for (let i = 0; i < byteChars.length; i++) byteNums[i] = byteChars.charCodeAt(i);
+      const blob = new Blob([new Uint8Array(byteNums)], { type: "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `Invoice-${invoice.number || invoice.id}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      const friendly = reportDeliveryFailure(err, "invoice download pdf");
+      toast({ title: "Download failed", description: friendly, variant: "destructive" });
     }
     setIsProcessing(false);
   };
@@ -197,17 +283,34 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
       )}
 
       {deliveryStatus === "failed" && (
-        <Button size="sm" variant="outline" onClick={handleResend} disabled={isProcessing}>
+        <Button size="sm" variant="outline" onClick={handleRetry} disabled={isProcessing}>
           <RotateCw className="w-3 h-3 mr-1" />
           Retry
         </Button>
       )}
 
+      {/* Resend is offered ONLY when the payer can receive email AND a prior send
+          exists to re-send (getDeliveryCapability). For a portal-upload-only payer
+          — or an invoice with no prior send — Resend can never succeed, so we show
+          the portal path instead: Download PDF, then Mark Uploaded. */}
       {deliveryStatus === "sent" && (
-        <Button size="sm" variant="outline" onClick={handleResend} disabled={isProcessing}>
-          <RotateCw className="w-3 h-3 mr-1" />
-          Resend
-        </Button>
+        capability.canResend ? (
+          <Button size="sm" variant="outline" onClick={handleResend} disabled={isProcessing}>
+            <RotateCw className="w-3 h-3 mr-1" />
+            Resend
+          </Button>
+        ) : (
+          <>
+            <Button size="sm" variant="outline" onClick={handleDownloadPdf} disabled={isProcessing} title={capability.message || undefined}>
+              <Download className="w-3 h-3 mr-1" />
+              Download PDF
+            </Button>
+            <Button size="sm" variant="outline" onClick={handleMarkUploaded} disabled={isProcessing} title={capability.message || undefined}>
+              <Upload className="w-3 h-3 mr-1" />
+              Mark Uploaded
+            </Button>
+          </>
+        )
       )}
     </div>
   );

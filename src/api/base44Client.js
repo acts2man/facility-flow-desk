@@ -153,6 +153,27 @@ function today() {
   return todayLA();
 }
 
+// Extract a structured error message from a supabase.functions.invoke() failure.
+// A non-2xx edge response (e.g. send-invoices' 422 "no prior send" guard) comes
+// back as a FunctionsHttpError carrying the raw Response on `.context`; the JSON
+// body ({ error }) is only reachable by reading it. Some SDK builds instead put
+// an already-parsed object on `.context` — handle both, then fall back to the
+// error message and finally the caller's default.
+async function readFunctionError(error, fallback) {
+  const ctx = error?.context;
+  try {
+    if (ctx && typeof ctx.json === 'function') {
+      const body = await ctx.json();
+      if (body && body.error) return body.error;
+    } else if (ctx && typeof ctx === 'object' && ctx.error) {
+      return ctx.error;
+    }
+  } catch (_) {
+    /* body was not JSON — fall through to the message/fallback */
+  }
+  return error?.message || fallback;
+}
+
 // ---------------------------------------------------------------------------
 // Backend-function routing. Each Base44 function name maps to a Supabase RPC
 // plus an `args(payload)` mapper that translates the EXISTING call-site payload
@@ -652,11 +673,26 @@ const FUNCTION_ROUTES = {
   resendInvoice: {
     fn: async (p = {}) => {
       if (!p.invoice_id) throw new Error('resendInvoice: invoice_id required');
-      if (p.sendNow) {
+      // Immediate REAL send through the live sender. Both "Send Now" (first send)
+      // and "Resend" (re-send an already-delivered invoice) take this path; only
+      // Resend sets require_prior_send so send-invoices can 422 a resend of an
+      // invoice that was never sent — a first-time Send Now is unaffected.
+      if (p.sendNow || p.resend) {
         const { data, error } = await supabase.functions.invoke('send-invoices', {
-          body: { invoice_id: p.invoice_id, force_real: true },
+          body: {
+            invoice_id: p.invoice_id,
+            force_real: true,
+            require_prior_send: p.resend === true,
+          },
         });
-        if (error) throw error;
+        if (error) {
+          // A non-2xx (e.g. the 422 "no prior send" guard) surfaces as a
+          // FunctionsHttpError whose JSON body is only reachable via error.context.
+          // Read it so the structured { error } reaches the toast instead of the
+          // generic "Failed to send a request to the Edge Function".
+          const msg = await readFunctionError(error, 'send failed');
+          return { success: false, error: msg };
+        }
         const result = Array.isArray(data?.results) ? data.results[0] : null;
         if (data?.ok && (data.sent ?? 0) >= 1) {
           return { success: true, resend_id: result?.resend_id ?? null };
