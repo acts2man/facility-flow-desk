@@ -10,6 +10,7 @@ import { ClipboardList, DollarSign, AlertTriangle, Clock } from "lucide-react";
 import CollectionCaseList from "@/components/collections/CollectionCaseList";
 import CollectionCaseDetail from "@/components/collections/CollectionCaseDetail";
 import CollectorPerformance from "@/pages/CollectorPerformance";
+import { splitCasesByDueness } from "@/lib/collectionsAging";
 
 /**
  * Collections Workspace
@@ -101,17 +102,25 @@ export default function FinanceCollections() {
   const selectedResident = selectedCase ? residentMap[selectedCase.resident_id] : null;
 
   // ── KPIs ─────────────────────────────────────────────────────────────────
+  // Past-due and not-yet-due money are reported separately. A single "total
+  // balance" that mixes cases whose aging_bucket is 'current' (nothing actually
+  // past due yet) with genuinely delinquent cases overstates collectible AR, so
+  // the headline figures are past-due only and the 'current' side is sub-text.
   const kpis = useMemo(() => {
-    const totalBalance = openCases.reduce((s, c) => s + (c.balance_due || 0), 0);
+    const split = splitCasesByDueness(openCases);
     const brokenPTPs = allPTPs.filter(p => p.status === "broken").length;
     const followUpsDue = openCases.filter(c => c.next_follow_up_date && c.next_follow_up_date <= today).length;
     return {
-      openCases: openCases.length,
-      totalBalance: Math.round(totalBalance * 100) / 100,
+      pastDueCases: split.pastDueCount,
+      notYetDueCases: split.notYetDueCount,
+      pastDueBalance: split.pastDueBalance,
+      notYetDueBalance: split.notYetDueBalance,
       brokenPTPs,
       followUpsDue,
     };
   }, [openCases, allPTPs, today]);
+
+  const money = (n) => `$${(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   return (
     <div className="flex flex-col h-[calc(100vh-4rem)]">
@@ -138,45 +147,51 @@ export default function FinanceCollections() {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 px-4 mb-4 shrink-0">
         <Card>
           <CardContent className="p-3">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-[11px] text-muted-foreground font-medium uppercase tracking-wide">Open Cases</p>
-                <p className="text-2xl font-bold mt-0.5">{kpis.openCases}</p>
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[11px] text-muted-foreground font-medium uppercase tracking-wide">Open Cases (Past Due)</p>
+                <p className="text-2xl font-bold mt-0.5">{kpis.pastDueCases}</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  + {kpis.notYetDueCases} not yet due
+                </p>
               </div>
-              <ClipboardList className="w-7 h-7 text-primary/30" />
+              <ClipboardList className="w-7 h-7 text-primary/30 shrink-0" />
             </div>
           </CardContent>
         </Card>
         <Card>
           <CardContent className="p-3">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-[11px] text-muted-foreground font-medium uppercase tracking-wide">Total Balance</p>
-                <p className="text-2xl font-bold mt-0.5">${kpis.totalBalance.toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[11px] text-muted-foreground font-medium uppercase tracking-wide">Past Due Balance</p>
+                <p className="text-2xl font-bold mt-0.5 break-words">{money(kpis.pastDueBalance)}</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5 break-words">
+                  {money(kpis.notYetDueBalance)} not yet due
+                </p>
               </div>
-              <DollarSign className="w-7 h-7 text-orange-500/30" />
+              <DollarSign className="w-7 h-7 text-orange-500/30 shrink-0" />
             </div>
           </CardContent>
         </Card>
         <Card>
           <CardContent className="p-3">
-            <div className="flex items-center justify-between">
-              <div>
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
                 <p className="text-[11px] text-muted-foreground font-medium uppercase tracking-wide">Broken PTPs</p>
                 <p className={`text-2xl font-bold mt-0.5 ${kpis.brokenPTPs > 0 ? "text-red-600" : ""}`}>{kpis.brokenPTPs}</p>
               </div>
-              <AlertTriangle className={`w-7 h-7 ${kpis.brokenPTPs > 0 ? "text-red-500/40" : "text-red-500/20"}`} />
+              <AlertTriangle className={`w-7 h-7 shrink-0 ${kpis.brokenPTPs > 0 ? "text-red-500/40" : "text-red-500/20"}`} />
             </div>
           </CardContent>
         </Card>
         <Card>
           <CardContent className="p-3">
-            <div className="flex items-center justify-between">
-              <div>
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
                 <p className="text-[11px] text-muted-foreground font-medium uppercase tracking-wide">Follow-Ups Due</p>
                 <p className={`text-2xl font-bold mt-0.5 ${kpis.followUpsDue > 0 ? "text-amber-700" : ""}`}>{kpis.followUpsDue}</p>
               </div>
-              <Clock className={`w-7 h-7 ${kpis.followUpsDue > 0 ? "text-amber-500/40" : "text-amber-500/20"}`} />
+              <Clock className={`w-7 h-7 shrink-0 ${kpis.followUpsDue > 0 ? "text-amber-500/40" : "text-amber-500/20"}`} />
             </div>
           </CardContent>
         </Card>
