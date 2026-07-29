@@ -15,6 +15,7 @@ import ReceiptsPendingWidget from "@/components/finance/ReceiptsPendingWidget";
 import ReconciliationStatusWidget from "@/components/finance/ReconciliationStatusWidget";
 import DeliveryQueuesWidget from "@/components/finance/DeliveryQueuesWidget";
 import MasterCareReportReadyCard from "@/components/finance/MasterCareReportReadyCard";
+import PniStatementsNeedingSendCard from "@/components/finance/PniStatementsNeedingSendCard";
 import MyFollowUpsWidget from "@/components/dashboard/MyFollowUpsWidget";
 import TaskDashboardCards from "@/components/dashboard/TaskDashboardCards";
 import { useIntakeQueue } from "@/hooks/useIntakeQueue";
@@ -251,6 +252,7 @@ export default function AccountingManagerDashboard() {
       <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">Delivery Queues</h2>
       <div className="mb-8">
         <MasterCareReportReadyCard className="mb-3" />
+        <PniStatementsNeedingSendCard className="mb-3" />
         <DeliveryQueuesWidget />
       </div>
 

@@ -104,6 +104,7 @@ export const SEARCHABLE_PAGES = [
   { label: "Profitability", path: "/profitability", section: "Reports", keywords: ["profit", "margin", "p&l", "p & l", "pl", "pnl", "profit and loss", "income statement"] },
   { label: "Financial Reports", path: "/finance-reports", section: "Reports", keywords: ["financial reports", "reports"] },
   { label: "MasterCare Outstanding Report", path: "/mastercare-outstanding", section: "Reports", keywords: ["mastercare outstanding", "mastercare ar", "outstanding invoices", "recuperative", "long term", "aging"] },
+  { label: "PNI Outstanding Report", path: "/reports/pni-outstanding", section: "Reports", keywords: ["pni", "personal needs", "incidentals", "pni outstanding", "resident trust", "statements needing send", "aging"] },
   { label: "Cash Not Deposited per Home", path: "/cash-not-deposited", section: "Reports", keywords: ["cash not deposited", "cash", "owner draw", "1099", "undeposited", "cashed check", "per home"] },
   { label: "Budget & Spending", path: "/finance-dashboard", section: "Reports", keywords: ["budget", "spending", "finance dashboard", "dashboard"] },
   { label: "Report Center", path: "/reports", section: "Reports", keywords: ["reports", "report center"] },
