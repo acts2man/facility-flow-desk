@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { computePTPStatus } from "@/lib/reportLogic";
+import { isUnattributedPayer, payerNameLabel } from "@/lib/collectionsPayer";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { differenceInDays, parseISO, format, isPast } from "date-fns";
 import {
@@ -233,7 +234,7 @@ function PTPDialog({ residentId, payerAliases, existingPTP, onClose }) {
           )}
           {isEdit && (
             <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1.5">
-              Editing existing PTP for <strong>{existingPTP.payer_name}</strong> — status will reset to pending.
+              Editing existing PTP for <strong>{payerNameLabel(existingPTP.payer_name)}</strong> — status will reset to pending.
             </p>
           )}
           <div className="grid grid-cols-2 gap-3">
@@ -396,8 +397,15 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
     return efforts.filter(e => caseIds.has(e.collection_case_id));
   }, [efforts, filteredCases, selectedPayerId]);
 
+  // Payer-filtered PTPs. Unattributed promises (no payer_alias_id) are KEPT when
+  // a specific payer is selected: they belong to this resident but we genuinely
+  // don't know which payer they're against, so dropping them would understate
+  // Active / Broken Promises. They render with a "Not attributed" label so it's
+  // visible why they're in the list.
   const filteredPTPs = useMemo(() =>
-    selectedPayerId === "all" ? ptps : ptps.filter(p => p.payer_alias_id === selectedPayerId),
+    selectedPayerId === "all"
+      ? ptps
+      : ptps.filter(p => p.payer_alias_id === selectedPayerId || isUnattributedPayer(p)),
     [ptps, selectedPayerId]
   );
 
@@ -538,7 +546,9 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
                         <Badge variant="outline" className={`text-xs ${PTP_STATUS_COLORS[computedStatus] || ""}`}>
                           {computedStatus}
                         </Badge>
-                        <span className="text-muted-foreground">{ptp.payer_name}</span>
+                        <span className={isUnattributedPayer(ptp) ? "text-muted-foreground/70 italic" : "text-muted-foreground"}>
+                          {payerNameLabel(ptp.payer_name)}
+                        </span>
                       </div>
                       <p className="text-muted-foreground mt-0.5">
                         By {ptp.promise_date ? format(parseISO(ptp.promise_date), "MMM d, yyyy") : "—"}

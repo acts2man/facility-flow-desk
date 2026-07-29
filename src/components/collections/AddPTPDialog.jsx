@@ -11,6 +11,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/components/ui/use-toast";
 import { format, parseISO } from "date-fns";
 import { AlertTriangle, CheckCircle2 } from "lucide-react";
+import { resolveChildPayer } from "@/lib/collectionsPayer";
 
 /**
  * AddPTPDialog — create a new promise to pay covering one or more invoices.
@@ -104,6 +105,20 @@ export default function AddPTPDialog({ open, onOpenChange, collectionCase }) {
   const sortedInvoices = useMemo(() => {
     return [...openInvoices].sort((a, b) => (a.date || "") > (b.date || "") ? 1 : -1);
   }, [openInvoices]);
+
+  // Payer alias names, used to fill promise_to_pay.payer_name from the invoice's
+  // payer_alias_id (accounting_invoice has no payer_name column). Shared
+  // ["payer-aliases"] key, so this is usually already in cache.
+  const { data: payerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases"],
+    queryFn: () => base44.entities.PayerAlias.list(),
+    enabled: open,
+    staleTime: 5 * 60 * 1000,
+  });
+  const aliasNameById = useMemo(
+    () => Object.fromEntries(payerAliases.map(a => [a.id, a.alias])),
+    [payerAliases]
+  );
 
   // ── Derived totals ──────────────────────────────────────────────────────
   const promisedAmount = useMemo(() => round2(amount), [amount]);
@@ -206,11 +221,16 @@ export default function AddPTPDialog({ open, onOpenChange, collectionCase }) {
       // gets a clear count in the toast and can retry the partial.
       for (const { inv, amt } of rows) {
         try {
+          // Payer comes from THIS invoice, never from the case. The case's
+          // payer is only whoever owned its oldest overdue invoice, so copying
+          // it here would mis-attribute every row on a multi-payer case. Null
+          // when the invoice itself has no payer — see @/lib/collectionsPayer.
+          const { payer_alias_id, payer_name } = resolveChildPayer({ invoice: inv, aliasNameById });
           const created = await base44.entities.PromiseToPay.create({
             collection_case_id: collectionCase.id,
             resident_id: collectionCase.resident_id,
-            payer_alias_id: collectionCase.payer_alias_id,
-            payer_name: collectionCase.payer_name,
+            payer_alias_id,
+            payer_name,
             llc_id: collectionCase.llc_id,
             invoice_id: inv.id,
             amount: amt,
