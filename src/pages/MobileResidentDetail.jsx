@@ -13,6 +13,7 @@ import MoreTab from "@/components/mobile/residents/tabs/MoreTab";
 import CareNoteComposer from "@/components/mobile/residents/CareNoteComposer";
 import IncidentReportWizard from "@/components/mobile/residents/IncidentReportWizard";
 import DoNotReadmitBanner from "@/components/residents/DoNotReadmitBanner";
+import CustomRateBanner from "@/components/residents/CustomRateBanner";
 
 // Mobile resident detail page.
 // Composition:
@@ -151,6 +152,9 @@ export default function MobileResidentDetail() {
 
       {/* Do-Not-Readmit safety banner (non-collapsible) */}
       <DoNotReadmitBanner resident={resident} />
+
+      {/* Custom rate (informational) — approved exception to the standard rate */}
+      <CustomRateBanner residentId={resident?.id} />
 
       {/* Tab bar */}
       <div className="sticky top-0 z-10 -mx-4 px-4 bg-background/95 backdrop-blur border-b border-border">

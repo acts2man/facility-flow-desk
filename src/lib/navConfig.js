@@ -21,7 +21,7 @@ import {
   UserCheck, Home, ArrowLeftRight, ArrowDownToLine, Shield, LinkIcon, Zap,
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
-  GraduationCap, History, PauseCircle, LifeBuoy, Wallet,
+  GraduationCap, History, PauseCircle, LifeBuoy, Wallet, BadgeDollarSign,
 } from "lucide-react";
 import { canAccess, canAccessSecurity, hasFullNavAccess, hasExplicitRouteAccess } from "@/lib/permissions";
 import { childToken, findChildKeyForPath } from "@/lib/tabAccessConfig";
@@ -153,6 +153,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Reports", label: "Financial Reports",     path: "/finance-reports",       icon: BarChart2 },
   { group: "Reports", label: "MasterCare Outstanding Report", path: "/mastercare-outstanding", icon: BarChart2 },
   { group: "Reports", label: "Cash Not Deposited per Home", path: "/cash-not-deposited", icon: Wallet },
+  { group: "Reports", label: "Custom Rates",          path: "/custom-rates",          icon: BadgeDollarSign },
   { group: "Reports", label: "Budget & Spending",     path: "/finance-dashboard",     icon: LayoutDashboard },
   { group: "Reports", label: "Report Center",         path: "/reports",               icon: BarChart2 },
   { group: "Reports", label: "Executive Overview",    path: "/executive-overview",    icon: LayoutDashboard },

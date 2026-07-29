@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
 import { format, parseISO } from "date-fns";
@@ -31,6 +32,17 @@ import {
 import { rateTypeForAlias, isMCRecup, isILS } from "@/lib/payerCanonical";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import ValidatedDateInput from "@/components/ui/ValidatedDateInput";
+import { useAuth } from "@/lib/AuthContext";
+import { todayLA } from "@/lib/dateLA";
+import { CustomRateChip } from "@/components/residents/CustomRateBanner";
+import { BadgeDollarSign } from "lucide-react";
+import {
+  RATE_EXCEPTION_AUTHORIZERS,
+  RATE_EXCEPTION_REASON_OPTIONS,
+  formatRateMoney,
+  rateExceptionReasonLabel,
+  validateRateException,
+} from "@/lib/rateException";
 
 const PAYER_TYPE_OPTIONS = [
   { value: "MasterCare_Long_Term", label: "MasterCare Long-Term" },
@@ -85,7 +97,22 @@ const empty = {
   authorization_exp_date: "",
   billing_contact_id: "", billing_contact_name: "", billing_contact_email: "", billing_contact_type: "", billing_contact_phone: "", saveToDirectory: false,
   approver_name: "", purchase_order_number: "",
+  // Custom rate exception. rate_exception is the ONLY banner trigger; the other
+  // fields are descriptive. rateExceptionAuthorizerMode is UI-only (which radio
+  // of the Approved-by picker is selected) and is stripped before saving.
+  rate_exception: false, rate_exception_reason: "", rate_exception_notes: "",
+  rate_exception_authorized_by: "", rate_exception_standard_rate: "",
+  rate_exception_approved_at: "", rate_exception_document_url: "",
+  rateExceptionAuthorizerMode: "",
 };
+
+// Which "Approved by" option matches a stored authorizer string: one of the
+// named approvers, or "other" (free text) for anything else.
+function authorizerModeFor(value) {
+  const v = (value || "").trim();
+  if (!v) return "";
+  return RATE_EXCEPTION_AUTHORIZERS.includes(v) ? v : "other";
+}
 
 function AuthorizationSection({ profile, resident, payerAliases, onSaved, autoOpenEdit }) {
   const qc = useQueryClient();
@@ -529,6 +556,9 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved, autoOp
 export default function BillingProfileSection({ residentId, resident, focusTarget, onFocusHandled }) {
   const qc = useQueryClient();
   const { toast } = useToast();
+  // user.id is the current user's user_profile id — stamped onto
+  // rate_exception_set_by when a custom rate flag is saved.
+  const { user } = useAuth();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(empty);
@@ -619,9 +649,19 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
   const saveMutation = useMutation({
     mutationFn: async (data) => {
       // saveToDirectory is a UI-only flag (it decides whether a BillingContact
-      // is created below); it is NOT a billing_profile column, so keep it out of
-      // the persisted payload. profileData carries every real column.
-      const { saveToDirectory, ...profileData } = data;
+      // is created below); rateExceptionAuthorizerMode is UI-only too (which
+      // Approved-by option is selected). Neither is a billing_profile column, so
+      // keep both out of the persisted payload. profileData carries every real
+      // column.
+      const { saveToDirectory, rateExceptionAuthorizerMode: _authorizerMode, ...profileData } = data;
+
+      // Guard the DB check constraint (rate_exception = true REQUIRES a non-empty
+      // rate_exception_authorized_by) before the round trip. The editor also
+      // blocks Save on this, so reaching here means something bypassed the form.
+      const rateExceptionErrors = validateRateException(data);
+      if (Object.keys(rateExceptionErrors).length > 0) {
+        throw new Error(Object.values(rateExceptionErrors).join(" "));
+      }
       const alias = findAlias(data.payer_name, payerAliases);
       const payer_alias_id = alias?.id || data.payer_alias_id;
 
@@ -739,6 +779,40 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
         hold_services: !!data.hold_services,
         recurring_enabled: !!data.recurring_enabled,
       };
+
+      // ── Custom rate exception ────────────────────────────────────────────
+      // Writes ONLY the rate_exception_* columns — rate_amount, recurring_*, and
+      // everything else the billing engine reads are untouched by this block.
+      if (data.rate_exception === true) {
+        payload.rate_exception = true;
+        payload.rate_exception_authorized_by = (data.rate_exception_authorized_by || "").trim();
+        payload.rate_exception_reason = data.rate_exception_reason || null;
+        payload.rate_exception_standard_rate =
+          data.rate_exception_standard_rate === "" || data.rate_exception_standard_rate === null || data.rate_exception_standard_rate === undefined
+            ? null
+            : Number(data.rate_exception_standard_rate);
+        payload.rate_exception_approved_at = data.rate_exception_approved_at || null;
+        payload.rate_exception_notes = (data.rate_exception_notes || "").trim() || null;
+        payload.rate_exception_document_url = (data.rate_exception_document_url || "").trim() || null;
+        payload.rate_exception_set_by = user?.id || null;
+        payload.rate_exception_set_at = new Date().toISOString();
+      } else {
+        payload.rate_exception = false;
+        payload.rate_exception_standard_rate = null;
+        payload.rate_exception_approved_at = null;
+        payload.rate_exception_approved_by_user_id = null;
+        payload.rate_exception_document_url = null;
+        payload.rate_exception_set_by = null;
+        payload.rate_exception_set_at = null;
+        // rate_exception_notes and rate_exception_authorized_by are deliberately
+        // left ALONE for history. rate_exception_notes in particular doubles as a
+        // general-purpose profile notes field on unflagged profiles (e.g.
+        // "Discharged/moved out 06/02/26") — dropping the keys means the update
+        // never touches them.
+        delete payload.rate_exception_notes;
+        delete payload.rate_exception_authorized_by;
+        delete payload.rate_exception_reason;
+      }
 
       // ILS LOA rule: when saving an ILS profile and ANY of the three LOA fields
       // carries a value, mark authorization_required. For non-ILS payers the
@@ -866,6 +940,18 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
       saveToDirectory: false,
       approver_name: p.approver_name || "",
       purchase_order_number: p.purchase_order_number || "",
+      // Custom rate exception — the flag is the boolean column only.
+      rate_exception: p.rate_exception === true,
+      rate_exception_reason: p.rate_exception_reason || "",
+      rate_exception_notes: p.rate_exception_notes || "",
+      rate_exception_authorized_by: p.rate_exception_authorized_by || "",
+      rate_exception_standard_rate:
+        p.rate_exception_standard_rate === null || p.rate_exception_standard_rate === undefined
+          ? ""
+          : String(p.rate_exception_standard_rate),
+      rate_exception_approved_at: p.rate_exception_approved_at || "",
+      rate_exception_document_url: p.rate_exception_document_url || "",
+      rateExceptionAuthorizerMode: authorizerModeFor(p.rate_exception_authorized_by),
     };
     // Hydrate alias-controlled fields strictly by payer_alias_id (id-first lookup).
     // Name-based fallback is reserved for legacy profiles that predate the
@@ -979,6 +1065,64 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
   );
   const showSecondaryWarning = formRequiresSecondary && !hasSecondaryProfile;
 
+  // ── Custom rate exception (form state) ─────────────────────────────────────
+  // Mirrors the DB check constraint: flag on ⇒ authorizer required. Reason is
+  // required by the editor too. Both surface as inline field errors and block Save.
+  const rateExceptionErrors = validateRateException(form);
+  const rateExceptionInvalid = Object.keys(rateExceptionErrors).length > 0;
+
+  const toggleRateException = (checked) => {
+    if (!checked) {
+      // Only confirm when a PERSISTED flag is being removed — that's the case
+      // where the resident's profile banner actually disappears.
+      if (
+        editing?.rate_exception === true &&
+        !window.confirm("Remove the custom rate flag? The banner will disappear from this resident's profile.")
+      ) {
+        return;
+      }
+      // Notes + authorized-by stay in state (and untouched in the DB) for history.
+      setForm(prev => ({
+        ...prev,
+        rate_exception: false,
+        rate_exception_standard_rate: "",
+        rate_exception_approved_at: "",
+        rate_exception_document_url: "",
+      }));
+      return;
+    }
+    const aliasDefaultRate = formAlias?.default_rate;
+    setForm(prev => ({
+      ...prev,
+      rate_exception: true,
+      // Prefill the standard rate from the payer alias only when the alias
+      // actually carries one (today: Charity + MC Recuperative); otherwise blank.
+      rate_exception_standard_rate:
+        prev.rate_exception_standard_rate !== ""
+          ? prev.rate_exception_standard_rate
+          : aliasDefaultRate === null || aliasDefaultRate === undefined
+            ? ""
+            : String(aliasDefaultRate),
+      rate_exception_approved_at: prev.rate_exception_approved_at || todayLA(),
+      rateExceptionAuthorizerMode: prev.rateExceptionAuthorizerMode || authorizerModeFor(prev.rate_exception_authorized_by),
+    }));
+  };
+
+  const setAuthorizerMode = (mode) => {
+    setForm(prev => ({
+      ...prev,
+      rateExceptionAuthorizerMode: mode,
+      // Named approver → persist that name. "Other" → keep any existing custom
+      // text, but don't carry a named approver over into the free-text field.
+      rate_exception_authorized_by:
+        mode === "other"
+          ? (RATE_EXCEPTION_AUTHORIZERS.includes((prev.rate_exception_authorized_by || "").trim())
+              ? ""
+              : prev.rate_exception_authorized_by)
+          : mode,
+    }));
+  };
+
   // Bug 3 instrumentation: log every condition that could disable the Save button
   // when the modal is open, so we can pinpoint the firing branch on reproduction.
   const saveDisabledReasons = open ? {
@@ -986,6 +1130,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
     missing_rate_amount: !form.rate_amount,
     missing_start_date: !form.start_date,
     formPayerMissing,
+    rate_exception_invalid: rateExceptionInvalid,
     saveMutation_isPending: saveMutation.isPending,
   } : null;
   if (saveDisabledReasons && Object.values(saveDisabledReasons).some(Boolean)) {
@@ -1056,6 +1201,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                                   {BILLING_TYPE_LABELS[profile.billing_type] || profile.billing_type}
                                 </Badge>
                               )}
+                              <CustomRateChip profile={profile} />
                             </div>
                             <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0" onClick={() => openEdit(profile)}>
                               <Pencil className="w-3 h-3" />
@@ -1157,6 +1303,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                             ⚠ No Payer Assigned
                           </Badge>
                         )}
+                        <CustomRateChip profile={profile} />
                       </div>
                       <Button
                         variant="outline"
@@ -1214,25 +1361,31 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                       </div>
                     </div>
 
-                    {/* Rate Exception — shown when a below-standard rate was authorized */}
-                    {profile.rate_exception_reason && (
-                      <div className="flex items-start gap-2 text-xs bg-yellow-50 border border-yellow-300 rounded px-3 py-2 mt-1">
-                        <AlertTriangle className="w-3.5 h-3.5 text-yellow-700 shrink-0 mt-0.5" />
-                        <div className="space-y-0.5">
-                          <p className="font-semibold text-yellow-900">
-                            Rate Exception — {{
-                              negotiated: "Negotiated Exception",
-                              family: "Family Discount",
-                              cm: "Case Manager Agreement",
-                              trial: "Trial Rate",
-                              other: "Other",
-                            }[profile.rate_exception_reason] || profile.rate_exception_reason}
+                    {/* Custom rate exception detail. Gated on the boolean column
+                        ONLY — this block previously keyed off
+                        rate_exception_reason, which showed a warning on any
+                        profile carrying a legacy reason code even when no
+                        exception was approved. Violet (informational), matching
+                        the resident-profile banner, not amber/red. */}
+                    {profile.rate_exception === true && (
+                      <div className="flex items-start gap-2 text-xs bg-violet-50 border border-violet-200 rounded px-3 py-2 mt-1 dark:bg-violet-500/10 dark:border-violet-900">
+                        <BadgeDollarSign className="w-3.5 h-3.5 text-violet-600 shrink-0 mt-0.5 dark:text-violet-300" />
+                        <div className="space-y-0.5 min-w-0">
+                          <p className="font-semibold text-violet-900 dark:text-violet-200">
+                            Custom rate{profile.rate_exception_reason ? ` — ${rateExceptionReasonLabel(profile.rate_exception_reason)}` : ""}
                           </p>
                           {profile.rate_exception_authorized_by && (
-                            <p className="text-yellow-800">Authorized by: <strong>{profile.rate_exception_authorized_by}</strong></p>
+                            <p className="text-violet-800 dark:text-violet-300">
+                              Approved by: <strong>{profile.rate_exception_authorized_by}</strong>
+                            </p>
+                          )}
+                          {profile.rate_exception_standard_rate !== null && profile.rate_exception_standard_rate !== undefined && (
+                            <p className="text-violet-800 dark:text-violet-300">
+                              Standard rate: {formatRateMoney(profile.rate_exception_standard_rate)}
+                            </p>
                           )}
                           {profile.rate_exception_notes && (
-                            <p className="text-yellow-700 italic">"{profile.rate_exception_notes}"</p>
+                            <p className="text-violet-700 italic break-words dark:text-violet-300">"{profile.rate_exception_notes}"</p>
                           )}
                         </div>
                       </div>
@@ -1344,6 +1497,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                                   {BILLING_TYPE_LABELS[profile.billing_type] || profile.billing_type}
                                 </Badge>
                               )}
+                              <CustomRateChip profile={profile} />
                             </div>
                             <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0" onClick={() => openEdit(profile)}>
                               <Pencil className="w-3 h-3" />
@@ -1564,6 +1718,136 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                   </div>
                 )}
               </div>
+            </div>
+
+            {/* Custom rate exception — writes ONLY the rate_exception_* columns.
+                rate_exception is the single trigger for the resident-profile
+                banner; nothing here touches rate_amount or recurring billing. */}
+            <div className="border border-violet-200 bg-violet-50 rounded-lg p-3 space-y-3 dark:border-violet-900 dark:bg-violet-500/10">
+              <div className="flex items-start gap-2">
+                <input
+                  type="checkbox"
+                  id="rate_exception"
+                  checked={!!form.rate_exception}
+                  onChange={e => toggleRateException(e.target.checked)}
+                  className="w-4 h-4 mt-0.5"
+                />
+                <Label htmlFor="rate_exception" className="text-sm font-semibold text-violet-800 cursor-pointer dark:text-violet-200">
+                  <span className="inline-flex items-center gap-1.5">
+                    <BadgeDollarSign className="w-3.5 h-3.5" />
+                    This rate is an approved exception to the standard rate
+                  </span>
+                </Label>
+              </div>
+
+              {form.rate_exception && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <Label className="text-xs">Approved by *</Label>
+                      <Select value={form.rateExceptionAuthorizerMode} onValueChange={setAuthorizerMode}>
+                        <SelectTrigger className="mt-1 h-8 text-xs"><SelectValue placeholder="Select approver" /></SelectTrigger>
+                        <SelectContent>
+                          {RATE_EXCEPTION_AUTHORIZERS.map(name => (
+                            <SelectItem key={name} value={name}>{name}</SelectItem>
+                          ))}
+                          <SelectItem value="other">Other</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      {form.rateExceptionAuthorizerMode === "other" && (
+                        <Input
+                          className="mt-1.5 h-8 text-xs"
+                          placeholder="Approver name"
+                          value={form.rate_exception_authorized_by}
+                          onChange={e => setForm({ ...form, rate_exception_authorized_by: e.target.value })}
+                        />
+                      )}
+                      {rateExceptionErrors.rate_exception_authorized_by && (
+                        <p className="text-xs text-red-600 mt-1">{rateExceptionErrors.rate_exception_authorized_by}</p>
+                      )}
+                    </div>
+                    <div>
+                      <Label className="text-xs">Reason *</Label>
+                      <Select
+                        value={form.rate_exception_reason}
+                        onValueChange={v => setForm({ ...form, rate_exception_reason: v })}
+                      >
+                        <SelectTrigger className="mt-1 h-8 text-xs"><SelectValue placeholder="Select reason" /></SelectTrigger>
+                        <SelectContent>
+                          {RATE_EXCEPTION_REASON_OPTIONS.map(o => (
+                            <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      {/* A legacy code that predates the picklist still shows its raw value. */}
+                      {form.rate_exception_reason
+                        && !RATE_EXCEPTION_REASON_OPTIONS.some(o => o.value === form.rate_exception_reason) && (
+                        <p className="text-xs text-muted-foreground mt-1">
+                          Stored value: {rateExceptionReasonLabel(form.rate_exception_reason)} — pick a reason above to replace it.
+                        </p>
+                      )}
+                      {rateExceptionErrors.rate_exception_reason && (
+                        <p className="text-xs text-red-600 mt-1">{rateExceptionErrors.rate_exception_reason}</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <Label className="text-xs">Standard rate</Label>
+                      <div className="relative mt-1">
+                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">$</span>
+                        <Input
+                          type="number"
+                          className="h-8 text-xs pl-6"
+                          placeholder="0.00"
+                          value={form.rate_exception_standard_rate}
+                          onChange={e => setForm({ ...form, rate_exception_standard_rate: e.target.value })}
+                          onWheel={e => e.target.blur()}
+                        />
+                      </div>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        Optional — what the standard/SBA rate would be.
+                        {formAlias?.default_rate !== null && formAlias?.default_rate !== undefined && (
+                          <> Alias default: {formatRateMoney(formAlias.default_rate)}.</>
+                        )}
+                      </p>
+                    </div>
+                    <div>
+                      <Label className="text-xs">Approval date</Label>
+                      <Input
+                        type="date"
+                        className="mt-1 h-8 text-xs"
+                        value={form.rate_exception_approved_at}
+                        onChange={e => setForm({ ...form, rate_exception_approved_at: e.target.value })}
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <Label className="text-xs">Notes</Label>
+                    <Textarea
+                      className="mt-1 min-h-[60px] text-xs"
+                      placeholder="Optional detail about the approved exception"
+                      value={form.rate_exception_notes}
+                      onChange={e => setForm({ ...form, rate_exception_notes: e.target.value })}
+                    />
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      This field is shared with general profile notes — edit, don't erase, any existing text.
+                    </p>
+                  </div>
+
+                  <div>
+                    <Label className="text-xs">Approval document URL</Label>
+                    <Input
+                      className="mt-1 h-8 text-xs"
+                      placeholder="https://… (approval PDF or screenshot)"
+                      value={form.rate_exception_document_url}
+                      onChange={e => setForm({ ...form, rate_exception_document_url: e.target.value })}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Dates */}
@@ -1889,8 +2173,14 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
             <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
             <Button
               onClick={() => saveMutation.mutate(form)}
-              disabled={!form.payer_type || (!form.rate_amount && !formAlias?.rate_locked) || !form.start_date || formPayerMissing || saveMutation.isPending}
-              title={formPayerMissing ? "A valid PayerAlias must be linked before saving" : undefined}
+              disabled={!form.payer_type || (!form.rate_amount && !formAlias?.rate_locked) || !form.start_date || formPayerMissing || rateExceptionInvalid || saveMutation.isPending}
+              title={
+                formPayerMissing
+                  ? "A valid PayerAlias must be linked before saving"
+                  : rateExceptionInvalid
+                    ? Object.values(rateExceptionErrors).join(" ")
+                    : undefined
+              }
             >
               {saveMutation.isPending ? "Saving..." : "Save"}
             </Button>

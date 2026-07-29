@@ -105,6 +105,7 @@ export const SEARCHABLE_PAGES = [
   { label: "Financial Reports", path: "/finance-reports", section: "Reports", keywords: ["financial reports", "reports"] },
   { label: "MasterCare Outstanding Report", path: "/mastercare-outstanding", section: "Reports", keywords: ["mastercare outstanding", "mastercare ar", "outstanding invoices", "recuperative", "long term", "aging"] },
   { label: "Cash Not Deposited per Home", path: "/cash-not-deposited", section: "Reports", keywords: ["cash not deposited", "cash", "owner draw", "1099", "undeposited", "cashed check", "per home"] },
+  { label: "Custom Rates", path: "/custom-rates", section: "Reports", keywords: ["custom rate", "custom rates", "rate exception", "approved discount", "negotiated rate", "off standard rate", "sba rate"] },
   { label: "Budget & Spending", path: "/finance-dashboard", section: "Reports", keywords: ["budget", "spending", "finance dashboard", "dashboard"] },
   { label: "Report Center", path: "/reports", section: "Reports", keywords: ["reports", "report center"] },
   { label: "Executive Overview", path: "/executive-overview", section: "Reports", keywords: ["executive", "overview"] },

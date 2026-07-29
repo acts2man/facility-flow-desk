@@ -183,6 +183,7 @@ import ExportDownload from '@/pages/ExportDownload';
 import IntercompanyTransfers from '@/pages/IntercompanyTransfers';
 import MastercareOutstandingReport from '@/pages/MastercareOutstandingReport';
 import CashNotDepositedReport from '@/pages/CashNotDepositedReport';
+import CustomRatesReport from '@/pages/CustomRatesReport';
 import AuditLog from '@/pages/AuditLog';
 import VacancyTracker from '@/pages/VacancyTracker';
 import Support from '@/pages/Support';
@@ -498,6 +499,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/intercompany-transfers" element={<IntercompanyTransfers />} />
         <Route path="/mastercare-outstanding" element={<MastercareOutstandingReport />} />
         <Route path="/cash-not-deposited" element={<CashNotDepositedReport />} />
+        <Route path="/custom-rates" element={<CustomRatesReport />} />
         <Route path="/audit-log" element={<AuditLog />} />
         <Route path="/support" element={<Support />} />
         <Route path="/support/:ticketId" element={<Support />} />
