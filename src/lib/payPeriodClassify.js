@@ -6,9 +6,12 @@
 //
 // Classification is a pure date comparison against TODAY IN PACIFIC TIME
 // (todayLA(), per CLAUDE.md rule 10 — never a UTC ISO slice):
-//   • current  — today falls inside [period_start, period_end]
-//   • previous — the whole period ended before today
-//   • next     — the period starts after today (still in progress; NOT payable)
+//   • current  — today falls inside [period_start, period_end] (still accruing)
+//   • previous — the whole period ended before today (closed — the one you pay)
+//   • next     — the period starts after today (has not started yet)
+// The colour treatment (see PERIOD_KIND_META) encodes PAYABILITY, not calendar
+// position: green = closed/ok-to-pay (PREVIOUS), amber warning = still accruing
+// (CURRENT), grey = not started (NEXT).
 // Biweekly cadence (anchor 2026-06-27) is owned by the DB's get_pay_period();
 // this module only orients whatever period it is handed and never recomputes
 // the cadence itself.
@@ -30,39 +33,44 @@ export function classifyPeriod(period, todayISO = todayLA()) {
   return "current";
 }
 
-// Presentation metadata per orientation. Colours are deliberately distinct and
-// theme-aware; NEXT carries a warning treatment + the "still in progress" copy
-// so an in-progress window reads as un-payable at a glance.
+// Presentation metadata per orientation. Colours communicate PAYABILITY, not
+// calendar position: in a biweekly close the period you pay is the CLOSED one,
+// and the in-progress period must never be paid. So GREEN = "ok to pay" attaches
+// to PREVIOUS (closed), the AMBER warning attaches to CURRENT (still accruing),
+// and NEXT (not started) is neutral grey. The labels stay CURRENT / PREVIOUS /
+// NEXT — only the colour + warning flag encode payability. (On 2026-07-29 the
+// owner nearly paid CURRENT Jul 25-Aug 7, still accruing, instead of the closed
+// PREVIOUS Jul 11-24 — this colouring is the guardrail against exactly that.)
 export const PERIOD_KIND_META = {
   current: {
     key: "current",
     label: "CURRENT PAY PERIOD",
-    sublabel: "This period contains today.",
-    warning: false,
-    // green
+    sublabel: "Still accruing - not closed for payment.",
+    warning: true,
+    // amber / warning — in progress, not payable
     banner:
-      "bg-green-100 text-green-900 border-green-400 dark:bg-green-950/40 dark:text-green-200 dark:border-green-800",
-    dot: "bg-green-500",
+      "bg-amber-100 text-amber-900 border-amber-500 dark:bg-amber-950/40 dark:text-amber-200 dark:border-amber-700",
+    dot: "bg-amber-500",
   },
   previous: {
     key: "previous",
     label: "PREVIOUS PAY PERIOD",
-    sublabel: "This period has ended.",
+    sublabel: "Closed - this is normally the period you pay.",
     warning: false,
-    // slate / neutral
+    // green — closed, ok to pay
     banner:
-      "bg-slate-200 text-slate-800 border-slate-400 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-600",
-    dot: "bg-slate-500",
+      "bg-green-100 text-green-900 border-green-400 dark:bg-green-950/40 dark:text-green-200 dark:border-green-800",
+    dot: "bg-green-500",
   },
   next: {
     key: "next",
     label: "NEXT PAY PERIOD",
-    sublabel: "This period is still in progress - not ready to pay.",
-    warning: true,
-    // amber / warning
+    sublabel: "Has not started yet.",
+    warning: false,
+    // slate / neutral — not started
     banner:
-      "bg-amber-100 text-amber-900 border-amber-500 dark:bg-amber-950/40 dark:text-amber-200 dark:border-amber-700",
-    dot: "bg-amber-500",
+      "bg-slate-200 text-slate-800 border-slate-400 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-600",
+    dot: "bg-slate-500",
   },
 };
 

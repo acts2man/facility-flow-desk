@@ -14,10 +14,11 @@ function fmtRange(startISO, endISO) {
 }
 
 /**
- * CURRENT / PREVIOUS / NEXT pay-period banner (FIX 1). Prominent, colour-coded,
- * and — for a NEXT (in-progress) period — carries a warning treatment plus the
- * explicit "not ready to pay" copy so payouts are never approved against the
- * wrong window. Pure presentation; the parent owns which period is shown.
+ * CURRENT / PREVIOUS / NEXT pay-period banner (FIX 1). Prominent and colour-coded
+ * by PAYABILITY: green = closed/ok-to-pay (PREVIOUS), amber warning = still
+ * accruing (CURRENT), grey = not started (NEXT). The warning treatment on an
+ * accruing CURRENT period keeps payouts from being approved against a window
+ * that isn't closed yet. Pure presentation; the parent owns which period is shown.
  *
  * @param {{period_start?: string, period_end?: string}} period
  * @param {string} [todayISO] test override, forwarded to classifyPeriod
@@ -39,9 +40,7 @@ export default function PayPeriodBanner({ period, todayISO, className = "" }) {
       <span className="text-xs font-medium opacity-80">
         {fmtRange(period.period_start, period.period_end)}
       </span>
-      <span className="text-xs font-semibold">
-        {meta.warning ? "This period is still in progress - not ready to pay." : meta.sublabel}
-      </span>
+      <span className="text-xs font-semibold">{meta.sublabel}</span>
     </div>
   );
 }
