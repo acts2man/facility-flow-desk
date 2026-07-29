@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import {
   activeRateExceptionProfiles,
+  exceptionOwnsNotes,
+  generalPurposeNote,
   formatApprovalDate,
   formatRateMoney,
   formatRateWithSuffix,
@@ -42,6 +44,46 @@ describe("activeRateExceptionProfiles", () => {
 
   it("tolerates missing input", () => {
     expect(activeRateExceptionProfiles(undefined)).toEqual([]);
+  });
+});
+
+describe("exceptionOwnsNotes / generalPurposeNote — the shared-column guard", () => {
+  // The 9 live unflagged profiles that carry text in rate_exception_notes: no
+  // reason, no authorizer, flag false. This text must never be prefilled into
+  // the exception form as approval justification.
+  const generalNote = {
+    rate_exception: false,
+    rate_exception_reason: null,
+    rate_exception_authorized_by: null,
+    rate_exception_notes: "Discharged/moved out 06/02/26",
+  };
+
+  it("treats a bare note on an unflagged profile as general, not exception-owned", () => {
+    expect(exceptionOwnsNotes(generalNote)).toBe(false);
+    expect(generalPurposeNote(generalNote)).toBe("Discharged/moved out 06/02/26");
+  });
+
+  it("treats notes as exception-owned once the flag is on", () => {
+    const flagged = { ...generalNote, rate_exception: true, rate_exception_authorized_by: "Nina" };
+    expect(exceptionOwnsNotes(flagged)).toBe(true);
+    expect(generalPurposeNote(flagged)).toBe(null);
+  });
+
+  it("treats notes as exception-owned when a reason or authorizer was recorded without the flag", () => {
+    expect(exceptionOwnsNotes({ ...generalNote, rate_exception_reason: "legacy_qb_rate" })).toBe(true);
+    expect(exceptionOwnsNotes({ ...generalNote, rate_exception_authorized_by: "Mark" })).toBe(true);
+    expect(generalPurposeNote({ ...generalNote, rate_exception_reason: "hardship" })).toBe(null);
+  });
+
+  it("ignores a whitespace-only authorizer and whitespace-only notes", () => {
+    expect(exceptionOwnsNotes({ ...generalNote, rate_exception_authorized_by: "   " })).toBe(false);
+    expect(generalPurposeNote({ ...generalNote, rate_exception_notes: "   " })).toBe(null);
+  });
+
+  it("returns null for an empty or missing profile", () => {
+    expect(exceptionOwnsNotes(null)).toBe(false);
+    expect(generalPurposeNote(null)).toBe(null);
+    expect(generalPurposeNote({})).toBe(null);
   });
 });
 

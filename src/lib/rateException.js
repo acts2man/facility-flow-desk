@@ -53,6 +53,35 @@ export function activeRateExceptionProfiles(profiles) {
   return (profiles || []).filter(p => isRateExceptionFlagged(p) && p.status === "active");
 }
 
+/**
+ * Does the rate exception actually OWN rate_exception_notes on this profile?
+ *
+ * The column does double duty: on unflagged profiles it is the de-facto general
+ * billing-profile notes field (9 live profiles carry things like
+ * "Discharged/moved out 06/02/26" or "Resident R&B portion $500.00/mo -
+ * charity/subsidy, not invoiced"). Notes are exception-owned only when the
+ * exception itself left a mark: the flag is on, or a reason / authorizer was
+ * recorded. Anything else is unrelated text that must not be presented as
+ * approval justification.
+ */
+export function exceptionOwnsNotes(profile) {
+  if (!profile) return false;
+  if (profile.rate_exception === true) return true;
+  return !!(profile.rate_exception_reason || (profile.rate_exception_authorized_by || "").trim());
+}
+
+/**
+ * The unrelated general-purpose note squatting in rate_exception_notes, if
+ * that's what the column holds. Callers show it as read-only context instead of
+ * prefilling it into the exception form.
+ *
+ * @returns {string|null}
+ */
+export function generalPurposeNote(profile) {
+  if (!profile || exceptionOwnsNotes(profile)) return null;
+  return (profile.rate_exception_notes || "").trim() || null;
+}
+
 /** rate_type → rate suffix. Unknown types get no suffix. */
 export function rateSuffix(rateType) {
   switch (rateType) {

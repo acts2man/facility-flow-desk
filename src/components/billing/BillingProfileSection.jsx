@@ -39,7 +39,9 @@ import { BadgeDollarSign } from "lucide-react";
 import {
   RATE_EXCEPTION_AUTHORIZERS,
   RATE_EXCEPTION_REASON_OPTIONS,
+  exceptionOwnsNotes,
   formatRateMoney,
+  generalPurposeNote,
   rateExceptionReasonLabel,
   validateRateException,
 } from "@/lib/rateException";
@@ -98,12 +100,14 @@ const empty = {
   billing_contact_id: "", billing_contact_name: "", billing_contact_email: "", billing_contact_type: "", billing_contact_phone: "", saveToDirectory: false,
   approver_name: "", purchase_order_number: "",
   // Custom rate exception. rate_exception is the ONLY banner trigger; the other
-  // fields are descriptive. rateExceptionAuthorizerMode is UI-only (which radio
-  // of the Approved-by picker is selected) and is stripped before saving.
+  // fields are descriptive. rateExceptionAuthorizerMode and
+  // rateExceptionForeignNote are UI-only (which radio of the Approved-by picker
+  // is selected; any unrelated general note already sitting in
+  // rate_exception_notes) and are stripped before saving.
   rate_exception: false, rate_exception_reason: "", rate_exception_notes: "",
   rate_exception_authorized_by: "", rate_exception_standard_rate: "",
   rate_exception_approved_at: "", rate_exception_document_url: "",
-  rateExceptionAuthorizerMode: "",
+  rateExceptionAuthorizerMode: "", rateExceptionForeignNote: "",
 };
 
 // Which "Approved by" option matches a stored authorizer string: one of the
@@ -653,7 +657,12 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
       // Approved-by option is selected). Neither is a billing_profile column, so
       // keep both out of the persisted payload. profileData carries every real
       // column.
-      const { saveToDirectory, rateExceptionAuthorizerMode: _authorizerMode, ...profileData } = data;
+      const {
+        saveToDirectory,
+        rateExceptionAuthorizerMode: _authorizerMode,
+        rateExceptionForeignNote: _foreignNote,
+        ...profileData
+      } = data;
 
       // Guard the DB check constraint (rate_exception = true REQUIRES a non-empty
       // rate_exception_authorized_by) before the round trip. The editor also
@@ -792,7 +801,19 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
             ? null
             : Number(data.rate_exception_standard_rate);
         payload.rate_exception_approved_at = data.rate_exception_approved_at || null;
-        payload.rate_exception_notes = (data.rate_exception_notes || "").trim() || null;
+        // Notes: write what the operator typed. If they typed nothing AND an
+        // unrelated general note already occupies the column, drop the key so
+        // the update leaves that text untouched — the form deliberately started
+        // blank (see openEdit), so an empty field here means "I didn't write an
+        // approval note", never "erase the note that was already there".
+        const typedNotes = (data.rate_exception_notes || "").trim();
+        if (typedNotes) {
+          payload.rate_exception_notes = typedNotes;
+        } else if ((data.rateExceptionForeignNote || "").trim()) {
+          delete payload.rate_exception_notes;
+        } else {
+          payload.rate_exception_notes = null;
+        }
         payload.rate_exception_document_url = (data.rate_exception_document_url || "").trim() || null;
         payload.rate_exception_set_by = user?.id || null;
         payload.rate_exception_set_at = new Date().toISOString();
@@ -943,7 +964,14 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
       // Custom rate exception — the flag is the boolean column only.
       rate_exception: p.rate_exception === true,
       rate_exception_reason: p.rate_exception_reason || "",
-      rate_exception_notes: p.rate_exception_notes || "",
+      // Only hydrate notes the EXCEPTION owns (flag on, or a reason/authorizer
+      // recorded). On an unflagged profile with no reason and no authorizer the
+      // column is being used as a general billing-profile note — prefilling it
+      // would present unrelated text ("Discharged/moved out 06/02/26") as the
+      // approval justification for a brand-new exception. Start blank and show
+      // the existing text as read-only context instead.
+      rate_exception_notes: exceptionOwnsNotes(p) ? (p.rate_exception_notes || "") : "",
+      rateExceptionForeignNote: generalPurposeNote(p) || "",
       rate_exception_authorized_by: p.rate_exception_authorized_by || "",
       rate_exception_standard_rate:
         p.rate_exception_standard_rate === null || p.rate_exception_standard_rate === undefined
@@ -1826,6 +1854,19 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
 
                   <div>
                     <Label className="text-xs">Notes</Label>
+                    {/* Read-only context: this profile already has an unrelated
+                        general note in the same column. Shown, never prefilled,
+                        so it can't be mistaken for approval justification. */}
+                    {form.rateExceptionForeignNote && (
+                      <div className="mt-1 rounded border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-500/10 dark:text-amber-200">
+                        <p className="font-semibold">Existing profile note (not part of this approval)</p>
+                        <p className="mt-0.5 italic break-words">"{form.rateExceptionForeignNote}"</p>
+                        <p className="mt-1">
+                          This profile stores general notes in the same column. Leave Notes blank to keep the
+                          text above; anything you type here <strong>replaces</strong> it.
+                        </p>
+                      </div>
+                    )}
                     <Textarea
                       className="mt-1 min-h-[60px] text-xs"
                       placeholder="Optional detail about the approved exception"
@@ -1833,7 +1874,9 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                       onChange={e => setForm({ ...form, rate_exception_notes: e.target.value })}
                     />
                     <p className="text-xs text-muted-foreground mt-0.5">
-                      This field is shared with general profile notes — edit, don't erase, any existing text.
+                      {form.rateExceptionForeignNote
+                        ? "Blank leaves the existing note untouched."
+                        : "This field is shared with general profile notes — edit, don't erase, any existing text."}
                     </p>
                   </div>
 
