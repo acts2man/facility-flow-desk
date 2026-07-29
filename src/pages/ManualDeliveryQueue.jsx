@@ -17,7 +17,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
-import PortalLinkButton from "@/components/payer/PortalLinkButton";
 
 const WARN_DAYS = 3;
 const CRITICAL_DAYS = 7;
@@ -77,21 +76,9 @@ export default function ManualDeliveryQueue() {
     queryFn: () => base44.entities.FunctionalAssignment.list(),
   });
 
-  const { data: payerAliases = [] } = useQuery({
-    queryKey: ["payer-aliases"],
-    queryFn: () => base44.entities.PayerAlias.list("alias"),
-  });
-
-  const { data: billingProfiles = [] } = useQuery({
-    queryKey: ["all-billing-profiles"],
-    queryFn: () => base44.entities.BillingProfile.list(),
-  });
-
   const residentMap = useMemo(() => Object.fromEntries(residents.map(r => [r.id, r])), [residents]);
   const facilityMap = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f])), [facilities]);
   const llcMap = useMemo(() => Object.fromEntries(llcs.map(l => [l.id, l])), [llcs]);
-  const aliasMap = useMemo(() => Object.fromEntries(payerAliases.map(a => [a.id, a])), [payerAliases]);
-  const profileMap = useMemo(() => Object.fromEntries(billingProfiles.map(p => [p.id, p])), [billingProfiles]);
 
   // Home admin candidates for the resident's facility (used in Mark Delivered dialog).
   const homeAdminsForFacility = (facilityId) => {
@@ -105,8 +92,6 @@ export default function ManualDeliveryQueue() {
   const enriched = useMemo(() => invoices.map(inv => {
     const resident = residentMap[inv.resident_id];
     const facility = facilityMap[inv.facility_id] || (resident ? facilityMap[resident.assigned_facility_id] : null);
-    const profile = profileMap[inv.billing_profile_id];
-    const alias = aliasMap[inv.payer_alias_id] || (profile ? aliasMap[profile.payer_alias_id] : null);
     const days = ageDays(inv.created_date || inv.date);
     return {
       ...inv,
@@ -114,11 +99,10 @@ export default function ManualDeliveryQueue() {
       facilityName: facility?.name || "—",
       facilityId: facility?.id || null,
       llcId: inv.llc_id || facility?.llc_id || null,
-      payerAlias: alias || null,
       ageDays: days,
       ageBucket: days >= CRITICAL_DAYS ? "critical" : days >= WARN_DAYS ? "warn" : "ok",
     };
-  }).sort((a, b) => b.ageDays - a.ageDays), [invoices, residentMap, facilityMap, aliasMap, profileMap]);
+  }).sort((a, b) => b.ageDays - a.ageDays), [invoices, residentMap, facilityMap]);
 
   const uniqueFacilities = useMemo(() => {
     const seen = new Map();
@@ -396,7 +380,6 @@ export default function ManualDeliveryQueue() {
                   </TableCell>
                   <TableCell className="text-right">
                     <div className="flex justify-end gap-2">
-                      <PortalLinkButton alias={inv.payerAlias} variant="button" />
                       <Button
                         size="sm"
                         variant="outline"
