@@ -14,7 +14,8 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { StatusBadge, PriorityBadge } from "./TicketBadges";
-import { categoryLabel, formatPacific, STATUS_CONFIG, TICKET_CATEGORIES } from "./supportConstants";
+import { categoryLabel, STATUS_CONFIG, TICKET_CATEGORIES } from "./supportConstants";
+import { formatTimestamp } from "@/lib/dates";
 import { fetchAllTickets, fetchUserProfilesByIds } from "./supportApi";
 
 const ALL_STATUSES = Object.keys(STATUS_CONFIG);
@@ -283,7 +284,7 @@ export default function ManageQueue() {
                           )}
                         </TableCell>
                         <TableCell className="whitespace-nowrap text-muted-foreground">
-                          {formatPacific(t.updated_at)}
+                          {formatTimestamp(t.updated_at)}
                         </TableCell>
                       </TableRow>
                     );

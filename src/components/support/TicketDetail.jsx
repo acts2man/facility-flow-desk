@@ -15,7 +15,8 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { StatusBadge, PriorityBadge } from "./TicketBadges";
-import { categoryLabel, formatPacific, supportAuthorDisplay } from "./supportConstants";
+import { categoryLabel, supportAuthorDisplay } from "./supportConstants";
+import { formatTimestamp } from "@/lib/dates";
 import { fetchTicket, fetchTicketMessages, postReply, postStaffMessage, notifySupport, listTicketAttachments, uploadTicketAttachment } from "./supportApi";
 import { useSupportAdmin } from "./supportAdmin";
 import AdminControlBar from "./AdminControlBar";
@@ -57,7 +58,7 @@ function SystemLine({ message }) {
       <span className="text-xs text-muted-foreground bg-muted/60 rounded-full px-3 py-1">
         {message.body || "Status updated"}
         <span className="mx-1.5">·</span>
-        {formatPacific(message.created_at, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", year: undefined })}
+        {formatTimestamp(message.created_at)}
       </span>
     </div>
   );
@@ -76,7 +77,7 @@ function InternalNote({ message, attachments }) {
       </div>
       <SupportMarkdown className="text-amber-900">{message.body}</SupportMarkdown>
       {attachments?.length > 0 && <AttachmentList attachments={attachments} className="mt-2" />}
-      <div className="text-[11px] text-amber-700 mt-1">{formatPacific(message.created_at)}</div>
+      <div className="text-[11px] text-amber-700 mt-1">{formatTimestamp(message.created_at)}</div>
     </div>
   );
 }
@@ -102,7 +103,7 @@ function MessageBubble({ message, attachments }) {
         </div>
       )}
       <span className="text-[11px] text-muted-foreground px-1">
-        {formatPacific(message.created_at)}
+        {formatTimestamp(message.created_at)}
       </span>
     </div>
   );
@@ -400,7 +401,7 @@ export default function TicketDetail() {
               <h2 className="text-xl font-semibold text-foreground break-words">{ticket.subject}</h2>
               <p className="text-xs text-muted-foreground mt-1">
                 {ticket.reporter_name ? `${ticket.reporter_name} · ` : ""}
-                Opened {formatPacific(ticket.created_at)}
+                Opened {formatTimestamp(ticket.created_at)}
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
