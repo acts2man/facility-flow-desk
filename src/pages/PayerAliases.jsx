@@ -13,6 +13,7 @@ import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import PayerAliasFormDialog from "@/components/payer/PayerAliasFormDialog";
 import PayerAliasTestDialog from "@/components/payer/PayerAliasTestDialog";
+import PortalLinkButton from "@/components/payer/PortalLinkButton";
 import { BILLING_RULE_LABELS } from "@/lib/payerRules";
 
 export default function PayerAliases() {
@@ -197,6 +198,7 @@ function PayerAliasCard({ alias, expanded, onToggleExpand, onEdit, onToggleActiv
                 {BILLING_RULE_LABELS.invoice_schedule[a.invoice_schedule] || a.invoice_schedule}
               </span>
             )}
+            <PortalLinkButton alias={a} variant="icon" />
             <Button size="sm" variant="ghost" className="h-7 px-2" onClick={onEdit}>
               <Pencil className="w-3.5 h-3.5" />
             </Button>
