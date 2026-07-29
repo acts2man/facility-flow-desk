@@ -18,6 +18,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
+import PortalLinkButton from "@/components/payer/PortalLinkButton";
 import { supabase } from "@/lib/supabaseClient";
 import { BUCKETS } from "@/lib/supabaseStorageClient";
 
@@ -492,14 +493,17 @@ export default function PortalSubmissionQueue() {
                       </span>
                     </TableCell>
                     <TableCell>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-7 text-xs border-emerald-300 text-emerald-700 hover:bg-emerald-50"
-                        onClick={() => openSubmit(inv)}
-                      >
-                        <Upload className="w-3 h-3 mr-1" />Mark Submitted
-                      </Button>
+                      <div className="flex items-center gap-2">
+                        <PortalLinkButton alias={aliasMap[inv.payerAliasId]} variant="button" />
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                          onClick={() => openSubmit(inv)}
+                        >
+                          <Upload className="w-3 h-3 mr-1" />Mark Submitted
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}
