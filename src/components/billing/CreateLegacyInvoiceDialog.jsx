@@ -17,7 +17,7 @@ import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { Paperclip, X, Plus, Trash2, AlertTriangle, FileText, Info } from "lucide-react";
 
 const LINE_ITEM_TYPES = [
-  { value: "room_and_board", label: "General Invoice / Room & Board" },
+  { value: "room_and_board", label: "General Invoice" },
   { value: "transportation", label: "Transportation Fee" },
   { value: "prescription_copay", label: "Pharmacy / Prescription" },
   { value: "personal_incidental", label: "P&I (Personal & Incidental)", schemaType: "manual_charge" },
@@ -818,7 +818,7 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
                   </div>
                   <div className="col-span-5">
                     <Label className="text-xs">Description</Label>
-                    <Input className="mt-1" value={li.description} onChange={e => updateLine(idx, { description: e.target.value })} placeholder="e.g. Room and board — January 2026" />
+                    <Input className="mt-1" value={li.description} onChange={e => updateLine(idx, { description: e.target.value })} placeholder="e.g. Board and care — January 2026" />
                   </div>
                   <div className="col-span-2">
                     <Label className="text-xs">Amount</Label>
