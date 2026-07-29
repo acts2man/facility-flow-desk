@@ -1,5 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { renderReceiptEmail } from "../_shared/caregiverEmails.ts";
+import { renderReceiptEmail, docNounOf } from "../_shared/caregiverEmails.ts";
 
 // ============================================================================
 // timesheet-portal — anonymous (verify_jwt=false), service-role edge function
@@ -242,7 +242,7 @@ Deno.serve(async (req) => {
   }
 
   if (action === "submit") {
-    if (state === "before_shift_end") return json({ ok: false, error: "too_early", state, message: `You can complete this timesheet after your shift ends at ${sheet.shift_end_label}.` }, 409);
+    if (state === "before_shift_end") return json({ ok: false, error: "too_early", state, message: `You can complete this ${docNounOf(sender ?? {})} after your shift ends at ${sheet.shift_end_label}.` }, 409);
     if (state === "absent") return json({ ok: false, error: "absent", state, message: "You told us you couldn't work this shift. If that changed, tap “Confirm schedule” first." }, 409);
     if (state !== "open") return json({ ok: false, error: state, state }, 409);
 

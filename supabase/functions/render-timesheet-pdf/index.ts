@@ -1,6 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { jsPDF } from "npm:jspdf@2.5.1";
 import autoTableMod from "npm:jspdf-autotable@3.8.2";
+import { docNounOf } from "../_shared/caregiverEmails.ts";
 
 const _at: any = (autoTableMod as any)?.default ?? autoTableMod;
 function table(doc: any, opts: any) {
@@ -103,12 +104,15 @@ Deno.serve(async (req) => {
         supabase.from("staff").select("first_name, last_name").eq("id", tc.staff_id).maybeSingle(),
         supabase.from("facility").select("display_name, address, llc_id").eq("id", tc.facility_id).maybeSingle(),
       ]);
-      const { data: sd } = await supabase.from("llc_sender").select("display_name, brand_color").eq("llc_id", fac?.llc_id).maybeSingle();
+      const { data: sd } = await supabase.from("llc_sender").select("display_name, brand_color, doc_noun").eq("llc_id", fac?.llc_id).maybeSingle();
       const brand = hex2rgb(sd?.brand_color ?? "#134C3F");
       const llc = sd?.display_name ?? "";
+      // 1099 contractors must never see "timesheet" — use the LLC's own doc_noun.
+      // The signed CERT block below is legal text and intentionally left unchanged.
+      const docNoun = docNounOf(sd ?? {});
 
       const doc: any = new jsPDF({ unit: "mm", format: "letter" });
-      header(doc, llc, "Daily timesheet", brand);
+      header(doc, llc, `Daily ${docNoun}`, brand);
 
       doc.setFontSize(9.5); doc.setFont("helvetica", "normal");
       let y = 36;
@@ -166,7 +170,7 @@ Deno.serve(async (req) => {
 
       const [{ data: st }, { data: sd }] = await Promise.all([
         supabase.from("staff").select("first_name, last_name, pay_rate").eq("id", staff_id).maybeSingle(),
-        supabase.from("llc_sender").select("display_name, brand_color").eq("llc_id", llc_id).maybeSingle(),
+        supabase.from("llc_sender").select("display_name, brand_color, doc_noun").eq("llc_id", llc_id).maybeSingle(),
       ]);
       const { data: facs } = await supabase.from("facility").select("id, display_name").eq("llc_id", llc_id);
       const facIds = (facs ?? []).map((f: any) => f.id);
@@ -177,8 +181,10 @@ Deno.serve(async (req) => {
       if (!cards?.length) return json({ ok: false, error: "no_days_worked" }, 404);
 
       const brand = hex2rgb(sd?.brand_color ?? "#134C3F");
+      // 1099 contractors must never see "timesheet" — use the LLC's own doc_noun.
+      const docNoun = docNounOf(sd ?? {});
       const doc: any = new jsPDF({ unit: "mm", format: "letter" });
-      header(doc, sd?.display_name ?? "", `Confirmed timesheet - ${period_start} to ${period_end}`, brand);
+      header(doc, sd?.display_name ?? "", `Confirmed ${docNoun} - ${period_start} to ${period_end}`, brand);
 
       doc.setFontSize(11); doc.setFont("helvetica", "bold");
       doc.text(`${st?.first_name ?? ""} ${st?.last_name ?? ""}`.trim(), 14, 36);

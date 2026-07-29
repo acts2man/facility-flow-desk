@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { docNounOf } from "../_shared/caregiverEmails.ts";
 
 const CRON_TOKEN = "tsk_9f3c1a7e42b84d6ea05c8bd371fe2946";
 const FIRE_WINDOW_MIN = 20;
@@ -16,16 +17,19 @@ const laParts = (d: Date) => {
   return { ymd: `${g("year")}-${g("month")}-${g("day")}`, hour: Number(g("hour") === "24" ? "0" : g("hour")), minute: Number(g("minute")) };
 };
 
-const COPY: Record<number, () => { subject: string; line: string; label: string; urgent: boolean }> = {
-  1: () => ({ subject: "Complete your timesheet", label: "Timesheet ready", urgent: false,
-              line: "Your shift is done. Please open your timesheet, check it, sign, and submit." }),
-  2: () => ({ subject: "Last chance — timesheet closes soon", label: "Closing soon", urgent: true,
-              line: "This is your last reminder — your timesheet link closes at 6:59 AM. Please sign it now, or contact us if you need help." }),
+// Caregivers are 1099 contractors, so the word "timesheet" must never appear —
+// each LLC names its own document via llc_sender.doc_noun ("Time Log", "Work
+// Summary Report", …), resolved through the shared docNounOf() helper.
+const COPY: Record<number, (docNoun: string) => { subject: string; line: string; label: string; urgent: boolean }> = {
+  1: (docNoun) => ({ subject: `Complete your ${docNoun}`, label: `${docNoun} ready`, urgent: false,
+              line: `Your shift is done. Please open your ${docNoun}, check it, sign, and submit.` }),
+  2: (docNoun) => ({ subject: `Last chance — ${docNoun} closes soon`, label: "Closing soon", urgent: true,
+              line: `This is your last reminder — your ${docNoun} link closes at 6:59 AM. Please sign it now, or contact us if you need help.` }),
 };
 
 type Brand = { color: string; button: string; font: string };
 
-function html(o: { llc: string; first: string; facility: string; address: string; date: string; shift: string; url: string; replyTo: string; line: string; label: string; urgent: boolean; brand: Brand }) {
+function html(o: { llc: string; first: string; facility: string; address: string; date: string; shift: string; url: string; replyTo: string; line: string; label: string; urgent: boolean; docNoun: string; brand: Brand }) {
   const b = o.brand;
   const noteBg = o.urgent ? "#FBEDEC" : "#EAF1EE";
   const noteBorder = o.urgent ? "#D89191" : "#CADED6";
@@ -44,7 +48,7 @@ function html(o: { llc: string; first: string; facility: string; address: string
 <div style="color:#6E6759">Facility</div><div style="font-weight:600">${esc(o.facility)}</div>${addressLine}
 <div style="color:#6E6759">Date</div><div style="font-weight:600;margin-bottom:8px">${esc(o.date)}</div>
 <div style="color:#6E6759">Shift</div><div style="font-family:${b.font};font-size:18px;font-weight:700">${esc(o.shift)}</div></div>
-<a href="${esc(o.url)}" style="display:block;text-align:center;background:${esc(b.button)};color:#ffffff;text-decoration:none;padding:16px;border-radius:10px;font-weight:700;font-size:16px">Open my timesheet</a>
+<a href="${esc(o.url)}" style="display:block;text-align:center;background:${esc(b.button)};color:#ffffff;text-decoration:none;padding:16px;border-radius:10px;font-weight:700;font-size:16px">Open my ${esc(o.docNoun)}</a>
 <p style="margin:18px 0 0;font-size:11.5px;color:#6E6759;line-height:1.55">Already signed it? You can ignore this. Questions? Email ${esc(o.replyTo)}</p>
 </div></div></body></html>`;
 }
@@ -103,17 +107,18 @@ Deno.serve(async (req) => {
     const [{ data: staff }, { data: fac }, { data: sender }] = await Promise.all([
       supabase.from("staff").select("first_name, contact_email").eq("id", l.staff_id).maybeSingle(),
       supabase.from("facility").select("display_name, address").eq("id", l.facility_id).maybeSingle(),
-      supabase.from("llc_sender").select("display_name, from_address, reply_to, portal_base_url, domain_verified, is_active, brand_color, brand_button, brand_font").eq("llc_id", l.llc_id).maybeSingle(),
+      supabase.from("llc_sender").select("display_name, from_address, reply_to, portal_base_url, domain_verified, is_active, brand_color, brand_button, brand_font, doc_noun").eq("llc_id", l.llc_id).maybeSingle(),
     ]);
     if (!staff?.contact_email || !fac || !sender?.is_active || !sender.domain_verified) { skipped++; continue; }
 
-    const copy = COPY[due]();
+    const docNoun = docNounOf(sender);
+    const copy = COPY[due](docNoun);
     const base = (sender.portal_base_url ?? "").replace(/\/+$/, "");
     const payload = {
       llc: sender.display_name, first: staff.first_name, facility: fac.display_name, address: fac.address ?? "",
       date: laDate(sa.shift_start), shift: `${laTime(sa.shift_start)} – ${laTime(sa.shift_end)}`,
       url: `${base}/t/${l.token}`, replyTo: sender.reply_to || sender.from_address,
-      line: copy.line, label: copy.label, urgent: copy.urgent,
+      line: copy.line, label: copy.label, urgent: copy.urgent, docNoun,
       brand: { color: sender.brand_color, button: sender.brand_button, font: sender.brand_font } as Brand,
     };
 
