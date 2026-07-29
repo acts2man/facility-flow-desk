@@ -1,12 +1,11 @@
 import React, { useMemo, useState } from "react";
-import { supabase } from "@/lib/supabaseClient";
-import { useQuery } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { FileText, PauseCircle } from "lucide-react";
 import { getPaymentStatus, PAYMENT_STATUS_COLORS, PAYMENT_STATUS_LABELS } from "@/lib/reportLogic";
+import { useCollectionCaseInvoices } from "@/hooks/useCollectionCaseInvoices";
 
 /**
  * CollectionCaseInvoiceList
@@ -29,8 +28,9 @@ import { getPaymentStatus, PAYMENT_STATUS_COLORS, PAYMENT_STATUS_LABELS } from "
  * is the invoice's own due date, `collections_due_date` adds the payer's grace
  * period on top of net terms and is the date collections actually works from.
  *
- * Query key is prefixed "accounting-invoices" so the existing invalidation
- * from the payment / credit-memo dialogs keeps this list fresh.
+ * The fetch itself lives in useCollectionCaseInvoices so the case-detail header
+ * can read the same cache entry (for the multi-payer chips) without issuing a
+ * second RPC call.
  */
 const SCOPE_OPTIONS = [
   { value: "in_collections", label: "In collections" },
@@ -67,19 +67,7 @@ function paymentStatusOf(row) {
 export default function CollectionCaseInvoiceList({ caseId, caseBalanceDue = 0 }) {
   const [scope, setScope] = useState("in_collections");
 
-  const { data: rows = [], isLoading, error } = useQuery({
-    queryKey: ["accounting-invoices", "collection-case-invoices", caseId, scope],
-    queryFn: async () => {
-      const { data, error: rpcError } = await supabase.rpc("get_collection_case_invoices", {
-        p_case_id: caseId,
-        p_scope: scope,
-      });
-      if (rpcError) throw rpcError;
-      return data || [];
-    },
-    enabled: !!caseId,
-    staleTime: 30_000,
-  });
+  const { data: rows = [], isLoading, error } = useCollectionCaseInvoices(caseId, scope);
 
   const shownBalance = useMemo(
     () => Math.round(rows.reduce((s, r) => s + (Number(r.balance) || 0), 0) * 100) / 100,
