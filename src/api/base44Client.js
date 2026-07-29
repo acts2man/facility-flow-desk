@@ -153,6 +153,27 @@ function today() {
   return todayLA();
 }
 
+// Extract a structured error message from a supabase.functions.invoke() failure.
+// A non-2xx edge response (e.g. send-invoices' 422 "no prior send" guard) comes
+// back as a FunctionsHttpError carrying the raw Response on `.context`; the JSON
+// body ({ error }) is only reachable by reading it. Some SDK builds instead put
+// an already-parsed object on `.context` — handle both, then fall back to the
+// error message and finally the caller's default.
+async function readFunctionError(error, fallback) {
+  const ctx = error?.context;
+  try {
+    if (ctx && typeof ctx.json === 'function') {
+      const body = await ctx.json();
+      if (body && body.error) return body.error;
+    } else if (ctx && typeof ctx === 'object' && ctx.error) {
+      return ctx.error;
+    }
+  } catch (_) {
+    /* body was not JSON — fall through to the message/fallback */
+  }
+  return error?.message || fallback;
+}
+
 // ---------------------------------------------------------------------------
 // Backend-function routing. Each Base44 function name maps to a Supabase RPC
 // plus an `args(payload)` mapper that translates the EXISTING call-site payload
@@ -652,14 +673,42 @@ const FUNCTION_ROUTES = {
   resendInvoice: {
     fn: async (p = {}) => {
       if (!p.invoice_id) throw new Error('resendInvoice: invoice_id required');
-      if (p.sendNow) {
+      // Send through the live sender. Two modes share this path:
+      //   sendNow (first send)  → force_real:true, the pre-existing "Send Now"
+      //     contract: bypass app_config.email_sandbox for this one invoice.
+      //     UNCHANGED — Send Now, QueuedInvoiceFlush and InvoiceFormDialog's
+      //     "Save & Resend" all rely on it.
+      //   resend                → NO force_real, so the send respects
+      //     app_config.email_sandbox like every other send path (while the
+      //     sandbox is on it is redirected to bookkeeping, not the payer), plus
+      //     require_prior_send:true so send-invoices 422s a resend of an invoice
+      //     that has no prior email send.
+      if (p.sendNow || p.resend) {
         const { data, error } = await supabase.functions.invoke('send-invoices', {
-          body: { invoice_id: p.invoice_id, force_real: true },
+          body: {
+            invoice_id: p.invoice_id,
+            ...(p.sendNow ? { force_real: true } : {}),
+            ...(p.resend ? { require_prior_send: true } : {}),
+          },
         });
-        if (error) throw error;
+        if (error) {
+          // A non-2xx (e.g. the 422 "no prior send" guard) surfaces as a
+          // FunctionsHttpError whose JSON body is only reachable via error.context.
+          // Read it so the structured { error } reaches the toast instead of the
+          // generic "Failed to send a request to the Edge Function".
+          const msg = await readFunctionError(error, 'send failed');
+          return { success: false, error: msg };
+        }
         const result = Array.isArray(data?.results) ? data.results[0] : null;
         if (data?.ok && (data.sent ?? 0) >= 1) {
-          return { success: true, resend_id: result?.resend_id ?? null };
+          // Surface the effective sandbox state so the caller can say where the
+          // mail actually went. A sandbox send is redirected to bookkeeping, NOT
+          // the payer — reporting it as a plain success would be misleading.
+          return {
+            success: true,
+            resend_id: result?.resend_id ?? null,
+            sandbox: data?.sandbox === true && !p.sendNow,
+          };
         }
         return {
           success: false,

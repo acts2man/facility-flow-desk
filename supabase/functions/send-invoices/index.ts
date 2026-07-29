@@ -13,8 +13,22 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { resolveStripeKey } from "../_shared/resolveStripeKey.ts";
 
+// CORS — the app calls this function from the browser via supabase.functions
+// .invoke(). Without these headers on the RESPONSE, the browser blocks the body
+// and supabase-js reports "Failed to send a request to the Edge Function" — the
+// caller never sees our JSON (including error responses). Every response, success
+// or error, must carry them, and the OPTIONS preflight must be answered.
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
 const json = (b: unknown, status = 200) =>
-  new Response(JSON.stringify(b), { status, headers: { "Content-Type": "application/json" } });
+  new Response(JSON.stringify(b), {
+    status,
+    headers: { "Content-Type": "application/json", ...corsHeaders },
+  });
 
 const BOOKKEEPING = ["ninaj1984@gmail.com", "reputationanalysts@gmail.com"];
 const FROM_ADDRESS = "billing@sacseniorcarecrm.com";
@@ -27,6 +41,7 @@ function toBase64(bytes: Uint8Array): string {
 }
 
 Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   try {
     const body = await req.json().catch(() => ({}));
     const SUPA_URL = Deno.env.get("SUPABASE_URL")!;
@@ -71,6 +86,26 @@ Deno.serve(async (req) => {
     const { data: invs, error: e1 } = await q.limit(200);
     if (e1) return json({ ok: false, error: e1.message }, 500);
     if (!invs || invs.length === 0) return json({ ok: true, sandbox, force_real: forceReal, sent: 0, failed: 0, note: "nothing to send" });
+
+    // ── Resend guard ─────────────────────────────────────────────────────────
+    // A resend (require_prior_send) must have something to *re*-send. If the
+    // target invoice has no prior successful send — no resend_id and no
+    // delivered_at — there is nothing to resend, so refuse with a 422 and a
+    // structured { error } (carried out with CORS above) rather than attempting a
+    // send that would confuse "resend" with "first send". Send Now does NOT set
+    // require_prior_send, so first-time delivery is unaffected. This mirrors the
+    // UI-side getDeliveryCapability() gate as server-enforced defense-in-depth.
+    const requirePriorSend = (body as any).require_prior_send === true;
+    if (requirePriorSend && singleId) {
+      const target = invs[0];
+      const hasPriorSend = Boolean(target?.resend_id || target?.delivered_at);
+      if (!hasPriorSend) {
+        return json({
+          ok: false,
+          error: `Invoice ${target?.number ?? singleId} has never been sent, so there is nothing to resend. Use Send Now to deliver it for the first time, or upload it to the payer's portal.`,
+        }, 422);
+      }
+    }
 
     const fetchOne = async (table: string, id: string | null) =>
       id ? (await supa.from(table).select("*").eq("id", id).single()).data : null;
