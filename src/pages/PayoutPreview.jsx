@@ -4,7 +4,9 @@ import PayrollAccessGuard from "@/components/PayrollAccessGuard";
 import PageHeader from "@/components/PageHeader";
 import PayPeriodHeader from "@/components/scheduling/PayPeriodHeader";
 import PayoutPreviewPanel from "@/components/scheduling/PayoutPreviewPanel";
+import { Button } from "@/components/ui/button";
 import { getPayPeriod, getSchedulingBootstrap } from "@/lib/schedulingData";
+import { todayLA } from "@/lib/dateLA";
 
 // Add N days to a YYYY-MM-DD string in UTC (DST-safe), returning YYYY-MM-DD.
 function shiftISO(iso, days) {
@@ -58,6 +60,11 @@ function PayoutPreviewContent() {
   const goNext = () => {
     if (period?.period_end) setAnchor(shiftISO(period.period_end, 1));
   };
+  // Current / Last pay-period quick toggles. "Current" = get_pay_period() with no
+  // args (anchor=null). "Last" = a date 14 days before today, which always lands
+  // in the immediately previous 14-day period.
+  const goCurrentPeriod = () => setAnchor(null);
+  const goLastPeriod = () => setAnchor(shiftISO(todayLA(), -14));
 
   return (
     <div className="p-4 md:p-6 space-y-4">
@@ -65,6 +72,11 @@ function PayoutPreviewContent() {
         title="Payout Preview"
         description="Per-worker payout for the pay period, grouped by paying LLC."
       />
+
+      <div className="inline-flex items-center gap-1.5">
+        <Button variant="outline" size="sm" onClick={goCurrentPeriod}>Current period</Button>
+        <Button variant="outline" size="sm" onClick={goLastPeriod}>Last period</Button>
+      </div>
 
       <PayPeriodHeader
         payPeriod={period}

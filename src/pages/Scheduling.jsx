@@ -597,6 +597,13 @@ export default function Scheduling() {
   };
   const goToday = () => { setViewDate(null); setAnchor(null); };
 
+  // Current / Last pay-period quick toggles. "Current" = get_pay_period() with no
+  // args (anchor=null → today's period). "Last" = get_pay_period(a date in the
+  // prior period); a date exactly 14 days before today always lands in the
+  // immediately previous 14-day period. Both switch to the pay-period view.
+  const goCurrentPeriod = () => { setViewMode("period"); setViewDate(null); setAnchor(null); };
+  const goLastPeriod = () => { setViewMode("period"); setViewDate(null); setAnchor(shiftISO(todayISO, -14)); };
+
   const selectedRows = selectedCell ? cellIndex[`${selectedCell.home.id}|${selectedCell.day.iso}`] || [] : [];
 
   // Open the split dialog for a caregiver's whole day (BUILD 1). Gathers every
@@ -818,6 +825,7 @@ export default function Scheduling() {
 
       {/* View switcher (BUILD 8) — Day (fix one date), the 14-day pay period, or Month. */}
       <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
         <div className="inline-flex rounded-md border border-border p-0.5">
           {[
             { key: "day", label: "Day", icon: CalendarDays },
@@ -837,6 +845,11 @@ export default function Scheduling() {
               <v.icon className="h-4 w-4" /> {v.label}
             </button>
           ))}
+        </div>
+        <div className="inline-flex items-center gap-1.5">
+          <Button variant="outline" size="sm" onClick={goCurrentPeriod}>Current period</Button>
+          <Button variant="outline" size="sm" onClick={goLastPeriod}>Last period</Button>
+        </div>
         </div>
         {viewMode !== "period" && (
           <div className="flex items-center gap-1.5">

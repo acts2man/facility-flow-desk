@@ -395,6 +395,66 @@ export function pickDefaultPeriod(periods, todayISO) {
   return periods[0];
 }
 
+// The pay period whose date range contains `dateISO` (YYYY-MM-DD), or null. Used
+// to label each pending timecard with the period its work_date falls in.
+export function periodForDate(periods, dateISO) {
+  if (!dateISO || !periods) return null;
+  return periods.find(p => p.period_start <= dateISO && p.period_end >= dateISO) || null;
+}
+
+// Every timecard awaiting approval, across ALL pay periods. This is deliberately
+// NOT scoped to any selected period: a caregiver-signed card left pending in a
+// prior period must never hide behind the current period's "all caught up".
+//
+// The unapproved state in this schema is status='pending' (there is no
+// 'submitted' status). Each returned row carries its work_date, caregiver/home
+// labels, the raw timecard, and the pay period its work_date falls in — so the
+// reviewer always has the date + period context. Newest work_date first (the
+// query already orders -work_date). Returns { rows, periods }.
+export async function loadPendingApprovals() {
+  const [timecards, periods, facilities, staff, llcSenders] = await Promise.all([
+    base44.entities.Timecard.filter({ status: 'pending' }, '-work_date', 5000),
+    getPayPeriods(),
+    base44.entities.Facility.list('display_name', 2000),
+    base44.entities.Staff.list('first_name', 3000),
+    base44.entities.LlcSender.list('llc_id', 500),
+  ]);
+
+  const facById = {};
+  (facilities || []).forEach(f => { facById[f.id] = f; });
+  const staffById = {};
+  (staff || []).forEach(s => {
+    staffById[s.id] = {
+      name: `${s.first_name || ''} ${s.last_name || ''}`.trim() || s.email || '(unknown)',
+      email: (s.contact_email || '').trim() || null,
+    };
+  });
+  const llcNameById = {};
+  (llcSenders || []).forEach(l => { if (l.llc_id && l.display_name) llcNameById[l.llc_id] = l.display_name; });
+
+  const rows = (timecards || []).map(tc => {
+    const fac = facById[tc.facility_id] || {};
+    return {
+      id: tc.id,
+      tc,
+      staffId: tc.staff_id || null,
+      facilityId: tc.facility_id || null,
+      workDate: tc.work_date,
+      caregiverName: tc.staff_id ? (staffById[tc.staff_id]?.name || '(unknown)') : '(unassigned)',
+      caregiverEmail: tc.staff_id ? (staffById[tc.staff_id]?.email || null) : null,
+      homeName: fac.display_name || '(home)',
+      llcName: llcNameById[fac.llc_id] || null, // never a raw id / legal name
+      llcId: fac.llc_id || null,
+      period: periodForDate(periods, tc.work_date), // { period_start, period_end } | null
+      signatureName: tc.signature_name || null,
+      signedAt: tc.signed_at || null,
+      source: tc.entry_source || null,
+    };
+  });
+
+  return { rows, periods };
+}
+
 async function fetchLinksFor(shiftIds) {
   const out = [];
   const CHUNK = 80;

@@ -967,6 +967,15 @@ export default function Timesheets() {
   const todayISO = useMemo(() => new Date().toLocaleDateString('en-CA', { timeZone: api.LA_TZ }), []);
   const { data: periods = [], isLoading: loadingPeriods } = useQuery({ queryKey: ['pay_periods'], queryFn: api.getPayPeriods });
 
+  // Sentinel for the "All periods / Custom range" dropdown option: the period is
+  // cleared and the From/To range drives the data window instead of a period.
+  const CUSTOM = '__custom__';
+
+  // ?caregiver= seeds the caregiver filter so the staff profile's "View all in
+  // Timesheets" link lands here pre-filtered. Read up here because both the
+  // caregiver filter (below) and nothing else needs it — kept adjacent to state.
+  const [searchParams] = useSearchParams();
+
   const [periodId, setPeriodId] = useState(null);
   useEffect(() => {
     if (!periodId && periods.length) {
@@ -974,12 +983,55 @@ export default function Timesheets() {
       if (def) setPeriodId(def.id);
     }
   }, [periods, periodId, todayISO]);
-  const period = useMemo(() => periods.find(p => p.id === periodId) || null, [periods, periodId]);
+  const isCustom = periodId === CUSTOM;
+  const period = useMemo(() => (isCustom ? null : periods.find(p => p.id === periodId) || null), [periods, periodId, isCustom]);
+
+  // From/To range. In period mode they seed from (and track) the selected
+  // period; in custom mode they range freely across periods and DRIVE the load.
+  const [fFrom, setFFrom] = useState('');
+  const [fTo, setFTo] = useState('');
+  useEffect(() => {
+    if (period) { setFFrom(period.period_start); setFTo(period.period_end); }
+  }, [period]);
+
+  // Editing From/To outside the selected period's bounds WAS the bug — the
+  // dropdown silently clipped everything past the boundary. Now it auto-clears
+  // the dropdown to a custom range so the load expands to exactly what was
+  // typed; a visible notice (below) explains the switch. Never silent.
+  const onChangeFrom = (v) => {
+    setFFrom(v);
+    if (period && v && v < period.period_start) setPeriodId(CUSTOM);
+  };
+  const onChangeTo = (v) => {
+    setFTo(v);
+    if (period && v && v > period.period_end) setPeriodId(CUSTOM);
+  };
+
+  // Current / Last pay-period quick toggles. "Current" = the period covering
+  // today; "Last" = the one immediately before it (periods are 14-day, sorted
+  // by period_start ascending). Both select a real period, which reseeds From/To.
+  const goCurrentPeriod = () => {
+    const cur = api.pickDefaultPeriod(periods, todayISO);
+    if (cur) setPeriodId(cur.id);
+  };
+  const goLastPeriod = () => {
+    const cur = api.pickDefaultPeriod(periods, todayISO);
+    if (!cur) return;
+    const idx = periods.findIndex(p => p.id === cur.id);
+    const prev = idx > 0 ? periods[idx - 1] : null;
+    setPeriodId((prev || cur).id);
+  };
+
+  // The data-load window: the selected period, or — in custom mode — the From/To
+  // range. loadPeriod needs both bounds; custom mode fills a missing side from
+  // the other so a half-set range still loads.
+  const rangeStart = isCustom ? (fFrom || fTo || null) : (period?.period_start || null);
+  const rangeEnd = isCustom ? (fTo || fFrom || null) : (period?.period_end || null);
 
   const { data, isLoading, isFetching } = useQuery({
-    queryKey: ['timesheets_period', period?.period_start, period?.period_end],
-    queryFn: () => api.loadPeriod(period.period_start, period.period_end),
-    enabled: !!period,
+    queryKey: ['timesheets_period', rangeStart, rangeEnd, isCustom],
+    queryFn: () => api.loadPeriod(rangeStart, rangeEnd),
+    enabled: !!rangeStart && !!rangeEnd,
   });
   const rows = data?.rows || [];
   const summary = data?.summary || { expected: 0, submitted: 0, missing: 0, needsAttention: 0 };
@@ -995,19 +1047,12 @@ export default function Timesheets() {
   const recapByKey = recapData?.byKey || {};
   const refetchRecaps = () => qc.invalidateQueries({ queryKey: ['timesheet_recaps'] });
 
-  // Filters — default range follows the selected period. The caregiver filter
-  // seeds from ?caregiver= so the staff profile's "View all in Timesheets" link
-  // lands here pre-filtered to that person.
-  const [searchParams] = useSearchParams();
+  // Filters — LLC / home / caregiver / status. (Period + From/To range live
+  // above the data query so they can drive the load window in custom mode.)
   const [fLlc, setFLlc] = useState('all');
   const [fHome, setFHome] = useState('all');
   const [fCaregiver, setFCaregiver] = useState(() => searchParams.get('caregiver') || '');
   const [fStatus, setFStatus] = useState('all');
-  const [fFrom, setFFrom] = useState('');
-  const [fTo, setFTo] = useState('');
-  useEffect(() => {
-    if (period) { setFFrom(period.period_start); setFTo(period.period_end); }
-  }, [period]);
 
   const [selected, setSelected] = useState(() => new Set());
   useEffect(() => { setSelected(new Set()); setPreviewRow(null); }, [periodId]);
@@ -1223,7 +1268,9 @@ export default function Timesheets() {
   };
   const exportCsv = () => {
     const csv = api.rowsToCsv(filtered);
-    const label = period ? `${period.period_start}_to_${period.period_end}` : 'all';
+    const label = period
+      ? `${period.period_start}_to_${period.period_end}`
+      : (rangeStart && rangeEnd ? `${rangeStart}_to_${rangeEnd}` : 'all');
     api.downloadCsv(`timesheets_${label}.csv`, csv);
   };
 
@@ -1239,9 +1286,14 @@ export default function Timesheets() {
           <h1 className="text-xl font-bold">Timesheets</h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1">
+            <Button variant="outline" size="sm" onClick={goCurrentPeriod} disabled={loadingPeriods || !periods.length}>Current period</Button>
+            <Button variant="outline" size="sm" onClick={goLastPeriod} disabled={loadingPeriods || !periods.length}>Last period</Button>
+          </div>
           <Select value={periodId || ''} onValueChange={setPeriodId} disabled={loadingPeriods || !periods.length}>
             <SelectTrigger className="w-[280px]"><SelectValue placeholder={loadingPeriods ? 'Loading pay periods…' : 'Select pay period'} /></SelectTrigger>
             <SelectContent>
+              <SelectItem value={CUSTOM}>All periods / Custom range</SelectItem>
               {periods.map(p => (
                 <SelectItem key={p.id} value={p.id}>{api.fmtDate(p.period_start)} – {api.fmtDate(p.period_end)}</SelectItem>
               ))}
@@ -1256,6 +1308,15 @@ export default function Timesheets() {
           <span className="font-medium text-foreground">{api.fmtDate(period.period_start)} – {api.fmtDate(period.period_end)}</span>
           <span className="flex items-center gap-1"><Lock className="w-3.5 h-3.5" />Locks {api.fmtLockAt(period.lock_at) || '—'}</span>
           <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${statusTone}`}>{periodStatus.charAt(0).toUpperCase() + periodStatus.slice(1)}</span>
+        </div>
+      )}
+
+      {isCustom && (
+        <div className="rounded-md border border-amber-300 bg-amber-50 dark:border-amber-900 dark:bg-amber-950/30 px-3 py-2 text-sm text-amber-800 dark:text-amber-200">
+          Custom range — showing every shift from{' '}
+          <span className="font-medium">{api.fmtDate(rangeStart) || '—'}</span> to{' '}
+          <span className="font-medium">{api.fmtDate(rangeEnd) || '—'}</span>, across pay periods. Pick a single pay
+          period (or use Current / Last period) to re-enable period-scoped actions like Send recaps and period PDFs.
         </div>
       )}
 
@@ -1288,8 +1349,8 @@ export default function Timesheets() {
               <SelectContent>{STATUS_FILTERS.map(s => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}</SelectContent>
             </Select>
           </div>
-          <div><Label className="text-xs">From</Label><Input type="date" value={fFrom} onChange={e => setFFrom(e.target.value)} /></div>
-          <div><Label className="text-xs">To</Label><Input type="date" value={fTo} onChange={e => setFTo(e.target.value)} /></div>
+          <div><Label className="text-xs">From</Label><Input type="date" value={fFrom} onChange={e => onChangeFrom(e.target.value)} /></div>
+          <div><Label className="text-xs">To</Label><Input type="date" value={fTo} onChange={e => onChangeTo(e.target.value)} /></div>
         </CardContent>
       </Card>
 
