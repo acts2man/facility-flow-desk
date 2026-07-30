@@ -17,6 +17,7 @@ import { logActivity } from "@/lib/activityLog";
 import { BILLING_RULE_LABELS } from "@/lib/payerRules";
 import { Info, Upload, Bell, ZapOff, Lock } from "lucide-react";
 import BillingStartPanel from "./BillingStartPanel";
+import BillingRateHistoryPanel, { RateHistoryCountBadge } from "./BillingRateHistory";
 import BillingContactSelector from "./BillingContactSelector";
 import ChangePayerDialog from "@/components/billing/ChangePayerDialog";
 import {
@@ -564,6 +565,12 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
   const [form, setForm] = useState(empty);
   const [showInactive, setShowInactive] = useState(false);
   const [changePayerProfile, setChangePayerProfile] = useState(null);
+  // Per-profile open state for the read-only Rate History panel, keyed by
+  // profile id. Collapsed by default; the "N changes" chip beside the rate
+  // field opens it.
+  const [rateHistoryOpen, setRateHistoryOpen] = useState({});
+  const setRateHistoryOpenFor = (profileId, value) =>
+    setRateHistoryOpen(prev => ({ ...prev, [profileId]: value }));
   // Billing-checklist click target plumbing: scroll anchors + auto-open the
   // primary profile's authorization editor.
   const sectionRef = useRef(null);
@@ -1352,6 +1359,10 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                         <span className="font-medium text-foreground">
                           ${profile.rate_amount?.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} / {profile.rate_type}
                         </span>
+                        <RateHistoryCountBadge
+                          profileId={profile.id}
+                          onClick={() => setRateHistoryOpenFor(profile.id, true)}
+                        />
                       </div>
                       <div>
                         <span className="block">Effective</span>
@@ -1360,6 +1371,15 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                         </span>
                       </div>
                     </div>
+
+                    {/* Read-only rate-change history (RPC-backed). Collapsed by
+                        default; no edit affordances — the rate is changed only
+                        through the Edit Billing Profile form. */}
+                    <BillingRateHistoryPanel
+                      profileId={profile.id}
+                      open={!!rateHistoryOpen[profile.id]}
+                      onOpenChange={(v) => setRateHistoryOpenFor(profile.id, v)}
+                    />
 
                     {/* Custom rate exception detail. Gated on the boolean column
                         ONLY — this block previously keyed off
