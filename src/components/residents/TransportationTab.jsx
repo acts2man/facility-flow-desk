@@ -18,6 +18,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { format, addDays } from "date-fns";
 import { hasPermission } from "@/lib/permissions";
 import { PCS_ROUTES } from "@/lib/transportationRoutes";
+import { daysNotice, PRESCHEDULE_MIN_DAYS } from "@/lib/transportationPrescheduling";
+import PrescheduledPill from "@/components/residents/PrescheduledPill";
 
 // ── Enums (mirror the ResidentTransportation Base44 schema) ──────────────────
 const TRANSPORT_MODES = [
@@ -80,6 +82,10 @@ const EMPTY_FORM = {
   overseer_notified: false,
   status: "scheduled",
   notes: "",
+  // Scheduling (pre-scheduling tracking). days_notice is a GENERATED column —
+  // derived by Postgres, never written from here.
+  prescheduled_6_days: false,
+  scheduled_on: "",
   // PCS sub-process
   pcs_plan: "",
   pcs_on_file: false,
@@ -228,6 +234,13 @@ export default function TransportationTab({ residentId, resident }) {
         overseer_notified_at: overseerNotifiedAt,
         status: formData.status,
         notes: formData.notes || undefined,
+        // Pre-scheduling. days_notice is GENERATED in Postgres — writing it
+        // would be rejected, so only the two inputs go in the payload.
+        // scheduled_on sends null (not undefined) when blank: an omitted key
+        // would leave a previously-saved booking date — and its days_notice —
+        // in place after the user clears the field on edit.
+        prescheduled_6_days: !!formData.prescheduled_6_days,
+        scheduled_on: formData.scheduled_on || null,
         // PCS sub-process — pcs_required is derived, never user-entered
         pcs_required: pcsRequired,
         pcs_plan: pcsRequired ? (formData.pcs_plan || undefined) : undefined,
@@ -315,6 +328,8 @@ export default function TransportationTab({ residentId, resident }) {
       overseer_notified: appt.overseer_notified || false,
       status: appt.status || "scheduled",
       notes: appt.notes || "",
+      prescheduled_6_days: appt.prescheduled_6_days || false,
+      scheduled_on: appt.scheduled_on || "",
       pcs_plan: appt.pcs_plan || derivedPlan || "",
       pcs_on_file: appt.pcs_on_file || false,
       pcs_on_file_expiration: appt.pcs_on_file_expiration || "",
@@ -332,6 +347,17 @@ export default function TransportationTab({ residentId, resident }) {
     });
     setDialogOpen(true);
   };
+
+  // ── Scheduling dates → auto-derived pre-scheduled flag ────────────────────
+  // Applied only when one of the two dates CHANGES (not on every render), and
+  // only when both are present. A manual toggle of the checkbox afterwards
+  // therefore sticks — the flag is advisory, never hard-locked.
+  const applyScheduleDates = (patch) => setForm(f => {
+    const next = { ...f, ...patch };
+    const n = daysNotice(next.scheduled_on, next.appointment_date);
+    if (n !== null) next.prescheduled_6_days = n >= PRESCHEDULE_MIN_DAYS;
+    return next;
+  });
 
   // ── PCS form upload — Supabase via uploadResidentDocument + Documents mirror
   const handlePcsUpload = async (e) => {
@@ -459,6 +485,7 @@ export default function TransportationTab({ residentId, resident }) {
                   <Badge className={`text-xs ${STATUS_COLORS[appt.status] || ""}`}>
                     {STATUS_OPTIONS.find(s => s.value === appt.status)?.label || appt.status}
                   </Badge>
+                  <PrescheduledPill appt={appt} />
                   {appt.pcs_required && (onFileValid
                     ? <Badge className="bg-emerald-100 text-emerald-700 text-xs">PCS on file</Badge>
                     : <Badge className="bg-blue-100 text-blue-700 text-xs">PCS {pcsDone}/{PCS_STEPS.length}</Badge>
@@ -594,7 +621,7 @@ export default function TransportationTab({ residentId, resident }) {
               <div>
                 <Label>Appointment Date *</Label>
                 <Input type="date" className="mt-1" min={apptFloor()} value={form.appointment_date}
-                  onChange={e => setForm({ ...form, appointment_date: e.target.value })} />
+                  onChange={e => applyScheduleDates({ appointment_date: e.target.value })} />
                 <p className="text-[11px] text-muted-foreground mt-1">Min {APPT_FLOOR_DAYS} days out (MotiveCare).</p>
               </div>
               <div>
@@ -685,6 +712,43 @@ export default function TransportationTab({ residentId, resident }) {
               <Switch id="overseer" checked={form.overseer_notified} onCheckedChange={v => setForm({ ...form, overseer_notified: v })} />
               <Label htmlFor="overseer">Overseer notified</Label>
             </div>
+
+            {/* ── Scheduling (pre-scheduling tracking) ─────────────────────── */}
+            {(() => {
+              const notice = daysNotice(form.scheduled_on, form.appointment_date);
+              const dayWord = (n) => (Math.abs(n) === 1 ? "day" : "days");
+              return (
+                <div className="rounded-lg border border-sky-200 bg-sky-50/40 p-3 space-y-3">
+                  <p className="text-sm font-semibold text-sky-900">Scheduling</p>
+
+                  <div className="flex items-center gap-2">
+                    <Switch id="prescheduled_6_days" checked={form.prescheduled_6_days}
+                      onCheckedChange={v => setForm(f => ({ ...f, prescheduled_6_days: v }))} />
+                    <Label htmlFor="prescheduled_6_days">Pre-scheduled {PRESCHEDULE_MIN_DAYS}+ days in advance</Label>
+                  </div>
+
+                  <div>
+                    <Label>Date booked with broker</Label>
+                    <Input type="date" className="mt-1" value={form.scheduled_on}
+                      onChange={e => applyScheduleDates({ scheduled_on: e.target.value })} />
+                    <p className="text-[11px] text-muted-foreground mt-1">
+                      {notice !== null
+                        ? `${notice} ${dayWord(notice)} notice`
+                        : "Leave blank to set the checkbox manually."}
+                    </p>
+                  </div>
+
+                  {/* Advisory only — the checkbox stays overridable and the save
+                      is never blocked on the 6-day window. */}
+                  {notice !== null && notice < PRESCHEDULE_MIN_DAYS && (
+                    <p className="text-xs font-medium text-amber-700 flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      Booked {notice} {dayWord(notice)} ahead — under the {PRESCHEDULE_MIN_DAYS}-day window
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* ── PCS sub-process (only when non-ambulatory) ───────────────── */}
             {form.ambulatory_status === "non_ambulatory" && (() => {
