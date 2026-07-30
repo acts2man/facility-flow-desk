@@ -204,6 +204,7 @@ export const ROLE_NAV_ACCESS = {
     "/alerts",
     "/residents",
     "/residents/:id",
+    "/residents/:id/face-sheet",
     "/residents-on-hold",
     "/billing-profiles",
     "/billing-profile-audit",
@@ -281,6 +282,7 @@ export const ROLE_NAV_ACCESS = {
     // Residents (all)
     "/residents",
     "/residents/:id",
+    "/residents/:id/face-sheet",
     "/residents-on-hold",
     "/assignments",
     "/roster",
@@ -352,6 +354,7 @@ export const ROLE_NAV_ACCESS = {
     "/leads/:id",
     "/residents",
     "/residents/:id",
+    "/residents/:id/face-sheet",
     "/roster",
     "/assignments",
     "/occupancy",
@@ -526,6 +529,7 @@ const TAB_ACCESS_PATHS = {
   "Residents": [
     "/residents",
     "/residents/:id",
+    "/residents/:id/face-sheet",
     "/residents-on-hold",
     "/assignments",
     "/roster",

@@ -3,7 +3,7 @@ import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useReturnTo } from "@/hooks/useReturnTo";
-import { ArrowLeft, Pencil, ArrowRightLeft, CalendarOff, Trash2, PauseCircle, LogOut, StickyNote, Upload, RotateCcw, RefreshCw } from "lucide-react";
+import { ArrowLeft, Pencil, ArrowRightLeft, CalendarOff, Trash2, PauseCircle, LogOut, StickyNote, Upload, RotateCcw, RefreshCw, FileText } from "lucide-react";
 import HoldEventDialog from "@/components/billing/HoldEventDialog.jsx";
 import { Button } from "@/components/ui/button";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -298,6 +298,15 @@ export default function ResidentDetail() {
         />
         <Button size="sm" variant="outline" onClick={() => setEditOpen(true)}>
           <Pencil className="w-3.5 h-3.5 mr-1.5" />Edit
+        </Button>
+        {/* Printable one-page PHI summary. Opens in a new tab so the profile
+            (and any in-progress dialog state) is left untouched. */}
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => window.open(`/residents/${resident.id}/face-sheet`, "_blank", "noopener,noreferrer")}
+        >
+          <FileText className="w-3.5 h-3.5 mr-1.5" />Face Sheet
         </Button>
         {activeAssignment && !isInactiveResident(resident.status) && (
           <Button size="sm" variant="outline" onClick={() => setTransferOpen(true)}>

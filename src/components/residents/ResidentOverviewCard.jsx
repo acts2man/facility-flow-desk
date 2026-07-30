@@ -5,7 +5,8 @@ import { base44 } from "@/api/base44Client";
 import HealthFlagsSection from "@/components/residents/HealthFlagsSection";
 import { calcAge } from "@/lib/residentStatus";
 import { format, parseISO } from "date-fns";
-import { User, Phone, Mail, Calendar, Building2, Tag, Pencil, CreditCard } from "lucide-react";
+import { User, Phone, Mail, Calendar, Building2, Tag, Pencil, CreditCard, AlertTriangle } from "lucide-react";
+import { codeStatusLabel } from "@/lib/codeStatus";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -169,6 +170,26 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
             <div className="sm:col-span-2">
               <p className="text-xs text-muted-foreground mb-0.5">Primary Diagnosis</p>
               <p className="text-sm font-medium">{resident.primary_diagnosis}</p>
+            </div>
+          )}
+          {/* Allergies — safety-critical, so it gets warning emphasis matching
+              the amber HEALTH FLAGS pill convention. Rendered only when
+              populated; an empty column is NOT the same as "no known
+              allergies", so we never print a reassuring value here. */}
+          {resident.allergies && (
+            <div className="sm:col-span-2">
+              <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2">
+                <p className="text-xs font-bold text-amber-800 uppercase tracking-wide flex items-center gap-1.5 mb-0.5">
+                  <AlertTriangle className="w-3.5 h-3.5" />Allergies
+                </p>
+                <p className="text-sm font-semibold text-amber-900 whitespace-pre-wrap">{resident.allergies}</p>
+              </div>
+            </div>
+          )}
+          {codeStatusLabel(resident.code_status) && (
+            <div>
+              <p className="text-xs text-muted-foreground mb-0.5">Code Status</p>
+              <p className="text-sm font-medium">{codeStatusLabel(resident.code_status)}</p>
             </div>
           )}
           {resident.health_summary && (

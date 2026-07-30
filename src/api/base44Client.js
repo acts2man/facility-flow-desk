@@ -823,6 +823,18 @@ const FUNCTION_ROUTES = {
       p_offset: p.offset ?? 0,
     }),
   },
+  // record_face_sheet_access(p_resident_id text) returns jsonb { ok, resident_id }.
+  //   Writes ONE append-only audit_log row with event_category='access' and
+  //   action='face_sheet_generated' when a resident face sheet is generated.
+  //   SECURITY DEFINER — audit_log has no insert grant for `authenticated`, and
+  //   the actor / timestamp / IP / user-agent are all resolved server-side from
+  //   auth.uid() exactly as record_audit_event() does, so nothing about the row
+  //   is client-supplied except the resident id. Called via logFaceSheetGenerated()
+  //   (src/lib/faceSheetAudit.js); fire-and-forget.
+  recordFaceSheetAccess: {
+    rpc: 'record_face_sheet_access',
+    args: (p = {}) => ({ p_resident_id: p.resident_id ?? null }),
+  },
   // list_internal_chat_users() returns { users: [...] } as jsonb; no role gate,
   // so internal chat works for every authenticated user. Read as res.data.users.
   listInternalChatUsers: { rpc: 'list_internal_chat_users', args: () => ({}) },
