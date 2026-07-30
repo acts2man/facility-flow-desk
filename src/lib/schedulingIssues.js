@@ -19,6 +19,9 @@
 //   NO PAY RATE (6)        staff has no pay_rate anywhere (staff or
 //                          staff_role_assignment) — they would be paid $0.
 //   NO EMAIL (20)          staff.contact_email is null/empty — no timesheet link.
+//   NO LINK ISSUED         shift starts within LINK_WINDOW_HOURS (or has already
+//                          started), has no timesheet_link row and no timecard —
+//                          the caregiver has no way to submit their hours.
 //   UNCOVERED SHIFT        active 'main' facility with no NON-TRAINEE assignment
 //                          on a day (a trainee-only day is shadowing, not
 //                          coverage, so it reads uncovered).
@@ -59,17 +62,21 @@ export const ISSUE_TYPES = {
   inactive_scheduled: { type: 'inactive_scheduled', severity: 'blocking', label: 'Inactive staff scheduled', order: 1 },
   no_pay_rate: { type: 'no_pay_rate', severity: 'payroll', label: 'No pay rate', order: 2 },
   no_email: { type: 'no_email', severity: 'payroll', label: 'No email', order: 3 },
+  // A shift the automatic link run can no longer reach and that nobody sent
+  // manually — the caregiver has no way to submit their hours. Same payroll tier
+  // as No pay rate / No email: all three end in someone not getting paid.
+  no_link_issued: { type: 'no_link_issued', severity: 'payroll', label: 'No link issued', order: 4 },
   // A shift whose start ≠ 07:00 local OR whose end ≠ 06:59 the next day. Distinct
   // from — and never folded into — a short/uncovered shift: an 11:00 start and a
   // 07:00–09:00 two-hour cover are BOTH non-standard and both must surface. Red,
   // coverage-weight; ordered right before the plain uncovered gap.
-  non_standard_hours: { type: 'non_standard_hours', severity: 'nonstandard', label: 'Non-standard hours', order: 4 },
-  uncovered: { type: 'uncovered', severity: 'coverage', label: 'Uncovered shift', order: 5 },
-  long_stretch: { type: 'long_stretch', severity: 'advisory', label: 'Long stretch', order: 6 },
+  non_standard_hours: { type: 'non_standard_hours', severity: 'nonstandard', label: 'Non-standard hours', order: 5 },
+  uncovered: { type: 'uncovered', severity: 'coverage', label: 'Uncovered shift', order: 6 },
+  long_stretch: { type: 'long_stretch', severity: 'advisory', label: 'Long stretch', order: 7 },
   // Intentional split day (BUILD 2). Same person, two homes, one date, explicitly
   // marked as a split — it does NOT count as a double-booking and carries its own
   // purple badge so the board shows it is deliberate.
-  split_shift: { type: 'split_shift', severity: 'info', label: 'Split shift', order: 7 },
+  split_shift: { type: 'split_shift', severity: 'info', label: 'Split shift', order: 8 },
 };
 
 // A tooltip/explanation string per issue type (BUILD 6). Shown on hover so the
@@ -79,6 +86,7 @@ export const ISSUE_EXPLAIN = {
   inactive_scheduled: 'A caregiver whose directory record is inactive is still on the schedule.',
   no_pay_rate: 'No pay rate on file for this caregiver — they would be paid nothing.',
   no_email: 'No email on file — this caregiver can’t be sent a timesheet link.',
+  no_link_issued: 'This shift starts within 15 hours (or has already started) and no link was ever issued for it — the automatic run had already passed when it was added. The caregiver cannot submit their hours until a link is sent.',
   non_standard_hours: 'Shift starts after 7:00 AM or ends before 6:59 AM the next day — the home is partly unstaffed. Live-in shifts run 7:00 AM to 6:59 AM the following day.',
   uncovered: 'A care home has no caregiver scheduled on this day. A trainee alone does not count — trainees are shadowing, not covering.',
   long_stretch: 'Scheduled 14 or more days in a row without a day off.',
@@ -106,6 +114,30 @@ function fmtDate(iso) {
 const uniq = (arr) => Array.from(new Set(arr));
 const hasEmail = (staff) => !!(staff && staff.email && String(staff.email).trim());
 const isInactive = (staff) => !!(staff && staff.status && staff.status !== 'active');
+
+// ── Link-window support (NO LINK ISSUED) ────────────────────────────────────
+// The issuing run stages links for shifts starting ~15 hours out. MUST agree with
+// LEAD_HOURS in supabase/functions/issue-timesheet-links/index.ts — a shift added
+// to the board after its window has passed is exactly the case this rule catches.
+export const LINK_WINDOW_HOURS = 15;
+
+// Whole hours from `nowMs` until an instant, or null when unparseable. A bare
+// timestamp (no Z / offset) is read as UTC — the same normalisation the rest of
+// this module uses. Negative = the shift has already started.
+function hoursUntilInstant(ts, nowMs) {
+  if (!ts) return null;
+  const s = String(ts);
+  const norm = /[Zz]$|[+-]\d\d:?\d\d$/.test(s) ? s : `${s}Z`;
+  const t = new Date(norm).getTime();
+  if (isNaN(t)) return null;
+  return (t - nowMs) / 3600000;
+}
+
+// A timesheet_link map entry counts as a real, live link only when it actually
+// reached (or was consumed by) the caregiver. A 'revoked' row is a failed send —
+// treating it as issued would hide exactly the gap this rule exists to surface.
+const linkIsLive = (link) => !!(link && (link.sent_at
+  || link.status === 'issued' || link.status === 'used' || link.status === 'sent'));
 
 // ── Non-standard-hours support ──────────────────────────────────────────────
 // shift_start / shift_end are stored as instants (UTC ISO). The STANDARD live-in
@@ -215,6 +247,11 @@ export function evaluateShiftHours(row) {
  *                                      skip NO-PAY-RATE detection (never carries
  *                                      an amount).
  * @param {Array}    p.activeStaff      active directory staff (for Available tile).
+ * @param {object|null} p.timesheetLinks assignment_id → { status, sent_at }, or
+ *                                      null to skip NO-LINK-ISSUED detection.
+ * @param {Set|null} p.timecardKeys     'staffId|facilityId|workDate' triples that
+ *                                      already have a submitted timecard.
+ * @param {number}   p.nowMs            clock for the link window (injectable).
  * @returns {{
  *   issues: Array, cellIssues: Map, summary: object,
  *   staffIssueTypes: object, availableStaffIds: Array
@@ -228,6 +265,9 @@ export function detectIssues({
   days = [],
   staffWithPayRate = null,
   activeStaff = [],
+  timesheetLinks = null,
+  timecardKeys = null,
+  nowMs = Date.now(),
 } = {}) {
   const dayISOs = days.map((d) => d.iso);
   const inRange = new Set(dayISOs);
@@ -423,6 +463,53 @@ export function detectIssues({
         jumpCell: cells[0],
         title: staffName(staffId),
         detail: 'No pay rate on file — they would be paid nothing',
+      });
+    }
+  }
+
+  // ── NO LINK ISSUED (payroll) ──────────────────────────────────────────────
+  // The silent one. Links are staged by a scheduled run for shifts starting about
+  // LINK_WINDOW_HOURS out; a caregiver added to the board AFTER that run has passed
+  // for their shift is never looked at again, so they get no email, no portal page
+  // and no signed timecard — and until now nothing on the board said so. That is a
+  // real day of pay lost (Ratu Peceli Bainitabua, added to 7/29 at 08:22).
+  //
+  // Flagged per assignment when ALL of:
+  //   • a caregiver is linked (an empty slot has nobody to email),
+  //   • the shift starts within LINK_WINDOW_HOURS or has already started,
+  //   • no live timesheet_link row exists for it, and
+  //   • no timecard was submitted for (staff, facility, date) — hours captured
+  //     another way (an admin_manual card) are not a payroll gap.
+  //
+  // Opt-in, exactly like NO PAY RATE: with timesheetLinks null the rule is skipped
+  // entirely rather than flagging every shift on a board that never loaded links.
+  if (timesheetLinks) {
+    for (const a of staffed) {
+      if (linkIsLive(timesheetLinks[a.id])) continue;
+      if (timecardKeys && timecardKeys.has(`${a.staff_id}|${a.facility_id}|${a.service_date}`)) continue;
+      const h = hoursUntilInstant(a.shift_start, nowMs);
+      if (h === null || h >= LINK_WINDOW_HOURS) continue; // still ahead of the run
+      const ck = cellKey(a.facility_id, a.service_date);
+      const started = h < 0;
+      const message = started
+        ? 'No link issued — this shift has already started and the caregiver can’t submit their hours'
+        : 'No link issued — the automatic run has passed for this shift';
+      addCell(ck, { type: 'no_link_issued', severity: 'payroll', staffId: a.staff_id, message });
+      markStaff(a.staff_id, 'no_link_issued');
+      issues.push({
+        key: `no_link_issued|${a.id}`,
+        type: 'no_link_issued',
+        severity: 'payroll',
+        // The board paints its per-chip marker off this, so the chip and the
+        // tiles/panel/filter all read the same detection result.
+        assignmentId: a.id,
+        staffId: a.staff_id,
+        facilityId: a.facility_id,
+        serviceDate: a.service_date,
+        cells: [ck],
+        jumpCell: ck,
+        title: staffName(a.staff_id),
+        detail: `${fmtDate(a.service_date)} · ${facName(a.facility_id)} · no link issued`,
       });
     }
   }

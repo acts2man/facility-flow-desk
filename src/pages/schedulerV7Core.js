@@ -102,6 +102,11 @@ export function initScheduler(root, api) {
   var STAFF = [], STAFF_BY_ID = {}, FACS_BY_ID = {}, RANGE = { min: null, max: null };
   var HOMES = [], HOMES_BY_N = {};
   var LLCLABELS = {}, PAYPERIODS = [];
+  // facility id -> the LLC's own caregiver-facing name for the document
+  // ("Activity Log", "Time Log", ...). Caregivers are 1099 contractors, so the
+  // word "timesheet" must never appear in copy shown here; "Timesheet" is only
+  // rendered when that LLC's doc_noun is literally that (or is unset).
+  var DOCNOUNS = {};
   var DIR = [], DIRMAP = {}, NAMEINFO = {}, FAC = [], DAYS = [], A = {}, POOL = [], META = {};
   var CARDMETA = {}, SLOTUSED = {}, AID_META = {}; // per-cell card meta, used slots, and id→row for undo
   var TODAY = 0, todayCol = -1;
@@ -153,7 +158,7 @@ export function initScheduler(root, api) {
     var f = HOMES_BY_N[home]; if (!f) { toast('Unknown home', null, 'warn'); return; }
     toast(esc(String(name).split(' ')[0]) + ' → Home ' + home + ' · ' + DAYS[d].d + '…');
     api.createAssignment({ facility_id: f.id, service_date: DAYS[d].iso, slot: slot, staff_id: staffIdFor(name), source_name: name })
-      .then(function () { if (disposed) return; loadWeek(weekStart, function () { var c = isClash(name, d); toast(esc(String(name).split(' ')[0]) + ' → Home ' + home + ' · ' + DAYS[d].d + (c ? ' — now double-booked' : ''), null, c ? 'warn' : 'ok'); }); })
+      .then(function (created) { if (disposed) return; loadWeek(weekStart, function () { var c = isClash(name, d); toast(esc(String(name).split(' ')[0]) + ' → Home ' + home + ' · ' + DAYS[d].d + (c ? ' — now double-booked' : ''), null, c ? 'warn' : 'ok'); promptLinkIfNeeded(created, home, d); }); })
       .catch(function (e) { toast('Could not add — ' + esc((e && e.message) || e), null, 'warn'); });
   }
   function moveStaff(fh, fd, th, td, name, fromAid) {
@@ -300,14 +305,54 @@ export function initScheduler(root, api) {
   function closePop() { pop.style.display = 'none'; }
   __on('click', function (e) { if (!pop.contains(e.target) && !e.target.closest('.slot') && !e.target.closest('.dslot')) closePop(); });
 
+  /* ===== SAME-DAY LINK PROMPT ===== */
+  // Links are staged by a scheduled run for shifts starting ~15 hours out, so a
+  // caregiver added to the board after that run has passed for their shift never
+  // receives one — no email, no portal page, no signed timecard, and nothing on
+  // screen saying so. Whenever a new assignment lands inside that window we ask
+  // to issue it now. The noun is always the LLC's own (llc_sender.doc_noun).
+  function promptLinkIfNeeded(createdRow, home, day) {
+    if (!createdRow || !createdRow.staff_id) return; // an empty slot has nobody to email
+    if (!api.isInsideLinkWindow(createdRow.shift_start)) return; // the run will still reach it
+    var noun = DOCNOUNS[createdRow.facility_id] || 'Timesheet';
+    var st = STAFF_BY_ID[createdRow.staff_id];
+    var full = (st && st.name) || createdRow.source_name || '';
+    var firstName = (st && st.first) || (full ? String(full).trim().split(/\s+/)[0] : '') || 'This caregiver';
+    var f = HOMES_BY_N[home];
+    var homeLabel = f ? ('Home ' + home + ' · ' + f.name) : '';
+    var whenLabel = day != null && DAYS[day] ? (DAYS[day].d + ' ' + DAYS[day].dt) : '';
+
+    modal.innerHTML = '<div class="mh"><div class="mi" style="background:var(--gap-bg);color:var(--gap)">✉</div><div><h2>Send ' + esc(noun) + ' link now?</h2><p>' + esc(firstName) + ' is scheduled within the next 15 hours, so the automatic link run has already passed for this shift. They will not receive a ' + esc(noun) + ' link unless one is sent now.</p></div></div>'
+      + '<div class="att" style="margin-bottom:12px"><div class="ic g">⚠</div><div class="b"><div class="t">' + esc(full || firstName) + '</div><div class="d">' + esc(homeLabel) + (homeLabel && whenLabel ? ' · ' : '') + esc(whenLabel) + '</div></div></div>'
+      + '<div class="mactions"><button class="mbtn cancel" id="lnkskip">Skip</button><button class="mbtn send" id="lnksend">Send now</button></div>';
+    byId('lnkskip').onclick = closeModal; // left unsent — the shift simply has no link
+    byId('lnksend').onclick = function () {
+      closeModal();
+      toast('Sending ' + esc(noun) + ' link…');
+      api.sendLinkNow(createdRow.id).then(function (res) {
+        if (disposed) return;
+        if (res && (res.sent || 0) >= 1) { toast(esc(noun) + ' link sent to ' + esc(firstName), null, 'ok'); return; }
+        var why = (res && (res.reason || (res.results && res.results[0] && res.results[0].skipped))) || null;
+        toast(esc(api.linkSkipMessage(why, noun)), null, 'warn');
+      }).catch(function (e) {
+        if (disposed) return;
+        toast('Could not send the ' + esc(noun) + ' link — ' + esc((e && e.message) || e), null, 'warn');
+      });
+    };
+    modal.classList.add('on'); byId('scrim').classList.add('on');
+  }
+
   /* ===== ASSIGNMENT WRITES (create / remove) ===== */
   function doAdd(home, day, slot, staffId, sourceName) {
     editpop.style.display = 'none';
     var f = HOMES_BY_N[home]; if (!f) { toast('Unknown home', null, 'warn'); return; }
     toast('Adding “' + esc(shortSN(sourceName)) + '”…');
-    api.createAssignment({ facility_id: f.id, service_date: DAYS[day].iso, slot: slot, staff_id: staffId || null, source_name: sourceName }).then(function () {
+    api.createAssignment({ facility_id: f.id, service_date: DAYS[day].iso, slot: slot, staff_id: staffId || null, source_name: sourceName }).then(function (created) {
       if (disposed) return;
-      loadWeek(weekStart, function () { toast('Added “' + esc(shortSN(sourceName)) + '” → Home ' + home + ' · ' + DAYS[day].d, null, 'ok'); });
+      loadWeek(weekStart, function () {
+        toast('Added “' + esc(shortSN(sourceName)) + '” → Home ' + home + ' · ' + DAYS[day].d, null, 'ok');
+        promptLinkIfNeeded(created, home, day);
+      });
     }).catch(function (e) { toast('Could not add — ' + esc((e && e.message) || e), null, 'warn'); });
   }
   function doRemove(aid) {
@@ -680,6 +725,7 @@ export function initScheduler(root, api) {
       FACS_BY_ID = b.facById || {}; RANGE = b.range || { min: null, max: null };
       HOMES = b.homes || []; HOMES_BY_N = {}; HOMES.forEach(function (hm) { HOMES_BY_N[hm.n] = hm; });
       LLCLABELS = b.llcLabels || {}; PAYPERIODS = b.payPeriods || [];
+      DOCNOUNS = b.docNounByFacility || {};
       // LLC filter options: friendly display names, alphabetical, "All LLCs"
       // pinned first (static option in SHELL_HTML). Only eligible LLCs (≥1
       // active 'main' facility) are included — computed in getBootstrap.

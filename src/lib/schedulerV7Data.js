@@ -50,8 +50,11 @@ export async function getBootstrap() {
       .select('id,first_name,last_name,role,status,do_not_rehire,contact_phone,contact_email')
       .order('first_name', { ascending: true }),
     supabase.from('facility').select('id,home_number,name,capacity,llc_id,status,facility_type'),
-    // llc_sender = friendly operating names for the LLC filter/badges.
-    supabase.from('llc_sender').select('llc_id,display_name'),
+    // llc_sender = friendly operating names for the LLC filter/badges, plus
+    // doc_noun — the caregiver-facing name that LLC gives the document ("Activity
+    // Log", "Time Log", …). Caregivers are 1099 contractors, so the word
+    // "timesheet" must never appear in copy about them; see docNounForFacility.
+    supabase.from('llc_sender').select('llc_id,display_name,doc_noun'),
     // llc = legal names, used ONLY as a fallback when no llc_sender row exists.
     supabase.from('llc').select('llc_id,name'),
     // pay_period = header indicator. Few rows; fetched whole and matched client-side.
@@ -132,6 +135,20 @@ export async function getBootstrap() {
   const llcLabels = {};
   (facR.data || []).forEach((f) => { const c = stripCode(f.llc_id); if (c) llcLabels[c] = llcLabelFor(c); });
 
+  // facility id → the LLC's own name for the caregiver document. Mirrors the rule
+  // in the shared edge renderer (docNounOf) and in schedulingData: the literal
+  // word "Timesheet" is the fallback ONLY when doc_noun is null/blank.
+  const docNounByCode = {};
+  senderRows.forEach((s) => {
+    const c = stripCode(s.llc_id);
+    const n = typeof s.doc_noun === 'string' ? s.doc_noun.trim() : '';
+    if (c && n) docNounByCode[c] = n;
+  });
+  const docNounByFacility = {};
+  (facR.data || []).forEach((f) => {
+    docNounByFacility[f.id] = docNounByCode[stripCode(f.llc_id)] || 'Timesheet';
+  });
+
   const payPeriods = ppRows.map((p) => ({
     period_start: p.period_start, period_end: p.period_end, lock_at: p.lock_at, status: p.status,
   }));
@@ -142,6 +159,7 @@ export async function getBootstrap() {
     homes,
     llcOptions,
     llcLabels,
+    docNounByFacility,
     payPeriods,
     range: { min: minR.data?.[0]?.service_date || null, max: maxR.data?.[0]?.service_date || null },
   };
@@ -480,3 +498,10 @@ export async function relinkName(sourceName, staffId) {
 
   return true;
 }
+
+// ── Targeted caregiver-link send (re-export) ────────────────────────────────
+// The legacy board reaches the shared helper through its own `api` surface (it
+// imports * as schedApi and never imports schedulingData.js — doing so would
+// close an import cycle, since schedulingData.js already imports THIS module).
+// The implementation lives in one place: src/lib/timesheetLinkSend.js.
+export { sendLinkNow, linkSkipMessage, isInsideLinkWindow } from '@/lib/timesheetLinkSend';

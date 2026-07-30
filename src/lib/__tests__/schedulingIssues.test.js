@@ -431,3 +431,94 @@ describe('detectIssues — non-standard hours', () => {
     expect(ns[0].title).toBe('Walk-in Aide');
   });
 });
+
+// ── NO LINK ISSUED (payroll) ────────────────────────────────────────────────
+// The silent gap: links are staged ~15h before a shift, so a caregiver added to
+// the board after that run has passed for their shift receives nothing at all.
+describe('detectIssues — no_link_issued', () => {
+  const DAY = '2026-07-29';
+  const days = [day(DAY)];
+  const staffById = { s1: { id: 's1', name: 'Ratu Bainitabua', status: 'active', email: 'r@x.com' } };
+  const payRate = new Set(['s1']);
+  // Shift starts 2026-07-29 07:00 Pacific = 14:00Z.
+  const START = '2026-07-29T14:00:00Z';
+  const shift = (extra = {}) => asg('f1', DAY, 's1', { shift_start: START, ...extra });
+  const at = (iso) => new Date(iso).getTime();
+  const run = (over) => detectIssues({
+    assignments: [shift()], staffById, facById: FAC, homes: HOMES, days,
+    staffWithPayRate: payRate, ...over,
+  });
+
+  it('flags a shift inside the 15-hour window with no link', () => {
+    // 10:00Z on the 29th — 4h before the shift, well inside the window.
+    const { issues } = run({ timesheetLinks: {}, nowMs: at('2026-07-29T10:00:00Z') });
+    const found = issues.filter((i) => i.type === 'no_link_issued');
+    expect(found).toHaveLength(1);
+    expect(found[0].severity).toBe('payroll');
+    expect(found[0].assignmentId).toBeTruthy();
+  });
+
+  it('flags a shift that has already started', () => {
+    const { issues, cellIssues } = run({ timesheetLinks: {}, nowMs: at('2026-07-29T20:00:00Z') });
+    expect(issues.filter((i) => i.type === 'no_link_issued')).toHaveLength(1);
+    const entries = cellIssues.get(cellKey('f1', DAY)) || [];
+    expect(entries.some((e) => e.type === 'no_link_issued' && /already started/.test(e.message))).toBe(true);
+  });
+
+  it('does NOT flag a shift more than 15 hours out — the run will still reach it', () => {
+    // 2026-07-28T20:00Z is 18h before the shift.
+    const { issues } = run({ timesheetLinks: {}, nowMs: at('2026-07-28T20:00:00Z') });
+    expect(issues.filter((i) => i.type === 'no_link_issued')).toHaveLength(0);
+  });
+
+  it('does NOT flag when a live link already exists', () => {
+    const now = at('2026-07-29T10:00:00Z');
+    for (const link of [{ status: 'issued' }, { status: 'used' }, { status: 'sent' }, { status: 'revoked', sent_at: 'x' }]) {
+      const a = shift();
+      const { issues } = detectIssues({
+        assignments: [a], staffById, facById: FAC, homes: HOMES, days,
+        staffWithPayRate: payRate, timesheetLinks: { [a.id]: link }, nowMs: now,
+      });
+      expect(issues.filter((i) => i.type === 'no_link_issued')).toHaveLength(0);
+    }
+  });
+
+  it('DOES flag when the only link was revoked (a failed send is not a link)', () => {
+    const a = shift();
+    const { issues } = detectIssues({
+      assignments: [a], staffById, facById: FAC, homes: HOMES, days,
+      staffWithPayRate: payRate, timesheetLinks: { [a.id]: { status: 'revoked' } },
+      nowMs: at('2026-07-29T10:00:00Z'),
+    });
+    expect(issues.filter((i) => i.type === 'no_link_issued')).toHaveLength(1);
+  });
+
+  it('does NOT flag when a timecard was already submitted for that shift', () => {
+    const { issues } = run({
+      timesheetLinks: {},
+      timecardKeys: new Set([`s1|f1|${DAY}`]),
+      nowMs: at('2026-07-29T20:00:00Z'),
+    });
+    expect(issues.filter((i) => i.type === 'no_link_issued')).toHaveLength(0);
+  });
+
+  it('does NOT flag an unlinked row — an empty slot has nobody to email', () => {
+    const { issues } = detectIssues({
+      assignments: [asg('f1', DAY, null, { shift_start: START, source_name: 'Spreadsheet Name' })],
+      staffById, facById: FAC, homes: HOMES, days, staffWithPayRate: payRate,
+      timesheetLinks: {}, nowMs: at('2026-07-29T10:00:00Z'),
+    });
+    expect(issues.filter((i) => i.type === 'no_link_issued')).toHaveLength(0);
+  });
+
+  it('is skipped entirely when the link map has not loaded (opt-in)', () => {
+    const { issues } = run({ timesheetLinks: null, nowMs: at('2026-07-29T10:00:00Z') });
+    expect(issues.filter((i) => i.type === 'no_link_issued')).toHaveLength(0);
+  });
+
+  it('counts toward the Issues tile and carries the amber payroll tone', () => {
+    const { summary } = run({ timesheetLinks: {}, nowMs: at('2026-07-29T10:00:00Z') });
+    expect(summary.issuesCount).toBeGreaterThan(0);
+    expect(ISSUE_TYPES.no_link_issued.severity).toBe('payroll');
+  });
+});
