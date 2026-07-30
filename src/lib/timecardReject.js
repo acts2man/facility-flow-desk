@@ -4,10 +4,14 @@
 //   1. Write the rejection onto the timecard (status='rejected' + reviewer-side
 //      rejection_note / rejected_by / rejected_at). This is DISTINCT from
 //      timecard.dispute_note, which is the caregiver's side — never reused here.
-//   2. Email the caregiver at staff.contact_email through the SAME shared Resend
-//      sender the rest of the app uses (the `crm-send-messages` edge function,
-//      invoked as base44.functions.invoke('crmSendMessage', …)). We add no new
-//      edge function and no sandbox bypass — sandbox redirect applies for free.
+//   2. Email the caregiver at staff.contact_email through the shared
+//      `crm-send-messages` edge function (invoked as
+//      base44.functions.invoke('crmSendMessage', …)). We add no new edge
+//      function and no sandbox bypass — sandbox redirect applies for free.
+//      The FROM identity is the timecard's OWN LLC (Facility → llc_id →
+//      llc_sender), never the parent company: the twelve LLCs are presented to
+//      1099 contractors as unrelated employers, and every other caregiver email
+//      already sends as that LLC. See senderIdentityFor() below.
 //   3. Create a follow-up `task` assigned to the rejecting reviewer, due
 //      tomorrow, linked back to the timecard.
 //
@@ -20,14 +24,17 @@
 import { base44 } from '@/api/base44Client';
 import { fmtDate, addDaysISO } from '@/lib/timesheetsData';
 import { todayLA } from '@/lib/dateLA';
+import { resolveLlcSenderIdentity } from '@/lib/llcSenders';
 
-// Verified sending identity on the sacseniorcarecrm.com domain (same domain the
-// department + task senders use). Sandbox redirect still applies on top of this.
-const FROM_EMAIL = 'support@sacseniorcarecrm.com';
-// The caregivers are 1099 contractors — the from-name must never say "Timesheets".
-// It is suffixed at send time with the LLC's own doc_noun (e.g. "Time Log").
-const FROM_ORG = 'Sacramento Senior Care';
-const REPLY_TO = 'support@inbox.sacseniorcarecrm.com';
+// LAST-RESORT sender, used ONLY when the timecard's LLC cannot be resolved to a
+// usable llc_sender identity (no facility, no llc_id, no sender row, or a
+// placeholder/pending sending domain). The twelve LLCs are presented to
+// contractors as unrelated employers, so this parent-company identity leaking
+// into a caregiver's inbox is a defect — it is a fallback that keeps the
+// rejection from failing, never the normal path, and every use is logged.
+const FALLBACK_FROM_EMAIL = 'support@sacseniorcarecrm.com';
+const FALLBACK_FROM_NAME = 'Sacramento Senior Care';
+const FALLBACK_REPLY_TO = 'support@inbox.sacseniorcarecrm.com';
 
 function esc(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -63,27 +70,57 @@ async function getOrCreateTimecardThread(tc, subject) {
   });
 }
 
-// Resolve the LLC's caregiver-facing document noun for this timecard's facility
-// (Facility → llc_id → llc_sender.doc_noun). Caregivers are 1099 contractors, so
-// the word "timesheet" must never reach them; every LLC names the document itself
-// ("Time Log", "Work Summary Report", …). Falls back to "Timesheet" ONLY when
-// doc_noun is null/blank — never an empty string — mirroring the shared
-// caregiverEmails renderer's rule.
-async function resolveDocNoun(row, tc) {
+// Resolve the llc_sender row that owns this timecard's facility
+// (Facility → llc_id → llc_sender). ONE lookup chain serves both the
+// caregiver-facing document noun AND the sending identity — they must come from
+// the same LLC or the email says one company and comes from another.
+// Returns the sender row, or null when any hop is missing.
+async function resolveLlcSender(row, tc) {
   const facilityId = tc?.facility_id || row?.facilityId || null;
-  if (!facilityId) return 'Timesheet';
+  if (!facilityId) return null;
   try {
     const facs = await base44.entities.Facility.filter({ id: facilityId });
     const llcId = (Array.isArray(facs) ? facs[0] : null)?.llc_id;
-    if (!llcId) return 'Timesheet';
+    if (!llcId) return null;
     const senders = await base44.entities.LlcSender.filter({ llc_id: llcId });
-    const noun = (Array.isArray(senders) ? senders[0] : null)?.doc_noun;
-    const trimmed = typeof noun === 'string' ? noun.trim() : '';
-    return trimmed || 'Timesheet';
+    return (Array.isArray(senders) ? senders[0] : null) || null;
   } catch (e) {
-    console.warn('[timecardReject] doc_noun lookup failed; using default', e);
-    return 'Timesheet';
+    console.warn('[timecardReject] llc_sender lookup failed', e);
+    return null;
   }
+}
+
+// The LLC's caregiver-facing document noun. Caregivers are 1099 contractors, so
+// the word "timesheet" must never reach them; every LLC names the document
+// itself ("Time Log", "Work Summary Report", …). Falls back to "Timesheet" ONLY
+// when doc_noun is null/blank — never an empty string — mirroring the shared
+// caregiverEmails renderer's rule.
+function docNounOf(sender) {
+  const noun = typeof sender?.doc_noun === 'string' ? sender.doc_noun.trim() : '';
+  return noun || 'Timesheet';
+}
+
+// The caregiver-visible sending identity: the LLC's OWN from-address, display
+// name and reply-to — the same identity every other caregiver email uses.
+// resolveLlcSenderIdentity (src/lib/llcSenders.js) is the shared gate: it
+// rejects blank fields AND placeholder "…@PENDING.com" domains, which are seeded
+// before an LLC's sending domain is verified and would hard-bounce. The
+// send-timesheet-reminders edge function applies the same is_active /
+// domain_verified discipline before sending as an LLC.
+//
+// The display name is the LLC's display_name ALONE — the doc_noun is NOT
+// appended, so this email matches the link and receipt emails the caregiver
+// already gets from that LLC.
+function senderIdentityFor(sender, tc) {
+  const identity = resolveLlcSenderIdentity(sender);
+  if (identity.ready && sender?.is_active !== false) {
+    return { fromEmail: identity.fromEmail, fromName: identity.fromName, replyTo: identity.replyTo, llcResolved: true };
+  }
+  console.warn(
+    `[timecardReject] no usable LLC sender for timecard ${tc?.id || '(unknown)'} ` +
+      `(${identity.reason || 'llc_sender is inactive'}); falling back to the shared ${FALLBACK_FROM_EMAIL} identity.`,
+  );
+  return { fromEmail: FALLBACK_FROM_EMAIL, fromName: FALLBACK_FROM_NAME, replyTo: FALLBACK_REPLY_TO, llcResolved: false };
 }
 
 // Resolve the caregiver's email. Prefers the value already on the screen row
@@ -133,7 +170,9 @@ export async function rejectTimecard({ tc, row, comment, user }) {
   const staffName = row?.caregiverName || 'Caregiver';
   const homeName = row?.homeName || 'the home';
   const workDateLabel = fmtDate(row?.workDate || tc.work_date);
-  const docNoun = await resolveDocNoun(row, tc);
+  const llcSender = await resolveLlcSender(row, tc);
+  const docNoun = docNounOf(llcSender);
+  const { fromEmail, fromName, replyTo } = senderIdentityFor(llcSender, tc);
   const caregiverEmail = await resolveCaregiverEmail(row, tc.staff_id);
   const emailed = !!caregiverEmail;
 
@@ -159,9 +198,9 @@ export async function rejectTimecard({ tc, row, comment, user }) {
       await base44.functions.invoke('crmSendMessage', {
         type: 'email',
         to_email: caregiverEmail,
-        from_email: FROM_EMAIL,
-        from_display_name: `${FROM_ORG} — ${docNoun}`,
-        reply_to_email: REPLY_TO,
+        from_email: fromEmail,
+        from_display_name: fromName,
+        reply_to_email: replyTo,
         thread_id: threadId || undefined,
         conversation_id: threadId || undefined,
         subject,
