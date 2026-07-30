@@ -14,6 +14,11 @@ import { renderReceiptEmail, docNounOf } from "../_shared/caregiverEmails.ts";
 //   fetch, acknowledge, submit, request_link, request_correction  (unchanged)
 //   list_time_off, request_time_off                               (added — PTO)
 //
+// States returned by `fetch`: open, returned, submitted, absent, period_locked,
+// expired, not_yet, before_shift_end. "returned" is a REJECTED timecard the
+// caregiver may correct and resubmit — see the RETURNED-FOR-CORRECTION block
+// below; `submit` UPDATES that row instead of inserting a second one.
+//
 // The two PTO actions reuse the EXACT same token→staff_id resolution the
 // timesheet submission uses. They touch only public.time_off (+ the token's own
 // timesheet_link row, already loaded). No login, PIN, or email lookup.
@@ -157,9 +162,37 @@ Deno.serve(async (req) => {
     return json({ ok: true, request_id: created.id, message: "Your time-off request has been sent for approval." });
   }
 
-  const { data: card } = await supabase.from("timecard").select("id, signed_at, signature_name").eq("staff_id", link.staff_id).eq("facility_id", link.facility_id).eq("work_date", sa.service_date).maybeSingle();
+  // Every column the correction form needs to prefill is selected here: a
+  // returned (rejected) timecard is EDITED, not retyped from scratch.
+  const { data: card } = await supabase.from("timecard")
+    .select("id, status, signed_at, signature_name, clock_in, clock_out, break1_out, break1_in, break2_out, break2_in, break3_out, break3_in, extra_breaks, caregiver_note, sleep_disclosure_ok, sleep_disclosure_reason, sleep_reported_to, rejection_note, rejected_at")
+    .eq("staff_id", link.staff_id).eq("facility_id", link.facility_id).eq("work_date", sa.service_date).maybeSingle();
   const { data: period } = await supabase.from("pay_period").select("period_start, period_end, lock_at, status").lte("period_start", sa.service_date).gte("period_end", sa.service_date).maybeSingle();
   const periodLocked = !!period && (period.status !== "open" || now > new Date(period.lock_at));
+
+  // ── RETURNED-FOR-CORRECTION ────────────────────────────────────────────────
+  // A reviewer rejecting a timecard emails the caregiver "please correct your
+  // <doc> and resubmit it". That is only possible if the link OPENS again: the
+  // state machine used to treat the mere existence of a timecard row as
+  // "submitted", so a rejected caregiver saw a dead "already submitted" page and
+  // could do nothing. `rejected` reopens the link; every other status
+  // (pending / approved / paid) still locks it.
+  //
+  // The reopen is deliberately narrow — it is an office-initiated correction
+  // window, NOT a general loosening of link lifetime:
+  //   • token generation, valid_from/valid_until and the 15-hour window are
+  //     untouched; `expired` still governs every non-returned state.
+  //   • a REVOKED link stays dead — the office killed that token on purpose.
+  //   • a locked pay period still wins: payroll is closed, correction is not
+  //     a portal action any more.
+  //   • it closes itself. Resubmitting flips the row back to 'pending', which
+  //     locks the link again on the very next fetch, so one rejection buys
+  //     exactly one correction.
+  // Because the rejection happens well after the shift (and therefore usually
+  // after valid_until), `expired` is NOT applied to this state — otherwise the
+  // reopen would be dead on arrival for every real rejection.
+  const rejected = card?.status === "rejected";
+  const reopened = rejected && !periodLocked && !linkRevoked;
 
   const bc = Math.min(Math.max(fac.break_count ?? 2, 0), 3);
   // Prefill the breaks the caregiver was ACTUALLY assigned on this shift's
@@ -172,6 +205,34 @@ Deno.serve(async (req) => {
     { out: hm(sa.break_2_start), in: hm(sa.break_2_end) },
     { out: hm(sa.break_3_start), in: hm(sa.break_3_end) },
   ].filter((b) => b.out && b.in);
+
+  // What the caregiver ACTUALLY submitted last time, read back off the timecard
+  // so a correction starts from their own numbers instead of a blank form.
+  // `time` columns come back "HH:MM:SS" (trimmed by hm); extra_breaks is a jsonb
+  // array of {out,in} beyond the three break columns.
+  const submittedBreaks = card
+    ? [
+        { out: hm(card.break1_out), in: hm(card.break1_in) },
+        { out: hm(card.break2_out), in: hm(card.break2_in) },
+        { out: hm(card.break3_out), in: hm(card.break3_in) },
+        ...(Array.isArray(card.extra_breaks) ? card.extra_breaks.map((b: any) => ({ out: hm(b?.out), in: hm(b?.in) })) : []),
+      ].filter((b) => b.out && b.in)
+    : [];
+  const prefill = reopened
+    ? {
+        shift_start: card!.clock_in ?? sa.shift_start,
+        shift_end: card!.clock_out ?? sa.shift_end,
+        shift_start_input: laInput(card!.clock_in ?? sa.shift_start),
+        shift_end_input: laInput(card!.clock_out ?? sa.shift_end),
+        breaks: submittedBreaks,
+        signature_name: card!.signature_name ?? null,
+        caregiver_note: card!.caregiver_note ?? null,
+        sleep_disclosure_ok: card!.sleep_disclosure_ok !== false,
+        sleep_disclosure_reason: card!.sleep_disclosure_reason ?? null,
+        sleep_reported_to: card!.sleep_reported_to ?? null,
+      }
+    : null;
+
   const brand = { color: sender?.brand_color ?? "#134C3F", button: sender?.brand_button ?? "#1F6F5C", font: sender?.brand_font ?? "Georgia, serif" };
   const sheet = {
     llc_name: sender?.display_name ?? "", reply_to: sender?.reply_to || sender?.from_address || "", brand,
@@ -180,15 +241,35 @@ Deno.serve(async (req) => {
     service_date: sa.service_date, date_label: laDate(sa.shift_start),
     shift_label: `${laTime(sa.shift_start)} – ${laTime(sa.shift_end)}`,
     shift_start: sa.shift_start, shift_end: sa.shift_end,
-    shift_start_input: laInput(sa.shift_start), shift_end_input: laInput(sa.shift_end),
+    // The *_input / breaks fields are what the form binds to. On a returned
+    // timecard they carry the caregiver's OWN previous entry so they correct
+    // what they wrote; sa.shift_start/_end above stay the schedule of record.
+    shift_start_input: prefill?.shift_start_input ?? laInput(sa.shift_start),
+    shift_end_input: prefill?.shift_end_input ?? laInput(sa.shift_end),
     shift_end_label: laStamp(sa.shift_end), total_label: "1 day worked",
-    breaks: assignedBreaks.length ? assignedBreaks : STANDARD_BREAKS.slice(0, bc), cert_version: CERT_VERSION, cert_points: CERT_POINTS,
+    breaks: prefill?.breaks?.length ? prefill.breaks : (assignedBreaks.length ? assignedBreaks : STANDARD_BREAKS.slice(0, bc)),
+    cert_version: CERT_VERSION, cert_points: CERT_POINTS,
     sleep_disclosure: SLEEP_DISCLOSURE, needs_esign_consent: !staff.esign_consent_at,
     ack_status: sa.ack_status ?? null, expected_arrival: sa.expected_arrival ?? null,
+    // Returned-for-correction context. The reviewer's note is the whole point of
+    // the round trip — the caregiver cannot fix what they can't read — so it is
+    // exposed both here (inside `sheet`, which the page already renders from)
+    // and at the top level of the fetch payload.
+    returned: !!prefill,
+    rejection_note: prefill ? (card!.rejection_note ?? null) : null,
+    rejected_at_label: prefill && card!.rejected_at ? laStamp(card!.rejected_at) : null,
+    prior_signature_name: prefill?.signature_name ?? null,
+    prior_caregiver_note: prefill?.caregiver_note ?? null,
+    prior_sleep_disclosure_ok: prefill ? prefill.sleep_disclosure_ok : null,
+    prior_sleep_disclosure_reason: prefill?.sleep_disclosure_reason ?? null,
+    prior_sleep_reported_to: prefill?.sleep_reported_to ?? null,
   };
 
   let state: string;
-  if (card) state = "submitted";
+  if (reopened) state = "returned";                       // rejected → editable again
+  else if (rejected && periodLocked) state = "period_locked"; // payroll closed; office must fix it
+  else if (rejected) state = "expired";                   // link revoked → ask for a new one
+  else if (card) state = "submitted";                     // pending / approved / paid → locked
   else if (sa.ack_status === "absent") state = "absent";
   else if (periodLocked) state = "period_locked";
   else if (expired) state = "expired";
@@ -203,8 +284,15 @@ Deno.serve(async (req) => {
       submitted_at: card?.signed_at ?? null,
       submitted_at_label: card?.signed_at ? laStamp(card.signed_at) : null,
       submitted_signature: card?.signature_name ?? null,
-      can_sign: state === "open", can_ack: canAck,
+      // Top-level mirrors of the returned-for-correction context in `sheet`.
+      returned: state === "returned",
+      rejection_note: state === "returned" ? (card!.rejection_note ?? null) : null,
+      rejected_at_label: state === "returned" && card!.rejected_at ? laStamp(card!.rejected_at) : null,
+      prefill,
+      // A returned timecard signs (resubmits) exactly like an open one.
+      can_sign: state === "open" || state === "returned", can_ack: canAck,
       can_request_new_link: state === "expired" && !periodLocked,
+      // Nothing to "request a correction" on when the caregiver can just make it.
       can_request_correction: state === "submitted" });
   }
 
@@ -252,7 +340,9 @@ Deno.serve(async (req) => {
   if (action === "submit") {
     if (state === "before_shift_end") return json({ ok: false, error: "too_early", state, message: `You can complete this ${docNounOf(sender ?? {})} after your shift ends at ${sheet.shift_end_label}.` }, 409);
     if (state === "absent") return json({ ok: false, error: "absent", state, message: "You told us you couldn't work this shift. If that changed, tap “Confirm schedule” first." }, 409);
-    if (state !== "open") return json({ ok: false, error: state, state }, 409);
+    // "returned" submits too — it is the correction of a rejected timecard.
+    const correcting = state === "returned";
+    if (state !== "open" && !correcting) return json({ ok: false, error: state, state }, 409);
 
     const p = body.payload ?? {};
     const sig = String(p.signature_name ?? "").trim();
@@ -273,8 +363,33 @@ Deno.serve(async (req) => {
       sleep_disclosure_ok: sleepOk, sleep_disclosure_reason: p.sleep_disclosure_reason ?? null, sleep_reported_to: p.sleep_reported_to ?? null,
       caregiver_note: p.caregiver_note ?? null, submit_ip: ip, is_locked: true, locked_at: at,
     };
-    const { data: c2, error } = await supabase.from("timecard").insert(row).select("id").single();
-    if (error) return json({ ok: false, error: "insert_failed", detail: error.message }, 500);
+    // A correction UPDATES the existing row — it never inserts a second one.
+    // The database enforces this too (UNIQUE (staff_id, facility_id, work_date)),
+    // and every report, the approval queue and the disbursement export all key on
+    // that same triple, so one shift stays one row.
+    //
+    // `.eq("status", "rejected")` makes the write a compare-and-swap: it only
+    // lands while the row is still rejected. A double tap, a second tab, or a
+    // reviewer approving in between matches zero rows and gets a 409 rather than
+    // overwriting a pending/approved timecard. The status flip to 'pending' is
+    // also what re-locks the link: the next fetch sees a non-rejected card and
+    // returns "submitted" again, so one rejection buys exactly one correction.
+    //
+    // rejection_note / rejected_by / rejected_at are deliberately NOT in `row`,
+    // so the rejection survives on the row as history.
+    let c2: { id: string };
+    if (correcting) {
+      const { data, error } = await supabase.from("timecard")
+        .update({ ...row, status: "pending", approved_by: null, approved_at: null })
+        .eq("id", card!.id).eq("status", "rejected").select("id").maybeSingle();
+      if (error) return json({ ok: false, error: "update_failed", detail: error.message }, 500);
+      if (!data) return json({ ok: false, error: "already_submitted", state: "submitted" }, 409);
+      c2 = data;
+    } else {
+      const { data, error } = await supabase.from("timecard").insert(row).select("id").single();
+      if (error) return json({ ok: false, error: "insert_failed", detail: error.message }, 500);
+      c2 = data;
+    }
     await supabase.from("timesheet_link").update({ used_at: at, status: "used" }).eq("id", link.id);
     if (!staff.esign_consent_at) await supabase.from("staff").update({ esign_consent_at: at }).eq("id", staff.id);
 
@@ -304,8 +419,9 @@ Deno.serve(async (req) => {
       } catch (_) {}
     }
 
-    const edited = JSON.stringify(b) !== JSON.stringify(sheet.breaks) || (p.shift_start && p.shift_start !== sa.shift_start) || (p.shift_end && p.shift_end !== sa.shift_end) || !sleepOk;
-    return json({ ok: true, timecard_id: c2.id, needs_approval: edited, llc_name: sheet.llc_name, submitted_at_label: laStamp(at) });
+    // A correction always goes back to a reviewer — that is the point of it.
+    const edited = correcting || JSON.stringify(b) !== JSON.stringify(sheet.breaks) || (p.shift_start && p.shift_start !== sa.shift_start) || (p.shift_end && p.shift_end !== sa.shift_end) || !sleepOk;
+    return json({ ok: true, timecard_id: c2.id, corrected: correcting, needs_approval: edited, llc_name: sheet.llc_name, submitted_at_label: laStamp(at) });
   }
 
   if (action === "request_link" || action === "request_correction") {
