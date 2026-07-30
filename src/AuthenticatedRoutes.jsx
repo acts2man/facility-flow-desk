@@ -12,6 +12,7 @@ import FacilityDetail from '@/pages/FacilityDetail';
 import RoomDetail from '@/pages/RoomDetail';
 import Residents from '@/pages/Residents';
 import ResidentDetail from '@/pages/ResidentDetail';
+import ResidentFaceSheet from '@/pages/ResidentFaceSheet';
 import ResidentsOnHold from '@/pages/ResidentsOnHold';
 import MobileResidents from '@/pages/MobileResidents';
 import MobileResidentDetail from '@/pages/MobileResidentDetail';
@@ -340,6 +341,10 @@ export default function AuthenticatedRoutes() {
           path="/residents/:id"
           element={<ResponsiveContainer mobileView={<MobileResidentDetail />} desktopView={<ResidentDetail />} />}
         />
+        {/* Printable face sheet. Same single layout on mobile and desktop (it is
+            a document, not a screen), and gated by the same role check as the
+            resident profile — see ROLE_NAV_ACCESS in src/lib/permissions.js. */}
+        <Route path="/residents/:residentId/face-sheet" element={<ResidentFaceSheet />} />
         <Route path="/assignments" element={<Assignments />} />
         <Route path="/residents-on-hold" element={<ResidentsOnHold />} />
         <Route path="/roster" element={<Roster />} />

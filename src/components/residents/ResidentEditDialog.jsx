@@ -13,6 +13,7 @@ import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { Upload, Ban } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { canManageDoNotReadmit } from "@/lib/doNotReadmit";
+import { CODE_STATUS_OPTIONS, CODE_STATUS_NONE } from "@/lib/codeStatus";
 import StopBedLeasePayoutPrompt from "@/components/residents/StopBedLeasePayoutPrompt";
 
 export default function ResidentEditDialog({ open, onOpenChange, resident }) {
@@ -57,6 +58,8 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
         placement_type: resident.placement_type || "",
         primary_diagnosis: resident.primary_diagnosis || "",
         health_summary: resident.health_summary || "",
+        allergies: resident.allergies || "",
+        code_status: resident.code_status || "",
         responsible_party_name: resident.responsible_party_name || "",
         responsible_party_phone: resident.responsible_party_phone || "",
         responsible_party_email: resident.responsible_party_email || "",
@@ -117,6 +120,8 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
         placement_type: data.placement_type || null,
         primary_diagnosis: data.primary_diagnosis || null,
         health_summary: data.health_summary || null,
+        allergies: data.allergies || null,
+        code_status: data.code_status || null,
         responsible_party_name: data.responsible_party_name || null,
         responsible_party_phone: data.responsible_party_phone || null,
         responsible_party_email: data.responsible_party_email || null,
@@ -444,6 +449,37 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
             <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">Health</p>
             <div className="space-y-3">
               <div><Label>Primary Diagnosis</Label><Input value={form.primary_diagnosis || ""} onChange={f("primary_diagnosis")} /></div>
+              <div>
+                <Label>Allergies</Label>
+                <textarea
+                  className="w-full min-h-[72px] rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm resize-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  value={form.allergies || ""}
+                  onChange={f("allergies")}
+                  placeholder="e.g. Keflex, lactose, NSAIDs"
+                />
+                <p className="text-xs text-muted-foreground mt-1">
+                  Leave blank only if allergies have not been documented. If the resident has no known allergies, enter: NKDA
+                </p>
+              </div>
+              <div>
+                <Label>Code Status</Label>
+                {/* Blank maps to null. Radix rejects an empty-string item value,
+                    so the "not specified" row uses the CODE_STATUS_NONE sentinel
+                    and is translated back to "" here (the update path's
+                    ""→null sanitizer then writes NULL). */}
+                <Select
+                  value={form.code_status || CODE_STATUS_NONE}
+                  onValueChange={v => setForm({ ...form, code_status: v === CODE_STATUS_NONE ? "" : v })}
+                >
+                  <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={CODE_STATUS_NONE}>—</SelectItem>
+                    {CODE_STATUS_OPTIONS.map(o => (
+                      <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
               <div>
                 <Label>Health Summary</Label>
                 <textarea
