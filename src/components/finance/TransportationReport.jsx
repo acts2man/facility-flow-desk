@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Download } from "lucide-react";
 import { safeFormat, exportToCSV } from "@/lib/financeUtils";
+import PrescheduledPill from "@/components/residents/PrescheduledPill";
+import { apptDaysNotice } from "@/lib/transportationPrescheduling";
 
 // Transport-mode labels (mirror the ResidentTransportation schema / tab).
 const TRANSPORT_MODE_LABEL = {
@@ -111,6 +113,7 @@ function pickRepresented(appts, today) {
  */
 export default function TransportationReport({ residents, scopeLLCIds, allLLCs = [], asOf, search, facilityId, residentId, facilities = [] }) {
   const [showAll, setShowAll] = useState(false);
+  const [notPrescheduledOnly, setNotPrescheduledOnly] = useState(false);
 
   const { data: appointments = [] } = useQuery({
     queryKey: ["transportation-appointments", "all"],
@@ -203,14 +206,18 @@ export default function TransportationReport({ residents, scopeLLCIds, allLLCs =
     });
   }, [filteredResidents, apptsByResident, policiesByResident, profileByResident, today]);
 
-  const visibleRows = useMemo(
-    () => (showAll ? allRows : allRows.filter(row => ACTIONABLE.has(row.status.key))),
-    [allRows, showAll],
-  );
+  // "Not pre-scheduled only" narrows to residents whose represented appointment
+  // is the one the Pre-scheduled column shows as amber — filter and column stay
+  // in agreement. Residents with no appointment at all drop out.
+  const visibleRows = useMemo(() => {
+    const base = showAll ? allRows : allRows.filter(row => ACTIONABLE.has(row.status.key));
+    return notPrescheduledOnly ? base.filter(row => row.rep && !row.rep.prescheduled_6_days) : base;
+  }, [allRows, showAll, notPrescheduledOnly]);
 
   const upcomingCount = allRows.filter(r => r.status.key === STATUS.UPCOMING.key).length;
   const pendingCount  = allRows.filter(r => r.status.key === STATUS.PENDING.key).length;
   const expiredCount  = allRows.filter(r => r.status.key === STATUS.EXPIRED.key).length;
+  const notPrescheduledCount = allRows.filter(r => r.rep && !r.rep.prescheduled_6_days).length;
 
   const apptCell = (row) => {
     if (!row.rep) return "—";
@@ -239,7 +246,14 @@ export default function TransportationReport({ residents, scopeLLCIds, allLLCs =
           <p className="text-xs text-muted-foreground">PCS Expired</p>
           <p className="text-xl font-bold text-red-600">{expiredCount}</p>
         </div>
+        <div className="border rounded-lg px-4 py-2 bg-card text-center">
+          <p className="text-xs text-muted-foreground">Not Pre-scheduled</p>
+          <p className="text-xl font-bold text-amber-600">{notPrescheduledCount}</p>
+        </div>
         <div className="ml-auto flex items-end gap-2">
+          <Button size="sm" variant={notPrescheduledOnly ? "default" : "outline"} onClick={() => setNotPrescheduledOnly(v => !v)}>
+            Not pre-scheduled only
+          </Button>
           <Button size="sm" variant={showAll ? "default" : "outline"} onClick={() => setShowAll(v => !v)}>
             {showAll ? "Showing all residents" : "Show all residents"}
           </Button>
@@ -252,6 +266,8 @@ export default function TransportationReport({ residents, scopeLLCIds, allLLCs =
             purpose: row.rep?.purpose || "—",
             transport_mode: row.rep ? (TRANSPORT_MODE_LABEL[row.rep.transport_mode] || row.rep.transport_mode || "—") : "—",
             pcs_status: pcsStatusLabel(row.rep, today),
+            prescheduled_6_days: row.rep ? (row.rep.prescheduled_6_days ? "Yes" : "No") : "—",
+            days_notice: row.rep && apptDaysNotice(row.rep) !== null ? apptDaysNotice(row.rep) : "—",
             other_appointments: row.appts.length > 1 ? row.appts.length - 1 : 0,
             status: row.status.key,
           })), "transportation_report.csv")}>
@@ -269,16 +285,19 @@ export default function TransportationReport({ residents, scopeLLCIds, allLLCs =
             <TableHead>Next / Relevant Appointment</TableHead>
             <TableHead>Transport Mode</TableHead>
             <TableHead>PCS Status</TableHead>
+            <TableHead>Pre-scheduled</TableHead>
             <TableHead>Status</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {visibleRows.length === 0 ? (
             <TableRow>
-              <TableCell colSpan={7} className="text-center text-sm text-muted-foreground py-8">
+              <TableCell colSpan={8} className="text-center text-sm text-muted-foreground py-8">
                 {allRows.length === 0
                   ? "No residents found for the selected scope."
-                  : "No actionable transportation items. Use “Show all residents” to see everyone."}
+                  : notPrescheduledOnly
+                    ? "Every appointment in view is pre-scheduled."
+                    : "No actionable transportation items. Use “Show all residents” to see everyone."}
               </TableCell>
             </TableRow>
           ) : visibleRows.map((row, i) => {
@@ -306,6 +325,7 @@ export default function TransportationReport({ residents, scopeLLCIds, allLLCs =
                   {row.rep ? (TRANSPORT_MODE_LABEL[row.rep.transport_mode] || row.rep.transport_mode || "—") : "—"}
                 </TableCell>
                 <TableCell className="text-xs">{pcsStatusLabel(row.rep, today)}</TableCell>
+                <TableCell>{row.rep ? <PrescheduledPill appt={row.rep} /> : <span className="text-xs text-muted-foreground">—</span>}</TableCell>
                 <TableCell>
                   <Badge variant="outline" className={`text-xs ${row.status.className}`}>{row.status.key}</Badge>
                 </TableCell>
