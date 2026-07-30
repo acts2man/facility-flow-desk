@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -20,6 +20,8 @@ import ResidentBillingTab from "@/components/billing/ResidentBillingTab";
 import ResidentOverviewCard from "@/components/residents/ResidentOverviewCard";
 import ResidentContactsSection from "@/components/residents/ResidentContactsSection";
 import ResidentEditDialog from "@/components/residents/ResidentEditDialog";
+import ResidentStickyHeader from "@/components/residents/ResidentStickyHeader";
+import { useScrolledPast } from "@/hooks/useScrolledPast";
 import { logActivity } from "@/lib/activityLog";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { supabase } from "@/lib/supabaseClient";
@@ -145,6 +147,20 @@ export default function ResidentDetail() {
 
   const activeHoldEvent = holdEvents.find(e => e.status === "active");
 
+  // Condensed sticky identity bar. An IntersectionObserver on the full overview
+  // card (NOT a scroll listener) decides when the bar is shown — see
+  // useScrolledPast. Observing only starts once the resident has loaded and the
+  // card is actually in the DOM.
+  const fullHeaderRef = useRef(null);
+  const headerScrolledPast = useScrolledPast(fullHeaderRef, !!resident);
+
+  // Shared by the quick-actions bar and the sticky bar so both open the face
+  // sheet identically.
+  const openFaceSheet = useCallback(() => {
+    if (!id) return;
+    window.open(`/residents/${id}/face-sheet`, "_blank", "noopener,noreferrer");
+  }, [id]);
+
   // Discharge resident — single atomic Supabase RPC. discharge_resident closes
   // the active assignment, frees the bed, deactivates billing profiles, sets
   // resident.status, and mints the final invoice — all server-side. The UI does
@@ -259,6 +275,23 @@ export default function ResidentDetail() {
 
   return (
     <div>
+      {/* Condensed identity bar — pins once the full overview card scrolls off.
+          Rendered first so its sticky origin is the top of the page; it is
+          zero-height at rest and never shifts the layout below it. */}
+      <ResidentStickyHeader
+        visible={headerScrolledPast}
+        resident={resident}
+        assignments={allAssignments}
+        activeFacility={activeFacility}
+        activeRoom={activeRoom}
+        activeBed={activeBed}
+        activeBillingProfile={activeBillingProfile}
+        onEdit={() => setEditOpen(true)}
+        onTransfer={() => setTransferOpen(true)}
+        onFaceSheet={openFaceSheet}
+        canTransfer={!!activeAssignment && !isInactiveResident(resident.status)}
+      />
+
       <button onClick={() => navigate(backPath)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4">
         <ArrowLeft className="w-4 h-4" /> {backLabel}
       </button>
@@ -301,11 +334,7 @@ export default function ResidentDetail() {
         </Button>
         {/* Printable one-page PHI summary. Opens in a new tab so the profile
             (and any in-progress dialog state) is left untouched. */}
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => window.open(`/residents/${resident.id}/face-sheet`, "_blank", "noopener,noreferrer")}
-        >
+        <Button size="sm" variant="outline" onClick={openFaceSheet}>
           <FileText className="w-3.5 h-3.5 mr-1.5" />Face Sheet
         </Button>
         {activeAssignment && !isInactiveResident(resident.status) && (
@@ -360,8 +389,9 @@ export default function ResidentDetail() {
 
       <ResidentBillingAlertBanner residentId={resident?.id} />
 
-      {/* Overview Command Card */}
-      <div className="mb-5">
+      {/* Overview Command Card — this is the "full header" the sticky bar
+          watches; scrolling past its bottom edge reveals the condensed bar. */}
+      <div className="mb-5" ref={fullHeaderRef}>
         <ResidentOverviewCard
           resident={resident}
           activeFacility={activeFacility}
