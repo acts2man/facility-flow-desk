@@ -978,11 +978,11 @@ export default function Timesheets() {
     const r = rows.find((x) => x.tc?.id === tcId);
     if (r) setRejectRow(r);
   };
-  const submitReject = async (comment) => {
+  const submitReject = async (comment, reasonCode) => {
     if (!rejectRow) return;
     setRejecting(true);
     try {
-      const res = await rejectTimecard({ tc: rejectRow.tc, row: rejectRow, comment, user });
+      const res = await rejectTimecard({ tc: rejectRow.tc, row: rejectRow, comment, reasonCode, user });
       toast({
         title: 'Timesheet rejected',
         description: res.emailed
