@@ -46,11 +46,22 @@ Deno.serve(async (req) => {
 
   // Two ways in:
   //   1. cron_token  — the scheduled hourly run (server to server).
-  //   2. a signed-in CRM user — used by the "Send the timesheet now" button when a shift is
+  //   2. a signed-in CRM user — used by the "send the link now" prompt when a shift is
   //      added inside the 15-hour window. Restricted to explicitly named shifts so a browser
   //      can never trigger a mass send.
   const isCron = opts?.cron_token === CRON_TOKEN;
   let actorEmail: string | null = null;
+
+  // TARGETED SEND (one assignment, named by id). This is what the scheduling board's
+  // "Send <doc noun> link now?" prompt calls when a caregiver is added to the board
+  // after the ~16:00 staging run has already passed for their shift — without it they
+  // get no link, no portal page and no signed timecard, silently. It deliberately
+  // reuses the SAME per-shift loop below (same idempotency check, same timesheet_link
+  // insert, same shared renderer, same llc_sender email_copy / doc_noun) rather than
+  // duplicating any of it; the only added rule is the pay-period gate (see isTargeted
+  // at the top of the loop). The cron path never sets this and is unaffected.
+  const targetedId: string | null =
+    typeof opts?.assignment_id === "string" && opts.assignment_id.trim() ? opts.assignment_id.trim() : null;
 
   if (!isCron) {
     const authHeader = req.headers.get("Authorization") ?? "";
@@ -67,11 +78,15 @@ Deno.serve(async (req) => {
     } catch {
       return json({ ok: false, error: "unauthorized" }, 401);
     }
-    // A signed-in user may only send for shifts they name explicitly.
-    if (!Array.isArray(opts?.only_shift_ids) || opts.only_shift_ids.length === 0)
-      return json({ ok: false, error: "only_shift_ids_required" }, 400);
-    if (opts.only_shift_ids.length > 10)
-      return json({ ok: false, error: "too_many_shifts" }, 400);
+    // A signed-in user may only send for shifts they name explicitly — either ONE
+    // `assignment_id` (the board prompt) or an explicit `only_shift_ids` list (the
+    // original path, unchanged). Neither can ever trigger a mass send.
+    if (!targetedId) {
+      if (!Array.isArray(opts?.only_shift_ids) || opts.only_shift_ids.length === 0)
+        return json({ ok: false, error: "only_shift_ids_required" }, 400);
+      if (opts.only_shift_ids.length > 10)
+        return json({ ok: false, error: "too_many_shifts" }, 400);
+    }
     if (opts?.override_to) return json({ ok: false, error: "override_not_permitted" }, 403);
   }
 
@@ -102,7 +117,12 @@ Deno.serve(async (req) => {
 
   const dryRun = opts?.dry_run === true;
   const onlyStaff: string[] | null = Array.isArray(opts?.only_staff_ids) ? opts.only_staff_ids : null;
-  const onlyShifts: string[] | null = Array.isArray(opts?.only_shift_ids) ? opts.only_shift_ids : null;
+  // A targeted send resolves through the SAME explicit-ids path as only_shift_ids,
+  // so Pass 1 below fetches exactly that one assignment and Pass 2 (catch-up) is
+  // skipped — a named send is already exhaustive by definition.
+  const onlyShifts: string[] | null = targetedId
+    ? [targetedId]
+    : (Array.isArray(opts?.only_shift_ids) ? opts.only_shift_ids : null);
   const overrideTo: string | null = isCron && typeof opts?.override_to === "string" ? opts.override_to : null;
   const windowHours = Number(opts?.lead_hours ?? LEAD_HOURS);
 
@@ -125,6 +145,19 @@ Deno.serve(async (req) => {
   if (shiftErr) return json({ ok: false, error: shiftErr.message }, 500);
 
   const windowShifts = (shifts ?? []).map((s: any) => ({ ...s, _catch_up: false }));
+
+  // A targeted send names ONE assignment, so "nothing came back" is a real answer the
+  // scheduler needs worded precisely: the row may not exist at all, or it may exist but
+  // hold no caregiver (an unlinked spreadsheet name has nobody to email). The Pass 1
+  // query filters out null staff_id, so both land here — one extra lookup tells them
+  // apart instead of reporting a vague miss.
+  if (targetedId && windowShifts.length === 0) {
+    const { data: bare } = await supabase.from("schedule_assignment")
+      .select("id, staff_id").eq("id", targetedId).maybeSingle();
+    const reason = !bare ? "assignment_not_found" : "no_caregiver_linked";
+    return json({ ok: true, sent: 0, skipped: 1, reason, sent_by: actorEmail ?? "cron",
+      considered: 0, catch_up_considered: 0, results: [{ shift: targetedId, skipped: reason }] });
+  }
 
   // ── PASS 2 — catch-up (NEW) ─────────────────────────────────────────────────
   // A shift added to the schedule AFTER its ±30-min window already passed is never
@@ -160,15 +193,17 @@ Deno.serve(async (req) => {
 
   for (const s of allShifts) {
     const isCatchUp = s._catch_up === true;
+    const isTargeted = targetedId === s.id;
     const tag = isCatchUp ? { reason: "catch_up" } : {};
     const skip = (reason: string, extra: Record<string, unknown> = {}) => {
       skipped++; results.push({ shift: s.id, date: s.service_date, skipped: reason, ...tag, ...extra });
     };
 
-    // Catch-up only issues inside an OPEN pay period — a locked/finalized period
-    // must never be re-opened by a late link. Pass 1 keeps its original behaviour
-    // (no pay-period gate) so the normal path is byte-for-byte unchanged.
-    if (isCatchUp) {
+    // Catch-up and targeted sends only issue inside an OPEN pay period — a
+    // locked/finalized period must never be re-opened by a late link. The windowed
+    // cron path and the original only_shift_ids path keep their original behaviour
+    // (no pay-period gate) so those are byte-for-byte unchanged.
+    if (isCatchUp || isTargeted) {
       const { data: pp } = await supabase.from("pay_period")
         .select("status").lte("period_start", s.service_date).gte("period_end", s.service_date).maybeSingle();
       if (pp && (pp.status ?? "open") !== "open") { skip("period_closed"); continue; }
@@ -302,6 +337,14 @@ Deno.serve(async (req) => {
     results.push({ shift: s.id, date: s.service_date, to: recipient, from: sender.from_address, resend_id: rj?.id ?? null, ...tag });
   }
 
+  // A targeted send additionally reports a single top-level `reason` — the one
+  // assignment either went out or it didn't, and the prompt shows that word to the
+  // scheduler. The cron/only_shift_ids response shape is unchanged (no `reason` key).
+  const targetedReason = targetedId
+    ? { reason: sent > 0 ? null : (results[0]?.skipped ?? "not_sent") }
+    : {};
+
   return json({ ok: true, dry_run: dryRun, sent_by: actorEmail ?? "cron",
-    considered: allShifts.length, catch_up_considered: catchUpShifts.length, sent, skipped, results });
+    considered: allShifts.length, catch_up_considered: catchUpShifts.length, sent, skipped, results,
+    ...targetedReason });
 });

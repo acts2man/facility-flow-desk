@@ -263,11 +263,11 @@ function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggabl
         )}
         {noTimesheet && (
           <span
-            title="No timesheet issued for this shift"
-            aria-label="No timesheet issued"
+            title="No link issued — this caregiver can’t submit their hours for this shift"
+            aria-label="No link issued"
             className="shrink-0 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-semibold uppercase leading-none text-amber-700 dark:bg-amber-500/20 dark:text-amber-300"
           >
-            no ts
+            no link
           </span>
         )}
         {brkWins.length > 0 && (
