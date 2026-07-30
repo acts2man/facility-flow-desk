@@ -893,6 +893,45 @@ export async function sendTimesheetNow(scheduleAssignmentId) {
   return data || { ok: true, sent: 0, skipped: 0, results: [] };
 }
 
+// Issue a REPLACEMENT link for one shift whose timecard was just rejected, and
+// return the new token so the caller can put it in the rejection email.
+//
+// This is the SAME dispatcher as sendTimesheetNow above — token generation and
+// the valid_until grace stay in one place (issue-timesheet-links + the
+// enforce_timesheet_link_grace trigger); nothing is duplicated here. The
+// `reissue_rejected` flag only relaxes the dispatcher's two idempotency guards
+// (link_exists / already_submitted), both of which are TRUE by definition after
+// a rejection and would otherwise skip the shift. The dispatcher independently
+// re-checks that the timecard really is status='rejected' before issuing, so a
+// browser cannot use this to mint a link for any other shift.
+//
+// It sends NO email: the rejection email is the delivery vehicle, and a second
+// "your timesheet is ready" note would contradict it.
+//
+// Returns { token, url, valid_until } or null. Never throws — a rejection must
+// not fail because a link could not be minted.
+export async function issueCorrectionLink(scheduleAssignmentId) {
+  if (!scheduleAssignmentId) return null;
+  try {
+    const { data, error } = await supabase.functions.invoke('issue-timesheet-links', {
+      body: { only_shift_ids: [scheduleAssignmentId], reissue_rejected: true },
+    });
+    if (error || !data?.ok) {
+      console.warn('[issueCorrectionLink] dispatcher call failed', error || data?.error);
+      return null;
+    }
+    const r = (data.results || []).find((x) => x && x.token);
+    if (!r) {
+      console.warn('[issueCorrectionLink] no link issued', (data.results || [])[0]?.skipped || 'unknown');
+      return null;
+    }
+    return { token: r.token, url: r.url || null, valid_until: r.valid_until || null };
+  } catch (e) {
+    console.warn('[issueCorrectionLink] threw', e);
+    return null;
+  }
+}
+
 // Human-readable reason a single-shift send was skipped (results[0].skipped),
 // so the prompt can explain why nothing went out instead of just "not sent".
 export function timesheetSkipMessage(reason) {

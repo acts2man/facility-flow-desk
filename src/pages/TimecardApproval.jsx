@@ -71,9 +71,11 @@ export default function TimecardApproval() {
       const res = await rejectTimecard({ tc: rejectRow.tc, row: rejectRow, comment, user });
       toast({
         title: "Timecard rejected",
-        description: res.emailed
-          ? "Caregiver emailed and a follow-up task was created."
-          : "No email on file — caregiver not notified. Follow-up task created (flagged NO EMAIL).",
+        description: !res.emailed
+          ? "No email on file — caregiver not notified. Follow-up task created (flagged NO EMAIL)."
+          : res.linked
+            ? "Caregiver emailed with a link to correct it, and a follow-up task was created."
+            : "Caregiver emailed, but NO LINK could be issued — they cannot resubmit yet. Follow-up task flagged NO LINK.",
       });
       setRejectRow(null);
       refetch();
