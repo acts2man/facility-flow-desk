@@ -44,7 +44,7 @@ function InfoRow({ icon: IconComponent, label, value }) {
   );
 }
 
-export default function ResidentOverviewCard({ resident, activeFacility, activeRoom, activeBed, activeAssignment, activeBillingProfile }) {
+export default function ResidentOverviewCard({ resident, activeFacility, activeRoom, activeBed, activeAssignment, activeBillingProfile, identityEndRef }) {
   const [editRPOpen, setEditRPOpen] = useState(false);
   const [editCINOpen, setEditCINOpen] = useState(false);
   const [cinValue, setCINValue] = useState(resident.medi_cal_cin || "");
@@ -155,6 +155,16 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
           </div>
         </div>
       </div>
+
+      {/* Sticky-header trigger. Zero-height, no styling, no visual effect — it
+          exists only so the condensed sticky bar can key off the IDENTITY ROW
+          above (avatar, name, age, status pill, payer) rather than the whole
+          card. Observing the card meant a resident with a long Health Summary
+          kept the bar hidden until the user had scrolled almost to the bottom;
+          this sentinel leaves the viewport the moment the name does, so the
+          trigger point no longer depends on how tall the card below it is.
+          Observed by useScrolledPast in ResidentDetail. */}
+      <div ref={identityEndRef} className="h-0" aria-hidden="true" />
 
       <CardContent className="pt-4 pb-5 space-y-5">
         {/* Key info grid */}

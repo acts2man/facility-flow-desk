@@ -147,12 +147,18 @@ export default function ResidentDetail() {
 
   const activeHoldEvent = holdEvents.find(e => e.status === "active");
 
-  // Condensed sticky identity bar. An IntersectionObserver on the full overview
-  // card (NOT a scroll listener) decides when the bar is shown — see
-  // useScrolledPast. Observing only starts once the resident has loaded and the
-  // card is actually in the DOM.
-  const fullHeaderRef = useRef(null);
-  const headerScrolledPast = useScrolledPast(fullHeaderRef, !!resident);
+  // Condensed sticky identity bar. An IntersectionObserver (NOT a scroll
+  // listener) watches a zero-height sentinel that ResidentOverviewCard renders
+  // at the bottom edge of its IDENTITY ROW — see useScrolledPast.
+  //
+  // The sentinel is why this is not simply a ref on the card wrapper: the card
+  // also carries Health Summary, Health Flags and Responsible Party, so on a
+  // resident with a long health summary it filled most of the viewport and the
+  // bar did not appear until the user had scrolled nearly to the bottom. Keying
+  // off the identity row makes the trigger point independent of card height.
+  // Observing only starts once the resident has loaded and the card is mounted.
+  const identityEndRef = useRef(null);
+  const headerScrolledPast = useScrolledPast(identityEndRef, !!resident);
 
   // Shared by the quick-actions bar and the sticky bar so both open the face
   // sheet identically.
@@ -389,9 +395,10 @@ export default function ResidentDetail() {
 
       <ResidentBillingAlertBanner residentId={resident?.id} />
 
-      {/* Overview Command Card — this is the "full header" the sticky bar
-          watches; scrolling past its bottom edge reveals the condensed bar. */}
-      <div className="mb-5" ref={fullHeaderRef}>
+      {/* Overview Command Card. The sticky bar is triggered by the sentinel the
+          card renders after its identity row (identityEndRef) — NOT by the card
+          as a whole, whose height varies with the health summary. */}
+      <div className="mb-5">
         <ResidentOverviewCard
           resident={resident}
           activeFacility={activeFacility}
@@ -399,6 +406,7 @@ export default function ResidentDetail() {
           activeBed={activeBed}
           activeAssignment={activeAssignment}
           activeBillingProfile={activeBillingProfile}
+          identityEndRef={identityEndRef}
         />
       </div>
 

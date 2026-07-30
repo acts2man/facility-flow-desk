@@ -1,6 +1,23 @@
 import { useEffect, useState } from "react";
 
 /**
+ * Nearest ancestor that actually scrolls, or null for the viewport.
+ *
+ * Used as the IntersectionObserver root so that "out of view" and the
+ * scrolled-past direction check are both measured against the box the content
+ * really scrolls in (Layout's `<main overflow-y-auto>`), not the viewport.
+ */
+function nearestScrollableAncestor(el) {
+  let node = el.parentElement;
+  while (node) {
+    const overflowY = getComputedStyle(node).overflowY;
+    if (overflowY === "auto" || overflowY === "scroll") return node;
+    node = node.parentElement;
+  }
+  return null;
+}
+
+/**
  * True once the observed element has scrolled UP and out of view — i.e. the
  * user has scrolled past its bottom edge.
  *
@@ -8,14 +25,25 @@ import { useEffect, useState } from "react";
  * getBoundingClientRect(): the observer fires only on threshold crossings, so
  * there is no per-frame layout read on a page as heavy as the resident detail.
  *
- * The default root (viewport) is correct here even though the page scrolls
- * inside Layout's `<main overflow-y-auto>`: the intersection rect is clipped by
- * every ancestor's clip rect before it is compared to the root, so an element
- * scrolled out of that overflow container reports isIntersecting === false.
+ * ── Why the root and the comparison must both be root-relative ──────────────
+ * The direction check exists to distinguish "scrolled past upward" (pin the
+ * bar) from "not reached yet, below the fold" (do not pin). It cannot compare
+ * against viewport 0: this page scrolls inside `<main overflow-y-auto>`, whose
+ * top edge sits ~64px down the viewport under the app header. An element that
+ * has just scrolled out of that container still reports a POSITIVE
+ * boundingClientRect.top (it is behind the app header, above the scrollport but
+ * below viewport 0). Because IntersectionObserver only fires on threshold
+ * crossings, the entry then latches at that positive value and a `top < 0` test
+ * never becomes true — the bar would simply never appear. Verified in Chromium:
+ * a sentinel at scrollTop 300 reported isIntersecting=false with top=+19.
  *
- * The extra `boundingClientRect.top < 0` check distinguishes "scrolled past
- * upward" from "not yet reached, below the fold" — only the former should pin a
- * condensed header.
+ * So: observe against the scroll container as root, and compare the target's
+ * top to `rootBounds.top` rather than to 0. Same guard, correct frame of
+ * reference. (With no scrollable ancestor, rootBounds.top is 0 and this reduces
+ * to the plain viewport comparison.)
+ *
+ * Works with a zero-height sentinel — confirmed in Chromium that a 0px-tall
+ * target still reports isIntersecting true/false across the boundary.
  *
  * @param {React.RefObject<Element>} ref  element to observe
  * @param {boolean} [enabled=true]        skip observing (e.g. while loading)
@@ -34,9 +62,12 @@ export function useScrolledPast(ref, enabled = true) {
 
     const observer = new IntersectionObserver(
       ([entry]) => {
-        setScrolledPast(!entry.isIntersecting && entry.boundingClientRect.top < 0);
+        // rootBounds is null in some cross-origin cases; 0 is the viewport-root
+        // equivalent and keeps the comparison well-defined.
+        const rootTop = entry.rootBounds ? entry.rootBounds.top : 0;
+        setScrolledPast(!entry.isIntersecting && entry.boundingClientRect.top < rootTop);
       },
-      { threshold: 0 },
+      { root: nearestScrollableAncestor(el), threshold: 0 },
     );
     observer.observe(el);
     return () => observer.disconnect();
