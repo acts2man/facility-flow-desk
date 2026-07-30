@@ -7,6 +7,7 @@ import { Loader2, Search, User } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth, useReadOnlyMode } from "@/lib/AuthContext";
 import { READ_ONLY_MESSAGE } from "@/components/ReadOnlyTooltip";
+import { makeUserVisibility } from "@/lib/userVisibility";
 
 export default function NewDirectMessageModal({ open, onClose, onThreadCreated, themeClass = "" }) {
   const { user } = useAuth();
@@ -34,14 +35,28 @@ export default function NewDirectMessageModal({ open, onClose, onThreadCreated, 
     enabled: open,
   });
 
+  // functional_assignment rows → case-insensitive role join. Used to hide system
+  // users (app_manager / it_department) from the DM recipient list. Fails open:
+  // if the table can't be read the map is empty and nobody is hidden.
+  const { data: functionalAssignments = [] } = useQuery({
+    queryKey: ["functional-assignments"],
+    queryFn: () => base44.entities.FunctionalAssignment.list().catch(() => []),
+    staleTime: 5 * 60 * 1000,
+    enabled: open,
+  });
+  const vis = useMemo(() => makeUserVisibility(functionalAssignments), [functionalAssignments]);
+
+  // Never surface the app builder / IT as a chat recipient in operator UI.
+  const visibleUsers = useMemo(() => vis.visibleUsers(allUsers), [vis, allUsers]);
+
   const filtered = useMemo(() => {
-    if (!search.trim()) return allUsers;
+    if (!search.trim()) return visibleUsers;
     const q = search.toLowerCase();
-    return allUsers.filter(u =>
+    return visibleUsers.filter(u =>
       `${u.first_name || ""} ${u.last_name || ""}`.toLowerCase().includes(q) ||
       u.email?.toLowerCase().includes(q)
     );
-  }, [allUsers, search]);
+  }, [visibleUsers, search]);
 
   const createMutation = useMutation({
     mutationFn: async () => {
