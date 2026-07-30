@@ -32,7 +32,7 @@ import { base44 } from '@/api/base44Client';
 import { fmtDate, addDaysISO } from '@/lib/timesheetsData';
 import { todayLA } from '@/lib/dateLA';
 import { resolveLlcSenderIdentity } from '@/lib/llcSenders';
-import { issueCorrectionLink } from '@/lib/schedulingData';
+import { issueCorrectionLink } from '@/lib/timesheetLinkSend';
 
 // LAST-RESORT sender, used ONLY when the timecard's LLC cannot be resolved to a
 // usable llc_sender identity (no facility, no llc_id, no sender row, or a

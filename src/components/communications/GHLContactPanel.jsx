@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { makeUserVisibility } from "@/lib/userVisibility";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -205,7 +206,17 @@ export default function GHLContactPanel({ thread, isInternal, isSupervisor = fal
     staleTime: 60000,
   });
 
-  const filteredUsers = allUsers.filter(u => {
+  // functional_assignment → case-insensitive role join, used to keep system
+  // users (app_manager / it_department) out of the thread-reassign picker.
+  const { data: functionalAssignments = [] } = useQuery({
+    queryKey: ["functional-assignments"],
+    queryFn: () => base44.entities.FunctionalAssignment.list().catch(() => []),
+    enabled: isSupervisor,
+    staleTime: 5 * 60 * 1000,
+  });
+  const vis = React.useMemo(() => makeUserVisibility(functionalAssignments), [functionalAssignments]);
+
+  const filteredUsers = vis.visibleUsers(allUsers).filter(u => {
     if (!reassignSearch.trim()) return true;
     const q = reassignSearch.toLowerCase();
     return (

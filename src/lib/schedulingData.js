@@ -178,7 +178,11 @@ export async function getSchedulingBootstrap() {
       .select(staffCols)
       .order('first_name', { ascending: true }),
     supabase.from('facility').select('id,home_number,name,display_name,capacity,llc_id,status,facility_type'),
-    supabase.from('llc_sender').select('llc_id,display_name'),
+    // doc_noun = the caregiver-facing name each LLC gives the document ("Activity
+    // Log", "Time Log", "Service Log", …). Caregivers are 1099 contractors, so the
+    // word "timesheet" must never reach them OR the scheduler prompting on their
+    // behalf — see docNounForFacility below.
+    supabase.from('llc_sender').select('llc_id,display_name,doc_noun'),
     supabase.from('llc').select('llc_id,name'),
   ]);
   if (staffR.error) throw staffR.error;
@@ -217,6 +221,16 @@ export async function getSchedulingBootstrap() {
   llcRows.forEach((l) => { if (l.llc_id) legalByCode[l.llc_id] = l.name; });
   const llcLabelFor = (code) => senderByCode[code] || legalByCode[code] || code || '—';
 
+  // Facility → the LLC's own name for the caregiver document. Mirrors the rule in
+  // the shared edge renderer (docNounOf in _shared/caregiverEmails.ts) and in
+  // timecardReject.resolveDocNoun: the literal word "Timesheet" is the fallback
+  // ONLY when doc_noun is null/blank, never a substitute for a configured noun.
+  const docNounByCode = {};
+  senderRows.forEach((s) => {
+    const n = typeof s.doc_noun === 'string' ? s.doc_noun.trim() : '';
+    if (s.llc_id && n) docNounByCode[s.llc_id] = n;
+  });
+
   const facById = {};
   (facR.data || []).forEach((f) => {
     facById[f.id] = {
@@ -253,7 +267,12 @@ export async function getSchedulingBootstrap() {
     .map((llc_id) => ({ llc_id, label: llcLabelFor(llc_id) }))
     .sort((a, b) => a.label.localeCompare(b.label));
 
-  return { staff, staffById, homes, facById, llcOptions, llcLabelFor };
+  const docNounForFacility = (facilityId) => {
+    const llcId = facilityId ? facById[facilityId]?.llc_id : null;
+    return (llcId && docNounByCode[llcId]) || 'Timesheet';
+  };
+
+  return { staff, staffById, homes, facById, llcOptions, llcLabelFor, docNounForFacility };
 }
 
 // ── Staff who HAVE a pay rate on file (id-only — never an amount) ───────────
@@ -864,88 +883,30 @@ export async function getPeriodTimesheetLinks(startISO, endISO) {
   }
 }
 
-// Send the timesheet for ONE shift right now (BUILD 5 — "Send the timesheet
-// now?"). The hourly dispatcher (issue-timesheet-links) only picks up shifts
-// ~15h out, so a same-day add would otherwise get nothing. This calls the
-// dispatcher DIRECTLY as the signed-in CRM user: supabase.functions.invoke
-// attaches their Supabase access token as the Authorization bearer, and the
-// function accepts a single-shift, user-initiated send via only_shift_ids. The
-// cron_token is server-only and is NEVER sent from the browser.
-// The function enforces (for user calls): only_shift_ids required, ≤10 ids,
-// override_to rejected. It is idempotent — an existing link comes back as a
-// skip (link_exists), not a re-send. Returns { ok, sent, skipped, results,
-// sent_by }; the caller reads results[0].skipped for the reason when sent === 0.
-export async function sendTimesheetNow(scheduleAssignmentId) {
-  if (!scheduleAssignmentId) throw new Error('Missing shift id.');
-  const { data, error } = await supabase.functions.invoke('issue-timesheet-links', {
-    body: { only_shift_ids: [scheduleAssignmentId] },
-  });
-  if (error) {
-    const e = new Error(error.message || 'Could not send the timesheet.');
-    e.code = 'SEND_NOW_FAILED';
-    throw e;
-  }
-  if (data && data.ok === false) {
-    const e = new Error(data.error || 'Could not send the timesheet.');
-    e.code = 'SEND_NOW_FAILED';
-    throw e;
-  }
-  return data || { ok: true, sent: 0, skipped: 0, results: [] };
-}
-
-// Issue a REPLACEMENT link for one shift whose timecard was just rejected, and
-// return the new token so the caller can put it in the rejection email.
-//
-// This is the SAME dispatcher as sendTimesheetNow above — token generation and
-// the valid_until grace stay in one place (issue-timesheet-links + the
-// enforce_timesheet_link_grace trigger); nothing is duplicated here. The
-// `reissue_rejected` flag only relaxes the dispatcher's two idempotency guards
-// (link_exists / already_submitted), both of which are TRUE by definition after
-// a rejection and would otherwise skip the shift. The dispatcher independently
-// re-checks that the timecard really is status='rejected' before issuing, so a
-// browser cannot use this to mint a link for any other shift.
-//
-// It sends NO email: the rejection email is the delivery vehicle, and a second
-// "your timesheet is ready" note would contradict it.
-//
-// Returns { token, url, valid_until } or null. Never throws — a rejection must
-// not fail because a link could not be minted.
-export async function issueCorrectionLink(scheduleAssignmentId) {
-  if (!scheduleAssignmentId) return null;
+// Which (staff, facility, date) triples already have a submitted timecard in the
+// visible range. Feeds the NO LINK ISSUED detector: a shift that was never sent a
+// link but whose hours were nonetheless captured (an admin_manual card, say) is
+// NOT a payroll gap and must not be flagged. Keyed the way timecard itself is
+// keyed — (staff_id, facility_id, work_date). Best-effort: any failure degrades to
+// an empty set, which only ever makes the detector more conservative.
+export async function getPeriodTimecardKeys(startISO, endISO) {
   try {
-    const { data, error } = await supabase.functions.invoke('issue-timesheet-links', {
-      body: { only_shift_ids: [scheduleAssignmentId], reissue_rejected: true },
+    const { data, error } = await supabase
+      .from('timecard')
+      .select('staff_id,facility_id,work_date')
+      .gte('work_date', startISO)
+      .lte('work_date', endISO);
+    if (error) throw error;
+    const keys = new Set();
+    (data || []).forEach((t) => {
+      if (t.staff_id && t.facility_id && t.work_date) {
+        keys.add(`${t.staff_id}|${t.facility_id}|${t.work_date}`);
+      }
     });
-    if (error || !data?.ok) {
-      console.warn('[issueCorrectionLink] dispatcher call failed', error || data?.error);
-      return null;
-    }
-    const r = (data.results || []).find((x) => x && x.token);
-    if (!r) {
-      console.warn('[issueCorrectionLink] no link issued', (data.results || [])[0]?.skipped || 'unknown');
-      return null;
-    }
-    return { token: r.token, url: r.url || null, valid_until: r.valid_until || null };
-  } catch (e) {
-    console.warn('[issueCorrectionLink] threw', e);
-    return null;
-  }
-}
-
-// Human-readable reason a single-shift send was skipped (results[0].skipped),
-// so the prompt can explain why nothing went out instead of just "not sent".
-export function timesheetSkipMessage(reason) {
-  switch (reason) {
-    case 'link_exists': return 'A timesheet was already issued for this shift.';
-    case 'already_submitted': return 'A timesheet has already been submitted for this shift.';
-    case 'no_email': return 'No email on file for this caregiver — nothing could be sent.';
-    case 'domain_not_verified': return 'This home’s sending domain isn’t verified yet — nothing could be sent.';
-    case 'no_portal_url': return 'No timesheet portal URL is configured for this home’s LLC.';
-    case 'no_sender': return 'No active sender is configured for this home’s LLC.';
-    case 'not_a_care_home': return 'This shift isn’t at an active care home.';
-    case 'no_resend_key': return 'Email sending isn’t configured — nothing could be sent.';
-    case 'send_failed': return 'The email provider rejected the send. Try again shortly.';
-    default: return reason ? `The timesheet was not sent (${reason}).` : 'The timesheet was not sent.';
+    return keys;
+  } catch (err) {
+    console.error('[Scheduling] timecard read failed:', err);
+    return new Set();
   }
 }
 

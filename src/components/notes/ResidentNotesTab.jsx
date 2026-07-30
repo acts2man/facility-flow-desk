@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { visibleNoteTypes, writableNoteTypes, canSoftDeleteNote, canEditNote, canRestoreNote } from "@/lib/notesAccess";
 import { useAssignableFunctionalRoles } from "@/hooks/useFollowUpAssignment";
+import { makeUserVisibility } from "@/lib/userVisibility";
 import NoteComposer from "./NoteComposer";
 import NoteFeed from "./NoteFeed";
 import FollowUpCompletionModal from "./FollowUpCompletionModal";
@@ -66,10 +67,28 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
     enabled: !!residentId,
   });
 
-  const { data: assignableUsers = [] } = useQuery({
+  const { data: rawAssignableUsers = [] } = useQuery({
     queryKey: ["assignable-note-users"],
     queryFn: () => base44.functions.invoke("listAssignableNoteUsers", {}).then(r => r.data?.users || []).catch(() => []),
   });
+
+  // functional_assignment rows drive the case-insensitive role join used to hide
+  // system users (app_manager / it_department) from the follow-up People picker.
+  const { data: functionalAssignments = [] } = useQuery({
+    queryKey: ["functional-assignments"],
+    queryFn: () => base44.entities.FunctionalAssignment.list().catch(() => []),
+    staleTime: 5 * 60 * 1000,
+  });
+
+  // Hide system users (the app builder + IT) from the note follow-up People
+  // picker — they are infrastructure identities, never operator assignees.
+  // Filtered in the data layer (the fetched array), not via CSS. Fails open:
+  // a user with no functional_assignment row stays visible.
+  const vis = useMemo(() => makeUserVisibility(functionalAssignments), [functionalAssignments]);
+  const assignableUsers = useMemo(
+    () => vis.visibleUsers(rawAssignableUsers),
+    [vis, rawAssignableUsers],
+  );
 
   // Distinct functional roles a follow-up can be assigned to (gathered live from
   // functional_assignment). Shared by the composer + reassign dropdowns.

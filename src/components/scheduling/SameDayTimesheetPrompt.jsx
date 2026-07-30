@@ -10,23 +10,39 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/use-toast";
-import { sendTimesheetNow, timesheetSkipMessage } from "@/lib/schedulingData";
+import { sendLinkNow, linkSkipMessage } from "@/lib/timesheetLinkSend";
 
 /**
- * Same-day timesheet prompt (BUILD 5).
+ * Same-day link prompt.
  *
- * The hourly dispatcher issues a timesheet link ~15 hours before a shift. When a
- * caregiver is added to the board INSIDE that window they would otherwise get
- * nothing, so we ask right after the assignment is made:
- *   • Yes → send the timesheet now (calls the issue-timesheet-links dispatcher
- *           directly as the signed-in user, for this one shift).
- *   • No  → leave it unsent; the shift then shows a "no timesheet issued" badge.
+ * Links are staged by a scheduled run for shifts starting ~15 hours out. A
+ * caregiver added to the board AFTER that run has passed for their shift is never
+ * looked at again by it: no email, no portal page, no signed timecard, and nothing
+ * on screen saying so. This asks right after the assignment is placed:
+ *   • Send now → issues the link for this one shift immediately.
+ *   • Skip     → left unsent; the board then carries the amber "No link issued"
+ *                payroll flag so the gap is still visible.
  *
- * `info` = { assignmentId, staffName, homeLabel, whenLabel }.
+ * COPY RULE: caregivers are 1099 contractors, so the word "timesheet" must never
+ * appear here. Every noun comes from the LLC's own `llc_sender.doc_noun`
+ * ("Activity Log", "Time Log", "Service Log", …), passed in as `info.docNoun`;
+ * "Timesheet" is only ever rendered when that LLC's doc_noun is literally
+ * "Timesheet". This mirrors docNounOf() in the shared caregiver email renderer.
+ *
+ * `info` = { assignmentId, staffName, firstName, docNoun, homeLabel, whenLabel }.
  */
 export default function SameDayTimesheetPrompt({ open, onOpenChange, info, onDone }) {
   const { toast } = useToast();
   const [busy, setBusy] = useState(false);
+
+  const docNoun = (info?.docNoun && String(info.docNoun).trim()) || "Timesheet";
+  // Prefer the explicit first name; otherwise take the leading word of the full
+  // name. Falls back to a neutral subject so the sentence never reads "  is
+  // scheduled…" for an unnamed row.
+  const firstName =
+    (info?.firstName && String(info.firstName).trim())
+    || (info?.staffName ? String(info.staffName).trim().split(/\s+/)[0] : "")
+    || "This caregiver";
 
   const close = () => { if (!busy) onOpenChange(false); };
 
@@ -34,32 +50,35 @@ export default function SameDayTimesheetPrompt({ open, onOpenChange, info, onDon
     if (!info?.assignmentId) { onOpenChange(false); return; }
     setBusy(true);
     try {
-      const res = await sendTimesheetNow(info.assignmentId);
+      const res = await sendLinkNow(info.assignmentId);
       if ((res?.sent ?? 0) >= 1) {
-        toast({ title: "Timesheet sent", description: info.staffName ? `Sent to ${info.staffName}.` : undefined });
+        toast({
+          title: `${docNoun} link sent`,
+          description: info.staffName ? `Sent to ${info.staffName}.` : undefined,
+        });
       } else {
-        // ok, but nothing went out — surface the skip reason for this one shift.
-        const reason = res?.results?.[0]?.skipped;
-        toast({ title: "Timesheet not sent", description: timesheetSkipMessage(reason) });
+        // ok, but nothing went out — surface the reason for this one shift.
+        const reason = res?.reason ?? res?.results?.[0]?.skipped;
+        toast({ title: `${docNoun} link not sent`, description: linkSkipMessage(reason, docNoun) });
       }
       if (onDone) await onDone();
       onOpenChange(false);
     } catch (err) {
-      console.error("[Scheduling] send timesheet now failed:", err);
+      console.error("[Scheduling] send link now failed:", err);
       toast({
         variant: "destructive",
-        title: "Couldn’t send the timesheet",
+        title: `Couldn’t send the ${docNoun} link`,
         description: err?.message || String(err),
       });
-      // Leave the dialog open so the scheduler can choose "No, not now" and move on.
+      // Leave the dialog open so the scheduler can choose "Skip" and move on.
     } finally {
       setBusy(false);
     }
   };
 
   const skip = async () => {
-    // No → unsent. The board shows a "no timesheet issued" badge automatically
-    // because no link exists for this shift. Nothing to persist.
+    // Skip → unsent. The board raises the amber "No link issued" payroll flag
+    // automatically because no link exists for this shift. Nothing to persist.
     if (onDone) await onDone();
     onOpenChange(false);
   };
@@ -69,7 +88,7 @@ export default function SameDayTimesheetPrompt({ open, onOpenChange, info, onDon
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <MailWarning className="h-4 w-4 text-amber-600" /> This shift starts soon
+            <MailWarning className="h-4 w-4 text-amber-600" /> Send {docNoun} link now?
           </DialogTitle>
           <DialogDescription>
             {info?.staffName ? `${info.staffName} · ` : ""}{info?.homeLabel}{info?.whenLabel ? ` · ${info.whenLabel}` : ""}
@@ -77,17 +96,18 @@ export default function SameDayTimesheetPrompt({ open, onOpenChange, info, onDon
         </DialogHeader>
 
         <p className="text-sm text-foreground">
-          This shift starts in under 15 hours, so the automatic timesheet email may not go out in time.
-          Send the timesheet now?
+          {firstName} is scheduled within the next 15 hours, so the automatic link run has
+          already passed for this shift. They will not receive a {docNoun} link unless one
+          is sent now.
         </p>
 
         <DialogFooter className="gap-2">
           <Button type="button" variant="outline" disabled={busy} onClick={skip}>
-            No, leave it unsent
+            Skip
           </Button>
           <Button type="button" disabled={busy} onClick={send}>
             {busy && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}
-            Yes, send now
+            Send now
           </Button>
         </DialogFooter>
       </DialogContent>

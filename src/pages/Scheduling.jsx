@@ -32,6 +32,7 @@ import {
 import { exportCSV } from "@/lib/reportExporters";
 import { computeDoublePayWarnings } from "@/lib/schedulingValidation";
 import { detectIssues, ISSUE_TYPES } from "@/lib/schedulingIssues";
+import { isInsideLinkWindow } from "@/lib/timesheetLinkSend";
 import { MAX_SLOTS } from "@/lib/schedulingConstants";
 import {
   getPayPeriod,
@@ -43,6 +44,7 @@ import {
   removeAssignmentGuarded,
   getPeriodSplitMeta,
   getPeriodTimesheetLinks,
+  getPeriodTimecardKeys,
 } from "@/lib/schedulingData";
 
 // The board is scoped to the selected pay period (period_start → period_end, 14
@@ -105,15 +107,8 @@ function shiftMonthISO(iso, months) {
   return `${y}-${`${m + 1}`.padStart(2, "0")}-${`${d}`.padStart(2, "0")}`;
 }
 
-// Hours until a shift starts (negative if already begun). Normalises a bare
-// timestamp to UTC first. Returns Infinity when unknown so it never prompts.
-function hoursUntil(shiftStart, nowMs) {
-  if (!shiftStart) return Infinity;
-  const s = typeof shiftStart === "string" && !shiftStart.endsWith("Z") && !shiftStart.includes("+") ? shiftStart + "Z" : shiftStart;
-  const t = new Date(s).getTime();
-  if (isNaN(t)) return Infinity;
-  return (t - nowMs) / 3600000;
-}
+// Link-window math lives in @/lib/timesheetLinkSend (isInsideLinkWindow) so the
+// prompt and the board's NO LINK ISSUED flag apply the same rule.
 
 // Build the ordered day columns for [startISO, endISO].
 function buildDays(startISO, endISO) {
@@ -145,7 +140,7 @@ export default function Scheduling() {
 
   // Split-shift dialog (BUILD 1) + same-day timesheet prompt (BUILD 5).
   const [splitCtx, setSplitCtx] = useState(null); // { staff, serviceDate, dayLabel, dayRows }
-  const [tsPrompt, setTsPrompt] = useState(null); // { assignmentId, staffName, homeLabel, whenLabel }
+  const [tsPrompt, setTsPrompt] = useState(null); // { assignmentId, staffName, firstName, docNoun, homeLabel, whenLabel }
   // Grid filters.
   const [llcFilter, setLlcFilter] = useState("all");
   const [homeFilter, setHomeFilter] = useState("all");
@@ -217,6 +212,15 @@ export default function Scheduling() {
     placeholderData: keepPreviousData,
   });
 
+  // Shifts whose hours were already captured. Pairs with tsLinksQ so the NO LINK
+  // ISSUED detector never flags a shift that has a timecard by some other route.
+  const timecardsQ = useQuery({
+    queryKey: ["sched-timecards", rangeStart, rangeEnd],
+    queryFn: () => getPeriodTimecardKeys(rangeStart, rangeEnd),
+    enabled: !!rangeStart && !!rangeEnd,
+    placeholderData: keepPreviousData,
+  });
+
   // Assignment rows enriched with split metadata (split_group_id, is_pay_home).
   const assignments = useMemo(() => {
     const base = assignmentsQ.data || [];
@@ -273,6 +277,10 @@ export default function Scheduling() {
   };
 
   const { staffById = {}, homes = [], facById = {}, llcOptions = [] } = bootstrapQ.data || {};
+  // The LLC's own name for the caregiver document. Before the bootstrap resolves
+  // there is nothing to resolve against, so it degrades to the same "Timesheet"
+  // fallback the shared email renderer uses for a blank doc_noun.
+  const docNounForFacility = bootstrapQ.data?.docNounForFacility || (() => "Timesheet");
   // Active staff only — feeds coverage/"available" detection.
   const staffList = useMemo(
     () => (bootstrapQ.data?.staff || []).filter((s) => s.status === "active"),
@@ -339,8 +347,12 @@ export default function Scheduling() {
         days,
         staffWithPayRate: payRateQ.data || null,
         activeStaff: staffList,
+        // NO LINK ISSUED is opt-in: only run it once the link map has actually
+        // loaded, so a slow/failed read can never flag every shift on the board.
+        timesheetLinks: tsLinksQ.data || null,
+        timecardKeys: timecardsQ.data || null,
       }),
-    [assignments, staffById, facById, homes, days, payRateQ.data, staffList],
+    [assignments, staffById, facById, homes, days, payRateQ.data, staffList, tsLinksQ.data, timecardsQ.data],
   );
   const cellIssues = detection.cellIssues;
   const availableSet = useMemo(() => new Set(detection.availableStaffIds), [detection.availableStaffIds]);
@@ -447,6 +459,7 @@ export default function Scheduling() {
     qc.invalidateQueries({ queryKey: ["sched-assignments", rangeStart, rangeEnd] });
     qc.invalidateQueries({ queryKey: ["sched-split", rangeStart, rangeEnd] });
     qc.invalidateQueries({ queryKey: ["sched-tslinks", rangeStart, rangeEnd] });
+    qc.invalidateQueries({ queryKey: ["sched-timecards", rangeStart, rangeEnd] });
   };
 
   const assignmentsById = useMemo(() => {
@@ -455,23 +468,16 @@ export default function Scheduling() {
     return idx;
   }, [assignments]);
 
-  // BUILD 5 — shifts that have NO timesheet link yet AND start within the 15-hour
-  // dispatch window (or already started). These are the same-day adds the hourly
-  // job can't reach, so the board marks them "no timesheet issued".
-  const noTimesheetIds = useMemo(() => {
-    const links = tsLinksQ.data || {};
-    const nowMs = Date.now();
-    const out = new Set();
-    assignments.forEach((a) => {
-      if (!a.staff_id) return; // an empty slot has nobody to email
-      const link = links[a.id];
-      const issued = link && (link.status === "issued" || link.status === "used" || link.status === "sent" || link.sent_at);
-      if (issued) return;
-      const h = hoursUntil(a.shift_start, nowMs);
-      if (h < 15) out.add(a.id); // within window or already begun, still no link
-    });
-    return out;
-  }, [assignments, tsLinksQ.data]);
+  // Shifts carrying the NO LINK ISSUED flag, for the per-chip marker. Derived from
+  // `detection` rather than recomputed here so the chip, the summary tile, the
+  // "Issues only" filter and the Needs-attention panel can never disagree about
+  // which shifts are missing a link.
+  const noTimesheetIds = useMemo(
+    () => new Set(
+      detection.issues.filter((i) => i.type === "no_link_issued" && i.assignmentId).map((i) => i.assignmentId),
+    ),
+    [detection.issues],
+  );
 
   const onChipClick = (row) => {
     if (row.staff_id && staffById[row.staff_id]) setCaregiver(staffById[row.staff_id]);
@@ -520,17 +526,24 @@ export default function Scheduling() {
     }
   };
 
-  // BUILD 5 — after a same-day assignment, offer to send the timesheet now if the
-  // shift starts inside the 15-hour dispatch window.
+  // After an assignment is placed, work out whether it falls INSIDE the link
+  // window — now >= (shift_start - 15 hours) — and if so offer to issue the link
+  // immediately. Inside that window the scheduled run has already passed for this
+  // shift, so without this the caregiver silently receives nothing at all.
+  // The noun shown is the LLC's own (llc_sender.doc_noun); the word "timesheet"
+  // must never reach the scheduler or the caregiver unless that IS their noun.
   const maybePromptTimesheet = (createdRow, home, day) => {
     if (!createdRow?.staff_id) return;
-    const h = hoursUntil(createdRow.shift_start, Date.now());
-    if (h >= 15) return; // dispatcher will handle it normally
-    if (h < -18) return; // long past — no point offering
+    // A brand-new row can't already have a link, so the window test is the whole
+    // decision here; the "no link exists" half of the rule is what the board's
+    // NO LINK ISSUED flag keeps checking afterwards.
+    if (!isInsideLinkWindow(createdRow.shift_start)) return;
     const staff = staffById[createdRow.staff_id];
     setTsPrompt({
       assignmentId: createdRow.id,
       staffName: staff?.name || createdRow.source_name || "",
+      firstName: staff?.first || "",
+      docNoun: docNounForFacility(createdRow.facility_id),
       homeLabel: home ? `H${home.home_number} ${home.name}` : "",
       whenLabel: day ? `${day.dow} ${day.label}` : "",
     });

@@ -21,6 +21,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import PageHeader from "@/components/PageHeader";
 import { useToast } from "@/components/ui/use-toast";
 import { roleDisplayName } from "@/lib/permissions";
+import { makeUserVisibility } from "@/lib/userVisibility";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import {
   createTaskAlert,
@@ -136,23 +137,26 @@ export default function Tasks() {
     }
     return m;
   }, [metrics]);
-  // Users offered in the "Assign to" / "Reviewer" dropdowns: active AND not
-  // opted out via exclude_from_task_assignment. This is deliberately LOCAL to
-  // the Tasks page and applied ONLY to those two pickers — `activeUsers` (and
-  // `userMap` / `nameFor`) stay unfiltered so flagged users still resolve by
-  // name on existing tasks and remain in the All Tasks assignee filter. The
-  // flag has no effect anywhere else in the CRM. (Pre-migration the column is
-  // undefined, so this is a no-op until the migration is applied.)
+  // Role-based visibility, keyed off functional_assignment (case-insensitive
+  // email join). `isSystemUser` hides the app builder (app_manager) and IT
+  // (it_department) from operator-facing lists; `isAssignable` additionally
+  // drops caregivers (real staff, but not back-office task assignees/reviewers).
+  const vis = useMemo(() => makeUserVisibility(assignments), [assignments]);
+  // System users (app_manager / it_department) never appear in operator-facing
+  // Tasks UI, including the All Tasks assignee FILTER dropdown. `userMap` /
+  // `nameFor` stay built off the UNFILTERED `activeUsers` so their past actions
+  // still resolve by name on existing tasks (attribution is never hidden).
+  const visibleUsers = useMemo(() => vis.visibleUsers(activeUsers), [vis, activeUsers]);
+  // Users offered in the "Assign to" / "Reviewer" dropdowns: active, not opted
+  // out via exclude_from_task_assignment, AND role-assignable (excludes system
+  // roles + caregivers). (Pre-migration the exclude column is undefined, so that
+  // clause is a no-op until the migration is applied.)
   const assignableUsers = useMemo(
-    () => activeUsers.filter((u) => !u.exclude_from_task_assignment),
-    [activeUsers],
-  );
-  const roleByEmail = useMemo(
-    () => Object.fromEntries(assignments.map((a) => [a.user_email, a.assigned_role])),
-    [assignments],
+    () => activeUsers.filter((u) => !u.exclude_from_task_assignment && vis.isAssignable(u)),
+    [activeUsers, vis],
   );
   const roleFor = (u) => {
-    const r = u ? roleByEmail[u.email] : null;
+    const r = u ? vis.roleFor(u) : null;
     return r ? roleDisplayName(r) : "No role";
   };
   const nameFor = (id) => displayName(userMap[id]);
@@ -521,7 +525,7 @@ export default function Tasks() {
         <TabsContent value="all" className="mt-4">
           <AllTasksTable
             tasks={tasks}
-            activeUsers={activeUsers}
+            activeUsers={visibleUsers}
             nameFor={nameFor}
             metrics={metrics}
             focusTaskId={focusTaskId}

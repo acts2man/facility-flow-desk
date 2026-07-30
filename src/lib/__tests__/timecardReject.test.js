@@ -37,7 +37,7 @@ vi.mock('@/api/base44Client', () => ({
 
 // The link re-issuer wraps the issue-timesheet-links dispatcher; stub the wrapper
 // so no edge function is invoked from a unit test.
-vi.mock('@/lib/schedulingData', () => ({
+vi.mock('@/lib/timesheetLinkSend', () => ({
   issueCorrectionLink: (...a) => mock.issueLink(...a),
 }));
 
