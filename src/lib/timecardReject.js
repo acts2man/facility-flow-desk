@@ -33,6 +33,7 @@ import { fmtDate, addDaysISO } from '@/lib/timesheetsData';
 import { todayLA } from '@/lib/dateLA';
 import { resolveLlcSenderIdentity } from '@/lib/llcSenders';
 import { issueCorrectionLink } from '@/lib/timesheetLinkSend';
+import { firstNameOf, findReason, OTHER_REASON_ID } from '@/lib/timecardRejectReasons';
 
 // LAST-RESORT sender, used ONLY when the timecard's LLC cannot be resolved to a
 // usable llc_sender identity (no facility, no llc_id, no sender row, or a
@@ -70,10 +71,9 @@ function buttonHtml(url, label, sender) {
 <a href="${escAttr(url)}" style="display:block;text-align:center;background:${escAttr(bg)};color:#ffffff;text-decoration:none;padding:16px 20px;border-radius:10px;font-weight:700;font-size:16px;font-family:${escAttr(font)}">${esc(label)}</a>
 </td></tr></table>`;
 }
-function firstNameOf(fullName) {
-  const n = String(fullName || '').trim();
-  return n ? n.split(/\s+/)[0] : 'there';
-}
+// firstNameOf lives in lib/timecardRejectReasons.js so the greeting in this
+// email and the greeting a canned reason seeds into the comment box are
+// produced by ONE function and can never drift apart.
 
 // Hidden per-timecard thread, idempotent on external_thread_key. Exists ONLY so
 // crm-send-messages logs the send to communication_message (it only logs when a
@@ -266,13 +266,36 @@ async function resolveCorrectionLink({ tc, row, sender }) {
  * @param opts.row      the screen row (caregiverName, caregiverEmail, homeName,
  *                      workDate, facilityId) — optional but preferred
  * @param opts.comment  the reviewer's rejection comment (REQUIRED, non-empty)
+ * @param opts.reasonCode  which canned reason seeded the comment, if any — a
+ *                      REJECT_REASONS id (lib/timecardRejectReasons.js), or
+ *                      null for free text. See the persistence note below.
  * @param opts.user     the rejecting user (user.id = user_profile.id)
- * @returns {Promise<{emailed: boolean, taskId: string|null, linked: boolean, linkUrl: string|null}>}
+ * @returns {Promise<{emailed: boolean, taskId: string|null, linked: boolean,
+ *                    linkUrl: string|null, reasonCode: string|null}>}
  */
-export async function rejectTimecard({ tc, row, comment, user }) {
+export async function rejectTimecard({ tc, row, comment, reasonCode, user }) {
   const note = String(comment || '').trim();
   if (!note) throw new Error('A rejection comment is required.');
   if (!tc?.id) throw new Error('Missing timecard to reject.');
+
+  // Normalise the canned-reason id against the catalogue so a stale or hand-made
+  // value can never be recorded as if it were a real reason.
+  //
+  // NOT YET PERSISTED — there is no column that fits. `timecard.rejection_note`
+  // is the caregiver-facing text (emailed verbatim, so a code cannot be smuggled
+  // into it); `timecard.notes` / `dispute_note` / `caregiver_note` are all other
+  // people's fields; and `task.task_type` belongs to the compliance-task
+  // vocabulary, not this one. A one-column additive migration is proposed with
+  // this change (see the PR):
+  //     alter table public.timecard
+  //       add column if not exists reject_reason_code text;
+  // Once that column exists, adding `reject_reason_code: normalisedReason` to
+  // the update payload below is the whole change, and counting the common causes
+  // becomes `select reject_reason_code, count(*) … group by 1`.
+  //
+  // "Other" is the free-text choice, so it records as no canned reason at all.
+  const matched = findReason(reasonCode);
+  const normalisedReason = matched && matched.id !== OTHER_REASON_ID ? matched.id : null;
 
   const nowIso = new Date().toISOString();
 
@@ -390,6 +413,13 @@ export async function rejectTimecard({ tc, row, comment, user }) {
     );
   }
 
-  // `linked` is additive — existing callers read only `emailed` and `taskId`.
-  return { emailed, taskId: task?.id || null, linked: !!link, linkUrl: link?.url || null };
+  // `linked` and `reasonCode` are both additive — existing callers read only
+  // `emailed` and `taskId`.
+  return {
+    emailed,
+    taskId: task?.id || null,
+    linked: !!link,
+    linkUrl: link?.url || null,
+    reasonCode: normalisedReason,
+  };
 }

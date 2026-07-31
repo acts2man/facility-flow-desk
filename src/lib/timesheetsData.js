@@ -439,6 +439,21 @@ async function fetchLinksFor(shiftIds) {
   return out;
 }
 
+// llc_id -> that LLC's caregiver-facing document noun ("Time Log",
+// "Contractor Activity", …). Built from the SAME llc_sender list every row
+// builder already fetches for llcName, so putting doc_noun on the row costs no
+// extra query. Callers that render it must apply the "Timesheet" fallback
+// themselves (docNounOrDefault in lib/timecardRejectReasons.js) — a blank
+// doc_noun stays null here rather than being silently defaulted at load time.
+function docNounMap(llcSenders) {
+  const byId = {};
+  (llcSenders || []).forEach(l => {
+    const noun = typeof l.doc_noun === 'string' ? l.doc_noun.trim() : '';
+    if (l.llc_id && noun) byId[l.llc_id] = noun;
+  });
+  return byId;
+}
+
 // Loads one pay period into a flat list of expected-shift rows (left join
 // schedule_assignment -> timecard) plus the derived labels, status, attention
 // flags, link state, and a summary. Returns { rows, summary }.
@@ -463,6 +478,7 @@ export async function loadPeriod(periodStart, periodEnd) {
   });
   const llcNameById = {};
   (llcSenders || []).forEach(l => { if (l.llc_id && l.display_name) llcNameById[l.llc_id] = l.display_name; });
+  const docNounById = docNounMap(llcSenders);
 
   const tcByKey = {};
   (timecards || []).forEach(tc => { tcByKey[`${tc.staff_id}|${tc.facility_id}|${tc.work_date}`] = tc; });
@@ -488,6 +504,7 @@ export async function loadPeriod(periodStart, periodEnd) {
       homeName: fac.display_name || '(home)',
       llcName,
       llcId: fac.llc_id || null,
+      docNoun: docNounById[fac.llc_id] || null,
       breakCount,
       scheduledStart: shift.shift_start,
       scheduledEnd: shift.shift_end,
@@ -544,6 +561,7 @@ export async function loadStaffTimecards(staffId, limit = 100) {
   (facilities || []).forEach(f => { facById[f.id] = f; });
   const llcNameById = {};
   (llcSenders || []).forEach(l => { if (l.llc_id && l.display_name) llcNameById[l.llc_id] = l.display_name; });
+  const docNounById = docNounMap(llcSenders);
   const caregiverName =
     `${staffRow?.first_name || ''} ${staffRow?.last_name || ''}`.trim() || staffRow?.email || '(unknown)';
 
@@ -571,6 +589,7 @@ export async function loadStaffTimecards(staffId, limit = 100) {
       homeName: fac.display_name || '(home)',
       llcName,
       llcId: fac.llc_id || null,
+      docNoun: docNounById[fac.llc_id] || null,
       breakCount,
       scheduledStart: asg?.shift_start || null,
       scheduledEnd: asg?.shift_end || null,
@@ -634,6 +653,7 @@ export async function loadPendingApprovals() {
   });
   const llcNameById = {};
   (llcSenders || []).forEach(l => { if (l.llc_id && l.display_name) llcNameById[l.llc_id] = l.display_name; });
+  const docNounById = docNounMap(llcSenders);
 
   // Scheduled span + attention need each card's schedule_assignment. Fetch the
   // assignments covering the pending set's date range, keyed exactly as
@@ -675,6 +695,7 @@ export async function loadPendingApprovals() {
       homeName: fac.display_name || '(home)',
       llcName: llcNameById[fac.llc_id] || null,
       llcId: fac.llc_id || null,
+      docNoun: docNounById[fac.llc_id] || null,
       breakCount: fac.break_count || 0,
       scheduledStart: asg?.shift_start || tc.scheduled_start || null,
       scheduledEnd: asg?.shift_end || tc.scheduled_end || null,

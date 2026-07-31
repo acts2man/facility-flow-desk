@@ -64,11 +64,11 @@ export default function TimecardApproval() {
     const r = rows.find((x) => x.id === id);
     if (r) setRejectRow(r);
   };
-  const submitReject = async (comment) => {
+  const submitReject = async (comment, reasonCode) => {
     if (!rejectRow) return;
     setRejecting(true);
     try {
-      const res = await rejectTimecard({ tc: rejectRow.tc, row: rejectRow, comment, user });
+      const res = await rejectTimecard({ tc: rejectRow.tc, row: rejectRow, comment, reasonCode, user });
       toast({
         title: "Timecard rejected",
         description: !res.emailed
