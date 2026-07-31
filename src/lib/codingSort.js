@@ -83,8 +83,16 @@ export function byFacilityOrder(a, b) {
  * Matches against `(vendor_name || description)`, lower-cased, by match_type:
  *   - exact:      full-string equality
  *   - regex:      case-insensitive RegExp (invalid patterns never match)
+ *   - contains:   plain substring, no word boundaries
  *   - substring / default: whole-word \b-boundary substring
  * A returned rule's `category_id` is the suggested category.
+ *
+ * "contains" mirrors what the server actually does: apply_vendor_rules matches
+ * with a bare `ILIKE '%' || match_pattern || '%'`, and every live vendor_rule
+ * row is match_type='contains' (it is also the column's Postgres default). It
+ * has to stay distinct from "substring" — a \b boundary silently fails on
+ * patterns whose edges aren't word characters (e.g. "PG&E"), which would make
+ * the coding modal's suggestion disagree with the row the server auto-codes.
  */
 export function matchVendorRuleForTransaction(vendorRules, transaction) {
   if (!Array.isArray(vendorRules) || vendorRules.length === 0) return null;
@@ -102,6 +110,9 @@ export function matchVendorRuleForTransaction(vendorRules, transaction) {
           } catch {
             return false;
           }
+        case "contains":
+          // Same semantics as apply_vendor_rules' ILIKE '%pattern%'.
+          return text.includes(pattern);
         case "substring":
         default: {
           // Whole-word substring match using \b word boundaries.

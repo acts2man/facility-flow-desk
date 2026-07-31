@@ -36,6 +36,7 @@ import {
   DATE_FORMAT_CHOICES,
 } from "@/lib/csvImport";
 import { handleImportedTransactionForReceipt } from "@/lib/cardReceiptMatch";
+import { applyVendorRules, describeApplyResult } from "@/lib/vendorRules";
 import ManualBankTransactionDialog from "@/components/finance/ManualBankTransactionDialog";
 import { Plus } from "lucide-react";
 
@@ -243,6 +244,26 @@ export default function BankImportPage() {
       }
     }
 
+    // Vendor rules, applied to the batch we just landed. Imported rows arrive
+    // with status='pending_coding' and no payee_vendor_id, so this is the point
+    // where a saved rule can actually earn its keep: it stamps the vendor and,
+    // when the LLC resolves to exactly one active facility, codes the row
+    // outright. NULL ids = "every pending_coding transaction" (the RPC's own
+    // sweep), which also catches rows stranded by earlier imports that ran
+    // before the rule existed. dry_run=false — this is the real run.
+    //
+    // Best-effort: an RPC failure must never make a successful import look
+    // failed. The counts (or the failure) are surfaced in the result screen.
+    let ruleApply = null;
+    let ruleApplyError = null;
+    if (createdCount > 0) {
+      try {
+        ruleApply = await applyVendorRules({ dryRun: false });
+      } catch (err) {
+        ruleApplyError = err?.message || "Unknown error";
+      }
+    }
+
     // Persist mapping memory back to BankAccount on first successful commit.
     if (createdCount > 0 && selectedBankAccount) {
       try {
@@ -267,8 +288,26 @@ export default function BankImportPage() {
       skipped,
       errors,
       eligibleCount: eligible.length,
+      ruleApply,
+      ruleApplyError,
     });
     qc.invalidateQueries({ queryKey: ["bank-transactions"] });
+    // Auto-coding writes allocations and flips statuses — refresh those views too.
+    qc.invalidateQueries({ queryKey: ["transaction-allocations"] });
+
+    // e.g. "412 imported — 87 vendors matched, 12 fully coded, 75 need a home"
+    if (createdCount > 0) {
+      toast({
+        title: `${createdCount} imported`,
+        description: ruleApply
+          ? describeApplyResult(ruleApply)
+          : ruleApplyError
+            ? `Vendor rules could not be applied: ${ruleApplyError}`
+            : undefined,
+        variant: ruleApplyError ? "destructive" : undefined,
+      });
+    }
+
     setCommitting(false);
     setStep(5);
   }
@@ -699,6 +738,29 @@ function StepResult({ result, bankAccount, onAnotherFile, onReset }) {
           <SummaryStat label="Skipped / invalid" value={result.skippedCount} muted />
           <SummaryStat label="Errors" value={result.errorCount} muted={result.errorCount === 0} />
         </div>
+
+        {/* Vendor rules run automatically on every batch — show what they did. */}
+        {result.ruleApply && (
+          <Alert className="bg-blue-50 border-blue-200">
+            <AlertDescription className="text-blue-900 text-xs">
+              <strong>Vendor rules applied:</strong> {describeApplyResult(result.ruleApply)}.{" "}
+              {result.ruleApply.needsFacility > 0 && (
+                <>
+                  Rows that still <em>need a home</em> belong to an LLC with more than one active
+                  facility — pick the home for those at <a href="/expense-coding" className="underline">/expense-coding</a>.
+                </>
+              )}
+            </AlertDescription>
+          </Alert>
+        )}
+        {result.ruleApplyError && (
+          <Alert variant="destructive">
+            <AlertDescription className="text-xs">
+              Transactions imported fine, but vendor rules could not be applied: {result.ruleApplyError}.
+              Use <strong>Apply rules to existing</strong> on the Expense Coding page to retry.
+            </AlertDescription>
+          </Alert>
+        )}
 
         {result.errors.length > 0 && (
           <Alert variant="destructive">

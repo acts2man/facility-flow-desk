@@ -4,7 +4,7 @@ import { supabase } from "@/lib/supabaseClient";
 import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
-import { Search, Paperclip, Code2, Plus, Minus, CheckCircle2, AlertTriangle, Upload, FileText, X, Layers, Loader2, Link2 } from "lucide-react";
+import { Search, Paperclip, Code2, Plus, Minus, CheckCircle2, AlertTriangle, Upload, FileText, X, Layers, Loader2, Link2, Wand2 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -25,6 +25,15 @@ import { byResidentName, byStaffName, byFacilityOrder, facilityOptionsForTransac
 import { llcDisplayName } from "@/lib/llcDisplayNames";
 import { isDepositTransaction } from "@/lib/financeUtils";
 import { isGiftCard1099Category, isGiftCard1099CategoryId, giftCardRowMissingWorker, allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
+import {
+  DEFAULT_MATCH_TYPE,
+  DUPLICATE_RULE_MESSAGE,
+  applyVendorRules,
+  describeApplyResult,
+  findRuleForPattern,
+  isDuplicateRuleError,
+  normalizeRulePattern,
+} from "@/lib/vendorRules";
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -221,37 +230,122 @@ export function AllocationRow({ alloc, categories, facilities, residents, staff,
   );
 }
 
-function CreateRuleDialog({ vendorName, categoryId, isOpen, onClose, onCreated }) {
+// Inline "remember this payee" popup, offered right after a transaction is
+// coded by hand.
+//
+// It used to write ONLY match_pattern + category_id. Without `vendor_id` the
+// rule could suggest a category but never identify the payee, so the coding
+// modal re-asked for the vendor on every single transaction from that payee —
+// exactly the thing the bookkeeper thought they were switching off by saying
+// "yes, create a rule". It now saves the vendor selected in the modal, trims
+// the pattern to satisfy the DB CHECK constraint, and pins match_type so the
+// row collides with uq_vendor_rule_pattern instead of quietly creating a
+// near-duplicate under a different type.
+//
+// Duplicate handling: a 23505 from uq_vendor_rule_pattern is NOT surfaced as a
+// raw Postgres error. The dialog flips to a second state naming the existing
+// rule and offering to update it in place.
+function CreateRuleDialog({ vendorName, vendorId, categoryId, categories, isOpen, onClose, onCreated }) {
   const { toast } = useToast();
-  const createRuleMutation = useMutation({
-    mutationFn: async () => {
-      await base44.entities.VendorRule.create({
-        match_pattern: vendorName,
-        category_id: categoryId,
-        active: true,
-        default_allocation_percentage: 100,
-      });
+  // The rule we collided with (or found up front) — drives the "update
+  // instead?" state. Cleared whenever the dialog is reopened.
+  const [conflict, setConflict] = useState(null);
+  const pattern = normalizeRulePattern(vendorName);
+
+  useEffect(() => {
+    if (!isOpen) setConflict(null);
+  }, [isOpen]);
+
+  const categoryLabel = (id) => {
+    const c = (categories || []).find(x => x.id === id);
+    if (!c) return "—";
+    return c.code ? `${c.code} - ${c.name}` : c.name;
+  };
+
+  const saveRuleMutation = useMutation({
+    // mode: "create" (first attempt) | "update" (user accepted the offer)
+    mutationFn: async (mode) => {
+      if (!pattern) throw new Error("This transaction has no vendor name to build a rule from.");
+
+      if (mode === "update") {
+        const target = conflict;
+        if (!target) throw new Error("Could not find the existing rule to update.");
+        // Repoint the existing rule ONLY. match_pattern and match_type are left
+        // exactly as they are: they are the unique-index key, and rewriting
+        // them (e.g. re-casing "COSTCO" to "Costco" because that's how the
+        // coder typed it) changes nothing about matching — both the RPC and the
+        // client matcher are case-insensitive — while risking a fresh collision.
+        await base44.entities.VendorRule.update(target.id, {
+          category_id: categoryId,
+          vendor_id: vendorId || null,
+        });
+        return { updated: true };
+      }
+
+      try {
+        await base44.entities.VendorRule.create({
+          match_pattern: pattern,
+          match_type: DEFAULT_MATCH_TYPE,
+          category_id: categoryId,
+          // THE FIX: carry the vendor picked in the coding modal onto the rule,
+          // so apply_vendor_rules can stamp payee_vendor_id on future matches.
+          vendor_id: vendorId || null,
+          active: true,
+        });
+        return { updated: false };
+      } catch (err) {
+        if (!isDuplicateRuleError(err)) throw err;
+        // Re-read (the colliding row may have been created by someone else, or
+        // in another tab, after this modal's rule list was fetched) and offer to
+        // update it rather than failing with a raw constraint error.
+        const fresh = await base44.entities.VendorRule.list("-created_date", 10000).catch(() => []);
+        const existing = findRuleForPattern(fresh, pattern, DEFAULT_MATCH_TYPE);
+        if (!existing) throw new Error(`${DUPLICATE_RULE_MESSAGE}.`);
+        return { conflict: existing };
+      }
     },
-    onSuccess: () => {
-      toast({ title: "Vendor rule created" });
+    onSuccess: (res) => {
+      if (res?.conflict) {
+        setConflict(res.conflict);
+        return; // stay open in the "update instead?" state
+      }
+      toast({ title: res?.updated ? "Vendor rule updated" : "Vendor rule created" });
       onCreated();
     },
     onError: err => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
 
+  const pending = saveRuleMutation.isPending;
+
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
       <DialogContent className="max-w-sm">
         <DialogHeader>
-          <DialogTitle>Create Vendor Rule?</DialogTitle>
+          <DialogTitle>{conflict ? DUPLICATE_RULE_MESSAGE : "Create Vendor Rule?"}</DialogTitle>
           <DialogDescription>
-            Auto-apply this category for "{vendorName}" in the future?
+            {conflict ? (
+              <>
+                "{pattern}" already has a rule pointing at{" "}
+                <strong>{categoryLabel(conflict.category_id)}</strong>. Update it to{" "}
+                <strong>{categoryLabel(categoryId)}</strong>
+                {vendorId ? " and link the vendor you just picked" : ""}?
+              </>
+            ) : (
+              <>Auto-apply this category for "{pattern}" in the future?</>
+            )}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>Skip</Button>
-          <Button onClick={() => createRuleMutation.mutate()} disabled={createRuleMutation.isPending}>
-            {createRuleMutation.isPending ? "Creating..." : "Create Rule"}
+          <Button variant="outline" onClick={onClose} disabled={pending}>
+            {conflict ? "Keep existing" : "Skip"}
+          </Button>
+          <Button
+            onClick={() => saveRuleMutation.mutate(conflict ? "update" : "create")}
+            disabled={pending}
+          >
+            {pending
+              ? (conflict ? "Updating..." : "Creating...")
+              : (conflict ? "Update Rule" : "Create Rule")}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -294,6 +388,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
   ]);
   const [showRuleDialog, setShowRuleDialog] = useState(false);
   const [ruleVendor, setRuleVendor] = useState("");
+  const [ruleVendorId, setRuleVendorId] = useState(null);
   const [ruleCategoryId, setRuleCategoryId] = useState("");
 
   const totalAllocated = allocations.reduce((s, a) => s + (a.amount || 0), 0);
@@ -514,11 +609,17 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
         toast({ title: "Check not cleared", description: result.checkWarning, variant: "destructive" });
       }
 
-      // Check if vendor rule exists
-      const existingRule = vendorRules.some(r => (r.vendor_name || "").toLowerCase() === (vendorName || "").toLowerCase());
-      
-      if (!existingRule && vendorName && allocations[0]?.expense_category_id) {
-        setRuleVendor(vendorName);
+      // Offer to remember this payee — but only when it isn't already
+      // remembered. This check used to read `r.vendor_name`, a column
+      // vendor_rule does not have, so it was ALWAYS undefined: the popup fired
+      // on every save even for payees that already had a rule. Compare on
+      // match_pattern using the same key as uq_vendor_rule_pattern.
+      const rulePattern = normalizeRulePattern(vendorName);
+      const existingRule = findRuleForPattern(vendorRules, rulePattern);
+
+      if (!existingRule && rulePattern && allocations[0]?.expense_category_id) {
+        setRuleVendor(rulePattern);
+        setRuleVendorId(payeeVendorId || null);
         setRuleCategoryId(allocations[0].expense_category_id);
         setShowRuleDialog(true);
       } else {
@@ -725,7 +826,9 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
 
       <CreateRuleDialog
         vendorName={ruleVendor}
+        vendorId={ruleVendorId}
         categoryId={ruleCategoryId}
+        categories={categories}
         isOpen={showRuleDialog}
         onClose={() => {
           setShowRuleDialog(false);
@@ -1003,6 +1106,114 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
   );
 }
 
+// "Apply rules to existing" — sweeps EVERY transaction still sitting in the
+// pending_coding queue through the deployed apply_vendor_rules RPC.
+//
+// Always two calls: a dry run first (the RPC's own default), whose counts are
+// shown in a confirm dialog, then the real run only if the user accepts. That
+// keeps a rule with an over-broad match_pattern from silently coding hundreds
+// of transactions before anyone can look at the numbers.
+function ApplyVendorRulesButton() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [preview, setPreview] = useState(null);
+
+  const dryRunMutation = useMutation({
+    mutationFn: () => applyVendorRules({ dryRun: true }),
+    onSuccess: (counts) => setPreview(counts),
+    onError: (err) =>
+      toast({ title: "Could not preview vendor rules", description: err.message, variant: "destructive" }),
+  });
+
+  const commitMutation = useMutation({
+    mutationFn: () => applyVendorRules({ dryRun: false }),
+    onSuccess: (counts) => {
+      setPreview(null);
+      // Same hierarchical invalidation the coding modal uses — refreshes the
+      // queue, the coded list, and the allocation-backed views in one shot.
+      qc.invalidateQueries({ queryKey: ["bank-transactions"] });
+      qc.invalidateQueries({ queryKey: ["transaction-allocations"] });
+      qc.invalidateQueries({ queryKey: ["finance-alerts"] });
+      toast({ title: "Vendor rules applied", description: describeApplyResult(counts) });
+    },
+    onError: (err) =>
+      toast({ title: "Could not apply vendor rules", description: err.message, variant: "destructive" }),
+  });
+
+  const busy = dryRunMutation.isPending || commitMutation.isPending;
+  // "Nothing to do" is about what would be WRITTEN, not what was examined. A
+  // rule can match hundreds of rows and still change nothing: the vendor is
+  // already stamped and the LLC has several active facilities, so there's no
+  // single home to pick. Offering an "Apply" button for a guaranteed no-op just
+  // teaches people the feature is broken.
+  const nothingToDo = !!preview && preview.vendorFilled === 0 && preview.fullyCoded === 0;
+
+  return (
+    <>
+      <Button
+        variant="outline"
+        className="h-8 text-xs gap-1.5"
+        disabled={busy}
+        onClick={() => dryRunMutation.mutate()}
+      >
+        {dryRunMutation.isPending ? (
+          <><Loader2 className="w-3.5 h-3.5 animate-spin" />Checking rules…</>
+        ) : (
+          <><Wand2 className="w-3.5 h-3.5" />Apply rules to existing</>
+        )}
+      </Button>
+
+      <Dialog open={!!preview} onOpenChange={(open) => { if (!open) setPreview(null); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Apply vendor rules?</DialogTitle>
+            <DialogDescription>
+              {preview?.examined === 0
+                ? "No pending transaction matches an active vendor rule. Nothing to apply."
+                : nothingToDo
+                  ? `${preview?.examined} pending transaction${preview?.examined === 1 ? "" : "s"} match an active rule, but there is nothing left to write — their vendor is already set and their LLC has more than one active facility, so a person has to pick the home.`
+                  : `Dry run examined ${preview?.examined} transaction${preview?.examined === 1 ? "" : "s"} that match an active rule.`}
+            </DialogDescription>
+          </DialogHeader>
+
+          {preview && preview.examined > 0 && (
+            <div className="space-y-2 text-sm">
+              <div className="flex items-center justify-between p-2 rounded-md bg-muted/40">
+                <span>Vendors that would be identified</span>
+                <span className="font-semibold">{preview.vendorFilled}</span>
+              </div>
+              <div className="flex items-center justify-between p-2 rounded-md bg-emerald-50 text-emerald-700">
+                <span>Fully coded (category + home)</span>
+                <span className="font-semibold">{preview.fullyCoded}</span>
+              </div>
+              <div className="flex items-center justify-between p-2 rounded-md bg-amber-50 text-amber-700">
+                <span>Still need a home</span>
+                <span className="font-semibold">{preview.needsFacility}</span>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                "Need a home" rows stay in this queue — their LLC has more than one active
+                facility, so a person has to pick. Nothing has been written yet.
+              </p>
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPreview(null)} disabled={commitMutation.isPending}>
+              Cancel
+            </Button>
+            <Button
+              onClick={() => commitMutation.mutate()}
+              disabled={commitMutation.isPending || nothingToDo}
+            >
+              {commitMutation.isPending ? "Applying…" : "Apply rules"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
 export default function ExpenseCoding() {
   const [llcFilter, setLlcFilter] = useState("all");
   const [facilityFilter, setFacilityFilter] = useState("all");
@@ -1175,6 +1386,7 @@ export default function ExpenseCoding() {
         >
           Missing Receipts
         </button>
+        <ApplyVendorRulesButton />
       </div>
 
       {visibleSelected.length > 0 && (
