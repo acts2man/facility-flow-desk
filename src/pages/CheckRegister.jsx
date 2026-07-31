@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { findCheckClearingMatches, clearCheck, findNullCheckCandidates, stampAndClear } from "@/lib/checkClearingMatch";
 import { accountTypeOf } from "@/lib/financeUtils";
+import { matchesCheckSearch, findDuplicateCheck } from "@/lib/checkRegisterSearch";
 
 const STATUS_LABEL = {
   outstanding: "Outstanding",
@@ -172,28 +173,9 @@ function suggestNextCheckNumber(existingForAccount) {
   return next.length >= maxWidth ? next : next.padStart(maxWidth, "0");
 }
 
-/**
- * A check number is unique PER BANK ACCOUNT by definition, so recording the same
- * number twice on one account is always an error — it inflates the outstanding
- * balance with money that was never spent. Returns the offending register row, or
- * null when the number is free.
- *
- * Two rules that are easy to get wrong:
- *  - Numbers compare as TRIMMED STRINGS, never as numbers. "0042" and "42" are
- *    different checks off the same book and must not collide.
- *  - A VOID check releases its number. Voiding is the documented way to correct a
- *    misrecorded check and then re-enter it, so void rows never block reuse.
- * The same number on a DIFFERENT bank account is legitimate and stays allowed.
- */
-function findDuplicateCheck(existingEntries, bankAccountId, checkNumber) {
-  const wanted = String(checkNumber || "").trim();
-  if (!bankAccountId || !wanted) return null;
-  return (existingEntries || []).find(e =>
-    e.bank_account_id === bankAccountId &&
-    e.status !== "void" &&
-    String(e.check_number || "").trim() === wanted
-  ) || null;
-}
+// findDuplicateCheck now lives in @/lib/checkRegisterSearch (imported above) so it
+// can be unit-tested alongside the register search predicates. Same rules, same
+// behaviour — see that module's doc comment.
 
 export default function CheckRegister() {
   const qc = useQueryClient();
@@ -283,17 +265,16 @@ export default function CheckRegister() {
   );
 
   const filtered = useMemo(() => {
-    const q = vendorSearch.trim().toLowerCase();
+    const q = vendorSearch.trim();
     return entries.filter(e => {
       if (statusFilter !== "all" && e.status !== statusFilter) return false;
       if (bankAccountFilter !== "all" && e.bank_account_id !== bankAccountFilter) return false;
       if (dateFrom && e.check_date && e.check_date < dateFrom) return false;
       if (dateTo && e.check_date && e.check_date > dateTo) return false;
-      if (q) {
-        const v = vendorById[e.vendor_id];
-        const hay = `${v?.display_name || ""} ${v?.legal_name || ""} ${e.memo || ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
+      // Payee / memo / check # / LLC / amount — see src/lib/checkRegisterSearch.js.
+      // Amount matching is why this isn't a bare `.includes`: the query and the
+      // haystack are both stripped of $ and commas first.
+      if (q && !matchesCheckSearch(e, vendorById[e.vendor_id], q)) return false;
       return true;
     });
   }, [entries, statusFilter, bankAccountFilter, vendorSearch, dateFrom, dateTo, vendorById]);
@@ -389,7 +370,7 @@ export default function CheckRegister() {
             <div className="relative flex-1 min-w-[180px]">
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <Input
-                placeholder="Search payee or memo…"
+                placeholder="Search check #, payee, memo, or amount…"
                 value={vendorSearch}
                 onChange={(e) => setVendorSearch(e.target.value)}
                 className="pl-9"
@@ -1360,7 +1341,9 @@ function AddCheckDialog({
   // `saving` state can't stop a second click on its own: setSaving(true) doesn't
   // apply until React re-renders, so two fast clicks can both enter handleSave and
   // fire two creates. This ref flips SYNCHRONOUSLY and is the actual re-entrancy
-  // guard; the `saving` state is only what greys the buttons out.
+  // guard; the `saving` state is only what greys the buttons out. The duplicate
+  // guard below cannot cover for it either — `existingEntries` has not refetched
+  // at that point, so the second click would not see the first click's row.
   const savingRef = useRef(false);
   const [checkType, setCheckType] = useState("payment"); // "payment" | "refund"
   const [form, setForm] = useState({
@@ -1461,7 +1444,13 @@ function AddCheckDialog({
     // confirm-and-continue: a check number is unique per account by definition, so
     // there is no legitimate "yes, record it anyway". Name the existing check in the
     // toast so the operator can tell a fat-fingered number from a double-submit.
-    const dupe = findDuplicateCheck(existingEntries, form.bank_account_id, form.check_number);
+    // (Two identical $6,000 checks were once recorded 29 seconds apart with nothing
+    // warning.) Voiding the existing check frees the number; the same number on a
+    // DIFFERENT account is untouched.
+    const dupe = findDuplicateCheck(existingEntries, {
+      bankAccountId: form.bank_account_id,
+      checkNumber: form.check_number,
+    });
     if (dupe) {
       const dupeVendor = vendors.find(v => v.id === dupe.vendor_id);
       // Non-vendor refund payees have no FK — their name lives in memo (routeCheckPayee).
