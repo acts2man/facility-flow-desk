@@ -404,7 +404,7 @@ export default function LetterheadGenerator({ onBack, editingDocument, onSave })
                   value={formData.signed_by_name}
                   onChange={e => set("signed_by_name", e.target.value)}
                   className="mt-1"
-                  placeholder="e.g. Troy Johnson"
+                  placeholder="e.g. Mark Labella"
                 />
               </div>
               <div>
