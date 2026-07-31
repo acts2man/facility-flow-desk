@@ -44,11 +44,14 @@ Deno.serve(async (req) => {
   let opts: any = {};
   try { opts = await req.json(); } catch { /* cron sends no body */ }
 
-  // Two ways in:
+  // Three ways in:
   //   1. cron_token  — the scheduled hourly run (server to server).
   //   2. a signed-in CRM user — used by the "send the link now" prompt when a shift is
   //      added inside the 15-hour window. Restricted to explicitly named shifts so a browser
-  //      can never trigger a mass send.
+  //      can never trigger a mass send. See TARGETED SEND below.
+  //   3. a signed-in CRM user re-issuing a correction link for an ALREADY-REJECTED
+  //      timecard. Different guards from 2, and it sends no email — see REJECTION
+  //      RE-ISSUE MODE below.
   const isCron = opts?.cron_token === CRON_TOKEN;
   let actorEmail: string | null = null;
 
@@ -89,6 +92,28 @@ Deno.serve(async (req) => {
     }
     if (opts?.override_to) return json({ ok: false, error: "override_not_permitted" }, 403);
   }
+
+  // ── REJECTION RE-ISSUE MODE ────────────────────────────────────────────────
+  // A rejected caregiver is told to "correct and resubmit", and the rejection
+  // email carries the link. By definition BOTH of the normal idempotency guards
+  // are true for that shift — a link already exists (link_exists) and a timecard
+  // already exists (already_submitted) — so the ordinary path skips it and the
+  // caregiver gets nothing. This flag relaxes exactly those two guards and
+  // nothing else.
+  //
+  // It is narrow on purpose:
+  //   • only_shift_ids is still required (enforced above for user calls), so it
+  //     is never a mass send;
+  //   • the timecard for the shift must ACTUALLY be status='rejected' — verified
+  //     server-side below, so a browser cannot mint a link for any other shift;
+  //   • no email is sent — the rejection email is the delivery vehicle, and a
+  //     second "your timesheet is ready" note would contradict it. The token is
+  //     returned to the caller instead;
+  //   • token generation and valid_until are untouched: the same crypto token
+  //     and the same enforce_timesheet_link_grace trigger apply.
+  const reissueRejected = opts?.reissue_rejected === true;
+  if (reissueRejected && (!Array.isArray(opts?.only_shift_ids) || opts.only_shift_ids.length === 0))
+    return json({ ok: false, error: "only_shift_ids_required" }, 400);
 
   const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
   const RESEND_KEY = Deno.env.get("RESEND_API_KEY");
@@ -224,13 +249,22 @@ Deno.serve(async (req) => {
     const recipient = overrideTo ?? staff?.contact_email;
     if (!staff || !recipient) { skip("no_email", { staff: s.staff_id }); continue; }
 
-    const { data: already } = await supabase.from("timesheet_link")
-      .select("id").eq("schedule_assignment_id", s.id).in("status", ["issued", "used"]).maybeSingle();
-    if (already) { skip("link_exists"); continue; }
-
     const { data: card } = await supabase.from("timecard")
-      .select("id").eq("staff_id", s.staff_id).eq("facility_id", s.facility_id).eq("work_date", s.service_date).maybeSingle();
-    if (card) { skip("already_submitted"); continue; }
+      .select("id, status").eq("staff_id", s.staff_id).eq("facility_id", s.facility_id).eq("work_date", s.service_date).maybeSingle();
+
+    if (reissueRejected) {
+      // The ONLY thing this mode may act on: a timecard that is genuinely
+      // rejected. Verified here, server-side, against the caller's claim.
+      if (!card) { skip("nothing_to_correct"); continue; }
+      if (card.status !== "rejected") { skip("not_rejected", { status: card.status }); continue; }
+      // link_exists / already_submitted are deliberately NOT applied — both are
+      // true by definition after a rejection.
+    } else {
+      const { data: already } = await supabase.from("timesheet_link")
+        .select("id").eq("schedule_assignment_id", s.id).in("status", ["issued", "used"]).maybeSingle();
+      if (already) { skip("link_exists"); continue; }
+      if (card) { skip("already_submitted"); continue; }
+    }
 
     const base = (sender.portal_base_url || FALLBACK_URL).replace(/\/+$/, "");
     if (!base) { skip("no_portal_url", { llc: fac.llc_id }); continue; }
@@ -264,6 +298,21 @@ Deno.serve(async (req) => {
       llc_id: fac.llc_id, valid_from: nowIso, valid_until: validUntil, status: "issued",
     }).select("id").single();
     if (linkErr) { skip("link_insert_failed", { detail: linkErr.message }); continue; }
+
+    if (reissueRejected) {
+      // Hand the token back to the caller (the reject flow) and stop here — no
+      // link email, no thread entry. The rejection email does the delivering.
+      // `valid_until` is read back from the row so the caller sees what the
+      // enforce_timesheet_link_grace trigger actually stored, not what we asked
+      // for: the trigger unconditionally sets shift_end + 24h, so a link minted
+      // for a shift that ended more than 24h ago is issued ALREADY EXPIRED.
+      const { data: stored } = await supabase.from("timesheet_link")
+        .select("valid_until").eq("id", created.id).maybeSingle();
+      sent++;
+      results.push({ shift: s.id, date: s.service_date, token, url,
+        valid_until: stored?.valid_until ?? validUntil, reissued: true, ...tag });
+      continue;
+    }
 
     if (!RESEND_KEY) { skip("no_resend_key"); continue; }
 
