@@ -4,7 +4,8 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO, differenceInCalendarDays, isWeekend } from "date-fns";
 import {
   AlertTriangle, CheckCircle2, Clock, Filter, Upload,
-  Building2, RefreshCw, Paperclip, X
+  Building2, RefreshCw, Paperclip, X,
+  ChevronUp, ChevronDown, ChevronsUpDown
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -17,6 +18,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
+import PortalLinkButton from "@/components/payer/PortalLinkButton";
 import { supabase } from "@/lib/supabaseClient";
 import { BUCKETS } from "@/lib/supabaseStorageClient";
 
@@ -39,6 +41,64 @@ function businessDaysSince(dateStr) {
 
 const ESCALATION_THRESHOLD = 1; // business days
 
+// ---- Column sorting (client-side, over the full filtered dataset) ----
+// Each sortable column declares the RAW value to compare (never the formatted
+// display string) and its type, which selects a type-aware comparator.
+//   string / label -> localeCompare { numeric:true, sensitivity:'base' }
+//   number         -> numeric compare on the raw number
+//   date           -> compare parsed timestamps
+const SORT_COLUMNS = {
+  status:    { type: "label",  get: (r) => (r.escalated ? "Overdue" : "Pending") },
+  resident:  { type: "string", get: (r) => r.residentName },
+  facility:  { type: "string", get: (r) => r.facilityName },
+  payer:     { type: "string", get: (r) => r.payerName },
+  number:    { type: "string", get: (r) => r.number },
+  amount:    { type: "number", get: (r) => r.total },
+  period:    { type: "date",   get: (r) => r.period_start },
+  generated: { type: "date",   get: (r) => r.date },
+  bizDays:   { type: "number", get: (r) => r.bizDays },
+};
+
+// Blank = null / undefined / empty string / the "—" fallback. Blanks (and
+// non-finite numbers / unparseable dates) always sort LAST in both directions.
+function isBlank(v) {
+  return v === null || v === undefined || v === "" || v === "—";
+}
+
+// Returns a comparable sort key, flagging "empty" values that must sort last.
+function sortKey(raw, type) {
+  if (isBlank(raw)) return { empty: true };
+  if (type === "number") {
+    const n = typeof raw === "number" ? raw : Number(raw);
+    return Number.isFinite(n) ? { empty: false, value: n } : { empty: true };
+  }
+  if (type === "date") {
+    const t = parseISO(raw).getTime();
+    return Number.isNaN(t) ? { empty: true } : { empty: false, value: t };
+  }
+  // string / label
+  return { empty: false, value: String(raw) };
+}
+
+function makeComparator(colKey, dir) {
+  const col = SORT_COLUMNS[colKey];
+  return (a, b) => {
+    const ka = sortKey(col.get(a), col.type);
+    const kb = sortKey(col.get(b), col.type);
+    // Empties sort last regardless of direction (applied BEFORE the dir flip).
+    if (ka.empty && kb.empty) return 0;
+    if (ka.empty) return 1;
+    if (kb.empty) return -1;
+    let cmp;
+    if (col.type === "string" || col.type === "label") {
+      cmp = ka.value.localeCompare(kb.value, undefined, { numeric: true, sensitivity: "base" });
+    } else {
+      cmp = ka.value - kb.value;
+    }
+    return dir === "asc" ? cmp : -cmp;
+  };
+}
+
 export default function PortalSubmissionQueue() {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -49,6 +109,11 @@ export default function PortalSubmissionQueue() {
   const [confirmRef, setConfirmRef] = useState("");
   const [confirmNotes, setConfirmNotes] = useState("");
   const [proofFiles, setProofFiles] = useState([]); // File[] selected in the dialog
+
+  // Column sort: sortColumn === null => default order (the bizDays-desc order
+  // already baked into `enriched`); otherwise apply the type-aware comparator.
+  const [sortColumn, setSortColumn] = useState(null);
+  const [sortDir, setSortDir] = useState("asc");
 
   // Data fetching — direct delivery_status='portal_required' filter (was previously
   // filtering on delivery_status='not_sent' then narrowing in-memory by alias).
@@ -137,6 +202,28 @@ export default function PortalSubmissionQueue() {
 
   const escalatedCount = filtered.filter(r => r.escalated).length;
 
+  // Apply the active sort AFTER filtering, over the full filtered array.
+  // Non-mutating: never call .sort() on `enriched` or `filtered` directly.
+  // When sortColumn is null, no comparator runs and the default order stands.
+  // JS sort is stable (ES2019), so ties keep the bizDays-desc default tiebreak.
+  const sorted = useMemo(() => {
+    if (!sortColumn || !SORT_COLUMNS[sortColumn]) return filtered;
+    return [...filtered].sort(makeComparator(sortColumn, sortDir));
+  }, [filtered, sortColumn, sortDir]);
+
+  // Tri-state cycle: asc -> desc -> null (default order). Clicking a different
+  // column selects it ascending, resetting the previous column.
+  const handleSort = (colKey) => {
+    if (sortColumn !== colKey) {
+      setSortColumn(colKey);
+      setSortDir("asc");
+    } else if (sortDir === "asc") {
+      setSortDir("desc");
+    } else {
+      setSortColumn(null);
+    }
+  };
+
   // Submit mutation
   const submitMutation = useMutation({
     mutationFn: async ({ invoice, ref, notes, files }) => {
@@ -219,6 +306,28 @@ export default function PortalSubmissionQueue() {
 
   const removeProofFile = (idx) => {
     setProofFiles(prev => prev.filter((_, i) => i !== idx));
+  };
+
+  // Sortable header cell: a real <button> inside the <th>, keyboard focusable
+  // (activates on Enter/Space natively), with aria-sort reflected on the <th>.
+  // The button is inline-flex so the cell's text-align (right/center) still
+  // positions it. Idle indicator uses ChevronsUpDown at reduced opacity.
+  const SortableHead = ({ colKey, label, className = "" }) => {
+    const active = sortColumn === colKey;
+    const ariaSort = active ? (sortDir === "asc" ? "ascending" : "descending") : "none";
+    const Icon = active ? (sortDir === "asc" ? ChevronUp : ChevronDown) : ChevronsUpDown;
+    return (
+      <TableHead className={className} aria-sort={ariaSort}>
+        <button
+          type="button"
+          onClick={() => handleSort(colKey)}
+          className="inline-flex items-center gap-1 select-none rounded hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
+        >
+          <span>{label}</span>
+          <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? "" : "opacity-40"}`} />
+        </button>
+      </TableHead>
+    );
   };
 
   return (
@@ -327,20 +436,20 @@ export default function PortalSubmissionQueue() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Resident</TableHead>
-                  <TableHead>Facility</TableHead>
-                  <TableHead>Payer</TableHead>
-                  <TableHead>Invoice #</TableHead>
-                  <TableHead className="text-right">Amount</TableHead>
-                  <TableHead>Period</TableHead>
-                  <TableHead>Generated</TableHead>
-                  <TableHead className="text-center">Days Waiting</TableHead>
+                  <SortableHead colKey="status" label="Status" />
+                  <SortableHead colKey="resident" label="Resident" />
+                  <SortableHead colKey="facility" label="Facility" />
+                  <SortableHead colKey="payer" label="Payer" />
+                  <SortableHead colKey="number" label="Invoice #" />
+                  <SortableHead colKey="amount" label="Amount" className="text-right" />
+                  <SortableHead colKey="period" label="Period" />
+                  <SortableHead colKey="generated" label="Generated" />
+                  <SortableHead colKey="bizDays" label="Days Waiting" className="text-center" />
                   <TableHead />
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filtered.map(inv => (
+                {sorted.map(inv => (
                   <TableRow
                     key={inv.id}
                     className={inv.escalated ? "bg-red-50 hover:bg-red-100" : ""}
@@ -384,14 +493,17 @@ export default function PortalSubmissionQueue() {
                       </span>
                     </TableCell>
                     <TableCell>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-7 text-xs border-emerald-300 text-emerald-700 hover:bg-emerald-50"
-                        onClick={() => openSubmit(inv)}
-                      >
-                        <Upload className="w-3 h-3 mr-1" />Mark Submitted
-                      </Button>
+                      <div className="flex items-center gap-2">
+                        <PortalLinkButton alias={aliasMap[inv.payerAliasId]} variant="button" />
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                          onClick={() => openSubmit(inv)}
+                        >
+                          <Upload className="w-3 h-3 mr-1" />Mark Submitted
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}

@@ -1,0 +1,1128 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
+import { eachDayOfInterval, parseISO, format, getDay } from "date-fns";
+import { Pin, Download, CopyPlus, Users, ListChecks, Filter, CalendarDays, CalendarRange, Calendar, ChevronLeft, ChevronRight } from "lucide-react";
+import PageHeader from "@/components/PageHeader";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/use-toast";
+import { useAuth } from "@/lib/AuthContext";
+import { schedulingCaps } from "@/components/scheduling/permissions";
+import PayPeriodHeader from "@/components/scheduling/PayPeriodHeader";
+import ScheduleGrid, { cellDomId } from "@/components/scheduling/ScheduleGrid";
+import SummaryTiles from "@/components/scheduling/SummaryTiles";
+import NeedsAttentionPanel from "@/components/scheduling/NeedsAttentionPanel";
+import IssueBanner from "@/components/scheduling/IssueBanner";
+import CellActionsDialog from "@/components/scheduling/CellActionsDialog";
+import CopyLastWeekDialog from "@/components/scheduling/CopyLastWeekDialog";
+import CaregiverDetailPanel from "@/components/scheduling/CaregiverDetailPanel";
+import AvailableStaffPanel from "@/components/scheduling/AvailableStaffPanel";
+import SplitShiftDialog from "@/components/scheduling/SplitShiftDialog";
+import SameDayTimesheetPrompt from "@/components/scheduling/SameDayTimesheetPrompt";
+import PtoOverrideDialog from "@/components/scheduling/PtoOverrideDialog";
+import RemoveShiftConfirmDialog from "@/components/scheduling/RemoveShiftConfirmDialog";
+import {
+  fetchApprovedTimeOff,
+  buildPtoIndex,
+  buildPtoDayKeySet,
+  findPtoConflict,
+  ptoOverrideNote,
+} from "@/lib/timeOffConflicts";
+import { exportCSV } from "@/lib/reportExporters";
+import { computeDoublePayWarnings } from "@/lib/schedulingValidation";
+import { detectIssues, ISSUE_TYPES } from "@/lib/schedulingIssues";
+import { isInsideLinkWindow } from "@/lib/timesheetLinkSend";
+import { MAX_SLOTS } from "@/lib/schedulingConstants";
+import {
+  getPayPeriod,
+  getSchedulingBootstrap,
+  getPeriodAssignments,
+  getStaffWithPayRate,
+  createAssignment,
+  moveAssignment,
+  removeAssignmentGuarded,
+  getPeriodSplitMeta,
+  getPeriodTimesheetLinks,
+  getPeriodTimecardKeys,
+} from "@/lib/schedulingData";
+
+// The board is scoped to the selected pay period (period_start → period_end, 14
+// days) — the range shown in the header and navigated with the arrows. Grid,
+// summary tiles, and issue detection all operate on this period only; scheduling
+// the next period has not happened yet, so widening the horizon reports coverage
+// gaps and issues for shifts nobody has built.
+
+// Lowest unused slot 1..MAX_SLOTS for a cell's current rows, or 0 when the cell
+// is full. Allocating the LOWEST FREE value (never rowIndex+1) is what keeps a
+// non-contiguous cell — after a middle delete leaves a gap — from colliding with
+// uq_assignment (facility_id, service_date, slot). Deletes never renumber; this
+// allocator simply reuses the freed number on the next add.
+function nextFreeSlot(rows) {
+  const used = new Set((rows || []).map((r) => r.slot));
+  for (let s = 1; s <= MAX_SLOTS; s++) if (!used.has(s)) return s;
+  return 0;
+}
+
+// Shift a YYYY-MM-DD by N days (UTC calendar arithmetic → no DST slips).
+function shiftISO(iso, days) {
+  const [Y, M, D] = iso.split("-").map(Number);
+  const dt = new Date(Date.UTC(Y, M - 1, D + days));
+  const mm = `${dt.getUTCMonth() + 1}`.padStart(2, "0");
+  const dd = `${dt.getUTCDate()}`.padStart(2, "0");
+  return `${dt.getUTCFullYear()}-${mm}-${dd}`;
+}
+
+// Today's calendar date in Pacific (shifts run 07:00→next-day 06:59 PT; the
+// board keys "today" off the Pacific wall-clock date, never the server's).
+function pacificTodayISO() {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Los_Angeles",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+  } catch {
+    return format(new Date(), "yyyy-MM-dd");
+  }
+}
+
+// First/last calendar day of the month containing `iso` (UTC calendar math).
+function monthRange(iso) {
+  const [Y, M] = iso.split("-").map(Number);
+  const mm = `${M}`.padStart(2, "0");
+  const lastDay = new Date(Date.UTC(Y, M, 0)).getUTCDate();
+  return { start: `${Y}-${mm}-01`, end: `${Y}-${mm}-${`${lastDay}`.padStart(2, "0")}` };
+}
+
+// Shift a YYYY-MM-DD by N whole months, clamped to the month's last day.
+function shiftMonthISO(iso, months) {
+  const [Y, M, D] = iso.split("-").map(Number);
+  const base = new Date(Date.UTC(Y, M - 1 + months, 1));
+  const y = base.getUTCFullYear();
+  const m = base.getUTCMonth(); // 0-based
+  const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  const d = Math.min(D, lastDay);
+  return `${y}-${`${m + 1}`.padStart(2, "0")}-${`${d}`.padStart(2, "0")}`;
+}
+
+// Link-window math lives in @/lib/timesheetLinkSend (isInsideLinkWindow) so the
+// prompt and the board's NO LINK ISSUED flag apply the same rule.
+
+// Build the ordered day columns for [startISO, endISO].
+function buildDays(startISO, endISO) {
+  if (!startISO || !endISO) return [];
+  return eachDayOfInterval({ start: parseISO(startISO), end: parseISO(endISO) }).map((d) => {
+    const dow = getDay(d); // 0=Sun … 6=Sat
+    return {
+      iso: format(d, "yyyy-MM-dd"),
+      dow: format(d, "EEE"),
+      label: format(d, "MMM d"),
+      weekend: dow === 0 || dow === 6,
+    };
+  });
+}
+
+export default function Scheduling() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const { user, functionalRole } = useAuth();
+  const caps = useMemo(() => schedulingCaps({ functionalRole, user }), [functionalRole, user]);
+
+  // View horizon (BUILD 8): 'day' (one date, every home — the single-day fix
+  // view), 'period' (the 14-day pay period, default), or 'month'.
+  const [viewMode, setViewMode] = useState("period");
+  // Anchor date inside the displayed period. null → current period (today).
+  const [anchor, setAnchor] = useState(null);
+  // Anchor date for the day / month views (independent of the pay period).
+  const [viewDate, setViewDate] = useState(null); // null → today
+
+  // Split-shift dialog (BUILD 1) + same-day timesheet prompt (BUILD 5).
+  const [splitCtx, setSplitCtx] = useState(null); // { staff, serviceDate, dayLabel, dayRows }
+  const [tsPrompt, setTsPrompt] = useState(null); // { assignmentId, staffName, firstName, docNoun, homeLabel, whenLabel }
+  // Grid filters.
+  const [llcFilter, setLlcFilter] = useState("all");
+  const [homeFilter, setHomeFilter] = useState("all");
+  const [search, setSearch] = useState("");
+  // Issue board filter: null | 'uncovered' | 'issues' | 'available' | <issueType>.
+  const [boardFilter, setBoardFilter] = useState(null);
+  const [showAttention, setShowAttention] = useState(true);
+  // Cell dialog + side panels.
+  const [selectedCell, setSelectedCell] = useState(null); // { home, day }
+  const [removeTarget, setRemoveTarget] = useState(null); // { row, caregiverName, homeLabel, dateLabel }
+  const [removing, setRemoving] = useState(false);
+  const [manualOnly, setManualOnly] = useState(false); // review filter: manual break overrides only
+  const [copyOpen, setCopyOpen] = useState(false);
+  const [caregiver, setCaregiver] = useState(null);
+  const [showStaffRail, setShowStaffRail] = useState(false);
+  // Keyboard + copy/paste (BUILD 4).
+  const [focusedCell, setFocusedCell] = useState(null); // { r, c } into filteredHomes × days
+  const [conflictCells, setConflictCells] = useState(null); // Set of "facilityId|iso" — both sides of a double-booking
+  const [clipboard, setClipboard] = useState(null); // { rows: [{ staff_id, source_name }] }
+  const [copiedCellKey, setCopiedCellKey] = useState(null);
+  const gridWrapRef = useRef(null);
+
+  const todayISO = useMemo(() => pacificTodayISO(), []);
+
+  const bootstrapQ = useQuery({ queryKey: ["sched-bootstrap"], queryFn: getSchedulingBootstrap, staleTime: 5 * 60 * 1000 });
+  const payRateQ = useQuery({ queryKey: ["sched-has-payrate"], queryFn: getStaffWithPayRate, staleTime: 5 * 60 * 1000 });
+
+  const periodQ = useQuery({
+    queryKey: ["sched-payperiod", anchor],
+    queryFn: () => getPayPeriod(anchor),
+    placeholderData: keepPreviousData,
+  });
+  const period = periodQ.data;
+
+  // The visible range depends on the view (BUILD 8): a single day, the 14-day
+  // pay period, or the whole month. Day/month key off viewDate (default today);
+  // the pay period comes from the RPC as before.
+  const effViewDate = viewDate || todayISO;
+  const { rangeStart, rangeEnd } = useMemo(() => {
+    if (viewMode === "day") return { rangeStart: effViewDate, rangeEnd: effViewDate };
+    if (viewMode === "month") {
+      const m = monthRange(effViewDate);
+      return { rangeStart: m.start, rangeEnd: m.end };
+    }
+    return { rangeStart: period?.period_start || null, rangeEnd: period?.period_end || null };
+  }, [viewMode, effViewDate, period?.period_start, period?.period_end]);
+
+  const assignmentsQ = useQuery({
+    queryKey: ["sched-assignments", rangeStart, rangeEnd],
+    queryFn: () => getPeriodAssignments(rangeStart, rangeEnd),
+    enabled: !!rangeStart && !!rangeEnd,
+    placeholderData: keepPreviousData,
+  });
+
+  // Split-shift metadata (BUILD 1/2) — best-effort; empty until the additive
+  // migration lands, so the board never breaks. Merged onto assignment rows by id.
+  const splitMetaQ = useQuery({
+    queryKey: ["sched-split", rangeStart, rangeEnd],
+    queryFn: () => getPeriodSplitMeta(rangeStart, rangeEnd),
+    enabled: !!rangeStart && !!rangeEnd,
+    placeholderData: keepPreviousData,
+  });
+
+  // Which shifts already had a timesheet link issued (BUILD 5).
+  const tsLinksQ = useQuery({
+    queryKey: ["sched-tslinks", rangeStart, rangeEnd],
+    queryFn: () => getPeriodTimesheetLinks(rangeStart, rangeEnd),
+    enabled: !!rangeStart && !!rangeEnd,
+    placeholderData: keepPreviousData,
+  });
+
+  // Shifts whose hours were already captured. Pairs with tsLinksQ so the NO LINK
+  // ISSUED detector never flags a shift that has a timecard by some other route.
+  const timecardsQ = useQuery({
+    queryKey: ["sched-timecards", rangeStart, rangeEnd],
+    queryFn: () => getPeriodTimecardKeys(rangeStart, rangeEnd),
+    enabled: !!rangeStart && !!rangeEnd,
+    placeholderData: keepPreviousData,
+  });
+
+  // Assignment rows enriched with split metadata (split_group_id, is_pay_home).
+  const assignments = useMemo(() => {
+    const base = assignmentsQ.data || [];
+    const meta = splitMetaQ.data || [];
+    if (!meta.length) return base;
+    const byId = {};
+    meta.forEach((m) => { byId[m.id] = m; });
+    return base.map((a) => (byId[a.id]
+      ? { ...a, split_group_id: byId[a.id].split_group_id, is_pay_home: byId[a.id].is_pay_home }
+      : a));
+  }, [assignmentsQ.data, splitMetaQ.data]);
+
+  // Approved time off overlapping the visible window — drives the calendar PTO
+  // marker AND the warn-and-override guard on every create/move/paste/copy.
+  const approvedPtoQ = useQuery({
+    queryKey: ["sched-approved-pto", rangeStart, rangeEnd],
+    queryFn: () => fetchApprovedTimeOff(rangeStart, rangeEnd),
+    enabled: !!rangeStart && !!rangeEnd,
+    placeholderData: keepPreviousData,
+  });
+
+  const days = useMemo(() => buildDays(rangeStart, rangeEnd), [rangeStart, rangeEnd]);
+
+  const ptoRows = approvedPtoQ.data || [];
+  const ptoIndex = useMemo(() => buildPtoIndex(ptoRows), [ptoRows]);
+  const ptoDayKeys = useMemo(() => buildPtoDayKeySet(ptoRows, days), [ptoRows, days]);
+
+  // ── Warn-and-override plumbing ──────────────────────────────────────────────
+  // A promise-based confirmation: guards await requestPtoOverride(...) which
+  // opens PtoOverrideDialog and resolves with the typed reason (or null on
+  // cancel). One dialog instance serves single (drag/click) and bulk (paste)
+  // conflicts.
+  const [ptoRequest, setPtoRequest] = useState(null);
+  const ptoResolverRef = useRef(null);
+  const requestPtoOverride = (request) => new Promise((resolve) => {
+    ptoResolverRef.current = resolve;
+    setPtoRequest(request);
+  });
+  const resolvePto = (value) => {
+    const r = ptoResolverRef.current;
+    ptoResolverRef.current = null;
+    setPtoRequest(null);
+    if (r) r(value);
+  };
+  // Guard a single (staff, date) placement. Returns { proceed, note }: note
+  // carries the "PTO OVERRIDE: …" marker when the scheduler chooses to override.
+  const guardSinglePto = async (staffId, staffName, serviceDateISO) => {
+    if (!staffId) return { proceed: true, note: null };
+    const block = findPtoConflict(ptoIndex, staffId, serviceDateISO);
+    if (!block) return { proceed: true, note: null };
+    const reason = await requestPtoOverride({ mode: "single", name: staffName, block });
+    if (!reason) return { proceed: false, note: null };
+    return { proceed: true, note: ptoOverrideNote(reason) };
+  };
+
+  const { staffById = {}, homes = [], facById = {}, llcOptions = [] } = bootstrapQ.data || {};
+  // The LLC's own name for the caregiver document. Before the bootstrap resolves
+  // there is nothing to resolve against, so it degrades to the same "Timesheet"
+  // fallback the shared email renderer uses for a blank doc_noun.
+  const docNounForFacility = bootstrapQ.data?.docNounForFacility || (() => "Timesheet");
+  // Active staff only — feeds coverage/"available" detection.
+  const staffList = useMemo(
+    () => (bootstrapQ.data?.staff || []).filter((s) => s.status === "active"),
+    [bootstrapQ.data],
+  );
+  // Everyone schedulable — active first, inactive last (BUILD 7 keeps inactive in
+  // the drag list + pickers so they can still be scheduled, shown clearly in red).
+  const assignableStaff = useMemo(() => {
+    const all = bootstrapQ.data?.staff || [];
+    return [...all].sort((a, b) => {
+      const ai = a.status && a.status !== "active" ? 1 : 0;
+      const bi = b.status && b.status !== "active" ? 1 : 0;
+      if (ai !== bi) return ai - bi;
+      return String(a.name).localeCompare(String(b.name));
+    });
+  }, [bootstrapQ.data]);
+
+  // cellIndex: "facilityId|serviceDate" → assignment rows (already slot-sorted).
+  const cellIndex = useMemo(() => {
+    const idx = {};
+    assignments.forEach((row) => {
+      const k = `${row.facility_id}|${row.service_date}`;
+      (idx[k] || (idx[k] = [])).push(row);
+    });
+    return idx;
+  }, [assignments]);
+
+  // Manual break overrides in view (review filter): cell keys that carry ≥1
+  // pinned break, and the total count for the toolbar badge.
+  const manualBreak = useMemo(() => {
+    const keys = new Set();
+    let count = 0;
+    assignments.forEach((row) => {
+      if (!row.breaks_manual) return;
+      count += 1;
+      keys.add(`${row.facility_id}|${row.service_date}`);
+    });
+    return { keys, count };
+  }, [assignments]);
+
+  // Trainee-flagged shifts in the visible window: the cell keys carrying ≥1
+  // trainee row (for the "Trainee" board filter) and the total count for the
+  // filter chip. is_trainee is a visual/operational marker only — it never
+  // touches pay, rates, or coverage math.
+  const trainee = useMemo(() => {
+    const keys = new Set();
+    let count = 0;
+    assignments.forEach((row) => {
+      if (!row.is_trainee) return;
+      count += 1;
+      keys.add(`${row.facility_id}|${row.service_date}`);
+    });
+    return { keys, count };
+  }, [assignments]);
+
+  // ── Issue detection (BUILD 1) — the single source of truth for problems ─────
+  const detection = useMemo(
+    () =>
+      detectIssues({
+        assignments,
+        staffById,
+        facById,
+        homes,
+        days,
+        staffWithPayRate: payRateQ.data || null,
+        activeStaff: staffList,
+        // NO LINK ISSUED is opt-in: only run it once the link map has actually
+        // loaded, so a slow/failed read can never flag every shift on the board.
+        timesheetLinks: tsLinksQ.data || null,
+        timecardKeys: timecardsQ.data || null,
+      }),
+    [assignments, staffById, facById, homes, days, payRateQ.data, staffList, tsLinksQ.data, timecardsQ.data],
+  );
+  const cellIssues = detection.cellIssues;
+  const availableSet = useMemo(() => new Set(detection.availableStaffIds), [detection.availableStaffIds]);
+
+  // Per-issue-type counts for the colour-coded banner (one pill per type).
+  const issueCountsByType = useMemo(() => {
+    const c = {};
+    detection.issues.forEach((i) => { c[i.type] = (c[i.type] || 0) + 1; });
+    return c;
+  }, [detection.issues]);
+
+  // Per-caregiver day count across the visible range (BUILD 4 — overwork).
+  const dayCountByStaff = useMemo(() => {
+    const seen = {};
+    assignments.forEach((a) => {
+      if (!a.staff_id) return;
+      (seen[a.staff_id] || (seen[a.staff_id] = new Set())).add(a.service_date);
+    });
+    const out = {};
+    Object.keys(seen).forEach((id) => { out[id] = seen[id].size; });
+    return out;
+  }, [assignments]);
+
+  // Which staff occupy each home (for the caregiver search filter).
+  const staffByHome = useMemo(() => {
+    const m = {};
+    assignments.forEach((a) => {
+      if (a.staff_id) (m[a.facility_id] || (m[a.facility_id] = new Set())).add(a.staff_id);
+    });
+    return m;
+  }, [assignments]);
+
+  // Staff ids whose name/aka matches the search (highlighted across the board).
+  const matchedStaffIds = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return null;
+    const set = new Set();
+    Object.values(staffById).forEach((s) => {
+      const hay = `${s.name} ${(s.aka || []).join(" ")}`.toLowerCase();
+      if (hay.includes(q)) set.add(s.id);
+    });
+    return set;
+  }, [search, staffById]);
+
+  // Step 4 — same-LLC double-pay guard (finer than double-booking; feeds the
+  // cell dialog's warning of same-staff/same-LLC/same-day).
+  const { byDate: warnByDate } = useMemo(
+    () => computeDoublePayWarnings(assignments, facById),
+    [assignments, facById],
+  );
+
+  // Grid issue-filter predicate.
+  const gridFilterActive = !!boardFilter && boardFilter !== "available";
+  const matchCell = (ck) => {
+    // "Trainee" is not an issue — it filters to cells carrying a trainee shift.
+    if (boardFilter === "trainee") return trainee.keys.has(ck);
+    const entries = cellIssues.get(ck);
+    if (!entries) return false;
+    if (boardFilter === "uncovered") return entries.some((e) => e.type === "uncovered");
+    // "Issues only" = real problems: neither coverage gaps nor intentional splits.
+    if (boardFilter === "issues") return entries.some((e) => e.type !== "uncovered" && e.type !== "split_shift");
+    return entries.some((e) => e.type === boardFilter); // a specific issue type
+
+  };
+
+  // Combined cell predicate: the issue filter (when active) AND the manual-break
+  // review filter (when active). Drives both cell dimming and home filtering.
+  const anyGridFilter = gridFilterActive || manualOnly;
+  const matchCellCombined = (ck) => {
+    if (gridFilterActive && !matchCell(ck)) return false;
+    if (manualOnly && !manualBreak.keys.has(ck)) return false;
+    return true;
+  };
+
+  // Apply LLC / home / search / issue / manual-break filters to the grid rows.
+  const filteredHomes = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return homes.filter((h) => {
+      if (llcFilter !== "all" && h.llc_id !== llcFilter) return false;
+      if (homeFilter !== "all" && h.id !== homeFilter) return false;
+      if (q) {
+        const homeHit = `h${h.home_number} ${h.name} ${h.llc_label}`.toLowerCase().includes(q);
+        const staffHit = matchedStaffIds && staffByHome[h.id] && [...staffByHome[h.id]].some((id) => matchedStaffIds.has(id));
+        if (!homeHit && !staffHit) return false;
+      }
+      if (anyGridFilter) {
+        const anyMatch = days.some((d) => matchCellCombined(`${h.id}|${d.iso}`));
+        if (!anyMatch) return false;
+      }
+      return true;
+    });
+  }, [homes, llcFilter, homeFilter, search, matchedStaffIds, staffByHome, anyGridFilter, gridFilterActive, manualOnly, manualBreak, boardFilter, days, cellIssues, trainee]);
+
+  // Keep the focused cell inside the (possibly re-filtered) bounds.
+  useEffect(() => {
+    if (!focusedCell) return;
+    if (focusedCell.r >= filteredHomes.length || focusedCell.c >= days.length) setFocusedCell(null);
+  }, [filteredHomes.length, days.length, focusedCell]);
+
+  const loadError = bootstrapQ.error || periodQ.error || assignmentsQ.error;
+  if (loadError) console.error("[Scheduling] load error", loadError);
+
+  const refreshAssignments = () => {
+    qc.invalidateQueries({ queryKey: ["sched-assignments", rangeStart, rangeEnd] });
+    qc.invalidateQueries({ queryKey: ["sched-split", rangeStart, rangeEnd] });
+    qc.invalidateQueries({ queryKey: ["sched-tslinks", rangeStart, rangeEnd] });
+    qc.invalidateQueries({ queryKey: ["sched-timecards", rangeStart, rangeEnd] });
+  };
+
+  const assignmentsById = useMemo(() => {
+    const idx = {};
+    assignments.forEach((r) => { idx[r.id] = r; });
+    return idx;
+  }, [assignments]);
+
+  // Shifts carrying the NO LINK ISSUED flag, for the per-chip marker. Derived from
+  // `detection` rather than recomputed here so the chip, the summary tile, the
+  // "Issues only" filter and the Needs-attention panel can never disagree about
+  // which shifts are missing a link.
+  const noTimesheetIds = useMemo(
+    () => new Set(
+      detection.issues.filter((i) => i.type === "no_link_issued" && i.assignmentId).map((i) => i.assignmentId),
+    ),
+    [detection.issues],
+  );
+
+  const onChipClick = (row) => {
+    if (row.staff_id && staffById[row.staff_id]) setCaregiver(staffById[row.staff_id]);
+    else setCaregiver({ id: null, name: row.source_name || "Unassigned", role: "", aka: [] });
+  };
+
+  // Removing a shift is destructive and has no undo here, so it always goes
+  // through a confirmation naming the caregiver, home, and date. requestRemove
+  // only OPENS the confirm; performRemove (below) does the actual delete once
+  // the user confirms. Both the chip's × button and the keyboard Delete/Backspace
+  // shortcut funnel through requestRemove — neither deletes on its own.
+  const requestRemove = (row) => {
+    if (!caps.canManage || !row) return;
+    const home = filteredHomes.find((h) => h.id === row.facility_id);
+    let dateLabel = row.service_date || "";
+    try {
+      if (row.service_date) dateLabel = format(parseISO(row.service_date), "EEE, MMM d, yyyy");
+    } catch { /* fall back to the raw ISO date */ }
+    setRemoveTarget({
+      row,
+      caregiverName: (row.staff_id && staffById[row.staff_id]?.name) || row.source_name || "Unassigned",
+      homeLabel: home ? `H${home.home_number} ${home.name}` : "",
+      dateLabel,
+    });
+  };
+
+  const performRemove = async () => {
+    if (!removeTarget?.row) return;
+    setRemoving(true);
+    try {
+      await removeAssignmentGuarded(removeTarget.row);
+      toast({ title: "Removed from shift" });
+      setRemoveTarget(null);
+      await refreshAssignments();
+    } catch (err) {
+      console.error("[Scheduling] remove failed:", err);
+      const timecard = err?.code === "TIMECARD_EXISTS";
+      toast({
+        variant: "destructive",
+        title: timecard ? "Timesheet already submitted" : "Remove failed",
+        description: err?.message || err?.details || String(err),
+      });
+      setRemoveTarget(null);
+    } finally {
+      setRemoving(false);
+    }
+  };
+
+  // After an assignment is placed, work out whether it falls INSIDE the link
+  // window — now >= (shift_start - 15 hours) — and if so offer to issue the link
+  // immediately. Inside that window the scheduled run has already passed for this
+  // shift, so without this the caregiver silently receives nothing at all.
+  // The noun shown is the LLC's own (llc_sender.doc_noun); the word "timesheet"
+  // must never reach the scheduler or the caregiver unless that IS their noun.
+  const maybePromptTimesheet = (createdRow, home, day) => {
+    if (!createdRow?.staff_id) return;
+    // A brand-new row can't already have a link, so the window test is the whole
+    // decision here; the "no link exists" half of the rule is what the board's
+    // NO LINK ISSUED flag keeps checking afterwards.
+    if (!isInsideLinkWindow(createdRow.shift_start)) return;
+    const staff = staffById[createdRow.staff_id];
+    setTsPrompt({
+      assignmentId: createdRow.id,
+      staffName: staff?.name || createdRow.source_name || "",
+      firstName: staff?.first || "",
+      docNoun: docNounForFacility(createdRow.facility_id),
+      homeLabel: home ? `H${home.home_number} ${home.name}` : "",
+      whenLabel: day ? `${day.dow} ${day.label}` : "",
+    });
+  };
+
+  const onCellDrop = async (home, day, payload) => {
+    if (!caps.canManage || !payload) return;
+    const targetRows = cellIndex[`${home.id}|${day.iso}`] || [];
+    try {
+      if (payload.type === "assign") {
+        const staff = staffById[payload.staffId];
+        if (!staff) return;
+        const slot = nextFreeSlot(targetRows);
+        if (!slot) {
+          toast({ variant: "destructive", title: "Cell is full", description: `All ${MAX_SLOTS} slots are filled — free one first.` });
+          return;
+        }
+        const g = await guardSinglePto(staff.id, staff.name, day.iso);
+        if (!g.proceed) return; // scheduler backed out of overriding approved PTO
+        const created = await createAssignment({ facility_id: home.id, service_date: day.iso, slot, staff_id: staff.id, source_name: staff.name, note: g.note });
+        toast({ title: `Assigned ${staff.name}` });
+        await refreshAssignments();
+        maybePromptTimesheet(created, home, day);
+        return;
+      } else if (payload.type === "move") {
+        const row = assignmentsById[payload.id];
+        if (!row) return;
+        if (row.facility_id === home.id && row.service_date === day.iso) return;
+        const slot = nextFreeSlot(targetRows);
+        if (!slot) {
+          toast({ variant: "destructive", title: "Cell is full", description: `All ${MAX_SLOTS} slots are filled — free one first.` });
+          return;
+        }
+        const moveName = row.staff_id ? (staffById[row.staff_id]?.name || row.source_name || "Caregiver") : null;
+        const g = await guardSinglePto(row.staff_id, moveName, day.iso);
+        if (!g.proceed) return; // scheduler backed out of overriding approved PTO
+        await moveAssignment(row, { facility_id: home.id, service_date: day.iso, slot, note: g.note });
+        toast({ title: "Assignment moved" });
+      } else {
+        return;
+      }
+      await refreshAssignments();
+    } catch (err) {
+      console.error("[Scheduling] drop failed:", err);
+      const conflict = err?.code === "23505" || /duplicate key|unique/i.test(err?.message || "");
+      toast({
+        variant: "destructive",
+        title: conflict ? "Slot conflict" : "Move failed",
+        description: conflict ? "That slot is already taken for this home and day. Try again." : err?.message || err?.details || String(err),
+      });
+    }
+  };
+
+  // View-aware navigation: ±1 day, ±1 pay period, or ±1 month.
+  const goPrev = () => {
+    if (viewMode === "day") setViewDate(shiftISO(effViewDate, -1));
+    else if (viewMode === "month") setViewDate(shiftMonthISO(effViewDate, -1));
+    else if (period?.period_start) setAnchor(shiftISO(period.period_start, -1));
+  };
+  const goNext = () => {
+    if (viewMode === "day") setViewDate(shiftISO(effViewDate, 1));
+    else if (viewMode === "month") setViewDate(shiftMonthISO(effViewDate, 1));
+    else if (period?.period_end) setAnchor(shiftISO(period.period_end, 1));
+  };
+  const goToday = () => { setViewDate(null); setAnchor(null); };
+
+  const selectedRows = selectedCell ? cellIndex[`${selectedCell.home.id}|${selectedCell.day.iso}`] || [] : [];
+
+  // Open the split dialog for a caregiver's whole day (BUILD 1). Gathers every
+  // home they're on that date so the dialog can offer the two homes to link.
+  const homeLabelFor = (id) => {
+    const h = facById[id];
+    return h ? `H${h.home_number} ${h.name}` : id;
+  };
+  const openSplitForRow = (row) => {
+    if (!row?.staff_id) return;
+    const dayRows = assignments.filter((a) => a.staff_id === row.staff_id && a.service_date === row.service_date);
+    const staff = staffById[row.staff_id] || { id: row.staff_id, name: row.source_name || "Caregiver" };
+    const dayObj = days.find((d) => d.iso === row.service_date);
+    setSelectedCell(null); // close the cell dialog so the split dialog is unobstructed
+    setSplitCtx({
+      staff,
+      serviceDate: row.service_date,
+      dayLabel: dayObj ? `${dayObj.dow} ${dayObj.label}` : row.service_date,
+      dayRows,
+    });
+  };
+
+  // ── Summary tiles → board filter ────────────────────────────────────────────
+  const onPickTile = (kind) => {
+    if (kind === "available") {
+      setBoardFilter((prev) => (prev === "available" ? null : "available"));
+      setShowStaffRail(true);
+      return;
+    }
+    setBoardFilter((prev) => (prev === kind ? null : kind));
+  };
+
+  // ── Keyboard navigation + copy/paste (BUILD 4) ──────────────────────────────
+  const scrollToCell = (r, c) => {
+    const h = filteredHomes[r];
+    const d = days[c];
+    if (!h || !d) return;
+    const el = document.getElementById(cellDomId(h.id, d.iso));
+    if (el) el.scrollIntoView({ block: "nearest", inline: "nearest" });
+  };
+
+  const pasteInto = async (home, day) => {
+    if (!clipboard?.rows?.length) return;
+    // Bulk PTO guard: surface every caregiver in the paste set who is on
+    // approved time off THAT day BEFORE committing, and collect one override
+    // reason for all of them (never a silent skip).
+    const dateLabel = day.label ? `${day.dow} ${day.label}` : day.iso;
+    const conflictStaffIds = new Set();
+    const conflicts = [];
+    clipboard.rows.forEach((src) => {
+      if (!src.staff_id || conflictStaffIds.has(src.staff_id)) return;
+      const block = findPtoConflict(ptoIndex, src.staff_id, day.iso);
+      if (block) {
+        conflictStaffIds.add(src.staff_id);
+        conflicts.push({ name: staffById[src.staff_id]?.name || src.source_name || "Caregiver", dateLabel, reason: block.reason });
+      }
+    });
+    let overrideNote = null;
+    if (conflicts.length) {
+      const reason = await requestPtoOverride({ mode: "bulk", conflicts });
+      if (!reason) return; // scheduler cancelled the whole paste
+      overrideNote = ptoOverrideNote(reason);
+    }
+
+    const used = new Set((cellIndex[`${home.id}|${day.iso}`] || []).map((r) => r.slot));
+    let created = 0;
+    let skipped = 0;
+    for (const src of clipboard.rows) {
+      let slot = 0;
+      for (let s = 1; s <= MAX_SLOTS; s++) if (!used.has(s)) { slot = s; break; }
+      if (!slot) { skipped++; continue; }
+      const isConflict = src.staff_id && conflictStaffIds.has(src.staff_id);
+      try {
+        await createAssignment({ facility_id: home.id, service_date: day.iso, slot, staff_id: src.staff_id || null, source_name: src.source_name || null, note: isConflict ? overrideNote : undefined });
+        used.add(slot);
+        created++;
+      } catch {
+        skipped++;
+      }
+    }
+    if (created) await refreshAssignments();
+    toast({ title: `Pasted ${created} assignment${created === 1 ? "" : "s"}${skipped ? `, ${skipped} skipped` : ""}` });
+  };
+
+  const onGridKeyDown = async (e) => {
+    if (!filteredHomes.length || !days.length) return;
+    const tag = e.target.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || e.target.isContentEditable) return;
+    const fc = focusedCell || { r: 0, c: 0 };
+    const move = (dr, dc) => {
+      e.preventDefault();
+      const nr = Math.max(0, Math.min(filteredHomes.length - 1, fc.r + dr));
+      const nc = Math.max(0, Math.min(days.length - 1, fc.c + dc));
+      setFocusedCell({ r: nr, c: nc });
+      scrollToCell(nr, nc);
+    };
+    if (e.key === "ArrowUp") return move(-1, 0);
+    if (e.key === "ArrowDown") return move(1, 0);
+    if (e.key === "ArrowLeft") return move(0, -1);
+    if (e.key === "ArrowRight") return move(0, 1);
+    const home = filteredHomes[fc.r];
+    const day = days[fc.c];
+    if (!home || !day) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      setFocusedCell(fc);
+      setSelectedCell({ home, day });
+      return;
+    }
+    if ((e.key === "Delete" || e.key === "Backspace") && caps.canManage) {
+      e.preventDefault();
+      const rows = cellIndex[`${home.id}|${day.iso}`] || [];
+      const target = rows.find((r) => !r.locked);
+      if (target) requestRemove(target); // opens the confirm — never deletes outright
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && (e.key === "c" || e.key === "C")) {
+      e.preventDefault();
+      const rows = cellIndex[`${home.id}|${day.iso}`] || [];
+      if (rows.length) {
+        setClipboard({ rows: rows.map((r) => ({ staff_id: r.staff_id, source_name: r.source_name })) });
+        setCopiedCellKey(`${home.id}|${day.iso}`);
+        toast({ title: `Copied ${rows.length} assignment${rows.length === 1 ? "" : "s"}` });
+      }
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && (e.key === "v" || e.key === "V") && caps.canManage) {
+      e.preventDefault();
+      await pasteInto(home, day);
+    }
+  };
+
+  const scrollCellIntoView = (ck) => {
+    const sep = ck.lastIndexOf("|");
+    const el = document.getElementById(cellDomId(ck.slice(0, sep), ck.slice(sep + 1)));
+    if (el) el.scrollIntoView({ block: "center", inline: "center" });
+  };
+
+  // ── Jump from the Needs-attention panel to the offending cell ───────────────
+  const onJumpToIssue = (issue) => {
+    // A double-booking is TWO cells. Jumping to one is useless — reveal both:
+    // narrow the board to just this caregiver (the search already collapses to
+    // the involved homes) and highlight both conflicting cells so the clash is
+    // visible side by side without hunting.
+    if (issue?.type === "double_booked" && Array.isArray(issue.cells) && issue.cells.length > 1) {
+      setBoardFilter(null); // drop any issue-type filter so BOTH homes stay visible
+      setLlcFilter("all");
+      setHomeFilter("all");
+      setSearch(staffById[issue.staffId]?.name || issue.title || "");
+      setFocusedCell(null);
+      setConflictCells(new Set(issue.cells));
+      setTimeout(() => scrollCellIntoView(issue.cells[0]), 60);
+      return;
+    }
+
+    // Single-cell issues: keep the existing jump-to-cell behaviour.
+    setConflictCells(null);
+    const ck = issue?.jumpCell;
+    if (!ck) return;
+    const sep = ck.lastIndexOf("|");
+    const fid = ck.slice(0, sep);
+    const iso = ck.slice(sep + 1);
+    const r = filteredHomes.findIndex((h) => h.id === fid);
+    const c = days.findIndex((d) => d.iso === iso);
+    if (r >= 0 && c >= 0) {
+      setFocusedCell({ r, c });
+      setTimeout(() => scrollCellIntoView(ck), 0);
+      gridWrapRef.current?.focus();
+      return;
+    }
+    // The home is filtered out — clear filters, then land on it by DOM id.
+    setBoardFilter(null);
+    setLlcFilter("all");
+    setHomeFilter("all");
+    setSearch("");
+    setTimeout(() => scrollCellIntoView(ck), 60);
+  };
+
+  // Step 7 — export the (filtered) grid for the visible range to CSV.
+  const exportGridCsv = () => {
+    if (!rangeStart) return;
+    const headers = [
+      "Home", "Home #", "LLC", "Date", "Slot", "Staff", "Source Name", "Status",
+      "Confirmed", "Confirmed By", "Locked", "Note", "Lead Note",
+      "Break1 Start", "Break1 End", "Break2 Start", "Break2 End",
+    ];
+    const rows = [];
+    filteredHomes.forEach((h) => {
+      days.forEach((d) => {
+        (cellIndex[`${h.id}|${d.iso}`] || []).forEach((r) => {
+          const staff = r.staff_id ? staffById[r.staff_id] : null;
+          rows.push([
+            h.name, h.home_number, h.llc_label, d.iso, r.slot,
+            staff ? staff.name : r.source_name || "", r.source_name || "", r.status || "",
+            r.confirmed_at ? "Yes" : "No", r.confirmed_by || "", r.locked ? "Yes" : "No",
+            r.note || "", r.lead_note || "",
+            r.break_1_start || "", r.break_1_end || "", r.break_2_start || "", r.break_2_end || "",
+          ]);
+        });
+      });
+    });
+    exportCSV({ filename: `schedule_${rangeStart}_to_${rangeEnd}`, headers, rows });
+  };
+
+  // Staff shown in the rail: everyone active, or only the unscheduled ("available")
+  // when the Available tile is active.
+  const staffRailList = useMemo(
+    () => (boardFilter === "available" ? staffList.filter((s) => availableSet.has(s.id)) : assignableStaff),
+    [boardFilter, staffList, assignableStaff, availableSet],
+  );
+
+  const rangeLabel = rangeStart && rangeEnd
+    ? `${format(parseISO(rangeStart), "MMM d")} – ${format(parseISO(rangeEnd), "MMM d")}`
+    : "—";
+
+  return (
+    <div className="p-4 md:p-6 space-y-4">
+      <PageHeader title="Scheduling" description="Coverage grid, issue detection, shift confirmation, and breaks." />
+
+      {/* View switcher (BUILD 8) — Day (fix one date), the 14-day pay period, or Month. */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex rounded-md border border-border p-0.5">
+          {[
+            { key: "day", label: "Day", icon: CalendarDays },
+            { key: "period", label: "Pay period", icon: CalendarRange },
+            { key: "month", label: "Month", icon: Calendar },
+          ].map((v) => (
+            <button
+              key={v.key}
+              type="button"
+              onClick={() => setViewMode(v.key)}
+              aria-pressed={viewMode === v.key}
+              className={[
+                "inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-sm font-medium transition-colors",
+                viewMode === v.key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-accent",
+              ].join(" ")}
+            >
+              <v.icon className="h-4 w-4" /> {v.label}
+            </button>
+          ))}
+        </div>
+        {viewMode !== "period" && (
+          <div className="flex items-center gap-1.5">
+            <Button variant="outline" size="sm" onClick={goPrev} aria-label="Previous">
+              <ChevronLeft className="h-4 w-4" />
+            </Button>
+            <div className="min-w-[190px] text-center text-sm font-medium">
+              {rangeStart
+                ? viewMode === "day"
+                  ? format(parseISO(rangeStart), "EEEE, MMM d, yyyy")
+                  : format(parseISO(rangeStart), "MMMM yyyy")
+                : "—"}
+            </div>
+            <Button variant="outline" size="sm" onClick={goNext} aria-label="Next">
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+            <Button variant="ghost" size="sm" onClick={goToday}>Today</Button>
+          </div>
+        )}
+      </div>
+
+      {viewMode === "period" && (
+        <PayPeriodHeader
+          payPeriod={period}
+          loading={periodQ.isFetching}
+          onPrev={goPrev}
+          onNext={goNext}
+          onCurrentPeriod={() => setAnchor(null)}
+          onLastPeriod={() => setAnchor(shiftISO(todayISO, -14))}
+        />
+      )}
+
+      {loadError && (
+        <div className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-800">
+          Failed to load scheduling data: {loadError.message || String(loadError)}
+        </div>
+      )}
+
+      {/* BUILD 2 — summary tiles across the top. */}
+      <SummaryTiles summary={detection.summary} filter={boardFilter} onPick={onPickTile} />
+
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Select value={llcFilter} onValueChange={setLlcFilter}>
+            <SelectTrigger className="w-[200px]"><SelectValue placeholder="All LLCs" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All LLCs</SelectItem>
+              {llcOptions.map((o) => (<SelectItem key={o.llc_id} value={o.llc_id}>{o.label}</SelectItem>))}
+            </SelectContent>
+          </Select>
+
+          <Select value={homeFilter} onValueChange={setHomeFilter}>
+            <SelectTrigger className="w-[200px]"><SelectValue placeholder="All homes" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All homes</SelectItem>
+              {homes.map((h) => (<SelectItem key={h.id} value={h.id}>H{h.home_number} — {h.name}</SelectItem>))}
+            </SelectContent>
+          </Select>
+
+          <Input
+            placeholder="Search homes or caregivers…"
+            value={search}
+            onChange={(e) => { setSearch(e.target.value); setConflictCells(null); }}
+            className="w-[220px]"
+          />
+
+          <Button
+            variant={boardFilter === "issues" ? "secondary" : "outline"}
+            size="sm"
+            onClick={() => setBoardFilter((prev) => (prev === "issues" ? null : "issues"))}
+          >
+            <Filter className="mr-2 h-4 w-4" /> Issues only
+          </Button>
+
+          <div className="ml-auto flex items-center gap-2">
+            <Button
+              variant={showAttention ? "secondary" : "outline"}
+              size="sm"
+              onClick={() => setShowAttention((v) => !v)}
+            >
+              <ListChecks className="mr-2 h-4 w-4" /> Needs attention
+              {detection.issues.length > 0 && (
+                <span className="ml-1.5 rounded bg-red-100 px-1.5 py-0.5 text-xs font-medium text-red-700 tabular-nums">
+                  {detection.issues.length}
+                </span>
+              )}
+            </Button>
+            {caps.canManage && (
+              <>
+                <Button variant="outline" size="sm" onClick={() => setCopyOpen(true)} disabled={!period}>
+                  <CopyPlus className="mr-2 h-4 w-4" /> Copy last week
+                </Button>
+                <Button variant={showStaffRail ? "secondary" : "outline"} size="sm" onClick={() => setShowStaffRail((v) => !v)}>
+                  <Users className="mr-2 h-4 w-4" /> Staff
+                </Button>
+              </>
+            )}
+            <Button
+              variant={manualOnly ? "secondary" : "outline"}
+              size="sm"
+              onClick={() => setManualOnly((v) => !v)}
+              title="Show only home-days with a hand-set (manual) break override"
+            >
+              <Pin className="mr-2 h-4 w-4" /> Manual breaks{manualBreak.count ? ` (${manualBreak.count})` : ""}
+            </Button>
+            <Button variant="outline" size="sm" onClick={exportGridCsv} disabled={!rangeStart}>
+              <Download className="mr-2 h-4 w-4" /> Export CSV
+            </Button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+          <span>
+            {filteredHomes.length} home{filteredHomes.length === 1 ? "" : "s"} · {days.length} day{days.length === 1 ? "" : "s"} · {rangeLabel}
+            {viewMode === "period" ? " (pay period)" : viewMode === "month" ? " (month)" : ""}
+          </span>
+          {boardFilter && boardFilter !== "available" && (
+            <button type="button" onClick={() => setBoardFilter(null)} className="rounded bg-accent px-2 py-0.5 font-medium text-foreground hover:bg-accent/70">
+              Filter: {boardFilter === "issues" ? "Issues" : boardFilter === "uncovered" ? "Uncovered" : boardFilter === "trainee" ? "Trainee" : ISSUE_TYPES[boardFilter]?.label || boardFilter} · clear ✕
+            </button>
+          )}
+          {caps.canManage ? (
+            <span>Click a name for details · click a cell to assign · drag to move · arrows navigate · Enter opens · Del removes · Ctrl/⌘+C/V copies a cell.</span>
+          ) : (
+            <span>Read-only view. Click a name for details.</span>
+          )}
+        </div>
+
+        {/* Colour-coded issue banner — problem counts as clickable pills. */}
+        <IssueBanner
+          counts={issueCountsByType}
+          activeType={boardFilter && ISSUE_TYPES[boardFilter] ? boardFilter : null}
+          onFilterType={(t) => setBoardFilter((prev) => (prev === t ? null : t))}
+          trainee={{
+            count: trainee.count,
+            active: boardFilter === "trainee",
+            onToggle: () => setBoardFilter((prev) => (prev === "trainee" ? null : "trainee")),
+          }}
+        />
+
+        <div className="flex items-start gap-3">
+          {caps.canManage && showStaffRail && (
+            <AvailableStaffPanel
+              staffList={staffRailList}
+              onClose={() => setShowStaffRail(false)}
+              onSelect={setCaregiver}
+            />
+          )}
+          <div
+            className="min-w-0 flex-1 outline-none"
+            ref={gridWrapRef}
+            tabIndex={0}
+            role="grid"
+            aria-label="Schedule grid"
+            onKeyDown={onGridKeyDown}
+          >
+            <ScheduleGrid
+              days={days}
+              homes={filteredHomes}
+              cellIndex={cellIndex}
+              staffById={staffById}
+              cellIssues={cellIssues}
+              loading={assignmentsQ.isLoading}
+              canManage={caps.canManage}
+              todayISO={todayISO}
+              focusedCell={focusedCell}
+              onFocusCell={(r, c) => setFocusedCell({ r, c })}
+              matchCell={matchCellCombined}
+              filterActive={anyGridFilter}
+              highlightStaffIds={matchedStaffIds}
+              dayCountByStaff={dayCountByStaff}
+              copiedCellKey={copiedCellKey}
+              conflictCellKeys={conflictCells}
+              noTimesheetIds={noTimesheetIds}
+              ptoStaffDates={ptoDayKeys}
+              onCellClick={(home, day) => setSelectedCell({ home, day })}
+              onChipClick={onChipClick}
+              onChipRemove={requestRemove}
+              onCellDrop={onCellDrop}
+              emptyMessage={
+                manualOnly && manualBreak.count === 0
+                  ? "No manual break overrides in this range."
+                  : "No homes match the current filter."
+              }
+            />
+          </div>
+          {showAttention && (
+            <NeedsAttentionPanel
+              issues={detection.issues}
+              onJump={onJumpToIssue}
+              onClose={() => setShowAttention(false)}
+              activeType={boardFilter && ISSUE_TYPES[boardFilter] ? boardFilter : null}
+              onFilterType={(t) => setBoardFilter(t)}
+            />
+          )}
+        </div>
+      </div>
+
+      <RemoveShiftConfirmDialog
+        open={!!removeTarget}
+        onOpenChange={(o) => !o && setRemoveTarget(null)}
+        caregiverName={removeTarget?.caregiverName}
+        homeLabel={removeTarget?.homeLabel}
+        dateLabel={removeTarget?.dateLabel}
+        onConfirm={performRemove}
+        busy={removing}
+      />
+
+      <CellActionsDialog
+        open={!!selectedCell}
+        onOpenChange={(o) => !o && setSelectedCell(null)}
+        home={selectedCell?.home}
+        day={selectedCell?.day}
+        rows={selectedRows}
+        staffList={assignableStaff}
+        staffById={staffById}
+        caps={caps}
+        periodEnd={period?.period_end}
+        userEmail={user?.email}
+        userId={user?.id}
+        warnedStaffIds={selectedCell ? warnByDate[selectedCell.day.iso] : undefined}
+        ptoIndex={ptoIndex}
+        requestPtoOverride={requestPtoOverride}
+        onChanged={refreshAssignments}
+        onMarkSplit={openSplitForRow}
+        onCreated={(created) => selectedCell && maybePromptTimesheet(created, selectedCell.home, selectedCell.day)}
+      />
+
+      <CopyLastWeekDialog
+        open={copyOpen}
+        onOpenChange={setCopyOpen}
+        period={period}
+        homes={homes}
+        llcOptions={llcOptions}
+        staffById={staffById}
+        caps={caps}
+        onDone={refreshAssignments}
+      />
+
+      <CaregiverDetailPanel
+        open={!!caregiver}
+        onOpenChange={(o) => !o && setCaregiver(null)}
+        staff={caregiver}
+        assignments={assignments}
+        facById={facById}
+      />
+
+      {/* Split shift (BUILD 1 + 4) */}
+      <SplitShiftDialog
+        open={!!splitCtx}
+        onOpenChange={(o) => !o && setSplitCtx(null)}
+        staff={splitCtx?.staff}
+        serviceDate={splitCtx?.serviceDate}
+        dayLabel={splitCtx?.dayLabel}
+        dayRows={splitCtx?.dayRows || []}
+        homeLabelFor={homeLabelFor}
+        onSaved={refreshAssignments}
+      />
+
+      {/* Same-day timesheet prompt (BUILD 5) */}
+      <SameDayTimesheetPrompt
+        open={!!tsPrompt}
+        onOpenChange={(o) => !o && setTsPrompt(null)}
+        info={tsPrompt}
+        onDone={refreshAssignments}
+      />
+
+      {/* Approved-PTO warn-and-override (single + bulk) */}
+      <PtoOverrideDialog
+        request={ptoRequest}
+        onConfirm={(reason) => resolvePto(reason)}
+        onCancel={() => resolvePto(null)}
+      />
+    </div>
+  );
+}

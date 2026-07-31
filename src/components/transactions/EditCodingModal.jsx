@@ -13,12 +13,19 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
-import { byResidentName } from "@/lib/codingSort";
+import { byResidentName, byStaffName, byFacilityOrder, facilityOptionsForTransaction } from "@/lib/codingSort";
+import VendorCombobox from "@/components/finance/VendorCombobox";
 import { isGiftCard1099Category, giftCardRowMissingWorker, allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
+
+// Optional UUID columns (facility_id, expense_category_id, resident_id,
+// staff_id) reject "" — Postgres raises "invalid input syntax for type uuid".
+// Unselected / "None" pickers hold "" or null; normalize both to a real NULL
+// before the row hits Supabase.
+const toUuidOrNull = (v) => (v == null || String(v).trim() === "" ? null : v);
 
 function NotesDialog({ isOpen, notes, onClose, onSave }) {
   const [value, setValue] = useState(notes || "");
@@ -44,11 +51,9 @@ function AllocationRow({ alloc, categories, facilities, residents, staff, onChan
   const selectedCategory = categories.find(c => c.id === alloc.expense_category_id);
   const needsWorker = isGiftCard1099Category(selectedCategory);
   const workerMissing = giftCardRowMissingWorker(categories, alloc);
-  const sortedFacilities = [...facilities].sort((a, b) => a.name.localeCompare(b.name));
+  const sortedFacilities = [...facilities].sort(byFacilityOrder);
   const sortedResidents = [...residents].sort(byResidentName);
-  const sortedStaff = [...staff].filter(s => s.status === "active").sort((a, b) =>
-    (a.full_name || `${a.first_name} ${a.last_name}`).localeCompare(b.full_name || `${b.first_name} ${b.last_name}`)
-  );
+  const sortedStaff = [...staff].filter(s => s.status === "active").sort(byStaffName);
   // expense_category is GLOBAL (column is `active`, not `status`); the fetch
   // already returns active rows ordered by code. Dedupe + keep numeric order.
   const dedupedCategories = useMemo(() => {
@@ -167,8 +172,20 @@ export default function EditCodingModal({ transaction, categories, facilities, r
   const fileRef = useRef(null);
 
   const [vendorName, setVendorName] = useState(transaction.vendor_name || "");
+  const [payeeVendorId, setPayeeVendorId] = useState(transaction.payee_vendor_id || null);
   const [receiptUrl, setReceiptUrl] = useState(transaction.receipt_url || "");
   const [uploadingReceipt, setUploadingReceipt] = useState(false);
+
+  // Scope the Facility picker to the transaction's LLC (single-LLC list, or the
+  // full list as a safety fallback when llc_id is blank). autoFacilityId holds
+  // the sole facility's id when this LLC has exactly one. Existing allocations
+  // keep their already-coded facility (same-LLC by construction); auto-select
+  // only supplies the default for brand-new rows.
+  const { options: facilityOptions, autoFacilityId } = useMemo(
+    () => facilityOptionsForTransaction(facilities, transaction),
+    [facilities, transaction]
+  );
+  const newRowFacilityId = autoFacilityId || transaction.facility_id || "";
 
   // Pre-populate allocations from existing data
   const [allocations, setAllocations] = useState(() =>
@@ -182,7 +199,7 @@ export default function EditCodingModal({ transaction, categories, facilities, r
           amount: a.amount || 0,
           notes: a.notes || "",
         }))
-      : [{ facility_id: transaction.facility_id || "", expense_category_id: "", resident_id: null, staff_id: null, amount: Math.abs(transaction.amount || 0), notes: "" }]
+      : [{ facility_id: newRowFacilityId, expense_category_id: "", resident_id: null, staff_id: null, amount: Math.abs(transaction.amount || 0), notes: "" }]
   );
 
   const txAmount = Math.abs(transaction.amount || 0);
@@ -215,6 +232,7 @@ export default function EditCodingModal({ transaction, categories, facilities, r
       // Sync vendor + receipt. Status is the function's job (cross-LLC + sum guards).
       await base44.entities.BankTransaction.update(transaction.id, {
         vendor_name: vendorName,
+        payee_vendor_id: payeeVendorId || null,
         receipt_url: receiptUrl || null,
       });
 
@@ -222,7 +240,15 @@ export default function EditCodingModal({ transaction, categories, facilities, r
       await Promise.all(existingAllocations.map(a => base44.entities.TransactionAllocation.delete(a.id)));
       for (const alloc of allocations) {
         const { _existingId, ...data } = alloc;
-        await base44.entities.TransactionAllocation.create({ ...data, bank_transaction_id: transaction.id });
+        await base44.entities.TransactionAllocation.create({
+          ...data,
+          // Coerce any unselected/"None" optional UUID to NULL, never "".
+          facility_id: toUuidOrNull(data.facility_id),
+          expense_category_id: toUuidOrNull(data.expense_category_id),
+          resident_id: toUuidOrNull(data.resident_id),
+          staff_id: toUuidOrNull(data.staff_id),
+          bank_transaction_id: transaction.id,
+        });
       }
 
       // Server validates sum + cross-LLC, then flips status='coded'.
@@ -267,8 +293,18 @@ export default function EditCodingModal({ transaction, categories, facilities, r
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <Label className="text-xs mb-1 block">Vendor Name</Label>
-              <Input className="h-8 text-sm" value={vendorName} onChange={e => setVendorName(e.target.value)} placeholder="e.g. Costco, PG&E" />
+              <Label className="text-xs mb-1 block">Vendor</Label>
+              <VendorCombobox
+                vendorId={payeeVendorId}
+                vendorName={vendorName}
+                onSelect={({ payee_vendor_id, vendor_name }) => {
+                  setPayeeVendorId(payee_vendor_id);
+                  setVendorName(vendor_name);
+                }}
+                hideContractors
+                buttonClassName="h-8"
+                placeholder="Search or add a vendor…"
+              />
             </div>
             <div>
               <Label className="text-xs mb-1 block">Receipt</Label>
@@ -299,7 +335,7 @@ export default function EditCodingModal({ transaction, categories, facilities, r
             <div className="flex items-center justify-between mb-2">
               <Label className="text-xs font-semibold">Allocations</Label>
               <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() =>
-                setAllocations(a => [...a, { facility_id: transaction.facility_id || "", expense_category_id: "", resident_id: null, staff_id: null, amount: remaining > 0 ? remaining : 0, notes: "" }])
+                setAllocations(a => [...a, { facility_id: newRowFacilityId, expense_category_id: "", resident_id: null, staff_id: null, amount: remaining > 0 ? remaining : 0, notes: "" }])
               }>
                 <Plus className="w-3 h-3" />Add Row
               </Button>
@@ -310,7 +346,7 @@ export default function EditCodingModal({ transaction, categories, facilities, r
                   key={i}
                   alloc={a}
                   categories={categories}
-                  facilities={facilities}
+                  facilities={facilityOptions}
                   residents={residents}
                   staff={staff}
                   onChange={updated => setAllocations(prev => prev.map((x, j) => j === i ? updated : x))}

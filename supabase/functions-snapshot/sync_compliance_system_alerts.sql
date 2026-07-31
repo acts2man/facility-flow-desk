@@ -13,7 +13,7 @@ begin
                                    from public.lic602_record where expiration_date is not null
                                    order by resident_id, expiration_date desc) l
                     where 'lic602_expiry_'||l.resident_id = sa.context_key
-                      and (l.expiration_date - current_date) <= 30);
+                      and (l.expiration_date - (now() at time zone 'America/Los_Angeles')::date) <= 30);
   get diagnostics n = row_count; res_count := res_count + n;
 
   update public.system_alert sa
@@ -32,7 +32,7 @@ begin
         from (select distinct on (resident_id) id, resident_id, expiration_date from public.lic602_record
               where expiration_date is not null order by resident_id, expiration_date desc) rec
         join public.resident res on res.id::text = rec.resident_id
-        cross join lateral (select (rec.expiration_date - current_date) days) d
+        cross join lateral (select (rec.expiration_date - (now() at time zone 'America/Los_Angeles')::date) days) d
         where d.days <= 30) s
   where sa.context_key = s.ckey and sa.alert_domain='compliance' and sa.resolved_at is null;
   get diagnostics n = row_count; upd_count := upd_count + n;
@@ -57,7 +57,7 @@ begin
         from (select distinct on (resident_id) id, resident_id, expiration_date from public.lic602_record
               where expiration_date is not null order by resident_id, expiration_date desc) rec
         join public.resident res on res.id::text = rec.resident_id
-        cross join lateral (select (rec.expiration_date - current_date) days) d
+        cross join lateral (select (rec.expiration_date - (now() at time zone 'America/Los_Angeles')::date) days) d
         where d.days <= 30) s
   where not exists (select 1 from public.system_alert sa
                     where sa.context_key = s.ckey and sa.alert_domain='compliance' and sa.resolved_at is null);
@@ -72,7 +72,7 @@ begin
                                    from public.lic603_record where expiration_date is not null
                                    order by resident_id, expiration_date desc) l
                     where 'lic603_expiry_'||l.resident_id = sa.context_key
-                      and (l.expiration_date - current_date) <= 30);
+                      and (l.expiration_date - (now() at time zone 'America/Los_Angeles')::date) <= 30);
   get diagnostics n = row_count; res_count := res_count + n;
 
   update public.system_alert sa
@@ -91,7 +91,7 @@ begin
         from (select distinct on (resident_id) id, resident_id, expiration_date from public.lic603_record
               where expiration_date is not null order by resident_id, expiration_date desc) rec
         join public.resident res on res.id::text = rec.resident_id
-        cross join lateral (select (rec.expiration_date - current_date) days) d
+        cross join lateral (select (rec.expiration_date - (now() at time zone 'America/Los_Angeles')::date) days) d
         where d.days <= 30) s
   where sa.context_key = s.ckey and sa.alert_domain='compliance' and sa.resolved_at is null;
   get diagnostics n = row_count; upd_count := upd_count + n;
@@ -116,7 +116,7 @@ begin
         from (select distinct on (resident_id) id, resident_id, expiration_date from public.lic603_record
               where expiration_date is not null order by resident_id, expiration_date desc) rec
         join public.resident res on res.id::text = rec.resident_id
-        cross join lateral (select (rec.expiration_date - current_date) days) d
+        cross join lateral (select (rec.expiration_date - (now() at time zone 'America/Los_Angeles')::date) days) d
         where d.days <= 30) s
   where not exists (select 1 from public.system_alert sa
                     where sa.context_key = s.ckey and sa.alert_domain='compliance' and sa.resolved_at is null);
@@ -131,7 +131,7 @@ begin
                                    from public.lic625_record where expiration_date is not null
                                    order by resident_id, expiration_date desc) l
                     where 'lic625_expiry_'||l.resident_id = sa.context_key
-                      and (l.expiration_date - current_date) <= 30);
+                      and (l.expiration_date - (now() at time zone 'America/Los_Angeles')::date) <= 30);
   get diagnostics n = row_count; res_count := res_count + n;
 
   update public.system_alert sa
@@ -150,7 +150,7 @@ begin
         from (select distinct on (resident_id) id, resident_id, expiration_date from public.lic625_record
               where expiration_date is not null order by resident_id, expiration_date desc) rec
         join public.resident res on res.id::text = rec.resident_id
-        cross join lateral (select (rec.expiration_date - current_date) days) d
+        cross join lateral (select (rec.expiration_date - (now() at time zone 'America/Los_Angeles')::date) days) d
         where d.days <= 30) s
   where sa.context_key = s.ckey and sa.alert_domain='compliance' and sa.resolved_at is null;
   get diagnostics n = row_count; upd_count := upd_count + n;
@@ -175,7 +175,7 @@ begin
         from (select distinct on (resident_id) id, resident_id, expiration_date from public.lic625_record
               where expiration_date is not null order by resident_id, expiration_date desc) rec
         join public.resident res on res.id::text = rec.resident_id
-        cross join lateral (select (rec.expiration_date - current_date) days) d
+        cross join lateral (select (rec.expiration_date - (now() at time zone 'America/Los_Angeles')::date) days) d
         where d.days <= 30) s
   where not exists (select 1 from public.system_alert sa
                     where sa.context_key = s.ckey and sa.alert_domain='compliance' and sa.resolved_at is null);

@@ -11,6 +11,8 @@ import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
 import { filterThreadsByAccess } from "@/lib/threadAccess";
 import { Phone, Mail, MessageSquare, ExternalLink, DollarSign, AlertTriangle, Pencil, CheckCircle2 } from "lucide-react";
+import { agingBucketBadgeClass, agingBucketLabel, isCurrentBucket } from "@/lib/collectionsAging";
+import { useCollectionCaseInvoices, distinctPayerNames } from "@/hooks/useCollectionCaseInvoices";
 import CollectionEffortTimeline from "./CollectionEffortTimeline";
 import CollectionCaseInvoiceList from "./CollectionCaseInvoiceList";
 import CollectionCasePTPList from "./CollectionCasePTPList";
@@ -94,6 +96,15 @@ export default function CollectionCaseDetail({ collectionCase, resident }) {
     return billingContacts.filter(c => contactIds.has(c.id));
   }, [residentProfiles, billingContacts]);
 
+  // Every payer actually involved in the case. collectionCase.payer_name is only
+  // the OLDEST OVERDUE invoice's payer — a per-resident case routinely spans
+  // several payers (e.g. a Private Pay portion plus a Kaiser invoice), so the
+  // stored field alone hides payers from the operator. This reads the same
+  // React Query cache entry the Invoices tab already populates at scope
+  // 'in_collections', so it costs no additional request.
+  const { data: inCollectionsRows = [] } = useCollectionCaseInvoices(collectionCase.id, "in_collections");
+  const casePayers = useMemo(() => distinctPayerNames(inCollectionsRows), [inCollectionsRows]);
+
   // Header metrics
   const lastContactLabel = useMemo(() => {
     if (!collectionCase.last_attempt_date) return "Never contacted";
@@ -135,18 +146,31 @@ export default function CollectionCaseDetail({ collectionCase, resident }) {
                 </Badge>
               )}
               {collectionCase.aging_bucket && (
-                <Badge variant="outline" className="text-xs bg-orange-50 text-orange-700 border-orange-200">
-                  {collectionCase.aging_bucket}
+                <Badge variant="outline" className={`text-xs ${agingBucketBadgeClass(collectionCase.aging_bucket)}`}>
+                  {agingBucketLabel(collectionCase.aging_bucket)}
                 </Badge>
               )}
             </div>
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground mt-1.5">
-              <span><strong className="text-foreground font-semibold">${(collectionCase.balance_due || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</strong> balance</span>
+              <span>
+                <strong className="text-foreground font-semibold">${(collectionCase.balance_due || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</strong>
+                {isCurrentBucket(collectionCase.aging_bucket) ? " balance (not yet due)" : " balance"}
+              </span>
               <span>Last contact: <strong className="text-foreground">{lastContactLabel}</strong></span>
               <span>Next follow-up: <strong className="text-foreground">{followUpLabel}</strong></span>
               {collectionCase.attempt_count > 0 && <span>{collectionCase.attempt_count} attempt{collectionCase.attempt_count === 1 ? "" : "s"}</span>}
-              {collectionCase.payer_name && <span>Payer: {collectionCase.payer_name}</span>}
+              {collectionCase.payer_name && <span>Oldest overdue payer: {collectionCase.payer_name}</span>}
             </div>
+            {casePayers.length > 1 && (
+              <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                <span className="text-xs text-muted-foreground">Payers in this case:</span>
+                {casePayers.map(name => (
+                  <Badge key={name} variant="outline" className="text-[10px] bg-slate-100 text-slate-600 border-slate-200">
+                    {name}
+                  </Badge>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
@@ -183,7 +207,10 @@ export default function CollectionCaseDetail({ collectionCase, resident }) {
           </TabsList>
 
           <TabsContent value="invoices" className="mt-4">
-            <CollectionCaseInvoiceList residentId={collectionCase.resident_id} />
+            <CollectionCaseInvoiceList
+              caseId={collectionCase.id}
+              caseBalanceDue={collectionCase.balance_due || 0}
+            />
           </TabsContent>
 
           <TabsContent value="timeline" className="mt-4">

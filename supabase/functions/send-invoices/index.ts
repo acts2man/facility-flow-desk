@@ -13,8 +13,22 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { resolveStripeKey } from "../_shared/resolveStripeKey.ts";
 
+// CORS — the app calls this function from the browser via supabase.functions
+// .invoke(). Without these headers on the RESPONSE, the browser blocks the body
+// and supabase-js reports "Failed to send a request to the Edge Function" — the
+// caller never sees our JSON (including error responses). Every response, success
+// or error, must carry them, and the OPTIONS preflight must be answered.
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
 const json = (b: unknown, status = 200) =>
-  new Response(JSON.stringify(b), { status, headers: { "Content-Type": "application/json" } });
+  new Response(JSON.stringify(b), {
+    status,
+    headers: { "Content-Type": "application/json", ...corsHeaders },
+  });
 
 const BOOKKEEPING = ["ninaj1984@gmail.com", "reputationanalysts@gmail.com"];
 const FROM_ADDRESS = "billing@sacseniorcarecrm.com";
@@ -27,6 +41,7 @@ function toBase64(bytes: Uint8Array): string {
 }
 
 Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   try {
     const body = await req.json().catch(() => ({}));
     const SUPA_URL = Deno.env.get("SUPABASE_URL")!;
@@ -47,13 +62,50 @@ Deno.serve(async (req) => {
       return json({ ok: false, error: "force_real requires invoice_id or invoice_ids — refusing to real-send a blanket sweep" }, 400);
     }
 
+    // Duplicate-send guard. A row stays 'queued' for the several seconds a send
+    // takes (PDF render + storage download + Stripe link + Resend), so concurrent
+    // invocations could re-select and re-send it. The atomic claim below flips the
+    // row to 'sending' as a compare-and-swap; anything still 'sending' after
+    // STALE_MS (a crashed run) is reclaimable so it is never stranded.
+    const STALE_MS = 15 * 60 * 1000;
+    const nowIso = new Date().toISOString();
+    const staleIso = new Date(Date.now() - STALE_MS).toISOString();
+
+    // Explicit ID (invoice_id / invoice_ids) = deliberate operator intent.
+    // Blanket sweep = automated. The two intents get different claim policies,
+    // and the attempt cap is an automation backstop that the explicit path
+    // resets rather than obeys.
+    const isExplicit = Boolean(singleId || idList);
+
     let q = supa.from("accounting_invoice").select("*");
     if (singleId) q = q.eq("id", singleId);
     else if (idList) q = q.in("id", idList);
-    else q = q.eq("delivery_status", "queued").lte("scheduled_send_at", new Date().toISOString());
+    // Blanket sweep: due-and-queued rows, PLUS rows stuck in 'sending' past the
+    // stale window (a prior run crashed before reaching a terminal status).
+    else q = q.or(`and(delivery_status.eq.queued,scheduled_send_at.lte.${nowIso}),and(delivery_status.eq.sending,last_delivery_attempted_at.lt.${staleIso})`);
     const { data: invs, error: e1 } = await q.limit(200);
     if (e1) return json({ ok: false, error: e1.message }, 500);
     if (!invs || invs.length === 0) return json({ ok: true, sandbox, force_real: forceReal, sent: 0, failed: 0, note: "nothing to send" });
+
+    // ── Resend guard ─────────────────────────────────────────────────────────
+    // A resend (require_prior_send) must have something to *re*-send. If the
+    // target invoice has no prior successful send — no resend_id and no
+    // delivered_at — there is nothing to resend, so refuse with a 422 and a
+    // structured { error } (carried out with CORS above) rather than attempting a
+    // send that would confuse "resend" with "first send". Send Now does NOT set
+    // require_prior_send, so first-time delivery is unaffected. This mirrors the
+    // UI-side getDeliveryCapability() gate as server-enforced defense-in-depth.
+    const requirePriorSend = (body as any).require_prior_send === true;
+    if (requirePriorSend && singleId) {
+      const target = invs[0];
+      const hasPriorSend = Boolean(target?.resend_id || target?.delivered_at);
+      if (!hasPriorSend) {
+        return json({
+          ok: false,
+          error: `Invoice ${target?.number ?? singleId} has never been sent, so there is nothing to resend. Use Send Now to deliver it for the first time, or upload it to the payer's portal.`,
+        }, 422);
+      }
+    }
 
     const fetchOne = async (table: string, id: string | null) =>
       id ? (await supa.from(table).select("*").eq("id", id).single()).data : null;
@@ -63,6 +115,63 @@ Deno.serve(async (req) => {
 
     for (const inv of invs) {
       try {
+        // ── Attempt cap ──────────────────────────────────────────────────────
+        // Automation backstop ONLY: a row that has burned 5 delivery attempts is
+        // parked for a human instead of looping forever. This gate does NOT apply
+        // to an explicit-ID resend — that is a deliberate human action and a fresh
+        // start (the claim below resets delivery_attempts to 1), so an invoice
+        // parked by the cap can be recovered through the UI once the underlying
+        // cause is fixed, without manual SQL.
+        if (!isExplicit && (inv.delivery_attempts ?? 0) >= 5) {
+          await supa.from("accounting_invoice").update({
+            delivery_status: "manual_delivery_required",
+            last_delivery_error: `delivery attempt cap reached (${inv.delivery_attempts} attempts) — manual delivery required`,
+          }).eq("id", inv.id);
+          results.push({ number: inv.number, status: "attempt_cap_reached" });
+          failed++;
+          continue;
+        }
+
+        // ── Atomic claim (compare-and-swap) ──────────────────────────────────
+        // Flip this row to 'sending' BEFORE any slow work. Postgres row locking
+        // makes the conditional UPDATE atomic: exactly one concurrent run wins
+        // the claim, and any other run matches zero rows and skips. The one status
+        // NEITHER path will ever claim is a FRESH 'sending' row (claimed within
+        // the last 15m) — that is the in-flight/double-click guard. A STALE
+        // 'sending' row (>15m, prior run crashed) is reclaimable by both paths.
+        let claimQ = supa.from("accounting_invoice").update({
+          delivery_status: "sending",
+          // Explicit resend is a fresh start → reset the counter to 1 so the cap
+          // never permanently locks a manually-retried invoice. Blanket sweep
+          // increments so the automation backstop still trips at 5.
+          delivery_attempts: isExplicit ? 1 : (inv.delivery_attempts ?? 0) + 1,
+          last_delivery_attempted_at: new Date().toISOString(),
+        }).eq("id", inv.id);
+        if (isExplicit) {
+          // Explicit ID = deliberate operator intent (manual resend of a lost or
+          // corrected invoice), so honor it from ANY status — including 'sent' —
+          // EXCEPT a fresh 'sending'. An orphaned 'sending' with no timestamp is
+          // not "fresh" either, so it stays reclaimable.
+          claimQ = claimQ.or(`delivery_status.neq.sending,last_delivery_attempted_at.lt.${staleIso},last_delivery_attempted_at.is.null`);
+        } else {
+          // Blanket sweep = automated, must stay idempotent: claim ONLY from
+          // 'queued' plus a stale 'sending'. This is where the concurrency bug
+          // lived; do not weaken it.
+          claimQ = claimQ.or(`delivery_status.eq.queued,and(delivery_status.eq.sending,last_delivery_attempted_at.lt.${staleIso})`);
+        }
+        const { data: claimed } = await claimQ.select("id");
+        if (!claimed || claimed.length === 0) {
+          // Surface WHY the row was skipped so the UI can show "already sending"
+          // instead of failing silently. A zero-row claim here means another run
+          // holds a fresh 'sending' claim on this invoice.
+          results.push({
+            number: inv.number,
+            status: "skipped_already_claimed",
+            reason: "already sending (claimed by another run within the last 15 minutes)",
+          });
+          continue;
+        }
+
         let path = inv.pdf_url ?? `${inv.id}.pdf`;
         try {
           const gen = await fetch(`${SUPA_URL}/functions/v1/render-invoice-pdf`, {
@@ -98,9 +207,16 @@ Deno.serve(async (req) => {
               : [prof?.billing_contact_email ?? prof?.payer_email ?? pa?.invoice_email ?? res?.responsible_party_email].filter(Boolean) as string[]);
 
         const effectiveSandbox = sandbox && !forceReal;
+        // Resolved BEFORE the sandbox branch so it governs every path. A missing
+        // recipient must never be laundered into 'sent' — not even by a sandbox
+        // preview that goes to BOOKKEEPING (see the post-send guard below).
+        const noRecipient = realTo.length === 0;
 
-        if (!effectiveSandbox && realTo.length === 0) {
-          await supa.from("accounting_invoice").update({ delivery_status: "manual_delivery_required" }).eq("id", inv.id);
+        if (!effectiveSandbox && noRecipient) {
+          await supa.from("accounting_invoice").update({
+            delivery_status: "manual_delivery_required",
+            last_delivery_error: "no recipient email resolved",
+          }).eq("id", inv.id);
           results.push({ number: inv.number, status: "no_recipient" }); failed++; continue;
         }
 
@@ -193,8 +309,41 @@ Deno.serve(async (req) => {
           body: JSON.stringify(payload),
         });
         const sj = await send.json();
-        if (!send.ok) throw new Error("resend error: " + JSON.stringify(sj));
         const resendId = sj?.id ?? null;
+
+        // Append-only send ledger — one row per Resend API call, success OR
+        // failure. This is the only durable proof of how many emails a payer
+        // received, since accounting_invoice.resend_id is overwritten each send.
+        // Best-effort: a logging failure must never block or fail the delivery.
+        try {
+          await supa.from("invoice_delivery_log").insert({
+            invoice_id: inv.id,
+            invoice_number: inv.number,
+            resend_id: resendId,
+            recipients: to,
+            sandbox: effectiveSandbox,
+            forced_real: forceReal,
+            error: send.ok ? null : ("resend error: " + JSON.stringify(sj)).slice(0, 500),
+          });
+        } catch (logErr) {
+          console.warn(`[send-invoices] delivery log insert failed (non-blocking) for ${inv.number}: ${logErr}`);
+        }
+
+        if (!send.ok) throw new Error("resend error: " + JSON.stringify(sj));
+
+        // Reaching here with no recipient means this was a sandbox preview (the
+        // real-mode path already parked-and-skipped above). The BOOKKEEPING
+        // preview went out so the operator can see it, but the invoice still has
+        // no payer address — keep it parked for manual delivery, never 'sent'.
+        if (noRecipient) {
+          await supa.from("accounting_invoice").update({
+            delivery_status: "manual_delivery_required",
+            last_delivery_error: "no recipient email resolved",
+          }).eq("id", inv.id);
+          results.push({ number: inv.number, status: "no_recipient", note: "sandbox preview sent to bookkeeping; parked for manual delivery", resend_id: resendId });
+          failed++;
+          continue;
+        }
 
         await supa.from("accounting_invoice")
           .update({ delivery_status: "sent", delivered_at: new Date().toISOString(), resend_id: resendId })
@@ -202,6 +351,17 @@ Deno.serve(async (req) => {
         results.push({ number: inv.number, status: "sent", from: fromHeader, to, bcc: (!effectiveSandbox ? BOOKKEEPING : null), resend_id: resendId });
         sent++;
       } catch (err) {
+        // Write the terminal state so the row never lingers in 'sending'. It
+        // stays reclaimable by an explicit invoice_id/invoice_ids retry (which
+        // claims from 'failed'); the blanket sweep will NOT re-pick it.
+        try {
+          await supa.from("accounting_invoice").update({
+            delivery_status: "failed",
+            last_delivery_error: String(err).slice(0, 500),
+          }).eq("id", inv.id);
+        } catch (updErr) {
+          console.warn(`[send-invoices] failed to mark invoice ${inv.number} as failed: ${updErr}`);
+        }
         results.push({ number: inv.number, status: "failed", error: String(err) });
         failed++;
       }

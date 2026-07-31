@@ -5,7 +5,8 @@ import { supabase } from '@/lib/supabaseClient';
 // Imported from permissions.js (NOT facilityAccess.js) on purpose:
 // facilityAccess.js imports useAuth from this module, so importing from it here
 // would create a circular dependency. permissions.js has no such back-edge.
-import { FACILITY_SCOPED_ROLES } from '@/lib/permissions';
+import { FACILITY_SCOPED_ROLES, canViewPayRates } from '@/lib/permissions';
+import { setPayRateVisibility } from '@/lib/payRateVisibility';
 
 const AuthContext = createContext();
 
@@ -199,20 +200,36 @@ export const AuthProvider = ({ children }) => {
       let resolvedAdditionalRoles;
       let resolvedFacilityIds;
 
-      // Platform admins (e.g. Troy) are full-access and must NEVER depend on a
-      // FunctionalAssignment row existing — short-circuit before any fetch.
-      if (currentUser.role === 'admin' || currentUser.is_admin === true) {
-        resolvedFunctionalRole = 'app_manager';
-        resolvedAdditionalRoles = [];
-        resolvedFacilityIds = null;
-      } else {
-        try {
-          // One FunctionalAssignment per user, keyed by email.
-          const assignments = await fetchWithBackoff(
-            () => base44.entities.FunctionalAssignment.filter({ user_email: currentUser.email }),
-            'FunctionalAssignment.filter',
-          );
-          const assignment = (Array.isArray(assignments) ? assignments : [])[0] || null;
+      // Resolve the FunctionalAssignment for BOTH platform admins and regular
+      // users. Previously the admin branch short-circuited to 'app_manager'
+      // BEFORE reading the assignment, which flattened a platform admin who
+      // also holds a real functional role (e.g. an executive_director whose
+      // platform role is 'admin') down to app_manager. We now honor the real
+      // assignment; admins only DEFAULT to app_manager when they have no
+      // assignment row (or the fetch fails) — preserving the "never locked out"
+      // safety net for genuine no-assignment admins like Troy.
+      const isPlatformAdmin = currentUser.role === 'admin' || currentUser.is_admin === true;
+      try {
+        // One FunctionalAssignment per user, keyed by email.
+        const assignments = await fetchWithBackoff(
+          () => base44.entities.FunctionalAssignment.filter({ user_email: currentUser.email }),
+          'FunctionalAssignment.filter',
+        );
+        const assignment = (Array.isArray(assignments) ? assignments : [])[0] || null;
+
+        if (isPlatformAdmin) {
+          // Platform admins are full-access and are NEVER facility-scoped.
+          // Honor a real assigned_role if present; otherwise default to
+          // app_manager (the no-assignment safety net). facilityIds is forced
+          // to null even when the assigned_role is a facility-scoped role.
+          resolvedFunctionalRole = assignment?.assigned_role
+            ? normalizeRole(assignment.assigned_role)
+            : 'app_manager';
+          resolvedAdditionalRoles = (assignment?.additional_roles ?? [])
+            .map(normalizeRole)
+            .filter(Boolean);
+          resolvedFacilityIds = null;
+        } else {
           resolvedFunctionalRole = normalizeRole(assignment?.assigned_role ?? null);
           resolvedAdditionalRoles = (assignment?.additional_roles ?? [])
             .map(normalizeRole)
@@ -232,11 +249,19 @@ export const AuthProvider = ({ children }) => {
           } else {
             resolvedFacilityIds = null;
           }
-        } catch (resolveErr) {
-          // A genuine fetch failure must NOT silently grant full access (that
-          // would be a privilege-escalation hole). Surface a retryable error
-          // screen and leave role/facility access UNRESOLVED.
-          console.error('[AuthContext] role/facility resolution failed:', resolveErr);
+        }
+      } catch (resolveErr) {
+        console.error('[AuthContext] role/facility resolution failed:', resolveErr);
+        if (isPlatformAdmin) {
+          // Admins must NEVER be locked out by a transient fetch failure — fall
+          // back to full app_manager access (mirrors the original short-circuit).
+          resolvedFunctionalRole = 'app_manager';
+          resolvedAdditionalRoles = [];
+          resolvedFacilityIds = null;
+        } else {
+          // A genuine fetch failure for a non-admin must NOT silently grant
+          // full access (that would be a privilege-escalation hole). Surface a
+          // retryable error screen and leave role/facility access UNRESOLVED.
           setActualUser(currentUser);
           setIsAuthenticated(true);
           setAuthLoadError({
@@ -437,6 +462,14 @@ export const AuthProvider = ({ children }) => {
   const effectiveAllowedFacilityIds = isImpersonating ? viewAsAllowedFacilityIds : actualAllowedFacilityIds;
   const effectiveTabAccess = isImpersonating ? viewAsTabAccess : (actualUser?.tab_access || []);
   const canViewAs = canImpersonate(actualUser, actualFunctionalRole);
+
+  // Keep the shared data-layer pay-rate guard in lockstep with the EFFECTIVE
+  // functional role (so "View As" a lower role also strips rates). Set
+  // SYNCHRONOUSLY during render — not in a useEffect — because child effects run
+  // before parent effects, so an effect here could lose the race and briefly ship
+  // pay_rate to an authorized page's first query, or (worse) leave the fail-closed
+  // default in place. The call is idempotent and derived purely from the role.
+  setPayRateVisibility(canViewPayRates(effectiveFunctionalRole));
 
   // True only after the auth bootstrap finished SUCCESSFULLY (role + facility
   // access actually fetched, not silently defaulted on error). Dependent

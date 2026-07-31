@@ -16,10 +16,25 @@ import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import EditCodingModal from "@/components/transactions/EditCodingModal";
-import { accountTypeOf } from "@/lib/financeUtils";
+import { accountTypeOf, isDepositTransaction } from "@/lib/financeUtils";
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+// Money-flow magnitude signed by DIRECTION, not by category type. A credit
+// (deposit / money in) is an inflow (+); a debit (payment / money out) is an
+// outflow (−). This is the same convention the Profitability report uses via
+// isDepositTransaction, so the two screens agree. Display only — never written
+// back; the stored amount is untouched.
+function signedAmount(t) {
+  const mag = Math.abs(t?.amount || 0);
+  return isDepositTransaction(t) ? mag : -mag;
+}
+
+// Signed currency string, e.g. "+$455.52" / "-$455.52".
+function fmtSigned(n) {
+  return (n < 0 ? "-" : "+") + fmt(n);
 }
 
 // Generate list of months from past 24 months
@@ -110,7 +125,28 @@ export default function CodedTransactions() {
   const { data: residents = [] } = useQuery({ queryKey: ["residents", "all"], queryFn: () => base44.entities.Resident.list() });
   const { data: staff = [] } = useQuery({ queryKey: ["staff"], queryFn: () => base44.entities.Staff.list() });
 
+  // Searchable category text per transaction. A coded transaction has NO
+  // category on the BankTransaction row itself — the category lives on its
+  // TransactionAllocation split(s), and a transaction can have several. Join the
+  // allocations to their ExpenseCategory (code + name) and flatten to one
+  // lowercased string per tx so the search box can match on category code
+  // (e.g. "520") or name (e.g. "bank"). Reuses the already-fetched allocations
+  // and categories — no extra data load.
+  const categorySearchTextByTx = useMemo(() => {
+    const catById = new Map();
+    categories.forEach(c => catById.set(c.id, c));
 
+    const textByTx = new Map();
+    allocations.forEach(a => {
+      if (!a.bank_transaction_id) return;
+      const cat = catById.get(a.expense_category_id);
+      if (!cat) return;
+      const piece = `${cat.code || ""} ${cat.name || ""}`.toLowerCase();
+      const existing = textByTx.get(a.bank_transaction_id);
+      textByTx.set(a.bank_transaction_id, existing ? `${existing} ${piece}` : piece);
+    });
+    return textByTx;
+  }, [allocations, categories]);
 
   const filtered = useMemo(() => transactions.filter(t => {
     if (facilityFilter !== "all" && t.facility_id !== facilityFilter) return false;
@@ -119,14 +155,21 @@ export default function CodedTransactions() {
       if (txMonth !== monthFilter) return false;
     }
     if (vendorSearch) {
-      const q = vendorSearch.toLowerCase();
-      return (t.vendor_name || "").toLowerCase().includes(q) || (t.description || "").toLowerCase().includes(q);
+      const q = vendorSearch.trim().toLowerCase();
+      if (!q) return true;
+      const categoryText = categorySearchTextByTx.get(t.id) || "";
+      return (t.vendor_name || "").toLowerCase().includes(q)
+        || (t.description || "").toLowerCase().includes(q)
+        || categoryText.includes(q);
     }
     return true;
-  }), [transactions, facilityFilter, monthFilter, vendorSearch]);
+  }), [transactions, facilityFilter, monthFilter, vendorSearch, categorySearchTextByTx]);
 
+  // Net signed total: outflows (debits) subtract, inflows (deposits/credits)
+  // add, so a refund coded to a contra-revenue account reduces the total rather
+  // than inflating it. Mirrors the per-row sign.
   const totalFiltered = useMemo(() =>
-    filtered.reduce((sum, t) => sum + Math.abs(t.amount || 0), 0),
+    filtered.reduce((sum, t) => sum + signedAmount(t), 0),
     [filtered]
   );
 
@@ -193,7 +236,7 @@ export default function CodedTransactions() {
     <div>
       <PageHeader
         title="Coded Transactions"
-        description={`${filtered.length} transactions · Total: ${fmt(totalFiltered)}`}
+        description={`${filtered.length} transactions · Net Total: ${fmtSigned(totalFiltered)}`}
       />
 
       <div className="flex flex-wrap gap-3 mb-4">
@@ -220,7 +263,7 @@ export default function CodedTransactions() {
         <div className="relative flex-1 min-w-48">
           <Search className="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-muted-foreground" />
           <Input
-            placeholder="Search vendor or description..."
+            placeholder="Search vendor, description, or category..."
             value={vendorSearch}
             onChange={e => setVendorSearch(e.target.value)}
             className="pl-8 h-8 text-xs"
@@ -253,7 +296,14 @@ export default function CodedTransactions() {
                 {filtered.map(t => {
                   const facilityLabel = facilityLabelByTx.get(t.id) || null;
                   const acctType = accountTypeByTx.get(t.id) || null;
-                  const isIncome = acctType === "income";
+                  // Sign strictly by direction: a deposit (credit) is money in,
+                  // a debit is money out — regardless of the coded category type.
+                  const isInflow = isDepositTransaction(t);
+                  const signed = signedAmount(t);
+                  // A money-OUT (debit) coded to a contra-revenue/refund account
+                  // (income category — only reachable when allow_refund_coding is
+                  // set, e.g. 970) is a REFUND we paid out, not incoming revenue.
+                  const isRefund = !isInflow && acctType === "income";
                   return (
                     <TableRow key={t.id}>
                       <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
@@ -266,11 +316,13 @@ export default function CodedTransactions() {
                           : <span className="text-xs text-muted-foreground italic">Not set</span>
                         }
                       </TableCell>
-                      <TableCell className={`text-right font-semibold text-sm ${isIncome ? "text-emerald-600" : ""}`}>
-                        {isIncome ? "+" : ""}{fmt(t.amount)}
+                      <TableCell className={`text-right font-semibold text-sm ${isInflow ? "text-emerald-600" : "text-red-600"}`}>
+                        {fmtSigned(signed)}
                       </TableCell>
                       <TableCell>
-                        {acctType === "income" ? (
+                        {isRefund ? (
+                          <Badge className="bg-amber-100 text-amber-700 text-xs">Refund</Badge>
+                        ) : acctType === "income" ? (
                           <Badge className="bg-emerald-100 text-emerald-700 text-xs">Income</Badge>
                         ) : acctType === "non_expense" ? (
                           <Badge className="bg-gray-100 text-gray-600 text-xs">Non-Expense</Badge>

@@ -28,7 +28,8 @@ import CockpitHeader from "@/components/leads/CockpitHeader";
 import NextBestActionBanner from "@/components/leads/NextBestActionBanner";
 import LeadTimeline from "@/components/leads/LeadTimeline";
 import { STAGE_MAP } from "@/lib/assessmentPipeline";
-import { canSkipToPlaced } from "@/lib/permissions";
+import { canSkipToPlaced, canConvertToResident } from "@/lib/permissions";
+import { useAuth } from "@/lib/AuthContext";
 
 const CARE_COLORS = {
   low: "bg-emerald-50 text-emerald-700",
@@ -106,6 +107,13 @@ export default function LeadDetail() {
   const functionalRole = functionalAssignments[0]?.assigned_role || null;
 
   const isAdminOrBuilder = canSkipToPlaced(functionalRole, currentUser?.role);
+
+  // Convert-to-Resident feeds straight into the activation wizard, so gate the
+  // button on the SAME access as the /activation/:residentId route (via useAuth's
+  // effective, impersonation-aware role inputs — mirrors the Layout route guard).
+  // A user who can't reach the wizard must never start a conversion.
+  const { functionalRole: authFunctionalRole, additionalRoles: authAdditionalRoles = [], user: authUser, tabAccess: authTabAccess = [] } = useAuth();
+  const canConvert = canConvertToResident(authFunctionalRole, authUser?.role, authAdditionalRoles, authTabAccess);
 
   const skipToPlacedMutation = useMutation({
     mutationFn: async () => {
@@ -299,7 +307,7 @@ export default function LeadDetail() {
           <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
             <Pencil className="w-3.5 h-3.5 mr-1.5" />Edit
           </Button>
-          {isPlaced && (
+          {isPlaced && canConvert && (
             <Button size="sm" onClick={() => setConvertOpen(true)}>
               <UserCheck className="w-3.5 h-3.5 mr-1.5" />Convert to Resident
             </Button>

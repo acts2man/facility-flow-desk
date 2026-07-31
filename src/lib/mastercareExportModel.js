@@ -48,13 +48,15 @@ function fmtPeriod(d) {
 }
 
 // External/MasterCare memo normalization (DISPLAY ONLY — never written back).
-// - Blank or auto-generated boilerplate -> a clean "Billing for <start>-<end>"
-//   string (or "" when either period bound is missing — never print
-//   "Auto-generated").
+// - Blank, "auto-generated" boilerplate, or QB-import boilerplate (memos
+//   containing "imported from qb export") -> a clean "Billing for <start>-<end>"
+//   string (or "" when either period bound is missing — never print the
+//   boilerplate text).
 // - Any human-written note is preserved verbatim.
 export function normalizeExternalMemo(rawMemo, periodStart, periodEnd) {
   const raw = String(rawMemo || "").trim();
-  if (raw === "" || raw.toLowerCase().startsWith("auto-generated")) {
+  const lower = raw.toLowerCase();
+  if (raw === "" || lower.startsWith("auto-generated") || lower.includes("imported from qb export")) {
     const start = fmtPeriod(periodStart);
     const end = fmtPeriod(periodEnd);
     if (!start || !end) return "";

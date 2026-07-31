@@ -6,7 +6,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { useMyOpenFollowUps } from "@/hooks/useFollowUpAssignment";
 import {
   DollarSign, Receipt, AlertTriangle, TrendingUp, ChevronRight, FileText, Users, CreditCard,
-  Bell, ClipboardList,
+  Bell, ClipboardList, BadgeDollarSign,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -15,7 +15,9 @@ import ReceiptsPendingWidget from "@/components/finance/ReceiptsPendingWidget";
 import ReconciliationStatusWidget from "@/components/finance/ReconciliationStatusWidget";
 import DeliveryQueuesWidget from "@/components/finance/DeliveryQueuesWidget";
 import MasterCareReportReadyCard from "@/components/finance/MasterCareReportReadyCard";
+import PniStatementsNeedingSendCard from "@/components/finance/PniStatementsNeedingSendCard";
 import MyFollowUpsWidget from "@/components/dashboard/MyFollowUpsWidget";
+import TaskDashboardCards from "@/components/dashboard/TaskDashboardCards";
 import { useIntakeQueue } from "@/hooks/useIntakeQueue";
 import { useFinanceAlerts } from "@/hooks/useFinanceAlerts";
 
@@ -122,6 +124,8 @@ export default function AccountingManagerDashboard() {
   return (
     <div>
       <PageHeader title="Billing Hub" description="Billing workload, alerts, invoices, and collections in one place" />
+
+      <TaskDashboardCards />
 
       {/* My Follow-ups — top of the dashboard, above all alert sections */}
       <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">My Follow-ups</h2>
@@ -248,6 +252,7 @@ export default function AccountingManagerDashboard() {
       <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">Delivery Queues</h2>
       <div className="mb-8">
         <MasterCareReportReadyCard className="mb-3" />
+        <PniStatementsNeedingSendCard className="mb-3" />
         <DeliveryQueuesWidget />
       </div>
 
@@ -287,6 +292,7 @@ export default function AccountingManagerDashboard() {
           { label: "Financial Reports",   to: "/finance-reports",        icon: TrendingUp },
           { label: "Export Wizard",       to: "/finance-export",         icon: FileText },
           { label: "Collector Performance", to: "/collector-performance", icon: TrendingUp },
+          { label: "Custom Rates",        to: "/custom-rates",           icon: BadgeDollarSign },
         ].map(item => <QuickLink key={item.to} {...item} />)}
       </div>
     </div>

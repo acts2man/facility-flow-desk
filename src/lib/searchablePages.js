@@ -46,6 +46,8 @@ export const SEARCHABLE_PAGES = [
   { label: "Contractors", path: "/contractor-portal", section: "Workforce", keywords: ["1099", "contractors"] },
   { label: "Training", path: "/training-dashboard", section: "Workforce", keywords: ["training", "certifications"] },
   { label: "Attendance Exceptions", path: "/attendance-exceptions", section: "Workforce", keywords: ["attendance", "exceptions", "missed"] },
+  { label: "Attendance Alerts", path: "/attendance-alerts", section: "Workforce", keywords: ["attendance", "alerts", "no-show", "ncns", "absent", "late", "caregiver"] },
+  { label: "Staff Data Health", path: "/staff-data-health", section: "Workforce", keywords: ["staff data health", "missing info", "missing email", "missing phone", "pay rate set", "ach", "w9", "w-9", "crm login", "data completeness", "staff setup"] },
   { label: "Payroll Dashboard", path: "/payroll-dashboard", section: "Workforce", keywords: ["payroll", "wages"] },
   { label: "Disbursement Export", path: "/contractor-disbursement-export", section: "Workforce", keywords: ["disbursement", "contractor pay", "1099 export"] },
 
@@ -102,6 +104,9 @@ export const SEARCHABLE_PAGES = [
   { label: "Profitability", path: "/profitability", section: "Reports", keywords: ["profit", "margin", "p&l", "p & l", "pl", "pnl", "profit and loss", "income statement"] },
   { label: "Financial Reports", path: "/finance-reports", section: "Reports", keywords: ["financial reports", "reports"] },
   { label: "MasterCare Outstanding Report", path: "/mastercare-outstanding", section: "Reports", keywords: ["mastercare outstanding", "mastercare ar", "outstanding invoices", "recuperative", "long term", "aging"] },
+  { label: "PNI Outstanding Report", path: "/reports/pni-outstanding", section: "Reports", keywords: ["pni", "personal needs", "incidentals", "pni outstanding", "resident trust", "statements needing send", "aging"] },
+  { label: "Cash Not Deposited per Home", path: "/cash-not-deposited", section: "Reports", keywords: ["cash not deposited", "cash", "owner draw", "1099", "undeposited", "cashed check", "per home"] },
+  { label: "Custom Rates", path: "/custom-rates", section: "Reports", keywords: ["custom rate", "custom rates", "rate exception", "approved discount", "negotiated rate", "off standard rate", "sba rate"] },
   { label: "Budget & Spending", path: "/finance-dashboard", section: "Reports", keywords: ["budget", "spending", "finance dashboard", "dashboard"] },
   { label: "Report Center", path: "/reports", section: "Reports", keywords: ["reports", "report center"] },
   { label: "Executive Overview", path: "/executive-overview", section: "Reports", keywords: ["executive", "overview"] },

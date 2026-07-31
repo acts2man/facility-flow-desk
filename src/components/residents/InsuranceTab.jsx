@@ -439,6 +439,7 @@ export default function InsuranceTab({ residentId, resident }) {
                     </Badge>
                   )}
                   {policy.status !== "renewed" && policy.insurance_expiration_date && (() => {
+                    // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
                     const today = new Date().toISOString().split("T")[0];
                     const exp = policy.insurance_expiration_date;
                     const daysUntil = Math.ceil((new Date(exp + "T12:00:00") - new Date()) / 86400000);

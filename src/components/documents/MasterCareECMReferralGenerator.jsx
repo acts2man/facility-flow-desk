@@ -192,6 +192,7 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave }) {
 
       const lastName = source?.lastName || f[MC_TEXT.MEMBER_NAME]?.trim().split(/\s+/).slice(-1)[0] || "Member";
       const firstName = source?.firstName || f[MC_TEXT.MEMBER_NAME]?.trim().split(/\s+/)[0] || "";
+      // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
       const dateStr = new Date().toISOString().split("T")[0];
       const docName = `MasterCare ECM Referral — ${lastName}${firstName ? `, ${firstName}` : ""} — ${dateStr}`;
       const safe = docName.replace(/[^a-zA-Z0-9]+/g, "_");

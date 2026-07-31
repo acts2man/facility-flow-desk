@@ -1,0 +1,933 @@
+// ============================================================================
+// Scheduling tab — live data access.
+//
+// Read/write layer for the redesigned Scheduling tab (src/pages/Scheduling.jsx).
+// The backend is already built; this module ONLY reads the shipped RPCs/tables
+// and writes to the columns that exist on schedule_assignment. Every write
+// payload is assembled from an EXPLICIT allowlist so a stray field can never be
+// sent to a table that lacks it (a hard project rule). Callers wrap each write
+// in try/catch and surface the real Supabase error in a toast.
+//
+// Backend contract (do NOT change the DB here):
+//   RPC get_pay_period(p_date date)            -> period + week + deadline info
+//   RPC get_period_payout_preview(p_start,p_end)-> per-worker payout rows
+//   pay_cycle_setting (id=1)                   -> break/shift defaults
+//   schedule_assignment                        -> the editable grid rows
+// ============================================================================
+import { supabase } from '@/lib/supabaseClient';
+import { getPayRateVisibility } from '@/lib/payRateVisibility';
+// Time helpers reused from the vetted v7 data layer (single source of truth for
+// Pacific wall-clock math). laTimestamp builds a UTC instant for a Pacific hour;
+// shiftTimestampDays shifts a timestamp N whole days preserving time-of-day
+// across DST; shiftDateDays shifts a YYYY-MM-DD by N days. These are the crux of
+// PR #485's time-faithful "Copy last week" and are reused verbatim here.
+import { laTimestamp, defaultShiftEnd, shiftTimestampDays, shiftDateDays } from '@/lib/schedulerV7Data';
+import { fetchApprovedTimeOff, buildPtoIndex, findPtoConflict, ptoOverrideNote } from '@/lib/timeOffConflicts';
+import { MAX_SLOTS } from '@/lib/schedulingConstants';
+
+// UI-only "#NN " prefix is stripped for display (CLAUDE.md rule 8).
+const stripHash = (name) => (name || '').replace(/^#\d+\s*/, '').trim();
+
+// ── Write-payload allowlists ────────────────────────────────────────────────
+// Only these columns may ever be written to schedule_assignment from this UI.
+// pick() drops everything else, so callers can hand in a loose object safely.
+const ASSIGNMENT_INSERT_COLS = [
+  'facility_id', 'service_date', 'slot', 'staff_id', 'source_name',
+  'source', 'status', 'shift_start', 'shift_end',
+  // `note` carries the "PTO OVERRIDE: <reason>" marker when a scheduler books a
+  // shift over a caregiver's APPROVED time off (warn-and-override). It's a real
+  // column; the allowlist keeps every other stray field out.
+  'note',
+];
+const ASSIGNMENT_UPDATE_COLS = [
+  'staff_id', 'source_name', 'lead_note',
+  // Break windows are auto-staggered by the DB trigger (recompute_staggered_breaks)
+  // off each caregiver's slot; these stay in the read/allowlist so the board can
+  // render them and legacy manual writers keep working on guarded (past/locked) days.
+  'break_1_start', 'break_1_end', 'break_2_start', 'break_2_end', 'break_3_start', 'break_3_end',
+  // Manual break override: pins a hand-set window past the auto-stagger trigger.
+  'breaks_manual', 'breaks_manual_reason', 'breaks_manual_by', 'breaks_manual_at',
+  'confirmed_at', 'confirmed_by', 'locked',
+  // Per-shift trainee marker (boolean NOT NULL DEFAULT false). Visual/operational
+  // only — never touches pay, rates, or coverage math.
+  'is_trainee',
+];
+// Attendance ack fields. Caregivers write these from their emailed shift link;
+// the office writes the SAME fields from the Scheduling cell menu when a
+// caregiver phones in or simply doesn't show.
+//   ack_status is CHECK-constrained to (NULL | 'confirmed' | 'late' | 'absent').
+//   There is NO enum value for no-call-no-show and NO migration in this PR, so
+//   an explicit office no-call-no-show is recorded on the table's generic,
+//   otherwise-unused exception_type/exception_reason columns instead of forcing
+//   a value the CHECK would reject. (The report ALSO derives NCNS once a shift
+//   ends with no timecard, so this flag is only for marking it proactively.)
+//   There is NO column that records WHO set the ack (office vs caregiver). We
+//   deliberately do not overload confirmed_by / source / acknowledged_by for
+//   that; a dedicated `ack_source` column is proposed in the PR for a later
+//   migration.
+const ASSIGNMENT_ACK_COLS = [
+  'ack_status', 'ack_at', 'expected_arrival', 'absence_reason',
+  'exception_type', 'exception_reason',
+];
+// Moving an assignment cell→cell rewrites its placement (facility/date/slot) and
+// its shift instants (kept in step with the new date). These are real columns;
+// the allowlist keeps a stray field from ever reaching the table.
+const ASSIGNMENT_MOVE_COLS = [
+  'facility_id', 'service_date', 'slot', 'shift_start', 'shift_end',
+  // Moving a shift onto an approved-PTO date records the override reason too.
+  'note',
+];
+// Split-shift columns (BUILD 1). These are NOT yet on schedule_assignment — the
+// PR reports the one-time additive migration and this UI degrades gracefully
+// until it is applied (reads return empty, writes surface a clear message). When
+// the migration lands, splits light up with no further code change.
+//   split_group_id uuid  — links the caregiver's two rows for one split day
+//                          (NULL = a normal, single-home day).
+//   is_pay_home    bool   — TRUE on the START home row (the 07:00 clock); this is
+//                          the home whose LLC pays the single daily rate. Stored
+//                          explicitly, never inferred from row ordering.
+// Leave/arrive times reuse the existing shift_end (leave the pay home) and
+// shift_start (arrive at the second home) instants — no new time columns needed.
+const ASSIGNMENT_SPLIT_COLS = [
+  'split_group_id', 'is_pay_home', 'shift_start', 'shift_end',
+];
+function pick(obj, allow) {
+  const out = {};
+  for (const k of allow) if (obj[k] !== undefined) out[k] = obj[k];
+  return out;
+}
+
+// Fetch every row of a query in ≤1000-row pages (PostgREST caps at 1000), so a
+// full 14-day period (~800+ rows) is never silently truncated.
+async function fetchAll(build) {
+  const PAGE = 1000;
+  let from = 0;
+  const out = [];
+  for (;;) {
+    const { data, error } = await build().range(from, from + PAGE - 1);
+    if (error) throw error;
+    if (!data || data.length === 0) break;
+    out.push(...data);
+    if (data.length < PAGE) break;
+    from += PAGE;
+  }
+  return out;
+}
+
+// ── Pay period (RPC) ────────────────────────────────────────────────────────
+// get_pay_period(p_date) returns a single-row set. Passing p_date lets the
+// prev/next arrows jump periods (a date inside the desired period).
+export async function getPayPeriod(dateISO) {
+  const { data, error } = await supabase.rpc('get_pay_period', dateISO ? { p_date: dateISO } : {});
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row) throw new Error('get_pay_period returned no rows');
+  // The real period-close time is pay_period.lock_at. The RPC doesn't return it,
+  // so read it straight from the table for this period (matched on period_start).
+  // Enhancement-only: any failure degrades to no lock_at, never blocks the header.
+  if (row.period_start) {
+    const { data: pp, error: ppErr } = await supabase
+      .from('pay_period')
+      .select('lock_at')
+      .eq('period_start', row.period_start)
+      .limit(1);
+    if (!ppErr && pp && pp[0]?.lock_at) row.lock_at = pp[0].lock_at;
+  }
+  return row; // { period_start, period_end, week1_start, week2_start, lock_at, days_remaining }
+}
+
+// ── Payout preview (RPC) ────────────────────────────────────────────────────
+// Defaults to the current period when start/end are omitted.
+export async function getPayoutPreview(startISO, endISO) {
+  const args = {};
+  if (startISO) args.p_start = startISO;
+  if (endISO) args.p_end = endISO;
+  const { data, error } = await supabase.rpc('get_period_payout_preview', args);
+  if (error) throw error;
+  return data || [];
+}
+
+// ── Pay cycle settings (break/shift defaults) ───────────────────────────────
+export async function getPayCycleSetting() {
+  const { data, error } = await supabase
+    .from('pay_cycle_setting')
+    .select('id,frequency,anchor_period_start,submission_cutoff_time,default_break_1_start,default_break_1_end,default_break_2_start,default_break_2_end,default_shift_start')
+    .eq('id', 1)
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+// ── Bootstrap: homes, staff pool, LLC labels ────────────────────────────────
+// One call feeds the whole tab: the canonical schedulable homes (grid rows),
+// the active staff directory (assign pool + display/aka lookup), and friendly
+// LLC labels (row sub-label, filters, "Paid by" badges).
+export async function getSchedulingBootstrap() {
+  // FETCH-level pay-rate enforcement: only include the pay columns in the SELECT
+  // when the viewer is authorized (payRateVisibility.js). This query bypasses the
+  // Supabase entity adapter, so it must gate the columns itself — otherwise a
+  // scheduler / Team Lead loading the coverage board would receive pay_rate in
+  // the network response even though the Payout Preview page is gated away.
+  const canSeePay = getPayRateVisibility();
+  const staffCols = canSeePay
+    ? 'id,first_name,last_name,aka_names,role,status,do_not_rehire,contact_phone,contact_email,pay_rate,payment_method,payout_llc_override'
+    : 'id,first_name,last_name,aka_names,role,status,do_not_rehire,contact_phone,contact_email';
+  const [staffR, facR, senderR, llcR] = await Promise.all([
+    supabase
+      .from('staff')
+      .select(staffCols)
+      .order('first_name', { ascending: true }),
+    supabase.from('facility').select('id,home_number,name,display_name,capacity,llc_id,status,facility_type'),
+    // doc_noun = the caregiver-facing name each LLC gives the document ("Activity
+    // Log", "Time Log", "Service Log", …). Caregivers are 1099 contractors, so the
+    // word "timesheet" must never reach them OR the scheduler prompting on their
+    // behalf — see docNounForFacility below.
+    supabase.from('llc_sender').select('llc_id,display_name,doc_noun'),
+    supabase.from('llc').select('llc_id,name'),
+  ]);
+  if (staffR.error) throw staffR.error;
+  if (facR.error) throw facR.error;
+  // Label data is enhancement-only — degrade gracefully, never block the tab.
+  const senderRows = senderR.error ? [] : (senderR.data || []);
+  const llcRows = llcR.error ? [] : (llcR.data || []);
+
+  const staff = (staffR.data || []).map((s) => ({
+    id: s.id,
+    first: s.first_name || '',
+    last: s.last_name || '',
+    name: `${s.first_name || ''} ${s.last_name || ''}`.trim() || '(unnamed)',
+    aka: Array.isArray(s.aka_names) ? s.aka_names.filter(Boolean) : [],
+    role: s.role || '',
+    status: s.status || 'active',
+    // DO NOT REHIRE: kept on the directory record so existing chips still
+    // resolve a name/label, but the pickers/rails exclude flagged staff so they
+    // can never be newly scheduled. See StaffPicker / AvailableStaffPanel.
+    do_not_rehire: !!s.do_not_rehire,
+    phone: s.contact_phone || null,
+    email: s.contact_email || null,
+    // Only present when authorized (the columns aren't even selected otherwise).
+    pay_rate: canSeePay ? s.pay_rate : undefined,
+    payment_method: canSeePay ? (s.payment_method || null) : undefined,
+    payout_llc_override: canSeePay ? (s.payout_llc_override || null) : undefined,
+  }));
+  const staffById = {};
+  staff.forEach((s) => { staffById[s.id] = s; });
+
+  // LLC label resolution: llc_sender.display_name wins, then legal llc.name,
+  // then the bare code. Codes here keep the full "LLC-NNNN" form.
+  const senderByCode = {};
+  senderRows.forEach((s) => { if (s.llc_id && s.display_name) senderByCode[s.llc_id] = s.display_name; });
+  const legalByCode = {};
+  llcRows.forEach((l) => { if (l.llc_id) legalByCode[l.llc_id] = l.name; });
+  const llcLabelFor = (code) => senderByCode[code] || legalByCode[code] || code || '—';
+
+  // Facility → the LLC's own name for the caregiver document. Mirrors the rule in
+  // the shared edge renderer (docNounOf in _shared/caregiverEmails.ts) and in
+  // timecardReject.resolveDocNoun: the literal word "Timesheet" is the fallback
+  // ONLY when doc_noun is null/blank, never a substitute for a configured noun.
+  const docNounByCode = {};
+  senderRows.forEach((s) => {
+    const n = typeof s.doc_noun === 'string' ? s.doc_noun.trim() : '';
+    if (s.llc_id && n) docNounByCode[s.llc_id] = n;
+  });
+
+  const facById = {};
+  (facR.data || []).forEach((f) => {
+    facById[f.id] = {
+      id: f.id,
+      home_number: f.home_number,
+      name: stripHash(f.display_name || f.name),
+      capacity: f.capacity || 0,
+      llc_id: f.llc_id || null,
+      llc_label: llcLabelFor(f.llc_id),
+      status: f.status,
+      facility_type: f.facility_type,
+    };
+  });
+
+  // Canonical schedulable homes: active "main" care homes with a numeric
+  // home_number, sorted by that number. These are the grid rows.
+  const homes = (facR.data || [])
+    .filter((f) => f.facility_type === 'main' && f.status === 'active' && /^[0-9]+$/.test(f.home_number || ''))
+    .map((f) => ({
+      id: f.id,
+      home_number: f.home_number,
+      n: parseInt(f.home_number, 10),
+      name: stripHash(f.display_name || f.name),
+      llc_id: f.llc_id || null,
+      llc_label: llcLabelFor(f.llc_id),
+      capacity: f.capacity || 0,
+    }))
+    .sort((a, b) => a.n - b.n);
+
+  // LLC filter options: only LLCs that own ≥1 active main home.
+  const eligible = {};
+  homes.forEach((h) => { if (h.llc_id) eligible[h.llc_id] = true; });
+  const llcOptions = Object.keys(eligible)
+    .map((llc_id) => ({ llc_id, label: llcLabelFor(llc_id) }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+
+  const docNounForFacility = (facilityId) => {
+    const llcId = facilityId ? facById[facilityId]?.llc_id : null;
+    return (llcId && docNounByCode[llcId]) || 'Timesheet';
+  };
+
+  return { staff, staffById, homes, facById, llcOptions, llcLabelFor, docNounForFacility };
+}
+
+// ── Staff who HAVE a pay rate on file (id-only — never an amount) ───────────
+// Used by the board's NO-PAY-RATE issue detector. A scheduler / Team Lead may
+// not see pay AMOUNTS (payRateVisibility gates the columns), but they must be
+// able to see WHO would be paid $0. This returns only the set of staff ids that
+// carry a rate SOMEWHERE — on `staff.pay_rate` OR on any `staff_role_assignment`
+// row — by FILTERING on the pay column without ever SELECTING it. The dollar
+// figure never crosses the wire; only ids do. Enhancement-only: on any error it
+// returns an empty set and the detector simply skips the rule (see caller).
+export async function getStaffWithPayRate() {
+  const ids = new Set();
+  const [staffR, sraR] = await Promise.all([
+    supabase.from('staff').select('id').not('pay_rate', 'is', null),
+    supabase.from('staff_role_assignment').select('staff_id').not('pay_rate', 'is', null),
+  ]);
+  if (staffR.error) throw staffR.error;
+  (staffR.data || []).forEach((r) => { if (r.id) ids.add(r.id); });
+  // staff_role_assignment is enhancement data — degrade gracefully if it errors.
+  if (!sraR.error) (sraR.data || []).forEach((r) => { if (r.staff_id) ids.add(r.staff_id); });
+  return ids;
+}
+
+// ── Period assignments (grid cells) ─────────────────────────────────────────
+// Every editable field the grid needs for a [startISO, endISO] window.
+export async function getPeriodAssignments(startISO, endISO) {
+  return fetchAll(() =>
+    supabase
+      .from('schedule_assignment')
+      .select('id,facility_id,service_date,slot,staff_id,source_name,note,lead_note,status,shift_start,shift_end,break_1_start,break_1_end,break_2_start,break_2_end,break_3_start,break_3_end,breaks_manual,breaks_manual_reason,breaks_manual_by,breaks_manual_at,confirmed_at,confirmed_by,locked,is_trainee,exception_type,exception_reason,ack_status,ack_at,expected_arrival,absence_reason')
+      .gte('service_date', startISO)
+      .lte('service_date', endISO)
+      .order('service_date', { ascending: true })
+      .order('slot', { ascending: true })
+  );
+}
+
+// ── Writes (all allowlisted) ────────────────────────────────────────────────
+
+// Create a new assignment in `slot` (caller computes the next free slot).
+// Default shift is a 24-hour live-in day: 07:00 → 06:59 the NEXT day, Pacific,
+// unless the caller passes explicit times (a hand-set custom shift is honored).
+// The end is derived from the service_date via defaultShiftEnd — never start+12h
+// — and satisfies the NOT NULL + shift_end > shift_start constraints.
+export async function createAssignment({ facility_id, service_date, slot, staff_id, source_name, shift_start, shift_end, note }) {
+  const payload = pick({
+    facility_id,
+    service_date,
+    slot,
+    staff_id: staff_id || null,
+    source_name: source_name || null,
+    source: 'manual',
+    status: 'scheduled',
+    shift_start: shift_start || laTimestamp(service_date, 7),
+    shift_end: shift_end || defaultShiftEnd(service_date),
+    note: note?.trim() ? note.trim() : undefined,
+  }, ASSIGNMENT_INSERT_COLS);
+  const { data, error } = await supabase.from('schedule_assignment').insert(payload).select().single();
+  if (error) throw error;
+  return data;
+}
+
+// Reassign the staff on an EXISTING cell (keeps its slot). Pass staff_id=null
+// to clear the linkage; source_name carries the display fallback.
+export async function reassignCellStaff(id, { staff_id, source_name }) {
+  const payload = pick({ staff_id: staff_id || null, source_name: source_name ?? undefined }, ASSIGNMENT_UPDATE_COLS);
+  const { data, error } = await supabase.from('schedule_assignment').update(payload).eq('id', id).select().single();
+  if (error) throw error;
+  return data;
+}
+
+// Delete a cell assignment.
+export async function removeAssignment(id) {
+  const { error } = await supabase.from('schedule_assignment').delete().eq('id', id);
+  if (error) throw error;
+  return true;
+}
+
+// True when a timecard already exists for this assignment's staff + facility +
+// work_date. A timecard is keyed (staff_id, facility_id, work_date); the
+// assignment's service_date is that work_date. Unlinked rows (no staff_id) can
+// never have a timecard, so they short-circuit to false.
+export async function assignmentHasTimecard({ staff_id, facility_id, service_date }) {
+  if (!staff_id || !facility_id || !service_date) return false;
+  const { data, error } = await supabase
+    .from('timecard')
+    .select('id')
+    .eq('staff_id', staff_id)
+    .eq('facility_id', facility_id)
+    .eq('work_date', service_date)
+    .limit(1);
+  if (error) throw error;
+  return (data || []).length > 0;
+}
+
+// Remove an assignment, but refuse when a timesheet has already been submitted
+// for that shift — a timecard is downstream of the schedule and must be handled
+// from the Timesheets screen, never silently orphaned by deleting its shift.
+// The thrown error carries code 'TIMECARD_EXISTS' so callers can toast a
+// specific, non-technical message.
+export async function removeAssignmentGuarded(row) {
+  if (await assignmentHasTimecard(row)) {
+    const err = new Error(
+      'A timesheet has already been submitted for this shift. It must be handled from the Timesheets screen.',
+    );
+    err.code = 'TIMECARD_EXISTS';
+    throw err;
+  }
+  return removeAssignment(row.id);
+}
+
+// Set / clear the team-lead note on a cell.
+export async function setLeadNote(id, lead_note) {
+  const payload = pick({ lead_note: lead_note?.trim() ? lead_note.trim() : null }, ASSIGNMENT_UPDATE_COLS);
+  const { data, error } = await supabase.from('schedule_assignment').update(payload).eq('id', id).select().single();
+  if (error) throw error;
+  return data;
+}
+
+// Confirm (or un-confirm) a shift. `confirmed_by` is free text (user email).
+export async function setCellConfirmed(id, { confirmed, confirmed_by, nowISO }) {
+  const payload = pick(
+    confirmed
+      ? { confirmed_at: nowISO || new Date().toISOString(), confirmed_by: confirmed_by || null }
+      : { confirmed_at: null, confirmed_by: null },
+    ASSIGNMENT_UPDATE_COLS,
+  );
+  const { data, error } = await supabase.from('schedule_assignment').update(payload).eq('id', id).select().single();
+  if (error) throw error;
+  return data;
+}
+
+// Record an attendance ack on a cell from the OFFICE (BUILD 2). Writes the same
+// columns the caregiver's emailed link writes, so the Attendance Exceptions
+// report treats an office-recorded and a caregiver-reported ack identically.
+// One call keeps the ack group and the no-show flag mutually consistent:
+//   'confirmed' → ack_status='confirmed'; clear arrival/reason + no-show flag
+//   'late'      → ack_status='late', expected_arrival set; clear the rest
+//   'absent'    → ack_status='absent', absence_reason set; clear the rest
+//   'no_show'   → CHECK forbids this ack_status, so record it on the generic
+//                 exception_type='no_call_no_show' (+ optional reason) and leave
+//                 ack_status NULL (the caregiver never responded)
+//   null        → clear the ack entirely (both groups)
+// ack_at is stamped for any real ack so "has responded" logic sees it.
+export async function setCellAck(id, { ack_status, expected_arrival, absence_reason, nowISO } = {}) {
+  const norm = ack_status || null;
+  const isAck = norm === 'confirmed' || norm === 'late' || norm === 'absent';
+  const now = nowISO || new Date().toISOString();
+  const reason = absence_reason?.trim() ? absence_reason.trim() : null;
+  const payload = pick({
+    ack_status: isAck ? norm : null,
+    ack_at: isAck ? now : null,
+    expected_arrival: norm === 'late' ? (expected_arrival || null) : null,
+    absence_reason: norm === 'absent' ? reason : null,
+    exception_type: norm === 'no_show' ? 'no_call_no_show' : null,
+    exception_reason: norm === 'no_show' ? reason : null,
+  }, ASSIGNMENT_ACK_COLS);
+  const { data, error } = await supabase.from('schedule_assignment').update(payload).eq('id', id).select().single();
+  if (error) throw error;
+  return data;
+}
+
+// Lock / unlock a cell (locked cells are read-only for non-admins).
+export async function setCellLocked(id, locked) {
+  const payload = pick({ locked: !!locked }, ASSIGNMENT_UPDATE_COLS);
+  const { data, error } = await supabase.from('schedule_assignment').update(payload).eq('id', id).select().single();
+  if (error) throw error;
+  return data;
+}
+
+// ── Trainee marker ──────────────────────────────────────────────────────────
+// is_trainee is a per-shift, visual/operational flag ONLY — it is never wired
+// into pay, rates, or payout. These writers just flip the boolean.
+
+// Flag / unflag ONE shift as a trainee shift.
+export async function setCellTrainee(id, isTrainee) {
+  const payload = pick({ is_trainee: !!isTrainee }, ASSIGNMENT_UPDATE_COLS);
+  const { data, error } = await supabase.from('schedule_assignment').update(payload).eq('id', id).select().single();
+  if (error) throw error;
+  return data;
+}
+
+// Flag / unflag a caregiver's remaining shifts at ONE home through the end of the
+// current pay period. Training typically runs a few days to a week, so the office
+// sets it once instead of touching every cell. The write matches
+// (staff_id, facility_id) with service_date in [fromDateISO, periodEndISO] — the
+// toggled date forward, never backward, and never past period_end. Returns the
+// number of rows updated.
+export async function setTraineeForRemainingShifts({ staff_id, facility_id, fromDateISO, periodEndISO, isTrainee }) {
+  if (!staff_id || !facility_id || !fromDateISO || !periodEndISO) {
+    throw new Error('setTraineeForRemainingShifts needs staff_id, facility_id, fromDateISO and periodEndISO.');
+  }
+  const payload = pick({ is_trainee: !!isTrainee }, ASSIGNMENT_UPDATE_COLS);
+  const { data, error } = await supabase
+    .from('schedule_assignment')
+    .update(payload)
+    .eq('staff_id', staff_id)
+    .eq('facility_id', facility_id)
+    .gte('service_date', fromDateISO)
+    .lte('service_date', periodEndISO)
+    .select('id');
+  if (error) throw error;
+  return (data || []).length;
+}
+
+// ── Manual break overrides ──────────────────────────────────────────────────
+// Breaks are auto-staggered by the DB trigger off each caregiver's slot. A
+// scheduler can PIN one person's breaks (a medical appointment, a resident
+// crisis, a shift swap): recompute_staggered_breaks skips rows with
+// breaks_manual=true, so a pinned window survives every later write. The other
+// caregivers on the day keep restaggering around the pinned one.
+// The collision guardrail lives in the pure, unit-tested breakStagger module.
+
+// PIN one cell's breaks: write the three windows plus breaks_manual=true and the
+// provenance (reason, who, when). A non-empty reason is REQUIRED. The trigger
+// fires but recompute skips this (now-manual) row, so the windows stick.
+export async function setCellBreaksManual(id, { breaks, reason, userId }) {
+  const r = (reason || '').trim();
+  if (!r) throw new Error('A reason is required to hand-set a break.');
+  const payload = pick({
+    break_1_start: breaks.break_1_start ?? null,
+    break_1_end: breaks.break_1_end ?? null,
+    break_2_start: breaks.break_2_start ?? null,
+    break_2_end: breaks.break_2_end ?? null,
+    break_3_start: breaks.break_3_start ?? null,
+    break_3_end: breaks.break_3_end ?? null,
+    breaks_manual: true,
+    breaks_manual_reason: r,
+    breaks_manual_by: userId || null,
+    breaks_manual_at: new Date().toISOString(),
+  }, ASSIGNMENT_UPDATE_COLS);
+  const { data, error } = await supabase.from('schedule_assignment').update(payload).eq('id', id).select().single();
+  if (error) throw error;
+  return data;
+}
+
+// Unpin ("Reset to auto"): clear the flag + provenance. This is an ordinary
+// UPDATE, so the trigger re-runs and the row restages to the computed pattern.
+export async function clearCellBreaksManual(id) {
+  const payload = pick({
+    breaks_manual: false,
+    breaks_manual_reason: null,
+    breaks_manual_by: null,
+    breaks_manual_at: null,
+  }, ASSIGNMENT_UPDATE_COLS);
+  const { data, error } = await supabase.from('schedule_assignment').update(payload).eq('id', id).select().single();
+  if (error) throw error;
+  return data;
+}
+
+// ── Copy last period (scoped) ───────────────────────────────────────────────
+// Reuses the vetted copyWeek algorithm from schedulerV7Data.js (the PR #485
+// behaviour) and adds a scope filter. Source rows are copied forward into the
+// target window, shifted by EXACTLY the gap between the two windows' start dates
+// (the pay-period length — 14 days for a normal period, derived here, never
+// hardcoded). This is the whole point of "Copy last week": the previous period
+// becomes the starting scaffold for the one being built.
+//   • The offset is computed from sourceStart → targetStart, so a source date of
+//     7/11 lands on 7/25 when the period length is 14. Never a fixed +7.
+//   • shift_start/shift_end are carried FROM THE SOURCE ROW and shifted by that
+//     same offset in Pacific wall-clock (shiftTimestampDays), preserving the
+//     time-of-day and any overnight day-offset (07:00 → next-day 06:59). Times
+//     are never hardcoded.
+//   • A source row is SKIPPED when the TARGET window already holds the same
+//     (facility_id, staff_id, service_date) — unlinked rows dedupe on
+//     (facility_id, source_name, service_date). The dedupe set is built ONLY
+//     from target rows, so an empty target (the normal "building next period"
+//     case) skips nothing. A repeat click / refresh is a no-op (server-side
+//     idempotency), never a double-insert.
+//   • slot is the lowest free value 1..MAX_SLOTS per (facility, date); a full
+//     cell is skipped, never slot-hopped, so UNIQUE(facility_id, service_date, slot)
+//     is respected. The DB constraint is the final backstop (tripped inserts
+//     count as skipped).
+// `facilityIds` (array | null): null = entire board; otherwise only source rows
+// in those facilities are copied (one LLC's homes, or a single home).
+// Returns { copied, skipped, found } — `found` is the number of source shifts in
+// scope, so the caller can always report an outcome even when nothing was written.
+// PTO guard (BUILD — schedule guard): before committing, every planned insert is
+// checked against APPROVED time off in the target window. If any land on a
+// caregiver's approved PTO the copy does NOT write — it returns
+// { needsOverride:true, conflicts } so the caller can surface a conflict summary
+// and collect a single typed override reason. Re-called with `overrideReason`,
+// it writes everything and stamps "PTO OVERRIDE: <reason>" on the note of each
+// conflicting row (a warn-and-override, never a silent skip).
+export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartISO, targetEndISO, facilityIds = null, { overrideReason = null } = {}) {
+  const scope = Array.isArray(facilityIds) && facilityIds.length ? new Set(facilityIds) : null;
+  // Whole-day offset between the two windows' starts = the period length. Every
+  // source row (date + times) is shifted forward by this, so the copy lands in
+  // the target window regardless of how long a period is.
+  const dayGap = (aISO, bISO) => {
+    const [Y1, M1, D1] = String(aISO).split('-').map(Number);
+    const [Y2, M2, D2] = String(bISO).split('-').map(Number);
+    return Math.round((Date.UTC(Y2, M2 - 1, D2) - Date.UTC(Y1, M1 - 1, D1)) / 86400000);
+  };
+  const offsetDays = dayGap(sourceStartISO, targetStartISO);
+  const [srcAll, tgtAll] = await Promise.all([
+    getPeriodAssignments(sourceStartISO, sourceEndISO),
+    getPeriodAssignments(targetStartISO, targetEndISO),
+  ]);
+  const srcRows = scope ? srcAll.filter((r) => scope.has(r.facility_id)) : srcAll;
+
+  const idKey = (facility_id, staff_id, source_name, service_date) =>
+    facility_id + '|' + (staff_id ? 's:' + staff_id : 'n:' + (source_name || '')) + '|' + service_date;
+
+  // Slot occupancy per (facility|date), seeded from ALL target rows (slot
+  // uniqueness is global to the cell, not scoped) and updated as inserts plan.
+  const usedSlots = {};
+  const noteSlot = (facility_id, service_date, slot) => {
+    const k = facility_id + '|' + service_date;
+    (usedSlots[k] || (usedSlots[k] = {}))[slot] = true;
+  };
+  const freeSlot = (facility_id, service_date) => {
+    const set = usedSlots[facility_id + '|' + service_date] || {};
+    for (let s = 1; s <= MAX_SLOTS; s++) if (!set[s]) return s;
+    return 0;
+  };
+
+  const existing = new Set();
+  tgtAll.forEach((r) => {
+    existing.add(idKey(r.facility_id, r.staff_id, r.source_name, r.service_date));
+    noteSlot(r.facility_id, r.service_date, r.slot || 1);
+  });
+
+  const toInsert = [];
+  let skipped = 0;
+  for (const r of srcRows) {
+    const service_date = shiftDateDays(r.service_date, offsetDays);
+    const key = idKey(r.facility_id, r.staff_id, r.source_name, service_date);
+    if (existing.has(key)) { skipped++; continue; }
+    const slot = freeSlot(r.facility_id, service_date);
+    if (!slot) { skipped++; continue; } // cell full — never force-fit
+    const shift_start = r.shift_start ? shiftTimestampDays(r.shift_start, offsetDays) : laTimestamp(service_date, 7);
+    const shift_end = r.shift_end ? shiftTimestampDays(r.shift_end, offsetDays) : defaultShiftEnd(service_date);
+    toInsert.push(pick({
+      facility_id: r.facility_id,
+      service_date,
+      slot,
+      staff_id: r.staff_id || null,
+      source_name: r.source_name || null,
+      source: 'manual',
+      status: 'scheduled',
+      shift_start,
+      shift_end,
+    }, ASSIGNMENT_INSERT_COLS));
+    existing.add(key);
+    noteSlot(r.facility_id, service_date, slot);
+  }
+
+  // ── Approved-PTO conflict check ─────────────────────────────────────────────
+  // Detect which planned inserts land on a caregiver's APPROVED time off in the
+  // target window. Only linked rows (staff_id) can conflict, so skip the fetch
+  // entirely when nothing planned is linked to a staff member.
+  const anyLinked = toInsert.some((r) => r.staff_id);
+  const ptoIndex = anyLinked
+    ? buildPtoIndex(await fetchApprovedTimeOff(targetStartISO, targetEndISO))
+    : new Map();
+  const conflicts = [];
+  toInsert.forEach((row) => {
+    if (!row.staff_id) return;
+    const block = findPtoConflict(ptoIndex, row.staff_id, row.service_date);
+    if (block) {
+      row.__ptoBlock = block; // transient marker, stripped before insert
+      conflicts.push({
+        staff_id: row.staff_id,
+        source_name: row.source_name || null,
+        service_date: row.service_date,
+        facility_id: row.facility_id,
+        reason: block.reason || null,
+        starts_on: block.starts_on,
+        ends_on: block.ends_on,
+      });
+    }
+  });
+
+  // Conflicts present and no override reason yet → commit NOTHING and hand the
+  // conflict summary back so the caller can confirm before anything is written.
+  if (conflicts.length && !overrideReason?.trim()) {
+    return { needsOverride: true, conflicts, copied: 0, skipped: 0, found: srcRows.length };
+  }
+
+  const note = overrideReason?.trim() ? ptoOverrideNote(overrideReason) : null;
+  let copied = 0;
+  for (const row of toInsert) {
+    const hadConflict = !!row.__ptoBlock;
+    delete row.__ptoBlock;
+    // Stamp the override marker only on the rows that actually conflict.
+    const finalRow = hadConflict && note ? pick({ ...row, note }, ASSIGNMENT_INSERT_COLS) : row;
+    // UNIQUE(facility_id, service_date, slot) is the final backstop: a
+    // duplicate/racing insert that trips it is counted skipped, never retried.
+    const { error } = await supabase.from('schedule_assignment').insert(finalRow);
+    if (error) { skipped++; continue; }
+    copied++;
+  }
+  return { needsOverride: false, copied, skipped, found: srcRows.length, conflicts };
+}
+
+// ── Move an assignment cell → cell (BUILD 3) ────────────────────────────────
+// Rewrites placement (facility_id/service_date/slot). When the date changes the
+// shift instants shift by the same whole-day delta so 07:00→next-day 06:59 stays
+// intact (Pacific wall-clock, DST-safe). The caller supplies the current row and
+// the target cell + a pre-computed free slot; UNIQUE(facility_id, service_date,
+// slot) is respected by the caller (free-slot lookup) and enforced by the DB —
+// a conflict throws (Postgres 23505) and is surfaced, never slot-hopped.
+export async function moveAssignment(row, { facility_id, service_date, slot, note }) {
+  const [Y1, M1, D1] = String(row.service_date).split('-').map(Number);
+  const [Y2, M2, D2] = String(service_date).split('-').map(Number);
+  const dayDelta = Math.round(
+    (Date.UTC(Y2, M2 - 1, D2) - Date.UTC(Y1, M1 - 1, D1)) / 86400000,
+  );
+  const shift_start = dayDelta && row.shift_start ? shiftTimestampDays(row.shift_start, dayDelta) : row.shift_start;
+  const shift_end = dayDelta && row.shift_end ? shiftTimestampDays(row.shift_end, dayDelta) : row.shift_end;
+  // Only rewrite note when an override reason is supplied — a normal move never
+  // clobbers an existing note.
+  const payload = pick({
+    facility_id, service_date, slot, shift_start, shift_end,
+    note: note?.trim() ? note.trim() : undefined,
+  }, ASSIGNMENT_MOVE_COLS);
+  const { data, error } = await supabase
+    .from('schedule_assignment')
+    .update(payload)
+    .eq('id', row.id)
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+// ── Split shifts (BUILD 1 / 2 / 4) ──────────────────────────────────────────
+// A split day = one caregiver covering two homes on one date. The two
+// schedule_assignment rows (one per home) are LINKED by a shared split_group_id;
+// the START/pay home carries is_pay_home=true. Reads and writes here are
+// enhancement-only: they never break the board if the columns are not present.
+
+// Build a Pacific wall-clock timestamp for `HH:MM` on `dateISO`. Reuses the
+// vetted laTimestamp (hour, DST-safe) and adds the minutes on top — the UTC
+// offset is constant within an hour, so this is exact for daytime split times.
+function laTimeStampHM(dateISO, hhmm) {
+  const [h, m] = String(hhmm || '').split(':').map((n) => parseInt(n, 10));
+  const base = laTimestamp(dateISO, Number.isFinite(h) ? h : 7);
+  return new Date(new Date(base).getTime() + (Number.isFinite(m) ? m : 0) * 60000).toISOString();
+}
+
+// Minutes-since-midnight for an 'HH:MM' string (for the overlap check).
+function hmMinutes(hhmm) {
+  const [h, m] = String(hhmm || '').split(':').map((n) => parseInt(n, 10));
+  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+}
+
+// A caregiver needs at least this many minutes to travel between two homes, so
+// the arrival at the second home must be at least this far after the departure
+// from the first. (Mirrors MIN_TRAVEL_MINUTES in SplitShiftDialog — keep in step.)
+const MIN_TRAVEL_MINUTES = 15;
+
+// A Supabase error that means the split columns aren't in the table yet.
+function isMissingSplitColumn(err) {
+  const code = err?.code;
+  const msg = `${err?.message || ''} ${err?.details || ''}`.toLowerCase();
+  return code === '42703' || code === 'PGRST204' ||
+    (msg.includes('split_group_id') || msg.includes('is_pay_home')) &&
+    (msg.includes('does not exist') || msg.includes('column') || msg.includes('schema cache'));
+}
+function splitColumnsError() {
+  const err = new Error(
+    'Split shifts need a one-time database update (columns split_group_id and is_pay_home on schedule_assignment). See the PR notes — nothing was changed.',
+  );
+  err.code = 'SPLIT_COLUMNS_MISSING';
+  return err;
+}
+
+// Read split metadata for the visible range. Best-effort: if the columns don't
+// exist yet, returns [] and the board simply shows no splits. Only returns rows
+// that ARE part of a split (split_group_id not null).
+export async function getPeriodSplitMeta(startISO, endISO) {
+  try {
+    const { data, error } = await supabase
+      .from('schedule_assignment')
+      .select('id,split_group_id,is_pay_home')
+      .gte('service_date', startISO)
+      .lte('service_date', endISO)
+      .not('split_group_id', 'is', null);
+    if (error) throw error;
+    return data || [];
+  } catch (err) {
+    if (isMissingSplitColumn(err)) return []; // migration not applied — degrade
+    console.error('[Scheduling] split meta read failed:', err);
+    return [];
+  }
+}
+
+// Mark a caregiver's day as a split across two homes.
+//   payAssignmentId  — the START / PAY home row (the 07:00 clock)
+//   moveAssignmentId — the SECOND home row (covered later the same day)
+//   serviceDate      — the shared service_date (YYYY-MM-DD)
+//   leaveTime        — 'HH:MM' they leave the pay home  → pay row shift_end
+//   arriveTime       — 'HH:MM' they reach the 2nd home  → move row shift_start
+// BUILD 4 integrity: arriveTime must be at least MIN_TRAVEL_MINUTES after
+// leaveTime — a person cannot be in two homes at once, and needs time to travel
+// between them. An arrival earlier than the departure throws SPLIT_TIME_OVERLAP;
+// an arrival less than the travel gap after it throws SPLIT_TRAVEL_GAP. Either
+// writes nothing.
+export async function markDayAsSplit({ payAssignmentId, moveAssignmentId, serviceDate, leaveTime, arriveTime, moveShiftEnd }) {
+  if (!payAssignmentId || !moveAssignmentId || payAssignmentId === moveAssignmentId) {
+    throw new Error('A split needs two distinct assignments (a start home and a second home).');
+  }
+  if (!leaveTime || !arriveTime) throw new Error('Enter both the leave time and the arrival time.');
+  const travelGap = hmMinutes(arriveTime) - hmMinutes(leaveTime);
+  if (travelGap < 0) {
+    const err = new Error(
+      `Times overlap: they arrive at the second home (${arriveTime}) before they leave the first (${leaveTime}). A caregiver can’t be in two homes at once.`,
+    );
+    err.code = 'SPLIT_TIME_OVERLAP';
+    throw err;
+  }
+  if (travelGap < MIN_TRAVEL_MINUTES) {
+    const err = new Error(
+      'They need time to travel between homes — the arrival must be at least 15 minutes after they leave.',
+    );
+    err.code = 'SPLIT_TRAVEL_GAP';
+    throw err;
+  }
+
+  const splitGroupId = (typeof crypto !== 'undefined' && crypto.randomUUID)
+    ? crypto.randomUUID()
+    : `${payAssignmentId}-${moveAssignmentId}`;
+
+  const leaveTs = laTimeStampHM(serviceDate, leaveTime);
+  const arriveTs = laTimeStampHM(serviceDate, arriveTime);
+  // The move row must satisfy shift_end > shift_start. Keep its EXISTING end when
+  // that is already after the new arrival (don't needlessly reshape the shift);
+  // otherwise run it to the documented overnight boundary (next-day 06:59 PT) so
+  // the constraint always holds.
+  let moveEnd;
+  if (moveShiftEnd && new Date(moveShiftEnd).getTime() > new Date(arriveTs).getTime()) {
+    moveEnd = moveShiftEnd;
+  } else {
+    const nextDay = shiftDateDays(serviceDate, 1);
+    moveEnd = laTimeStampHM(nextDay, '06:59');
+  }
+
+  const payPayload = pick({ split_group_id: splitGroupId, is_pay_home: true, shift_end: leaveTs }, ASSIGNMENT_SPLIT_COLS);
+  const movePayload = pick({ split_group_id: splitGroupId, is_pay_home: false, shift_start: arriveTs, shift_end: moveEnd }, ASSIGNMENT_SPLIT_COLS);
+
+  try {
+    const payR = await supabase.from('schedule_assignment').update(payPayload).eq('id', payAssignmentId).select('id').single();
+    if (payR.error) throw payR.error;
+    const moveR = await supabase.from('schedule_assignment').update(movePayload).eq('id', moveAssignmentId).select('id').single();
+    if (moveR.error) {
+      // Roll back the pay row so we never leave a half-linked split behind.
+      await supabase.from('schedule_assignment').update(pick({ split_group_id: null, is_pay_home: false }, ASSIGNMENT_SPLIT_COLS)).eq('id', payAssignmentId);
+      throw moveR.error;
+    }
+    return { split_group_id: splitGroupId };
+  } catch (err) {
+    if (isMissingSplitColumn(err)) throw splitColumnsError();
+    throw err;
+  }
+}
+
+// Clear a split: unlink both rows (split_group_id → null, is_pay_home → false).
+// Shift instants are left as-is (the scheduler can re-time them from the cell).
+export async function clearSplit(splitGroupId) {
+  if (!splitGroupId) return 0;
+  try {
+    const { data, error } = await supabase
+      .from('schedule_assignment')
+      .update(pick({ split_group_id: null, is_pay_home: false }, ASSIGNMENT_SPLIT_COLS))
+      .eq('split_group_id', splitGroupId)
+      .select('id');
+    if (error) throw error;
+    return (data || []).length;
+  } catch (err) {
+    if (isMissingSplitColumn(err)) throw splitColumnsError();
+    throw err;
+  }
+}
+
+// ── Timesheet links for the visible range (BUILD 5) ─────────────────────────
+// Which shifts already had a timesheet link issued. Keyed by
+// schedule_assignment_id → the strongest status seen ('used' > 'issued'). Used to
+// paint the "no timesheet issued" marker on same-day shifts that slipped past the
+// 15-hour dispatch window. Best-effort: any failure degrades to an empty map.
+export async function getPeriodTimesheetLinks(startISO, endISO) {
+  try {
+    // Links are stamped valid_from ≈ send time (~15h before the shift), so a
+    // period's links fall a little before its start; widen the low bound a day.
+    const lo = shiftDateDays(startISO, -1);
+    const hi = shiftDateDays(endISO, 1);
+    const { data, error } = await supabase
+      .from('timesheet_link')
+      .select('schedule_assignment_id,status,sent_at,valid_from')
+      .gte('valid_from', `${lo}T00:00:00Z`)
+      .lte('valid_from', `${hi}T23:59:59Z`);
+    if (error) throw error;
+    const byAssignment = {};
+    (data || []).forEach((l) => {
+      if (!l.schedule_assignment_id) return;
+      const prev = byAssignment[l.schedule_assignment_id];
+      // 'used' beats 'issued' beats 'revoked'; keep the strongest.
+      const rank = { used: 3, issued: 2, sent: 2, revoked: 1 };
+      if (!prev || (rank[l.status] || 0) > (rank[prev.status] || 0)) {
+        byAssignment[l.schedule_assignment_id] = { status: l.status, sent_at: l.sent_at };
+      }
+    });
+    return byAssignment;
+  } catch (err) {
+    console.error('[Scheduling] timesheet link read failed:', err);
+    return {};
+  }
+}
+
+// Which (staff, facility, date) triples already have a submitted timecard in the
+// visible range. Feeds the NO LINK ISSUED detector: a shift that was never sent a
+// link but whose hours were nonetheless captured (an admin_manual card, say) is
+// NOT a payroll gap and must not be flagged. Keyed the way timecard itself is
+// keyed — (staff_id, facility_id, work_date). Best-effort: any failure degrades to
+// an empty set, which only ever makes the detector more conservative.
+export async function getPeriodTimecardKeys(startISO, endISO) {
+  try {
+    const { data, error } = await supabase
+      .from('timecard')
+      .select('staff_id,facility_id,work_date')
+      .gte('work_date', startISO)
+      .lte('work_date', endISO);
+    if (error) throw error;
+    const keys = new Set();
+    (data || []).forEach((t) => {
+      if (t.staff_id && t.facility_id && t.work_date) {
+        keys.add(`${t.staff_id}|${t.facility_id}|${t.work_date}`);
+      }
+    });
+    return keys;
+  } catch (err) {
+    console.error('[Scheduling] timecard read failed:', err);
+    return new Set();
+  }
+}
+
+// ── SSN context for a caregiver (BUILD 2) ───────────────────────────────────
+// Fetched lazily, only when the detail panel opens, to keep sensitive material
+// out of the board bootstrap. `staff` holds no encrypted column; the encrypted
+// blob lives on the LINKED vendor row (mirrors StaffFormDialog). The blob is
+// opaque and only decrypts server-side via the PIN-gated, audit-logged
+// reveal_ssn RPC — this function never decrypts anything.
+export async function getStaffSsnContext(staffId) {
+  if (!staffId) return { encrypted: null, last4: null, tax_id_type: null };
+  const [staffR, vendorR] = await Promise.all([
+    supabase.from('staff').select('id,tax_id_type,tax_id_last4').eq('id', staffId).maybeSingle(),
+    supabase.from('vendor').select('tax_id_encrypted,tax_id_last4,tax_id_type').eq('staff_id', staffId).limit(1),
+  ]);
+  if (staffR.error) throw staffR.error;
+  const vendor = vendorR.error ? null : (vendorR.data && vendorR.data[0]) || null;
+  const staff = staffR.data || null;
+  return {
+    encrypted: vendor?.tax_id_encrypted || null,
+    last4: staff?.tax_id_last4 || vendor?.tax_id_last4 || null,
+    tax_id_type: staff?.tax_id_type || vendor?.tax_id_type || null,
+  };
+}

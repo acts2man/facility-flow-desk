@@ -16,8 +16,8 @@ begin
       from public.resident r
     ) sub
     where sub.appt_date_text is not null
-      and sub.appt_date_text::date >= current_date
-      and sub.appt_date_text::date <= current_date + lead_days
+      and sub.appt_date_text::date >= (now() at time zone 'America/Los_Angeles')::date
+      and sub.appt_date_text::date <= (now() at time zone 'America/Los_Angeles')::date + lead_days
       and not exists (
         select 1 from public.resident_transportation rt
         where rt.resident_id = sub.id
@@ -46,8 +46,8 @@ begin
       from public.resident r
     ) sub
     where sub.appt_date_text is not null
-      and sub.appt_date_text::date >= current_date
-      and sub.appt_date_text::date <= current_date + lead_days
+      and sub.appt_date_text::date >= (now() at time zone 'America/Los_Angeles')::date
+      and sub.appt_date_text::date <= (now() at time zone 'America/Los_Angeles')::date + lead_days
       and not exists (
         select 1 from public.resident_transportation rt
         where rt.resident_id = sub.id
@@ -64,7 +64,7 @@ begin
          array['resident_services_coordinator','home_admin'], d.id, d.assigned_facility_id, d.llc_id, now(),
          'sync_motivecare_prep_alerts', d.ck,
          'Appointment prep — '||trim(coalesce(d.first_name,'')||' '||coalesce(d.last_name,'')),
-         'Appointment on '||d.appt_date_text||' ('||(d.appt_date_text::date - current_date)||
+         'Appointment on '||d.appt_date_text||' ('||(d.appt_date_text::date - (now() at time zone 'America/Los_Angeles')::date)||
            ' days out). Confirm the MotiveCare ZIP is on record, submit PCS docs, and book transport (6-day lead).',
          '/residents/'||d.id||'?tab=transportation',
          'resident', d.id::text, 'none'

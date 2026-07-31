@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
+import { useToast } from "@/components/ui/use-toast";
 import EmptyState from "@/components/EmptyState";
 import CareHomeFilesSection from "@/components/carehome/CareHomeFilesSection";
 import {
@@ -25,6 +26,7 @@ const ADMIN_STAFF_ROLES = new Set([
 
 export default function StaffTab({ careHome, canManage }) {
   const qc = useQueryClient();
+  const { toast } = useToast();
   const [addOpen, setAddOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState("");
   const [selectedRole, setSelectedRole] = useState("caregiver");
@@ -64,21 +66,37 @@ export default function StaffTab({ careHome, canManage }) {
       const user = users.find(u => u.id === selectedUser);
       if (!user) return;
       const existing = allStaff.find(s => s.user_email === user.email);
+      // DO NOT REHIRE hard block: a flagged staff member cannot be re-linked to a
+      // facility (which would restore scheduling/payroll eligibility). Refuse
+      // before any write. The DB triggers are the ultimate backstop.
+      if (existing?.do_not_rehire) {
+        throw new Error(
+          `${existing.first_name} ${existing.last_name} is flagged DO NOT REHIRE and cannot be added to a facility. ` +
+          `Clear the DO NOT REHIRE flag on their staff profile first.`,
+        );
+      }
       let staffId;
       if (existing) {
-        const assignments = Array.from(new Set([...(existing.care_home_assignments || []), careHome.id]));
-        const patch = { care_home_assignments: assignments };
-        // Seed a primary facility / denormalized role only if not already set.
+        // Allowlist discipline: `care_home_assignments` is NOT a real staff
+        // column (the link is modeled by staff_role_assignment rows, created
+        // below). Only patch real denormalized columns, and only when unset.
+        const patch = {};
         if (facilityId && !existing.assigned_facility_id) patch.assigned_facility_id = facilityId;
         if (!existing.role) patch.role = selectedRole;
-        await base44.entities.Staff.update(existing.id, patch);
+        if (Object.keys(patch).length) await base44.entities.Staff.update(existing.id, patch);
         staffId = existing.id;
       } else {
+        // Write ONLY real staff columns. `user_email`, `full_name`,
+        // `care_home_assignments`, and `assigned_facility_ids` are all phantom
+        // (a single unknown column makes Postgres reject the whole insert), and
+        // first_name / last_name are required — derive them from the user name.
+        const parts = (user.full_name || user.email || "").trim().split(/\s+/);
         const created = await base44.entities.Staff.create({
-          user_email: user.email, full_name: user.full_name, role: selectedRole,
-          status: "active", care_home_assignments: [careHome.id],
-          assigned_facility_id: facilityId || "",
-          assigned_facility_ids: facilityId ? [facilityId] : [],
+          first_name: parts[0] || user.email || "Staff",
+          last_name: parts.slice(1).join(" "),
+          role: selectedRole,
+          status: "active",
+          assigned_facility_id: facilityId || null,
         });
         staffId = created?.id;
       }
@@ -110,6 +128,9 @@ export default function StaffTab({ careHome, canManage }) {
       }
     },
     onSuccess: () => { qc.invalidateQueries(["all-staff"]); qc.invalidateQueries(["staff-role-assignments"]); setAddOpen(false); },
+    onError: (err) => {
+      toast({ title: "Cannot add staff", description: err?.message || String(err), variant: "destructive" });
+    },
   });
 
   return (

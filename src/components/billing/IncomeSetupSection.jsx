@@ -41,6 +41,7 @@ const PAYEE_OPTIONS = [
 const PAYEE_LABELS = Object.fromEntries(PAYEE_OPTIONS.map(o => [o.value, o.label]));
 
 function todayStr() {
+  // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
   return new Date().toISOString().split("T")[0];
 }
 

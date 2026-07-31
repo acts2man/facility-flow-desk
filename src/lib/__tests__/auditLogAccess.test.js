@@ -29,8 +29,19 @@ describe('audit-log route gating (canAccess)', () => {
 });
 
 describe('audit-log nav visibility', () => {
-  it('shows exactly once for each tier role', () => {
-    for (const r of TIER) expect(navCount(r), r).toBe(1);
+  // The sidebar link is shown to the seats whose nav is the whole app (blanket
+  // full-nav: executive_director, app_manager) plus it_department (injected into
+  // its security sidebar). compliance_manager is in the audit READ tier — and its
+  // ROUTE access to /audit-log is unchanged (asserted above) — but its sidebar is
+  // now tab_access-gated (default deny), so the link only appears if the /audit-log
+  // grant is present in tab_access. With no such token it does NOT render, which is
+  // what keeps the whole System Settings group out of a Team Lead's sidebar.
+  const NAV_TIER = ['executive_director', 'app_manager', 'it_department'];
+  it('shows exactly once for each blanket/injected nav tier role', () => {
+    for (const r of NAV_TIER) expect(navCount(r), r).toBe(1);
+  });
+  it('is hidden from compliance_manager without a covering tab_access grant', () => {
+    expect(navCount('compliance_manager')).toBe(0);
   });
   it('is hidden from every non-tier role', () => {
     for (const r of OUTSIDE) expect(navCount(r), String(r)).toBe(0);

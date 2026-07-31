@@ -1,23 +1,30 @@
-import React, { useEffect, useState, useCallback, useRef } from "react";
+import React, { useEffect, useState, useCallback, useRef, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import {
   Loader2, ArrowLeft, AlertTriangle, RefreshCw, Send, StickyNote, Lock,
-  Bot, User as UserIcon, Headset,
+  Bot, User as UserIcon, Headset, Archive,
 } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { useToast } from "@/components/ui/use-toast";
 import { supabase } from "@/lib/supabaseClient";
 import { useSupportNotifications } from "./SupportNotificationsProvider";
+import { useSupportAdminNotifications } from "./SupportAdminNotificationsProvider";
 import { Card, CardContent } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { StatusBadge, PriorityBadge } from "./TicketBadges";
-import { categoryLabel, formatPacific, supportAuthorDisplay, statusLabelForViewer } from "./supportConstants";
-import { fetchTicket, fetchTicketMessages, postReply, postStaffMessage, notifySupport } from "./supportApi";
+import { categoryLabel, supportAuthorDisplay, statusLabelForViewer } from "./supportConstants";
+import { formatTimestamp } from "@/lib/dates";
+import { fetchTicket, fetchTicketMessages, postReply, postStaffMessage, notifySupport, listTicketAttachments, uploadTicketAttachment } from "./supportApi";
 import { useSupportAdmin } from "./supportAdmin";
 import AdminControlBar from "./AdminControlBar";
 import AiTriagePanel from "./AiTriagePanel";
+import AttachmentPicker from "./AttachmentPicker";
+import AttachmentList from "./AttachmentList";
+import ComposeToolbar from "./ComposeToolbar";
+import SupportMarkdown from "./SupportMarkdown";
 
 // Author-kind → bubble styling + icon. status_change / system rows are handled
 // separately as centered system lines; internal notes as their own block.
@@ -51,7 +58,7 @@ function SystemLine({ message }) {
       <span className="text-xs text-muted-foreground bg-muted/60 rounded-full px-3 py-1">
         {message.body || "Status updated"}
         <span className="mx-1.5">·</span>
-        {formatPacific(message.created_at, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", year: undefined })}
+        {formatTimestamp(message.created_at)}
       </span>
     </div>
   );
@@ -59,7 +66,7 @@ function SystemLine({ message }) {
 
 // Internal note — staff-only, visually distinct (amber). Only ever rendered for
 // admin viewers, since non-internal fetches exclude these rows entirely.
-function InternalNote({ message }) {
+function InternalNote({ message, attachments }) {
   return (
     <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3">
       <div className="flex items-center gap-1.5 text-xs font-medium text-amber-800 mb-1">
@@ -68,13 +75,14 @@ function InternalNote({ message }) {
         <span className="mx-1 text-amber-600">·</span>
         <span className="font-normal text-amber-700">{message.author_name || "Staff"}</span>
       </div>
-      <div className="text-sm text-amber-900 whitespace-pre-wrap break-words">{message.body}</div>
-      <div className="text-[11px] text-amber-700 mt-1">{formatPacific(message.created_at)}</div>
+      <SupportMarkdown className="text-amber-900">{message.body}</SupportMarkdown>
+      {attachments?.length > 0 && <AttachmentList attachments={attachments} className="mt-2" />}
+      <div className="text-[11px] text-amber-700 mt-1">{formatTimestamp(message.created_at)}</div>
     </div>
   );
 }
 
-function MessageBubble({ message }) {
+function MessageBubble({ message, attachments }) {
   const kind = message.author_kind === "system" ? "system" : message.author_kind;
   const style = AUTHOR_STYLES[kind] || AUTHOR_STYLES.staff;
   const Icon = style.icon;
@@ -86,20 +94,25 @@ function MessageBubble({ message }) {
         <span>{supportAuthorDisplay(message)}</span>
         {isUser && <Icon className="w-3.5 h-3.5" />}
       </div>
-      <div className={`max-w-[80%] rounded-2xl px-4 py-2.5 text-sm whitespace-pre-wrap break-words ${style.bubble}`}>
-        {message.body}
+      <div className={`max-w-[80%] rounded-2xl px-4 py-2.5 ${style.bubble}`}>
+        <SupportMarkdown>{message.body}</SupportMarkdown>
       </div>
+      {attachments?.length > 0 && (
+        <div className={`max-w-[80%] ${isUser ? "self-end" : "self-start"}`}>
+          <AttachmentList attachments={attachments} />
+        </div>
+      )}
       <span className="text-[11px] text-muted-foreground px-1">
-        {formatPacific(message.created_at)}
+        {formatTimestamp(message.created_at)}
       </span>
     </div>
   );
 }
 
-function renderMessage(m) {
-  if (m.is_internal) return <InternalNote key={m.id} message={m} />;
+function renderMessage(m, attachments) {
+  if (m.is_internal) return <InternalNote key={m.id} message={m} attachments={attachments} />;
   if (SYSTEM_KINDS.has(m.kind)) return <SystemLine key={m.id} message={m} />;
-  return <MessageBubble key={m.id} message={m} />;
+  return <MessageBubble key={m.id} message={m} attachments={attachments} />;
 }
 
 export default function TicketDetail() {
@@ -109,9 +122,11 @@ export default function TicketDetail() {
   const { user } = useAuth();
   const isAdmin = useSupportAdmin();
   const { markSeen, setActiveTicket } = useSupportNotifications();
+  const { markSeen: markAdminSeen, setActiveTicket: setAdminActiveTicket } = useSupportAdminNotifications();
 
   const [ticket, setTicket] = useState(null);
   const [messages, setMessages] = useState([]);
+  const [attachments, setAttachments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -119,6 +134,8 @@ export default function TicketDetail() {
   const [reply, setReply] = useState("");
   const [postingReply, setPostingReply] = useState(false);
   const replyRef = useRef(null);
+  const replyPickerRef = useRef(null);
+  const [replyAttachCount, setReplyAttachCount] = useState(0);
 
   // Populate the admin reply composer with the AI's drafted reply (admin edits
   // before sending — never auto-sent). Focus + scroll so the edit is obvious.
@@ -139,12 +156,14 @@ export default function TicketDetail() {
     setLoading(true);
     setError(null);
     try {
-      const [t, msgs] = await Promise.all([
+      const [t, msgs, atts] = await Promise.all([
         fetchTicket(ticketId),
         fetchTicketMessages(ticketId, { includeInternal: isAdmin }),
+        listTicketAttachments(ticketId),
       ]);
       setTicket(t);
       setMessages(msgs);
+      setAttachments(atts);
     } catch (err) {
       setError(err?.message || "Failed to load this ticket.");
     } finally {
@@ -161,16 +180,29 @@ export default function TicketDetail() {
   // updated badges appear without blanking the page.
   const refresh = useCallback(async () => {
     try {
-      const [t, msgs] = await Promise.all([
+      const [t, msgs, atts] = await Promise.all([
         fetchTicket(ticketId),
         fetchTicketMessages(ticketId, { includeInternal: isAdmin }),
+        listTicketAttachments(ticketId),
       ]);
       setTicket(t);
       setMessages(msgs);
+      setAttachments(atts);
     } catch {
       /* keep existing view on refresh failure */
     }
   }, [ticketId, isAdmin]);
+
+  // Group attachments by their message (null message_id → the opening ticket).
+  const attachmentsByMessage = useMemo(() => {
+    const map = {};
+    for (const a of attachments) {
+      const key = a.ticket_message_id || "__opening__";
+      (map[key] ||= []).push(a);
+    }
+    return map;
+  }, [attachments]);
+  const openingAttachments = attachmentsByMessage.__opening__ || [];
 
   // The viewer is the reporter when the ticket's reporter_id matches them. Only
   // reporters have "unread" state to clear (staff/admin read via the queue).
@@ -181,23 +213,29 @@ export default function TicketDetail() {
   // is already reading.
   useEffect(() => {
     setActiveTicket(ticketId);
-    return () => setActiveTicket(null);
-  }, [ticketId, setActiveTicket]);
+    setAdminActiveTicket(ticketId);
+    return () => {
+      setActiveTicket(null);
+      setAdminActiveTicket(null);
+    };
+  }, [ticketId, setActiveTicket, setAdminActiveTicket]);
 
-  // Mark the ticket seen once it's loaded and we know the viewer is the
-  // reporter — clears the Help & Support badge for this ticket on open.
+  // Mark the ticket seen on open so the unread badge clears for this ticket.
+  // Reporters clear the reporter badge; admins clear the admin badge (each
+  // markSeen is a no-op for the other role).
   useEffect(() => {
     if (isReporter) markSeen(ticketId);
-  }, [isReporter, ticketId, markSeen]);
+    if (isAdmin) markAdminSeen(ticketId);
+  }, [isReporter, isAdmin, ticketId, markSeen, markAdminSeen]);
 
   // Live thread updates: when a new public message lands on this ticket while
   // it's open, pull it into the thread and (for the reporter) re-mark it seen so
   // the badge doesn't tick up for a reply they're looking at. Best-effort —
   // subscription failures are swallowed and never crash the view.
-  const liveRef = useRef({ refresh, isReporter, markSeen });
+  const liveRef = useRef({ refresh, isReporter, isAdmin, markSeen, markAdminSeen });
   useEffect(() => {
-    liveRef.current = { refresh, isReporter, markSeen };
-  }, [refresh, isReporter, markSeen]);
+    liveRef.current = { refresh, isReporter, isAdmin, markSeen, markAdminSeen };
+  }, [refresh, isReporter, isAdmin, markSeen, markAdminSeen]);
 
   useEffect(() => {
     if (!ticketId) return undefined;
@@ -217,7 +255,10 @@ export default function TicketDetail() {
             const m = payload?.new;
             if (!m || m.is_internal === true) return;
             liveRef.current.refresh?.();
+            // Re-mark seen for whichever role is reading, so the badge doesn't
+            // tick up for a message they're already looking at.
             if (liveRef.current.isReporter) liveRef.current.markSeen?.(ticketId);
+            if (liveRef.current.isAdmin) liveRef.current.markAdminSeen?.(ticketId);
           }
         )
         .subscribe();
@@ -238,19 +279,46 @@ export default function TicketDetail() {
   const handleReply = async (e) => {
     e.preventDefault();
     const body = reply.trim();
-    if (!body) return;
+    const pendingFiles = replyPickerRef.current?.getFiles?.() || [];
+    // Allow sending with attachments only (no text).
+    if (!body && pendingFiles.length === 0) return;
     setPostingReply(true);
     try {
+      let created;
       if (isAdmin) {
         // Staff reply to the reporter (public).
-        await postStaffMessage({ ticketId, user, body, isInternal: false });
+        created = await postStaffMessage({ ticketId, user, body, isInternal: false });
         // Notify the reporter of the staff reply (fire-and-forget). Only for
         // public staff replies — never for internal notes or reporter replies.
         notifySupport("reporter_update", ticketId);
       } else {
-        await postReply({ ticketId, user, body });
+        created = await postReply({ ticketId, user, body });
+        // Reporter (author_kind 'user') replied → email the ticket's admin.
+        // Fire-and-forget; notifySupport swallows its own errors. Never fired for
+        // admin/staff replies (those send reporter_update to the reporter above).
+        notifySupport("manager_reporter_reply", ticketId);
       }
+
+      // Upload any pending attachments under the new message (message_id when we
+      // have it, else null). A failed upload never blocks the reply.
+      const messageId = created?.id || null;
+      let attachFailures = 0;
+      for (const file of pendingFiles) {
+        try {
+          await uploadTicketAttachment({ ticketId, messageId, file });
+        } catch {
+          attachFailures += 1;
+        }
+      }
+      replyPickerRef.current?.clear?.();
       setReply("");
+      if (attachFailures > 0) {
+        toast({
+          title: "Some attachments didn't upload",
+          description: `${attachFailures} file${attachFailures === 1 ? "" : "s"} couldn't be attached, but your reply was sent.`,
+          variant: "destructive",
+        });
+      }
       await refresh();
     } catch (err) {
       toast({
@@ -333,10 +401,15 @@ export default function TicketDetail() {
               <h2 className="text-xl font-semibold text-foreground break-words">{ticket.subject}</h2>
               <p className="text-xs text-muted-foreground mt-1">
                 {ticket.reporter_name ? `${ticket.reporter_name} · ` : ""}
-                Opened {formatPacific(ticket.created_at)}
+                Opened {formatTimestamp(ticket.created_at)}
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
+              {ticket.archived_at && (
+                <Badge variant="outline" className="bg-slate-100 text-slate-600 border-slate-300">
+                  <Archive className="w-3 h-3 mr-1" />Archived
+                </Badge>
+              )}
               <PriorityBadge priority={ticket.priority} />
               <StatusBadge
                 status={ticket.status}
@@ -350,7 +423,13 @@ export default function TicketDetail() {
       {/* Admin control bar */}
       {isAdmin && (
         <div className="mb-4">
-          <AdminControlBar ticket={ticket} user={user} onUpdated={refresh} toast={toast} />
+          <AdminControlBar
+            ticket={ticket}
+            user={user}
+            onUpdated={refresh}
+            onDeleted={() => navigate("/support?tab=queue")}
+            toast={toast}
+          />
         </div>
       )}
 
@@ -363,17 +442,25 @@ export default function TicketDetail() {
       {/* Thread */}
       <Card>
         <CardContent className="py-5">
+          {/* Attachments on the opening ticket (not tied to a later message). */}
+          {openingAttachments.length > 0 && (
+            <div className="mb-4 rounded-lg border border-border bg-muted/20 px-3 py-2.5">
+              <p className="text-xs font-medium text-muted-foreground mb-1.5">Attached to this ticket</p>
+              <AttachmentList attachments={openingAttachments} />
+            </div>
+          )}
+
           <div className="flex flex-col gap-4">
             {messages.length === 0 ? (
               <p className="text-sm text-muted-foreground text-center py-6">No messages yet.</p>
             ) : (
-              messages.map((m) => renderMessage(m))
+              messages.map((m) => renderMessage(m, attachmentsByMessage[m.id]))
             )}
           </div>
 
           {/* Inputs */}
           <div className="mt-6 border-t border-border pt-4 space-y-5">
-            <form onSubmit={handleReply}>
+            <form onSubmit={handleReply} onPaste={(e) => replyPickerRef.current?.handlePaste(e)}>
               {isAdmin && (
                 <Label className="text-xs text-muted-foreground mb-1.5 block">Reply to reporter</Label>
               )}
@@ -393,8 +480,24 @@ export default function TicketDetail() {
                   if ((e.metaKey || e.ctrlKey) && e.key === "Enter") handleReply(e);
                 }}
               />
+              <div className="mt-1.5">
+                <ComposeToolbar
+                  textareaRef={replyRef}
+                  value={reply}
+                  onChange={setReply}
+                  disabled={postingReply}
+                />
+              </div>
+              <div className="mt-2">
+                <AttachmentPicker
+                  ref={replyPickerRef}
+                  disabled={postingReply}
+                  onFilesChange={setReplyAttachCount}
+                  onReject={(msg) => toast({ title: "Attachment skipped", description: msg, variant: "destructive" })}
+                />
+              </div>
               <div className="flex justify-end mt-3">
-                <Button type="submit" disabled={postingReply || !reply.trim()}>
+                <Button type="submit" disabled={postingReply || (!reply.trim() && replyAttachCount === 0)}>
                   {postingReply ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Send className="w-4 h-4 mr-2" />}
                   Send Reply
                 </Button>

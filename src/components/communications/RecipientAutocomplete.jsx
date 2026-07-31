@@ -2,6 +2,7 @@ import React, { useState, useMemo, useRef, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { User as UserIcon, Mail, Briefcase, Heart, CreditCard } from "lucide-react";
+import { makeUserVisibility } from "@/lib/userVisibility";
 
 /**
  * To-field autocomplete used by ComposeEmailModal.
@@ -55,6 +56,14 @@ export default function RecipientAutocomplete({
     queryFn: () => base44.entities.BillingContact.list("-created_date", 500).catch(() => []),
     staleTime: 5 * 60 * 1000,
   });
+  // functional_assignment rows → case-insensitive role join used to hide system
+  // users (app_manager / it_department) from the recipient suggestions.
+  const { data: functionalAssignments = [] } = useQuery({
+    queryKey: ["functional-assignments"],
+    queryFn: () => base44.entities.FunctionalAssignment.list().catch(() => []),
+    staleTime: 5 * 60 * 1000,
+  });
+  const vis = useMemo(() => makeUserVisibility(functionalAssignments), [functionalAssignments]);
 
   // Flat candidate list with a uniform shape, deduped by lowercased email.
   const candidates = useMemo(() => {
@@ -68,6 +77,9 @@ export default function RecipientAutocomplete({
       out.push(rec);
     }
     for (const u of users) {
+      // System users (app builder / IT) are infrastructure identities — never
+      // surface them as email recipients in operator-facing UI.
+      if (vis.isSystemUser(u)) continue;
       const name = `${u.first_name || ""} ${u.last_name || ""}`.trim() || u.email;
       // Only show inbox_email for team members if they have one; otherwise skip them
       // (we don't want to expose personal login emails in the To field)
@@ -114,7 +126,7 @@ export default function RecipientAutocomplete({
       });
     }
     return out;
-  }, [users, commContacts, residentContacts, billingContacts]);
+  }, [users, commContacts, residentContacts, billingContacts, vis]);
 
   const matches = useMemo(() => {
     const q = (value || "").toLowerCase().trim();

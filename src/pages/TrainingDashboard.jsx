@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
-import PayrollAccessGuard from "@/components/PayrollAccessGuard";
 import PageHeader from "@/components/PageHeader";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -119,7 +118,14 @@ export default function TrainingDashboard() {
   }, [period, selectedLLC, selectedDept]);
 
   return (
-    <PayrollAccessGuard requiredPermissions={['view_payroll']}>
+    // Training is a Workforce page (compliance/training hours — 602/603/625
+    // renewals), NOT pay-rate data, so it is gated by the standard route-level
+    // ACL (canAccess / Layout guard), like Staff Directory and Scheduling. It
+    // was previously wrapped in <PayrollAccessGuard> (canViewPayRates), which
+    // wrongly restricted it to the pay-rate tier and blocked Team Lead
+    // (compliance_manager) and Home Director (home_director) — neither of whom
+    // may see pay data, yet both must manage/verify training. Guard removed.
+    <>
       <PageHeader
         title="Training Dashboard"
         description="Track training hours, completion, and compliance"
@@ -264,6 +270,6 @@ export default function TrainingDashboard() {
           </div>
         </>
       )}
-    </PayrollAccessGuard>
+    </>
   );
 }

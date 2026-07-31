@@ -7,6 +7,7 @@ import { DEPARTMENT_COLORS, getDepartmentLabel } from "@/lib/departmentColors";
 import SupervisorNavPanel from "../SupervisorNavPanel";
 import MultiDepartmentNavPanel from "../MultiDepartmentNavPanel";
 import FoldersSection from "./FoldersSection";
+import LlcInboxSection from "./LlcInboxSection";
 import { useThreadDropTarget } from "./useThreadDropTarget";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
 
@@ -145,6 +146,9 @@ function RegularUserFolderRail({
   onCreateFolder,
   onDeleteFolder,
   onDropThreads,
+  llcSenders = [],
+  activeLlcId,
+  onSelectLlc,
 }) {
   const { isThreadUnread } = useThreadReadState();
   const myUnread = useMemo(() => allThreads.filter(
@@ -216,6 +220,13 @@ function RegularUserFolderRail({
         onDropThreads={onDropThreads ? (ids) => onDropThreads({ type: "trash" }, ids) : undefined}
       />
 
+      <LlcInboxSection
+        senders={llcSenders}
+        allThreads={allThreads}
+        activeLlcId={activeLlcId}
+        onSelectLlc={onSelectLlc}
+      />
+
       <FoldersSection
         folders={folders}
         activeFolderId={activeFolderId}
@@ -268,6 +279,10 @@ export default function FolderRail({
   onCreateFolder,
   onDeleteFolder,
   onDropThreads,
+  // LLC "timesheet" inboxes (Communications LLCs section).
+  llcSenders = [],
+  activeLlcId,
+  onSelectLlc,
 }) {
   if (collapsed) {
     return (
@@ -301,6 +316,9 @@ export default function FolderRail({
               onCreateFolder={onCreateFolder}
               onDeleteFolder={onDeleteFolder}
               onDropThreads={onDropThreads}
+              llcSenders={llcSenders}
+              activeLlcId={activeLlcId}
+              onSelectLlc={onSelectLlc}
             />
             <div className="border-t border-border/50 mx-2 mt-2 pt-1">
               <FiltersSection currentFilter={filterTab} onJumpToTab={onJumpToFilter} draftsCount={draftsCount} />
@@ -323,6 +341,9 @@ export default function FolderRail({
               onCreateFolder={onCreateFolder}
               onDeleteFolder={onDeleteFolder}
               onDropThreads={onDropThreads}
+              llcSenders={llcSenders}
+              activeLlcId={activeLlcId}
+              onSelectLlc={onSelectLlc}
             />
             <div className="border-t border-border/50 mx-2 mt-2 pt-1">
               <FiltersSection currentFilter={filterTab} onJumpToTab={onJumpToFilter} draftsCount={draftsCount} />
@@ -347,6 +368,9 @@ export default function FolderRail({
             onCreateFolder={onCreateFolder}
             onDeleteFolder={onDeleteFolder}
             onDropThreads={onDropThreads}
+            llcSenders={llcSenders}
+            activeLlcId={activeLlcId}
+            onSelectLlc={onSelectLlc}
           />
         )}
       </div>

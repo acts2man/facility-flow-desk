@@ -3,16 +3,15 @@ import { format, parseISO, differenceInDays } from "date-fns";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Search } from "lucide-react";
-
-const AGING_BUCKET_WEIGHT = {
-  "120+":   6,
-  "91-120": 5,
-  "61-90":  4,
-  "31-60":  3,
-  "0-30":   2,
-  current:  1,
-};
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { Info, Search } from "lucide-react";
+import {
+  AGING_FILTER_OPTIONS,
+  agingBucketBadgeClass,
+  agingBucketLabel,
+  agingBucketWeight,
+  isCurrentBucket,
+} from "@/lib/collectionsAging";
 
 const STATUS_OPTIONS = [
   { value: "all",                  label: "All statuses" },
@@ -30,15 +29,9 @@ const PRIORITY_OPTIONS = [
   { value: "low",      label: "Low" },
 ];
 
-const AGING_OPTIONS = [
-  { value: "all",     label: "All ages" },
-  { value: "120+",    label: "120+" },
-  { value: "91-120",  label: "91-120" },
-  { value: "61-90",   label: "61-90" },
-  { value: "31-60",   label: "31-60" },
-  { value: "0-30",    label: "0-30" },
-  { value: "current", label: "Current" },
-];
+// Aging filter options (including 'current') live in @/lib/collectionsAging so
+// the label set and the badge treatment can't drift apart.
+const AGING_OPTIONS = AGING_FILTER_OPTIONS;
 
 const PTP_OPTIONS = [
   { value: "all",    label: "All" },
@@ -63,11 +56,14 @@ const STATUS_BADGE = {
 /**
  * CollectionCaseList — left rail of the Collections Workspace.
  *
- * Default sort prioritises rows that need attention soonest:
+ * Cases whose aging_bucket is 'current' (open balance, but nothing past due
+ * yet) are always sorted to the bottom, below every past-due case, regardless
+ * of priority. Within each of those two tiers, the sort prioritises rows that
+ * need attention soonest:
  *   1. Follow-up due today or earlier (overdue follow-ups first)
  *   2. Broken PTPs
  *   3. Never contacted (attempt_count = 0, regardless of follow-up date)
- *   4. Then by aging bucket descending (120+ → current)
+ *   4. Then by aging bucket descending (120+ → 0-30)
  *   5. Then by balance descending
  *
  * "Follow-ups due today only" is an opt-in filter; default OFF so
@@ -95,6 +91,15 @@ export default function CollectionCaseList({
   // than fetching PayerAlias.list separately — that way the dropdown shows
   // only payers actually represented in the worklist, and new payers
   // automatically appear when their first case opens.
+  //
+  // IMPORTANT: collection_case.payer_name is the payer of whichever invoice was
+  // the OLDEST OVERDUE one when the case was created / last refreshed — a case
+  // is a per-resident rollup and can span several payers. So this filter is
+  // labelled "Oldest overdue payer" and carries a tooltip saying so: filtering
+  // on Kaiser will NOT surface a case whose oldest overdue invoice is Private
+  // Pay even when that case also contains an overdue Kaiser invoice. The
+  // filtering logic is intentionally left on the stored field; the case-detail
+  // header shows the case's full payer set derived from its invoices.
   const payerOptions = useMemo(() => {
     const names = new Set();
     for (const c of cases || []) {
@@ -128,7 +133,11 @@ export default function CollectionCaseList({
       return true;
     });
 
-    // Sort: follow-up due first, then broken PTP, then never-contacted, then aging
+    // Sort: 'current' cases (open balance, nothing actually past due yet) are
+    // tiered to the BOTTOM before scoring — a not-yet-due case must never
+    // outrank a delinquent one on priority, follow-up date, or balance. Within
+    // each tier: follow-up due first, then broken PTP, then never-contacted,
+    // then aging, then balance.
     const scoreOf = (c) => {
       let score = 0;
       const casePTPs = ptpsByCase[c.id] || [];
@@ -145,12 +154,17 @@ export default function CollectionCaseList({
       }
       if (hasBrokenPTP)    score += 50_000;
       if (neverContacted)  score += 10_000;
-      score += (AGING_BUCKET_WEIGHT[c.aging_bucket] || 0) * 1_000;
+      score += agingBucketWeight(c.aging_bucket) * 1_000;
       score += Math.min(900, Math.round((c.balance_due || 0) / 100));
       return score;
     };
 
-    return rows.sort((a, b) => scoreOf(b) - scoreOf(a));
+    return rows.sort((a, b) => {
+      const aCurrent = isCurrentBucket(a.aging_bucket);
+      const bCurrent = isCurrentBucket(b.aging_bucket);
+      if (aCurrent !== bCurrent) return aCurrent ? 1 : -1; // current always last
+      return scoreOf(b) - scoreOf(a);
+    });
   }, [cases, search, statusFilter, agingFilter, priorityFilter, ptpFilter, payerFilter, followUpsDueOnly, today, residentMap, ptpsByCase]);
 
   return (
@@ -186,6 +200,25 @@ export default function CollectionCaseList({
               {PTP_OPTIONS.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
             </SelectContent>
           </Select>
+        </div>
+        <div className="flex items-center gap-1">
+          <span className="text-[11px] font-medium text-muted-foreground">Oldest overdue payer</span>
+          <TooltipProvider delayDuration={150}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="About the oldest overdue payer filter"
+                  className="inline-flex items-center text-muted-foreground hover:text-foreground"
+                >
+                  <Info className="w-3 h-3" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent className="max-w-[240px]">
+                A case can include invoices from more than one payer. This filters on the oldest overdue invoice's payer only.
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
         </div>
         <Select value={payerFilter} onValueChange={setPayerFilter}>
           <SelectTrigger className="h-7 text-xs">
@@ -243,7 +276,11 @@ export default function CollectionCaseList({
                 </div>
                 <div className="flex items-center gap-1 flex-wrap mb-1">
                   {c.priority && <Badge className={`text-[10px] border-0 ${PRIORITY_BADGE[c.priority] || "bg-gray-100"}`}>{c.priority}</Badge>}
-                  {c.aging_bucket && <Badge variant="outline" className="text-[10px] bg-orange-50 text-orange-700 border-orange-200">{c.aging_bucket}</Badge>}
+                  {c.aging_bucket && (
+                    <Badge variant="outline" className={`text-[10px] ${agingBucketBadgeClass(c.aging_bucket)}`}>
+                      {agingBucketLabel(c.aging_bucket)}
+                    </Badge>
+                  )}
                   {c.status && c.status !== "active" && (
                     <Badge className={`text-[10px] border-0 ${STATUS_BADGE[c.status] || "bg-gray-100"}`}>
                       {c.status.replace(/_/g, " ")}

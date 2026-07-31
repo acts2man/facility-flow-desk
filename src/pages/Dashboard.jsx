@@ -16,6 +16,7 @@ import OfficeManagerDashboard from "@/components/dashboard/OfficeManagerDashboar
 import BillingExceptionsPanel from "@/components/billing/BillingExceptionsPanel";
 import { Building2, Users, DollarSign, UserCog, AlertTriangle, AlertCircle, Clock, CalendarOff, FileX, ChevronRight, ShieldCheck } from "lucide-react";
 import InsuranceAlertsBanner from "@/components/dashboard/InsuranceAlertsBanner";
+import TaskDashboardCards from "@/components/dashboard/TaskDashboardCards";
 import LIC602AlertsBanner from "@/components/dashboard/LIC602AlertsBanner";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -95,13 +96,12 @@ function AlertRow({ level, icon: Icon, title, detail, linkTo }) {
 
 // ─── main page ───────────────────────────────────────────────────────────────
 
-const ROLE_DASHBOARDS = {
+export const ROLE_DASHBOARDS = {
   caregiver:                      CaregiverPortal,
   care_home_staff:                CaregiverPortal,
   care_home_admin:                CaregiverPortal,
-  care_home_director:             CaregiverPortal,
-  home_admin:                     CaregiverPortal,
-  home_director:                  CaregiverPortal,
+  home_admin:                     HomeAdminDashboard,
+  home_director:                  HomeDirectorDashboard,
   executive_director:             ExecutiveDirectorDashboard,
   compliance_manager:             ExecutiveDirectorDashboard,
   office_manager:                 OfficeManagerDashboard,
@@ -246,6 +246,8 @@ export default function Dashboard() {
   return (
     <div>
       <PageHeader title="Operations Command Center" description="Live overview of occupancy, revenue, and workforce activity" />
+
+      <TaskDashboardCards />
 
       {/* ── OCCUPANCY ────────────────────────────────────────────────────────── */}
        <SectionTitle>Occupancy</SectionTitle>

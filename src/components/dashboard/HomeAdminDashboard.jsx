@@ -6,6 +6,8 @@ import { Users, Bed, Clock, UserCog, AlertTriangle, ChevronRight, CheckCircle, F
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import PageHeader from "@/components/PageHeader";
+import MyHomesCard from "@/components/dashboard/MyHomesCard";
+import TaskDashboardCards from "@/components/dashboard/TaskDashboardCards";
 import { useFacilityAccess, filterByFacility } from "@/lib/facilityAccess";
 
 function StatCard({ icon: Icon, label, value, sub, accent }) {
@@ -87,6 +89,8 @@ export default function HomeAdminDashboard({ user }) {
         description={myFacilities.map(f => f.name).join(" · ") || "No facilities assigned"}
       />
 
+      <TaskDashboardCards />
+
       {/* Occupancy */}
       <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">Occupancy</h2>
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-8">
@@ -103,6 +107,9 @@ export default function HomeAdminDashboard({ user }) {
         <StatCard icon={Clock}        label="Open Time Logs"      value={myOpenLogs.length} accent={myOpenLogs.length > 0 ? "bg-amber-500" : undefined} />
         <StatCard icon={AlertTriangle} label="Missed Shifts"      value={missedShifts.length} accent={missedShifts.length > 0 ? "bg-red-500" : undefined} />
       </div>
+
+      {/* My Homes switcher (secondary entry point; sidebar is primary) */}
+      <MyHomesCard />
 
       {/* Quick Links */}
       <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">Quick Actions</h2>

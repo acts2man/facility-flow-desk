@@ -7,7 +7,9 @@ import {
 import { DEPARTMENT_COLORS } from "@/lib/departmentColors";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
 import FoldersSection from "./workspace/FoldersSection";
+import LlcInboxSection from "./workspace/LlcInboxSection";
 import { useThreadDropTarget } from "./workspace/useThreadDropTarget";
+import { makeUserVisibility } from "@/lib/userVisibility";
 
 const DEPARTMENTS = [
   { key: "placement",         label: "Placement" },
@@ -93,11 +95,11 @@ function SectionHeader({ label, expanded, onToggle, collapsible = false }) {
   );
 }
 
-export default function SupervisorNavPanel({ allThreads, selectedView, onSelectView, currentUser, folders = [], activeFolderId, activeViewType, onSelectFolder, onCreateFolder, onDeleteFolder, onDropThreads }) {
+export default function SupervisorNavPanel({ allThreads, selectedView, onSelectView, currentUser, folders = [], activeFolderId, activeViewType, onSelectFolder, onCreateFolder, onDeleteFolder, onDropThreads, llcSenders = [], activeLlcId, onSelectLlc }) {
   const { isThreadUnread } = useThreadReadState();
   const [usersExpanded, setUsersExpanded] = useState(false);
 
-  const { data: allUsers = [] } = useQuery({
+  const { data: rawAllUsers = [] } = useQuery({
     queryKey: ["all-users-inbox"],
     queryFn: async () => {
       const res = await base44.functions.invoke("listAllUsers", {});
@@ -105,6 +107,15 @@ export default function SupervisorNavPanel({ allThreads, selectedView, onSelectV
     },
     staleTime: 60000,
   });
+  // functional_assignment → case-insensitive role join, to hide system users
+  // (app_manager / it_department) from the Individual Inboxes directory.
+  const { data: functionalAssignments = [] } = useQuery({
+    queryKey: ["functional-assignments"],
+    queryFn: () => base44.entities.FunctionalAssignment.list().catch(() => []),
+    staleTime: 5 * 60 * 1000,
+  });
+  const vis = useMemo(() => makeUserVisibility(functionalAssignments), [functionalAssignments]);
+  const allUsers = useMemo(() => vis.visibleUsers(rawAllUsers), [vis, rawAllUsers]);
 
   const deptUnread = useMemo(() => {
     const counts = {};
@@ -234,6 +245,13 @@ export default function SupervisorNavPanel({ allThreads, selectedView, onSelectV
         active={selectedView.type === "trash"}
         onClick={() => onSelectView({ type: "trash" })}
         onDropThreads={onDropThreads ? (ids) => onDropThreads({ type: "trash" }, ids) : undefined}
+      />
+
+      <LlcInboxSection
+        senders={llcSenders}
+        allThreads={allThreads}
+        activeLlcId={activeLlcId}
+        onSelectLlc={onSelectLlc}
       />
 
       <FoldersSection

@@ -13,6 +13,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { canAccessPayroll } from "@/lib/permissions";
 import { provisionVendorFromStaff } from "@/lib/provisionVendorFromStaff";
 import { STAFF_ROLE_OPTIONS, normalizeStaffRole } from "@/lib/staffRoles";
+import { akaList } from "@/lib/staffAka";
 import { findSimilarNames } from "@/lib/nameSimilarity";
 import SimilarNameWarning from "@/components/common/SimilarNameWarning";
 import SSNField from "@/components/security/SSNField";
@@ -29,15 +30,20 @@ const EMPTY_PAY = { pay_rate: "", pay_rate_type: "", pay_frequency: "", pay_cycl
 
 const EMPTY = {
   first_name: "", last_name: "", role: "caregiver",
-  assigned_facility_id: "", assigned_facility_ids: [],
-  phone: "", email: "",
+  assigned_facility_id: "",
+  // Real staff columns are contact_phone / contact_email (NOT phone / email).
+  contact_phone: "", contact_email: "",
+  // Address is NOT a staff column — it lives on the linked vendor row. Held in
+  // form state only so the dialog can read it from / write it to that vendor.
   address_street: "", address_city: "", address_state: "", address_zip: "",
   status: "active",
-  tax_id_type: "", tax_id_last4: "", tax_id_encrypted: "",
+  tax_id_type: "", tax_id_last4: "",
 };
 
 export default function StaffFormDialog({ open, onOpenChange, staff }) {
   const [form, setForm] = useState(EMPTY);
+  // aka_names (TEXT[]) is edited as a comma-separated string, parsed on save.
+  const [akaText, setAkaText] = useState("");
   const [taxIdInput, setTaxIdInput] = useState("");
   const [showTaxId, setShowTaxId] = useState(false);
   const [taxIdChanged, setTaxIdChanged] = useState(false);
@@ -96,13 +102,32 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
 
   useEffect(() => {
     if (open) {
-      setForm(staff ? { ...EMPTY, ...staff, assigned_facility_ids: staff.assigned_facility_ids || [] } : EMPTY);
+      // Seed from the real staff columns (contact_phone / contact_email, etc.).
+      // Address is not a staff column; it is overlaid from the linked vendor by
+      // the effect below once that query resolves.
+      setForm(staff ? { ...EMPTY, ...staff } : EMPTY);
+      setAkaText(akaList(staff).join(", "));
       setTaxIdInput("");
       setTaxIdChanged(false);
       setShowTaxId(false);
       setAlsoVendor(false);
     }
   }, [staff, open]);
+
+  // Address lives on the linked vendor, not on staff. When editing, overlay the
+  // vendor's address into the form once it loads so the fields populate and any
+  // edits write back to the correct (vendor) row.
+  useEffect(() => {
+    if (open && staff && linkedVendor) {
+      setForm(p => ({
+        ...p,
+        address_street: linkedVendor.address_street || "",
+        address_city: linkedVendor.address_city || "",
+        address_state: linkedVendor.address_state || "",
+        address_zip: linkedVendor.address_zip || "",
+      }));
+    }
+  }, [open, staff, linkedVendor]);
 
   // Seed the role groups from existing rows, or — for staff with no rows yet
   // (pre-backfill) — from the legacy Staff.role + assigned_facility_id so the
@@ -160,8 +185,9 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
   const f = (k) => (v) => setForm(p => ({ ...p, [k]: v }));
 
   // ── Role-group editing ──────────────────────────────────────────────────
+  // Roles must stay unique across groups (one row per role), but a facility MAY
+  // be shared across roles — the DB key is (staff_id, facility_id, staff_role).
   const rolesUsedByOthers = (key) => new Set(roleGroups.filter(g => g.key !== key).map(g => g.staff_role));
-  const facilitiesUsedByOthers = (key) => new Set(roleGroups.filter(g => g.key !== key).flatMap(g => g.facility_ids));
 
   const setGroupRole = (key, role) =>
     setRoleGroups(gs => gs.map(g => (g.key === key ? { ...g, staff_role: role } : g)));
@@ -193,66 +219,138 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
     });
 
   // ── Validation ──────────────────────────────────────────────────────────
-  const rolesValid = (() => {
-    if (roleGroups.length === 0) return false;
-    if (roleGroups.some(g => !g.staff_role || g.facility_ids.length === 0)) return false;
-    if (roleGroups.filter(g => g.is_primary).length !== 1) return false;
-    const roles = roleGroups.map(g => g.staff_role);
-    if (new Set(roles).size !== roles.length) return false;
-    const allFac = roleGroups.flatMap(g => g.facility_ids);
-    if (new Set(allFac).size !== allFac.length) return false;
-    return true;
-  })();
+  // Only genuinely-required data blocks the save, and it is surfaced INLINE
+  // (never a silently-greyed button). Roles/facilities/pay are all optional:
+  //  - a role with zero facilities is allowed — it simply persists no
+  //    assignment row (a non-blocking inline note flags it);
+  //  - the SAME facility may back MORE THAN ONE role. The DB uniqueness key is
+  //    (staff_id, facility_id, staff_role), so e.g. caregiver + licensee at one
+  //    home is valid (and real: Adi Lina Tuiloma). The old form forbade this and
+  //    made such records permanently unsaveable.
+  const firstNameError = form.first_name?.trim() ? "" : "First name is required.";
+  const lastNameError = form.last_name?.trim() ? "" : "Last name is required.";
 
   const mutation = useMutation({
     mutationFn: async (data) => {
-      let payload = { ...data };
-
-      // Handle tax ID encryption
-      if (taxIdChanged && taxIdInput.trim()) {
-        const res = await base44.functions.invoke("encryptSSN", { ssn: taxIdInput.replace(/\D/g, "") });
-        if (res.data?.encrypted) {
-          payload.tax_id_encrypted = res.data.encrypted;
-          payload.tax_id_last4 = taxIdInput.replace(/\D/g, "").slice(-4);
+      // DO NOT REHIRE hard block: a flagged staff member cannot be reactivated
+      // through this form. Setting status to anything other than inactive/
+      // terminated is refused here with a clear message, and the DB trigger
+      // (block_reactivate_do_not_rehire) refuses it too if this is bypassed.
+      // Clearing the flag is done from the profile's "Clear DO NOT REHIRE"
+      // control (canSetDoNotRehire tier), never by editing status here.
+      if (staff?.do_not_rehire) {
+        const nextStatus = data.status || "active";
+        if (nextStatus !== "inactive" && nextStatus !== "terminated") {
+          throw new Error(
+            `${staff.first_name} ${staff.last_name} is flagged DO NOT REHIRE and cannot be reactivated. ` +
+            `An Executive Director or Office Manager must clear the DO NOT REHIRE flag first (from the staff profile).`,
+          );
         }
       }
-      delete payload.taxIdInput;
+      // Choose the primary role group: prefer a primary group that actually has
+      // a facility, else the first group with a facility, else any primary/first.
+      const primaryGroup =
+        roleGroups.find(g => g.is_primary && g.facility_ids.length > 0) ||
+        roleGroups.find(g => g.facility_ids.length > 0) ||
+        roleGroups.find(g => g.is_primary) ||
+        roleGroups[0] ||
+        null;
+      const primaryFacilityId = primaryGroup?.facility_ids?.[0] || null;
 
-      // Derive the denormalized convenience copies from the primary group.
-      // StaffRoleAssignment rows are the source of truth; Staff.role and
-      // assigned_facility_id are kept in sync from the primary assignment.
-      const primaryGroup = roleGroups.find(g => g.is_primary) || roleGroups[0];
-      const primaryFacilityId = primaryGroup?.facility_ids[0] || "";
-      const allFacilityIds = [...new Set(roleGroups.flatMap(g => g.facility_ids))];
-      payload.role = primaryGroup?.staff_role || payload.role;
-      payload.assigned_facility_id = primaryFacilityId;
-      payload.assigned_facility_ids = allFacilityIds;
-      // Pay lives per-role on StaffRoleAssignment now; keep the staff-level copy
-      // as a convenience mirror of the primary role (legacy readers/imports).
-      payload.pay_rate = primaryGroup?.pay_rate === "" ? null : (primaryGroup?.pay_rate ?? null);
-      payload.pay_rate_type = primaryGroup?.pay_rate_type || null;
-      payload.pay_frequency = primaryGroup?.pay_frequency || null;
-      payload.pay_cycle_start_date = primaryGroup?.pay_cycle_start_date || null;
+      // ── Staff payload: EXPLICIT allowlist of real `staff` columns only ──────
+      // A single unknown column makes Postgres reject the ENTIRE update, so we
+      // never spread the form (which carries phantom keys like address_* /
+      // assigned_facility_ids / tax_id_encrypted). We also OMIT every field the
+      // dialog does not manage — payout_llc_override, notes, payment_method,
+      // pay_*, needs_facility_assignment — so a save can never blank live
+      // production data. `aka_names` IS managed here (parsed from akaText, below).
+      // Pay is written to staff_role_assignment (below), never mirrored here.
+      //
+      // aka_names: comma-separated aliases -> deduped TEXT[]. Seeded from the
+      // existing value on open, so a normal save preserves them; an empty array
+      // only when the editor deliberately clears the field.
+      const akaNames = [...new Set(
+        akaText.split(",").map(a => a.trim()).filter(Boolean),
+      )];
+      const staffPayload = {
+        first_name: (data.first_name || "").trim(),
+        last_name: (data.last_name || "").trim(),
+        status: data.status || "active",
+        aka_names: akaNames,
+        contact_phone: (data.contact_phone || "").trim() || null,
+        contact_email: (data.contact_email || "").trim() || null,
+        // Denormalized mirrors of the primary assignment (kept in sync per the
+        // architecture rules); resolve to the current values on a contact edit.
+        role: primaryGroup?.staff_role || data.role || null,
+        assigned_facility_id: primaryFacilityId, // uuid or null — never ""
+      };
+      // tax_id_type / tax_id_last4 are real staff columns; only touch type when set.
+      if (data.tax_id_type) staffPayload.tax_id_type = data.tax_id_type;
+
+      // Encrypt a newly entered tax id. The last4 mirrors to staff; the ENCRYPTED
+      // full value goes to the vendor only (staff has no tax_id_encrypted column).
+      let newEncrypted = null;
+      let newLast4 = null;
+      if (taxIdChanged && taxIdInput.trim()) {
+        const digits = taxIdInput.replace(/\D/g, "");
+        const res = await base44.functions.invoke("encryptSSN", { ssn: digits });
+        if (res.data?.encrypted) {
+          newEncrypted = res.data.encrypted;
+          newLast4 = digits.slice(-4);
+          staffPayload.tax_id_last4 = newLast4;
+        }
+      }
 
       const saved = staff
-        ? await base44.entities.Staff.update(staff.id, payload)
-        : await base44.entities.Staff.create(payload);
+        ? await base44.entities.Staff.update(staff.id, staffPayload)
+        : await base44.entities.Staff.create(staffPayload);
       const staffId = saved?.id || staff?.id;
 
-      // "Also add as Vendor" — provision a linked 1099 vendor. The shared
-      // helper is idempotent, so an existing link is never duplicated.
+      // ── Address (+ encrypted tax id) live on the linked vendor, not staff ───
+      const addr = {
+        address_street: (data.address_street || "").trim() || null,
+        address_city: (data.address_city || "").trim() || null,
+        address_state: (data.address_state || "").trim() || null,
+        address_zip: (data.address_zip || "").trim() || null,
+      };
+      const hasAddress = Object.values(addr).some(Boolean);
+
       let vendorProvisioned = false;
-      if (alsoVendor && !vendorAlreadyLinked) {
-        const staffRecord = { ...payload, ...(saved || {}), id: staffId };
-        try {
-          const { created } = await provisionVendorFromStaff(staffRecord);
-          vendorProvisioned = created;
-        } catch (err) {
-          toast({ title: "Vendor not created", description: err.message, variant: "destructive" });
+      if (linkedVendor) {
+        // Update the existing linked vendor with the address (+ encrypted tax id).
+        const vpatch = { ...addr };
+        if (newEncrypted) {
+          vpatch.tax_id_encrypted = newEncrypted;
+          vpatch.tax_id_last4 = newLast4;
+          if (data.tax_id_type) vpatch.tax_id_type = data.tax_id_type;
         }
+        await base44.entities.Vendor.update(linkedVendor.id, vpatch);
+      } else if (alsoVendor) {
+        // Create a linked 1099 vendor, carrying address + tax onto the new record.
+        // The helper is idempotent (never duplicates an existing link).
+        const staffRecord = {
+          ...(saved || {}),
+          id: staffId,
+          first_name: staffPayload.first_name,
+          last_name: staffPayload.last_name,
+          tax_id_type: data.tax_id_type || saved?.tax_id_type,
+          tax_id_last4: newLast4 || staffPayload.tax_id_last4 || saved?.tax_id_last4,
+          tax_id_encrypted: newEncrypted || undefined,
+          ...addr,
+        };
+        const { created } = await provisionVendorFromStaff(staffRecord);
+        vendorProvisioned = created;
+      } else if (hasAddress) {
+        // Nowhere to store the address (no vendor, box unchecked). Surface it
+        // instead of silently dropping — do NOT fail the whole save for it.
+        toast({
+          title: "Address not saved",
+          description: 'Address is stored on the linked Vendor record. Check "Also add as Vendor" to save it.',
+          variant: "destructive",
+        });
       }
 
-      // Expand role groups -> one StaffRoleAssignment row per (group, facility).
+      // ── Expand role groups -> one StaffRoleAssignment per (group, facility) ─
       // Each role's pay is written to every facility row for that role.
       const ckey = (facility_id, staff_role) => `${facility_id}::${staff_role}`;
       const desired = [];
@@ -264,7 +362,7 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
             staff_role: g.staff_role,
             is_primary: g === primaryGroup && fid === primaryFacilityId,
             status: "active",
-            pay_rate: g.pay_rate === "" ? null : (g.pay_rate ?? null),
+            pay_rate: g.pay_rate === "" || g.pay_rate == null ? null : Number(g.pay_rate),
             pay_rate_type: g.pay_rate_type || null,
             pay_frequency: g.pay_frequency || null,
             pay_cycle_start_date: g.pay_cycle_start_date || null,
@@ -301,7 +399,7 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
       // role-row op failed we must surface it loudly rather than report success.
       if (roleErrors.length) {
         throw new Error(
-          `Staff "${payload.first_name} ${payload.last_name}" was saved, but ${roleErrors.length} role assignment change(s) failed: ${roleErrors.join("; ")}. Re-open the staff member and retry.`,
+          `Staff "${staffPayload.first_name} ${staffPayload.last_name}" was saved, but ${roleErrors.length} role assignment change(s) failed: ${roleErrors.join("; ")}. Re-open the staff member and retry.`,
         );
       }
 
@@ -310,17 +408,22 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
     onSuccess: ({ vendorProvisioned }) => {
       qc.invalidateQueries({ queryKey: ["staff"] });
       qc.invalidateQueries({ queryKey: ["staff-role-assignments"] });
-      if (vendorProvisioned) {
-        qc.invalidateQueries({ queryKey: ["vendors"] });
-        qc.invalidateQueries({ queryKey: ["vendor-for-staff"] });
-      }
+      qc.invalidateQueries({ queryKey: ["vendor-for-staff"] });
+      if (vendorProvisioned) qc.invalidateQueries({ queryKey: ["vendors"] });
       onOpenChange(false);
       toast({
         title: staff ? "Staff member updated" : "Staff member added",
         description: vendorProvisioned ? "Also added as a Vendor (1099 contractor)." : undefined,
       });
     },
-    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+    // Never fail silently: log the full error object and surface the real message.
+    onError: (err) => {
+      console.error("[StaffFormDialog] save failed:", err);
+      const msg =
+        err?.message || err?.error?.message || err?.details ||
+        (typeof err === "string" ? err : "Unexpected error while saving.");
+      toast({ title: "Save failed", description: msg, variant: "destructive" });
+    },
   });
 
   const formatTaxIdDisplay = (val) => {
@@ -351,10 +454,12 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
             <div>
               <Label>First Name *</Label>
               <Input value={form.first_name} onChange={e => f("first_name")(e.target.value)} placeholder="First name" />
+              {firstNameError && <p className="text-xs text-destructive mt-1">{firstNameError}</p>}
             </div>
             <div>
               <Label>Last Name *</Label>
               <Input value={form.last_name} onChange={e => f("last_name")(e.target.value)} placeholder="Last name" />
+              {lastNameError && <p className="text-xs text-destructive mt-1">{lastNameError}</p>}
             </div>
           </div>
 
@@ -363,7 +468,7 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
           {/* Status */}
           <div>
             <Label>Status *</Label>
-            <Select value={form.status} onValueChange={f("status")}>
+            <Select value={form.status} onValueChange={f("status")} disabled={!!staff?.do_not_rehire}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="active">Active</SelectItem>
@@ -371,6 +476,12 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
                 <SelectItem value="on_leave">On Leave</SelectItem>
               </SelectContent>
             </Select>
+            {staff?.do_not_rehire && (
+              <p className="text-xs text-red-600 mt-1">
+                Locked — this person is flagged DO NOT REHIRE and cannot be reactivated.
+                Clear the flag from the staff profile first.
+              </p>
+            )}
           </div>
 
           {/* Roles & Facilities — group by role, each role spans 1+ facilities */}
@@ -387,7 +498,6 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
 
             {roleGroups.map((g) => {
               const otherRoles = rolesUsedByOthers(g.key);
-              const otherFacilities = facilitiesUsedByOthers(g.key);
               return (
                 <div key={g.key} className="border rounded-lg p-3 space-y-3">
                   <div className="flex items-center gap-2">
@@ -422,27 +532,27 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
                   <div>
                     <Label className="text-xs mb-1 block text-muted-foreground">Facilities for this role</Label>
                     <div className="border rounded-md p-2 space-y-1.5 max-h-40 overflow-y-auto">
-                      {facilities.map(fac => {
-                        const usedElsewhere = otherFacilities.has(fac.id);
-                        return (
-                          <div key={fac.id} className="flex items-center gap-2">
-                            <Checkbox
-                              id={`${g.key}-fac-${fac.id}`}
-                              checked={g.facility_ids.includes(fac.id)}
-                              disabled={usedElsewhere}
-                              onCheckedChange={() => toggleGroupFacility(g.key, fac.id)}
-                            />
-                            <label
-                              htmlFor={`${g.key}-fac-${fac.id}`}
-                              className={`text-sm flex-1 ${usedElsewhere ? "text-muted-foreground/50" : "cursor-pointer"}`}
-                            >
-                              {fac.name}
-                              {usedElsewhere && <span className="ml-1.5 text-xs">(used by another role)</span>}
-                            </label>
-                          </div>
-                        );
-                      })}
+                      {facilities.map(fac => (
+                        <div key={fac.id} className="flex items-center gap-2">
+                          <Checkbox
+                            id={`${g.key}-fac-${fac.id}`}
+                            checked={g.facility_ids.includes(fac.id)}
+                            onCheckedChange={() => toggleGroupFacility(g.key, fac.id)}
+                          />
+                          <label
+                            htmlFor={`${g.key}-fac-${fac.id}`}
+                            className="text-sm flex-1 cursor-pointer"
+                          >
+                            {fac.name}
+                          </label>
+                        </div>
+                      ))}
                     </div>
+                    {g.facility_ids.length === 0 && (
+                      <p className="text-xs text-amber-600 mt-1">
+                        No facilities selected — this role won't be saved.
+                      </p>
+                    )}
                   </div>
 
                   {/* Pay Rate & Schedule — per role, payroll-restricted */}
@@ -532,40 +642,64 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
             })}
           </div>
 
-          {/* Contact */}
+          {/* Contact — maps to the real staff columns contact_phone / contact_email */}
           <div className="grid grid-cols-2 gap-4">
             <div>
               <Label>Phone</Label>
-              <Input value={form.phone} onChange={e => f("phone")(e.target.value)} placeholder="(555) 000-0000" />
+              <Input value={form.contact_phone || ""} onChange={e => f("contact_phone")(e.target.value)} placeholder="(555) 000-0000" />
             </div>
             <div>
               <Label>Email</Label>
-              <Input type="email" value={form.email} onChange={e => f("email")(e.target.value)} placeholder="email@example.com" />
+              <Input type="email" value={form.contact_email || ""} onChange={e => f("contact_email")(e.target.value)} placeholder="email@example.com" />
             </div>
           </div>
 
-          {/* Address */}
-          <div className="space-y-3">
-            <p className="text-sm font-semibold">Address <span className="text-xs text-muted-foreground font-normal">(required for 1099)</span></p>
-            <div>
-              <Label>Street</Label>
-              <Input value={form.address_street || ""} onChange={e => f("address_street")(e.target.value)} placeholder="123 Main St" />
-            </div>
-            <div className="grid grid-cols-3 gap-3">
-              <div className="col-span-1">
-                <Label>City</Label>
-                <Input value={form.address_city || ""} onChange={e => f("address_city")(e.target.value)} placeholder="City" />
-              </div>
-              <div>
-                <Label>State</Label>
-                <Input value={form.address_state || ""} onChange={e => f("address_state")(e.target.value.toUpperCase().slice(0, 2))} placeholder="CA" maxLength={2} />
-              </div>
-              <div>
-                <Label>ZIP</Label>
-                <Input value={form.address_zip || ""} onChange={e => f("address_zip")(e.target.value)} placeholder="90001" maxLength={10} />
-              </div>
-            </div>
+          {/* Also-known-as — aliases used to tell same-surname staff apart and
+              to match them in search/pickers. Comma-separated. */}
+          <div>
+            <Label>Also known as (aliases)</Label>
+            <Input
+              value={akaText}
+              onChange={e => setAkaText(e.target.value)}
+              placeholder="e.g. Donovan Sr, Sr, Dillion"
+            />
+            <p className="text-xs text-muted-foreground mt-1">
+              Comma-separated. Used to distinguish staff who share a last name and to match search.
+            </p>
           </div>
+
+          {/* Address — stored on the linked VENDOR row (staff has no address
+              columns). Payroll-restricted, matching vendor access control. */}
+          {showPayroll && (
+            <div className="space-y-3">
+              <p className="text-sm font-semibold">
+                Address <span className="text-xs text-muted-foreground font-normal">(saved on the linked Vendor — required for 1099)</span>
+              </p>
+              {!linkedVendor && !alsoVendor && (
+                <p className="text-xs text-amber-600">
+                  No linked Vendor yet — check "Also add as Vendor" below to save an address.
+                </p>
+              )}
+              <div>
+                <Label>Street</Label>
+                <Input value={form.address_street || ""} onChange={e => f("address_street")(e.target.value)} placeholder="123 Main St" />
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                <div className="col-span-1">
+                  <Label>City</Label>
+                  <Input value={form.address_city || ""} onChange={e => f("address_city")(e.target.value)} placeholder="City" />
+                </div>
+                <div>
+                  <Label>State</Label>
+                  <Input value={form.address_state || ""} onChange={e => f("address_state")(e.target.value.toUpperCase().slice(0, 2))} placeholder="CA" maxLength={2} />
+                </div>
+                <div>
+                  <Label>ZIP</Label>
+                  <Input value={form.address_zip || ""} onChange={e => f("address_zip")(e.target.value)} placeholder="90001" maxLength={10} />
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Tax ID Section — payroll-restricted */}
           {showPayroll && <div className="border rounded-lg p-4 space-y-3 bg-amber-50/50 border-amber-200">
@@ -592,15 +726,23 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
                 <Label>{taxIdLabel[form.tax_id_type]}</Label>
                 {staff?.tax_id_last4 && !taxIdChanged && SSN_LIKE_TYPES.has(form.tax_id_type) ? (
                   <SSNField
-                    encrypted={staff.tax_id_encrypted}
+                    encrypted={linkedVendor?.tax_id_encrypted || staff.tax_id_encrypted}
                     last4={staff.tax_id_last4}
                     staffId={staff.id}
                     label={form.tax_id_type === "itin" ? "ITIN" : "SSN"}
                     onSave={async ({ encrypted, last4 }) => {
-                      await base44.entities.Staff.update(staff.id, {
-                        tax_id_encrypted: encrypted, tax_id_last4: last4,
-                      });
+                      // last4 -> staff (real column). The ENCRYPTED full value has
+                      // no staff column; it lives on the linked vendor (1099).
+                      await base44.entities.Staff.update(staff.id, { tax_id_last4: last4 });
+                      if (linkedVendor) {
+                        await base44.entities.Vendor.update(linkedVendor.id, {
+                          tax_id_encrypted: encrypted,
+                          tax_id_last4: last4,
+                          ...(form.tax_id_type ? { tax_id_type: form.tax_id_type } : {}),
+                        });
+                      }
                       qc.invalidateQueries({ queryKey: ["staff"] });
+                      qc.invalidateQueries({ queryKey: ["vendor-for-staff"] });
                     }}
                   />
                 ) : staff?.tax_id_last4 && !taxIdChanged ? (
@@ -665,7 +807,7 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
-            disabled={!form.first_name || !form.last_name || !rolesValid || mutation.isPending}
+            disabled={!!firstNameError || !!lastNameError || mutation.isPending}
             onClick={() => mutation.mutate(form)}
           >
             {mutation.isPending ? "Saving…" : staff ? "Save Changes" : "Add Staff"}

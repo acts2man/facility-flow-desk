@@ -1,0 +1,1513 @@
+import React, { useState, useMemo, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useAuth } from '@/lib/AuthContext';
+import { useToast } from '@/components/ui/use-toast';
+import { Card, CardContent } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
+import {
+  AlertTriangle, Download, Clock, CheckCircle2, XCircle, PenLine,
+  Moon, UserPlus, Send, ClipboardCheck, Lock, ShieldAlert, FileWarning,
+  ChevronUp, ChevronDown, ChevronsUpDown, RotateCcw, FileText,
+  MailCheck, Loader2, Ban, FileDown, ExternalLink, Layers, Eye,
+} from 'lucide-react';
+import * as api from '@/lib/timesheetsData';
+import PayPeriodBanner from '@/components/scheduling/PayPeriodBanner';
+import { rejectTimecard } from '@/lib/timecardReject';
+import RejectTimecardDialog from '@/components/timesheets/RejectTimecardDialog';
+import TimecardDetailModal from '@/components/timesheets/TimecardDetailModal';
+import {
+  StatusBadge, CHIP_TONE, ATTENTION_FLAGS, attentionFlagsFor, attentionSeverity,
+  nameToneClass, AttentionChips, fmtDuration, TimesheetDrawer,
+} from '@/components/timesheets/timesheetView';
+import { canApproveDoubleShift } from '@/lib/permissions';
+import DoubleShiftBadge from '@/components/workforce/DoubleShiftBadge';
+
+const STATUS_FILTERS = [
+  { value: 'all', label: 'All statuses' },
+  { value: 'not_submitted', label: 'Not submitted' },
+  { value: 'submitted', label: 'Submitted' },
+  { value: 'approved', label: 'Approved' },
+  { value: 'rejected', label: 'Rejected' },
+  { value: 'admin_manual', label: 'Entered by office' },
+];
+
+function Tile({ icon: Icon, label, value, tone }) {
+  const toneCls = {
+    default: 'text-foreground',
+    warn: 'text-amber-600 dark:text-amber-400',
+    danger: 'text-red-600 dark:text-red-400',
+    ok: 'text-green-600 dark:text-green-400',
+  }[tone] || 'text-foreground';
+  return (
+    <Card>
+      <CardContent className="p-4 flex items-center justify-between">
+        <div>
+          <div className={`text-2xl font-bold ${toneCls}`}>{value}</div>
+          <div className="text-xs text-muted-foreground font-medium mt-0.5">{label}</div>
+        </div>
+        <Icon className={`w-6 h-6 ${toneCls} opacity-60`} />
+      </CardContent>
+    </Card>
+  );
+}
+
+// ── Office-entry modal (Enter for caregiver) ────────────────────────────────
+function EnterModal({ row, onClose, onSaved }) {
+  const { user } = useAuth();
+  const { toast } = useToast();
+  const startHHMM = api.laHHMM(row.scheduledStart) || '07:00';
+  const endHHMM = api.laHHMM(row.scheduledEnd) || '06:59';
+  const [clockIn, setClockIn] = useState(startHHMM);
+  const [clockOut, setClockOut] = useState(endHHMM);
+  const nBreaks = Math.min(row.breakCount || 0, api.STANDARD_BREAKS.length);
+  const [breaks, setBreaks] = useState(
+    api.STANDARD_BREAKS.slice(0, nBreaks).map(([o, i]) => ({ out: o, in: i }))
+  );
+  const [reasonCode, setReasonCode] = useState('');
+  const [reasonNote, setReasonNote] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const setBreak = (idx, key, val) => setBreaks(prev => prev.map((b, i) => (i === idx ? { ...b, [key]: val } : b)));
+
+  const submit = async () => {
+    if (!reasonCode) { toast({ title: 'Reason required', description: 'Pick why the office is entering this timecard.', variant: 'destructive' }); return; }
+    if (reasonCode === 'other' && !reasonNote.trim()) { toast({ title: 'Note required', description: 'Add a note for "Other".', variant: 'destructive' }); return; }
+    setSaving(true);
+    try {
+      await api.createManualTimecard({ row, reasonCode, reasonNote: reasonNote.trim(), times: { clock_in: clockIn, clock_out: clockOut }, breaks, user });
+      toast({ title: 'Timecard entered', description: `${row.caregiverName} · ${api.fmtDate(row.workDate)} — pending approval.` });
+      onSaved();
+    } catch (e) {
+      toast({ title: 'Could not save', description: String(e?.message || e), variant: 'destructive' });
+    } finally { setSaving(false); }
+  };
+
+  return (
+    <Dialog open onOpenChange={o => { if (!o) onClose(); }}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Enter timecard for {row.caregiverName}</DialogTitle>
+          <DialogDescription>
+            {row.homeName}{row.llcName ? ` · ${row.llcName}` : ''} · {api.fmtDate(row.workDate)} · scheduled {api.fmtSpan(row.scheduledStart, row.scheduledEnd)}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            <div><Label className="text-xs">Actual start</Label><Input type="time" value={clockIn} onChange={e => setClockIn(e.target.value)} /></div>
+            <div><Label className="text-xs">Actual end</Label><Input type="time" value={clockOut} onChange={e => setClockOut(e.target.value)} /></div>
+          </div>
+          {breaks.map((b, i) => (
+            <div key={i} className="grid grid-cols-2 gap-3">
+              <div><Label className="text-xs">Break {i + 1} out</Label><Input type="time" value={b.out} onChange={e => setBreak(i, 'out', e.target.value)} /></div>
+              <div><Label className="text-xs">Break {i + 1} in</Label><Input type="time" value={b.in} onChange={e => setBreak(i, 'in', e.target.value)} /></div>
+            </div>
+          ))}
+          <div>
+            <Label className="text-xs">Reason (required)</Label>
+            <Select value={reasonCode} onValueChange={setReasonCode}>
+              <SelectTrigger><SelectValue placeholder="Select a reason…" /></SelectTrigger>
+              <SelectContent>
+                {api.MANUAL_REASON_CODES.map(r => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label className="text-xs">Note{reasonCode === 'other' ? ' (required)' : ' (optional)'}</Label>
+            <Textarea value={reasonNote} onChange={e => setReasonNote(e.target.value)} rows={2} placeholder="Add context…" />
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            Saved as an office entry (not signed by the caregiver), attributed to {row.llcName || 'this home'}, pending approval.
+          </p>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
+          <Button onClick={submit} disabled={saving}>{saving ? 'Saving…' : 'Save timecard'}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// The audited timecard viewer/editor lives in its own file so the staff
+// profile's Timesheet History can reuse the exact same drawer — see
+// components/timesheets/TimecardDetailModal.jsx.
+
+// ── Approve / adjust a double shift on one timecard ─────────────────────────
+// Rendered ONLY for authorized roles (executive_director / home_director /
+// office_manager / app_manager — see canApproveDoubleShift). The checkbox sets
+// pay_days=2.0 and requires a free-text reason; unchecking reverts to 1.0 and
+// clears the reason/approver. Approver + timestamp are stamped server-side by
+// api.setDoubleShift. The checkbox is DISABLED once the card is pay-locked
+// (on a disbursement batch, already paid, or its period locked/finalized).
+function DoubleShiftDialog({ row, period, onClose, onSaved }) {
+  const { user } = useAuth();
+  const { toast } = useToast();
+  const tc = row.tc;
+  const locked = api.isTimecardPayLocked(tc, period);
+  const [checked, setChecked] = useState(!!tc.double_shift);
+  const [reason, setReason] = useState(tc.double_shift_reason || '');
+  const [saving, setSaving] = useState(false);
+
+  const reasonMissing = checked && !reason.trim();
+  const unchanged = checked === !!tc.double_shift && reason.trim() === (tc.double_shift_reason || '').trim();
+
+  const submit = async () => {
+    if (reasonMissing) { toast({ title: 'Reason required', description: 'Add why this double shift is approved.', variant: 'destructive' }); return; }
+    setSaving(true);
+    try {
+      await api.setDoubleShift(tc, { on: checked, reason }, user, period);
+      toast({
+        title: checked ? 'Double shift approved' : 'Double shift removed',
+        description: checked
+          ? `${row.caregiverName} · ${api.fmtDate(row.workDate)} — pays 2× the daily rate for this day.`
+          : `${row.caregiverName} · ${api.fmtDate(row.workDate)} — back to a single day.`,
+      });
+      onSaved();
+    } catch (e) {
+      toast({ title: 'Could not save', description: String(e?.message || e), variant: 'destructive' });
+    } finally { setSaving(false); }
+  };
+
+  return (
+    <Dialog open onOpenChange={o => { if (!o) onClose(); }}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><Layers className="w-5 h-5" />Pay double shift — {row.caregiverName}</DialogTitle>
+          <DialogDescription>
+            {row.homeName}{row.llcName ? ` · ${row.llcName}` : ''} · {api.fmtDate(row.workDate)}
+          </DialogDescription>
+        </DialogHeader>
+
+        {locked ? (
+          <div className="rounded-md border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 text-sm text-amber-800 dark:text-amber-200 flex items-start gap-2">
+            <Lock className="w-4 h-4 mt-0.5 shrink-0" />
+            <span>This timecard is locked or already on a disbursement batch. Its pay can no longer be changed.{tc.double_shift ? ' It is currently paid as a double shift.' : ''}</span>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <label className="flex items-start gap-2 cursor-pointer">
+              <Checkbox checked={checked} onCheckedChange={v => setChecked(!!v)} className="mt-0.5" aria-label="Pay double shift" />
+              <span className="text-sm">
+                <span className="font-medium">Pay double shift (2× daily rate)</span>
+                <span className="block text-xs text-muted-foreground">
+                  Use only when this caregiver carried the home alone because the second caregiver did not show. Pays two daily rates for this one day — never hourly.
+                </span>
+              </span>
+            </label>
+            {checked && (
+              <div>
+                <Label className="text-xs">Reason (required)</Label>
+                <Textarea value={reason} onChange={e => setReason(e.target.value)} rows={2} placeholder="e.g. 2nd caregiver no-showed; covered #14 solo all shift." />
+              </div>
+            )}
+          </div>
+        )}
+
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={saving}>{locked ? 'Close' : 'Cancel'}</Button>
+          {!locked && (
+            <Button onClick={submit} disabled={saving || reasonMissing || unchanged}>
+              {saving ? 'Saving…' : checked ? 'Approve double shift' : (tc.double_shift ? 'Remove double shift' : 'Save')}
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// Per caregiver+LLC recap delivery indicator, read from timesheet_recap. This is
+// how the office sees who already has their end-of-period summary. Never shows a
+// dollar amount / pay rate — status + (for sent) the delivery time only.
+function RecapBadge({ recap }) {
+  const meta = api.recapStatusMeta(recap?.status);
+  const cls = {
+    ok: 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300',
+    info: 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300',
+    danger: 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300',
+    muted: 'bg-muted text-muted-foreground',
+  }[meta.tone] || 'bg-muted text-muted-foreground';
+  const sentAt = meta.key === 'sent' && recap?.sent_at ? api.fmtDateTime(recap.sent_at) : '';
+  return (
+    <span className="inline-flex flex-col items-start gap-0.5">
+      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold ${cls}`}>
+        {meta.key === 'sent' && <MailCheck className="w-3 h-3" aria-hidden="true" />}
+        {meta.key === 'queued' && <Clock className="w-3 h-3" aria-hidden="true" />}
+        {meta.key === 'failed' && <AlertTriangle className="w-3 h-3" aria-hidden="true" />}
+        {meta.key === 'skipped' && <Ban className="w-3 h-3" aria-hidden="true" />}
+        {meta.label}
+      </span>
+      {sentAt && <span className="text-[10px] text-muted-foreground whitespace-nowrap">{sentAt}</span>}
+    </span>
+  );
+}
+
+// ── Send end-of-period recaps ───────────────────────────────────────────────
+// Preview-then-confirm modal. Always previews (what would send / what's blocked /
+// what already went) BEFORE anything sends; confirm queues them and the cron
+// delivers staggered. Scope pickers show display names only (never a raw llc_id
+// or legal entity name) and are derived from the loaded period rows.
+function SendRecapsModal({ period, rows, onClose, onQueued }) {
+  const { toast } = useToast();
+  const [scopeType, setScopeType] = useState('all'); // all | llc | home | person
+  const [llcId, setLlcId] = useState('');
+  const [facilityId, setFacilityId] = useState('');
+  const [staffId, setStaffId] = useState('');
+  const [preview, setPreview] = useState(null);
+  const [previewing, setPreviewing] = useState(false);
+  const [previewError, setPreviewError] = useState('');
+  const [queuing, setQueuing] = useState(false);
+  const [queued, setQueued] = useState(null);
+
+  // Option lists (display name -> id), unique, drawn from the period's rows so
+  // the pickers only offer scopes that actually have shifts this period.
+  const llcOptions = useMemo(() => {
+    const m = new Map();
+    rows.forEach(r => { if (r.llcId && r.llcName && !m.has(r.llcId)) m.set(r.llcId, r.llcName); });
+    return Array.from(m, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [rows]);
+  const homeOptions = useMemo(() => {
+    const m = new Map();
+    rows.forEach(r => { if (r.facilityId && r.homeName && !m.has(r.facilityId)) m.set(r.facilityId, r.homeName); });
+    return Array.from(m, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [rows]);
+  const personOptions = useMemo(() => {
+    const m = new Map();
+    rows.forEach(r => { if (r.staffId && r.caregiverName && !m.has(r.staffId)) m.set(r.staffId, r.caregiverName); });
+    return Array.from(m, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [rows]);
+
+  // Prefer llc_sender.display_name we already resolved on the rows; fall back to
+  // the value the edge function returned. Guarantees no raw id/legal name renders.
+  const llcDisplayById = useMemo(() => {
+    const m = {};
+    rows.forEach(r => { if (r.llcId && r.llcName) m[r.llcId] = r.llcName; });
+    return m;
+  }, [rows]);
+  const llcLabel = (item) => llcDisplayById[item.llc_id] || item.llc || '—';
+
+  // The API scope object, or null when the current selection is incomplete.
+  const scope = useMemo(() => {
+    if (scopeType === 'all') return { scope: 'all' };
+    if (scopeType === 'llc') return llcId ? { scope: 'llc', llc_id: llcId } : null;
+    if (scopeType === 'home') return facilityId ? { scope: 'home', facility_id: facilityId } : null;
+    if (scopeType === 'person') return staffId ? { scope: 'person', staff_id: staffId } : null;
+    return null;
+  }, [scopeType, llcId, facilityId, staffId]);
+
+  // Re-preview whenever the resolved scope changes. Queued result is cleared so
+  // the confirm button reflects the current selection, never a stale send.
+  const scopeSig = scope ? JSON.stringify(scope) : '';
+  useEffect(() => {
+    setQueued(null);
+    if (!scope || !period) { setPreview(null); setPreviewError(''); return; }
+    let cancelled = false;
+    setPreviewing(true);
+    setPreviewError('');
+    api.previewRecaps({ periodStart: period.period_start, periodEnd: period.period_end, scope })
+      .then(res => { if (!cancelled) setPreview(res); })
+      .catch(e => { if (!cancelled) { setPreview(null); setPreviewError(String(e?.message || e)); } })
+      .finally(() => { if (!cancelled) setPreviewing(false); });
+    return () => { cancelled = true; };
+  }, [scopeSig, period]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const readyCount = preview?.ready_count ?? 0;
+  const blockedCount = preview?.blocked_count ?? 0;
+  const alreadyCount = preview?.already_sent_count ?? 0;
+
+  const confirm = async () => {
+    if (!scope || !period || readyCount < 1) return;
+    setQueuing(true);
+    try {
+      const res = await api.queueRecaps({ periodStart: period.period_start, periodEnd: period.period_end, scope });
+      setQueued(res);
+      toast({ title: 'Recaps queued', description: res?.note || 'Recaps are queued and deliver over the next few minutes.' });
+      onQueued?.();
+    } catch (e) {
+      toast({ title: 'Could not queue recaps', description: String(e?.message || e), variant: 'destructive' });
+    } finally { setQueuing(false); }
+  };
+
+  return (
+    <Dialog open onOpenChange={o => { if (!o) onClose(); }}>
+      <DialogContent className="max-w-2xl">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><MailCheck className="w-5 h-5" />Send end-of-period recaps</DialogTitle>
+          <DialogDescription>
+            {period ? `${api.fmtDate(period.period_start)} – ${api.fmtDate(period.period_end)}` : ''} · Preview first, then queue. Recaps deliver staggered over a few minutes — not instantly.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-3">
+          {/* Scope selector */}
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="min-w-[160px]">
+              <Label className="text-xs">Who to send to</Label>
+              <Select value={scopeType} onValueChange={(v) => { setScopeType(v); setLlcId(''); setFacilityId(''); setStaffId(''); }}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Everyone</SelectItem>
+                  <SelectItem value="llc">By LLC</SelectItem>
+                  <SelectItem value="home">By home</SelectItem>
+                  <SelectItem value="person">One person</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {scopeType === 'llc' && (
+              <div className="min-w-[220px] flex-1">
+                <Label className="text-xs">LLC</Label>
+                <Select value={llcId} onValueChange={setLlcId}>
+                  <SelectTrigger><SelectValue placeholder="Select an LLC…" /></SelectTrigger>
+                  <SelectContent>{llcOptions.map(o => <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+            )}
+            {scopeType === 'home' && (
+              <div className="min-w-[220px] flex-1">
+                <Label className="text-xs">Home</Label>
+                <Select value={facilityId} onValueChange={setFacilityId}>
+                  <SelectTrigger><SelectValue placeholder="Select a home…" /></SelectTrigger>
+                  <SelectContent>{homeOptions.map(o => <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+            )}
+            {scopeType === 'person' && (
+              <div className="min-w-[220px] flex-1">
+                <Label className="text-xs">Caregiver</Label>
+                <Select value={staffId} onValueChange={setStaffId}>
+                  <SelectTrigger><SelectValue placeholder="Select a caregiver…" /></SelectTrigger>
+                  <SelectContent>{personOptions.map(o => <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+            )}
+          </div>
+
+          {/* Preview */}
+          {previewing && (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground py-6 justify-center">
+              <Loader2 className="w-4 h-4 animate-spin" />Loading preview…
+            </div>
+          )}
+          {previewError && !previewing && (
+            <div className="rounded-md border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/30 px-3 py-2 text-sm text-red-700 dark:text-red-300">
+              Couldn’t load the preview: {previewError}
+            </div>
+          )}
+          {!previewing && !previewError && !scope && (
+            <div className="text-sm text-muted-foreground py-4 text-center border border-dashed border-border rounded-md">
+              Pick a {scopeType === 'llc' ? 'LLC' : scopeType === 'home' ? 'home' : 'caregiver'} to preview.
+            </div>
+          )}
+          {!previewing && !previewError && preview && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-md border border-border p-2"><div className="text-lg font-bold text-green-600 dark:text-green-400">{readyCount}</div><div className="text-[11px] text-muted-foreground">Ready to send</div></div>
+                <div className="rounded-md border border-border p-2"><div className={`text-lg font-bold ${blockedCount ? 'text-amber-600 dark:text-amber-400' : 'text-foreground'}`}>{blockedCount}</div><div className="text-[11px] text-muted-foreground">Blocked</div></div>
+                <div className="rounded-md border border-border p-2"><div className="text-lg font-bold text-muted-foreground">{alreadyCount}</div><div className="text-[11px] text-muted-foreground">Already sent</div></div>
+              </div>
+
+              {readyCount > 0 && (
+                <div>
+                  <div className="text-xs font-semibold mb-1">Ready to send ({readyCount})</div>
+                  <div className="max-h-40 overflow-y-auto rounded-md border border-border divide-y divide-border">
+                    {(preview.ready || []).map((it, i) => (
+                      <div key={it.staff_id ? `${it.staff_id}-${it.llc_id}` : i} className="flex items-center justify-between gap-2 px-2 py-1 text-xs">
+                        <span className="font-medium">{it.name}</span>
+                        <span className="text-muted-foreground text-right">{llcLabel(it)} · {it.days} day{it.days === 1 ? '' : 's'}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {blockedCount > 0 && (
+                <div>
+                  <div className="text-xs font-semibold mb-1 text-amber-700 dark:text-amber-400">Blocked ({blockedCount})</div>
+                  <div className="max-h-44 overflow-y-auto rounded-md border border-amber-200 dark:border-amber-900 divide-y divide-amber-100 dark:divide-amber-950">
+                    {(preview.blocked || []).map((it, i) => (
+                      <div key={i} className="px-2 py-1.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium">{it.name}</span>
+                          <span className="text-muted-foreground text-right">{llcLabel(it)}{typeof it.days === 'number' ? ` · ${it.days} day${it.days === 1 ? '' : 's'}` : ''}</span>
+                        </div>
+                        <div className="text-amber-700 dark:text-amber-300 mt-0.5">{it.reason}</div>
+                        {Array.isArray(it.unapproved_dates) && it.unapproved_dates.length > 0 && (
+                          <div className="text-muted-foreground mt-0.5">Unapproved: {it.unapproved_dates.map(d => api.fmtDate(d)).join(', ')}</div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {alreadyCount > 0 && (
+                <div className="text-xs text-muted-foreground">
+                  {alreadyCount} caregiver{alreadyCount === 1 ? '' : 's'} already received a recap this period — they’ll be skipped.
+                </div>
+              )}
+
+              {queued && (
+                <div className="rounded-md border border-green-200 dark:border-green-900 bg-green-50 dark:bg-green-950/30 px-3 py-2 text-sm text-green-700 dark:text-green-300">
+                  {queued.note || 'Recaps are queued and will deliver over the next few minutes. Watch the Recap column for queued → sent.'}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={queuing}>{queued ? 'Close' : 'Cancel'}</Button>
+          {!queued && (
+            <Button onClick={confirm} disabled={queuing || previewing || readyCount < 1}>
+              {queuing ? <><Loader2 className="w-4 h-4 mr-1 animate-spin" />Queueing…</> : <><Send className="w-4 h-4 mr-1" />Send {readyCount} recap{readyCount === 1 ? '' : 's'}</>}
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ── Bulk pay-period downloads ───────────────────────────────────────────────
+// BUILD 3. Generates one pay-period sheet per caregiver+LLC in the filtered
+// view, narrowed by a scope selector that mirrors the Send-recaps modal
+// (Everyone / by LLC / by home / one person). Scope pickers show display names
+// only (never a raw llc_id / legal entity name) and are drawn from the loaded
+// rows so they only offer scopes actually present this period.
+//
+// A caregiver+LLC pair only produces a sheet when that caregiver has at least
+// one submitted timecard at that LLC in the period — otherwise the edge
+// function returns `no_days_worked`. We split the scoped pairs BEFORE
+// generating (will-generate vs will-skip) and only call the edge function for
+// the pairs that will actually produce a sheet, so the run isn't mostly "failures".
+//
+// Renders are SEQUENTIAL (each takes a moment; firing dozens in parallel would
+// time out) with live "X of N" progress. Successes list a link to open the
+// signed PDF (we never auto-open dozens of tabs — the browser would block them);
+// failures are listed individually without aborting the batch.
+function BulkDownloadModal({ period, rows, onClose }) {
+  const [scopeType, setScopeType] = useState('all'); // all | llc | home | person
+  const [llcId, setLlcId] = useState('');
+  const [facilityId, setFacilityId] = useState('');
+  const [staffId, setStaffId] = useState('');
+  const [running, setRunning] = useState(false);
+  const [done, setDone] = useState(false);
+  const [progress, setProgress] = useState(0); // completed count
+  const [results, setResults] = useState([]);  // { key, name, llcName, ok, signed_url?, error? }
+
+  // Option lists (display name -> id), unique, drawn from the view's rows so the
+  // pickers only offer scopes that actually have shifts this period.
+  const llcOptions = useMemo(() => {
+    const m = new Map();
+    rows.forEach(r => { if (r.llcId && r.llcName && !m.has(r.llcId)) m.set(r.llcId, r.llcName); });
+    return Array.from(m, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [rows]);
+  const homeOptions = useMemo(() => {
+    const m = new Map();
+    rows.forEach(r => { if (r.facilityId && r.homeName && !m.has(r.facilityId)) m.set(r.facilityId, r.homeName); });
+    return Array.from(m, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [rows]);
+  const personOptions = useMemo(() => {
+    const m = new Map();
+    rows.forEach(r => { if (r.staffId && r.caregiverName && !m.has(r.staffId)) m.set(r.staffId, r.caregiverName); });
+    return Array.from(m, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [rows]);
+
+  // Rows narrowed to the current scope. `all` is the whole view; the others
+  // filter by the picked id. An incomplete pick (scope chosen, no id yet) yields
+  // no rows so nothing generates until a target is selected.
+  const scopeReady = scopeType === 'all'
+    || (scopeType === 'llc' && !!llcId)
+    || (scopeType === 'home' && !!facilityId)
+    || (scopeType === 'person' && !!staffId);
+  const scopedRows = useMemo(() => {
+    if (scopeType === 'all') return rows;
+    if (scopeType === 'llc') return llcId ? rows.filter(r => r.llcId === llcId) : [];
+    if (scopeType === 'home') return facilityId ? rows.filter(r => r.facilityId === facilityId) : [];
+    if (scopeType === 'person') return staffId ? rows.filter(r => r.staffId === staffId) : [];
+    return [];
+  }, [rows, scopeType, llcId, facilityId, staffId]);
+
+  // Split the scoped caregiver+LLC pairs: only those with a submitted timecard
+  // will produce a PDF; the rest would come back `no_days_worked` and are skipped.
+  const pairs = useMemo(() => api.caregiverLlcPairs(scopedRows), [scopedRows]);
+  const toGenerate = useMemo(() => pairs.filter(p => p.hasTimecard), [pairs]);
+  const toSkip = useMemo(() => pairs.filter(p => !p.hasTimecard), [pairs]);
+  const genCount = toGenerate.length;
+  const skipCount = toSkip.length;
+
+  // Reset any prior run when the scope selection changes.
+  const scopeSig = `${scopeType}|${llcId}|${facilityId}|${staffId}`;
+  useEffect(() => {
+    if (running) return;
+    setDone(false);
+    setResults([]);
+    setProgress(0);
+  }, [scopeSig]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const run = async () => {
+    if (!period || !toGenerate.length) return;
+    setRunning(true);
+    setDone(false);
+    setResults([]);
+    setProgress(0);
+    const acc = [];
+    for (let i = 0; i < toGenerate.length; i++) {
+      const p = toGenerate[i];
+      try {
+        const res = await api.renderPeriodTimesheetPdf({
+          staffId: p.staffId, llcId: p.llcId,
+          periodStart: period.period_start, periodEnd: period.period_end,
+        });
+        if (res?.ok && res.signed_url) acc.push({ ...p, ok: true, signed_url: res.signed_url });
+        else acc.push({ ...p, ok: false, error: res?.error || 'unknown_error' });
+      } catch (e) {
+        acc.push({ ...p, ok: false, error: String(e?.message || e) });
+      }
+      setResults([...acc]);
+      setProgress(i + 1);
+    }
+    setRunning(false);
+    setDone(true);
+  };
+
+  const okCount = results.filter(r => r.ok).length;
+  const failCount = results.filter(r => !r.ok).length;
+
+  return (
+    <Dialog open onOpenChange={o => { if (!o && !running) onClose(); }}>
+      <DialogContent className="max-w-2xl">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><FileDown className="w-5 h-5" />Download pay-period PDFs</DialogTitle>
+          <DialogDescription>
+            {period ? `${api.fmtDate(period.period_start)} – ${api.fmtDate(period.period_end)}` : ''} · One pay-period sheet per caregiver &amp; LLC in the selected scope. Generated one at a time — this can take a moment.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-3">
+          {/* Scope selector — mirrors the Send-recaps modal. */}
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="min-w-[160px]">
+              <Label className="text-xs">Who to generate for</Label>
+              <Select value={scopeType} onValueChange={(v) => { setScopeType(v); setLlcId(''); setFacilityId(''); setStaffId(''); }} disabled={running}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Everyone</SelectItem>
+                  <SelectItem value="llc">By LLC</SelectItem>
+                  <SelectItem value="home">By home</SelectItem>
+                  <SelectItem value="person">One person</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {scopeType === 'llc' && (
+              <div className="min-w-[220px] flex-1">
+                <Label className="text-xs">LLC</Label>
+                <Select value={llcId} onValueChange={setLlcId} disabled={running}>
+                  <SelectTrigger><SelectValue placeholder="Select an LLC…" /></SelectTrigger>
+                  <SelectContent>{llcOptions.map(o => <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+            )}
+            {scopeType === 'home' && (
+              <div className="min-w-[220px] flex-1">
+                <Label className="text-xs">Home</Label>
+                <Select value={facilityId} onValueChange={setFacilityId} disabled={running}>
+                  <SelectTrigger><SelectValue placeholder="Select a home…" /></SelectTrigger>
+                  <SelectContent>{homeOptions.map(o => <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+            )}
+            {scopeType === 'person' && (
+              <div className="min-w-[220px] flex-1">
+                <Label className="text-xs">Caregiver</Label>
+                <Select value={staffId} onValueChange={setStaffId} disabled={running}>
+                  <SelectTrigger><SelectValue placeholder="Select a caregiver…" /></SelectTrigger>
+                  <SelectContent>{personOptions.map(o => <SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+            )}
+          </div>
+
+          {!scopeReady ? (
+            <div className="text-sm text-muted-foreground py-6 text-center border border-dashed border-border rounded-md">
+              Pick a {scopeType === 'llc' ? 'LLC' : scopeType === 'home' ? 'home' : 'caregiver'} to continue.
+            </div>
+          ) : pairs.length === 0 ? (
+            <div className="text-sm text-muted-foreground py-6 text-center border border-dashed border-border rounded-md">
+              No caregivers with an LLC in this scope.
+            </div>
+          ) : (
+            <>
+              {/* Pre-generation split — what will actually produce a PDF. */}
+              <div className="text-sm">
+                {running
+                  ? <span className="flex items-center gap-2 text-muted-foreground"><Loader2 className="w-4 h-4 animate-spin" />Generating {progress} of {genCount}…</span>
+                  : done
+                    ? <span className="text-muted-foreground">Done — {okCount} ready{failCount ? `, ${failCount} could not be generated` : ''}.</span>
+                    : (
+                      <div className="space-y-1">
+                        <div className="font-medium">{genCount} sheet{genCount === 1 ? '' : 's'} will be generated.</div>
+                        {skipCount > 0 && (
+                          <div className="text-muted-foreground">
+                            {skipCount} caregiver{skipCount === 1 ? '' : 's'} {skipCount === 1 ? 'has' : 'have'} no submitted timesheets at this LLC for this period and will be skipped.
+                          </div>
+                        )}
+                      </div>
+                    )}
+              </div>
+
+              {results.length > 0 && (
+                <div className="max-h-72 overflow-y-auto rounded-md border border-border divide-y divide-border">
+                  {results.map(r => (
+                    <div key={r.key} className="flex items-center justify-between gap-2 px-2 py-1.5 text-xs">
+                      <span className="min-w-0">
+                        <span className="font-medium">{r.name}</span>
+                        <span className="text-muted-foreground"> · {r.llcName || '—'}</span>
+                      </span>
+                      {r.ok
+                        ? <a href={r.signed_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-blue-700 dark:text-blue-400 font-medium shrink-0 hover:underline"><ExternalLink className="w-3.5 h-3.5" />Open PDF</a>
+                        : <span className="text-amber-700 dark:text-amber-400 text-right shrink-0">{api.timesheetPdfErrorText(r.error)}</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={running}>{done ? 'Close' : 'Cancel'}</Button>
+          {!done && (
+            <Button onClick={run} disabled={running || genCount === 0}>
+              {running ? <><Loader2 className="w-4 h-4 mr-1 animate-spin" />Generating…</> : <><FileDown className="w-4 h-4 mr-1" />Generate {genCount} PDF{genCount === 1 ? '' : 's'}</>}
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// Default "most actionable first" ordering for the All shifts grid. Lower rank =
+// higher up; the caller applies newest work_date first WITHIN each rank.
+//   1  submitted & signed, awaiting approval  (clean caregiver submissions)
+//   2  submitted but unsigned                 (office manual entries, still pending)
+//   3  needs attention                        (signed, but edited / sleep / dispute / self-report)
+//   4  not submitted                          (expected shift, no timecard yet)
+//   5  approved / paid / rejected             (terminal — nothing to do)
+// The "unsigned" test uses r.signatureName: caregiver-portal submissions always
+// carry a signature (it is required at submit), so the only present-but-unsigned
+// cards are office manual entries — a real, distinct pending state.
+export function priorityRank(r) {
+  if (!r.tc) return 4;
+  if (r.statusKey === 'approved' || r.statusKey === 'rejected') return 5;
+  if (!r.signatureName) return 2;
+  if (r.attention) return 3;
+  return 1;
+}
+
+export default function Timesheets() {
+  const { user, functionalRole } = useAuth();
+  const { toast } = useToast();
+  const qc = useQueryClient();
+  // Only management may approve a double shift; caregivers / Team Leads never see it.
+  const canDoubleShift = canApproveDoubleShift(functionalRole);
+
+  const todayISO = useMemo(() => new Date().toLocaleDateString('en-CA', { timeZone: api.LA_TZ }), []);
+  const { data: periods = [], isLoading: loadingPeriods } = useQuery({ queryKey: ['pay_periods'], queryFn: api.getPayPeriods });
+
+  // FIX 3 — the dropdown is clearable. `periodId` is either a real pay_period id,
+  // the CUSTOM sentinel ("All periods / Custom range"), or null before periods
+  // load. CUSTOM means the From/To inputs range freely and drive the data query,
+  // so the dropdown can never SILENTLY clip the From/To window again.
+  const CUSTOM = '__custom__';
+  const [periodId, setPeriodId] = useState(null);
+  useEffect(() => {
+    if (!periodId && periods.length) {
+      const def = api.pickDefaultPeriod(periods, todayISO);
+      if (def) setPeriodId(def.id);
+    }
+  }, [periods, periodId, todayISO]);
+  const period = useMemo(() => periods.find(p => p.id === periodId) || null, [periods, periodId]);
+  const isCustom = periodId === CUSTOM;
+
+  // Current / Last period targets for the quick toggle (FIX 4).
+  const sortedPeriods = useMemo(
+    () => [...periods].sort((a, b) => String(a.period_start).localeCompare(String(b.period_start))),
+    [periods],
+  );
+  const currentPeriod = useMemo(() => api.pickDefaultPeriod(sortedPeriods, todayISO), [sortedPeriods, todayISO]);
+  const lastPeriod = useMemo(() => {
+    if (!currentPeriod) return null;
+    const idx = sortedPeriods.findIndex(p => p.id === currentPeriod.id);
+    return idx > 0 ? sortedPeriods[idx - 1] : null;
+  }, [sortedPeriods, currentPeriod]);
+
+  // From/To filter state. In period mode these seed from the selected period and
+  // NARROW within it; in custom mode they DRIVE the loaded date window (FIX 3).
+  const [searchParams] = useSearchParams();
+  const [fFrom, setFFrom] = useState('');
+  const [fTo, setFTo] = useState('');
+  useEffect(() => {
+    // Only re-seed from a real period; never clobber a hand-set custom range.
+    if (period) { setFFrom(period.period_start); setFTo(period.period_end); }
+  }, [period]);
+
+  // Effective data window: a real period loads its own [start,end]; a custom
+  // range loads exactly the From/To the user typed (falling back to the current
+  // period's bounds so the query is never unbounded).
+  const dataStart = isCustom ? (fFrom || currentPeriod?.period_start || null) : (period?.period_start || null);
+  const dataEnd = isCustom ? (fTo || currentPeriod?.period_end || null) : (period?.period_end || null);
+
+  const { data, isLoading, isFetching } = useQuery({
+    queryKey: ['timesheets_period', dataStart, dataEnd],
+    queryFn: () => api.loadPeriod(dataStart, dataEnd),
+    enabled: !!dataStart && !!dataEnd,
+  });
+
+  const rows = data?.rows || [];
+  const summary = data?.summary || { expected: 0, submitted: 0, missing: 0, needsAttention: 0 };
+
+  // Recap delivery ledger for the selected period. Polls while any recap is
+  // still 'queued' so the per-caregiver indicator ticks queued → sent live.
+  const { data: recapData } = useQuery({
+    queryKey: ['timesheet_recaps', period?.period_start, period?.period_end],
+    queryFn: () => api.loadRecapStatus(period.period_start, period.period_end),
+    enabled: !!period,
+    refetchInterval: (query) => ((query.state.data?.rows || []).some(r => r.status === 'queued') ? 15000 : false),
+  });
+  const recapByKey = recapData?.byKey || {};
+  const refetchRecaps = () => qc.invalidateQueries({ queryKey: ['timesheet_recaps'] });
+
+  // Filters. The caregiver filter seeds from ?caregiver= so the staff profile's
+  // "View all in Timesheets" link lands here pre-filtered to that person.
+  const [fLlc, setFLlc] = useState('all');
+  const [fHome, setFHome] = useState('all');
+  const [fCaregiver, setFCaregiver] = useState(() => searchParams.get('caregiver') || '');
+  const [fStatus, setFStatus] = useState('all');
+
+  const [selected, setSelected] = useState(() => new Set());
+  useEffect(() => { setSelected(new Set()); setPreviewRow(null); }, [periodId]);
+
+  const [enterRow, setEnterRow] = useState(null);
+  const [editRow, setEditRow] = useState(null);
+  const [previewRow, setPreviewRow] = useState(null); // read-only preview drawer
+  const [dsRow, setDsRow] = useState(null); // timecard row whose double-shift is being set
+  const [showRecap, setShowRecap] = useState(false);
+  const [showBulk, setShowBulk] = useState(false);
+  const [tab, setTab] = useState('all');
+
+  // PDF-download in-flight trackers. Sets so each button spins independently and
+  // concurrent downloads (different rows) don't clobber one another's spinner.
+  const [dlDaily, setDlDaily] = useState(() => new Set());   // by timecard id
+  const [dlPeriod, setDlPeriod] = useState(() => new Set()); // by recapKey(staff, llc)
+  const addTo = (setFn, key) => setFn(prev => { const n = new Set(prev); n.add(key); return n; });
+  const delFrom = (setFn, key) => setFn(prev => { const n = new Set(prev); n.delete(key); return n; });
+
+  // Open the render-timesheet-pdf signed URL (7-day, PRIVATE bucket) in a new
+  // tab. Always use the returned URL verbatim — never build a storage URL.
+  const openSigned = (url) => { if (url) window.open(url, '_blank', 'noopener,noreferrer'); };
+
+  // BUILD 1 — signed daily sheet for one timecard row.
+  const downloadDaily = async (row) => {
+    const id = row?.tc?.id;
+    if (!id || dlDaily.has(id)) return;
+    addTo(setDlDaily, id);
+    try {
+      const res = await api.renderDailyTimesheetPdf(id);
+      if (res?.ok && res.signed_url) openSigned(res.signed_url);
+      else toast({ title: 'Could not generate PDF', description: api.timesheetPdfErrorText(res?.error), variant: 'destructive' });
+    } catch (e) {
+      toast({ title: 'Could not generate PDF', description: String(e?.message || e), variant: 'destructive' });
+    } finally { delFrom(setDlDaily, id); }
+  };
+
+  // BUILD 2 — pay-period sheet for one caregiver at one LLC.
+  const downloadPeriod = async (row) => {
+    if (!period || !row?.staffId || !row?.llcId) return;
+    const key = api.recapKey(row.staffId, row.llcId);
+    if (dlPeriod.has(key)) return;
+    addTo(setDlPeriod, key);
+    try {
+      const res = await api.renderPeriodTimesheetPdf({
+        staffId: row.staffId, llcId: row.llcId,
+        periodStart: period.period_start, periodEnd: period.period_end,
+      });
+      if (res?.ok && res.signed_url) openSigned(res.signed_url);
+      else if (res?.error === 'no_days_worked') {
+        toast({ title: 'No days worked', description: `${row.caregiverName} has no timecards at ${row.llcName || 'this LLC'} in this pay period.` });
+      } else {
+        toast({ title: 'Could not generate PDF', description: api.timesheetPdfErrorText(res?.error), variant: 'destructive' });
+      }
+    } catch (e) {
+      toast({ title: 'Could not generate PDF', description: String(e?.message || e), variant: 'destructive' });
+    } finally { delFrom(setDlPeriod, key); }
+  };
+  // Column sort for the "All shifts" grid — { key, dir }. null key = the default
+  // priority order (most actionable first); a key means an explicit column sort
+  // that REPLACES the default until "Reset to default" clears it back to null.
+  const [sort, setSort] = useState({ key: null, dir: 'asc' });
+  const resetSort = () => setSort({ key: null, dir: 'asc' });
+  const toggleSort = (key) => setSort(prev => (
+    prev.key === key ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' }
+  ));
+
+  const llcOptions = useMemo(() => Array.from(new Set(rows.map(r => r.llcName).filter(Boolean))).sort(), [rows]);
+  const homeOptions = useMemo(() => Array.from(new Set(rows.map(r => r.homeName).filter(Boolean))).sort(), [rows]);
+
+  const filtered = useMemo(() => {
+    const q = fCaregiver.trim().toLowerCase();
+    return rows.filter(r => {
+      if (fLlc !== 'all' && r.llcName !== fLlc) return false;
+      if (fHome !== 'all' && r.homeName !== fHome) return false;
+      if (fStatus !== 'all' && r.statusKey !== fStatus) return false;
+      if (q && !r.caregiverName.toLowerCase().includes(q)) return false;
+      if (fFrom && r.workDate < fFrom) return false;
+      if (fTo && r.workDate > fTo) return false;
+      return true;
+    });
+  }, [rows, fLlc, fHome, fStatus, fCaregiver, fFrom, fTo]);
+
+  // Click-to-sort accessors for the "All shifts" grid. String compare with
+  // numeric awareness; ISO date/timestamp strings sort correctly as text.
+  const SORT_ACCESSORS = {
+    caregiver: r => r.caregiverName || '',
+    home: r => r.homeName || '',
+    llc: r => r.llcName || '',
+    date: r => r.workDate || '',
+    status: r => r.statusLabel || '',
+    signed: r => r.signedAt || '',
+  };
+  const sortedFiltered = useMemo(() => {
+    // No explicit column sort → the default "most actionable first" priority
+    // order, newest work_date first within each tier (see priorityRank).
+    if (!sort.key || !SORT_ACCESSORS[sort.key]) {
+      return [...filtered].sort((a, b) => {
+        const ra = priorityRank(a), rb = priorityRank(b);
+        if (ra !== rb) return ra - rb;
+        if (a.workDate !== b.workDate) return a.workDate < b.workDate ? 1 : -1; // newest first
+        return (a.caregiverName || '').localeCompare(b.caregiverName || '');
+      });
+    }
+    const acc = SORT_ACCESSORS[sort.key];
+    const dir = sort.dir === 'desc' ? -1 : 1;
+    return [...filtered].sort((a, b) => {
+      const av = acc(a), bv = acc(b);
+      if (av === '' && bv === '') return 0;
+      if (av === '') return 1;   // blanks always sort last, regardless of dir
+      if (bv === '') return -1;
+      return String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: 'base' }) * dir;
+    });
+  }, [filtered, sort]);
+
+  const attentionRows = useMemo(() => filtered.filter(r => r.attention), [filtered]);
+  const missingRows = useMemo(() => filtered.filter(r => !r.tc), [filtered]);
+
+  // Needs-attention flag filter (chip bar) + red-above-amber ordering.
+  const [attnFilters, setAttnFilters] = useState(() => new Set());
+  useEffect(() => { setAttnFilters(new Set()); }, [periodId]);
+  const toggleAttnFilter = (key) => setAttnFilters(prev => {
+    const n = new Set(prev); if (n.has(key)) n.delete(key); else n.add(key); return n;
+  });
+  // Per-flag counts across the current attention set (drives the chip badges).
+  const attentionCounts = useMemo(() => {
+    const m = {};
+    attentionRows.forEach(r => attentionFlagsFor(r.attention).forEach(f => { m[f.key] = (m[f.key] || 0) + 1; }));
+    return m;
+  }, [attentionRows]);
+  // Red (severity 2) first, then amber, then newest work_date, then name.
+  const attentionSorted = useMemo(() => [...attentionRows].sort((a, b) => {
+    const sa = attentionSeverity(a.attention), sb = attentionSeverity(b.attention);
+    if (sa !== sb) return sb - sa;
+    if (a.workDate !== b.workDate) return a.workDate < b.workDate ? 1 : -1;
+    return (a.caregiverName || '').localeCompare(b.caregiverName || '');
+  }), [attentionRows]);
+  // When one or more chips are active, show only rows carrying one of those flags.
+  const attentionShown = useMemo(() => (
+    attnFilters.size === 0 ? attentionSorted
+      : attentionSorted.filter(r => attentionFlagsFor(r.attention).some(f => attnFilters.has(f.key)))
+  ), [attentionSorted, attnFilters]);
+
+  const refetch = () => qc.invalidateQueries({ queryKey: ['timesheets_period'] });
+
+  const approvableId = (r) => (r.tc && (r.statusKey === 'submitted' || r.statusKey === 'admin_manual') ? r.tc.id : null);
+  const selectableRows = useMemo(() => filtered.filter(r => approvableId(r)), [filtered]);
+
+  // Keep the selection honest to the CURRENT filtered view: drop any id that is
+  // no longer an approvable, visible row (filters/period changed). This keeps
+  // the "Approve selected (N)" count and the bulk action scoped to what's shown.
+  useEffect(() => {
+    const visible = new Set(selectableRows.map(r => r.tc.id));
+    setSelected(prev => {
+      let changed = false;
+      const next = new Set();
+      prev.forEach(id => { if (visible.has(id)) next.add(id); else changed = true; });
+      return changed ? next : prev;
+    });
+  }, [selectableRows]);
+
+  const toggleRow = (id) => setSelected(prev => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const toggleAll = () => {
+    const ids = selectableRows.map(r => r.tc.id);
+    const allOn = ids.length > 0 && ids.every(id => selected.has(id));
+    setSelected(allOn ? new Set() : new Set(ids));
+  };
+
+  const doStatus = async (tcId, status) => {
+    try {
+      await api.setTimecardStatus(tcId, status, user);
+      toast({ title: status === 'approved' ? 'Approved' : 'Rejected' });
+      refetch();
+    } catch (e) { toast({ title: 'Action failed', description: String(e?.message || e), variant: 'destructive' }); }
+  };
+
+  // Reject flow: open a dialog that requires a written comment, then fan out to
+  // rejection write + caregiver email + follow-up task (see lib/timecardReject).
+  const [rejectRow, setRejectRow] = useState(null);
+  const [rejecting, setRejecting] = useState(false);
+  const openRejectFor = (tcId) => {
+    const r = rows.find((x) => x.tc?.id === tcId);
+    if (r) setRejectRow(r);
+  };
+  const submitReject = async (comment, reasonCode) => {
+    if (!rejectRow) return;
+    setRejecting(true);
+    try {
+      const res = await rejectTimecard({ tc: rejectRow.tc, row: rejectRow, comment, reasonCode, user });
+      toast({
+        title: 'Timesheet rejected',
+        description: !res.emailed
+          ? 'No email on file — caregiver not notified. Follow-up task created (flagged NO EMAIL).'
+          : res.linked
+            ? 'Caregiver emailed with a link to correct it, and a follow-up task was created.'
+            : 'Caregiver emailed, but NO LINK could be issued — they cannot resubmit yet. Follow-up task flagged NO LINK.',
+      });
+      setRejectRow(null);
+      refetch();
+    } catch (e) {
+      toast({ title: 'Reject failed', description: String(e?.message || e), variant: 'destructive' });
+    } finally {
+      setRejecting(false);
+    }
+  };
+  const bulkApprove = async () => {
+    const ids = Array.from(selected);
+    if (!ids.length) return;
+    try {
+      await api.bulkSetStatus(ids, 'approved', user);
+      toast({ title: `Approved ${ids.length} timecard${ids.length === 1 ? '' : 's'}` });
+      setSelected(new Set());
+      refetch();
+    } catch (e) { toast({ title: 'Bulk approve failed', description: String(e?.message || e), variant: 'destructive' }); }
+  };
+  const exportCsv = () => {
+    const csv = api.rowsToCsv(filtered);
+    const label = period ? `${period.period_start}_to_${period.period_end}` : 'all';
+    api.downloadCsv(`timesheets_${label}.csv`, csv);
+  };
+
+  const periodStatus = period?.status || 'open';
+  const statusTone = { open: 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300', locked: 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300', finalized: 'bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200' }[periodStatus] || '';
+
+  // FIX 3 — a From/To that reaches outside the selected period is the classic
+  // silent-clip trap: the data query only holds this period's rows, so earlier /
+  // later dates return nothing without saying why. Surface it and offer the
+  // one-click switch to a free custom range.
+  const outOfPeriod = !!period && ((fFrom && fFrom < period.period_start) || (fTo && fTo > period.period_end));
+
+  return (
+    <div className="p-4 md:p-6 w-full space-y-5">
+      {/* Header */}
+      <div className="flex flex-wrap items-center gap-3 justify-between">
+        <div className="flex items-center gap-2">
+          <ClipboardCheck className="w-6 h-6 text-primary" />
+          <h1 className="text-xl font-bold">Timesheets</h1>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* FIX 4 — Current / Last period quick toggle. */}
+          <div className="flex items-center gap-1 rounded-md border border-border p-0.5">
+            <Button
+              variant={currentPeriod && periodId === currentPeriod.id ? 'default' : 'ghost'}
+              size="sm" className="h-7"
+              onClick={() => currentPeriod && setPeriodId(currentPeriod.id)}
+              disabled={!currentPeriod}
+            >
+              Current period
+            </Button>
+            <Button
+              variant={lastPeriod && periodId === lastPeriod.id ? 'default' : 'ghost'}
+              size="sm" className="h-7"
+              onClick={() => lastPeriod && setPeriodId(lastPeriod.id)}
+              disabled={!lastPeriod}
+            >
+              Last period
+            </Button>
+          </div>
+          <Select value={periodId || ''} onValueChange={setPeriodId} disabled={loadingPeriods || !periods.length}>
+            <SelectTrigger className="w-[280px]"><SelectValue placeholder={loadingPeriods ? 'Loading pay periods…' : 'Select pay period'} /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value={CUSTOM}>All periods / Custom range</SelectItem>
+              {periods.map(p => (
+                <SelectItem key={p.id} value={p.id}>{api.fmtDate(p.period_start)} – {api.fmtDate(p.period_end)}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Button variant="outline" onClick={exportCsv} disabled={!filtered.length}><Download className="w-4 h-4 mr-1" />Export CSV</Button>
+        </div>
+      </div>
+
+      {/* FIX 1 — pay-period orientation banner (only for a single real period). */}
+      {period && <PayPeriodBanner period={period} />}
+
+      {period && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
+          <span className="font-medium text-foreground">{api.fmtDate(period.period_start)} – {api.fmtDate(period.period_end)}</span>
+          <span className="flex items-center gap-1"><Lock className="w-3.5 h-3.5" />Locks {api.fmtLockAt(period.lock_at) || '—'}</span>
+          <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold ${statusTone}`}>{periodStatus.charAt(0).toUpperCase() + periodStatus.slice(1)}</span>
+        </div>
+      )}
+
+      {isCustom && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue-300 bg-blue-50 px-3 py-2 text-sm text-blue-900 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-200">
+          <span className="font-medium">Custom range</span>
+          <span>— showing every shift from {api.fmtDate(dataStart)} to {api.fmtDate(dataEnd)}, across pay periods. Set the From / To dates below.</span>
+        </div>
+      )}
+
+      {outOfPeriod && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-400 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>Your From / To dates fall outside the selected pay period, so only shifts within {api.fmtDate(period.period_start)} – {api.fmtDate(period.period_end)} are loaded.</span>
+          <Button size="sm" variant="outline" className="h-7" onClick={() => setPeriodId(CUSTOM)}>Search all dates</Button>
+        </div>
+      )}
+
+      {/* Summary tiles */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <Tile icon={Clock} label="Expected shifts" value={summary.expected} tone="default" />
+        <Tile icon={CheckCircle2} label="Submitted" value={summary.submitted} tone="ok" />
+        <Tile icon={FileWarning} label="Missing" value={summary.missing} tone={summary.missing ? 'danger' : 'default'} />
+        <Tile icon={AlertTriangle} label="Needs attention" value={summary.needsAttention} tone={summary.needsAttention ? 'warn' : 'default'} />
+      </div>
+
+      {/* Filters */}
+      <Card>
+        <CardContent className="p-3 flex flex-wrap items-end gap-2">
+          <div className="min-w-[150px]"><Label className="text-xs">LLC</Label>
+            <Select value={fLlc} onValueChange={setFLlc}><SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All LLCs</SelectItem>{llcOptions.map(o => <SelectItem key={o} value={o}>{o}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div className="min-w-[150px]"><Label className="text-xs">Home</Label>
+            <Select value={fHome} onValueChange={setFHome}><SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="all">All homes</SelectItem>{homeOptions.map(o => <SelectItem key={o} value={o}>{o}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div className="min-w-[160px]"><Label className="text-xs">Caregiver</Label>
+            <Input value={fCaregiver} onChange={e => setFCaregiver(e.target.value)} placeholder="Search name…" />
+          </div>
+          <div className="min-w-[150px]"><Label className="text-xs">Status</Label>
+            <Select value={fStatus} onValueChange={setFStatus}><SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>{STATUS_FILTERS.map(s => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div><Label className="text-xs">From</Label><Input type="date" value={fFrom} onChange={e => setFFrom(e.target.value)} /></div>
+          <div><Label className="text-xs">To</Label><Input type="date" value={fTo} onChange={e => setFTo(e.target.value)} /></div>
+        </CardContent>
+      </Card>
+
+      <Tabs value={tab} onValueChange={setTab}>
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <TabsList>
+            <TabsTrigger value="all">All shifts ({filtered.length})</TabsTrigger>
+            <TabsTrigger value="attention">Needs attention ({attentionRows.length})</TabsTrigger>
+            <TabsTrigger value="missing">Not submitted ({missingRows.length})</TabsTrigger>
+          </TabsList>
+          {tab === 'all' && (
+            <div className="flex items-center gap-2">
+              {sort.key && (
+                <Button size="sm" variant="ghost" onClick={resetSort} title="Return to the default most-actionable-first order">
+                  <RotateCcw className="w-4 h-4 mr-1" />Reset to default
+                </Button>
+              )}
+              <Button size="sm" variant="outline" onClick={() => setShowBulk(true)} disabled={!period || !filtered.length}>
+                <FileDown className="w-4 h-4 mr-1" />Download PDFs
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setShowRecap(true)} disabled={!period || !rows.length}>
+                <MailCheck className="w-4 h-4 mr-1" />Send recaps
+              </Button>
+              <Button size="sm" onClick={bulkApprove} disabled={!selected.size}>
+                <CheckCircle2 className="w-4 h-4 mr-1" />Approve selected ({selected.size})
+              </Button>
+            </div>
+          )}
+        </div>
+
+        {/* ALL SHIFTS */}
+        <TabsContent value="all" className="mt-3">
+          <GridTable
+            rows={sortedFiltered} isLoading={isLoading || isFetching}
+            selectable selected={selected} onToggleRow={toggleRow} onToggleAll={toggleAll}
+            selectableRows={selectableRows}
+            sort={sort} onSort={toggleSort} recapByKey={recapByKey}
+            onApprove={id => doStatus(id, 'approved')} onReject={openRejectFor}
+            onOpenPreview={setPreviewRow}
+            onEnter={setEnterRow} onEdit={setEditRow}
+            onDownloadDaily={downloadDaily} dlDaily={dlDaily}
+            onDownloadPeriod={downloadPeriod} dlPeriod={dlPeriod}
+            canDoubleShift={canDoubleShift} onDoubleShift={setDsRow}
+          />
+        </TabsContent>
+
+        {/* NEEDS ATTENTION */}
+        <TabsContent value="attention" className="mt-3">
+          {attentionRows.length === 0 ? (
+            <EmptyState text="Nothing needs attention in this view." />
+          ) : (
+            <>
+              {/* Filter chips — one per flag present, with its own count. Click to
+                  narrow the list to that flag; red flags first. */}
+              <div className="flex flex-wrap items-center gap-1.5 mb-3">
+                {ATTENTION_FLAGS.filter(f => attentionCounts[f.key]).map(f => {
+                  const active = attnFilters.has(f.key);
+                  return (
+                    <button
+                      key={f.key} type="button" onClick={() => toggleAttnFilter(f.key)}
+                      aria-pressed={active}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold ${CHIP_TONE[f.tone]} ${active ? 'ring-2 ring-offset-1 ring-current' : 'opacity-80 hover:opacity-100'}`}
+                    >
+                      {f.label} <span className="tabular-nums">{attentionCounts[f.key]}</span>
+                    </button>
+                  );
+                })}
+                {attnFilters.size > 0 && (
+                  <Button size="sm" variant="ghost" onClick={() => setAttnFilters(new Set())}>
+                    <RotateCcw className="w-3.5 h-3.5 mr-1" />Clear
+                  </Button>
+                )}
+              </div>
+              {attentionShown.length === 0 ? (
+                <EmptyState text="No rows match the selected flags." />
+              ) : (
+                <div className="space-y-2">
+                  {attentionShown.map(r => <AttentionCard key={r.assignmentId} row={r} onApprove={id => doStatus(id, 'approved')} onReject={openRejectFor} onOpenPreview={setPreviewRow} onEdit={setEditRow} onDownloadDaily={downloadDaily} dlDaily={dlDaily} canDoubleShift={canDoubleShift} onDoubleShift={setDsRow} />)}
+                </div>
+              )}
+            </>
+          )}
+        </TabsContent>
+
+        {/* NOT SUBMITTED */}
+        <TabsContent value="missing" className="mt-3">
+          {missingRows.length === 0 ? (
+            <EmptyState text="Every expected shift has a timecard in this view." />
+          ) : (
+            <div className="rounded-md border border-border overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Caregiver</TableHead><TableHead>Home</TableHead><TableHead>LLC</TableHead>
+                    <TableHead>Date</TableHead><TableHead>Scheduled</TableHead><TableHead>Link</TableHead><TableHead className="text-right">Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {missingRows.map(r => {
+                    const expired = api.linkExpired(r.link);
+                    const reminders = api.reminderCount(r.link);
+                    return (
+                      <TableRow key={r.assignmentId}>
+                        <TableCell className="font-medium">
+                          <button type="button" onClick={() => setPreviewRow(r)} className="text-left hover:underline focus:underline focus:outline-none" title="Open timesheet preview">
+                            {r.caregiverName}
+                          </button>
+                        </TableCell>
+                        <TableCell>{r.homeName}</TableCell>
+                        <TableCell>{r.llcName || '—'}</TableCell>
+                        <TableCell>{api.fmtDate(r.workDate)}</TableCell>
+                        <TableCell className="whitespace-nowrap">{api.fmtSpan(r.scheduledStart, r.scheduledEnd)}</TableCell>
+                        <TableCell className="text-xs">
+                          {r.link
+                            ? <span>{r.link.sent_at ? `Sent ${api.fmtDateTime(r.link.sent_at)}` : 'Not sent'}{reminders ? ` · ${reminders} reminder${reminders === 1 ? '' : 's'}` : ''}{expired ? ' · ' : ''}{expired ? <span className="text-red-600 dark:text-red-400 font-semibold">expired</span> : ''}</span>
+                            : <span className="text-muted-foreground">No link on file</span>}
+                        </TableCell>
+                        <TableCell className="text-right whitespace-nowrap">
+                          <Button size="sm" variant="outline" className="mr-1" onClick={() => setEnterRow(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter for caregiver</Button>
+                          <Button size="sm" variant="ghost" onClick={() => toast({ title: 'Resend link', description: 'Surfaced only — resend is not wired yet.' })}><Send className="w-3.5 h-3.5 mr-1" />Resend link</Button>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </TabsContent>
+      </Tabs>
+
+      <TimesheetDrawer
+        row={previewRow}
+        onClose={() => setPreviewRow(null)}
+        onApprove={(id) => { setPreviewRow(null); doStatus(id, 'approved'); }}
+        onReject={(id) => { setPreviewRow(null); openRejectFor(id); }}
+        onDownloadDaily={downloadDaily}
+        dlDaily={dlDaily}
+      />
+      {enterRow && <EnterModal row={enterRow} onClose={() => setEnterRow(null)} onSaved={() => { setEnterRow(null); refetch(); }} />}
+      {editRow && <TimecardDetailModal row={editRow} onClose={() => setEditRow(null)} onSaved={() => { setEditRow(null); refetch(); }} />}
+      {dsRow && <DoubleShiftDialog row={dsRow} period={period} onClose={() => setDsRow(null)} onSaved={() => { setDsRow(null); refetch(); }} />}
+      {showRecap && <SendRecapsModal period={period} rows={rows} onClose={() => setShowRecap(false)} onQueued={refetchRecaps} />}
+      {showBulk && <BulkDownloadModal period={period} rows={filtered} onClose={() => setShowBulk(false)} />}
+      <RejectTimecardDialog
+        row={rejectRow}
+        open={!!rejectRow}
+        submitting={rejecting}
+        onClose={() => { if (!rejecting) setRejectRow(null); }}
+        onConfirm={submitReject}
+      />
+    </div>
+  );
+}
+
+function EmptyState({ text }) {
+  return <div className="text-center text-sm text-muted-foreground py-12 border border-dashed border-border rounded-md">{text}</div>;
+}
+
+function BreaksCell({ tc }) {
+  const s = api.breaksSummary(tc);
+  return s ? <span className="text-xs">{s}</span> : <span className="text-muted-foreground">—</span>;
+}
+
+function SortHead({ label, sortKey, sort, onSort, className }) {
+  const active = sort?.key === sortKey;
+  const Icon = active ? (sort.dir === 'asc' ? ChevronUp : ChevronDown) : ChevronsUpDown;
+  return (
+    <TableHead className={className}>
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        className="inline-flex items-center gap-1 font-medium hover:text-foreground"
+        aria-label={`Sort by ${label}${active ? (sort.dir === 'asc' ? ', ascending' : ', descending') : ''}`}
+        aria-sort={active ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+      >
+        {label}<Icon className={`w-3.5 h-3.5 ${active ? 'opacity-100' : 'opacity-40'}`} aria-hidden="true" />
+      </button>
+    </TableHead>
+  );
+}
+
+function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggleAll, selectableRows, sort, onSort, recapByKey = {}, onApprove, onReject, onOpenPreview, onEnter, onEdit, onDownloadDaily, dlDaily, onDownloadPeriod, dlPeriod, canDoubleShift, onDoubleShift }) {
+  if (isLoading) return <div className="text-center text-sm text-muted-foreground py-12">Loading timesheets…</div>;
+  if (!rows.length) return <EmptyState text="No shifts match the current filters." />;
+  const hasSelectable = selectableRows.length > 0;
+  const allSelected = hasSelectable && selectableRows.every(r => selected.has(r.tc.id));
+  return (
+    <div className="rounded-md border border-border overflow-x-auto">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            {/* FIX 4: only render the select-all checkbox when the current view
+                actually has an approvable row — otherwise the header cell is empty. */}
+            {selectable && <TableHead className="w-8">{hasSelectable ? <Checkbox checked={allSelected} onCheckedChange={onToggleAll} aria-label="Select all approvable" /> : null}</TableHead>}
+            <SortHead label="Caregiver" sortKey="caregiver" sort={sort} onSort={onSort} />
+            <SortHead label="Home" sortKey="home" sort={sort} onSort={onSort} />
+            <SortHead label="LLC" sortKey="llc" sort={sort} onSort={onSort} />
+            <SortHead label="Date" sortKey="date" sort={sort} onSort={onSort} />
+            <TableHead>Scheduled</TableHead><TableHead>Submitted</TableHead><TableHead>Breaks</TableHead>
+            <SortHead label="Status" sortKey="status" sort={sort} onSort={onSort} />
+            <TableHead>Recap</TableHead>
+            <SortHead label="Signed at" sortKey="signed" sort={sort} onSort={onSort} />
+            <TableHead>Source</TableHead><TableHead className="text-right">Actions</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map(r => {
+            const tcId = r.tc && (r.statusKey === 'submitted' || r.statusKey === 'admin_manual') ? r.tc.id : null;
+            return (
+              <TableRow key={r.assignmentId} className={attentionSeverity(r.attention) >= 2 ? 'bg-red-50/50 dark:bg-red-950/15' : r.attention ? 'bg-amber-50/40 dark:bg-amber-950/10' : ''}>
+                {selectable && <TableCell>{tcId ? <Checkbox checked={selected.has(tcId)} onCheckedChange={() => onToggleRow(tcId)} aria-label="Select row" /> : null}</TableCell>}
+                <TableCell className={`break-words ${r.attention ? 'font-bold' : 'font-medium'} ${nameToneClass(r)}`}>
+                  <button
+                    type="button"
+                    onClick={() => onOpenPreview?.(r)}
+                    className="text-left hover:underline focus:underline focus:outline-none"
+                    title="Open timesheet preview"
+                    aria-label={`Open timesheet preview for ${r.caregiverName} on ${api.fmtDate(r.workDate)}`}
+                  >
+                    {r.caregiverName}
+                  </button>
+                  {r.tc?.double_shift && <div className="mt-1"><DoubleShiftBadge tc={r.tc} /></div>}
+                  {r.attention && <div className="mt-1"><AttentionChips attention={r.attention} /></div>}
+                </TableCell>
+                <TableCell className="break-words">{r.homeName}</TableCell>
+                <TableCell className="break-words">{r.llcName || '—'}</TableCell>
+                <TableCell className="whitespace-nowrap">{api.fmtDate(r.workDate)}</TableCell>
+                <TableCell className="whitespace-nowrap text-xs">{api.schedSpan(r)}</TableCell>
+                <TableCell className="whitespace-nowrap text-xs">{r.tc ? api.submittedSpan(r) : <span className="text-muted-foreground">—</span>}</TableCell>
+                <TableCell><BreaksCell tc={r.tc} /></TableCell>
+                <TableCell><StatusBadge statusKey={r.statusKey} label={r.statusLabel} />
+                  {r.signatureName && <div className="text-[10px] text-muted-foreground mt-0.5 flex items-center gap-0.5"><PenLine className="w-2.5 h-2.5" />{r.signatureName}</div>}
+                </TableCell>
+                <TableCell>
+                  <div className="flex items-center gap-1.5">
+                    <RecapBadge recap={recapByKey[api.recapKey(r.staffId, r.llcId)]} />
+                    {/* BUILD 2: per-caregiver pay-period sheet (this caregiver at this LLC). */}
+                    {r.staffId && r.llcId && (() => {
+                      const busy = dlPeriod?.has(api.recapKey(r.staffId, r.llcId));
+                      return (
+                        <Button
+                          size="sm" variant="ghost" className="h-7 px-1.5 shrink-0"
+                          onClick={() => onDownloadPeriod(r)} disabled={busy}
+                          title="Download this caregiver's pay-period timesheet PDF"
+                          aria-label={`Download pay-period timesheet PDF for ${r.caregiverName}`}
+                        >
+                          {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
+                        </Button>
+                      );
+                    })()}
+                  </div>
+                </TableCell>
+                <TableCell className="whitespace-nowrap text-xs">{r.signedAt ? api.fmtDateTime(r.signedAt) : <span className="text-muted-foreground">—</span>}</TableCell>
+                <TableCell className="whitespace-nowrap text-xs">{r.source === 'admin_manual' ? 'Office' : r.source === 'caregiver_self' ? 'Caregiver' : '—'}</TableCell>
+                <TableCell className="text-right whitespace-nowrap">
+                  <Button
+                    size="sm" variant="ghost"
+                    onClick={() => onOpenPreview?.(r)}
+                    title="Preview the full timesheet on screen (no download)"
+                    aria-label={`Preview timesheet for ${r.caregiverName} on ${api.fmtDate(r.workDate)}`}
+                  >
+                    <Eye className="w-4 h-4" />
+                  </Button>
+                  {!r.tc && <Button size="sm" variant="outline" onClick={() => onEnter(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter</Button>}
+                  {tcId && <>
+                    <Button size="sm" variant="ghost" className="text-green-700 dark:text-green-400" onClick={() => onApprove(tcId)}><CheckCircle2 className="w-4 h-4" /></Button>
+                    <Button size="sm" variant="ghost" className="text-red-700 dark:text-red-400" onClick={() => onReject(tcId)}><XCircle className="w-4 h-4" /></Button>
+                  </>}
+                  {r.tc && <Button size="sm" variant="ghost" onClick={() => onEdit(r)}><PenLine className="w-4 h-4" /></Button>}
+                  {/* Double-shift approval — management roles only (canDoubleShift). */}
+                  {canDoubleShift && r.tc && (
+                    <Button
+                      size="sm" variant="ghost"
+                      className={r.tc.double_shift ? 'text-orange-700 dark:text-orange-400' : ''}
+                      onClick={() => onDoubleShift(r)}
+                      title={r.tc.double_shift ? 'Adjust double shift (2× daily rate)' : 'Approve double shift (2× daily rate)'}
+                      aria-label={`${r.tc.double_shift ? 'Adjust' : 'Approve'} double shift for ${r.caregiverName} on ${api.fmtDate(r.workDate)}`}
+                    >
+                      <Layers className="w-4 h-4" />
+                    </Button>
+                  )}
+                  {/* BUILD 1: signed daily sheet — only on rows that have a timecard. */}
+                  {r.tc && (
+                    <Button
+                      size="sm" variant="ghost"
+                      onClick={() => onDownloadDaily(r)} disabled={dlDaily?.has(r.tc.id)}
+                      title="Download signed daily timesheet PDF"
+                      aria-label={`Download signed daily timesheet PDF for ${r.caregiverName} on ${api.fmtDate(r.workDate)}`}
+                    >
+                      {dlDaily?.has(r.tc.id) ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileDown className="w-4 h-4" />}
+                    </Button>
+                  )}
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
+
+function AttentionCard({ row, onApprove, onReject, onOpenPreview, onEdit, onDownloadDaily, dlDaily, canDoubleShift, onDoubleShift }) {
+  const a = row.attention;
+  const tc = row.tc || {};
+  const tcId = row.tc && (row.statusKey === 'submitted' || row.statusKey === 'admin_manual') ? row.tc.id : null;
+  return (
+    <Card>
+      <CardContent className="p-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <div className="font-semibold">
+              <button type="button" onClick={() => onOpenPreview?.(row)} className={`text-left hover:underline focus:underline focus:outline-none ${nameToneClass(row)}`} title="Open timesheet preview">
+                {row.caregiverName}
+              </button>
+              <span className="text-muted-foreground font-normal"> · {row.homeName}{row.llcName ? ` · ${row.llcName}` : ''} · {api.fmtDate(row.workDate)}</span>
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-1"><DoubleShiftBadge tc={row.tc} /><AttentionChips attention={a} /></div>
+          </div>
+          <div className="flex items-center gap-1">
+            <StatusBadge statusKey={row.statusKey} label={row.statusLabel} />
+            {tcId && <>
+              <Button size="sm" variant="outline" onClick={() => onApprove(tcId)}>Approve</Button>
+              <Button size="sm" variant="outline" onClick={() => onReject(tcId)}>Reject</Button>
+            </>}
+            {row.tc && <Button size="sm" variant="ghost" onClick={() => onEdit(row)}><PenLine className="w-4 h-4" /></Button>}
+            {canDoubleShift && row.tc && (
+              <Button
+                size="sm" variant="ghost"
+                className={row.tc.double_shift ? 'text-orange-700 dark:text-orange-400' : ''}
+                onClick={() => onDoubleShift(row)}
+                title={row.tc.double_shift ? 'Adjust double shift (2× daily rate)' : 'Approve double shift (2× daily rate)'}
+                aria-label={`${row.tc.double_shift ? 'Adjust' : 'Approve'} double shift for ${row.caregiverName}`}
+              >
+                <Layers className="w-4 h-4" />
+              </Button>
+            )}
+            {row.tc && onDownloadDaily && (
+              <Button
+                size="sm" variant="ghost"
+                onClick={() => onDownloadDaily(row)} disabled={dlDaily?.has(row.tc.id)}
+                title="Download signed daily timesheet PDF"
+                aria-label={`Download signed daily timesheet PDF for ${row.caregiverName} on ${api.fmtDate(row.workDate)}`}
+              >
+                {dlDaily?.has(row.tc.id) ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileDown className="w-4 h-4" />}
+              </Button>
+            )}
+          </div>
+        </div>
+        <div className="mt-2 grid md:grid-cols-2 gap-x-6 gap-y-1 text-xs">
+          <div>Scheduled: <b>{api.schedSpan(row)}</b></div>
+          <div>
+            Submitted: <b>{api.submittedSpan(row)}</b>
+            {a.hoursShort && <span className="ml-2 font-semibold text-red-700 dark:text-red-400">— only {fmtDuration(a.submittedSpanMin)} of {fmtDuration(a.schedSpanMin)} scheduled</span>}
+            {a.timesChanged && !a.hoursShort && <span className="ml-2 text-amber-700 dark:text-amber-400">(changed vs scheduled)</span>}
+          </div>
+          {/* Assigned vs submitted breaks, side by side — only the breaks that
+              changed or are implausible, so the reviewer sees the difference
+              without opening anything. Red = implausible, amber = changed. */}
+          {a.breakRows?.some(br => br.changed || br.implausible) && (
+            <div className="md:col-span-2 mt-0.5">
+              <div className="text-[11px] font-semibold text-muted-foreground">Breaks — assigned → submitted</div>
+              <div className="mt-0.5 space-y-0.5">
+                {a.breakRows.filter(br => br.changed || br.implausible).map(br => (
+                  <div key={br.n} className={`flex flex-wrap items-center gap-x-2 ${br.implausible ? 'text-red-700 dark:text-red-400' : 'text-amber-800 dark:text-amber-300'}`}>
+                    <span className="font-medium">Break {br.n}:</span>
+                    <span className="text-muted-foreground">{br.assigned || '—'}</span>
+                    <span aria-hidden="true">→</span>
+                    <span className="font-semibold">{br.submitted || '—'}</span>
+                    {br.implausible
+                      ? <span className="inline-flex items-center gap-0.5 font-semibold"><AlertTriangle className="w-3 h-3" />{br.reason}</span>
+                      : <span>(changed)</span>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {a.sleep && <div className="md:col-span-2 flex items-start gap-1 text-purple-700 dark:text-purple-300"><Moon className="w-3.5 h-3.5 mt-0.5 shrink-0" /><span>Sleep disclosure not OK{tc.sleep_disclosure_reason ? ` — ${tc.sleep_disclosure_reason}` : ''}{tc.sleep_reported_to ? ` (reported to ${tc.sleep_reported_to})` : ''}</span></div>}
+          {a.selfReport && <div className="md:col-span-2 flex items-start gap-1"><ShieldAlert className="w-3.5 h-3.5 mt-0.5 shrink-0" /><span className="text-muted-foreground">Internal note — caregiver self-reported: {tc.self_report_type}{tc.expected_arrival ? ` · expected ${api.fmtTime(tc.expected_arrival)}` : ''}{tc.self_report_reason ? ` · ${tc.self_report_reason}` : ''}</span></div>}
+          {a.adminManual && <div className="md:col-span-2">Entered by office: <b>{tc.entered_by_llc_name || '—'}</b>{tc.admin_entry_reason ? ` — ${tc.admin_entry_reason}` : ''}</div>}
+          {a.dispute && <div className="md:col-span-2 text-red-700 dark:text-red-300">Dispute: {tc.dispute_note}</div>}
+          {tc.caregiver_note && <div className="md:col-span-2 flex items-start gap-1 text-amber-800 dark:text-amber-300"><FileText className="w-3.5 h-3.5 mt-0.5 shrink-0" /><span>Caregiver note: {tc.caregiver_note}</span></div>}
+          {row.signatureName && <div className="md:col-span-2 flex items-center gap-1 text-muted-foreground"><PenLine className="w-3 h-3" />Signed by {row.signatureName}{row.signedAt ? ` · ${api.fmtDateTime(row.signedAt)} PT` : ''}</div>}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}

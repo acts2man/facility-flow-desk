@@ -14,6 +14,8 @@
 // is not yet migrated reads as empty ([] / null) and throws on write, so the
 // boundary of the migration is explicit and loud rather than silent.
 
+import { stripPayFields, stripPayList } from "@/lib/payRateVisibility";
+
 // Entity name -> table name: insert "_" on lower->upper boundaries and
 // lowercase. Pure-acronym names (e.g. "LLC") have no lower->upper boundary
 // and therefore collapse to a single lowercase token ("llc").
@@ -70,7 +72,14 @@ const ENTITY_ALIASES = {
   LIC602Alert: "lic602_alert",
   LIC603Alert: "lic603_alert",
   LIC625Alert: "lic625_alert",
-  ComplianceTask: "compliance_task",
+  Task: "task",
+  // Task lifecycle audit (created/submitted/approved/sent_back/reminded/
+  // escalated/cancelled) and the basis for cycle-time metrics.
+  TaskEvent: "task_event",
+  // Assignee<->reviewer comment thread (progress updates + review discussion).
+  TaskComment: "task_comment",
+  // Read-only per-task cycle-time view (days to submit/close, days late, etc.).
+  VTaskMetrics: "v_task_metrics",
   IncidentReport: "incident_report",
   // LLC change/audit history. snakeCase('LLCAuditLog') collapses the LLCA
   // acronym run to "llcaudit_log" (only the t->L boundary splits), so pin it.
@@ -157,6 +166,20 @@ const KNOWN_TABLES = new Set([
   "staff",
   "staff_role_assignment",
   "timecard",
+  // Timesheets review screen (/timesheets). schedule_assignment = expected
+  // shifts (READ-ONLY here — never write shift_start/shift_end), timesheet_link
+  // = the per-shift emailed sign links, pay_period = the review windows. All
+  // snake_case cleanly from ScheduleAssignment / TimesheetLink / PayPeriod, so
+  // no ENTITY_ALIASES pin is needed.
+  "schedule_assignment",
+  "timesheet_link",
+  "pay_period",
+  // End-of-period recap ledger (/timesheets "Send recaps"). One row per
+  // staff_id + llc_id + pay period, written by the send-period-recaps edge
+  // function (queue) and its delivery cron. Read-only in the app — the screen
+  // reads status / sent_at to show per-caregiver recap progress. TimesheetRecap
+  // snake_cases cleanly to timesheet_recap, so no ENTITY_ALIASES pin is needed.
+  "timesheet_recap",
   "disbursement_batch",
   "disbursement_entry",
   "resident_note",
@@ -175,6 +198,12 @@ const KNOWN_TABLES = new Set([
   "communication_thread_read_state",
   "communication_folder",
   "communication_thread_folder",
+  // Per-LLC outbound "timesheet" sender identities used by the Communications
+  // LLCs section. LlcSender snake_cases cleanly to llc_sender, so no
+  // ENTITY_ALIASES pin is needed. Registering it flips isMigrated true so
+  // base44.entities.LlcSender.filter() returns rows instead of []. Read-only
+  // in the app today (the rows are seeded/managed elsewhere).
+  "llc_sender",
   "ssn_access_log",
   "health_flag",
   "resident_health_flag",
@@ -189,7 +218,10 @@ const KNOWN_TABLES = new Set([
   "lic602_alert",
   "lic603_alert",
   "lic625_alert",
-  "compliance_task",
+  "task",
+  "task_event",
+  "task_comment",
+  "v_task_metrics",
   "incident_report",
   "care_home",
   "system_alert",
@@ -525,16 +557,21 @@ export function mapEntityWrite(table, data) {
 }
 
 // Apply a table's inbound read mapping to a single row (identity if none).
+// After the per-entity mapRead, strip pay-rate / payout columns for viewers who
+// lack the pay-rate permission (payRateVisibility.js) — this is the FETCH-level
+// enforcement so pay_rate never reaches an unauthorized client's network tab.
 export function mapEntityRead(table, row) {
   const m = ENTITY_FIELD_MAP[table];
-  return m && m.mapRead ? m.mapRead(row) : row;
+  const mapped = m && m.mapRead ? m.mapRead(row) : row;
+  return stripPayFields(table, mapped);
 }
 
-// Apply a table's inbound read mapping across an array of rows.
+// Apply a table's inbound read mapping across an array of rows, then strip
+// pay-rate / payout columns for unauthorized viewers (see mapEntityRead).
 function mapReadList(table, rows) {
   const m = ENTITY_FIELD_MAP[table];
-  if (!m || !m.mapRead) return rows || [];
-  return (rows || []).map((r) => m.mapRead(r));
+  const mapped = m && m.mapRead ? (rows || []).map((r) => m.mapRead(r)) : (rows || []);
+  return stripPayList(table, mapped);
 }
 
 // sort is a string; a leading "-" means descending (Base44 convention).

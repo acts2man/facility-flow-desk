@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
+import { makeUserVisibility } from "@/lib/userVisibility";
 import {
   Phone, Voicemail, PhoneIncoming, FileText, Paperclip, Hash,
   StickyNote, UserCog, CheckCircle2, XCircle, Clock,
@@ -86,7 +87,23 @@ export default function InsuranceWorkflowPanel({ workflow: workflowProp, policy,
     queryKey: ["users-active"],
     queryFn: () => base44.entities.User.list(),
   });
+  // userMap stays built off the UNFILTERED list so any past assignee still
+  // resolves by name (attribution is never hidden).
   const userMap = useMemo(() => Object.fromEntries(users.map(u => [u.id, u])), [users]);
+
+  // functional_assignment → case-insensitive role join, to hide system users
+  // (app_manager / it_department) from the reassign picker below.
+  const { data: functionalAssignments = [] } = useQuery({
+    queryKey: ["functional-assignments"],
+    queryFn: () => base44.entities.FunctionalAssignment.list().catch(() => []),
+    staleTime: 5 * 60 * 1000,
+  });
+  const vis = useMemo(() => makeUserVisibility(functionalAssignments), [functionalAssignments]);
+  // Reassign-picker options: active users, minus system users.
+  const reassignableUsers = useMemo(
+    () => vis.visibleUsers(users.filter(u => u.is_active !== false)),
+    [vis, users],
+  );
 
   const daysInProgress = useMemo(() => {
     if (!workflow.started_at) return 0;
@@ -296,6 +313,7 @@ export default function InsuranceWorkflowPanel({ workflow: workflowProp, policy,
   };
 
   const handleMC382 = () => {
+    // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
     const today = new Date().toISOString().slice(0, 10);
     base44.entities.InsuranceWorkflow.update(workflow.id, {
       mc382_submitted_date: today,
@@ -317,6 +335,7 @@ export default function InsuranceWorkflowPanel({ workflow: workflowProp, policy,
 
   const handleCaseNumber = async () => {
     if (!caseNumber.trim()) return;
+    // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
     const today = new Date().toISOString().slice(0, 10);
     await base44.entities.InsuranceWorkflow.update(workflow.id, {
       case_number: caseNumber.trim(),
@@ -590,6 +609,7 @@ export default function InsuranceWorkflowPanel({ workflow: workflowProp, policy,
                 type="date"
                 value={callFollowUp}
                 onChange={(e) => setCallFollowUp(e.target.value)}
+                /* eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres */
                 min={new Date().toISOString().slice(0, 10)}
               />
             </div>
@@ -655,7 +675,7 @@ export default function InsuranceWorkflowPanel({ workflow: workflowProp, policy,
           <Select value={reassignTo} onValueChange={setReassignTo}>
             <SelectTrigger><SelectValue placeholder="Select user..." /></SelectTrigger>
             <SelectContent>
-              {users.filter(u => u.is_active !== false).map(u => (
+              {reassignableUsers.map(u => (
                 <SelectItem key={u.id} value={u.id}>{u.full_name || u.email}</SelectItem>
               ))}
             </SelectContent>

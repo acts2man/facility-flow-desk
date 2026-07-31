@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth, useReadOnlyMode } from "@/lib/AuthContext";
 import { READ_ONLY_MESSAGE } from "@/components/ReadOnlyTooltip";
 import { getDepartmentEmailConfig } from "@/lib/departmentEmailConfig";
+import { useLlcSenders, findLlcSender, resolveLlcSenderIdentity, isWorkforceThread } from "@/lib/llcSenders";
 import { useDraftAutoSave } from "@/lib/useDraftAutoSave";
 import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 import {
@@ -240,6 +241,15 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
     enabled: !!thread?.id,
   });
 
+  // LLC "timesheet" inbox identity. When this thread belongs to an LLC inbox
+  // (department_key === 'workforce'), the outbound From / Reply-To MUST be that
+  // LLC's sender — never the user's personal address or a department default.
+  // If the sender row is incomplete, sending is disabled with a reason.
+  const isLlcThread = isWorkforceThread(thread);
+  const { data: llcSenders = [] } = useLlcSenders(isLlcThread);
+  const llcSender = isLlcThread ? findLlcSender(llcSenders, thread?.department_inbox_id) : null;
+  const llcIdentity = isLlcThread ? resolveLlcSenderIdentity(llcSender) : null;
+
   const deptConfig = thread?.department_key ? getDepartmentEmailConfig(thread.department_key) : null;
   const userPersonalFrom = user?.inbox_email || null;
   const userDisplayName = `${user?.first_name || ""} ${user?.last_name || ""}`.trim() || user?.email || "Sacramento Senior Care";
@@ -263,6 +273,9 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
     const threadChannel = thread.source_channel === "sms" ? "sms" : "email";
     setChannel(threadChannel);
 
+    // LLC inbox From is driven by the dedicated effect below (llcIdentity).
+    if (isLlcThread) return;
+
     const isTeamThread = thread.inbox_type === "team" || (!thread.inbox_type && !thread.assigned_to);
     if (isTeamThread && deptConfig) {
       setFromEmail(deptConfig.public_email);
@@ -271,7 +284,16 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
       setFromEmail(user?.inbox_email || deptConfig?.public_email || "noreply@sacseniorcarecrm.com");
       setFromName(`${user?.first_name || ""} ${user?.last_name || ""}`.trim() || "Sacramento Senior Care");
     }
-  }, [thread?.id, user?.id, deptConfig?.public_email]);
+  }, [thread?.id, user?.id, deptConfig?.public_email, isLlcThread]);
+
+  // LLC inbox: lock From / display-name to the LLC sender identity. Runs once
+  // the sender row resolves (it may arrive after the first render). Empty when
+  // the identity isn't ready — the send path is disabled in that case.
+  useEffect(() => {
+    if (!isLlcThread) return;
+    setFromEmail(llcIdentity?.fromEmail || "");
+    setFromName(llcIdentity?.fromName || "");
+  }, [isLlcThread, llcIdentity?.fromEmail, llcIdentity?.fromName]);
 
   // Prefill subject, recipients, and quoted body when messages arrive (or the
   // action mode changes). We only run this once per (thread, actionMode)
@@ -521,6 +543,11 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
         : body;
       if (!plainBody.trim()) throw new Error("Message body is required");
 
+      // Hard stop: never send from an LLC inbox with a wrong/blank identity.
+      if (isLlcThread && !llcIdentity?.ready) {
+        throw new Error(llcIdentity?.reason || "This LLC inbox cannot send email yet.");
+      }
+
       if (channel === "sms") {
         const phone = linkedContact?.phone;
         if (!phone) throw new Error("No phone number for this contact");
@@ -540,9 +567,9 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
         await base44.functions.invoke("crmSendMessage", {
           type: "email",
           to_email: toEmail,
-          from_email: fromEmail,
-          from_display_name: fromName || deptConfig?.display_name || null,
-          reply_to_email: deptConfig?.reply_to_email || null,
+          from_email: isLlcThread ? llcIdentity.fromEmail : fromEmail,
+          from_display_name: isLlcThread ? llcIdentity.fromName : (fromName || deptConfig?.display_name || null),
+          reply_to_email: isLlcThread ? llcIdentity.replyTo : (deptConfig?.reply_to_email || null),
           contact_name: (linkedContact ? `${linkedContact.first_name || ""} ${linkedContact.last_name || ""}`.trim() : null) || toEmail,
           conversation_id: targetThreadId,
           thread_id: targetThreadId,
@@ -601,7 +628,18 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
         flexWrap: "wrap", flexShrink: 0,
       }}>
         <span style={{ fontWeight: "600" }}>From:</span>
-        {channel === "email" ? (
+        {isLlcThread ? (
+          // LLC identity is locked — no dropdown. Prevents accidentally
+          // replying as the wrong entity or a shared/default sender.
+          <span
+            style={{ fontWeight: "600", color: llcIdentity?.ready ? "hsl(var(--foreground))" : "hsl(var(--destructive))" }}
+            title={llcIdentity?.ready ? undefined : (llcIdentity?.reason || "Sending disabled")}
+          >
+            {llcIdentity?.ready
+              ? `${llcIdentity.fromName} <${llcIdentity.fromEmail}>`
+              : (llcIdentity?.fromName ? `${llcIdentity.fromName} — sending disabled` : "Sending disabled")}
+          </span>
+        ) : channel === "email" ? (
           <FromSelect value={fromEmail} onChange={setFromEmail} options={fromOptions} />
         ) : (
           <span style={{ fontWeight: "600", color: "hsl(var(--foreground))" }}>{userDisplayName}</span>
@@ -652,6 +690,17 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
             placeholder="Subject"
             style={{ flex: 1, border: "none", background: "transparent", fontSize: "0.75rem", outline: "none", color: "hsl(var(--foreground))" }}
           />
+        </div>
+      )}
+
+      {isLlcThread && !llcIdentity?.ready && (
+        <div style={{
+          padding: "0.4rem 1rem", fontSize: "0.6875rem", flexShrink: 0,
+          color: "hsl(var(--destructive))",
+          background: "hsl(var(--destructive)/0.08)",
+          borderBottom: "1px solid hsl(var(--border)/0.6)",
+        }}>
+          Sending disabled — {llcIdentity?.reason} Configure this LLC's sender before replying.
         </div>
       )}
 
@@ -773,8 +822,8 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
           />
           <button
             onClick={() => { if (!isReadOnly) sendMutation.mutate(); }}
-            disabled={isReadOnly || (channel === "email" ? !bodyHtml : !body.trim()) || sendMutation.isPending}
-            title={isReadOnly ? READ_ONLY_MESSAGE : undefined}
+            disabled={isReadOnly || (channel === "email" ? !bodyHtml : !body.trim()) || sendMutation.isPending || (isLlcThread && !llcIdentity?.ready)}
+            title={isReadOnly ? READ_ONLY_MESSAGE : (isLlcThread && !llcIdentity?.ready ? llcIdentity?.reason : undefined)}
             style={{
               display: "flex", alignItems: "center", justifyContent: "center",
               gap: "0.5rem",
@@ -785,7 +834,7 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
               border: "none",
               fontSize: "0.875rem", fontWeight: "600",
               cursor: isReadOnly ? "not-allowed" : "pointer",
-              opacity: (isReadOnly || (channel === "email" ? !bodyHtml : !body.trim()) || sendMutation.isPending) ? 0.5 : 1,
+              opacity: (isReadOnly || (channel === "email" ? !bodyHtml : !body.trim()) || sendMutation.isPending || (isLlcThread && !llcIdentity?.ready)) ? 0.5 : 1,
               transition: "opacity 150ms ease, transform 100ms ease, box-shadow 150ms ease",
             }}
             onMouseEnter={(e) => { if (!e.currentTarget.disabled) e.currentTarget.style.boxShadow = "var(--comms-glow-gold)"; }}

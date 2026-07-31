@@ -4,6 +4,7 @@ import { supabase } from '@/lib/supabaseClient';
 import { makeSupabaseEntities, mapEntityRead, mapEntityWrite } from '@/api/supabaseEntities';
 import { buildInvoicePdfBase64 } from '@/lib/invoicePdfGenerator';
 import { generateStatementPdf } from '@/lib/statementPdfGenerator';
+import { todayLA } from '@/lib/dateLA';
 
 const { appId, token, functionsVersion, appBaseUrl } = appParams;
 
@@ -98,7 +99,7 @@ const supabaseAuth = {
       role: profile.role || 'staff',
       is_active: profile.is_active ?? true,
       profile_completed: true,
-      tab_access: [],
+      tab_access: Array.isArray(profile.tab_access) ? profile.tab_access : [],
       profile_picture_url: profile.profile_picture_url ?? null,
       // Communications: the inbox access filter (lib/threadAccess.js
       // getUserDepartments) and the From-address selector read these
@@ -109,6 +110,10 @@ const supabaseAuth = {
       // Per-user email signature (HTML), appended to outgoing mail. Pulled by
       // the select('*') above; exposed app-wide via useAuth() like inbox_email.
       email_signature: profile.email_signature ?? "",
+      // Per-user UI theme ('light' | 'dark'), persisted on the user_profile row
+      // and applied app-wide by ThemeContext. null when unset → defaults to
+      // light. Written via auth.updateMe({ theme }); see ThemeContext.jsx.
+      theme: profile.theme ?? null,
     };
   },
 
@@ -139,9 +144,34 @@ const supabaseAuth = {
 };
 
 // Today's date as YYYY-MM-DD, used as a default run/invoice date when a routed
-// call omits one.
+// call omits one. MUST be the America/Los_Angeles calendar date (never UTC):
+// this value defaults p_run_date / p_date for run_recurring_billing,
+// claim_invoice_number, and generate_loa_invoice, so a UTC-derived date would
+// bill/number against "tomorrow" between ~4pm PT and midnight. See CLAUDE.md
+// timezone rule and src/lib/dateLA.js.
 function today() {
-  return new Date().toISOString().slice(0, 10);
+  return todayLA();
+}
+
+// Extract a structured error message from a supabase.functions.invoke() failure.
+// A non-2xx edge response (e.g. send-invoices' 422 "no prior send" guard) comes
+// back as a FunctionsHttpError carrying the raw Response on `.context`; the JSON
+// body ({ error }) is only reachable by reading it. Some SDK builds instead put
+// an already-parsed object on `.context` — handle both, then fall back to the
+// error message and finally the caller's default.
+async function readFunctionError(error, fallback) {
+  const ctx = error?.context;
+  try {
+    if (ctx && typeof ctx.json === 'function') {
+      const body = await ctx.json();
+      if (body && body.error) return body.error;
+    } else if (ctx && typeof ctx === 'object' && ctx.error) {
+      return ctx.error;
+    }
+  } catch (_) {
+    /* body was not JSON — fall through to the message/fallback */
+  }
+  return error?.message || fallback;
 }
 
 // ---------------------------------------------------------------------------
@@ -643,14 +673,42 @@ const FUNCTION_ROUTES = {
   resendInvoice: {
     fn: async (p = {}) => {
       if (!p.invoice_id) throw new Error('resendInvoice: invoice_id required');
-      if (p.sendNow) {
+      // Send through the live sender. Two modes share this path:
+      //   sendNow (first send)  → force_real:true, the pre-existing "Send Now"
+      //     contract: bypass app_config.email_sandbox for this one invoice.
+      //     UNCHANGED — Send Now, QueuedInvoiceFlush and InvoiceFormDialog's
+      //     "Save & Resend" all rely on it.
+      //   resend                → NO force_real, so the send respects
+      //     app_config.email_sandbox like every other send path (while the
+      //     sandbox is on it is redirected to bookkeeping, not the payer), plus
+      //     require_prior_send:true so send-invoices 422s a resend of an invoice
+      //     that has no prior email send.
+      if (p.sendNow || p.resend) {
         const { data, error } = await supabase.functions.invoke('send-invoices', {
-          body: { invoice_id: p.invoice_id, force_real: true },
+          body: {
+            invoice_id: p.invoice_id,
+            ...(p.sendNow ? { force_real: true } : {}),
+            ...(p.resend ? { require_prior_send: true } : {}),
+          },
         });
-        if (error) throw error;
+        if (error) {
+          // A non-2xx (e.g. the 422 "no prior send" guard) surfaces as a
+          // FunctionsHttpError whose JSON body is only reachable via error.context.
+          // Read it so the structured { error } reaches the toast instead of the
+          // generic "Failed to send a request to the Edge Function".
+          const msg = await readFunctionError(error, 'send failed');
+          return { success: false, error: msg };
+        }
         const result = Array.isArray(data?.results) ? data.results[0] : null;
         if (data?.ok && (data.sent ?? 0) >= 1) {
-          return { success: true, resend_id: result?.resend_id ?? null };
+          // Surface the effective sandbox state so the caller can say where the
+          // mail actually went. A sandbox send is redirected to bookkeeping, NOT
+          // the payer — reporting it as a plain success would be misleading.
+          return {
+            success: true,
+            resend_id: result?.resend_id ?? null,
+            sandbox: data?.sandbox === true && !p.sendNow,
+          };
         }
         return {
           success: false,
@@ -765,6 +823,18 @@ const FUNCTION_ROUTES = {
       p_offset: p.offset ?? 0,
     }),
   },
+  // record_face_sheet_access(p_resident_id text) returns jsonb { ok, resident_id }.
+  //   Writes ONE append-only audit_log row with event_category='access' and
+  //   action='face_sheet_generated' when a resident face sheet is generated.
+  //   SECURITY DEFINER — audit_log has no insert grant for `authenticated`, and
+  //   the actor / timestamp / IP / user-agent are all resolved server-side from
+  //   auth.uid() exactly as record_audit_event() does, so nothing about the row
+  //   is client-supplied except the resident id. Called via logFaceSheetGenerated()
+  //   (src/lib/faceSheetAudit.js); fire-and-forget.
+  recordFaceSheetAccess: {
+    rpc: 'record_face_sheet_access',
+    args: (p = {}) => ({ p_resident_id: p.resident_id ?? null }),
+  },
   // list_internal_chat_users() returns { users: [...] } as jsonb; no role gate,
   // so internal chat works for every authenticated user. Read as res.data.users.
   listInternalChatUsers: { rpc: 'list_internal_chat_users', args: () => ({}) },
@@ -877,6 +947,29 @@ const FUNCTION_ROUTES = {
   // through as the edge function body.
   crmSendMessage: { edge: "crm-send-messages" },
   getCommunicationAttachmentUrl: { edge: "get-communication-attachment-url" },
+
+  // End-of-period timesheet recaps (/timesheets "Send recaps"). Routed to the
+  // existing send-period-recaps EDGE function (it composes + queues caregiver
+  // summary emails, which a cron then delivers staggered — SQL can't send mail).
+  // No args mapper: the raw call-site payload is passed straight through as the
+  // body. The screen calls it twice — { action:'preview', period_start,
+  // period_end, scope, ... } to show what would send / what's blocked, then
+  // { action:'queue', ... } to enqueue. The edge JSON body is returned unchanged
+  // via { data } (preview: { ok, ready_count, ready, blocked_count, blocked,
+  // already_sent_count, already }; queue: the returned note + counts).
+  sendPeriodRecaps: { edge: "send-period-recaps" },
+
+  // Timesheet PDF downloads (/timesheets). Routed to the read-only
+  // render-timesheet-pdf EDGE function (renders with pdf-lib, uploads to the
+  // PRIVATE `timesheets` bucket, and returns a 7-day signed URL). No args
+  // mapper: the raw call-site payload is passed straight through as the body —
+  // either { type:'daily', timecard_id } for one signed day, or
+  // { type:'period', staff_id, llc_id, period_start, period_end } for one
+  // caregiver's pay-period sheet at one LLC. The edge JSON body is returned
+  // unchanged via { data }: { ok, path, signed_url } on success, or
+  // { ok:false, error } (e.g. error:'no_days_worked') on failure. Callers must
+  // always open the returned signed_url — never build a storage URL by hand.
+  renderTimesheetPdf: { edge: "render-timesheet-pdf" },
 
   // MasterCare move-in notification email. Routed to a Supabase EDGE function
   // (not an RPC) because sending hits Resend over the network. No args mapper:

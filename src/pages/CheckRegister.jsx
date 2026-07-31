@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { findCheckClearingMatches, clearCheck, findNullCheckCandidates, stampAndClear } from "@/lib/checkClearingMatch";
 import { accountTypeOf } from "@/lib/financeUtils";
+import { matchesCheckSearch, findDuplicateCheck } from "@/lib/checkRegisterSearch";
 
 const STATUS_LABEL = {
   outstanding: "Outstanding",
@@ -39,7 +40,45 @@ function fmtMoney(n) {
   return v.toLocaleString("en-US", { style: "currency", currency: "USD" });
 }
 function todayISO() {
+  // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
   return new Date().toISOString().slice(0, 10);
+}
+
+/**
+ * Map a SUCCESSFUL clear result (clearCheck / stampAndClear) to a toast. The
+ * clear itself succeeded; the PR-4 coding replay may have coded the bank row,
+ * been skipped (bank row already coded, or a legacy check with no stored
+ * coding), or failed — surface which so the operator knows if manual coding is
+ * still needed.
+ */
+function clearOutcomeToast(res, label = "Check") {
+  if (res.coded) {
+    return { title: `${label} cleared & auto-coded`, description: "The bank row is coded and flows into the P&L." };
+  }
+  if (res.error) {
+    return {
+      title: `${label} cleared, but auto-coding failed`,
+      description: `${res.error} — code it manually in Expense Coding.`,
+      variant: "destructive",
+    };
+  }
+  if (res.skipped_reason === "already_coded") {
+    return { title: `${label} cleared`, description: "Bank row was already coded — left as-is." };
+  }
+  // no_allocations (legacy check) / bank_row_not_found / undefined → plain clear.
+  return { title: `${label} cleared` };
+}
+
+/**
+ * Summarize a bulk clear/pair run: how many cleared, how many auto-coded, and how
+ * many still need manual coding (coding replay failed). `prefix` is the lead
+ * clause, e.g. "Cleared 4 checks" or "Paired and cleared 4 checks".
+ */
+function codingTally(prefix, coded, failedCoding) {
+  let s = prefix;
+  if (coded > 0) s += `, auto-coded ${coded}`;
+  if (failedCoding > 0) s += `, ${failedCoding} need${failedCoding === 1 ? "s" : ""} manual coding`;
+  return s;
 }
 
 /**
@@ -134,6 +173,10 @@ function suggestNextCheckNumber(existingForAccount) {
   return next.length >= maxWidth ? next : next.padStart(maxWidth, "0");
 }
 
+// findDuplicateCheck now lives in @/lib/checkRegisterSearch (imported above) so it
+// can be unit-tested alongside the register search predicates. Same rules, same
+// behaviour — see that module's doc comment.
+
 export default function CheckRegister() {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -222,17 +265,16 @@ export default function CheckRegister() {
   );
 
   const filtered = useMemo(() => {
-    const q = vendorSearch.trim().toLowerCase();
+    const q = vendorSearch.trim();
     return entries.filter(e => {
       if (statusFilter !== "all" && e.status !== statusFilter) return false;
       if (bankAccountFilter !== "all" && e.bank_account_id !== bankAccountFilter) return false;
       if (dateFrom && e.check_date && e.check_date < dateFrom) return false;
       if (dateTo && e.check_date && e.check_date > dateTo) return false;
-      if (q) {
-        const v = vendorById[e.vendor_id];
-        const hay = `${v?.display_name || ""} ${v?.legal_name || ""} ${e.memo || ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
+      // Payee / memo / check # / LLC / amount — see src/lib/checkRegisterSearch.js.
+      // Amount matching is why this isn't a bare `.includes`: the query and the
+      // haystack are both stripped of $ and commas first.
+      if (q && !matchesCheckSearch(e, vendorById[e.vendor_id], q)) return false;
       return true;
     });
   }, [entries, statusFilter, bankAccountFilter, vendorSearch, dateFrom, dateTo, vendorById]);
@@ -328,7 +370,7 @@ export default function CheckRegister() {
             <div className="relative flex-1 min-w-[180px]">
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <Input
-                placeholder="Search payee or memo…"
+                placeholder="Search check #, payee, memo, or amount…"
                 value={vendorSearch}
                 onChange={(e) => setVendorSearch(e.target.value)}
                 className="pl-9"
@@ -519,7 +561,7 @@ function SuggestedClearsPanel({ vendorById, bankAccountById }) {
     try {
       const res = await clearCheck(entryId, txId);
       if (res.ok) {
-        toast({ title: "Check cleared" });
+        toast(clearOutcomeToast(res));
       } else if (res.error === "already_cleared") {
         toast({ title: "Already cleared elsewhere", description: "Refreshing suggestions.", variant: "destructive" });
       } else {
@@ -536,16 +578,20 @@ function SuggestedClearsPanel({ vendorById, bankAccountById }) {
   const handleClearAllExact = async () => {
     if (exactMatches.length === 0) return;
     setBulkRunning(true);
-    let cleared = 0;
+    let cleared = 0, coded = 0, failedCoding = 0;
     try {
       // Sequential — keeps the race guard in clearCheck meaningful and avoids
       // hammering the adapter. Each is best-effort; a single failure doesn't
-      // abort the batch.
+      // abort the batch. PR 4: tally the auto-coding outcome per clear.
       for (const m of exactMatches) {
         const res = await clearCheck(m.check_register_entry.id, m.bank_transaction.id).catch(() => ({ ok: false }));
-        if (res.ok) cleared += 1;
+        if (res.ok) {
+          cleared += 1;
+          if (res.coded) coded += 1;
+          else if (res.error) failedCoding += 1;
+        }
       }
-      toast({ title: `Cleared ${cleared} check${cleared === 1 ? "" : "es"}` });
+      toast({ title: codingTally(`Cleared ${cleared} check${cleared === 1 ? "" : "es"}`, coded, failedCoding) });
     } finally {
       setBulkRunning(false);
       invalidate();
@@ -561,7 +607,7 @@ function SuggestedClearsPanel({ vendorById, bankAccountById }) {
             <Link2 className="w-4 h-4" /> Suggested clears
           </CardTitle>
           <p className="text-xs text-muted-foreground mt-1">
-            Outstanding checks matched to a cleared bank debit by account + check # + amount. Clearing is status-only — it never codes or reconciles the bank row.
+            Outstanding checks matched to a cleared bank debit by account + check # + amount. A pre-coded check also auto-codes its bank row on clear; a check with no stored coding clears status-only. Clearing never reconciles the bank row.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -710,7 +756,7 @@ function NullCheckDebitsPanel({ vendorById, bankAccountById, invalidate }) {
     try {
       const res = await stampAndClear(item.bank_transaction.id, check.id, check.check_number);
       if (res.ok) {
-        toast({ title: `Paired to check #${check.check_number}` });
+        toast(clearOutcomeToast(res, `Check #${check.check_number}`));
       } else if (res.error === "bank_row_not_eligible") {
         toast({ title: "Bank row no longer eligible", description: "Refreshing.", variant: "destructive" });
       } else if (res.stamped) {
@@ -733,15 +779,19 @@ function NullCheckDebitsPanel({ vendorById, bankAccountById, invalidate }) {
     // Identical-amount checks within one LLC are interchangeable, so assign
     // greedily. Track consumed check ids so no outstanding check is used twice.
     const consumed = new Set();
-    let paired = 0;
+    let paired = 0, coded = 0, failedCoding = 0;
     try {
       for (const it of exactItems) {
         const cand = it.candidates.find(c => !consumed.has(c.id));
         if (!cand) continue;
         const res = await stampAndClear(it.bank_transaction.id, cand.id, cand.check_number).catch(() => ({ ok: false }));
-        if (res.ok) { consumed.add(cand.id); paired += 1; }
+        if (res.ok) {
+          consumed.add(cand.id); paired += 1;
+          if (res.coded) coded += 1;
+          else if (res.error) failedCoding += 1;
+        }
       }
-      toast({ title: `Paired and cleared ${paired} check${paired === 1 ? "" : "es"}` });
+      toast({ title: codingTally(`Paired and cleared ${paired} check${paired === 1 ? "" : "es"}`, coded, failedCoding) });
     } finally {
       setBulkRunning(false);
       invalidate();
@@ -1288,6 +1338,13 @@ function AddCheckDialog({
 }) {
   const { toast } = useToast();
   const [saving, setSaving] = useState(false);
+  // `saving` state can't stop a second click on its own: setSaving(true) doesn't
+  // apply until React re-renders, so two fast clicks can both enter handleSave and
+  // fire two creates. This ref flips SYNCHRONOUSLY and is the actual re-entrancy
+  // guard; the `saving` state is only what greys the buttons out. The duplicate
+  // guard below cannot cover for it either — `existingEntries` has not refetched
+  // at that point, so the second click would not see the first click's row.
+  const savingRef = useRef(false);
   const [checkType, setCheckType] = useState("payment"); // "payment" | "refund"
   const [form, setForm] = useState({
     bank_account_id: "",
@@ -1369,6 +1426,7 @@ function AddCheckDialog({
   }, [checkType]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleSave = async () => {
+    if (savingRef.current) return; // a create is already in flight — swallow the extra click
     if (!form.bank_account_id) return toast({ title: "Bank account is required", variant: "destructive" });
     if (!derivedLlc) return toast({ title: "Selected bank account has no LLC — cannot record check", variant: "destructive" });
     if (!form.check_number?.trim()) return toast({ title: "Check number is required", variant: "destructive" });
@@ -1382,6 +1440,30 @@ function AddCheckDialog({
     const allocError = validateAllocationSplit({ allocations, amountNum, isRefund, gridCategories });
     if (allocError) return toast({ title: allocError, variant: "destructive" });
 
+    // HARD BLOCK on a duplicate check number for this bank account. This is not a
+    // confirm-and-continue: a check number is unique per account by definition, so
+    // there is no legitimate "yes, record it anyway". Name the existing check in the
+    // toast so the operator can tell a fat-fingered number from a double-submit.
+    // (Two identical $6,000 checks were once recorded 29 seconds apart with nothing
+    // warning.) Voiding the existing check frees the number; the same number on a
+    // DIFFERENT account is untouched.
+    const dupe = findDuplicateCheck(existingEntries, {
+      bankAccountId: form.bank_account_id,
+      checkNumber: form.check_number,
+    });
+    if (dupe) {
+      const dupeVendor = vendors.find(v => v.id === dupe.vendor_id);
+      // Non-vendor refund payees have no FK — their name lives in memo (routeCheckPayee).
+      const dupePayee = dupeVendor?.display_name || dupeVendor?.legal_name || dupe.memo?.trim() || "Unknown payee";
+      const dupeDate = dupe.check_date ? format(parseISO(dupe.check_date), "MMM d, yyyy") : "no date";
+      return toast({
+        title: `Check #${String(dupe.check_number).trim()} already exists on ${bankAccount?.account_name || "this account"}`,
+        description: `${dupePayee} · ${fmtMoney(dupe.amount)} · dated ${dupeDate}. Void the existing check first, or use a different number.`,
+        variant: "destructive",
+      });
+    }
+
+    savingRef.current = true;
     setSaving(true);
     try {
       const me = await base44.auth.me().catch(() => null);
@@ -1428,12 +1510,15 @@ function AddCheckDialog({
     } catch (err) {
       toast({ title: "Save failed", description: err.message, variant: "destructive" });
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    // Ignore ESC / overlay-click dismissal while a create is in flight, so the
+    // dialog can't be torn down mid-write.
+    <Dialog open={open} onOpenChange={(o) => { if (!saving) onOpenChange(o); }}>
       <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Add {isRefund ? "Refund" : "Check"}</DialogTitle>

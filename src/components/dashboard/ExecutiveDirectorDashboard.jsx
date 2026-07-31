@@ -9,6 +9,7 @@ import {
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import PageHeader from "@/components/PageHeader";
+import TaskDashboardCards from "@/components/dashboard/TaskDashboardCards";
 import MyFollowUpsWidget from "@/components/dashboard/MyFollowUpsWidget";
 import MasterCareReportReadyCard from "@/components/finance/MasterCareReportReadyCard";
 
@@ -79,6 +80,8 @@ export default function ExecutiveDirectorDashboard({ user }) {
   return (
     <div>
       <PageHeader title="Executive Dashboard" description="Company-wide operations overview — full visibility" />
+
+      <TaskDashboardCards />
 
       <MasterCareReportReadyCard className="mb-8" />
 

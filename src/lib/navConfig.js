@@ -21,9 +21,11 @@ import {
   UserCheck, Home, ArrowLeftRight, ArrowDownToLine, Shield, LinkIcon, Zap,
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
-  GraduationCap, History, PauseCircle, LifeBuoy,
+  GraduationCap, History, PauseCircle, LifeBuoy, Wallet, BadgeDollarSign,
 } from "lucide-react";
-import { canAccess, canAccessSecurity } from "@/lib/permissions";
+import { canAccess, canAccessSecurity, hasFullNavAccess, hasExplicitRouteAccess } from "@/lib/permissions";
+import { childToken, findChildKeyForPath } from "@/lib/tabAccessConfig";
+import { isRestrictedAlertRole, RESTRICTED_HIDDEN_CATEGORIES } from "@/lib/alertVisibility";
 
 export const ALL_NAV_ITEMS = [
   { group: null, label: "Dashboard", path: "/", icon: LayoutDashboard },
@@ -35,6 +37,10 @@ export const ALL_NAV_ITEMS = [
   // Dashboard / Team Hub); visible to every authenticated role via the
   // universal /support grant in permissions.canAccess.
   { group: null, label: "Help & Support", path: "/support", icon: LifeBuoy, supportBadge: true },
+  // Tasks — general-purpose task module. Ungrouped (top-level, like Dashboard /
+  // Team Hub / Help & Support); visible to every authenticated role via the
+  // universal /tasks grant in permissions.canAccess (no role gating in v1).
+  { group: null, label: "Tasks", path: "/tasks", icon: ClipboardCheck, tasksBadge: true },
 
   { group: "Alerts", label: "All Alerts", path: "/alerts", icon: Bell, badge: "all" },
   { group: "Alerts", label: "Billing Alerts", path: "/alerts?category=billing", icon: AlertTriangle, badge: "billing" },
@@ -43,6 +49,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Alerts", label: "Insurance Alerts", path: "/alerts?category=insurance", icon: ShieldCheck, badge: "insurance" },
   { group: "Alerts", label: "Placement Alerts", path: "/alerts?category=placement", icon: AlertTriangle, badge: "placement" },
   { group: "Alerts", label: "System Alerts", path: "/alerts?category=system", icon: AlertTriangle, badge: "system" },
+  { group: "Alerts", label: "Task Alerts", path: "/alerts?category=task", icon: ClipboardCheck, badge: "task" },
 
   { group: "Placement", label: "Placement Pipeline", path: "/pipeline",          icon: Kanban },
   { group: "Placement", label: "Pending Activations", path: "/pending-activations", icon: AlertTriangle },
@@ -63,14 +70,23 @@ export const ALL_NAV_ITEMS = [
   { group: "Workforce", label: "Staff Directory",       path: "/staff",                          icon: UserCog },
   { group: "Workforce", label: "Scheduling",            path: "/scheduling",                     icon: CalendarDays },
   { group: "Workforce", label: "Time Clock",            path: "/timelogs",                       icon: Clock },
+  { group: "Workforce", label: "Timesheets",           path: "/timesheets",                     icon: ClipboardCheck },
   { group: "Workforce", label: "Timecard Approval",     path: "/timecard-approval",              icon: FileText },
   { group: "Workforce", label: "PTO",                   path: "/time-off",                       icon: UserCheck },
   { group: "Workforce", label: "PTO Balances",          path: "/pto-balances",                   icon: Clock },
-  { group: "Workforce", label: "Contractors",           path: "/contractor-portal",              icon: Briefcase },
   { group: "Workforce", label: "Training",              path: "/training-dashboard",             icon: Award },
   { group: "Workforce", label: "Attendance Exceptions", path: "/attendance-exceptions",          icon: AlertTriangle },
-  { group: "Workforce", label: "Payroll Dashboard",     path: "/payroll-dashboard",              icon: DollarSign },
-  { group: "Workforce", label: "Disbursement Export",   path: "/contractor-disbursement-export", icon: DatabaseZap },
+  { group: "Workforce", label: "Attendance Alerts",     path: "/attendance-alerts",              icon: Bell, attendanceBadge: true },
+  { group: "Workforce", label: "Staff Data Health",     path: "/staff-data-health",              icon: Stethoscope },
+
+  // ── Payroll (pay-rate tier only — gated by canViewPayRates / PAYROLL_PATHS) ──
+  // Moved out of Workforce so pay data is a distinct, role-locked section.
+  // "Contractors" is the filtered vendor view (people paid for labour), NOT the
+  // old contractor self-portal (/contractor-portal).
+  { group: "Payroll", label: "Payout Preview",       path: "/payout-preview",                 icon: DollarSign },
+  { group: "Payroll", label: "Payroll Dashboard",    path: "/payroll-dashboard",              icon: LayoutDashboard },
+  { group: "Payroll", label: "Disbursement Export",  path: "/contractor-disbursement-export", icon: DatabaseZap },
+  { group: "Payroll", label: "Contractors",          path: "/contractors",                    icon: Briefcase },
 
   { group: "System", label: "System Health", path: "/system-health", icon: ShieldCheck },
   { group: "System", label: "Impersonation Audit", path: "/admin/impersonation-audit", icon: Shield },
@@ -136,6 +152,9 @@ export const ALL_NAV_ITEMS = [
   { group: "Reports", label: "Profitability",         path: "/profitability",         icon: TrendingUp },
   { group: "Reports", label: "Financial Reports",     path: "/finance-reports",       icon: BarChart2 },
   { group: "Reports", label: "MasterCare Outstanding Report", path: "/mastercare-outstanding", icon: BarChart2 },
+  { group: "Reports", label: "PNI Outstanding Report", path: "/reports/pni-outstanding", icon: BarChart2 },
+  { group: "Reports", label: "Cash Not Deposited per Home", path: "/cash-not-deposited", icon: Wallet },
+  { group: "Reports", label: "Custom Rates",          path: "/custom-rates",          icon: BadgeDollarSign },
   { group: "Reports", label: "Budget & Spending",     path: "/finance-dashboard",     icon: LayoutDashboard },
   { group: "Reports", label: "Report Center",         path: "/reports",               icon: BarChart2 },
   { group: "Reports", label: "Executive Overview",    path: "/executive-overview",    icon: LayoutDashboard },
@@ -242,13 +261,12 @@ export const CAREGIVER_NAV = [
 
 // Functional roles that get the caregiver-specific sidebar / drawer instead
 // of the operational nav.
+// home_admin / care_home_admin / home_director / care_home_director are
+// intentionally excluded: they render the standard operational sidebar
+// (buildNavGroups, i.e. tab_access-driven) like other back-office roles.
 export const CARE_HOME_ROLES = new Set([
   "caregiver",
   "care_home_staff",
-  "home_admin",
-  "care_home_admin",
-  "home_director",
-  "care_home_director",
 ]);
 
 export const GROUP_ORDER = [
@@ -258,6 +276,7 @@ export const GROUP_ORDER = [
   "Residents",
   "Facilities",
   "Workforce",
+  "Payroll",
   "Compliance",
   // Finance cluster (Phase 1A nav restructure): the old "Finance" group was
   // dismantled and split into Bank Activity + Setup; Reports pulled adjacent.
@@ -283,6 +302,21 @@ function buildSecurityGroup() {
 // — see it exactly once.
 const AUDIT_LOG_NAV_ITEM = { group: "Security", label: "Audit Log", path: "/audit-log", icon: History };
 
+// Whether a nav item is lit by the user's tab_access grants.
+// Grants if EITHER the bare group string is present (= all items in the group,
+// including any that don't map to a granular child — e.g. Payroll under
+// Workforce, matching prior behavior), OR the item's path belongs to a granted
+// child ("Group:child-key" token). Items with no owning child only pass via the
+// bare-group branch (or via hasRoleAccess back in buildNavGroups).
+function itemHasTabAccess(item, tabAccess) {
+  const group = item.group;
+  if (!group || !Array.isArray(tabAccess) || tabAccess.length === 0) return false;
+  if (tabAccess.includes(group)) return true;
+  const path = item.path.split("?")[0];
+  const childKey = findChildKeyForPath(group, path);
+  return childKey ? tabAccess.includes(childToken(group, childKey)) : false;
+}
+
 export function buildNavGroups(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
   // it_department gets a security-focused sidebar + their own Communications group.
   if (functionalRole === "it_department") {
@@ -297,11 +331,47 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
     ];
   }
 
+  // GROUP VISIBILITY IS DEFAULT DENY. A grouped nav item renders only via a REAL
+  // grant — a tab_access token or an EXPLICIT allow-list route — never because a
+  // role is a blanket short-circuit inside canAccess. This is what stops
+  // compliance_manager ("Team Lead"), a blanket ROUTE role, from lighting every
+  // sidebar group (Billing / Bank Activity / Reports / Setup / System / System
+  // Settings) despite a narrow tab_access grant.
+  //
+  //   • full-nav seats (app_manager / executive_director / office_manager /
+  //     no-role platform admin) keep the ENTIRE sidebar: canAccess stays
+  //     authoritative for them (still honoring its deny-guards — payroll,
+  //     app-manager-only, audit-log, …), OR'd with tab_access exactly as before,
+  //     so they lose nothing.
+  //   • every other seat: a grouped item needs `hasTabAccess`, OR a real
+  //     allow-list grant (`hasRoleAccess && hasExplicitRouteAccess`). The
+  //     `hasExplicitRouteAccess` conjunct strips the blanket short-circuit, so a
+  //     null-allow-list blanket role (compliance_manager) resolves purely from
+  //     tab_access; the `hasRoleAccess` conjunct keeps every canAccess deny-guard
+  //     in force. Array allow-list roles behave exactly as before.
+  //
+  // Ungrouped universal items (Dashboard / Team Hub / Help & Support / Tasks) are
+  // never group-gated — they resolve exactly as before.
+  const fullNav = hasFullNavAccess(functionalRole, platformRole);
   const visible = ALL_NAV_ITEMS.filter(item => {
+    // Home Director / Team Lead (compliance_manager) never see the billing /
+    // finance / placement Alert nav entries (or their badges, which live inside
+    // the entry). Removes the entry outright, regardless of any tab_access /
+    // route grant. See STEP 1 of alert-visibility-by-role.
+    if (
+      item.group === "Alerts" &&
+      item.badge &&
+      isRestrictedAlertRole(functionalRole) &&
+      RESTRICTED_HIDDEN_CATEGORIES.has(item.badge)
+    ) {
+      return false;
+    }
     const path = item.path.split("?")[0];
     const hasRoleAccess = canAccess(functionalRole, platformRole, path, additionalRoles);
-    const hasTabAccess = item.group && tabAccess.includes(item.group);
-    return hasRoleAccess || hasTabAccess;
+    const hasTabAccess = itemHasTabAccess(item, tabAccess);
+    if (item.group === null) return hasRoleAccess || hasTabAccess;
+    if (fullNav) return hasRoleAccess || hasTabAccess;
+    return hasTabAccess || (hasRoleAccess && hasExplicitRouteAccess(functionalRole, additionalRoles, path));
   });
   const grouped = {};
   visible.forEach(item => {

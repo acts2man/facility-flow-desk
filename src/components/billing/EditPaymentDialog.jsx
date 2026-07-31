@@ -7,11 +7,14 @@ import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/components/ui/use-toast";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { syncCollectionBalanceFromInvoices } from "@/lib/syncCollectionBalanceFromInvoices";
 import { uploadPaymentProofs } from "@/lib/supabaseStorageClient";
-import { Loader2, Pencil, AlertCircle, Paperclip, X, FileText } from "lucide-react";
+import { formatFacilityDisplayName } from "@/lib/facilityNames";
+import { CASHED_BY_OPTIONS, cashDispositionLabel, deriveCashedByChoice } from "@/lib/cashNotDeposited";
+import { Loader2, Pencil, AlertCircle, Paperclip, X, FileText, Wallet } from "lucide-react";
 
 // Attachment thumbnails treat these extensions as displayable images; anything
 // else (pdf, etc.) shows a generic file icon.
@@ -62,6 +65,13 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
   const [notes, setNotes] = useState("");
   const [amountReason, setAmountReason] = useState("");
 
+  // "Cash — not deposited" retroactive tagging. Setting these NEVER touches the
+  // amount, method, invoice application, or balances — it only writes the three
+  // cash_* fields and prepends the notes stamp.
+  const [cashNotDeposited, setCashNotDeposited] = useState(false);
+  const [cashedByChoice, setCashedByChoice] = useState("");
+  const [cashedByOther, setCashedByOther] = useState("");
+
   // Attachments / check images. `existingUrls` are the already-uploaded public
   // URLs from payment.attachment_urls (removable); `newFiles` are freshly picked
   // Files pending upload on Save. Both are reflected in the UI immediately.
@@ -87,6 +97,23 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
     !isNaN(parsedAmount) &&
     Math.abs(parsedAmount - (originalAmount || 0)) > AMOUNT_EPS;
 
+  // ── Cash — not deposited (retroactive tagging) ──────────────────────────────
+  const cashedByOpt = CASHED_BY_OPTIONS.find((o) => o.value === cashedByChoice) || null;
+  const cashDisposition = cashNotDeposited ? (cashedByOpt?.disposition || null) : null;
+  const cashTakenBy = cashNotDeposited
+    ? (cashedByChoice === "other" ? (cashedByOther.trim() || null) : (cashedByOpt?.name || null))
+    : null;
+  const cashSelectionValid =
+    !cashNotDeposited ||
+    (!!cashedByChoice &&
+      (cashedByChoice !== "other" || cashedByOther.trim().length > 0) &&
+      !!cashTakenBy);
+  // Did the cash tag change vs what's stored?
+  const cashFieldsChanged =
+    !!cashNotDeposited !== !!payment?.cash_not_deposited ||
+    (cashNotDeposited && ((cashTakenBy || "") !== (payment?.cash_taken_by || "") ||
+      (cashDisposition || "") !== (payment?.cash_disposition || "")));
+
   // Reset the form to the payment's current values each time it opens.
   useEffect(() => {
     if (open && payment) {
@@ -96,6 +123,12 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
       setMethod(payment.method || "");
       setNotes(payment.notes || "");
       setAmountReason("");
+      setCashNotDeposited(!!payment.cash_not_deposited);
+      {
+        const { choice, other } = deriveCashedByChoice(payment);
+        setCashedByChoice(choice);
+        setCashedByOther(other);
+      }
       setExistingUrls(Array.isArray(payment.attachment_urls) ? payment.attachment_urls : []);
       // Revoke any lingering previews before clearing the pending list.
       setNewFiles(prev => {
@@ -136,14 +169,36 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
       if (amountChanged && (isNaN(parsedAmount) || parsedAmount <= 0)) {
         throw new Error("Amount must be greater than $0");
       }
+      if (cashNotDeposited && !cashSelectionValid) {
+        throw new Error("Choose who cashed the payment (and enter a name for “Other”).");
+      }
 
       const user = await resolveCurrentActor(base44);
+
+      // Cash-not-deposited stamp. Resolve the home name for the stamp (best
+      // effort — falls back to the facility id). Prepend once (idempotent).
+      let finalNotes = notes || "";
+      if (cashNotDeposited && !/CASH NOT DEPOSITED/i.test(finalNotes)) {
+        let facLabel = payment.facility_id || "—";
+        try {
+          if (payment.facility_id) {
+            const facs = await base44.entities.Facility.filter({ id: payment.facility_id });
+            facLabel = formatFacilityDisplayName(facs?.[0]?.name || "") || payment.facility_id || "—";
+          }
+        } catch (facErr) {
+          console.warn("[EditPaymentDialog] facility lookup for cash stamp failed:", facErr?.message);
+        }
+        const dispLabel = cashDisposition === "owner_draw" ? "owner draw" : "1099";
+        const stampDate = paymentDate || payment.payment_date || "";
+        const stamp = `CASH NOT DEPOSITED — cashed by ${cashTakenBy || "unknown"} — ${dispLabel} — Home ${facLabel} — ${stampDate}`;
+        finalNotes = finalNotes ? `${stamp} — ${finalNotes}` : stamp;
+      }
 
       const nonAmountChanged =
         (payment.payment_date || "") !== paymentDate ||
         (payment.reference_number || "") !== (referenceNumber || "") ||
         (payment.method || "") !== method ||
-        (payment.notes || "") !== (notes || "");
+        (payment.notes || "") !== (finalNotes || "");
 
       // Upload any freshly picked files first, then compose the final URL array
       // (surviving existing URLs + newly uploaded). Uses the SAME payment-proof
@@ -159,17 +214,28 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
         finalUrls.length !== originalUrls.length ||
         finalUrls.some((u, i) => u !== originalUrls[i]);
 
-      // 1. Non-amount / attachment fields → plain update of the safe fields.
+      // Cash-not-deposited tag fields. Only written when the tag is on or was
+      // just changed, so an ordinary edit never touches these columns.
+      const cashUpdate = {
+        cash_not_deposited: cashNotDeposited,
+        cash_taken_by: cashNotDeposited ? (cashTakenBy || null) : null,
+        cash_disposition: cashNotDeposited ? (cashDisposition || null) : null,
+      };
+      const writeCash = cashNotDeposited || cashFieldsChanged;
+
+      // 1. Non-amount / attachment / cash-tag fields → plain update of the safe
+      //    fields. This NEVER changes amount, invoice application, or balances.
       //    When the amount is ALSO changing, do this FIRST so the RPC copies the
       //    fresh method/reference/date/notes into the new (reposted) row before
       //    it voids the old one.
-      if (nonAmountChanged || attachmentsChanged) {
+      if (nonAmountChanged || attachmentsChanged || cashFieldsChanged) {
         await base44.entities.AccountingPayment.update(payment.id, {
           payment_date: paymentDate,
           reference_number: referenceNumber || null,
           method,
-          notes: notes || null,
+          notes: finalNotes || null,
           attachment_urls: finalUrls,
+          ...(writeCash ? cashUpdate : {}),
         });
       }
 
@@ -194,6 +260,7 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
           try {
             await base44.entities.AccountingPayment.update(res.data.payment_id, {
               attachment_urls: finalUrls,
+              ...(writeCash ? cashUpdate : {}),
             });
           } catch (attErr) {
             console.warn("[EditPaymentDialog] carrying attachments to reposted row failed:", attErr?.message);
@@ -220,19 +287,28 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
       }
 
       // 3. Non-amount-only edit → audit the field changes (display-only).
-      if (nonAmountChanged) {
+      if (nonAmountChanged || cashFieldsChanged) {
         const changes = {};
         if ((payment.payment_date || "") !== paymentDate) changes.payment_date = { before: payment.payment_date || null, after: paymentDate };
         if ((payment.reference_number || "") !== (referenceNumber || "")) changes.reference_number = { before: payment.reference_number || null, after: referenceNumber || null };
         if ((payment.method || "") !== method) changes.method = { before: payment.method || null, after: method };
-        if ((payment.notes || "") !== (notes || "")) changes.notes = { before: payment.notes || null, after: notes || null };
+        if ((payment.notes || "") !== (finalNotes || "")) changes.notes = { before: payment.notes || null, after: finalNotes || null };
+        if (cashFieldsChanged) {
+          changes.cash_not_deposited = { before: !!payment.cash_not_deposited, after: !!cashNotDeposited };
+          if (cashNotDeposited) {
+            changes.cash_taken_by = { before: payment.cash_taken_by || null, after: cashTakenBy || null };
+            changes.cash_disposition = { before: payment.cash_disposition || null, after: cashDisposition || null };
+          }
+        }
 
         await logBillingAudit({
           resident_id: residentId,
           entity_type: "Payment",
           entity_id: payment.id,
           action: "payment_edited",
-          notes: `Payment of $${(payment.amount || 0).toFixed(2)} edited (non-amount fields).`,
+          notes: cashFieldsChanged
+            ? `Payment of $${(payment.amount || 0).toFixed(2)} ${cashNotDeposited ? `tagged CASH NOT DEPOSITED (cashed by ${cashTakenBy || "unknown"} — ${cashDispositionLabel(cashDisposition)})` : "un-tagged as cash-not-deposited"}.`
+            : `Payment of $${(payment.amount || 0).toFixed(2)} edited (non-amount fields).`,
           field_changes: Object.keys(changes).length ? changes : undefined,
           performed_by: displayActor(user),
         });
@@ -246,7 +322,12 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
           payment_date: paymentDate,
           reference_number: referenceNumber || null,
           method,
-          notes: notes || null,
+          notes: finalNotes || null,
+          ...(writeCash ? {
+            cash_not_deposited: cashNotDeposited,
+            cash_taken_by: cashNotDeposited ? (cashTakenBy || null) : null,
+            cash_disposition: cashNotDeposited ? (cashDisposition || null) : null,
+          } : {}),
         },
       };
     },
@@ -384,6 +465,69 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
             />
           </div>
 
+          {/* Cash — not deposited (retroactive tagging). Sets only the cash_*
+              fields + a notes stamp; never touches amount / balances. */}
+          <div className={`rounded-lg border p-3 ${cashNotDeposited ? "border-rose-300 bg-rose-50/50" : "border-slate-200 bg-slate-50/40"}`}>
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <Checkbox
+                checked={cashNotDeposited}
+                onCheckedChange={(v) => {
+                  setCashNotDeposited(!!v);
+                  if (!v) { setCashedByChoice(""); setCashedByOther(""); }
+                }}
+                className="mt-0.5"
+              />
+              <span className="text-sm">
+                <span className="font-medium flex items-center gap-1.5">
+                  <Wallet className="w-3.5 h-3.5 text-rose-600" />
+                  Cash — not deposited
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  Tag this already-posted payment as cashed &amp; kept. Excludes it from deposit matching and tracks owner-draw vs 1099. Amount, method, and balances are unchanged.
+                </span>
+              </span>
+            </label>
+
+            {cashNotDeposited && (
+              <div className="mt-3 space-y-2">
+                <div>
+                  <Label className="text-xs">Cashed by *</Label>
+                  <Select value={cashedByChoice} onValueChange={setCashedByChoice}>
+                    <SelectTrigger className="mt-1.5 h-8 text-sm">
+                      <SelectValue placeholder="Who took the cash…" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {CASHED_BY_OPTIONS.map(o => (
+                        <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                {cashedByChoice === "other" && (
+                  <div>
+                    <Label className="text-xs">Name *</Label>
+                    <Input
+                      value={cashedByOther}
+                      onChange={e => setCashedByOther(e.target.value)}
+                      placeholder="Who physically took the cash…"
+                      className="mt-1.5 h-8 text-sm"
+                    />
+                  </div>
+                )}
+                {cashDisposition && (
+                  <p className="text-[11px] text-muted-foreground">
+                    Disposition: <span className="font-medium">{cashDispositionLabel(cashDisposition)}</span>
+                  </p>
+                )}
+                {!cashSelectionValid && (
+                  <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-1.5">
+                    ✗ Choose who cashed the payment{cashedByChoice === "other" ? " and enter their name" : ""}.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Attachments / Check Images */}
           <div>
             <Label className="flex items-center gap-1.5">
@@ -449,7 +593,7 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
             onClick={() => editMutation.mutate()}
-            disabled={!paymentDate || !method || editMutation.isPending}
+            disabled={!paymentDate || !method || !cashSelectionValid || editMutation.isPending}
             className="bg-emerald-600 hover:bg-emerald-700 text-white"
           >
             {editMutation.isPending

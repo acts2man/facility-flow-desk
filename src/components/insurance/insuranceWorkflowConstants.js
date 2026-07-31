@@ -60,6 +60,7 @@ export function addBusinessDays(start, n) {
     const dow = d.getDay();
     if (dow !== 0 && dow !== 6) added++;
   }
+  // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
   return d.toISOString().slice(0, 10);
 }
 

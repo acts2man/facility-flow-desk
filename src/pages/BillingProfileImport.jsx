@@ -176,6 +176,7 @@ export default function BillingProfileImport() {
             // monthly payer imported without an explicit rate_type cell.
             rate_type: row.rate_type || "monthly",
             rate_amount: parseFloat(row.rate_amount) || 0,
+            // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
             start_date: row.start_date || new Date().toISOString().split('T')[0],
             status: "active",
             billing_type: billingType,

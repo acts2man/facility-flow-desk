@@ -5,7 +5,7 @@ CREATE OR REPLACE FUNCTION public.run_collections_automation()
  SET search_path TO 'public'
 AS $function$
 DECLARE
-  v_today               date    := current_date;
+  v_today               date    := (now() at time zone 'America/Los_Angeles')::date;
   v_cases_created       integer := 0;
   v_cases_updated       integer := 0;
   v_residents_evaluated integer := 0;

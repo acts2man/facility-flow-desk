@@ -8,6 +8,8 @@ import { BUCKETS } from "@/lib/supabaseStorageClient";
 import MobileBottomSheet from "@/components/mobile/MobileBottomSheet";
 import { useToast } from "@/components/ui/use-toast";
 import CameraCapture from "@/components/billing/CameraCapture";
+import VendorCombobox from "@/components/finance/VendorCombobox";
+import { facilityOptionsForTransaction } from "@/lib/codingSort";
 
 // Bottom sheet that codes a single BankTransaction with a single facility +
 // expense-category allocation (full amount). Mirrors the
@@ -21,12 +23,17 @@ import CameraCapture from "@/components/billing/CameraCapture";
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 
+// Optional UUID columns reject "" — Postgres raises "invalid input syntax for
+// type uuid". Normalize "" / null to a real NULL before the row hits Supabase.
+const toUuidOrNull = (v) => (v == null || String(v).trim() === "" ? null : v);
+
 export default function CodeTransactionSheet({ open, onOpenChange, transaction }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [facilityId, setFacilityId] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [vendorName, setVendorName] = useState("");
+  const [payeeVendorId, setPayeeVendorId] = useState(null);
   const [notes, setNotes] = useState("");
   const [receiptFile, setReceiptFile] = useState(null);
   const [receiptPreview, setReceiptPreview] = useState(null);
@@ -38,6 +45,7 @@ export default function CodeTransactionSheet({ open, onOpenChange, transaction }
       setFacilityId(transaction.facility_id || "");
       setCategoryId("");
       setVendorName(transaction.vendor_name || transaction.description || "");
+      setPayeeVendorId(transaction.payee_vendor_id || null);
       setNotes("");
       setReceiptFile(null);
       setReceiptPreview(transaction.receipt_url || null);
@@ -67,10 +75,25 @@ export default function CodeTransactionSheet({ open, onOpenChange, transaction }
     () => [...expenseCategories].sort((a, b) => (a.code || 0) - (b.code || 0)),
     [expenseCategories],
   );
-  const sortedFacilities = useMemo(
-    () => [...facilities].sort((a, b) => (a.name || "").localeCompare(b.name || "")),
-    [facilities],
+
+  // Scope the Facility picker to the transaction's LLC. facilityOptions is that
+  // LLC's facilities (or the full list as a fallback when llc_id is blank);
+  // autoFacilityId is the sole facility's id when the LLC has exactly one.
+  const { options: facilityOptions, autoFacilityId } = useMemo(
+    () => facilityOptionsForTransaction(facilities, transaction),
+    [facilities, transaction],
   );
+  const sortedFacilities = useMemo(
+    () => [...facilityOptions].sort((a, b) => (a.name || "").localeCompare(b.name || "")),
+    [facilityOptions],
+  );
+
+  // Facilities load async (enabled: open), so the reset effect above runs before
+  // they arrive. Once loaded, if this LLC has exactly one facility and nothing is
+  // chosen yet, auto-select it so the coder never scrolls a single-item list.
+  useEffect(() => {
+    if (open && autoFacilityId && !facilityId) setFacilityId(autoFacilityId);
+  }, [open, autoFacilityId, facilityId]);
 
   const close = () => {
     if (receiptPreview && receiptFile) URL.revokeObjectURL(receiptPreview);
@@ -111,8 +134,8 @@ export default function CodeTransactionSheet({ open, onOpenChange, transaction }
       }
       await base44.entities.TransactionAllocation.create({
         bank_transaction_id: transaction.id,
-        facility_id: facilityId,
-        expense_category_id: categoryId,
+        facility_id: toUuidOrNull(facilityId),
+        expense_category_id: toUuidOrNull(categoryId),
         amount: Math.abs(Number(transaction.amount) || 0),
         notes: notes || undefined,
       });
@@ -121,6 +144,7 @@ export default function CodeTransactionSheet({ open, onOpenChange, transaction }
       // (validateAndCodeTransaction handles the actual status flip + audit.)
       const updates = {};
       if (vendorName && vendorName !== transaction.vendor_name) updates.vendor_name = vendorName;
+      if ((payeeVendorId || null) !== (transaction.payee_vendor_id || null)) updates.payee_vendor_id = payeeVendorId || null;
       if (receiptUrl && receiptUrl !== transaction.receipt_url) updates.receipt_url = receiptUrl;
       if (Object.keys(updates).length > 0) {
         await base44.entities.BankTransaction.update(transaction.id, updates);
@@ -192,11 +216,16 @@ export default function CodeTransactionSheet({ open, onOpenChange, transaction }
                 {/* Vendor */}
                 <div>
                   <p className="text-[11px] uppercase tracking-wider text-muted-foreground mb-1.5">Vendor *</p>
-                  <input
-                    value={vendorName}
-                    onChange={e => setVendorName(e.target.value)}
-                    placeholder="e.g. Costco, Pacific Coast Tire"
-                    className="w-full h-11 rounded-md border border-input bg-transparent px-3 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  <VendorCombobox
+                    vendorId={payeeVendorId}
+                    vendorName={vendorName}
+                    onSelect={({ payee_vendor_id, vendor_name }) => {
+                      setPayeeVendorId(payee_vendor_id);
+                      setVendorName(vendor_name);
+                    }}
+                    hideContractors
+                    buttonClassName="h-11"
+                    placeholder="Search or add a vendor…"
                   />
                 </div>
 

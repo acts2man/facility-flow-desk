@@ -13,6 +13,8 @@ import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { Upload, Ban } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { canManageDoNotReadmit } from "@/lib/doNotReadmit";
+import { CODE_STATUS_OPTIONS, CODE_STATUS_NONE } from "@/lib/codeStatus";
+import StopBedLeasePayoutPrompt from "@/components/residents/StopBedLeasePayoutPrompt";
 
 export default function ResidentEditDialog({ open, onOpenChange, resident }) {
   const qc = useQueryClient();
@@ -28,6 +30,9 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
   const [dnrReason, setDnrReason] = useState("");
   const [leadMatchDialog, setLeadMatchDialog] = useState(null); // { lead, choice: null|true|false }
   const [checkingMatch, setCheckingMatch] = useState(false);
+  // Linked payout-stop prompt shown after a discharge when the resident still
+  // has an active bed-lease payout rate. { rate, dischargeDate }.
+  const [stopPayoutPrompt, setStopPayoutPrompt] = useState(null);
   const isNewResident = !resident;
 
   const formatDateForInput = (dateStr) => {
@@ -53,6 +58,8 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
         placement_type: resident.placement_type || "",
         primary_diagnosis: resident.primary_diagnosis || "",
         health_summary: resident.health_summary || "",
+        allergies: resident.allergies || "",
+        code_status: resident.code_status || "",
         responsible_party_name: resident.responsible_party_name || "",
         responsible_party_phone: resident.responsible_party_phone || "",
         responsible_party_email: resident.responsible_party_email || "",
@@ -113,6 +120,8 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
         placement_type: data.placement_type || null,
         primary_diagnosis: data.primary_diagnosis || null,
         health_summary: data.health_summary || null,
+        allergies: data.allergies || null,
+        code_status: data.code_status || null,
         responsible_party_name: data.responsible_party_name || null,
         responsible_party_phone: data.responsible_party_phone || null,
         responsible_party_email: data.responsible_party_email || null,
@@ -154,6 +163,8 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
     mutationFn: async (data) => {
       const prev = resident.status;
       const isDischarge = !DISCHARGE_STATUSES.has(prev) && DISCHARGE_STATUSES.has(data.status);
+      // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
+      const dischargeDate = new Date().toISOString().split("T")[0];
 
       // ── Do-Not-Readmit patch ──────────────────────────────────────────────
       // Built ONLY when the user (with permission) actually changed the flag or
@@ -192,7 +203,7 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
         const dischargeRes = await base44.functions.invoke("dischargeResidentBilling", {
           resident_id: resident.id,
           new_status: data.status,
-          discharge_date: new Date().toISOString().split("T")[0],
+          discharge_date: dischargeDate,
         });
         if (!dischargeRes.data?.success) {
           // discharge_resident returns its failure message in `reason`; older
@@ -255,13 +266,41 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
         }
       }
 
-      return result;
+      // After a discharge, check whether the resident still has an active
+      // bed-lease payout rate (status='active', no effective_end) — the exact
+      // guard the stop_bed_lease_payouts RPC uses. If so, we surface a linked
+      // prompt so staff can stop payouts in the same flow instead of re-doing
+      // the move-out by hand on the Bed-Lease side. Non-blocking: a lookup
+      // failure never holds up the discharge.
+      let bedLeaseStop = null;
+      if (isDischarge) {
+        try {
+          const rates = await base44.entities.BedLeasePayoutRate.filter({
+            resident_id: resident.id,
+            status: "active",
+          });
+          const activeRate = (rates || []).find(r => !r.effective_end);
+          if (activeRate) bedLeaseStop = { rate: activeRate, dischargeDate };
+        } catch (rateErr) {
+          console.warn("[ResidentEditDialog] Bed-lease payout-rate lookup failed (non-blocking):", rateErr);
+        }
+      }
+
+      return { result, bedLeaseStop };
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
       qc.invalidateQueries({ queryKey: ["residents"] });
-      qc.invalidateQueries({ queryKey: ["residents"] });
+      qc.invalidateQueries({ queryKey: ["bed-lease-active-rate", resident.id] });
       toast({ title: "Resident updated" });
-      onOpenChange(false);
+      // If a discharge left an active bed-lease payout rate, hand off to the
+      // linked stop-payouts prompt (rendered as a sibling dialog) instead of
+      // closing outright. Otherwise close as usual.
+      if (data?.bedLeaseStop) {
+        setStopPayoutPrompt(data.bedLeaseStop);
+        onOpenChange(false);
+      } else {
+        onOpenChange(false);
+      }
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
@@ -295,6 +334,7 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
   };
 
   return (
+    <>
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader><DialogTitle>Edit Resident</DialogTitle></DialogHeader>
@@ -410,6 +450,37 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
             <div className="space-y-3">
               <div><Label>Primary Diagnosis</Label><Input value={form.primary_diagnosis || ""} onChange={f("primary_diagnosis")} /></div>
               <div>
+                <Label>Allergies</Label>
+                <textarea
+                  className="w-full min-h-[72px] rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm resize-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  value={form.allergies || ""}
+                  onChange={f("allergies")}
+                  placeholder="e.g. Keflex, lactose, NSAIDs"
+                />
+                <p className="text-xs text-muted-foreground mt-1">
+                  Leave blank only if allergies have not been documented. If the resident has no known allergies, enter: NKDA
+                </p>
+              </div>
+              <div>
+                <Label>Code Status</Label>
+                {/* Blank maps to null. Radix rejects an empty-string item value,
+                    so the "not specified" row uses the CODE_STATUS_NONE sentinel
+                    and is translated back to "" here (the update path's
+                    ""→null sanitizer then writes NULL). */}
+                <Select
+                  value={form.code_status || CODE_STATUS_NONE}
+                  onValueChange={v => setForm({ ...form, code_status: v === CODE_STATUS_NONE ? "" : v })}
+                >
+                  <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={CODE_STATUS_NONE}>—</SelectItem>
+                    {CODE_STATUS_OPTIONS.map(o => (
+                      <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
                 <Label>Health Summary</Label>
                 <textarea
                   className="w-full min-h-[72px] rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm resize-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
@@ -497,5 +568,18 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
         </Dialog>
       </DialogContent>
     </Dialog>
+
+    {/* Linked payout-stop prompt — shown after a discharge that left an active
+        bed-lease payout rate. Rendered as a sibling so it survives the edit
+        dialog closing. */}
+    {stopPayoutPrompt && resident && (
+      <StopBedLeasePayoutPrompt
+        resident={{ id: resident.id, name: `${resident.first_name || ""} ${resident.last_name || ""}`.trim() }}
+        rate={stopPayoutPrompt.rate}
+        dischargeDate={stopPayoutPrompt.dischargeDate}
+        onClose={() => setStopPayoutPrompt(null)}
+      />
+    )}
+    </>
   );
 }

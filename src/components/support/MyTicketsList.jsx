@@ -8,7 +8,8 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { StatusBadge, PriorityBadge } from "./TicketBadges";
-import { categoryLabel, formatPacific, statusLabelForViewer } from "./supportConstants";
+import { categoryLabel, statusLabelForViewer } from "./supportConstants";
+import { formatTimestamp } from "@/lib/dates";
 import { fetchMyTickets } from "./supportApi";
 import { useSupportAdmin } from "./supportAdmin";
 
@@ -41,6 +42,10 @@ export default function MyTicketsList() {
     load();
   }, [load]);
 
+  // Archived tickets are hidden from the reporter's list by default (an admin
+  // archives resolved/closed tickets to tuck them away).
+  const visibleTickets = tickets.filter((t) => !t.archived_at);
+
   if (loading) {
     return (
       <div className="flex items-center justify-center py-16 text-muted-foreground">
@@ -65,7 +70,7 @@ export default function MyTicketsList() {
     );
   }
 
-  if (tickets.length === 0) {
+  if (visibleTickets.length === 0) {
     return (
       <Card>
         <CardContent className="flex flex-col items-center justify-center py-14 text-center">
@@ -95,7 +100,7 @@ export default function MyTicketsList() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {tickets.map((t) => (
+              {visibleTickets.map((t) => (
                 <TableRow
                   key={t.id}
                   className="cursor-pointer"
@@ -116,7 +121,7 @@ export default function MyTicketsList() {
                   </TableCell>
                   <TableCell><PriorityBadge priority={t.priority} /></TableCell>
                   <TableCell className="whitespace-nowrap text-muted-foreground">
-                    {formatPacific(t.updated_at)}
+                    {formatTimestamp(t.updated_at)}
                   </TableCell>
                 </TableRow>
               ))}

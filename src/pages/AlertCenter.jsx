@@ -15,6 +15,11 @@ import { useToast } from "@/components/ui/use-toast";
 import { safeFormat } from "@/lib/financeUtils";
 import { roleDisplayName } from "@/lib/permissions";
 import CollectionCaseActionModal from "@/components/alerts/CollectionCaseActionModal";
+import {
+  filterVisibleAlerts,
+  canSeeAlertCategory,
+  isRestrictedAlertRole,
+} from "@/lib/alertVisibility";
 
 const SEVERITY_CONFIG = {
   critical: { icon: AlertCircle, color: "text-red-600", bg: "bg-red-50", badge: "bg-red-100 text-red-700" },
@@ -29,6 +34,7 @@ const CATEGORY_LABELS = {
   placement: "Placement",
   system: "System",
   finance: "Finance",
+  task: "Tasks",
 };
 
 const fmt = (n) => "$" + (n || 0).toLocaleString("en-US", { minimumFractionDigits: 2 });
@@ -52,43 +58,45 @@ export default function AlertCenter() {
   const [confirmClearAllOpen, setConfirmClearAllOpen] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
 
-  // Sync URL param with filter state
+  // Sync URL param with filter state. A restricted role (Home Director / Team
+  // Lead) can never land on a hidden category (billing / finance / placement) —
+  // e.g. a bookmarked /alerts?category=finance — so coerce those to "all".
   React.useEffect(() => {
     const categoryParam = searchParams.get("category") || "all";
+    if (categoryParam !== "all" && !canSeeAlertCategory(functionalRole, categoryParam)) {
+      setFilterCategory("all");
+      return;
+    }
     setFilterCategory(categoryParam);
-  }, [searchParams]);
+  }, [searchParams, functionalRole]);
 
-  // Fetch all system alerts
+  // Fetch all system alerts (raw). All visibility rules — task-assignee scope,
+  // admin short-circuit, placement_approval gate, and the Home Director / Team
+  // Lead trim — are applied AFTER merge via filterVisibleAlerts (see visibleAlerts
+  // below), the same helper AlertBadge uses so counts and list agree.
   const { data: systemAlerts = [], isLoading: systemAlertsLoading } = useQuery({
     queryKey: ["system-alerts-full"],
-    queryFn: async () => {
-      const all = await base44.entities.SystemAlert.list("-triggered_at", 1000);
-      if (isAdmin) return all;
-      return all.filter(a => {
-        // Placement-approval alerts are visible only to the approver roles
-        // (Home Director / Executive Director) + admin (handled above).
-        // This gate is INTENTIONALLY preserved — the generic per-role filter
-        // below it was removed so every user sees all other alerts.
-        if (a.alert_type === "placement_approval") {
-          return functionalRole === "home_director" || functionalRole === "executive_director";
-        }
-        return true;
-      });
-    },
+    queryFn: async () => base44.entities.SystemAlert.list("-triggered_at", 1000),
     staleTime: 15000,
   });
 
-  // Fetch finance data for Finance Alerts category
+  // Fetch finance data for Finance Alerts category. The whole finance branch is
+  // suppressed for restricted roles (Home Director / Team Lead), so skip these
+  // fetches for them entirely (STEP 1).
+  const financeEnabled = !isRestrictedAlertRole(functionalRole);
   const { data: invoices = [] } = useQuery({
     queryKey: ["accounting-invoices", "all"],
+    enabled: financeEnabled,
     queryFn: () => base44.entities.AccountingInvoice.list("-date", 2000),
   });
   const { data: transactions = [] } = useQuery({
     queryKey: ["bank-transactions", "all"],
+    enabled: financeEnabled,
     queryFn: () => base44.entities.BankTransaction.list("", 5000),
   });
   const { data: collectionCases = [] } = useQuery({
     queryKey: ["collection-cases", "all"],
+    enabled: financeEnabled,
     queryFn: () => base44.entities.CollectionCase.list("-created_date", 500),
   });
 
@@ -142,8 +150,15 @@ export default function AlertCenter() {
     return alerts;
   }, [billingProfiles, residentMap, today]);
 
-  // Merge recuperative tracking alerts with system alerts
+  // Merge recuperative tracking alerts with system alerts, then apply the shared
+  // visibility rules once, over the merged set. The computed recuperative alerts
+  // carry alert_domain "billing", so for a restricted role they fall under the
+  // hidden-category rule and drop out here exactly like stored billing rows.
   const allAlerts = useMemo(() => [...systemAlerts, ...recuperativeAlerts], [systemAlerts, recuperativeAlerts]);
+  const visibleAlerts = useMemo(
+    () => filterVisibleAlerts(allAlerts, { functionalRole, userId: user?.id, isAdmin }),
+    [allAlerts, functionalRole, user?.id, isAdmin],
+  );
 
   // Compute finance alerts
   const overdueInvoices = useMemo(() =>
@@ -179,8 +194,8 @@ export default function AlertCenter() {
   // Filter alerts — separate system alerts from finance alerts
   const filteredAlerts = useMemo(() => {
     let systemFiltered = showResolved
-      ? allAlerts.filter(a => a.resolved_at)
-      : allAlerts.filter(a => !a.resolved_at);
+      ? visibleAlerts.filter(a => a.resolved_at)
+      : visibleAlerts.filter(a => !a.resolved_at);
 
     if (filterCategory !== "all" && filterCategory !== "finance") {
       systemFiltered = systemFiltered.filter(a => a.alert_domain === filterCategory);
@@ -191,17 +206,17 @@ export default function AlertCenter() {
     }
 
     return systemFiltered.sort((a, b) => (b.triggered_at || "").localeCompare(a.triggered_at || ""));
-  }, [allAlerts, showResolved, filterCategory, filterSeverity]);
+  }, [visibleAlerts, showResolved, filterCategory, filterSeverity]);
 
   // Summary counts — scoped to the active Category filter and the same
-  // role-filtered set the list uses (allAlerts), so the cards match what's
+  // role-filtered set the list uses (visibleAlerts), so the cards match what's
   // shown below. Intentionally NOT filtered by the Severity selector or the
   // Open/Resolved view toggle: Critical/Warnings/Info always count OPEN alerts
   // in the category; Resolved Today always counts resolved-today in the category.
   const summaryData = useMemo(() => {
     const scope = filterCategory === "all"
-      ? allAlerts
-      : allAlerts.filter(a => a.alert_domain === filterCategory);
+      ? visibleAlerts
+      : visibleAlerts.filter(a => a.alert_domain === filterCategory);
     const unresolvedAlerts = scope.filter(a => !a.resolved_at);
     const resolvedAlerts = scope.filter(a => a.resolved_at);
 
@@ -211,7 +226,7 @@ export default function AlertCenter() {
       info: unresolvedAlerts.filter(a => a.severity === "info").length,
       resolvedToday: resolvedAlerts.filter(a => new Date(a.resolved_at).toDateString() === new Date().toDateString()).length,
     };
-  }, [allAlerts, filterCategory]);
+  }, [visibleAlerts, filterCategory]);
 
   // Resolve alert mutation
   const resolveMutation = useMutation({
@@ -557,12 +572,16 @@ export default function AlertCenter() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All</SelectItem>
-                <SelectItem value="billing">Billing</SelectItem>
-                <SelectItem value="finance">Finance</SelectItem>
+                {/* Categories hidden entirely for Home Director / Team Lead
+                    (billing / finance / placement) are dropped from the picker
+                    too — see canSeeAlertCategory (STEP 1). */}
+                {canSeeAlertCategory(functionalRole, "billing") && <SelectItem value="billing">Billing</SelectItem>}
+                {canSeeAlertCategory(functionalRole, "finance") && <SelectItem value="finance">Finance</SelectItem>}
                 <SelectItem value="compliance">Compliance</SelectItem>
                 <SelectItem value="insurance">Insurance</SelectItem>
-                <SelectItem value="placement">Placement</SelectItem>
+                {canSeeAlertCategory(functionalRole, "placement") && <SelectItem value="placement">Placement</SelectItem>}
                 <SelectItem value="system">System</SelectItem>
+                <SelectItem value="task">Tasks</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -585,7 +604,7 @@ export default function AlertCenter() {
       </Card>
 
       {/* Alerts List */}
-      {filterCategory === "finance" ? (
+      {filterCategory === "finance" && canSeeAlertCategory(functionalRole, "finance") ? (
         // Finance alerts grouped by category (from FinanceAlerts page)
         <div className="space-y-4">
           {overdueInvoices.length === 0 && uncategorized.length === 0 && missingReceipts.length === 0 && staleCases.length === 0 ? (

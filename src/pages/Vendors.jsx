@@ -433,6 +433,10 @@ function VendorFormDialog({ open, onOpenChange, vendor, llcs, onSuccess }) {
       delete payload.updated_date;
       // Don't send an empty string for the enum-typed tax_id_type field.
       if (!payload.tax_id_type) delete payload.tax_id_type;
+      // uuid + date columns reject "" — send null instead.
+      for (const k of ["staff_id", "default_expense_category_id", "default_facility_id", "w9_received_at", "w9_expires_at"]) {
+        if (payload[k] === "") payload[k] = null;
+      }
 
       payload = await encryptIfNeeded(payload);
 

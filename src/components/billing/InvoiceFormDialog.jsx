@@ -26,14 +26,13 @@ import { validateInvoiceDate } from "@/lib/dateValidation";
 import { recomputeInvoiceBalance } from "@/lib/invoiceBalance";
 
 const CHARGE_TYPES = [
-  { value: "room_and_board", label: "Room & Board" },
   { value: "care_service", label: "Care Service" },
   { value: "prescription_copay", label: "Prescription Co-Pay" },
   { value: "transportation", label: "Transportation" },
   { value: "other", label: "Other" },
 ];
 
-const emptyLine = () => ({ description: "", charge_type: "room_and_board", quantity: 1, unit_price: "", amount: "" });
+const emptyLine = () => ({ description: "", charge_type: "care_service", quantity: 1, unit_price: "", amount: "" });
 
 // Resolve payer_alias_id and customer_id from a billing profile.
 // SOURCE OF TRUTH: profile.payer_alias_id ONLY. No fallback, no name matching.

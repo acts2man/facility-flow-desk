@@ -1,9 +1,9 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useReturnTo } from "@/hooks/useReturnTo";
-import { ArrowLeft, Pencil, ArrowRightLeft, CalendarOff, Trash2, PauseCircle, LogOut, StickyNote, Upload, RotateCcw } from "lucide-react";
+import { ArrowLeft, Pencil, ArrowRightLeft, CalendarOff, Trash2, PauseCircle, LogOut, StickyNote, Upload, RotateCcw, RefreshCw, FileText } from "lucide-react";
 import HoldEventDialog from "@/components/billing/HoldEventDialog.jsx";
 import { Button } from "@/components/ui/button";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -20,6 +20,8 @@ import ResidentBillingTab from "@/components/billing/ResidentBillingTab";
 import ResidentOverviewCard from "@/components/residents/ResidentOverviewCard";
 import ResidentContactsSection from "@/components/residents/ResidentContactsSection";
 import ResidentEditDialog from "@/components/residents/ResidentEditDialog";
+import ResidentStickyHeader from "@/components/residents/ResidentStickyHeader";
+import { useScrolledPast } from "@/hooks/useScrolledPast";
 import { logActivity } from "@/lib/activityLog";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { supabase } from "@/lib/supabaseClient";
@@ -35,10 +37,14 @@ import TransportationTab from "@/components/residents/TransportationTab";
 import ResidentAlertsTab from "@/components/residents/ResidentAlertsTab";
 import ResidentBillingAlertBanner from "@/components/residents/ResidentBillingAlertBanner";
 import DischargedResidentBanner from "@/components/residents/DischargedResidentBanner";
+import BedLeasePayoutActiveBadge from "@/components/residents/BedLeasePayoutActiveBadge";
 import DoNotReadmitBanner from "@/components/residents/DoNotReadmitBanner";
+import CustomRateBanner from "@/components/residents/CustomRateBanner";
 import ActiveHoldBanner from "@/components/billing/ActiveHoldBanner";
 import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicationsTab";
+import StayHistorySection from "@/components/residents/StayHistorySection";
 import { isInactiveResident } from "@/lib/residentStatus";
+import { canReactivateResident } from "@/lib/permissions";
 
 export default function ResidentDetail() {
   const { id } = useParams();
@@ -64,6 +70,7 @@ export default function ResidentDetail() {
   const [noteForm, setNoteForm] = useState({ note_type: "care", note_text: "" });
   const [searchParams] = useSearchParams();
   const { actualFunctionalRole, actualUser } = useAuth();
+  const canReactivate = canReactivateResident(actualFunctionalRole, actualUser?.role, actualUser);
   // Notes tab is hidden entirely for placement_agent.
   const notesHidden = actualFunctionalRole === "placement_agent";
   const focusNoteId = searchParams.get("note") || null;
@@ -139,6 +146,26 @@ export default function ResidentDetail() {
   });
 
   const activeHoldEvent = holdEvents.find(e => e.status === "active");
+
+  // Condensed sticky identity bar. An IntersectionObserver (NOT a scroll
+  // listener) watches a zero-height sentinel that ResidentOverviewCard renders
+  // at the bottom edge of its IDENTITY ROW — see useScrolledPast.
+  //
+  // The sentinel is why this is not simply a ref on the card wrapper: the card
+  // also carries Health Summary, Health Flags and Responsible Party, so on a
+  // resident with a long health summary it filled most of the viewport and the
+  // bar did not appear until the user had scrolled nearly to the bottom. Keying
+  // off the identity row makes the trigger point independent of card height.
+  // Observing only starts once the resident has loaded and the card is mounted.
+  const identityEndRef = useRef(null);
+  const headerScrolledPast = useScrolledPast(identityEndRef, !!resident);
+
+  // Shared by the quick-actions bar and the sticky bar so both open the face
+  // sheet identically.
+  const openFaceSheet = useCallback(() => {
+    if (!id) return;
+    window.open(`/residents/${id}/face-sheet`, "_blank", "noopener,noreferrer");
+  }, [id]);
 
   // Discharge resident — single atomic Supabase RPC. discharge_resident closes
   // the active assignment, frees the bed, deactivates billing profiles, sets
@@ -254,6 +281,23 @@ export default function ResidentDetail() {
 
   return (
     <div>
+      {/* Condensed identity bar — pins once the full overview card scrolls off.
+          Rendered first so its sticky origin is the top of the page; it is
+          zero-height at rest and never shifts the layout below it. */}
+      <ResidentStickyHeader
+        visible={headerScrolledPast}
+        resident={resident}
+        assignments={allAssignments}
+        activeFacility={activeFacility}
+        activeRoom={activeRoom}
+        activeBed={activeBed}
+        activeBillingProfile={activeBillingProfile}
+        onEdit={() => setEditOpen(true)}
+        onTransfer={() => setTransferOpen(true)}
+        onFaceSheet={openFaceSheet}
+        canTransfer={!!activeAssignment && !isInactiveResident(resident.status)}
+      />
+
       <button onClick={() => navigate(backPath)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4">
         <ArrowLeft className="w-4 h-4" /> {backLabel}
       </button>
@@ -261,6 +305,15 @@ export default function ResidentDetail() {
       <DoNotReadmitBanner resident={resident} />
 
       <DischargedResidentBanner resident={resident} />
+
+      <div className="mb-4 empty:mb-0">
+        <BedLeasePayoutActiveBadge resident={resident} />
+      </div>
+
+      {/* Informational (violet) — an active billing profile bills at an
+          approved exception to the standard rate. Renders nothing when no
+          active profile is flagged. */}
+      <CustomRateBanner residentId={resident?.id} />
 
       <ActiveHoldBanner
         holdEvent={activeHoldEvent}
@@ -284,6 +337,11 @@ export default function ResidentDetail() {
         />
         <Button size="sm" variant="outline" onClick={() => setEditOpen(true)}>
           <Pencil className="w-3.5 h-3.5 mr-1.5" />Edit
+        </Button>
+        {/* Printable one-page PHI summary. Opens in a new tab so the profile
+            (and any in-progress dialog state) is left untouched. */}
+        <Button size="sm" variant="outline" onClick={openFaceSheet}>
+          <FileText className="w-3.5 h-3.5 mr-1.5" />Face Sheet
         </Button>
         {activeAssignment && !isInactiveResident(resident.status) && (
           <Button size="sm" variant="outline" onClick={() => setTransferOpen(true)}>
@@ -322,6 +380,11 @@ export default function ResidentDetail() {
             <LogOut className="w-3.5 h-3.5 mr-1.5" />Discharge
           </Button>
         )}
+        {isInactiveResident(resident.status) && canReactivate && (
+          <Button size="sm" variant="outline" className="border-emerald-300 text-emerald-700 hover:bg-emerald-50" onClick={() => navigate(`/reactivate/${resident.id}`)}>
+            <RefreshCw className="w-3.5 h-3.5 mr-1.5" />Reactivate
+          </Button>
+        )}
         <Button size="sm" variant="outline" onClick={() => setNoteOpen(true)}>
           <StickyNote className="w-3.5 h-3.5 mr-1.5" />Add Note
         </Button>
@@ -332,7 +395,9 @@ export default function ResidentDetail() {
 
       <ResidentBillingAlertBanner residentId={resident?.id} />
 
-      {/* Overview Command Card */}
+      {/* Overview Command Card. The sticky bar is triggered by the sentinel the
+          card renders after its identity row (identityEndRef) — NOT by the card
+          as a whole, whose height varies with the health summary. */}
       <div className="mb-5">
         <ResidentOverviewCard
           resident={resident}
@@ -341,6 +406,7 @@ export default function ResidentDetail() {
           activeBed={activeBed}
           activeAssignment={activeAssignment}
           activeBillingProfile={activeBillingProfile}
+          identityEndRef={identityEndRef}
         />
       </div>
 
@@ -412,12 +478,15 @@ export default function ResidentDetail() {
         </TabsContent>
 
         <TabsContent value="history">
-          <AssignmentHistory
-            assignments={allAssignments}
-            bedMap={bedMap}
-            roomMap={roomMap}
-            facilityMap={facilityMap}
-          />
+          <div className="space-y-4">
+            <StayHistorySection residentId={id} />
+            <AssignmentHistory
+              assignments={allAssignments}
+              bedMap={bedMap}
+              roomMap={roomMap}
+              facilityMap={facilityMap}
+            />
+          </div>
         </TabsContent>
       </Tabs>
 

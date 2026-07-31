@@ -89,6 +89,7 @@ export default function DischargeOverrideDialog({ open, onOpenChange, onConfirm,
               value={expectedDate}
               onChange={e => setExpectedDate(e.target.value)}
               className="mt-1"
+              /* eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres */
               min={new Date().toISOString().slice(0, 10)}
             />
           </div>

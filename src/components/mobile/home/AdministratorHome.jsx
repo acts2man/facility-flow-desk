@@ -107,6 +107,7 @@ export default function AdministratorHome({ portfolio = false }) {
     enabled: isAuthReady,
   });
   const todaysShifts = useMemo(() => {
+    // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
     const today = new Date().toISOString().slice(0, 10);
     return shifts.filter(s => (s.shift_date || "").slice(0, 10) === today);
   }, [shifts]);

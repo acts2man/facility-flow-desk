@@ -1,0 +1,697 @@
+// ============================================================================
+// Scheduling issue detection (pure, no I/O, no React).
+//
+// The rebuilt Scheduling board lost the issue-detection tooling the old
+// scheduler (schedulerV7*) carried — the summary tiles, the "Issues only"
+// filter and the "Needs attention" panel. This module restores the DETECTION
+// half: given the assignments + directory shapes already loaded for the visible
+// date range, it returns every problem, indexed for the grid, the tiles and the
+// panel. Rendering lives in the Scheduling page + components; this file is the
+// single, unit-tested source of truth for WHAT counts as a problem.
+//
+// Every rule below is scoped to the VISIBLE date range (the `days` passed in) so
+// the counts always describe exactly what is on screen. Rules and their live
+// counts (verified against the production data for 7/11–8/7 on 2026-07-23):
+//
+//   DOUBLE-BOOKED (5)      same staff_id at 2+ distinct facilities on one
+//                          service_date — every involved cell is flagged.
+//   INACTIVE SCHEDULED (4) staff.status <> 'active' but still assigned (per cell).
+//   NO PAY RATE (6)        staff has no pay_rate anywhere (staff or
+//                          staff_role_assignment) — they would be paid $0.
+//   NO EMAIL (20)          staff.contact_email is null/empty — no timesheet link.
+//   NO LINK ISSUED         shift starts within LINK_WINDOW_HOURS (or has already
+//                          started), the caregiver HAS an email, and there is no
+//                          timesheet_link row and no timecard — the caregiver has
+//                          no way to submit their hours AND a link would fix it.
+//                          A submitted timecard (nothing outstanding) and a
+//                          caregiver with no email (a link can never be sent —
+//                          NO EMAIL owns those shifts) are both excluded, so
+//                          every row here is one a human can actually clear.
+//   UNCOVERED SHIFT        active 'main' facility with no NON-TRAINEE assignment
+//                          on a day (a trainee-only day is shadowing, not
+//                          coverage, so it reads uncovered).
+//   LONG STRETCH (19)      14+ consecutive scheduled days without a day off.
+//
+// Pay-rate discipline (CLAUDE.md / task constraint): this module NEVER receives
+// or emits a pay amount. NO PAY RATE is detected from a Set of staff ids that
+// merely HAVE a rate on file (see getStaffWithPayRate in schedulingData.js) —
+// the amount never leaves the database. Messages say a rate is MISSING, never
+// what it is.
+// ============================================================================
+
+// Severity tiers, most→least urgent. `rank` sorts the Needs-attention panel and
+// picks the winning colour when a cell carries more than one problem.
+export const SEVERITY = {
+  blocking: { rank: 0, key: 'blocking', label: 'Blocking', tone: 'red' },
+  payroll: { rank: 1, key: 'payroll', label: 'Payroll', tone: 'amber' },
+  // A non-standard shift (late start / early end) is COVERAGE RISK: the home is
+  // partly unstaffed for the off-standard window. Weighted just above a plain
+  // coverage gap — it IS partial uncoverage — but shown in RED, because unlike a
+  // fully-empty cell you have to READ the actual hours to see the exposure, so it
+  // must not read as a soft/blue note. Never a "blocking" tier: non-standard
+  // shifts are legitimate and are never prevented, only surfaced.
+  nonstandard: { rank: 2, key: 'nonstandard', label: 'Coverage risk', tone: 'red' },
+  coverage: { rank: 3, key: 'coverage', label: 'Coverage', tone: 'blue' },
+  advisory: { rank: 4, key: 'advisory', label: 'Advisory', tone: 'slate' },
+  // Informational, NOT a problem. A split shift is normal operations (a caregiver
+  // covers two homes in one day); it is surfaced so the board reads it as
+  // intentional — never as an error. Ranked last so a real issue on the same cell
+  // always wins the severity dot. Tone is purple (BUILD 3 — the sole tile colour).
+  info: { rank: 5, key: 'info', label: 'Info', tone: 'purple' },
+};
+
+// One entry per issue type: its severity, a short label and the grouping order
+// used by the Needs-attention panel.
+export const ISSUE_TYPES = {
+  double_booked: { type: 'double_booked', severity: 'blocking', label: 'Double-booked', order: 0 },
+  inactive_scheduled: { type: 'inactive_scheduled', severity: 'blocking', label: 'Inactive staff scheduled', order: 1 },
+  no_pay_rate: { type: 'no_pay_rate', severity: 'payroll', label: 'No pay rate', order: 2 },
+  no_email: { type: 'no_email', severity: 'payroll', label: 'No email', order: 3 },
+  // A shift the automatic link run can no longer reach and that nobody sent
+  // manually — the caregiver has no way to submit their hours. Same payroll tier
+  // as No pay rate / No email: all three end in someone not getting paid.
+  no_link_issued: { type: 'no_link_issued', severity: 'payroll', label: 'No link issued', order: 4 },
+  // A shift whose start ≠ 07:00 local OR whose end ≠ 06:59 the next day. Distinct
+  // from — and never folded into — a short/uncovered shift: an 11:00 start and a
+  // 07:00–09:00 two-hour cover are BOTH non-standard and both must surface. Red,
+  // coverage-weight; ordered right before the plain uncovered gap.
+  non_standard_hours: { type: 'non_standard_hours', severity: 'nonstandard', label: 'Non-standard hours', order: 5 },
+  uncovered: { type: 'uncovered', severity: 'coverage', label: 'Uncovered shift', order: 6 },
+  long_stretch: { type: 'long_stretch', severity: 'advisory', label: 'Long stretch', order: 7 },
+  // Intentional split day (BUILD 2). Same person, two homes, one date, explicitly
+  // marked as a split — it does NOT count as a double-booking and carries its own
+  // purple badge so the board shows it is deliberate.
+  split_shift: { type: 'split_shift', severity: 'info', label: 'Split shift', order: 8 },
+};
+
+// A tooltip/explanation string per issue type (BUILD 6). Shown on hover so the
+// board explains what a flag means without the scheduler guessing.
+export const ISSUE_EXPLAIN = {
+  double_booked: 'Same caregiver scheduled at two different homes on the same day, not marked as a split.',
+  inactive_scheduled: 'A caregiver whose directory record is inactive is still on the schedule.',
+  no_pay_rate: 'No pay rate on file for this caregiver — they would be paid nothing.',
+  no_email: 'No email on file — this caregiver can’t be sent a timesheet link.',
+  no_link_issued: 'This shift starts within 15 hours (or has already started) and no link was ever issued for it — the automatic run had already passed when it was added. The caregiver cannot submit their hours until a link is sent. Only shifts a link would actually fix are counted: a shift whose hours are already in on a timecard is not listed, and a caregiver with no email on file appears under No email instead.',
+  non_standard_hours: 'Shift starts after 7:00 AM or ends before 6:59 AM the next day — the home is partly unstaffed. Live-in shifts run 7:00 AM to 6:59 AM the following day.',
+  uncovered: 'A care home has no caregiver scheduled on this day. A trainee alone does not count — trainees are shadowing, not covering.',
+  long_stretch: 'Scheduled 14 or more days in a row without a day off.',
+  split_shift: 'Intentional split day — the caregiver starts at their pay home, then covers a second home. Paid one daily rate by the home where their day started.',
+};
+
+export const cellKey = (facilityId, serviceDate) => `${facilityId}|${serviceDate}`;
+
+// Whole-day gap between two YYYY-MM-DD strings (UTC arithmetic → DST-safe).
+function dayGap(aISO, bISO) {
+  const [ay, am, ad] = aISO.split('-').map(Number);
+  const [by, bm, bd] = bISO.split('-').map(Number);
+  return Math.round((Date.UTC(by, bm - 1, bd) - Date.UTC(ay, am - 1, ad)) / 86400000);
+}
+
+// "Jul 14" — a compact, timezone-agnostic label for a service_date. Parsing the
+// parts (not `new Date(iso)`) avoids any UTC/Pacific midnight shift.
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function fmtDate(iso) {
+  if (!iso) return '';
+  const [, m, d] = iso.split('-').map(Number);
+  return `${MONTHS[(m - 1) % 12]} ${d}`;
+}
+
+const uniq = (arr) => Array.from(new Set(arr));
+const hasEmail = (staff) => !!(staff && staff.email && String(staff.email).trim());
+const isInactive = (staff) => !!(staff && staff.status && staff.status !== 'active');
+
+// ── Link-window support (NO LINK ISSUED) ────────────────────────────────────
+// The issuing run stages links for shifts starting ~15 hours out. MUST agree with
+// LEAD_HOURS in supabase/functions/issue-timesheet-links/index.ts — a shift added
+// to the board after its window has passed is exactly the case this rule catches.
+export const LINK_WINDOW_HOURS = 15;
+
+// Whole hours from `nowMs` until an instant, or null when unparseable. A bare
+// timestamp (no Z / offset) is read as UTC — the same normalisation the rest of
+// this module uses. Negative = the shift has already started.
+function hoursUntilInstant(ts, nowMs) {
+  if (!ts) return null;
+  const s = String(ts);
+  const norm = /[Zz]$|[+-]\d\d:?\d\d$/.test(s) ? s : `${s}Z`;
+  const t = new Date(norm).getTime();
+  if (isNaN(t)) return null;
+  return (t - nowMs) / 3600000;
+}
+
+// A timesheet_link map entry counts as a real, live link only when it actually
+// reached (or was consumed by) the caregiver. A 'revoked' row is a failed send —
+// treating it as issued would hide exactly the gap this rule exists to surface.
+const linkIsLive = (link) => !!(link && (link.sent_at
+  || link.status === 'issued' || link.status === 'used' || link.status === 'sent'));
+
+// ── Non-standard-hours support ──────────────────────────────────────────────
+// shift_start / shift_end are stored as instants (UTC ISO). The STANDARD live-in
+// shift is 07:00 Pacific on service_date → 06:59 Pacific the NEXT calendar day
+// (see laTimestamp / defaultShiftEnd in schedulerV7Data.js). Detection compares
+// each row's real instants, decoded to Pacific wall-clock, against that.
+
+// A YYYY-MM-DD shifted N whole days (UTC calendar math → DST-safe).
+function addDaysISO(iso, n) {
+  const [Y, M, D] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(Y, M - 1, D + n));
+  const mm = `${dt.getUTCMonth() + 1}`.padStart(2, '0');
+  const dd = `${dt.getUTCDate()}`.padStart(2, '0');
+  return `${dt.getUTCFullYear()}-${mm}-${dd}`;
+}
+
+// Decode an instant into its America/Los_Angeles wall-clock parts. A bare
+// timestamp (no Z / offset) is read as UTC — the same normalisation the rest of
+// the board uses. Returns null when the value is missing or unparseable. The
+// formatter is built once (module scope) — evaluateShiftHours runs per grid chip,
+// so re-constructing an Intl.DateTimeFormat on every call would be wasteful.
+const LA_PARTS_FMT = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Los_Angeles', hour12: false,
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+});
+function laPartsOf(ts) {
+  if (!ts) return null;
+  const s = String(ts);
+  const norm = /[Zz]$|[+-]\d\d:?\d\d$/.test(s) ? s : `${s}Z`;
+  const d = new Date(norm);
+  if (isNaN(d.getTime())) return null;
+  const p = LA_PARTS_FMT.formatToParts(d).reduce((a, x) => { a[x.type] = x.value; return a; }, {});
+  return { Y: +p.year, M: +p.month, D: +p.day, h: (+p.hour) % 24, m: +p.minute };
+}
+const partsISO = (p) => `${p.Y}-${`${p.M}`.padStart(2, '0')}-${`${p.D}`.padStart(2, '0')}`;
+// A wall-clock hour/minute as compact 12-hour "11:00 AM".
+function fmt12(h, m) {
+  const ampm = h < 12 ? 'AM' : 'PM';
+  let hh = h % 12; if (hh === 0) hh = 12;
+  return `${hh}:${`${m}`.padStart(2, '0')} ${ampm}`;
+}
+
+/**
+ * Decide whether ONE assignment row runs non-standard hours, and describe it.
+ * The single source of truth for BOTH the aggregate detection below and the
+ * per-shift display on the board (the grid chip and the cell dialog import this).
+ *
+ * Returns null for a standard live-in shift, an intentional split (splits carry
+ * their own purple badge and explain their own hours), or a row missing either
+ * instant (can't judge → never a false flag). Otherwise an object describing the
+ * exception:
+ *   { startOff, endOff, startLabel, endLabel, timesLabel, chipLabel, coverageGap }
+ *   • chipLabel   — the SHORT, exception-only label for the grid chip
+ *                   ("11:00 AM start", "ends 9:00 AM", "11:00 AM–2:00 PM").
+ *   • timesLabel  — the full window ("11:00 AM – 6:59 AM (next day)").
+ *   • coverageGap — the unstaffed window in plain words, or null.
+ *
+ * @param {object} row schedule_assignment row (service_date, shift_start,
+ *                     shift_end, split_group_id).
+ */
+export function evaluateShiftHours(row) {
+  if (!row || row.split_group_id) return null; // splits are intentional, already badged
+  const sd = row.service_date;
+  const start = laPartsOf(row.shift_start);
+  const end = laPartsOf(row.shift_end);
+  if (!sd || !start || !end) return null; // missing instants → cannot judge
+  const nextISO = addDaysISO(sd, 1);
+  const startStd = partsISO(start) === sd && start.h === 7 && start.m === 0;
+  const endStd = partsISO(end) === nextISO && end.h === 6 && end.m === 59;
+  if (startStd && endStd) return null; // a normal 07:00 → 06:59-next-day live-in
+
+  const startOff = !startStd;
+  const endOff = !endStd;
+  const startLabel = fmt12(start.h, start.m);
+  const endLabel = fmt12(end.h, end.m);
+  const endNextDay = partsISO(end) !== sd;
+  const timesLabel = `${startLabel} – ${endLabel}${endNextDay ? ' (next day)' : ''}`;
+
+  let chipLabel;
+  if (startOff && endOff) chipLabel = `${startLabel}–${endLabel}`;
+  else if (startOff) chipLabel = `${startLabel} start`;
+  else chipLabel = `ends ${endLabel}`;
+
+  // The plainly-stated unstaffed window — the reason this matters. A late start
+  // leaves 07:00→start empty; an early (same-day) end leaves end→06:59-next-day
+  // empty. Only stated for the single-sided cases, where it's unambiguous.
+  let coverageGap = null;
+  if (startOff && !endOff && partsISO(start) === sd) {
+    coverageGap = `home uncovered 7:00 AM–${startLabel}`;
+  } else if (endOff && !startOff && !endNextDay) {
+    coverageGap = `home uncovered ${endLabel}–6:59 AM next day`;
+  }
+
+  return { startOff, endOff, startLabel, endLabel, timesLabel, chipLabel, coverageGap };
+}
+
+/**
+ * Detect every scheduling problem in the visible range.
+ *
+ * @param {object}   p
+ * @param {Array}    p.assignments      schedule_assignment rows for the range.
+ * @param {object}   p.staffById        id → { name, status, email, ... }.
+ * @param {object}   p.facById          id → { name, home_number, ... } (display).
+ * @param {Array}    p.homes            active 'main' homes (grid rows).
+ * @param {Array}    p.days             [{ iso }] ordered visible days.
+ * @param {Set|null} p.staffWithPayRate ids that HAVE a rate on file, or null to
+ *                                      skip NO-PAY-RATE detection (never carries
+ *                                      an amount).
+ * @param {Array}    p.activeStaff      active directory staff (for Available tile).
+ * @param {object|null} p.timesheetLinks assignment_id → { status, sent_at }, or
+ *                                      null to skip NO-LINK-ISSUED detection.
+ * @param {Set|null} p.timecardKeys     'staffId|facilityId|workDate' triples that
+ *                                      already have a submitted timecard.
+ * @param {number}   p.nowMs            clock for the link window (injectable).
+ * @returns {{
+ *   issues: Array, cellIssues: Map, summary: object,
+ *   staffIssueTypes: object, availableStaffIds: Array
+ * }}
+ */
+export function detectIssues({
+  assignments = [],
+  staffById = {},
+  facById = {},
+  homes = [],
+  days = [],
+  staffWithPayRate = null,
+  activeStaff = [],
+  timesheetLinks = null,
+  timecardKeys = null,
+  nowMs = Date.now(),
+} = {}) {
+  const dayISOs = days.map((d) => d.iso);
+  const inRange = new Set(dayISOs);
+
+  const cellIssues = new Map(); // cellKey → [{ type, severity, message }]
+  const issues = [];
+  const staffIssueTypes = {}; // staffId → Set(type)
+
+  const addCell = (ck, entry) => {
+    const arr = cellIssues.get(ck);
+    if (arr) arr.push(entry);
+    else cellIssues.set(ck, [entry]);
+  };
+  const markStaff = (staffId, type) => {
+    if (!staffId) return;
+    (staffIssueTypes[staffId] || (staffIssueTypes[staffId] = new Set())).add(type);
+  };
+  const facName = (id) => facById[id]?.name || 'another home';
+  const staffName = (id) => staffById[id]?.name || 'Staff';
+
+  // All assignments that fall on a visible day.
+  const inRangeRows = assignments.filter((a) => inRange.has(a.service_date));
+  // Linked rows only (issue rules that key off a staff record).
+  const staffed = inRangeRows.filter((a) => a.staff_id);
+
+  // Which (facility|day) cells are COVERED. A cell is covered only when it holds
+  // at least one NON-TRAINEE assignment (linked OR unlinked — an off-directory
+  // spreadsheet name still counts). A trainee is shadowing, not staffing the
+  // home, so a home-day whose ONLY assignment(s) are trainee-flagged is a
+  // genuinely empty shift and must read UNCOVERED. This is the ONLY place
+  // is_trainee affects coverage; every other rule (double-booked, long stretch,
+  // no pay rate, no email, inactive, non-standard hours) still counts trainees.
+  //
+  // is_trainee is a real boolean column (NOT NULL DEFAULT false) read into every
+  // row by schedulingData.getPeriodAssignments, so it is present on these
+  // objects. We deliberately treat ONLY an explicit `true` as a trainee, so a row
+  // somehow missing the flag counts as real coverage — failing toward "covered"
+  // rather than ever falsely marking a staffed home as empty.
+  const isTrainee = (a) => a.is_trainee === true;
+  const coveredCells = new Set(
+    inRangeRows.filter((a) => !isTrainee(a)).map((a) => cellKey(a.facility_id, a.service_date)),
+  );
+
+  // Every visible cell each staff member occupies (for the whole-person rules:
+  // no pay rate, no email, long stretch all flag ALL of that person's cells).
+  const cellsByStaff = new Map();
+  const datesByStaff = new Map();
+  for (const a of staffed) {
+    (cellsByStaff.get(a.staff_id) || cellsByStaff.set(a.staff_id, []).get(a.staff_id)).push(
+      cellKey(a.facility_id, a.service_date),
+    );
+    (datesByStaff.get(a.staff_id) || datesByStaff.set(a.staff_id, new Set()).get(a.staff_id)).add(a.service_date);
+  }
+
+  // ── DOUBLE-BOOKED (blocking) ──────────────────────────────────────────────
+  // Same staff at 2+ DISTINCT facilities on the SAME date. One issue per
+  // (staff, date); every cell involved is flagged with a message naming the
+  // other home(s).
+  const byStaffDate = new Map();
+  for (const a of staffed) {
+    const k = `${a.staff_id}|${a.service_date}`;
+    (byStaffDate.get(k) || byStaffDate.set(k, []).get(k)).push(a);
+  }
+  for (const [k, rows] of byStaffDate) {
+    if (uniq(rows.map((r) => r.facility_id)).length < 2) continue;
+    const sep = k.lastIndexOf('|');
+    const staffId = k.slice(0, sep);
+    const date = k.slice(sep + 1);
+    const cells = rows.map((r) => cellKey(r.facility_id, r.service_date));
+
+    // ── Split shift (BUILD 2) ───────────────────────────────────────────────
+    // An intentional split is same-person/two-homes/one-day where BOTH rows are
+    // explicitly linked into ONE split group (split_group_id). When that holds we
+    // treat it as normal operations: it drops out of the DOUBLE-BOOKED count and
+    // gets its own purple, informational badge instead. The pay home (the row
+    // flagged is_pay_home — the home where the day started) is stated explicitly,
+    // never inferred from ordering.
+    const groupIds = uniq(rows.map((r) => r.split_group_id || null));
+    const isLinkedSplit = rows.every((r) => r.split_group_id) && groupIds.length === 1 && !!groupIds[0];
+    if (isLinkedSplit) {
+      const payRow = rows.find((r) => r.is_pay_home) || null;
+      const payName = payRow ? facName(payRow.facility_id) : null;
+      rows.forEach((r) => {
+        const isPay = !!r.is_pay_home;
+        addCell(cellKey(r.facility_id, r.service_date), {
+          type: 'split_shift',
+          severity: 'info',
+          staffId,
+          message: isPay
+            ? 'Split shift — starts here (pay home for the day)'
+            : `Split shift — moves here later${payName ? ` from ${payName}` : ''}`,
+        });
+      });
+      markStaff(staffId, 'split_shift');
+      const otherNames = uniq(
+        rows.filter((r) => !r.is_pay_home).map((r) => facName(r.facility_id)),
+      );
+      issues.push({
+        key: `split_shift|${k}`,
+        type: 'split_shift',
+        severity: 'info',
+        staffId,
+        serviceDate: date,
+        cells,
+        jumpCell: cells[0],
+        title: staffName(staffId),
+        detail: payName
+          ? `${fmtDate(date)} — starts ${payName} (pay), then ${otherNames.join(', ')}`
+          : `${fmtDate(date)} — split across ${uniq(rows.map((r) => facName(r.facility_id))).join(', ')}`,
+      });
+      continue; // never also flag as double-booked
+    }
+
+    // ── Genuine double-booking (blocking) ───────────────────────────────────
+    // Every conflicting home by display name (never a raw llc_id / legal entity).
+    const homeNames = uniq(rows.map((r) => facName(r.facility_id)));
+    rows.forEach((r) => {
+      const others = uniq(rows.filter((o) => o.facility_id !== r.facility_id).map((o) => facName(o.facility_id)));
+      addCell(cellKey(r.facility_id, r.service_date), {
+        type: 'double_booked',
+        severity: 'blocking',
+        staffId,
+        message: `Also scheduled at ${others.join(', ')} today`,
+      });
+    });
+    markStaff(staffId, 'double_booked');
+    issues.push({
+      key: `double_booked|${k}`,
+      type: 'double_booked',
+      severity: 'blocking',
+      staffId,
+      serviceDate: date,
+      cells,
+      jumpCell: cells[0],
+      title: staffName(staffId),
+      // State the whole conflict on the row so it reads without clicking:
+      // "<date> — <home A> AND <home B>". Both sides are always named.
+      detail: `${fmtDate(date)} — ${homeNames.join(' AND ')}`,
+    });
+  }
+
+  // ── INACTIVE SCHEDULED (blocking) ─────────────────────────────────────────
+  // One issue per cell where the linked staff record is not active.
+  for (const a of staffed) {
+    const st = staffById[a.staff_id];
+    if (!isInactive(st)) continue;
+    const ck = cellKey(a.facility_id, a.service_date);
+    addCell(ck, { type: 'inactive_scheduled', severity: 'blocking', staffId: a.staff_id, message: `${st.name} is inactive in the directory` });
+    markStaff(a.staff_id, 'inactive_scheduled');
+    issues.push({
+      key: `inactive_scheduled|${a.id}`,
+      type: 'inactive_scheduled',
+      severity: 'blocking',
+      staffId: a.staff_id,
+      facilityId: a.facility_id,
+      serviceDate: a.service_date,
+      cells: [ck],
+      jumpCell: ck,
+      title: st.name,
+      detail: `Inactive · ${facName(a.facility_id)} · ${fmtDate(a.service_date)}`,
+    });
+  }
+
+  // ── NO EMAIL + NO PAY RATE (payroll) ──────────────────────────────────────
+  // Per DISTINCT scheduled staff; flags ALL of that person's cells.
+  for (const [staffId, cells] of cellsByStaff) {
+    const st = staffById[staffId];
+    if (!hasEmail(st)) {
+      cells.forEach((ck) => addCell(ck, { type: 'no_email', severity: 'payroll', staffId, message: 'No email on file — can’t receive a timesheet link' }));
+      markStaff(staffId, 'no_email');
+      issues.push({
+        key: `no_email|${staffId}`,
+        type: 'no_email',
+        severity: 'payroll',
+        staffId,
+        cells,
+        jumpCell: cells[0],
+        title: staffName(staffId),
+        detail: 'No email on file — can’t receive a timesheet link',
+      });
+    }
+    // Only run NO-PAY-RATE when the "has a rate" set was supplied. The Set holds
+    // ids of staff who have SOME rate on file — never the amount.
+    if (staffWithPayRate && !staffWithPayRate.has(staffId)) {
+      cells.forEach((ck) => addCell(ck, { type: 'no_pay_rate', severity: 'payroll', staffId, message: 'No pay rate on file — they would be paid nothing' }));
+      markStaff(staffId, 'no_pay_rate');
+      issues.push({
+        key: `no_pay_rate|${staffId}`,
+        type: 'no_pay_rate',
+        severity: 'payroll',
+        staffId,
+        cells,
+        jumpCell: cells[0],
+        title: staffName(staffId),
+        detail: 'No pay rate on file — they would be paid nothing',
+      });
+    }
+  }
+
+  // ── NO LINK ISSUED (payroll) ──────────────────────────────────────────────
+  // The silent one. Links are staged by a scheduled run for shifts starting about
+  // LINK_WINDOW_HOURS out; a caregiver added to the board AFTER that run has passed
+  // for their shift is never looked at again, so they get no email, no portal page
+  // and no signed timecard — and until now nothing on the board said so. That is a
+  // real day of pay lost (Ratu Peceli Bainitabua, added to 7/29 at 08:22).
+  //
+  // Flagged per assignment when ALL of:
+  //   • a caregiver is linked (an empty slot has nobody to email),
+  //   • that caregiver HAS an email on file — see the exclusion note below,
+  //   • the shift starts within LINK_WINDOW_HOURS or has already started,
+  //   • no live timesheet_link row exists for it, and
+  //   • no timecard was submitted for (staff, facility, date) — hours captured
+  //     another way (an admin_manual card) are not a payroll gap.
+  //
+  // WHAT THIS FLAG IS FOR — and what it deliberately leaves to other rules. Every
+  // row under "No link issued" must be one a human can clear by sending a link.
+  // Both exclusions above exist because the alternative is a flag people learn to
+  // ignore, which is worse than no flag:
+  //   • TIMECARD ALREADY SUBMITTED — nothing is outstanding. The hours are in.
+  //     This also matches the issuer, which skips such a shift as
+  //     `already_submitted` (issue-timesheet-links, any card status), so flagging
+  //     it would point at a send that cannot happen.
+  //   • NO EMAIL ON FILE — a link can never be issued; the issuer skips these as
+  //     `no_email`. That is a different problem with a different fix (put an email
+  //     on the directory record), and NO EMAIL above ALREADY flags every one of
+  //     that caregiver's visible cells. Those shifts do not disappear from the
+  //     board — they surface under the heading that owns them.
+  //
+  // Opt-in, exactly like NO PAY RATE: with timesheetLinks null the rule is skipped
+  // entirely rather than flagging every shift on a board that never loaded links.
+  if (timesheetLinks) {
+    for (const a of staffed) {
+      if (linkIsLive(timesheetLinks[a.id])) continue;
+      if (timecardKeys && timecardKeys.has(`${a.staff_id}|${a.facility_id}|${a.service_date}`)) continue;
+      // No email → the issuer can only skip it (no_email). NO EMAIL owns this
+      // shift; claiming a link was not "issued" would be asking for a send the
+      // system cannot make. A caregiver missing from the directory map entirely
+      // reads as no-email here AND above, so they stay visible under NO EMAIL.
+      if (!hasEmail(staffById[a.staff_id])) continue;
+      const h = hoursUntilInstant(a.shift_start, nowMs);
+      if (h === null || h >= LINK_WINDOW_HOURS) continue; // still ahead of the run
+      const ck = cellKey(a.facility_id, a.service_date);
+      const started = h < 0;
+      const message = started
+        ? 'No link issued — this shift has already started and the caregiver can’t submit their hours'
+        : 'No link issued — the automatic run has passed for this shift';
+      addCell(ck, { type: 'no_link_issued', severity: 'payroll', staffId: a.staff_id, message });
+      markStaff(a.staff_id, 'no_link_issued');
+      issues.push({
+        key: `no_link_issued|${a.id}`,
+        type: 'no_link_issued',
+        severity: 'payroll',
+        // The board paints its per-chip marker off this, so the chip and the
+        // tiles/panel/filter all read the same detection result.
+        assignmentId: a.id,
+        staffId: a.staff_id,
+        facilityId: a.facility_id,
+        serviceDate: a.service_date,
+        cells: [ck],
+        jumpCell: ck,
+        title: staffName(a.staff_id),
+        detail: `${fmtDate(a.service_date)} · ${facName(a.facility_id)} · no link issued`,
+      });
+    }
+  }
+
+  // ── NON-STANDARD HOURS (coverage risk) ────────────────────────────────────
+  // One issue per assignment row whose hours are not the standard live-in day
+  // (07:00 → 06:59 next day, Pacific). This is DELIBERATELY separate from a short
+  // or uncovered shift: an 11:00 start and a 07:00–09:00 two-hour cover are both
+  // flagged. Splits and rows missing an instant are skipped by evaluateShiftHours.
+  // Every row is checked (linked OR unlinked) so an off-standard spreadsheet name
+  // surfaces too; the cell entry carries the labels the grid/dialog render.
+  for (const a of inRangeRows) {
+    const nh = evaluateShiftHours(a);
+    if (!nh) continue;
+    const ck = cellKey(a.facility_id, a.service_date);
+    const message = `Non-standard hours: ${nh.timesLabel} (standard 7:00 AM–6:59 AM next day)${nh.coverageGap ? ` — ${nh.coverageGap}` : ''}`;
+    addCell(ck, { type: 'non_standard_hours', severity: 'nonstandard', staffId: a.staff_id || null, message, hours: nh });
+    if (a.staff_id) markStaff(a.staff_id, 'non_standard_hours');
+    const who = (a.staff_id && staffById[a.staff_id]?.name) || a.source_name || 'Shift';
+    issues.push({
+      key: `non_standard_hours|${a.id}`,
+      type: 'non_standard_hours',
+      severity: 'nonstandard',
+      staffId: a.staff_id || null,
+      facilityId: a.facility_id,
+      serviceDate: a.service_date,
+      cells: [ck],
+      jumpCell: ck,
+      title: who,
+      detail: `${fmtDate(a.service_date)} · ${facName(a.facility_id)} · ${nh.timesLabel}`,
+    });
+  }
+
+  // ── UNCOVERED SHIFT (coverage) ────────────────────────────────────────────
+  // Active 'main' home with no assignment on a visible day.
+  let uncoveredCount = 0;
+  for (const h of homes) {
+    for (const iso of dayISOs) {
+      const ck = cellKey(h.id, iso);
+      if (coveredCells.has(ck)) continue;
+      uncoveredCount++;
+      addCell(ck, { type: 'uncovered', severity: 'coverage', staffId: null, message: 'No caregiver scheduled' });
+      issues.push({
+        key: `uncovered|${ck}`,
+        type: 'uncovered',
+        severity: 'coverage',
+        facilityId: h.id,
+        serviceDate: iso,
+        cells: [ck],
+        jumpCell: ck,
+        title: `H${h.home_number} ${h.name}`,
+        detail: `Uncovered · ${fmtDate(iso)}`,
+      });
+    }
+  }
+
+  // ── LONG STRETCH (advisory) ───────────────────────────────────────────────
+  // Longest run of consecutive scheduled days within the range ≥ 14. One issue
+  // per staff; flags all of that person's cells.
+  for (const [staffId, dset] of datesByStaff) {
+    const sorted = Array.from(dset).sort();
+    let best = 1;
+    let bestStart = sorted[0];
+    let bestEnd = sorted[0];
+    let run = 1;
+    let curStart = sorted[0];
+    for (let i = 1; i < sorted.length; i++) {
+      if (dayGap(sorted[i - 1], sorted[i]) === 1) {
+        run++;
+      } else {
+        run = 1;
+        curStart = sorted[i];
+      }
+      if (run > best) {
+        best = run;
+        bestStart = curStart;
+        bestEnd = sorted[i];
+      }
+    }
+    if (best < 14) continue;
+    const cells = cellsByStaff.get(staffId) || [];
+    cells.forEach((ck) => addCell(ck, { type: 'long_stretch', severity: 'advisory', staffId, message: `${best} consecutive days scheduled without a day off` }));
+    markStaff(staffId, 'long_stretch');
+    issues.push({
+      key: `long_stretch|${staffId}`,
+      type: 'long_stretch',
+      severity: 'advisory',
+      staffId,
+      cells,
+      jumpCell: cells[0],
+      title: staffName(staffId),
+      detail: `${best} consecutive days without a day off (${fmtDate(bestStart)}–${fmtDate(bestEnd)})`,
+    });
+  }
+
+  // ── Summary tiles ─────────────────────────────────────────────────────────
+  const totalHomeDays = homes.length * dayISOs.length;
+  const coveredHomeDays = totalHomeDays - uncoveredCount;
+  // Coverage % must never round UP into 100 — this metric exists to surface
+  // gaps, so 404/406 (99.5%) has to read 99%, not a falsely-reassuring 100%.
+  // 100% only when every home-day is covered; 0% only when none are. Between
+  // those, floor (never round) and clamp to 1..99 so a single uncovered day
+  // can't read 100% and a single covered day can't read 0%. null → render "—".
+  let coveragePct;
+  if (!totalHomeDays) {
+    coveragePct = null;
+  } else if (coveredHomeDays >= totalHomeDays) {
+    coveragePct = 100;
+  } else if (coveredHomeDays <= 0) {
+    coveragePct = 0;
+  } else {
+    coveragePct = Math.min(99, Math.max(1, Math.floor((coveredHomeDays / totalHomeDays) * 100)));
+  }
+  // "Issues" tile = every problem EXCEPT uncovered coverage gaps (which have
+  // their own tile) and split shifts (which are intentional, not problems).
+  const issuesCount = issues.filter((i) => i.type !== 'uncovered' && i.type !== 'split_shift').length;
+  const splitCount = issues.filter((i) => i.type === 'split_shift').length;
+
+  const scheduledIds = new Set(datesByStaff.keys());
+  const availableStaff = activeStaff.filter((s) => !scheduledIds.has(s.id));
+
+  return {
+    issues,
+    cellIssues,
+    staffIssueTypes,
+    availableStaffIds: availableStaff.map((s) => s.id),
+    summary: {
+      coveragePct,
+      coveredHomeDays,
+      totalHomeDays,
+      uncoveredCount,
+      issuesCount,
+      splitCount,
+      availableCount: availableStaff.length,
+    },
+  };
+}
+
+// Winning (lowest-rank) severity among a cell's issue entries, or null.
+export function topSeverity(entries) {
+  if (!entries || !entries.length) return null;
+  let best = null;
+  for (const e of entries) {
+    const rank = SEVERITY[e.severity]?.rank ?? 99;
+    if (best === null || rank < best.rank) best = { severity: e.severity, rank };
+  }
+  return best ? best.severity : null;
+}
+
+// Sort comparator for the Needs-attention panel: severity first, then the
+// stable per-type order, then the human title.
+export function issueSort(a, b) {
+  const sa = SEVERITY[a.severity]?.rank ?? 99;
+  const sb = SEVERITY[b.severity]?.rank ?? 99;
+  if (sa !== sb) return sa - sb;
+  const oa = ISSUE_TYPES[a.type]?.order ?? 99;
+  const ob = ISSUE_TYPES[b.type]?.order ?? 99;
+  if (oa !== ob) return oa - ob;
+  return String(a.title).localeCompare(String(b.title));
+}

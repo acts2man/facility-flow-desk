@@ -12,6 +12,7 @@ import FacilityDetail from '@/pages/FacilityDetail';
 import RoomDetail from '@/pages/RoomDetail';
 import Residents from '@/pages/Residents';
 import ResidentDetail from '@/pages/ResidentDetail';
+import ResidentFaceSheet from '@/pages/ResidentFaceSheet';
 import ResidentsOnHold from '@/pages/ResidentsOnHold';
 import MobileResidents from '@/pages/MobileResidents';
 import MobileResidentDetail from '@/pages/MobileResidentDetail';
@@ -23,23 +24,32 @@ import PendingActivations from '@/pages/PendingActivations';
 import IntakeQueue from '@/pages/IntakeQueue';
 import LeadDetail from '@/pages/LeadDetail';
 import ActivationWizard from '@/pages/ActivationWizard';
+import ReactivationWizard from '@/pages/ReactivationWizard';
 import BackfillPlans from '@/pages/BackfillPlans';
 import BackfillPlanDetail from '@/pages/BackfillPlanDetail';
 import Revenue from '@/pages/Revenue';
 import Staff from '@/pages/Staff';
 import StaffDetail from '@/pages/StaffDetail';
-// SchedulerV7 is the SSC Care Scheduler (v7) shell. The previous shift-table
-// UI is preserved unrouted at '@/pages/SchedulingLegacy' as a fallback.
-import Scheduling from '@/pages/SchedulerV7';
+// Scheduling is the redesigned coverage/payout tab (pay-period grid, cell
+// actions, breaks, payout preview). The prior SSC Care Scheduler (v7) board is
+// preserved at '/scheduling/board'; the older shift-table UI remains unrouted
+// at '@/pages/SchedulingLegacy'.
+import Scheduling from '@/pages/Scheduling';
+import SchedulerV7 from '@/pages/SchedulerV7';
 import TimeLogs from '@/pages/TimeLogs';
+import Timesheets from '@/pages/Timesheets';
 import TimecardApproval from '@/pages/TimecardApproval';
 import TimeOff from '@/pages/TimeOff';
 import PTOBalances from '@/pages/PTOBalances';
 import ContractorPortal from '@/pages/ContractorPortal';
 import TrainingDashboard from '@/pages/TrainingDashboard';
 import AttendanceExceptions from '@/pages/AttendanceExceptions';
+import AttendanceAlerts from '@/pages/AttendanceAlerts';
+import StaffDataHealth from '@/pages/StaffDataHealth';
 import PayrollDashboard from '@/pages/PayrollDashboard';
 import ContractorDisbursementExport from '@/pages/ContractorDisbursementExport';
+import PayoutPreview from '@/pages/PayoutPreview';
+import Contractors from '@/pages/Contractors';
 import AdminUsers from '@/pages/AdminUsers';
 import UserManagement from '@/pages/UserManagement';
 import ExpenseCategoryManagement from '@/pages/ExpenseCategoryManagement';
@@ -158,6 +168,7 @@ import CRMDocumentation from '@/pages/CRMDocumentation';
 import ImpersonationAudit from '@/pages/ImpersonationAudit';
 import PCPOverrideReport from '@/pages/PCPOverrideReport';
 import AlertCenter from '@/pages/AlertCenter';
+import Tasks from '@/pages/Tasks';
 import ResendWebhookDebug from '@/pages/ResendWebhookDebug';
 import InboundEmailDiagnostics from '@/pages/InboundEmailDiagnostics';
 import EmailOperationsSetup from '@/pages/EmailOperationsSetup';
@@ -172,6 +183,9 @@ import PurgeTestResident from '@/pages/PurgeTestResident';
 import ExportDownload from '@/pages/ExportDownload';
 import IntercompanyTransfers from '@/pages/IntercompanyTransfers';
 import MastercareOutstandingReport from '@/pages/MastercareOutstandingReport';
+import PniOutstandingReport from '@/pages/PniOutstandingReport';
+import CashNotDepositedReport from '@/pages/CashNotDepositedReport';
+import CustomRatesReport from '@/pages/CustomRatesReport';
 import AuditLog from '@/pages/AuditLog';
 import VacancyTracker from '@/pages/VacancyTracker';
 import Support from '@/pages/Support';
@@ -304,6 +318,7 @@ export default function AuthenticatedRoutes() {
           element={<ResponsiveContainer mobileView={<MobileHome />} desktopView={<Dashboard />} />}
         />
         <Route path="/alerts" element={<AlertCenter />} />
+        <Route path="/tasks" element={<Tasks />} />
         <Route path="/team-hub" element={<TeamHub />} />
         <Route path="/team-hub/article/:slug" element={<TeamHubArticle />} />
         <Route path="/account/security" element={<AccountSecurity />} />
@@ -326,6 +341,10 @@ export default function AuthenticatedRoutes() {
           path="/residents/:id"
           element={<ResponsiveContainer mobileView={<MobileResidentDetail />} desktopView={<ResidentDetail />} />}
         />
+        {/* Printable face sheet. Same single layout on mobile and desktop (it is
+            a document, not a screen), and gated by the same role check as the
+            resident profile — see ROLE_NAV_ACCESS in src/lib/permissions.js. */}
+        <Route path="/residents/:residentId/face-sheet" element={<ResidentFaceSheet />} />
         <Route path="/assignments" element={<Assignments />} />
         <Route path="/residents-on-hold" element={<ResidentsOnHold />} />
         <Route path="/roster" element={<Roster />} />
@@ -342,21 +361,28 @@ export default function AuthenticatedRoutes() {
           element={<ResponsiveContainer mobileView={<MobileLeadDetail />} desktopView={<LeadDetail />} />}
         />
         <Route path="/activation/:residentId" element={<ActivationWizard />} />
+        <Route path="/reactivate/:residentId" element={<ReactivationWizard />} />
         <Route path="/backfill/:id" element={<BackfillPlanDetail />} />
         <Route path="/revenue" element={<Revenue />} />
         <Route path="/staff" element={<Staff />} />
         <Route path="/staff/:id" element={<StaffDetail />} />
         <Route path="/staff-import" element={<StaffImport />} />
         <Route path="/scheduling" element={<Scheduling />} />
+        <Route path="/scheduling/board" element={<SchedulerV7 />} />
         <Route path="/timelogs" element={<TimeLogs />} />
+        <Route path="/timesheets" element={<Timesheets />} />
         <Route path="/timecard-approval" element={<TimecardApproval />} />
         <Route path="/time-off" element={<TimeOff />} />
         <Route path="/pto-balances" element={<PTOBalances />} />
         <Route path="/contractor-portal" element={<ContractorPortal />} />
         <Route path="/training-dashboard" element={<TrainingDashboard />} />
         <Route path="/attendance-exceptions" element={<AttendanceExceptions />} />
+        <Route path="/attendance-alerts" element={<AttendanceAlerts />} />
+        <Route path="/staff-data-health" element={<StaffDataHealth />} />
         <Route path="/payroll-dashboard" element={<PayrollDashboard />} />
         <Route path="/contractor-disbursement-export" element={<ContractorDisbursementExport />} />
+        <Route path="/payout-preview" element={<PayoutPreview />} />
+        <Route path="/contractors" element={<Contractors />} />
         <Route path="/AdminUsers" element={<AdminUsers />} />
         <Route path="/user-management" element={<UserManagement />} />
         <Route path="/RolesPermissions" element={<RolesPermissions />} />
@@ -478,6 +504,9 @@ export default function AuthenticatedRoutes() {
         <Route path="/export-download" element={<ExportDownload />} />
         <Route path="/intercompany-transfers" element={<IntercompanyTransfers />} />
         <Route path="/mastercare-outstanding" element={<MastercareOutstandingReport />} />
+        <Route path="/reports/pni-outstanding" element={<PniOutstandingReport />} />
+        <Route path="/cash-not-deposited" element={<CashNotDepositedReport />} />
+        <Route path="/custom-rates" element={<CustomRatesReport />} />
         <Route path="/audit-log" element={<AuditLog />} />
         <Route path="/support" element={<Support />} />
         <Route path="/support/:ticketId" element={<Support />} />

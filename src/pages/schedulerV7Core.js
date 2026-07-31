@@ -7,15 +7,22 @@
 // with a live Supabase-backed `api`; tests can call it with a mock `api`.
 // Every rule the script relies on stays scoped under .ssc-sched-v7.
 // ============================================================================
+// One shared, pure rule for non-standard hours (a pure function — no React /
+// Supabase — so it doesn't violate this module's framework-agnostic contract).
+// Both boards use the SAME definition of "off-standard" instead of duplicating it.
+import { evaluateShiftHours } from '@/lib/schedulingIssues';
 // Exact markup from ssc-scheduler-v7.html (visible <body>, minus the <script>),
 // plus one added floating panel (#editpop) for the name editor.
 export const SHELL_HTML = `
 <div class="app">
   <div class="bar">
-    <div class="brand"><div class="mark">SSC</div><div><h1>Care Scheduler</h1><div class="s">facility-flow-desk · scheduling module</div></div></div>
+    <div class="brand"></div>
     <div class="controls">
-      <div class="seg" id="seg"><button data-v="day">Day</button><button data-v="week" class="on">Week</button><button data-v="month">Month</button></div>
-      <div class="nb" id="theme" title="Light / dark">◐</div>
+      <div class="controls-top">
+        <div class="seg" id="seg"><button data-v="day">Day</button><button data-v="week" class="on">Week</button><button data-v="month">Month</button></div>
+        <div class="nb" id="theme" title="Light / dark">◐</div>
+      </div>
+      <div class="payperiod muted" id="payperiod">Pay period: —</div>
     </div>
   </div>
 
@@ -94,17 +101,29 @@ export function initScheduler(root, api) {
   // ── live data (rebuilt per week) ──
   var STAFF = [], STAFF_BY_ID = {}, FACS_BY_ID = {}, RANGE = { min: null, max: null };
   var HOMES = [], HOMES_BY_N = {};
+  var LLCLABELS = {}, PAYPERIODS = [];
+  // facility id -> the LLC's own caregiver-facing name for the document
+  // ("Activity Log", "Time Log", ...). Caregivers are 1099 contractors, so the
+  // word "timesheet" must never appear in copy shown here; "Timesheet" is only
+  // rendered when that LLC's doc_noun is literally that (or is unset).
+  var DOCNOUNS = {};
   var DIR = [], DIRMAP = {}, NAMEINFO = {}, FAC = [], DAYS = [], A = {}, POOL = [], META = {};
   var CARDMETA = {}, SLOTUSED = {}, AID_META = {}; // per-cell card meta, used slots, and id→row for undo
   var TODAY = 0, todayCol = -1;
   var realToday = new Date();
   var weekStart = saturdayOf(realToday);
-  var loadSeq = 0, llcReady = false;
+  var loadSeq = 0, llcReady = false, copyBusy = false;
   var MAX_SLOTS = 4; // UNIQUE(facility_id, service_date, slot) → at most 4 per cell
 
   function ensure(n) { if (!META[n]) META[n] = { notes: [], off: null }; return META[n]; }
   function dirStatus(n) { return DIRMAP[n] ? DIRMAP[n].st : 'unknown'; }
+  // DO NOT REHIRE: true when the chip's name resolves to a linked staff member
+  // flagged do_not_rehire. Existing shifts are never auto-removed — this only
+  // paints them red so a human can pull them by hand.
+  function dirDnr(n) { var e = DIRMAP[n]; if (!e || !e.staff_id) return false; var s = STAFF_BY_ID[e.staff_id]; return !!(s && s.dnr); }
   function fac(n) { return FAC.filter(function (f) { return f.n == n; })[0]; }
+  // Friendly LLC label (display name) for a stripped code; never shows the bare id.
+  function llcLabel(code) { return LLCLABELS[code] || ('LLC-' + code); }
   function dayIndex(iso) { for (var i = 0; i < DAYS.length; i++) if (DAYS[i].iso === iso) return i; return -1; }
   function nextFreeSlot(home, day) { var used = (SLOTUSED[home] && SLOTUSED[home][day]) || {}; for (var s = 1; s <= MAX_SLOTS; s++) if (!used[s]) return s; return 0; }
 
@@ -124,8 +143,39 @@ export function initScheduler(root, api) {
   function toast(msg, undoFn, kind) { var el = document.createElement('div'); el.className = 'toast'; var ic = kind === 'warn' ? '<span class="tic" style="background:var(--gap-bg);color:var(--gap)">⚠</span>' : '<span class="tic" style="background:var(--ok-bg);color:var(--ok)">✓</span>'; el.innerHTML = ic + '<span>' + msg + '</span>' + (undoFn ? '<span class="undo">Undo</span>' : ''); toasts.appendChild(el); if (undoFn) el.querySelector('.undo').onclick = function () { undoFn(); el.remove(); render(); }; setTimeout(function () { el.style.opacity = '0'; el.style.transition = '.3s'; setTimeout(function () { el.remove(); }, 320); }, 5400); }
   function snapshot() { var s = { a: {}, off: {} }; FAC.forEach(function (f) { s.a[f.n] = A[f.n].map(function (x) { return x.slice(); }); }); Object.keys(META).forEach(function (n) { s.off[n] = META[n].off; }); return s; }
   function restore(s) { FAC.forEach(function (f) { if (s.a[f.n]) A[f.n] = s.a[f.n].map(function (x) { return x.slice(); }); }); Object.keys(s.off).forEach(function (n) { ensure(n).off = s.off[n]; }); }
-  function assign(home, d, name, silent) { var snap = snapshot(); A[home][d].push(name); render(); if (!silent) { var c = isClash(name, d); toast(esc(String(name).split(' ')[0]) + ' → Home ' + home + ' · ' + DAYS[d].d + (c ? ' — now double-booked' : ''), function () { restore(snap); }, c ? 'warn' : 'ok'); } }
-  function moveStaff(fh, fd, th, td, name) { if (fh === th && fd === td) return; var snap = snapshot(); var a = A[fh][fd], i = a.indexOf(name); if (i >= 0) a.splice(i, 1); A[th][td].push(name); render(); toast(esc(String(name).split(' ')[0]) + ' moved · H' + fh + ' → H' + th, function () { restore(snap); }); }
+  // NOTE: assign/moveStaff persist to Supabase via api.createAssignment /
+  // api.removeAssignment and then reload the week. Drop targets that fail
+  // idempotency (already-taken slot, off-day, no free slot) short-circuit
+  // with a toast — no local mutation.
+  function staffIdFor(name) {
+    var ni = NAMEINFO[name]; if (ni && ni.staff_id) return ni.staff_id;
+    for (var i = 0; i < STAFF.length; i++) if (STAFF[i].name === name) return STAFF[i].id;
+    return null;
+  }
+  function assign(home, d, name) {
+    var slot = nextFreeSlot(home, d);
+    if (!slot) { toast('All ' + MAX_SLOTS + ' slots filled for Home ' + home + ' · ' + DAYS[d].d, null, 'warn'); return; }
+    var f = HOMES_BY_N[home]; if (!f) { toast('Unknown home', null, 'warn'); return; }
+    toast(esc(String(name).split(' ')[0]) + ' → Home ' + home + ' · ' + DAYS[d].d + '…');
+    api.createAssignment({ facility_id: f.id, service_date: DAYS[d].iso, slot: slot, staff_id: staffIdFor(name), source_name: name })
+      .then(function (created) { if (disposed) return; loadWeek(weekStart, function () { var c = isClash(name, d); toast(esc(String(name).split(' ')[0]) + ' → Home ' + home + ' · ' + DAYS[d].d + (c ? ' — now double-booked' : ''), null, c ? 'warn' : 'ok'); promptLinkIfNeeded(created, home, d); }); })
+      .catch(function (e) { toast('Could not add — ' + esc((e && e.message) || e), null, 'warn'); });
+  }
+  function moveStaff(fh, fd, th, td, name, fromAid) {
+    if (fh === th && fd === td) return;
+    var slot = nextFreeSlot(th, td);
+    if (!slot) { toast('All ' + MAX_SLOTS + ' slots filled for Home ' + th + ' · ' + DAYS[td].d, null, 'warn'); return; }
+    var f = HOMES_BY_N[th]; if (!f) { toast('Unknown home', null, 'warn'); return; }
+    var meta = fromAid ? AID_META[fromAid] : null;
+    toast(esc(String(name).split(' ')[0]) + ' moving · H' + fh + ' → H' + th + '…');
+    var doCreate = function () {
+      return api.createAssignment({ facility_id: f.id, service_date: DAYS[td].iso, slot: slot, staff_id: staffIdFor(name), source_name: name });
+    };
+    var undo = meta ? function () { api.createAssignment(meta).then(function () { if (!disposed) loadWeek(weekStart); }); } : null;
+    var chain = fromAid ? api.removeAssignment(fromAid).then(doCreate) : doCreate();
+    chain.then(function () { if (disposed) return; loadWeek(weekStart, function () { toast(esc(String(name).split(' ')[0]) + ' moved · H' + fh + ' → H' + th, undo); }); })
+      .catch(function (e) { toast('Could not move — ' + esc((e && e.message) || e), null, 'warn'); loadWeek(weekStart); });
+  }
 
   // ── filters ──
   var query = '', issuesOnly = false, llcFilter = '';
@@ -133,12 +183,58 @@ export function initScheduler(root, api) {
   sel.onchange = function () { llcFilter = sel.value; render(); };
   byId('q').addEventListener('input', function () { query = this.value.trim().toLowerCase(); render(); });
   byId('fissues').onclick = function () { issuesOnly = !issuesOnly; this.classList.toggle('on', issuesOnly); render(); };
-  function homeVisible(f, scope) { if (llcFilter && f.llc !== llcFilter) return false; if (query) { var hit = ('' + f.n) === query || f.name.toLowerCase().indexOf(query) >= 0; if (!hit) { for (var i = 0; i < scope.length; i++) if (A[f.n][scope[i]].some(function (n) { return String(n).toLowerCase().indexOf(query) >= 0; })) hit = true; } if (!hit) return false; } if (issuesOnly) { var bad = false; scope.forEach(function (d) { if (A[f.n][d].length < f.slots) bad = true; A[f.n][d].forEach(function (n) { if (isClash(n, d) || dirStatus(n) === 'inactive') bad = true; }); }); if (!bad) return false; } return true; }
+  function homeVisible(f, scope) { if (llcFilter && f.llc !== llcFilter) return false; if (query) { var hit = ('' + f.n) === query || f.name.toLowerCase().indexOf(query) >= 0; if (!hit) { for (var i = 0; i < scope.length; i++) if (A[f.n][scope[i]].some(function (n) { return String(n).toLowerCase().indexOf(query) >= 0; })) hit = true; } if (!hit) return false; } if (issuesOnly) { var bad = false; scope.forEach(function (d) { if (A[f.n][d].length < f.slots) bad = true; A[f.n][d].forEach(function (n) { if (isClash(n, d) || dirStatus(n) === 'inactive') bad = true; }); (CARDMETA[f.n] && CARDMETA[f.n][d] ? CARDMETA[f.n][d] : []).forEach(function (cm) { if (cm.ns) bad = true; }); }); if (!bad) return false; } return true; }
 
-  // Copy last week → in-memory carry-forward of staffing into open slots this
-  // week (a local convenience; drag/copy/publish do not persist in this PR).
-  byId('copyweek').onclick = function () { var snap = snapshot(); var filled = 0; FAC.forEach(function (f) { for (var d = 0; d < 7; d++) { while (A[f.n][d].length < f.slots) { var cand = null; for (var pd = d - 1; pd >= 0 && !cand; pd--) { for (var k = 0; k < A[f.n][pd].length; k++) { var nm = A[f.n][pd][k]; if (A[f.n][d].indexOf(nm) < 0) { cand = nm; break; } } } if (cand) { A[f.n][d].push(cand); filled++; } else break; } } }); render(); toast(filled ? ('Carried staffing forward — ' + filled + ' open slot' + (filled > 1 ? 's' : '') + ' filled') : 'No open slots to fill', filled ? function () { restore(snap); } : null); };
-  byId('publish').onclick = function () { var ws = weekStats(); toast('Schedule published · week of ' + weekRangeLabel() + ' — ' + ws.filled + ' shifts pushed to timecards' + (ws.open ? (' · ' + ws.open + ' still open') : ''), null, ws.open ? 'warn' : 'ok'); };
+  // Copy last week → hands the whole operation to api.copyWeek, which carries
+  // each source row's real shift times forward +7 days, skips anything already
+  // scheduled for the same caregiver+home+date (idempotent — a refresh or a
+  // second click can't double-insert), and never slot-hops around the UNIQUE
+  // constraint. The control is disabled while the request is in flight.
+  var copyBtn = byId('copyweek');
+  function setCopyBusy(b) { copyBusy = b; copyBtn.classList.toggle('busy', b); copyBtn.style.pointerEvents = b ? 'none' : ''; copyBtn.style.opacity = b ? '0.55' : ''; }
+  copyBtn.onclick = function () {
+    if (copyBusy) return; // in-flight guard — ignore repeat clicks
+    if (!api.copyWeek) { toast('Copy not available', null, 'warn'); return; }
+    var prevStart = addDays(weekStart, -7), prevEnd = addDays(weekStart, -1);
+    var tgtStart = weekStart, tgtEnd = addDays(weekStart, 6);
+    setCopyBusy(true);
+    toast('Copying last week…');
+    api.copyWeek(ymd(prevStart), ymd(prevEnd), ymd(tgtStart), ymd(tgtEnd)).then(function (res) {
+      setCopyBusy(false);
+      if (disposed) return;
+      var copied = res.copied || 0, skipped = res.skipped || 0, created = res.createdIds || [];
+      loadWeek(weekStart, function () {
+        var msg = copied + ' shift' + (copied === 1 ? '' : 's') + ' copied' + (skipped ? ', ' + skipped + ' skipped (already scheduled)' : '');
+        toast(msg,
+          created.length ? function () {
+            Promise.all(created.map(function (id) { return api.removeAssignment(id).catch(function () {}); }))
+              .then(function () { if (!disposed) loadWeek(weekStart); });
+          } : null,
+          copied ? 'ok' : 'warn');
+      });
+    }).catch(function (e) {
+      setCopyBusy(false);
+      toast('Could not copy last week — ' + esc((e && e.message) || e), null, 'warn');
+      if (!disposed) loadWeek(weekStart);
+    });
+  };
+  // Publish → flip every schedule_assignment in the current week from
+  // status='scheduled' to status='published'. Idempotent (re-publishing an
+  // already-published week reports 0 newly published).
+  byId('publish').onclick = function () {
+    var startISO = DAYS[0] && DAYS[0].iso, endISO = DAYS[6] && DAYS[6].iso;
+    if (!startISO || !endISO) { toast('Week not loaded yet', null, 'warn'); return; }
+    if (!api.publishWeek) { toast('Publish not available', null, 'warn'); return; }
+    toast('Publishing week of ' + esc(weekRangeLabel()) + '…');
+    api.publishWeek(startISO, endISO).then(function (res) {
+      if (disposed) return;
+      if (!res.total) { toast('Nothing to publish — no shifts on this week', null, 'warn'); return; }
+      var msg = res.published
+        ? 'Published ' + res.published + ' shift' + (res.published === 1 ? '' : 's') + (res.alreadyPublished ? ' · ' + res.alreadyPublished + ' already published' : '')
+        : 'Week already published (' + res.alreadyPublished + ' shift' + (res.alreadyPublished === 1 ? '' : 's') + ')';
+      toast(msg, null, 'ok');
+    }).catch(function (e) { toast('Publish failed — ' + esc((e && e.message) || e), null, 'warn'); });
+  };
 
   /* ===== NOTIFY (counts real reachability of linked active staff) ===== */
   var modal = byId('modal'), notifyChan = 'both';
@@ -161,7 +257,45 @@ export function initScheduler(root, api) {
         '<div class="mactions"><button class="mbtn cancel" id="ncancel">Cancel</button><button class="mbtn send" id="nsend">Send now</button></div>';
       modal.querySelectorAll('.chan').forEach(function (el) { el.onclick = function () { notifyChan = el.getAttribute('data-c'); draw(); }; });
       byId('ncancel').onclick = closeModal;
-      byId('nsend').onclick = function () { var r2 = reach(); var sent = (notifyChan === 'email') ? r2.email : (notifyChan === 'text') ? r2.text : (r2.email + r2.text); closeModal(); toast('Schedules sent to ' + names.length + ' caregivers · ' + (notifyChan === 'both' ? (r2.email + ' email + ' + r2.text + ' text') : sent + ' ' + notifyChan) + (r2.none ? (' · ' + r2.none + ' skipped (no contact)') : ''), null, r2.none ? 'warn' : 'ok'); };
+      // Send via crmSendMessage (Pingram SMS + Resend email). One request per
+      // caregiver per channel; failures counted and surfaced in the toast.
+      byId('nsend').onclick = function () {
+        closeModal();
+        if (!api.sendScheduleNotification) { toast('Notify not available', null, 'warn'); return; }
+        var label = weekRangeLabel();
+        var wanted = notifyChan; // 'text' | 'email' | 'both'
+        var jobs = [];
+        names.forEach(function (n) {
+          var d = DIRMAP[n]; if (!d) return;
+          var first = String(n).trim().split(/\s+/)[0] || n;
+          // Per-caregiver shift lines for the week.
+          var lines = [];
+          for (var di = 0; di < 7; di++) {
+            var homes = [];
+            FAC.forEach(function (f) { if (A[f.n][di].indexOf(n) >= 0) homes.push('Home ' + f.n); });
+            if (homes.length) lines.push('• ' + DAYS[di].d + ' ' + DAYS[di].dt + ': ' + homes.join(', '));
+          }
+          if (!lines.length) return;
+          var body = 'Hi ' + first + ' — here is your schedule for the week of ' + label + '.\n\n' + lines.join('\n') + '\n\nReply CONFIRM to acknowledge. Questions? Call the office.\n— Sacramento Senior Care';
+          var subject = 'Your schedule · week of ' + label;
+          if ((wanted === 'text' || wanted === 'both') && d.ph) jobs.push({ channel: 'text', to_phone: d.ph, subject: subject, body: body, name: n });
+          if ((wanted === 'email' || wanted === 'both') && d.em) jobs.push({ channel: 'email', to_email: d.em, subject: subject, body: body, name: n });
+        });
+        if (!jobs.length) { toast('No reachable caregivers on the selected channel', null, 'warn'); return; }
+        toast('Sending ' + jobs.length + ' notification' + (jobs.length === 1 ? '' : 's') + '…');
+        var ok = 0, err = 0, i = 0;
+        function step() {
+          if (i >= jobs.length) {
+            toast('Notify sent · ' + ok + ' ok' + (err ? ' · ' + err + ' failed' : ''), null, err ? 'warn' : 'ok');
+            return;
+          }
+          var j = jobs[i++];
+          api.sendScheduleNotification({ channel: j.channel, to_email: j.to_email, to_phone: j.to_phone, subject: j.subject, body: j.body })
+            .then(function () { ok++; step(); })
+            .catch(function () { err++; step(); });
+        }
+        step();
+      };
     }
     draw(); modal.classList.add('on'); byId('scrim').classList.add('on');
   }
@@ -171,14 +305,54 @@ export function initScheduler(root, api) {
   function closePop() { pop.style.display = 'none'; }
   __on('click', function (e) { if (!pop.contains(e.target) && !e.target.closest('.slot') && !e.target.closest('.dslot')) closePop(); });
 
+  /* ===== SAME-DAY LINK PROMPT ===== */
+  // Links are staged by a scheduled run for shifts starting ~15 hours out, so a
+  // caregiver added to the board after that run has passed for their shift never
+  // receives one — no email, no portal page, no signed timecard, and nothing on
+  // screen saying so. Whenever a new assignment lands inside that window we ask
+  // to issue it now. The noun is always the LLC's own (llc_sender.doc_noun).
+  function promptLinkIfNeeded(createdRow, home, day) {
+    if (!createdRow || !createdRow.staff_id) return; // an empty slot has nobody to email
+    if (!api.isInsideLinkWindow(createdRow.shift_start)) return; // the run will still reach it
+    var noun = DOCNOUNS[createdRow.facility_id] || 'Timesheet';
+    var st = STAFF_BY_ID[createdRow.staff_id];
+    var full = (st && st.name) || createdRow.source_name || '';
+    var firstName = (st && st.first) || (full ? String(full).trim().split(/\s+/)[0] : '') || 'This caregiver';
+    var f = HOMES_BY_N[home];
+    var homeLabel = f ? ('Home ' + home + ' · ' + f.name) : '';
+    var whenLabel = day != null && DAYS[day] ? (DAYS[day].d + ' ' + DAYS[day].dt) : '';
+
+    modal.innerHTML = '<div class="mh"><div class="mi" style="background:var(--gap-bg);color:var(--gap)">✉</div><div><h2>Send ' + esc(noun) + ' link now?</h2><p>' + esc(firstName) + ' is scheduled within the next 15 hours, so the automatic link run has already passed for this shift. They will not receive a ' + esc(noun) + ' link unless one is sent now.</p></div></div>'
+      + '<div class="att" style="margin-bottom:12px"><div class="ic g">⚠</div><div class="b"><div class="t">' + esc(full || firstName) + '</div><div class="d">' + esc(homeLabel) + (homeLabel && whenLabel ? ' · ' : '') + esc(whenLabel) + '</div></div></div>'
+      + '<div class="mactions"><button class="mbtn cancel" id="lnkskip">Skip</button><button class="mbtn send" id="lnksend">Send now</button></div>';
+    byId('lnkskip').onclick = closeModal; // left unsent — the shift simply has no link
+    byId('lnksend').onclick = function () {
+      closeModal();
+      toast('Sending ' + esc(noun) + ' link…');
+      api.sendLinkNow(createdRow.id).then(function (res) {
+        if (disposed) return;
+        if (res && (res.sent || 0) >= 1) { toast(esc(noun) + ' link sent to ' + esc(firstName), null, 'ok'); return; }
+        var why = (res && (res.reason || (res.results && res.results[0] && res.results[0].skipped))) || null;
+        toast(esc(api.linkSkipMessage(why, noun)), null, 'warn');
+      }).catch(function (e) {
+        if (disposed) return;
+        toast('Could not send the ' + esc(noun) + ' link — ' + esc((e && e.message) || e), null, 'warn');
+      });
+    };
+    modal.classList.add('on'); byId('scrim').classList.add('on');
+  }
+
   /* ===== ASSIGNMENT WRITES (create / remove) ===== */
   function doAdd(home, day, slot, staffId, sourceName) {
     editpop.style.display = 'none';
     var f = HOMES_BY_N[home]; if (!f) { toast('Unknown home', null, 'warn'); return; }
     toast('Adding “' + esc(shortSN(sourceName)) + '”…');
-    api.createAssignment({ facility_id: f.id, service_date: DAYS[day].iso, slot: slot, staff_id: staffId || null, source_name: sourceName }).then(function () {
+    api.createAssignment({ facility_id: f.id, service_date: DAYS[day].iso, slot: slot, staff_id: staffId || null, source_name: sourceName }).then(function (created) {
       if (disposed) return;
-      loadWeek(weekStart, function () { toast('Added “' + esc(shortSN(sourceName)) + '” → Home ' + home + ' · ' + DAYS[day].d, null, 'ok'); });
+      loadWeek(weekStart, function () {
+        toast('Added “' + esc(shortSN(sourceName)) + '” → Home ' + home + ' · ' + DAYS[day].d, null, 'ok');
+        promptLinkIfNeeded(created, home, day);
+      });
     }).catch(function (e) { toast('Could not add — ' + esc((e && e.message) || e), null, 'warn'); });
   }
   function doRemove(aid) {
@@ -189,13 +363,39 @@ export function initScheduler(root, api) {
       loadWeek(weekStart, function () { toast('Shift removed', meta ? function () { api.createAssignment(meta).then(function () { if (!disposed) loadWeek(weekStart); }); } : null); });
     }).catch(function (e) { toast('Could not remove — ' + esc((e && e.message) || e), null, 'warn'); });
   }
+  // Show a caregiver's break windows (from the ☕ chip button) without touching
+  // the shift. This is the ONLY thing the break button does — it never selects,
+  // opens, moves, or removes anything.
+  function showBrk(el) {
+    var br = el.getAttribute('data-br') || '';
+    var manual = el.getAttribute('data-bm') === '1';
+    toast((manual ? 'Breaks (manual): ' : 'Breaks: ') + esc(br), null, 'ok');
+  }
+  // Removing a shift is destructive and effectively un-undoable once the toast
+  // clears, so the × button opens a confirmation naming the caregiver, home, and
+  // date before anything is deleted. A single stray click can no longer drop a
+  // scheduled shift.
+  function confirmRemove(aid) {
+    var meta = AID_META[aid] || {};
+    var f = meta.facility_id ? FACS_BY_ID[meta.facility_id] : null;
+    var who = (meta.staff_id && STAFF_BY_ID[meta.staff_id] && STAFF_BY_ID[meta.staff_id].name) || meta.source_name || 'This caregiver';
+    var homeLabel = f ? ('Home ' + f.home_number + ' · ' + f.name) : '';
+    var whenLabel = '';
+    if (meta.service_date) { var dt = parseISO(meta.service_date); whenLabel = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][dt.getDay()] + ' ' + MO_S[dt.getMonth()] + ' ' + dt.getDate() + ', ' + dt.getFullYear(); }
+    modal.innerHTML = '<div class="mh"><div class="mi" style="background:var(--clash-bg);color:var(--clash)">🗑</div><div><h2>Remove this shift?</h2><p>This permanently removes the scheduled shift. It cannot be undone once the confirmation toast clears.</p></div></div>' +
+      '<div class="att" style="margin-bottom:12px"><div class="ic c">⚠</div><div class="b"><div class="t">' + esc(who) + '</div><div class="d">' + esc(homeLabel) + (homeLabel && whenLabel ? ' · ' : '') + esc(whenLabel) + '</div></div></div>' +
+      '<div class="mactions"><button class="mbtn cancel" id="rmcancel">Cancel</button><button class="mbtn send" id="rmok" style="background:var(--clash);border-color:var(--clash)">Remove shift</button></div>';
+    byId('rmcancel').onclick = closeModal;
+    byId('rmok').onclick = function () { closeModal(); doRemove(aid); };
+    modal.classList.add('on'); byId('scrim').classList.add('on');
+  }
   // Open the staff picker to ADD a caregiver into an open cell (or a free-text
   // off-directory name). Reuses the #427 editor UI (#editpop / .sug list).
   function openAdd(home, day, evt) {
     evt.stopPropagation();
     var free = nextFreeSlot(home, day);
     if (!free) { toast('All ' + MAX_SLOTS + ' slots filled for Home ' + home + ' · ' + DAYS[day].d, null, 'warn'); return; }
-    var sorted = STAFF.slice().sort(function (a, b) { var ai = a.st === 'active' ? 0 : 1, bi = b.st === 'active' ? 0 : 1; if (ai !== bi) return ai - bi; return a.name.localeCompare(b.name); });
+    var sorted = STAFF.filter(function (s) { return !s.dnr; }).sort(function (a, b) { var ai = a.st === 'active' ? 0 : 1, bi = b.st === 'active' ? 0 : 1; if (ai !== bi) return ai - bi; return a.name.localeCompare(b.name); }); // DO NOT REHIRE staff are excluded from the picker entirely.
     editpop.innerHTML = '<h4>Add caregiver · Home ' + home + ' · ' + DAYS[day].d + ' ' + DAYS[day].dt + '</h4><div class="editcur">Fills <b>slot ' + free + ' of ' + MAX_SLOTS + '</b>. Pick a staff member, or type an off-directory name.</div><input class="editsearch" id="editsearch" placeholder="Search staff, or type a name…"><div class="editlist" id="editlist"></div>';
     function drawList(f) {
       f = (f || '').trim(); var fl = f.toLowerCase();
@@ -217,7 +417,7 @@ export function initScheduler(root, api) {
     var si = byId('editsearch'); if (si) si.focus();
   }
 
-  byId('addcg').onclick = function (e) { e.stopPropagation(); var inSched = {}; scheduledNames().forEach(function (n) { inSched[n] = 1; }); var cand = STAFF.filter(function (s) { return s.st === 'active' && POOL.indexOf(s.name) < 0 && !inSched[s.name]; }); var html = '<h4>Add active staff to pool</h4>'; if (!cand.length) html += '<div class="empty">All active staff already on the board</div>'; cand.slice(0, 8).forEach(function (s) { html += '<div class="sug" data-add="' + esc(s.name) + '">' + avatar(s.name, 28) + '<div><div>' + esc(s.name) + '</div><div class="sub">' + esc(s.role || 'Staff') + (s.ph ? ' · ' + esc(s.ph) : ' · no phone') + '</div></div><span class="why">Add</span></div>'; }); pop.innerHTML = html; pop.style.display = 'block'; var r = e.target.getBoundingClientRect(), top = r.bottom + 8, left = Math.min(r.left, window.innerWidth - 286); if (top + 320 > window.innerHeight - 10) top = Math.max(10, r.top - 320); pop.style.top = top + 'px'; pop.style.left = left + 'px'; pop.querySelectorAll('[data-add]').forEach(function (el) { el.onclick = function (ev) { ev.stopPropagation(); POOL.push(el.getAttribute('data-add')); closePop(); render(); toast(esc(el.getAttribute('data-add').split(' ')[0]) + ' added to pool'); }; }); };
+  byId('addcg').style.display = 'none'; byId('addcg').onclick = function (e) { e.stopPropagation(); var inSched = {}; scheduledNames().forEach(function (n) { inSched[n] = 1; }); var cand = STAFF.filter(function (s) { return s.st === 'active' && !s.dnr && POOL.indexOf(s.name) < 0 && !inSched[s.name]; }); var html = '<h4>Add active staff to pool</h4>'; if (!cand.length) html += '<div class="empty">All active staff already on the board</div>'; cand.slice(0, 8).forEach(function (s) { html += '<div class="sug" data-add="' + esc(s.name) + '">' + avatar(s.name, 28) + '<div><div>' + esc(s.name) + '</div><div class="sub">' + esc(s.role || 'Staff') + (s.ph ? ' · ' + esc(s.ph) : ' · no phone') + '</div></div><span class="why">Add</span></div>'; }); pop.innerHTML = html; pop.style.display = 'block'; var r = e.target.getBoundingClientRect(), top = r.bottom + 8, left = Math.min(r.left, window.innerWidth - 286); if (top + 320 > window.innerHeight - 10) top = Math.max(10, r.top - 320); pop.style.top = top + 'px'; pop.style.left = left + 'px'; pop.querySelectorAll('[data-add]').forEach(function (el) { el.onclick = function (ev) { ev.stopPropagation(); POOL.push(el.getAttribute('data-add')); closePop(); render(); toast(esc(el.getAttribute('data-add').split(' ')[0]) + ' added to pool'); }; }); };
 
   /* ===== NAME EDITOR (per-shift correction + switchboard relink) ===== */
   var editpop = byId('editpop');
@@ -226,7 +426,7 @@ export function initScheduler(root, api) {
   // "change just this shift" scope); scope 'all' re-points every occurrence.
   function openEdit(sourceName, aid, evt) {
     var cur = (NAMEINFO[sourceName] && NAMEINFO[sourceName].staff_id) || null;
-    var sorted = STAFF.slice().sort(function (a, b) { var ai = a.st === 'active' ? 0 : 1, bi = b.st === 'active' ? 0 : 1; if (ai !== bi) return ai - bi; return a.name.localeCompare(b.name); });
+    var sorted = STAFF.filter(function (s) { return !s.dnr; }).sort(function (a, b) { var ai = a.st === 'active' ? 0 : 1, bi = b.st === 'active' ? 0 : 1; if (ai !== bi) return ai - bi; return a.name.localeCompare(b.name); }); // DO NOT REHIRE staff are excluded from the picker entirely.
     var scope = aid ? 'shift' : 'all';
     editpop.innerHTML = '<h4>Change caregiver</h4>' +
       (aid ? '<div class="editscope" id="editscope"><button data-scope="shift" class="on">Change just this shift</button><button data-scope="all">Re-link every “' + esc(shortSN(sourceName)) + '”</button></div>' : '') +
@@ -297,16 +497,16 @@ export function initScheduler(root, api) {
   scrim.onclick = function () { closeDrawer(); closeModal(); };
   function fmtOff(o) { if (!o) return ''; if (o.scope === 'today') return 'Off ' + DAYS[o.anchor].d + ' only' + (o.reason ? ' · ' + o.reason : ''); if (o.scope === 'week') return 'Off this week' + (o.reason ? ' · ' + o.reason : ''); if (o.scope === 'range') return 'Off ' + o.days.map(function (d) { return DAYS[d].d; }).join(', ') + (o.reason ? ' · ' + o.reason : ''); if (o.scope === 'indef') return 'Off indefinitely' + (o.reason ? ' · ' + o.reason : ''); if (o.scope === 'perm') return 'Deactivated' + (o.reason ? ' · ' + o.reason : ''); return ''; }
   var offDraft = { scope: null, reason: null };
-  function openEmp(n) { ensure(n); var m = META[n], dir = DIRMAP[n], st = dirStatus(n); var linked = dir && dir.linked; var homes = personHomes(n), days = personDays(n), hrs = personHours(n), ot = hrs > 40; var clashDays = []; for (var d = 0; d < 7; d++) if (isClash(n, d)) clashDays.push(DAYS[d].d); offDraft = { scope: null, reason: null }; var h = '<div class="dclose" id="dx">✕</div>'; var sp = linked ? (st === 'active' ? '<span class="pill on">Active</span>' : '<span class="pill out">Inactive in directory</span>') : '<span class="pill off">Not linked</span>'; if (m.off) sp += ' <span class="pill off">' + esc(fmtOff(m.off)) + '</span>'; h += '<div class="dhero">' + avatar(n, 58) + '<div><div class="dname">' + esc(n) + '</div><div class="drole">' + (dir && dir.role ? esc(dir.role) : (linked ? 'Staff' : 'Unlinked spreadsheet name')) + ' ' + sp + '</div></div></div>'; if (!linked) h += '<div class="att" style="margin-bottom:12px"><div class="ic g">✎</div><div class="b"><div class="t">Not linked to a staff record</div><div class="d">Use the ✎ on a card to link this spreadsheet name to the directory.</div></div></div>'; else if (st !== 'active') h += '<div class="att" style="margin-bottom:12px"><div class="ic c">⚠</div><div class="b"><div class="t">Scheduled but inactive</div><div class="d">Marked inactive in the CRM — confirm status or remove.</div></div></div>'; h += '<div class="contact"><a class="crowc' + (dir && dir.ph ? '' : ' missing') + '"' + (dir && dir.ph ? ' href="tel:' + esc((dir.ph || '').replace(/[^0-9+]/g, '')) + '"' : '') + '><span class="ci">☎</span><span class="cv"><span class="ck">Cell phone</span><b>' + (dir && dir.ph ? esc(dir.ph) : 'Not on file') + '</b></span></a><a class="crowc' + (dir && dir.em ? '' : ' missing') + '"' + (dir && dir.em ? ' href="mailto:' + esc(dir.em) + '"' : '') + '><span class="ci">✉</span><span class="cv"><span class="ck">Email</span><b>' + (dir && dir.em ? esc(dir.em) : 'Not on file') + '</b></span></a></div>'; h += '<div class="dstats"><div class="dstat"><div class="v" style="' + (ot ? 'color:var(--gap)' : '') + '">' + hrs + 'h</div><div class="k">This period</div></div><div class="dstat"><div class="v">' + days + '</div><div class="k">Days on</div></div><div class="dstat"><div class="v" style="' + (clashDays.length ? 'color:var(--clash)' : '') + '">' + homes.length + '</div><div class="k">Homes</div></div></div>'; if (ot) h += '<div class="att"><div class="ic g">⏱</div><div class="b"><div class="t">Approaching overtime</div><div class="d">' + hrs + 'h — over 40h</div></div></div>'; if (clashDays.length) h += '<div class="att"><div class="ic c">⚠</div><div class="b"><div class="t">Double-booked</div><div class="d">' + clashDays.join(', ') + '</div></div></div>'; h += '<div class="dsec">Scheduled at</div><div class="homelist">' + (homes.length ? homes.map(function (hn) { return '<div class="hpill"><span class="mini">' + hn + '</span>' + esc(fac(hn).name) + '</div>'; }).join('') : '<div class="empty" style="padding:4px">Not scheduled this week</div>') + '</div>'; h += '<div class="dsec">Mark off / block time</div>'; if (m.off) h += '<div class="att"><div class="ic g">◷</div><div class="b"><div class="t">Currently: ' + esc(fmtOff(m.off)) + '</div><div class="d">Removed from suggestions</div></div><span class="go" id="clearoff">Clear</span></div>'; h += '<div class="offpanel"><div class="offopts">'; var opts = [['today', 'Today only', DAYS[TODAY].d + ' ' + DAYS[TODAY].dt], ['week', 'This week', 'All 7 days'], ['range', 'Selected days', 'Pick specific days'], ['indef', 'Indefinite', 'Until marked back'], ['perm', 'Permanent', 'Deactivate in directory']]; opts.forEach(function (o) { h += '<div class="offopt" data-scope="' + o[0] + '"><span class="r"></span><div><div>' + o[1] + '</div><div class="sub">' + o[2] + '</div></div></div>'; }); h += '</div><div id="rangepick" style="display:none;margin-bottom:10px"><div class="hint" style="margin:0 0 6px">Tap days:</div><div class="reasonrow" id="dayrow"></div></div><div class="hint" style="margin:0 0 6px">Reason:</div><div class="reasonrow" id="reasonrow"></div><button class="dbtn danger" id="applyoff">Apply time-off</button></div>'; h += '<div class="dsec">Notes</div>'; h += m.notes.length ? m.notes.map(function (nt) { return '<div class="note">' + esc(nt.t) + '<div class="meta">' + esc(nt.by) + ' · ' + esc(nt.d) + '</div></div>'; }).join('') : '<div class="empty" style="padding:4px 4px 8px">No notes yet</div>'; h += '<textarea class="notebox" id="newnote" placeholder="Add a note…"></textarea><button class="dbtn" id="addnote">Add note</button>'; drawer.innerHTML = h; drawer.classList.add('on'); scrim.classList.add('on'); byId('dx').onclick = closeDrawer; var clr = byId('clearoff'); if (clr) clr.onclick = function () { m.off = null; openEmp(n); render(); toast(esc(String(n).split(' ')[0]) + ' time-off cleared'); }; var reasons = ['Sick', 'PTO', 'No-show', 'Personal', 'Suspended']; var rr = byId('reasonrow'); reasons.forEach(function (rz) { var b = document.createElement('div'); b.className = 'reason'; b.textContent = rz; b.onclick = function () { offDraft.reason = rz;[].forEach.call(rr.children, function (c) { c.classList.toggle('sel', c.textContent === rz); }); }; rr.appendChild(b); }); var dr = byId('dayrow'); DAYS.forEach(function (dy, i) { var b = document.createElement('div'); b.className = 'reason'; b.textContent = dy.d; b.dataset.d = i; b.onclick = function () { b.classList.toggle('sel'); }; dr.appendChild(b); }); drawer.querySelectorAll('.offopt').forEach(function (el) { el.onclick = function () { offDraft.scope = el.getAttribute('data-scope'); drawer.querySelectorAll('.offopt').forEach(function (x) { x.classList.toggle('sel', x === el); }); byId('rangepick').style.display = (offDraft.scope === 'range') ? 'block' : 'none'; }; }); byId('applyoff').onclick = function () { if (!offDraft.scope) { toast('Pick a duration first', null, 'warn'); return; } var snap = snapshot(); var o = { scope: offDraft.scope, reason: offDraft.reason, anchor: TODAY }; if (offDraft.scope === 'range') { o.days = [].slice.call(dr.children).filter(function (c) { return c.classList.contains('sel'); }).map(function (c) { return +c.dataset.d; }); if (!o.days.length) { toast('Select at least one day', null, 'warn'); return; } } m.off = o; var pulled = []; FAC.forEach(function (f) { for (var d = 0; d < 7; d++) { if (offOnDay(n, d)) { var i = A[f.n][d].indexOf(n); if (i >= 0) { A[f.n][d].splice(i, 1); pulled.push(1); } } } }); closeDrawer(); render(); toast(esc(String(n).split(' ')[0]) + ' — ' + fmtOff(o) + (pulled.length ? (' · pulled from ' + pulled.length + ' shift' + (pulled.length > 1 ? 's' : '')) : ''), function () { restore(snap); }, 'warn'); }; byId('addnote').onclick = function () { var v = byId('newnote').value.trim(); if (v) { m.notes.unshift({ t: v, by: 'You', d: MO_S[realToday.getMonth()] + ' ' + realToday.getDate() }); openEmp(n); } }; }
-  function openHome(hn) { var f = fac(hn); if (!f) return; if (!f.notes) f.notes = []; var scope = (view === 'day') ? [dayView] : [0, 1, 2, 3, 4, 5, 6]; var staff = {}; scope.forEach(function (d) { A[hn][d].forEach(function (n) { staff[n] = (staff[n] || 0) + 1; }); }); var gaps = []; scope.forEach(function (d) { if (A[hn][d].length < f.slots) gaps.push(DAYS[d].d); }); var census = Math.round(f.cap * 0.85); var h = '<div class="dclose" id="dx">✕</div>'; h += '<div class="dhero"><div class="node" style="width:58px;height:58px"><div class="core" style="inset:0;font-size:20px">' + hn + '</div></div><div><div class="dname">' + esc(f.name) + '</div><div class="drole">LLC-' + f.llc + ' · ' + f.cap + ' beds · needs ' + f.slots + '/day</div></div></div>'; h += '<div class="dstats"><div class="dstat"><div class="v">' + census + '/' + f.cap + '</div><div class="k">Census</div></div><div class="dstat"><div class="v" style="' + (gaps.length ? 'color:var(--gap)' : '') + '">' + gaps.length + '</div><div class="k">Open days</div></div><div class="dstat"><div class="v">' + Object.keys(staff).length + '</div><div class="k">Staff</div></div></div>'; if (gaps.length) h += '<div class="att"><div class="ic g">+</div><div class="b"><div class="t">Needs coverage</div><div class="d">' + gaps.join(', ') + '</div></div></div>'; h += '<div class="dsec">Staff this week</div><div class="homelist">' + (Object.keys(staff).length ? Object.keys(staff).map(function (n) { return '<div class="hpill">' + avatar(n, 22) + esc(n) + '<span style="color:var(--ink-3);font-size:10px">' + staff[n] + 'd</span></div>'; }).join('') : '<div class="empty" style="padding:4px">No one scheduled</div>') + '</div>'; h += '<div class="dsec">Home notes</div>'; h += f.notes.length ? f.notes.map(function (nt) { return '<div class="note">' + esc(nt.t) + '<div class="meta">' + esc(nt.by) + ' · ' + esc(nt.d) + '</div></div>'; }).join('') : '<div class="empty" style="padding:4px 4px 8px">No notes yet</div>'; h += '<textarea class="notebox" id="hnote" placeholder="Add a note about Home ' + hn + '…"></textarea><button class="dbtn" id="addhnote">Add note</button>'; drawer.innerHTML = h; drawer.classList.add('on'); scrim.classList.add('on'); byId('dx').onclick = closeDrawer; byId('addhnote').onclick = function () { var v = byId('hnote').value.trim(); if (v) { f.notes.unshift({ t: v, by: 'You', d: MO_S[realToday.getMonth()] + ' ' + realToday.getDate() }); openHome(hn); } }; }
-  __on('click', function (e) { var rb = e.target.closest('.rmbtn'); if (rb) { e.stopPropagation(); doRemove(rb.getAttribute('data-aid')); return; } var eb = e.target.closest('.editbtn'); if (eb) { e.stopPropagation(); openEdit(eb.getAttribute('data-edit'), eb.getAttribute('data-aid') || null, e); return; } var a = e.target.closest('.av[data-emp]'); if (a) { e.stopPropagation(); openEmp(a.getAttribute('data-emp')); return; } var c = e.target.closest('[data-empopen]'); if (c) { openEmp(c.getAttribute('data-empopen')); return; } var nd = e.target.closest('.node[data-home]'); if (nd) { openHome(+nd.getAttribute('data-home')); return; } });
+  function openEmp(n) { ensure(n); var m = META[n], dir = DIRMAP[n], st = dirStatus(n); var linked = dir && dir.linked; var homes = personHomes(n), days = personDays(n), hrs = personHours(n), ot = hrs > 40; var clashDays = []; for (var d = 0; d < 7; d++) if (isClash(n, d)) clashDays.push(DAYS[d].d); offDraft = { scope: null, reason: null }; var h = '<div class="dclose" id="dx">✕</div>'; var sp = linked ? (st === 'active' ? '<span class="pill on">Active</span>' : '<span class="pill out">Inactive in directory</span>') : '<span class="pill off">Not linked</span>'; if (m.off) sp += ' <span class="pill off">' + esc(fmtOff(m.off)) + '</span>'; h += '<div class="dhero">' + avatar(n, 58) + '<div><div class="dname">' + esc(n) + '</div><div class="drole">' + (dir && dir.role ? esc(dir.role) : (linked ? 'Staff' : 'Unlinked spreadsheet name')) + ' ' + sp + '</div></div></div>'; if (!linked) h += '<div class="att" style="margin-bottom:12px"><div class="ic g">✎</div><div class="b"><div class="t">Not linked to a staff record</div><div class="d">Use the ✎ on a card to link this spreadsheet name to the directory.</div></div></div>'; else if (st !== 'active') h += '<div class="att" style="margin-bottom:12px"><div class="ic c">⚠</div><div class="b"><div class="t">Scheduled but inactive</div><div class="d">Marked inactive in the CRM — confirm status or remove.</div></div></div>'; h += '<div class="contact"><a class="crowc' + (dir && dir.ph ? '' : ' missing') + '"' + (dir && dir.ph ? ' href="tel:' + esc((dir.ph || '').replace(/[^0-9+]/g, '')) + '"' : '') + '><span class="ci">☎</span><span class="cv"><span class="ck">Cell phone</span><b>' + (dir && dir.ph ? esc(dir.ph) : 'Not on file') + '</b></span></a><a class="crowc' + (dir && dir.em ? '' : ' missing') + '"' + (dir && dir.em ? ' href="mailto:' + esc(dir.em) + '"' : '') + '><span class="ci">✉</span><span class="cv"><span class="ck">Email</span><b>' + (dir && dir.em ? esc(dir.em) : 'Not on file') + '</b></span></a></div>'; h += '<div class="dstats"><div class="dstat"><div class="v" style="' + (ot ? 'color:var(--gap)' : '') + '">' + hrs + 'h</div><div class="k">This period</div></div><div class="dstat"><div class="v">' + days + '</div><div class="k">Days on</div></div><div class="dstat"><div class="v" style="' + (clashDays.length ? 'color:var(--clash)' : '') + '">' + homes.length + '</div><div class="k">Homes</div></div></div>'; if (ot) h += '<div class="att"><div class="ic g">⏱</div><div class="b"><div class="t">Approaching overtime</div><div class="d">' + hrs + 'h — over 40h</div></div></div>'; if (clashDays.length) h += '<div class="att"><div class="ic c">⚠</div><div class="b"><div class="t">Double-booked</div><div class="d">' + clashDays.join(', ') + '</div></div></div>'; h += '<div class="dsec">Scheduled at</div><div class="homelist">' + (homes.length ? homes.map(function (hn) { return '<div class="hpill"><span class="mini">' + hn + '</span>' + esc(fac(hn).name) + '</div>'; }).join('') : '<div class="empty" style="padding:4px">Not scheduled this week</div>') + '</div>'; h += '<div class="dsec">Mark off / block time</div>'; if (m.off) h += '<div class="att"><div class="ic g">◷</div><div class="b"><div class="t">Currently: ' + esc(fmtOff(m.off)) + '</div><div class="d">Removed from suggestions</div></div><span class="go" id="clearoff">Clear</span></div>'; h += '<div class="offpanel"><div class="offopts">'; var opts = [['today', 'Today only', DAYS[TODAY].d + ' ' + DAYS[TODAY].dt], ['week', 'This week', 'All 7 days'], ['range', 'Selected days', 'Pick specific days'], ['indef', 'Indefinite', 'Until marked back'], ['perm', 'Permanent', 'Deactivate in directory']]; opts.forEach(function (o) { h += '<div class="offopt" data-scope="' + o[0] + '"><span class="r"></span><div><div>' + o[1] + '</div><div class="sub">' + o[2] + '</div></div></div>'; }); h += '</div><div id="rangepick" style="display:none;margin-bottom:10px"><div class="hint" style="margin:0 0 6px">Tap days:</div><div class="reasonrow" id="dayrow"></div></div><div class="hint" style="margin:0 0 6px">Reason:</div><div class="reasonrow" id="reasonrow"></div><button class="dbtn danger" id="applyoff">Apply time-off</button></div>'; h += '<div class="dsec">Notes</div>'; h += m.notes.length ? m.notes.map(function (nt) { return '<div class="note">' + esc(nt.t) + '<div class="meta">' + esc(nt.by) + ' · ' + esc(nt.d) + '</div></div>'; }).join('') : '<div class="empty" style="padding:4px 4px 8px">No notes yet</div>'; h += '<textarea class="notebox" id="newnote" placeholder="Add a note…"></textarea><button class="dbtn" id="addnote">Add note</button>'; drawer.innerHTML = h; drawer.classList.add('on'); scrim.classList.add('on'); byId('dx').onclick = closeDrawer; var clr = byId('clearoff'); if (clr) clr.onclick = function () { var sid = DIRMAP[n] && DIRMAP[n].staff_id; if (!sid) { m.off = null; openEmp(n); render(); toast(esc(String(n).split(' ')[0]) + ' time-off cleared (local only — unlinked name)', null, 'warn'); return; } toast('Clearing time-off…'); api.clearTimeOffInRange(sid, DAYS[0].iso, DAYS[6].iso).then(function () { if (disposed) return; closeDrawer(); loadWeek(weekStart, function () { toast(esc(String(n).split(' ')[0]) + ' time-off cleared', null, 'ok'); }); }).catch(function (e) { toast('Could not clear time-off — ' + esc((e && e.message) || e), null, 'warn'); }); }; var reasons = ['Sick', 'PTO', 'No-show', 'Personal', 'Suspended']; var rr = byId('reasonrow'); reasons.forEach(function (rz) { var b = document.createElement('div'); b.className = 'reason'; b.textContent = rz; b.onclick = function () { offDraft.reason = rz;[].forEach.call(rr.children, function (c) { c.classList.toggle('sel', c.textContent === rz); }); }; rr.appendChild(b); }); var dr = byId('dayrow'); DAYS.forEach(function (dy, i) { var b = document.createElement('div'); b.className = 'reason'; b.textContent = dy.d; b.dataset.d = i; b.onclick = function () { b.classList.toggle('sel'); }; dr.appendChild(b); }); drawer.querySelectorAll('.offopt').forEach(function (el) { el.onclick = function () { offDraft.scope = el.getAttribute('data-scope'); drawer.querySelectorAll('.offopt').forEach(function (x) { x.classList.toggle('sel', x === el); }); byId('rangepick').style.display = (offDraft.scope === 'range') ? 'block' : 'none'; }; }); byId('applyoff').onclick = function () { if (!offDraft.scope) { toast('Pick a duration first', null, 'warn'); return; } var sid = DIRMAP[n] && DIRMAP[n].staff_id; if (!sid) { toast('Cannot save time-off for an unlinked spreadsheet name — click ✎ on a card to link it first.', null, 'warn'); return; } var scope = offDraft.scope, reason = offDraft.reason; var starts, ends, selDays = null; if (scope === 'today') { var anchorD = (TODAY >= 0 && TODAY < 7) ? TODAY : 0; starts = DAYS[anchorD].iso; ends = starts; } else if (scope === 'week') { starts = DAYS[0].iso; ends = DAYS[6].iso; } else if (scope === 'range') { selDays = [].slice.call(dr.children).filter(function (c) { return c.classList.contains('sel'); }).map(function (c) { return +c.dataset.d; }); if (!selDays.length) { toast('Select at least one day', null, 'warn'); return; } starts = DAYS[selDays[0]].iso; ends = DAYS[selDays[selDays.length - 1]].iso; } else if (scope === 'indef' || scope === 'perm') { var anchorI = (TODAY >= 0 && TODAY < 7) ? TODAY : 0; starts = DAYS[anchorI].iso; ends = null; } else { toast('Unknown scope', null, 'warn'); return; } toast('Saving time-off…'); var writes; if (scope === 'range' && selDays && selDays.length > 1) {   writes = Promise.all(selDays.map(function (d) { return api.createTimeOff({ staff_id: sid, scope: 'range', reason: reason, starts_on: DAYS[d].iso, ends_on: DAYS[d].iso, note: null }); })); } else {   writes = api.createTimeOff({ staff_id: sid, scope: scope, reason: reason, starts_on: starts, ends_on: ends, note: null }); } writes.then(function () { if (disposed) return; closeDrawer(); loadWeek(weekStart, function () { toast(esc(String(n).split(' ')[0]) + ' — time-off saved' + (scope === 'perm' ? ' (mark inactive in staff directory to fully deactivate)' : ''), null, scope === 'perm' ? 'warn' : 'ok'); }); }).catch(function (e) { toast('Could not save time-off — ' + esc((e && e.message) || e), null, 'warn'); }); }; byId('addnote').onclick = function () { var v = byId('newnote').value.trim(); if (v) { m.notes.unshift({ t: v, by: 'You', d: MO_S[realToday.getMonth()] + ' ' + realToday.getDate() }); openEmp(n); } }; }
+  function openHome(hn) { var f = fac(hn); if (!f) return; if (!f.notes) f.notes = []; var scope = (view === 'day') ? [dayView] : [0, 1, 2, 3, 4, 5, 6]; var staff = {}; scope.forEach(function (d) { A[hn][d].forEach(function (n) { staff[n] = (staff[n] || 0) + 1; }); }); var gaps = []; scope.forEach(function (d) { if (A[hn][d].length < f.slots) gaps.push(DAYS[d].d); }); var census = Math.round(f.cap * 0.85); var h = '<div class="dclose" id="dx">✕</div>'; h += '<div class="dhero"><div class="node" style="width:58px;height:58px"><div class="core" style="inset:0;font-size:20px">' + hn + '</div></div><div><div class="dname">' + esc(f.name) + '</div><div class="drole">' + esc(llcLabel(f.llc)) + ' · ' + f.cap + ' beds · needs ' + f.slots + '/day</div></div></div>'; h += '<div class="dstats"><div class="dstat"><div class="v">' + census + '/' + f.cap + '</div><div class="k">Census</div></div><div class="dstat"><div class="v" style="' + (gaps.length ? 'color:var(--gap)' : '') + '">' + gaps.length + '</div><div class="k">Open days</div></div><div class="dstat"><div class="v">' + Object.keys(staff).length + '</div><div class="k">Staff</div></div></div>'; if (gaps.length) h += '<div class="att"><div class="ic g">+</div><div class="b"><div class="t">Needs coverage</div><div class="d">' + gaps.join(', ') + '</div></div></div>'; h += '<div class="dsec">Staff this week</div><div class="homelist">' + (Object.keys(staff).length ? Object.keys(staff).map(function (n) { return '<div class="hpill">' + avatar(n, 22) + esc(n) + '<span style="color:var(--ink-3);font-size:10px">' + staff[n] + 'd</span></div>'; }).join('') : '<div class="empty" style="padding:4px">No one scheduled</div>') + '</div>'; h += '<div class="dsec">Home notes</div>'; h += f.notes.length ? f.notes.map(function (nt) { return '<div class="note">' + esc(nt.t) + '<div class="meta">' + esc(nt.by) + ' · ' + esc(nt.d) + '</div></div>'; }).join('') : '<div class="empty" style="padding:4px 4px 8px">No notes yet</div>'; h += '<textarea class="notebox" id="hnote" placeholder="Add a note about Home ' + hn + '…"></textarea><button class="dbtn" id="addhnote">Add note</button>'; drawer.innerHTML = h; drawer.classList.add('on'); scrim.classList.add('on'); byId('dx').onclick = closeDrawer; byId('addhnote').onclick = function () { var v = byId('hnote').value.trim(); if (v) { f.notes.unshift({ t: v, by: 'You', d: MO_S[realToday.getMonth()] + ' ' + realToday.getDate() }); openHome(hn); } }; }
+  __on('click', function (e) { var bb = e.target.closest('.brkbtn'); if (bb) { e.stopPropagation(); e.preventDefault(); showBrk(bb); return; } var rb = e.target.closest('.rmbtn'); if (rb) { e.stopPropagation(); confirmRemove(rb.getAttribute('data-aid')); return; } var eb = e.target.closest('.editbtn'); if (eb) { e.stopPropagation(); openEdit(eb.getAttribute('data-edit'), eb.getAttribute('data-aid') || null, e); return; } var a = e.target.closest('.av[data-emp]'); if (a) { e.stopPropagation(); openEmp(a.getAttribute('data-emp')); return; } var c = e.target.closest('[data-empopen]'); if (c) { openEmp(c.getAttribute('data-empopen')); return; } var nd = e.target.closest('.node[data-home]'); if (nd) { openHome(+nd.getAttribute('data-home')); return; } });
 
   // ── drag & drop (verbatim from v7; in-memory) ──
   var drag = null;
-  __on('dragstart', function (e) { var t = e.target.closest('[draggable="true"]'); if (!t) return; drag = { name: t.getAttribute('data-drag'), fromH: t.getAttribute('data-fh'), fromD: t.getAttribute('data-fd') }; e.dataTransfer.effectAllowed = 'move'; });
+  __on('dragstart', function (e) { var t = e.target.closest('[draggable="true"]'); if (!t) return; drag = { name: t.getAttribute('data-drag'), fromH: t.getAttribute('data-fh'), fromD: t.getAttribute('data-fd'), fromAid: t.getAttribute('data-aid') || null }; e.dataTransfer.effectAllowed = 'move'; });
   __on('dragover', function (e) { var z = e.target.closest('.wcell,.hcard,.slot,.dslot'); if (z && drag) { e.preventDefault(); z.classList.add('dragover'); } });
   __on('dragleave', function (e) { var z = e.target.closest('.wcell,.hcard,.slot,.dslot'); if (z) z.classList.remove('dragover'); });
-  __on('drop', function (e) { var z = e.target.closest('.wcell,.hcard,.slot,.dslot'); if (!z || !drag) return; e.preventDefault(); z.classList.remove('dragover'); var th = +z.getAttribute('data-h'), td = +z.getAttribute('data-d'); if (isNaN(th) || isNaN(td)) { drag = null; return; } if (A[th][td].indexOf(drag.name) >= 0) { drag = null; return; } if (offOnDay(drag.name, td)) { toast(esc(String(drag.name).split(' ')[0]) + ' is marked off ' + DAYS[td].d, null, 'warn'); drag = null; return; } if (drag.fromH && drag.fromH !== 'pool') moveStaff(+drag.fromH, +drag.fromD, th, td, drag.name); else assign(th, td, drag.name); drag = null; });
+  __on('drop', function (e) { var z = e.target.closest('.wcell,.hcard,.slot,.dslot'); if (!z || !drag) return; e.preventDefault(); z.classList.remove('dragover'); var th = +z.getAttribute('data-h'), td = +z.getAttribute('data-d'); if (isNaN(th) || isNaN(td)) { drag = null; return; } if (A[th][td].indexOf(drag.name) >= 0) { drag = null; return; } if (offOnDay(drag.name, td)) { toast(esc(String(drag.name).split(' ')[0]) + ' is marked off ' + DAYS[td].d, null, 'warn'); drag = null; return; } if (drag.fromH && drag.fromH !== 'pool') moveStaff(+drag.fromH, +drag.fromD, th, td, drag.name, drag.fromAid); else assign(th, td, drag.name); drag = null; });
 
   // ── renderers ──
   function homeNode(f, dOnly) { var scope = (dOnly !== undefined) ? [dOnly] : [0, 1, 2, 3, 4, 5, 6]; var covered = 0, bad = false; scope.forEach(function (dd) { if (A[f.n][dd].length >= f.slots) covered++; A[f.n][dd].forEach(function (n) { if (isClash(n, dd) || dirStatus(n) === 'inactive') bad = true; }); }); var pct = covered / scope.length; var color = bad ? 'var(--clash)' : (pct >= 1 ? 'var(--ok)' : 'var(--gap)'); var C = 2 * Math.PI * 19, off = C * (1 - pct); return '<div class="node" data-home="' + f.n + '"><svg width="44" height="44"><circle cx="22" cy="22" r="19" fill="none" stroke="var(--line)" stroke-width="2.5"/><circle cx="22" cy="22" r="19" fill="none" stroke="' + color + '" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="' + C + '" stroke-dashoffset="' + off + '"/></svg><div class="core">' + f.n + '</div></div>'; }
@@ -320,10 +520,10 @@ export function initScheduler(root, api) {
     if (count >= f.slots && count < MAX_SLOTS) h += '<div class="' + cls + ' addmore" data-h="' + f.n + '" data-d="' + d + '">+ add</div>';
     return h;
   }
-  function chipHTML(n, f, d, idx) { var c = isClash(n, d), inactive = dirStatus(n) === 'inactive'; var aid = esc(cardMeta(f, d, idx).id || ''); var t = '<div class="chip' + (c ? ' clash' : '') + (inactive ? ' ghost' : '') + '" draggable="true" data-drag="' + esc(n) + '" data-fh="' + f.n + '" data-fd="' + d + '" data-empopen="' + esc(n) + '">' + avatar(n, 22) + '<span class="nm" title="' + esc(n) + '">' + esc(n) + '</span><span class="editbtn" data-edit="' + esc(n) + '" data-aid="' + aid + '" title="Change caregiver">✎</span><span class="rmbtn" data-aid="' + aid + '" title="Remove shift">×</span></div>'; if (c) { var o = dayMap(d)[n].filter(function (x) { return x !== f.n; })[0]; t += '<div class="warn">⚠ also H' + o + '</div>'; } else if (inactive) { t += '<div class="warn">⚠ inactive</div>'; } return t; }
+  function chipHTML(n, f, d, idx) { var c = isClash(n, d), inactive = dirStatus(n) === 'inactive', dnr = dirDnr(n); var meta = cardMeta(f, d, idx); var aid = esc(meta.id || ''); var t = '<div class="chip' + (c ? ' clash' : '') + (inactive ? ' ghost' : '') + (dnr ? ' dnr' : '') + (meta.br ? ' has-brk' : '') + (meta.ns ? ' nshours' : '') + '" draggable="true" data-drag="' + esc(n) + '" data-fh="' + f.n + '" data-fd="' + d + '" data-aid="' + aid + '" data-empopen="' + esc(n) + '"' + (dnr ? ' title="NEEDS ATTENTION — DO NOT REHIRE. Remove this shift manually."' : '') + '>' + avatar(n, 22) + '<span class="nm" title="' + esc(n) + (meta.br ? (meta.bm ? ' · Breaks (manual): ' : ' · Breaks: ') + esc(meta.br) : '') + '">' + esc(n) + '</span>' + (meta.ns ? '<span class="nsh" title="Non-standard hours — ' + esc(meta.ns.timesLabel) + '. Standard live-in shift is 7:00 AM–6:59 AM next day." aria-label="Non-standard hours: ' + esc(meta.ns.timesLabel) + '">' + esc(meta.ns.chipLabel) + '</span>' : '') + (meta.br ? '<span class="brkbtn" role="button" tabindex="0" data-br="' + esc(meta.br) + '" data-bm="' + (meta.bm ? '1' : '') + '" title="' + (meta.bm ? 'Breaks (manual): ' : 'Breaks: ') + esc(meta.br) + '" aria-label="Show break times">☕</span>' : '') + '<span class="editbtn" data-edit="' + esc(n) + '" data-aid="' + aid + '" title="Change caregiver">✎</span><span class="rmbtn" data-aid="' + aid + '" title="Remove shift">×</span></div>'; if (dnr) { t += '<div class="warn dnr">⚠ Needs attention — Do Not Rehire</div>'; } else if (c) { var o = dayMap(d)[n].filter(function (x) { return x !== f.n; })[0]; t += '<div class="warn">⚠ also H' + o + '</div>'; } else if (inactive) { t += '<div class="warn">⚠ inactive</div>'; } else if (meta.ns) { t += '<div class="warn nsw">⚠ ' + esc(meta.ns.chipLabel) + (meta.ns.coverageGap ? ' · ' + esc(meta.ns.coverageGap) : '') + '</div>'; } return t; }
 
-  function renderWeek() { var h = '<div class="board"><div class="brow bhead"><div class="hc">Home</div>'; DAYS.forEach(function (x, i) { h += '<div class="dcol' + (i === todayCol ? ' today' : '') + '"><div class="dw">' + x.d + '</div><div class="dd">' + x.dt + '</div></div>'; }); h += '</div>'; var shown = 0; FAC.forEach(function (f) { if (!homeVisible(f, [0, 1, 2, 3, 4, 5, 6])) return; shown++; h += '<div class="brow"><div class="hcell">' + homeNode(f) + '<div><div class="hname">' + esc(f.name) + '</div><div class="hmeta"><span class="tag">LLC-' + f.llc + '</span><span class="tag">' + f.cap + ' beds</span></div></div></div>'; for (var d = 0; d < 7; d++) { h += '<div class="wcell' + (d === todayCol ? ' today' : '') + '" data-h="' + f.n + '" data-d="' + d + '">'; A[f.n][d].forEach(function (n, idx) { h += chipHTML(n, f, d, idx); }); h += addAffordances(f, d, A[f.n][d].length, 'slot'); h += '</div>'; } h += '</div>'; }); if (!shown) h += '<div class="empty" style="padding:34px">No homes match</div>'; h += '</div><div class="mleg" style="margin-top:12px"><span><i style="background:var(--panel-2);border:1px solid var(--line)"></i>Assigned</span><span><i style="background:var(--gap-bg);border:1px dashed var(--gap)"></i>Open</span><span><i style="background:var(--clash-bg);border:1px solid var(--clash)"></i>Flag</span><span style="margin-left:auto">+ add caregiver · × remove · ✎ change · click ring for home</span></div>'; byId('stage').innerHTML = h; wireSlots(); }
-  function renderDay() { var d = dayView, h = '<div class="daygrid">', shown = 0; FAC.forEach(function (f) { if (!homeVisible(f, [d])) return; shown++; var names = A[f.n][d], open = f.slots - names.length, bad = names.some(function (n) { return isClash(n, d) || dirStatus(n) === 'inactive'; }); var cls = bad ? ' cl' : '', st = bad ? 'clash' : (open > 0 ? 'gap' : 'ok'), stl = bad ? 'Check' : (open > 0 ? 'Open' : 'Covered'); h += '<div class="hcard' + cls + '" data-h="' + f.n + '" data-d="' + d + '"><div class="h">' + homeNode(f, d) + '<div><div class="hn">' + esc(f.name) + '</div><div class="hl">LLC-' + f.llc + ' · ' + f.cap + ' beds · needs ' + f.slots + '</div></div><span class="status ' + st + '">' + stl + '</span></div>'; names.forEach(function (n, idx) { var c = isClash(n, d), inactive = dirStatus(n) === 'inactive'; var aid = esc(cardMeta(f, d, idx).id || ''); h += '<div class="crow' + (c || inactive ? ' clash' : '') + '" draggable="true" data-drag="' + esc(n) + '" data-fh="' + f.n + '" data-fd="' + d + '" data-empopen="' + esc(n) + '">' + avatar(n, 28) + '<span>' + esc(n) + '</span><span class="meta">' + (inactive ? 'inactive' : '7a–7p') + '</span><span class="editbtn" data-edit="' + esc(n) + '" data-aid="' + aid + '" title="Change caregiver">✎</span><span class="rmbtn" data-aid="' + aid + '" title="Remove shift">×</span></div>'; if (c) { var o = dayMap(d)[n].filter(function (x) { return x !== f.n; })[0]; h += '<div class="warn" style="margin:-2px 0 6px 6px">⚠ also Home ' + o + '</div>'; } }); h += addAffordances(f, d, names.length, 'dslot'); var census = Math.round(f.cap * 0.85); h += '<div style="margin-top:11px;font-size:10px;color:var(--ink-3);font-weight:600">Census ' + census + '/' + f.cap + '<div class="capbar"><i style="width:' + (census / f.cap * 100) + '%"></i></div></div></div>'; }); if (!shown) h += '<div class="empty" style="padding:34px;grid-column:1/-1">No homes match</div>'; h += '</div>'; byId('stage').innerHTML = h; wireSlots(); }
+  function renderWeek() { var h = '<div class="board"><div class="brow bhead"><div class="hc">Home</div>'; DAYS.forEach(function (x, i) { h += '<div class="dcol' + (i === todayCol ? ' today' : '') + '"><div class="dw">' + x.d + '</div><div class="dd">' + x.dt + '</div></div>'; }); h += '</div>'; var shown = 0; FAC.forEach(function (f) { if (!homeVisible(f, [0, 1, 2, 3, 4, 5, 6])) return; shown++; h += '<div class="brow"><div class="hcell">' + homeNode(f) + '<div><div class="hname">' + esc(f.name) + '</div><div class="hmeta"><span class="tag">' + esc(llcLabel(f.llc)) + '</span><span class="tag">' + f.cap + ' beds</span></div></div></div>'; for (var d = 0; d < 7; d++) { h += '<div class="wcell' + (d === todayCol ? ' today' : '') + '" data-h="' + f.n + '" data-d="' + d + '">'; A[f.n][d].forEach(function (n, idx) { h += chipHTML(n, f, d, idx); }); h += addAffordances(f, d, A[f.n][d].length, 'slot'); h += '</div>'; } h += '</div>'; }); if (!shown) h += '<div class="empty" style="padding:34px">No homes match</div>'; h += '</div><div class="mleg" style="margin-top:12px"><span><i style="background:var(--panel-2);border:1px solid var(--line)"></i>Assigned</span><span><i style="background:var(--gap-bg);border:1px dashed var(--gap)"></i>Open</span><span><i style="background:var(--clash-bg);border:1px solid var(--clash)"></i>Flag</span><span style="margin-left:auto">+ add caregiver · × remove · ✎ change · click ring for home</span></div>'; byId('stage').innerHTML = h; wireSlots(); }
+  function renderDay() { var d = dayView, h = '<div class="daygrid">', shown = 0; FAC.forEach(function (f) { if (!homeVisible(f, [d])) return; shown++; var names = A[f.n][d], open = f.slots - names.length, bad = names.some(function (n) { return isClash(n, d) || dirStatus(n) === 'inactive'; }) || (CARDMETA[f.n] && CARDMETA[f.n][d] ? CARDMETA[f.n][d] : []).some(function (cm) { return !!cm.ns; }); var cls = bad ? ' cl' : '', st = bad ? 'clash' : (open > 0 ? 'gap' : 'ok'), stl = bad ? 'Check' : (open > 0 ? 'Open' : 'Covered'); h += '<div class="hcard' + cls + '" data-h="' + f.n + '" data-d="' + d + '"><div class="h">' + homeNode(f, d) + '<div><div class="hn">' + esc(f.name) + '</div><div class="hl">' + esc(llcLabel(f.llc)) + ' · ' + f.cap + ' beds · needs ' + f.slots + '</div></div><span class="status ' + st + '">' + stl + '</span></div>'; names.forEach(function (n, idx) { var c = isClash(n, d), inactive = dirStatus(n) === 'inactive'; var cm = cardMeta(f, d, idx); var aid = esc(cm.id || ''); h += '<div class="crow' + (c || inactive ? ' clash' : '') + (cm.ns ? ' nshours' : '') + '" draggable="true" data-drag="' + esc(n) + '" data-fh="' + f.n + '" data-fd="' + d + '" data-aid="' + aid + '" data-empopen="' + esc(n) + '">' + avatar(n, 28) + '<span>' + esc(n) + '</span><span class="meta' + (cm.ns ? ' nsh' : '') + '"' + (cm.ns ? ' title="Non-standard hours — ' + esc(cm.ns.timesLabel) + '. Standard is 7:00 AM–6:59 AM next day."' : '') + '>' + (inactive ? 'inactive' : (cm.ns ? esc(cm.ns.chipLabel) : '7a–7p')) + '</span>' + (cm.br ? '<span class="brkbtn" role="button" tabindex="0" data-br="' + esc(cm.br) + '" data-bm="' + (cm.bm ? '1' : '') + '" title="' + (cm.bm ? 'Breaks (manual): ' : 'Breaks: ') + esc(cm.br) + '" aria-label="Show break times">☕</span>' : '') + '<span class="editbtn" data-edit="' + esc(n) + '" data-aid="' + aid + '" title="Change caregiver">✎</span><span class="rmbtn" data-aid="' + aid + '" title="Remove shift">×</span></div>'; if (c) { var o = dayMap(d)[n].filter(function (x) { return x !== f.n; })[0]; h += '<div class="warn" style="margin:-2px 0 6px 6px">⚠ also Home ' + o + '</div>'; } }); h += addAffordances(f, d, names.length, 'dslot'); var census = Math.round(f.cap * 0.85); h += '<div style="margin-top:11px;font-size:10px;color:var(--ink-3);font-weight:600">Census ' + census + '/' + f.cap + '<div class="capbar"><i style="width:' + (census / f.cap * 100) + '%"></i></div></div></div>'; }); if (!shown) h += '<div class="empty" style="padding:34px;grid-column:1/-1">No homes match</div>'; h += '</div>'; byId('stage').innerHTML = h; wireSlots(); }
 
   // Month overview — live per-day coverage for the anchor week's month.
   var monthCache = {};
@@ -356,7 +556,7 @@ export function initScheduler(root, api) {
   }
   function wireSlots() { root.querySelectorAll('.slot,.dslot').forEach(function (el) { el.onclick = function (e) { openAdd(+el.getAttribute('data-h'), +el.getAttribute('data-d'), e); }; }); }
 
-  function renderRail() { var scope = (view === 'day') ? [dayView] : [0, 1, 2, 3, 4, 5, 6], att = '', count = 0; var seenBad = {}; scope.forEach(function (dd) { FAC.forEach(function (f) { A[f.n][dd].forEach(function (n) { if (dirStatus(n) === 'inactive' && !seenBad[n]) { seenBad[n] = 1; count++; att += '<div class="att"><div class="ic c">⚠</div><div class="b"><div class="t">' + esc(n) + ' — inactive in directory</div><div class="d">On the schedule but linked to an inactive staff record</div></div><span class="go" data-emp="' + esc(n) + '">Review</span></div>'; } }); }); }); scope.forEach(function (dd) { var m = dayMap(dd); Object.keys(m).forEach(function (n) { if (m[n].length > 1) { count++; att += '<div class="att"><div class="ic c">⚠</div><div class="b"><div class="t">' + esc(n) + ' double-booked</div><div class="d">' + DAYS[dd].d + ' ' + DAYS[dd].dt + ' · Homes ' + m[n].join(' + ') + '</div></div></div>'; } }); }); FAC.forEach(function (f) { var g = []; scope.forEach(function (dd) { if (A[f.n][dd].length < f.slots) g.push(dd); }); if (g.length) { count++; att += '<div class="att"><div class="ic g">+</div><div class="b"><div class="t">Home ' + f.n + ' · ' + esc(f.name) + '</div><div class="d">Needs coverage: ' + g.map(function (dd) { return DAYS[dd].d; }).join(', ') + '</div></div><span class="go" data-h="' + f.n + '" data-d="' + g[0] + '">Fill →</span></div>'; } }); scheduledNames().forEach(function (n) { if (personHours(n) > 40) { count++; att += '<div class="att"><div class="ic g">⏱</div><div class="b"><div class="t">' + esc(n) + ' overtime risk</div><div class="d">' + personHours(n) + 'h this period</div></div></div>'; } }); Object.keys(META).forEach(function (n) { var o = META[n].off; if (o) { count++; att += '<div class="att"><div class="ic b">◷</div><div class="b"><div class="t">' + esc(n) + ' — ' + esc(fmtOff(o)) + '</div><div class="d">Excluded from suggestions</div></div></div>'; } }); byId('attention').innerHTML = att || '<div class="empty">All homes covered, nothing flagged</div>'; byId('attcnt').textContent = count; root.querySelectorAll('.att .go').forEach(function (el) { el.onclick = function (ev) { if (el.getAttribute('data-emp')) { openEmp(el.getAttribute('data-emp')); return; } var home = +el.getAttribute('data-h'), dd = +el.getAttribute('data-d'); var s = root.querySelector('.slot[data-h="' + home + '"][data-d="' + dd + '"],.dslot[data-h="' + home + '"][data-d="' + dd + '"]'); if (s) s.click(); else openAdd(home, dd, ev); }; }); var d = (view === 'day') ? dayView : TODAY; var poolHTML = POOL.map(function (n) { var off = offOnDay(n, d); if (dayMap(d)[n]) return ''; return '<div class="pchip' + (off ? ' off' : '') + '" draggable="' + (off ? 'false' : 'true') + '" data-drag="' + esc(n) + '" data-fh="pool" data-empopen="' + esc(n) + '">' + avatar(n, 22) + esc(String(n).split(' ')[0]) + ' ' + esc((String(n).split(' ')[1] || '')) + '<span class="hrs">' + (off ? 'OFF' : personHours(n) + 'h') + '</span></div>'; }).filter(Boolean).join(''); byId('pool').innerHTML = poolHTML || '<div class="empty">Everyone scheduled or off</div>'; }
+  function renderRail() { var scope = (view === 'day') ? [dayView] : [0, 1, 2, 3, 4, 5, 6], att = '', count = 0; var seenBad = {}; scope.forEach(function (dd) { FAC.forEach(function (f) { A[f.n][dd].forEach(function (n) { if (dirStatus(n) === 'inactive' && !seenBad[n]) { seenBad[n] = 1; count++; att += '<div class="att"><div class="ic c">⚠</div><div class="b"><div class="t">' + esc(n) + ' — inactive in directory</div><div class="d">On the schedule but linked to an inactive staff record</div></div><span class="go" data-emp="' + esc(n) + '">Review</span></div>'; } }); }); }); scope.forEach(function (dd) { var m = dayMap(dd); Object.keys(m).forEach(function (n) { if (m[n].length > 1) { count++; att += '<div class="att"><div class="ic c">⚠</div><div class="b"><div class="t">' + esc(n) + ' double-booked</div><div class="d">' + DAYS[dd].d + ' ' + DAYS[dd].dt + ' · Homes ' + m[n].join(' + ') + '</div></div></div>'; } }); }); scope.forEach(function (dd) { FAC.forEach(function (f) { (CARDMETA[f.n] && CARDMETA[f.n][dd] ? CARDMETA[f.n][dd] : []).forEach(function (cm) { if (cm.ns) { count++; att += '<div class="att"><div class="ic c">⚠</div><div class="b"><div class="t">' + esc(cm.name) + ' — non-standard hours</div><div class="d">' + DAYS[dd].d + ' ' + DAYS[dd].dt + ' · H' + f.n + ' · ' + esc(cm.ns.timesLabel) + (cm.ns.coverageGap ? ' · ' + esc(cm.ns.coverageGap) : '') + '</div></div><span class="go" data-h="' + f.n + '" data-d="' + dd + '">View →</span></div>'; } }); }); }); FAC.forEach(function (f) { var g = []; scope.forEach(function (dd) { if (A[f.n][dd].length < f.slots) g.push(dd); }); if (g.length) { count++; att += '<div class="att"><div class="ic g">+</div><div class="b"><div class="t">Home ' + f.n + ' · ' + esc(f.name) + '</div><div class="d">Needs coverage: ' + g.map(function (dd) { return DAYS[dd].d; }).join(', ') + '</div></div><span class="go" data-h="' + f.n + '" data-d="' + g[0] + '">Fill →</span></div>'; } }); scheduledNames().forEach(function (n) { if (personHours(n) > 40) { count++; att += '<div class="att"><div class="ic g">⏱</div><div class="b"><div class="t">' + esc(n) + ' overtime risk</div><div class="d">' + personHours(n) + 'h this period</div></div></div>'; } }); Object.keys(META).forEach(function (n) { var o = META[n].off; if (o) { count++; att += '<div class="att"><div class="ic b">◷</div><div class="b"><div class="t">' + esc(n) + ' — ' + esc(fmtOff(o)) + '</div><div class="d">Excluded from suggestions</div></div></div>'; } }); byId('attention').innerHTML = att || '<div class="empty">All homes covered, nothing flagged</div>'; byId('attcnt').textContent = count; root.querySelectorAll('.att .go').forEach(function (el) { el.onclick = function (ev) { if (el.getAttribute('data-emp')) { openEmp(el.getAttribute('data-emp')); return; } var home = +el.getAttribute('data-h'), dd = +el.getAttribute('data-d'); var s = root.querySelector('.slot[data-h="' + home + '"][data-d="' + dd + '"],.dslot[data-h="' + home + '"][data-d="' + dd + '"]'); if (s) s.click(); else openAdd(home, dd, ev); }; }); var d = (view === 'day') ? dayView : TODAY; var poolHTML = POOL.map(function (n) { var off = offOnDay(n, d); if (dayMap(d)[n]) return ''; return '<div class="pchip' + (off ? ' off' : '') + '" draggable="' + (off ? 'false' : 'true') + '" data-drag="' + esc(n) + '" data-fh="pool" data-empopen="' + esc(n) + '">' + avatar(n, 22) + esc(String(n).split(' ')[0]) + ' ' + esc((String(n).split(' ')[1] || '')) + '<span class="hrs">' + (off ? 'OFF' : personHours(n) + 'h') + '</span></div>'; }).filter(Boolean).join(''); byId('pool').innerHTML = poolHTML || '<div class="empty">Everyone scheduled or off</div>'; }
   function renderStats() { var s = (view === 'day') ? dayStats(dayView) : weekStats(); var pct = s.need ? Math.round(s.filled / s.need * 100) : 0; byId('k-cov').textContent = pct + '%'; byId('k-ring').style.setProperty('--p', pct); byId('k-ring-n').textContent = pct; byId('k-open').textContent = s.open; byId('k-clash').textContent = s.flag; byId('k-avail').textContent = availableOn((view === 'day') ? dayView : TODAY).length; }
 
   var view = 'week', dayView = 0;
@@ -367,7 +567,51 @@ export function initScheduler(root, api) {
     else if (view === 'week') { l.textContent = weekRangeLabel(); t.innerHTML = 'Week of <span class="thin">' + weekRangeLabel() + '</span>'; }
     else { var a = addDays(weekStart, 3); l.textContent = MO_L[a.getMonth()] + ' ' + a.getFullYear(); t.innerHTML = '<span class="thin">' + MO_L[a.getMonth()] + '</span> ' + a.getFullYear(); }
   }
-  function render() { if (!DAYS.length) { return; } if (view === 'week') renderWeek(); else if (view === 'day') renderDay(); else renderMonth(); renderStats(); renderRail(); root.querySelector('.strip').style.display = 'grid'; if (view !== 'month') { byId('railpanels').style.display = 'flex'; byId('layoutgrid').style.gridTemplateColumns = '1fr 330px'; } else { byId('railpanels').style.display = 'none'; byId('layoutgrid').style.gridTemplateColumns = '1fr'; } setLabel(); }
+
+  // ── pay-period indicator ──
+  // The inclusive [start,end] service-date range currently on screen.
+  function viewedRange() {
+    if (view === 'day') return { s: DAYS[dayView].iso, e: DAYS[dayView].iso };
+    if (view === 'week') return { s: DAYS[0].iso, e: DAYS[6].iso };
+    var a = addDays(weekStart, 3), y = a.getFullYear(), m = a.getMonth();
+    return { s: ymd(new Date(y, m, 1)), e: ymd(new Date(y, m + 1, 0)) }; // full month
+  }
+  // "Jul 11-24" (same month) or "Jun 27-Jul 10" (spanning months).
+  function ppRange(startISO, endISO) {
+    var s = parseISO(startISO), e = parseISO(endISO);
+    if (s.getMonth() === e.getMonth()) return MO_S[s.getMonth()] + ' ' + s.getDate() + '-' + e.getDate();
+    return MO_S[s.getMonth()] + ' ' + s.getDate() + '-' + MO_S[e.getMonth()] + ' ' + e.getDate();
+  }
+  // lock_at rendered as its America/Los_Angeles calendar date, e.g. "Jul 25".
+  function ppClose(lockISO) {
+    try {
+      // Tolerate "YYYY-MM-DD hh:mm:ss-07" (space + minutes-less offset) as well
+      // as the canonical ISO the client returns.
+      var iso = String(lockISO).replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00');
+      var d = new Date(iso);
+      if (isNaN(d.getTime())) return null;
+      return new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', month: 'short', day: 'numeric' }).format(d);
+    } catch { return null; }
+  }
+  function renderPayPeriod() {
+    var el = byId('payperiod'); if (!el) return;
+    var r = viewedRange();
+    // Every pay period overlapping the viewed range, earliest first.
+    var hits = (PAYPERIODS || [])
+      .filter(function (p) { return p.period_start && p.period_end && p.period_start <= r.e && p.period_end >= r.s; })
+      .sort(function (a, b) { return a.period_start < b.period_start ? -1 : (a.period_start > b.period_start ? 1 : 0); });
+    if (!hits.length) { el.className = 'payperiod muted'; el.textContent = 'Pay period: not set'; return; }
+    el.className = 'payperiod';
+    if (hits.length === 1) {
+      var p = hits[0];
+      var close = p.lock_at ? ppClose(p.lock_at) : null;
+      el.textContent = 'Pay period: ' + ppRange(p.period_start, p.period_end) + (close ? ' · closes ' + close : '');
+    } else {
+      el.textContent = 'Pay periods: ' + hits.map(function (p) { return ppRange(p.period_start, p.period_end); }).join(' / ');
+    }
+  }
+
+  function render() { if (!DAYS.length) { return; } if (view === 'week') renderWeek(); else if (view === 'day') renderDay(); else renderMonth(); renderStats(); renderRail(); renderPayPeriod(); root.querySelector('.strip').style.display = 'grid'; if (view !== 'month') { byId('railpanels').style.display = 'flex'; byId('layoutgrid').style.gridTemplateColumns = '1fr 330px'; } else { byId('railpanels').style.display = 'none'; byId('layoutgrid').style.gridTemplateColumns = '1fr'; } setLabel(); }
   function setView(v) { view = v;[].forEach.call(root.querySelectorAll('#seg button'), function (b) { b.classList.toggle('on', b.getAttribute('data-v') === v); }); render(); }
   root.querySelectorAll('#seg button').forEach(function (b) { b.onclick = function () { setView(b.getAttribute('data-v')); }; });
 
@@ -382,10 +626,19 @@ export function initScheduler(root, api) {
   byId('prev').onclick = function () { go(-1); };
   byId('next').onclick = function () { go(1); };
   byId('theme').onclick = function () { var r = root; r.setAttribute('data-theme', r.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'); };
-  __on('keydown', function (e) { if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') { if (e.key === 'Escape') e.target.blur(); return; } if (e.key === '1') setView('day'); else if (e.key === '2') setView('week'); else if (e.key === '3') setView('month'); else if (e.key === '/') { e.preventDefault(); byId('q').focus(); } else if (e.key === 'Escape') { closeDrawer(); closePop(); closeModal(); editpop.style.display = 'none'; calpop.style.display = 'none'; } });
+  __on('keydown', function (e) { if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') { if (e.key === 'Escape') e.target.blur(); return; } var bb = e.target.closest && e.target.closest('.brkbtn'); if (bb && (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar')) { e.preventDefault(); e.stopPropagation(); showBrk(bb); return; } if (e.key === '1') setView('day'); else if (e.key === '2') setView('week'); else if (e.key === '3') setView('month'); else if (e.key === '/') { e.preventDefault(); byId('q').focus(); } else if (e.key === 'Escape') { closeDrawer(); closePop(); closeModal(); editpop.style.display = 'none'; calpop.style.display = 'none'; } });
 
   // ── live loaders ──
   function buildDays(ws) { DAYS = []; for (var i = 0; i < 7; i++) { var dt = addDays(ws, i); DAYS.push({ d: DOW[i], dt: (dt.getMonth() + 1) + '/' + dt.getDate(), iso: ymd(dt), dobj: dt }); } var ti = dayIndex(ymd(realToday)); todayCol = ti; TODAY = ti >= 0 ? ti : 0; }
+
+  // A stored `time` ("HH:MM:SS" | "HH:MM" | null) as compact "H:MM".
+  function fmtBrk(t) { if (!t) return ''; var p = String(t).split(':'); return (+p[0]) + ':' + p[1]; }
+  // The row's auto-staggered break windows as "7:30–8:30, 12:00–13:00, …".
+  function brkWins(r) {
+    return [[r.break_1_start, r.break_1_end], [r.break_2_start, r.break_2_end], [r.break_3_start, r.break_3_end]]
+      .map(function (p) { return (p[0] && p[1]) ? (fmtBrk(p[0]) + '–' + fmtBrk(p[1])) : null; })
+      .filter(Boolean).join(', ');
+  }
 
   function applyWeek(rows, timeOff) {
     var slotSeen = {}, byHomeDay = {}, nameInfo = {};
@@ -397,13 +650,18 @@ export function initScheduler(root, api) {
       var di = dayIndex(r.service_date); if (di < 0) return;
       if (!byHomeDay[hn]) byHomeDay[hn] = emptyDays();
       if (!SLOTUSED[hn]) SLOTUSED[hn] = emptyUsed();
-      var sn = (r.source_name == null || r.source_name === '') ? '(blank)' : r.source_name;
       var stf = r.staff_id ? STAFF_BY_ID[r.staff_id] : null;
+      var rawSN = (r.source_name == null || r.source_name === '') ? null : r.source_name;
+      // Display name: the linked staff record wins (first + last), falling back
+      // to the raw spreadsheet text ONLY when the row is unlinked. A row that is
+      // neither linked nor named renders "Unassigned" — never a bare blank.
+      var sn = stf ? (stf.name || rawSN || 'Unassigned') : (rawSN != null ? rawSN : 'Unassigned');
       var slot = r.slot || 1;
-      byHomeDay[hn][di].push({ name: sn, slot: slot, id: r.id, staff_id: r.staff_id || null, linked: !!stf });
+      byHomeDay[hn][di].push({ name: sn, slot: slot, id: r.id, staff_id: r.staff_id || null, linked: !!stf, br: brkWins(r), bm: !!r.breaks_manual, bmr: r.breaks_manual_reason || '', ns: evaluateShiftHours(r) });
       SLOTUSED[hn][di][slot] = true;
       slotSeen[hn] = Math.max(slotSeen[hn] || 1, slot);
-      if (r.id) AID_META[r.id] = { facility_id: r.facility_id, service_date: r.service_date, slot: slot, staff_id: r.staff_id || null, source_name: sn === '(blank)' ? null : sn };
+      // AID_META restores the ORIGINAL row on undo — keep the raw source_name.
+      if (r.id) AID_META[r.id] = { facility_id: r.facility_id, service_date: r.service_date, slot: slot, staff_id: r.staff_id || null, source_name: rawSN };
       if (!nameInfo[sn]) nameInfo[sn] = stf ? { staff_id: r.staff_id, ph: stf.ph, em: stf.em, st: stf.st, role: stf.role, linked: true } : { staff_id: null, ph: null, em: null, st: 'active', role: null, linked: false };
     });
     // FAC = the stable 29 homes (so empty/future weeks render a full grid),
@@ -420,7 +678,7 @@ export function initScheduler(root, api) {
     // POOL: active staff not scheduled this week (by name or by linked id)
     var schedSet = {}; FAC.forEach(function (f) { for (var d = 0; d < 7; d++) A[f.n][d].forEach(function (n) { schedSet[n] = 1; }); });
     var schedIds = {}; Object.keys(nameInfo).forEach(function (sn) { if (nameInfo[sn].staff_id) schedIds[nameInfo[sn].staff_id] = 1; });
-    POOL = STAFF.filter(function (s) { return s.st === 'active' && !schedSet[s.name] && !schedIds[s.id]; }).map(function (s) { return s.name; });
+    POOL = STAFF.filter(function (s) { return s.st === 'active' && !s.dnr && !schedSet[s.name] && !schedIds[s.id]; }).map(function (s) { return s.name; });
     // META: reset per week; map any time_off overlapping the week to off blocks
     META = {};
     (timeOff || []).forEach(function (t) {
@@ -433,7 +691,21 @@ export function initScheduler(root, api) {
     });
   }
 
-  function updateMsub() { var names = scheduledNames(); var unlinked = names.filter(function (n) { return DIRMAP[n] && DIRMAP[n].linked === false; }).length; byId('msub').innerHTML = FAC.length + ' home' + (FAC.length === 1 ? '' : 's') + ' · ' + names.length + ' caregiver' + (names.length === 1 ? '' : 's') + ' on the board · <b>' + unlinked + '</b> unlinked'; }
+  // Header counts key off staff_id, not the display label:
+  //   caregivers on the board = COUNT(DISTINCT staff_id) WHERE staff_id NOT NULL
+  //   unlinked                = COUNT(*) rows WHERE staff_id IS NULL
+  function updateMsub() {
+    var staffIds = {}, unlinked = 0;
+    FAC.forEach(function (f) {
+      for (var d = 0; d < 7; d++) {
+        (CARDMETA[f.n] && CARDMETA[f.n][d] ? CARDMETA[f.n][d] : []).forEach(function (c) {
+          if (c.staff_id) staffIds[c.staff_id] = 1; else unlinked++;
+        });
+      }
+    });
+    var caregivers = Object.keys(staffIds).length;
+    byId('msub').innerHTML = FAC.length + ' home' + (FAC.length === 1 ? '' : 's') + ' · ' + caregivers + ' caregiver' + (caregivers === 1 ? '' : 's') + ' on the board · <b>' + unlinked + '</b> unlinked';
+  }
 
   function loadWeek(ws, after) {
     weekStart = saturdayOf(ws); var wsISO = ymd(weekStart), weISO = ymd(addDays(weekStart, 6));
@@ -452,8 +724,12 @@ export function initScheduler(root, api) {
       STAFF = b.staff || []; STAFF_BY_ID = {}; STAFF.forEach(function (s) { STAFF_BY_ID[s.id] = s; });
       FACS_BY_ID = b.facById || {}; RANGE = b.range || { min: null, max: null };
       HOMES = b.homes || []; HOMES_BY_N = {}; HOMES.forEach(function (hm) { HOMES_BY_N[hm.n] = hm; });
-      // LLC filter options from the canonical homes (stable across weeks).
-      if (!llcReady) { var llcs = {}; HOMES.forEach(function (hm) { if (hm.llc) llcs[hm.llc] = 1; }); Object.keys(llcs).sort().forEach(function (l) { var o = document.createElement('option'); o.value = l; o.textContent = 'LLC-' + l; sel.appendChild(o); }); llcReady = true; }
+      LLCLABELS = b.llcLabels || {}; PAYPERIODS = b.payPeriods || [];
+      DOCNOUNS = b.docNounByFacility || {};
+      // LLC filter options: friendly display names, alphabetical, "All LLCs"
+      // pinned first (static option in SHELL_HTML). Only eligible LLCs (≥1
+      // active 'main' facility) are included — computed in getBootstrap.
+      if (!llcReady) { (b.llcOptions || []).forEach(function (o) { var op = document.createElement('option'); op.value = o.code; op.textContent = o.name; sel.appendChild(op); }); llcReady = true; }
       // default to the most recent loaded week
       if (RANGE.max) weekStart = saturdayOf(parseISO(RANGE.max));
       dayView = todayCol >= 0 ? todayCol : 0;

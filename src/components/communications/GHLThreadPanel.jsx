@@ -7,9 +7,10 @@ import {
   Send, Loader2, MessageSquare, Trash2,
   Star, Phone, SquarePen, MoreHorizontal,
   FileText, Image as ImageIcon, FileSpreadsheet, File as FileIcon, Download, AlertTriangle,
-  ChevronDown, Paperclip,
+  ChevronDown, Paperclip, Building2,
 } from "lucide-react";
 import { DEPARTMENT_COLORS, pickDepartmentColorForString, getDepartmentLabel, deptRingShadow } from "@/lib/departmentColors";
+import { useLlcSenders, findLlcSender, isWorkforceThread } from "@/lib/llcSenders";
 import { getInternalCounterpartName, getMessageSenderName } from "@/lib/internalChat";
 import { resolveThreadContactName } from "@/lib/contactResolution";
 
@@ -28,6 +29,9 @@ function formatMsgTime(dateStr) {
 function DateDivider({ dateStr }) {
   const normalizedStr = typeof dateStr === "string" && !dateStr.endsWith("Z") && !dateStr.includes("+") ? `${dateStr}Z` : dateStr;
   const d = new Date(normalizedStr);
+  // Missing/unparseable date -> render nothing rather than an "INVALID DATE"
+  // separator. A missing separator is acceptable; a broken one is not.
+  if (!dateStr || isNaN(d)) return null;
   const tz = "America/Los_Angeles";
   const today = new Date().toLocaleDateString("en-US", { timeZone: tz });
   const yest = new Date(Date.now() - 86400000).toLocaleDateString("en-US", { timeZone: tz });
@@ -275,22 +279,32 @@ function EmailMessageCard({ msg, thread, contactName, isAdmin, onDelete, viewer,
   const isInbound = msg.direction === "inbound";
   const hasRichBody = !!(msg.body_html && msg.body_html.trim());
   const body = msg.body_text || (hasRichBody ? "" : "") || "";
-  const timeShort = formatMsgTime(msg.created_date || msg.updated_date);
-  const timeLong = formatLongTime(msg.created_date || msg.updated_date);
+  // created_at is the real timestamp column; created_date is the adapter alias
+  // for it. Read created_at first so this never depends on the alias.
+  const msgTs = msg.created_at || msg.created_date || msg.updated_at || msg.updated_date;
+  const timeShort = formatMsgTime(msgTs);
+  const timeLong = formatLongTime(msgTs);
 
-  // Sender identity. Same precedence rules the bubble used — inbound prefers
-  // the resolved contactName, outbound prefers the viewer's full name.
+  // Sender identity.
   const myEmail = (viewer?.email || "").toLowerCase();
   const senderEmail = (msg.from_email || "").toLowerCase();
+  const isLlcThread = isWorkforceThread(thread);
   let isMine, senderDisplay;
   if (isInbound) {
     isMine = false;
     senderDisplay = contactName || msg.from_name || msg.from_email || "Contact";
   } else {
-    isMine = !!myEmail && (senderEmail === myEmail || senderEmail === (viewer?.inbox_email || "").toLowerCase()) || msg.direction === "outbound";
+    // Outbound. "Mine" (the You badge + gold accent) means the viewer
+    // personally sent it: a sender-email match, or a plain outbound in a
+    // normal inbox. LLC/workforce threads are sent BY the LLC, not by the
+    // viewer, so they are never "mine".
+    const emailMatch = !!myEmail && (senderEmail === myEmail || senderEmail === (viewer?.inbox_email || "").toLowerCase());
+    isMine = emailMatch || (!isLlcThread && msg.direction === "outbound");
     const viewerFullName = viewer ? `${viewer.first_name || ""} ${viewer.last_name || ""}`.trim() : "";
-    const fromNameLooksReal = msg.from_name && !msg.from_name.includes("@") && !msg.from_name.includes("_");
-    senderDisplay = (isMine && viewerFullName) || (fromNameLooksReal ? msg.from_name : null) || viewerFullName || "Staff";
+    // Show who actually sent it: from_name, then from_email, and only then
+    // the current user's name. In workforce threads from_name is the LLC
+    // display name (e.g. "Abundant Peace") — never an internal staff name.
+    senderDisplay = msg.from_name || msg.from_email || viewerFullName || "Staff";
   }
 
   const snippet = bodySnippet(msg);
@@ -466,7 +480,7 @@ function MessageBubble({ msg, thread, contactName, isAdmin, onDelete, viewer }) 
   const isInbound = msg.direction === "inbound";
   const hasRichBody = !!(msg.body_html && msg.body_html.trim());
   const body = msg.body_text || (hasRichBody ? msg.body_html.replace(/<[^>]+>/g, " ").trim() : "") || "(No content)";
-  const timeLabel = formatMsgTime(msg.created_date || msg.updated_date);
+  const timeLabel = formatMsgTime(msg.created_at || msg.created_date || msg.updated_at || msg.updated_date);
 
   // "isMine" is determined by comparing the MESSAGE's sender email to the
   // viewer's email — never by anything on the thread (assigned_to, subject,
@@ -484,8 +498,9 @@ function MessageBubble({ msg, thread, contactName, isAdmin, onDelete, viewer }) 
   } else {
     isMine = true;
     const viewerFullName = viewer ? `${viewer.first_name || ""} ${viewer.last_name || ""}`.trim() : "";
-    const fromNameLooksReal = msg.from_name && !msg.from_name.includes("@") && !msg.from_name.includes("_");
-    senderDisplay = viewerFullName || (fromNameLooksReal ? msg.from_name : null) || "Staff";
+    // Outbound: prefer the actual sender (from_name -> from_email), falling
+    // back to the current user's name only when both are empty.
+    senderDisplay = msg.from_name || msg.from_email || viewerFullName || "Staff";
   }
 
   const avatar = avatarColorFor(senderDisplay);
@@ -658,6 +673,14 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
 
   const isInternalThread = isInternal || thread?.source_channel === "internal" || thread?.department_key === "internal" || thread?.inbox_type === "internal";
 
+  // LLC "timesheet" thread → resolve the owning LLC's display_name so the
+  // header makes it unambiguous which entity is replying. Only display_name is
+  // ever shown — never the llc_id, never the legal entity name.
+  const isLlcThread = isWorkforceThread(thread);
+  const { data: llcSenders = [] } = useLlcSenders(isLlcThread);
+  const llcSender = isLlcThread ? findLlcSender(llcSenders, thread?.department_inbox_id) : null;
+  const llcHeaderLabel = llcSender?.display_name || "Timesheets";
+
   const sendInternalMutation = useMutation({
     mutationFn: async () => {
       if (!body.trim()) throw new Error("Message is required");
@@ -762,10 +785,13 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
   const lastMsgIndex = messages.length - 1;
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i];
-    const normalized = msg.created_date && !msg.created_date.endsWith("Z") ? msg.created_date + "Z" : msg.created_date;
-    const day = normalized ? new Date(normalized).toLocaleDateString("en-US", { timeZone: "America/Los_Angeles" }) : null;
+    // created_at is the real column; created_date is the adapter alias for it.
+    const msgTs = msg.created_at || msg.created_date;
+    const normalized = typeof msgTs === "string" && !msgTs.endsWith("Z") && !msgTs.includes("+") ? msgTs + "Z" : msgTs;
+    const parsedDay = normalized ? new Date(normalized) : null;
+    const day = parsedDay && !isNaN(parsedDay) ? parsedDay.toLocaleDateString("en-US", { timeZone: "America/Los_Angeles" }) : null;
     if (day && day !== lastDay) {
-      rendered.push(<DateDivider key={`div-${day}-${i}`} dateStr={msg.created_date} />);
+      rendered.push(<DateDivider key={`div-${day}-${i}`} dateStr={msgTs} />);
       lastDay = day;
     }
     // Fall back through the same chain the thread header uses so each
@@ -828,12 +854,24 @@ export default function GHLThreadPanel({ thread, isInternal, isSupervisor, onThr
             {deptColor && (
               <span className="w-2 h-2 rounded-full shrink-0 ring-1 ring-inset ring-black/5" style={{ background: deptColor.bg }} />
             )}
+            {isLlcThread && (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 h-[1.05rem] rounded-full text-[10px] font-semibold shrink-0"
+                style={{ color: "#a37f25", background: "rgba(212,162,59,0.15)" }}
+                title={`Replies send as ${llcHeaderLabel}`}
+              >
+                <Building2 className="w-3 h-3" />
+                {llcHeaderLabel}
+              </span>
+            )}
             <span className="capitalize">
               {isInternalThread
                 ? "Direct Message"
                 : (thread.inbox_type === "personal"
                     ? "Personal Inbox"
-                    : getDepartmentLabel(thread.department_key))}
+                    : isLlcThread
+                      ? "Timesheets"
+                      : getDepartmentLabel(thread.department_key))}
             </span>
             <span className="opacity-40">•</span>
             <span>{channelLabel}</span>

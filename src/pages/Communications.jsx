@@ -11,7 +11,7 @@ import NewDirectMessageModal from "@/components/communications/NewDirectMessageM
 import ComposeEmailModal from "@/components/communications/ComposeEmailModal";
 import SignatureEditorModal from "@/components/communications/SignatureEditorModal";
 import ContactsTab from "@/components/communications/ContactsTab";
-import { isSupervisorAccess, filterThreadsByAccess, isInternalParticipant, getUserDepartments } from "@/lib/threadAccess";
+import { isSupervisorAccess, filterThreadsByAccess, isInternalParticipant, getUserDepartments, getWorkforceInboxScope, canSeeWorkforceInboxes } from "@/lib/threadAccess";
 import FolderRail from "@/components/communications/workspace/FolderRail";
 import ReadingPaneActionBar from "@/components/communications/workspace/ReadingPaneActionBar";
 import ResizeHandle from "@/components/communications/workspace/ResizeHandle";
@@ -20,6 +20,7 @@ import PopoutCompose from "@/components/communications/workspace/PopoutCompose";
 import ThreadComposer from "@/components/communications/composer/ThreadComposer";
 import { findThreadDraft, listUserDrafts } from "@/lib/communicationDrafts";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
+import { useLlcSenders, findLlcSender, WORKFORCE_DEPARTMENT_KEY } from "@/lib/llcSenders";
 
 // Default column widths (px) for the three-column workspace. Persisted to
 // localStorage by useResizableColumns — see comms_layout_widths_v1.
@@ -58,6 +59,18 @@ export default function Communications() {
   const [inboxMode, setInboxMode] = useState("my");
   // Active custom folder id when inboxMode === "folder" (regular variant).
   const [selectedFolderId, setSelectedFolderId] = useState(null);
+  // Active LLC id when inboxMode === "llc" (regular variant). Supervisor /
+  // multi-dept carry this on selectedView instead (type "llc", key = llc_id).
+  const [selectedLlcId, setSelectedLlcId] = useState(null);
+
+  // LLC "timesheet" inboxes. Only surfaced to users who can access workforce
+  // threads: supervisors, the workforce-inbox roles (home_director,
+  // compliance_manager — see threadAccess.getWorkforceInboxScope), or anyone
+  // whose departments include "workforce". The threads themselves are already
+  // access-gated; this just keeps the section out of the sidebar for everyone else.
+  const canSeeLlcInboxes = canSeeWorkforceInboxes(functionalRole, user?.role, user);
+  const { data: llcSendersRaw = [] } = useLlcSenders(!!user && canSeeLlcInboxes);
+  const llcSenders = canSeeLlcInboxes ? llcSendersRaw : [];
 
   // ── Supervisor / Multi-dept mode state ──
   // selectedView = { type: "my" | "dept" | "user" | "internal" | "contacts" | "trash" | "junk" | "folder", key?, userId?, userEmail?, label? }
@@ -157,13 +170,18 @@ export default function Communications() {
         // Clear the Drafts filter so the thread becomes visible behind the popout.
         setInboxFilterTab("All");
         if (isSupervisor || isMultiDept) {
-          if (target.inbox_type === "team" && target.department_key) {
+          if (target.department_key === WORKFORCE_DEPARTMENT_KEY && target.department_inbox_id) {
+            setSelectedView({ type: "llc", key: target.department_inbox_id, label: findLlcSender(llcSenders, target.department_inbox_id)?.display_name || "Timesheets" });
+          } else if (target.inbox_type === "team" && target.department_key) {
             setSelectedView({ type: "dept", key: target.department_key, label: target.department_key.replace(/_/g, " ") });
           } else {
             setSelectedView({ type: "my" });
           }
         } else {
-          if (target.inbox_type === "team") setInboxMode("team");
+          if (target.department_key === WORKFORCE_DEPARTMENT_KEY && target.department_inbox_id) {
+            setSelectedLlcId(target.department_inbox_id);
+            setInboxMode("llc");
+          } else if (target.inbox_type === "team") setInboxMode("team");
           else setInboxMode("my");
         }
         setSelectedThreadId(target.id);
@@ -291,6 +309,26 @@ export default function Communications() {
     [internalThreadsRaw, user]
   );
 
+  // Workforce/LLC inbox class for the workforce-inbox roles (home_director,
+  // compliance_manager). These roles are unscoped, so this fetches ALL workforce
+  // team threads (every LLC). Skipped when the user is a supervisor (covered by
+  // the all-threads query) or already has "workforce" in their departments
+  // (covered by teamThreads) — dedup below handles any overlap regardless.
+  // filterThreadsByAccess re-applies the same rule as the safety net.
+  const { data: workforceThreads = [], isLoading: loadingWorkforce } = useQuery({
+    queryKey: ["comm-threads-workforce"],
+    queryFn: () => base44.entities.CommunicationThread.filter(
+      { inbox_type: "team", department_key: WORKFORCE_DEPARTMENT_KEY },
+      "-last_message_at", 300
+    ),
+    enabled:
+      !!user &&
+      !isSupervisor &&
+      getWorkforceInboxScope(functionalRole) !== null &&
+      !userDepartments.includes(WORKFORCE_DEPARTMENT_KEY),
+    refetchInterval: 20000,
+  });
+
   const { data: supervisorThreads = [], isLoading: loadingSupervisor } = useQuery({
     queryKey: ["comm-threads-main", "all"],
     queryFn: () => base44.entities.CommunicationThread.filter({}, "-last_message_at", 500),
@@ -313,14 +351,14 @@ export default function Communications() {
   // Merge and deduplicate; apply safety-net filter
   const allThreadsRaw = isSupervisor
     ? supervisorThreads
-    : [...personalThreads, ...teamThreads, ...internalThreads].filter(
+    : [...personalThreads, ...teamThreads, ...workforceThreads, ...internalThreads].filter(
         (t, i, arr) => arr.findIndex(x => x.id === t.id) === i
       );
 
   // Always run results through filterThreadsByAccess so a misconfigured query
   // can never leak threads from another department to a non-supervisor user.
   const allThreads = filterThreadsByAccess(allThreadsRaw, user, functionalRole);
-  const isLoading = isSupervisor ? loadingSupervisor : (loadingPersonal || loadingTeam || loadingInternal);
+  const isLoading = isSupervisor ? loadingSupervisor : (loadingPersonal || loadingTeam || loadingWorkforce || loadingInternal);
 
   // Derive threads for the center panel based on selected view / inbox mode.
   // Trash/Junk are cross-folder views; every normal folder hides both
@@ -335,6 +373,29 @@ export default function Communications() {
   const activeFolderId = isFolderView
     ? ((isSupervisor || isMultiDept) ? selectedView.key : selectedFolderId)
     : null;
+
+  // Active LLC "timesheet" inbox view. Regular variant keys off inboxMode +
+  // selectedLlcId; supervisor / multi-dept keys off selectedView.
+  const isLlcView =
+    (isSupervisor || isMultiDept) ? selectedView.type === "llc" : inboxMode === "llc";
+  const activeLlcId = isLlcView
+    ? ((isSupervisor || isMultiDept) ? selectedView.key : selectedLlcId)
+    : null;
+  const activeLlcSender = findLlcSender(llcSenders, activeLlcId);
+  // The ONLY permitted LLC label is llc_sender.display_name — never the llc_id.
+  const activeLlcLabel = activeLlcSender?.display_name
+    || ((isSupervisor || isMultiDept) && selectedView.type === "llc" ? selectedView.label : null)
+    || "Timesheets";
+
+  // Selection handler shared by all sidebar variants.
+  const onSelectLlc = (llcId, displayName) => {
+    if (isSupervisor || isMultiDept) {
+      setSelectedView({ type: "llc", key: llcId, label: displayName });
+    } else {
+      setSelectedLlcId(llcId);
+      setInboxMode("llc");
+    }
+  };
 
   // Folders are PER-USER: each user sees only the folders they created. Scoped
   // to the current (actual) user and returned as { id, name } objects so the UI
@@ -399,6 +460,13 @@ export default function Communications() {
           t => t.source_channel === "internal" || t.department_key === "internal"
         );
       }
+      if (type === "llc") {
+        // Threads are written with department_key='workforce' and
+        // department_inbox_id=<llc_id> by the resend-inbound edge function.
+        return allThreads.filter(
+          t => t.department_key === WORKFORCE_DEPARTMENT_KEY && t.department_inbox_id === key
+        );
+      }
       // Trash (and any other type) falls through to the full access-gated set;
       // the is_deleted gate below narrows it to trashed-only.
       return allThreads;
@@ -419,6 +487,11 @@ export default function Communications() {
           t => t.source_channel === "internal" || t.department_key === "internal"
         );
       }
+      if (inboxMode === "llc") {
+        return allThreads.filter(
+          t => t.department_key === WORKFORCE_DEPARTMENT_KEY && t.department_inbox_id === selectedLlcId
+        );
+      }
       return allThreads;
     }
     })();
@@ -429,7 +502,7 @@ export default function Communications() {
     if (isJunkView) return base.filter(t => t.is_junk && !t.is_deleted);
     if (isFolderView) return base.filter(t => folderMap[t.id] === activeFolderId && !t.is_deleted && !t.is_junk);
     return base.filter(t => !folderMap[t.id] && !t.is_deleted && !t.is_junk);
-  }, [allThreads, isSupervisor, isMultiDept, selectedView, inboxMode, user, userDepartments, isTrashView, isJunkView, isFolderView, activeFolderId, folderMap]);
+  }, [allThreads, isSupervisor, isMultiDept, selectedView, inboxMode, selectedLlcId, user, userDepartments, isTrashView, isJunkView, isFolderView, activeFolderId, folderMap]);
 
   // Deep-link: consume `?thread={id}` once `allThreads` is loaded. We switch
   // the active inbox to whatever inbox the thread lives in (so the thread
@@ -450,6 +523,8 @@ export default function Communications() {
     if (isSupervisor || isMultiDept) {
       if (isInternalT) {
         setSelectedView({ type: "internal" });
+      } else if (target.department_key === WORKFORCE_DEPARTMENT_KEY && target.department_inbox_id) {
+        setSelectedView({ type: "llc", key: target.department_inbox_id, label: findLlcSender(llcSenders, target.department_inbox_id)?.display_name || "Timesheets" });
       } else if (target.inbox_type === "team" && target.department_key) {
         setSelectedView({ type: "dept", key: target.department_key, label: target.department_key.replace(/_/g, " ") });
       } else if (target.assigned_to === user?.id || target.assigned_to === user?.email) {
@@ -463,6 +538,10 @@ export default function Communications() {
       }
     } else {
       if (isInternalT) setInboxMode("internal");
+      else if (target.department_key === WORKFORCE_DEPARTMENT_KEY && target.department_inbox_id) {
+        setSelectedLlcId(target.department_inbox_id);
+        setInboxMode("llc");
+      }
       else if (target.inbox_type === "team") setInboxMode("team");
       else setInboxMode("my");
     }
@@ -492,7 +571,7 @@ export default function Communications() {
       return;
     }
     setSelectedThreadId(null);
-  }, [selectedView, inboxMode]);
+  }, [selectedView, inboxMode, selectedLlcId]);
 
   const selectedThread = allThreads.find(t => t.id === selectedThreadId) || null;
 
@@ -554,6 +633,8 @@ export default function Communications() {
   const activeViewType = (isSupervisor || isMultiDept) ? selectedView.type : inboxMode;
   const activeViewLabel = activeViewType === "folder"
     ? activeFolderLabel
+    : activeViewType === "llc"
+    ? activeLlcLabel
     : (isSupervisor || isMultiDept)
       ? (selectedView.label || (selectedView.type === "my" ? "My Inbox" : selectedView.type === "internal" ? "Internal Chat" : selectedView.type === "trash" ? "Trash" : selectedView.type === "junk" ? "Junk" : "Inbox"))
       : (inboxMode === "my" ? "My Inbox" : inboxMode === "team" ? "Team Inbox" : inboxMode === "internal" ? "Internal Chat" : inboxMode === "trash" ? "Trash" : inboxMode === "junk" ? "Junk" : "Inbox");
@@ -692,6 +773,11 @@ export default function Communications() {
         onCreateFolder={handleCreateFolder}
         onDeleteFolder={handleDeleteFolder}
         onDropThreads={handleDropThreads}
+        llcSenders={llcSenders}
+        activeLlcId={activeLlcId}
+        onSelectLlc={onSelectLlc}
+        isLlcView={isLlcView}
+        activeLlcSender={activeLlcSender}
       />
       {renderComposePopout(selectedThread)}
       <SignatureEditorModal
@@ -714,8 +800,9 @@ export default function Communications() {
           themeClass={commsThemeClass}
           onClose={(thread) => { handleComposeCreated(thread); setComposeInitialDraft(null); }}
           activeInboxType={
-            supervisorComposeProps?.activeInboxType
-            ?? (inboxMode === "team" ? "team" : inboxMode === "contacts" ? "contacts" : "personal")
+            isLlcView ? "llc"
+            : (supervisorComposeProps?.activeInboxType
+              ?? (inboxMode === "team" ? "team" : inboxMode === "contacts" ? "contacts" : "personal"))
           }
           activeDepartmentKey={
             (isSupervisor || isMultiDept)
@@ -723,6 +810,8 @@ export default function Communications() {
               : (inboxMode === "team" ? (userDepartments[0] || user?.department || null) : null)
           }
           activeUser={supervisorComposeProps?.activeUser || null}
+          activeLlcId={activeLlcId}
+          activeLlcSender={activeLlcSender}
           extraDepartmentKeys={userDepartments}
           initialDraft={composeInitialDraft}
           signatureHtml={signatureHtml}
@@ -769,6 +858,9 @@ export default function Communications() {
             onCreateFolder={handleCreateFolder}
             onDeleteFolder={handleDeleteFolder}
             onDropThreads={handleDropThreads}
+            llcSenders={llcSenders}
+            activeLlcId={activeLlcId}
+            onSelectLlc={onSelectLlc}
           />
         </div>
 
@@ -916,6 +1008,7 @@ function NarrowLayout({
   isTrashView, isJunkView, canPurge,
   folders, activeFolderId, activeViewType, onSelectFolder,
   onCreateFolder, onDeleteFolder, onDropThreads,
+  llcSenders = [], activeLlcId, onSelectLlc, isLlcView, activeLlcSender,
 }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -928,11 +1021,14 @@ function NarrowLayout({
           themeClass={commsThemeClass}
           onClose={onComposeClose}
           activeInboxType={
-            supervisorComposeProps?.activeInboxType
-            ?? (inboxMode === "team" ? "team" : inboxMode === "contacts" ? "contacts" : "personal")
+            isLlcView ? "llc"
+            : (supervisorComposeProps?.activeInboxType
+              ?? (inboxMode === "team" ? "team" : inboxMode === "contacts" ? "contacts" : "personal"))
           }
           activeDepartmentKey={selectedViewKey ?? (inboxMode === "team" ? (userDepartments[0] || user?.department || null) : null)}
           activeUser={supervisorComposeProps?.activeUser || null}
+          activeLlcId={activeLlcId}
+          activeLlcSender={activeLlcSender}
           extraDepartmentKeys={extraDepartmentKeys}
           initialDraft={composeInitialDraft || null}
           signatureHtml={signatureHtml}
@@ -981,6 +1077,9 @@ function NarrowLayout({
                 onCreateFolder={onCreateFolder}
                 onDeleteFolder={onDeleteFolder}
                 onDropThreads={onDropThreads}
+                llcSenders={llcSenders}
+                activeLlcId={activeLlcId}
+                onSelectLlc={(llcId, name) => { onSelectLlc(llcId, name); setDrawerOpen(false); }}
               />
             </div>
           </>

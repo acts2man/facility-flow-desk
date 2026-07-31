@@ -38,24 +38,44 @@ const DEFAULT_REASON_LABEL = "Paid into wrong bank account";
  *                   resident is LOCKED (never changed on edit).
  *   onCreated     — optional callback after a successful create
  */
-// Compact "Bank account" picker, rendered only when a side's LLC has more than
-// one active account. Options read "Account Name (…last_four)".
-function BankAccountField({ accounts, value, onChange }) {
+// Bank-account selector — the PRIMARY From/To control (replaces the old LLC
+// dropdown). Each option is a single active bank account at an active LLC, so a
+// single-LLC-two-accounts case (Sacramento Senior Care, LLC-0013 → …3809 + …1053)
+// is distinguishable and inactive LLCs never appear. Binding value is the
+// bank_account_id; the caller derives the llc_id from the chosen account.
+function BankAccountSelect({ options, value, onChange, placeholder, disabled }) {
   return (
-    <div className="mt-2">
-      <Label className="text-xs text-muted-foreground">Bank account *</Label>
-      <Select value={value} onValueChange={onChange}>
-        <SelectTrigger className="mt-1 h-9"><SelectValue placeholder="Select account..." /></SelectTrigger>
-        <SelectContent>
-          {accounts.map(a => (
-            <SelectItem key={a.id} value={a.id}>
-              {`${a.account_name || "Account"}${a.last_four ? ` (…${a.last_four})` : ""}`}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
+    <Select value={value} onValueChange={onChange} disabled={disabled}>
+      <SelectTrigger className="mt-1.5"><SelectValue placeholder={placeholder} /></SelectTrigger>
+      <SelectContent>
+        {options.map(o => (
+          <SelectItem key={o.id} value={o.id}>{o.label}</SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
+}
+
+// Build an option object from a bank_account row + the LLC lookup. Label reads
+// "Account Name (…last_four) · LLC-NNNN" (e.g.
+// "Sacramento Senior Care LLC - Bed Lease (…1053) · LLC-0013").
+function makeAccountOption(a, llcByCode) {
+  return {
+    id: a.id,
+    bank_account_id: a.id,
+    llc_id: a.llc_id,
+    llc_name: (llcByCode[a.llc_id]?.name || a.llc_id || "").trim(),
+    last_four: a.last_four || "",
+    label: `${(a.account_name || "Account").trim()} (…${a.last_four || "----"}) · ${a.llc_id || "—"}`,
+  };
+}
+
+// Sort option objects by LLC name, then last_four — a stable, human-scannable order.
+function sortAccountOptions(opts) {
+  return [...opts].sort((x, y) => {
+    const n = x.llc_name.localeCompare(y.llc_name);
+    return n !== 0 ? n : String(x.last_four).localeCompare(String(y.last_four));
+  });
 }
 
 // Money formatter for the grouped create form.
@@ -71,10 +91,14 @@ function fmtGroupAmount(n) {
 // enforced by construction (the line picker only offers open/overdue invoices at
 // the selected to_llc). Self-contained: it owns its own state + invoice query so
 // the single-invoice path above stays byte-unchanged when the toggle is OFF.
-function MultiInvoiceTransferForm({ llcs, accountsByLlc, activeReasons, residents, facilityMap, onCreated, onClose }) {
+function MultiInvoiceTransferForm({ llcs, accountOptions, accountLlcById, activeReasons, residents, facilityMap, onCreated, onClose }) {
   const { toast } = useToast();
   const today = format(new Date(), "yyyy-MM-dd");
 
+  // From/To are BANK ACCOUNTS now. The account is the primary selection; its LLC
+  // is derived (never picked separately). "One destination LLC per group" becomes
+  // the stricter "one destination BANK ACCOUNT per group" — enforced by the single
+  // to-account selector below.
   const [fromLlcId, setFromLlcId] = useState("");
   const [toLlcId, setToLlcId] = useState("");
   const [fromBankAccountId, setFromBankAccountId] = useState("");
@@ -94,16 +118,9 @@ function MultiInvoiceTransferForm({ llcs, accountsByLlc, activeReasons, resident
   // Partial-failure record so the operator can see which lines were created.
   const [partial, setPartial] = useState(null);
 
-  const fromAccounts = accountsByLlc[fromLlcId] || [];
-  const toAccounts = accountsByLlc[toLlcId] || [];
-
-  // Auto-set a side's bank account when its LLC has exactly one active account.
-  useEffect(() => {
-    if (fromAccounts.length === 1) setFromBankAccountId(prev => prev || fromAccounts[0].id);
-  }, [fromLlcId, fromAccounts]);
-  useEffect(() => {
-    if (toAccounts.length === 1) setToBankAccountId(prev => prev || toAccounts[0].id);
-  }, [toLlcId, toAccounts]);
+  // Pick a bank account → set its id AND derive the side's llc_id from it.
+  const onFromAccount = (id) => { setFromBankAccountId(id); setFromLlcId(accountLlcById[id] || ""); };
+  const onToAccount = (id) => { setToBankAccountId(id); setToLlcId(accountLlcById[id] || ""); };
 
   // Default the shared reason to "Paid into wrong bank account" once reasons load.
   useEffect(() => {
@@ -230,16 +247,17 @@ function MultiInvoiceTransferForm({ llcs, accountsByLlc, activeReasons, resident
     setTimeout(() => setMemoCopied(false), 1500);
   };
 
-  const fromAccountValid = fromAccounts.length <= 1 || !!fromBankAccountId;
-  const toAccountValid = toAccounts.length <= 1 || !!toBankAccountId;
+  // A bank account must be chosen on each side; the derived llc_id follows.
+  const fromAccountValid = !!fromBankAccountId;
+  const toAccountValid = !!toBankAccountId;
   const allLinesValid = lines.length > 0 && lines.every(l => lineState(l).valid);
 
   const canSubmit =
+    fromAccountValid && toAccountValid &&
     !!fromLlcId && !!toLlcId && fromLlcId !== toLlcId &&
     allLinesValid &&
     !!reasonId &&
-    reference.trim() !== "" &&
-    fromAccountValid && toAccountValid;
+    reference.trim() !== "";
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -316,35 +334,26 @@ function MultiInvoiceTransferForm({ llcs, accountsByLlc, activeReasons, resident
 
   return (
     <div className="space-y-4">
-      {/* From / To LLC — shared by the whole group. */}
+      {/* From / To BANK ACCOUNT — shared by the whole group. The account is the
+          primary pick; the LLC is derived (one destination account per group). */}
       <div className="grid grid-cols-2 gap-3">
         <div>
-          <Label>From LLC (paid)</Label>
-          <Select value={fromLlcId} onValueChange={(v) => { setFromLlcId(v); setFromBankAccountId(""); }}>
-            <SelectTrigger className="mt-1.5"><SelectValue placeholder="Sending LLC..." /></SelectTrigger>
-            <SelectContent>
-              {llcs.map(l => (
-                <SelectItem key={l.id} value={l.llc_id}>{l.name}{l.llc_id ? ` (${l.llc_id})` : ""}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          {fromAccounts.length > 1 && (
-            <BankAccountField accounts={fromAccounts} value={fromBankAccountId} onChange={setFromBankAccountId} />
-          )}
+          <Label>From account (paid)</Label>
+          <BankAccountSelect
+            options={accountOptions}
+            value={fromBankAccountId}
+            onChange={onFromAccount}
+            placeholder="Sending account..."
+          />
         </div>
         <div>
-          <Label>To LLC (owes)</Label>
-          <Select value={toLlcId} onValueChange={(v) => { setToLlcId(v); setToBankAccountId(""); }}>
-            <SelectTrigger className="mt-1.5"><SelectValue placeholder="Receiving LLC..." /></SelectTrigger>
-            <SelectContent>
-              {llcs.map(l => (
-                <SelectItem key={l.id} value={l.llc_id}>{l.name}{l.llc_id ? ` (${l.llc_id})` : ""}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          {toAccounts.length > 1 && (
-            <BankAccountField accounts={toAccounts} value={toBankAccountId} onChange={setToBankAccountId} />
-          )}
+          <Label>To account (owes)</Label>
+          <BankAccountSelect
+            options={accountOptions}
+            value={toBankAccountId}
+            onChange={onToAccount}
+            placeholder="Receiving account..."
+          />
         </div>
       </div>
       {fromLlcId && toLlcId && fromLlcId === toLlcId && (
@@ -651,16 +660,25 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
     staleTime: 60000,
     enabled: open,
   });
+  const llcByCode = useMemo(() => Object.fromEntries(llcs.map(l => [l.llc_id, l])), [llcs]);
+  // Only LLCs with status === 'active' gate the selector — inactive LLCs
+  // (e.g. LLC-0016..0020) never appear.
+  const activeLlcIdSet = useMemo(
+    () => new Set(llcs.filter(l => l.status === "active").map(l => l.llc_id)),
+    [llcs]
+  );
 
-  // Active bank accounts, fetched once. Per-LLC account counts are derived from
-  // this data (never hardcoded): one active account → auto-set silently; more
-  // than one → the operator picks under that LLC field.
+  // Active bank accounts, fetched once. These are the From/To options directly:
+  // an active account whose LLC is also active. A single LLC with two accounts
+  // (Sacramento Senior Care, LLC-0013) shows as TWO distinct options.
   const { data: bankAccounts = [] } = useQuery({
     queryKey: ["bank-accounts", "active"],
     queryFn: () => base44.entities.BankAccount.filter({ active: true }, "account_name", 500),
     staleTime: 60000,
     enabled: open,
   });
+  // Accounts grouped by LLC — used to scope the EDIT selectors to the (locked)
+  // stored LLC and to resolve legacy rows that predate bank_account_id.
   const accountsByLlc = useMemo(() => {
     const m = {};
     for (const a of bankAccounts) {
@@ -669,22 +687,48 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
     }
     return m;
   }, [bankAccounts]);
-  const fromAccounts = accountsByLlc[fromLlcId] || [];
-  const toAccounts = accountsByLlc[toLlcId] || [];
+  // id → llc_id, so a chosen account can derive its side's llc_id.
+  const accountLlcById = useMemo(
+    () => Object.fromEntries(bankAccounts.map(a => [a.id, a.llc_id])),
+    [bankAccounts]
+  );
+  // CREATE options: every active account at an active LLC, sorted by LLC name then last_four.
+  const accountOptions = useMemo(
+    () => sortAccountOptions(
+      bankAccounts
+        .filter(a => a.llc_id && activeLlcIdSet.has(a.llc_id))
+        .map(a => makeAccountOption(a, llcByCode))
+    ),
+    [bankAccounts, activeLlcIdSet, llcByCode]
+  );
+  // EDIT options: scoped to the stored LLC on each side — the LLC stays locked
+  // (changing it is cancel-and-recreate) while the operator can still choose the
+  // correct account within it (critical for Sacramento's two accounts). Not
+  // status-gated, so an edit never breaks even if its LLC was later deactivated.
+  const fromEditOptions = useMemo(
+    () => sortAccountOptions((accountsByLlc[editTarget?.from_llc_id] || []).map(a => makeAccountOption(a, llcByCode))),
+    [accountsByLlc, editTarget?.from_llc_id, llcByCode]
+  );
+  const toEditOptions = useMemo(
+    () => sortAccountOptions((accountsByLlc[editTarget?.to_llc_id] || []).map(a => makeAccountOption(a, llcByCode))),
+    [accountsByLlc, editTarget?.to_llc_id, llcByCode]
+  );
 
-  // Auto-set the account when its LLC has exactly one active account (no visible
-  // field in that case). Never clobbers an existing selection — the LLC selects
-  // clear their side on change, so a stale id can't survive an LLC switch, and a
-  // multi-account LLC leaves the id empty (forcing an explicit pick). Gated on the
-  // query having loaded so an edit's stored id isn't cleared before accounts land.
+  // Pick a bank account → set its id AND derive the side's llc_id from it.
+  const onFromAccount = (id) => { setFromBankAccountId(id); setFromLlcId(accountLlcById[id] || fromLlcId); };
+  const onToAccount = (id) => { setToBankAccountId(id); setToLlcId(accountLlcById[id] || toLlcId); };
+
+  // EDIT legacy fallback — a row created before bank_account_id was stored (null)
+  // still has from/to_llc_id. Resolve the account by that LLC: exactly one active
+  // account → auto-select it; multiple (Sacramento) → leave empty so the operator
+  // must choose. Never clobbers an already-prefilled (non-null) stored id.
   useEffect(() => {
-    if (!open || bankAccounts.length === 0) return;
-    if (fromAccounts.length === 1) setFromBankAccountId(prev => prev || fromAccounts[0].id);
-  }, [open, bankAccounts.length, fromLlcId, fromAccounts]);
-  useEffect(() => {
-    if (!open || bankAccounts.length === 0) return;
-    if (toAccounts.length === 1) setToBankAccountId(prev => prev || toAccounts[0].id);
-  }, [open, bankAccounts.length, toLlcId, toAccounts]);
+    if (!open || !isEdit || bankAccounts.length === 0) return;
+    const fa = accountsByLlc[editTarget?.from_llc_id] || [];
+    if (!fromBankAccountId && fa.length === 1) setFromBankAccountId(fa[0].id);
+    const ta = accountsByLlc[editTarget?.to_llc_id] || [];
+    if (!toBankAccountId && ta.length === 1) setToBankAccountId(ta[0].id);
+  }, [open, isEdit, bankAccounts.length, accountsByLlc, editTarget?.from_llc_id, editTarget?.to_llc_id, fromBankAccountId, toBankAccountId]);
 
   // Structured reason categories. Fetch ALL rows (active + inactive) once so an
   // edit that references a since-deactivated category can still display it; only
@@ -929,10 +973,9 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
     setTimeout(() => setMemoCopied(false), 1500);
   };
 
-  // A bank account is required only when its LLC has more than one active account
-  // (the select is rendered). Single-account sides are auto-set and always valid.
-  const fromAccountValid = fromAccounts.length <= 1 || !!fromBankAccountId;
-  const toAccountValid = toAccounts.length <= 1 || !!toBankAccountId;
+  // A bank account must be chosen on each side (the derived llc_id follows it).
+  const fromAccountValid = !!fromBankAccountId;
+  const toAccountValid = !!toBankAccountId;
 
   const canSubmit =
     !!toLlcId &&
@@ -1090,7 +1133,8 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
         {!isEdit && multiMode ? (
           <MultiInvoiceTransferForm
             llcs={llcs}
-            accountsByLlc={accountsByLlc}
+            accountOptions={accountOptions}
+            accountLlcById={accountLlcById}
             activeReasons={activeReasons}
             residents={residents}
             facilityMap={facilityMap}
@@ -1100,74 +1144,33 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
         ) : (
           <>
         <div className="space-y-4">
-          {/* From / To LLC — LOCKED on edit (changing an LLC is cancel-and-recreate). */}
-          {isEdit ? (
-            // Locked in edit mode — plain read-only text, never an interactive
-            // control. Changing an LLC is cancel-and-recreate, not an edit.
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <Label>From LLC (paid)</Label>
-                <div
-                  aria-readonly="true"
-                  className="mt-1.5 px-3 py-2 rounded-md border bg-muted/40 text-sm font-medium text-muted-foreground"
-                >
-                  {llcLabel(fromLlcId) || "—"}
-                </div>
-                {fromAccounts.length > 1 && (
-                  <BankAccountField accounts={fromAccounts} value={fromBankAccountId} onChange={setFromBankAccountId} />
-                )}
-              </div>
-              <div>
-                <Label>To LLC (owes)</Label>
-                <div
-                  aria-readonly="true"
-                  className="mt-1.5 px-3 py-2 rounded-md border bg-muted/40 text-sm font-medium text-muted-foreground"
-                >
-                  {llcLabel(toLlcId) || "—"}
-                </div>
-                {toAccounts.length > 1 && (
-                  <BankAccountField accounts={toAccounts} value={toBankAccountId} onChange={setToBankAccountId} />
-                )}
-              </div>
+          {/* From / To BANK ACCOUNT. On edit the options are scoped to the stored
+              LLC on each side, so the LLC stays locked (changing it is cancel-and-
+              recreate) while the account within it can still be corrected. */}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label>From account (paid)</Label>
+              <BankAccountSelect
+                options={isEdit ? fromEditOptions : accountOptions}
+                value={fromBankAccountId}
+                onChange={onFromAccount}
+                placeholder={isEdit ? "Select account..." : "Sending account..."}
+              />
             </div>
-          ) : (
-            <>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <Label>From LLC (paid)</Label>
-                  <Select value={fromLlcId} onValueChange={(v) => { setFromLlcId(v); setFromBankAccountId(""); }}>
-                    <SelectTrigger className="mt-1.5"><SelectValue placeholder="Sending LLC..." /></SelectTrigger>
-                    <SelectContent>
-                      {llcs.map(l => (
-                        <SelectItem key={l.id} value={l.llc_id}>{l.name}{l.llc_id ? ` (${l.llc_id})` : ""}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {fromAccounts.length > 1 && (
-                    <BankAccountField accounts={fromAccounts} value={fromBankAccountId} onChange={setFromBankAccountId} />
-                  )}
-                </div>
-                <div>
-                  <Label>To LLC (owes)</Label>
-                  <Select value={toLlcId} onValueChange={(v) => { setToLlcId(v); setToBankAccountId(""); }}>
-                    <SelectTrigger className="mt-1.5"><SelectValue placeholder="Receiving LLC..." /></SelectTrigger>
-                    <SelectContent>
-                      {llcs.map(l => (
-                        <SelectItem key={l.id} value={l.llc_id}>{l.name}{l.llc_id ? ` (${l.llc_id})` : ""}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {toAccounts.length > 1 && (
-                    <BankAccountField accounts={toAccounts} value={toBankAccountId} onChange={setToBankAccountId} />
-                  )}
-                </div>
-              </div>
-              {fromLlcId && toLlcId && fromLlcId === toLlcId && (
-                <p className="text-xs text-red-600 flex items-center gap-1.5">
-                  <AlertCircle className="w-3.5 h-3.5" /> Sending and receiving LLC must differ.
-                </p>
-              )}
-            </>
+            <div>
+              <Label>To account (owes)</Label>
+              <BankAccountSelect
+                options={isEdit ? toEditOptions : accountOptions}
+                value={toBankAccountId}
+                onChange={onToAccount}
+                placeholder={isEdit ? "Select account..." : "Receiving account..."}
+              />
+            </div>
+          </div>
+          {fromLlcId && toLlcId && fromLlcId === toLlcId && (
+            <p className="text-xs text-red-600 flex items-center gap-1.5">
+              <AlertCircle className="w-3.5 h-3.5" /> Sending and receiving accounts must be at different LLCs.
+            </p>
           )}
 
           {/* Resident */}

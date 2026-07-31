@@ -43,6 +43,7 @@ export default function PlacementDecisionForm({ open, onOpenChange, leadId, lead
     if (existing) {
       setForm({
         decision: existing.decision || "",
+        // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
         decision_date: existing.decision_date || new Date().toISOString().slice(0, 10),
         decision_by: existing.decision_by || user?.full_name || "",
         accept_reason: existing.accept_reason || "",
@@ -51,6 +52,7 @@ export default function PlacementDecisionForm({ open, onOpenChange, leadId, lead
         notes: existing.notes || "",
       });
     } else {
+      // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
       setForm({ decision: "", decision_date: new Date().toISOString().slice(0, 10), decision_by: user?.full_name || "", accept_reason: "", not_accepted_reason: "", other_text: "", notes: "" });
     }
   }, [existing, open, user?.full_name]);

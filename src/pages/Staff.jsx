@@ -15,6 +15,10 @@ import EmptyState from "@/components/EmptyState";
 import StaffFormDialog from "@/components/workforce/StaffFormDialog";
 import { useToast } from "@/components/ui/use-toast";
 import { STAFF_ROLE_COLORS, normalizeStaffRole, staffRoleLabel } from "@/lib/staffRoles";
+import { getFutureAssignmentCounts } from "@/lib/doNotRehireData";
+import { buildAkaDisambiguator, staffMatchesQuery } from "@/lib/staffAka";
+import { Input } from "@/components/ui/input";
+import { Search } from "lucide-react";
 
 export default function Staff() {
   const navigate = useNavigate();
@@ -22,8 +26,10 @@ export default function Staff() {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [facilityFilter, setFacilityFilter] = useState("all");
+  const [search, setSearch] = useState("");
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [showUnassigned, setShowUnassigned] = useState(() => searchParams.get("unassigned") === "true");
+  const [showDoNotRehire, setShowDoNotRehire] = useState(() => searchParams.get("do_not_rehire") === "true");
   const [selectedContractors, setSelectedContractors] = useState([]);
   const [bulkFacilityIds, setBulkFacilityIds] = useState([]);
   const [bulkAssignOpen, setBulkAssignOpen] = useState(false);
@@ -61,10 +67,29 @@ export default function Staff() {
 
   const facilityMap = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f.name])), [facilities]);
 
+  const doNotRehireCount = useMemo(() => staffList.filter(s => s.do_not_rehire).length, [staffList]);
+  const flaggedIds = useMemo(() => staffList.filter(s => s.do_not_rehire).map(s => s.id), [staffList]);
+  // Remaining FUTURE shifts per flagged staff member. Flagging never deletes
+  // existing rows — these counts surface how many still need manual cleanup.
+  const { data: futureShiftCounts = {} } = useQuery({
+    queryKey: ["dnr-future-counts", flaggedIds],
+    queryFn: () => getFutureAssignmentCounts(flaggedIds),
+    enabled: flaggedIds.length > 0,
+  });
+
+  // Distinguishing alias per row — only surfaces when 2+ ACTIVE staff share a
+  // last name, so same-surname people are never ambiguous in the list. Built
+  // over the whole directory (not the filtered view) so a collision is caught
+  // even when the list is narrowed to one facility.
+  const akaFor = useMemo(() => buildAkaDisambiguator(staffList), [staffList]);
+
   const filtered = useMemo(() => {
-    const list = facilityFilter === "all" ? staffList : staffList.filter(s => s.assigned_facility_id === facilityFilter);
+    let list = facilityFilter === "all" ? staffList : staffList.filter(s => s.assigned_facility_id === facilityFilter);
+    if (showDoNotRehire) list = list.filter(s => s.do_not_rehire);
+    // Search matches first/last/full name AND aka_names ("Snr", "Jr", "Dillion").
+    if (search.trim()) list = list.filter(s => staffMatchesQuery(s, search));
     return [...list].sort((a, b) => (a.first_name || "").localeCompare(b.first_name || ""));
-  }, [staffList, facilityFilter]);
+  }, [staffList, facilityFilter, showDoNotRehire, search]);
 
   const deleteMutation = useMutation({
     mutationFn: (id) => base44.entities.Staff.delete(id),
@@ -78,9 +103,18 @@ export default function Staff() {
 
   const bulkAssignMutation = useMutation({
     mutationFn: async ({ contractorIds, facilityIds }) => {
+      // `assigned_facility_ids` is NOT a real staff column — writing it makes
+      // Postgres reject the whole update. Set the real denormalized
+      // `assigned_facility_id` (the primary facility) and clear the flag.
+      // Multi-facility membership is modeled by staff_role_assignment rows, not
+      // an array column on staff.
+      const primaryFacilityId = facilityIds?.[0] || null;
       await Promise.all(
         contractorIds.map(id =>
-          base44.entities.Staff.update(id, { assigned_facility_ids: facilityIds, needs_facility_assignment: false })
+          base44.entities.Staff.update(id, {
+            assigned_facility_id: primaryFacilityId,
+            needs_facility_assignment: false,
+          })
         )
       );
     },
@@ -113,6 +147,15 @@ export default function Staff() {
 
       {/* Filters */}
       <div className="flex items-center gap-3 mb-4 flex-wrap">
+        <div className="relative">
+          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+          <Input
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            placeholder="Search name or aka (Snr, Jr…)"
+            className="w-64 pl-8"
+          />
+        </div>
         <Select value={facilityFilter} onValueChange={setFacilityFilter}>
           <SelectTrigger className="w-52"><SelectValue placeholder="All Facilities" /></SelectTrigger>
           <SelectContent>
@@ -129,6 +172,16 @@ export default function Staff() {
             onClick={() => { setShowUnassigned(p => !p); setSelectedContractors([]); }}
           >
             Needs Facility Assignment ({unassignedContractors.length})
+          </Button>
+        )}
+        {doNotRehireCount > 0 && (
+          <Button
+            variant={showDoNotRehire ? "default" : "outline"}
+            size="sm"
+            className={showDoNotRehire ? "bg-red-600 hover:bg-red-700 text-white" : "border-red-300 text-red-700 hover:bg-red-50"}
+            onClick={() => { setShowDoNotRehire(p => !p); setShowUnassigned(false); }}
+          >
+            DO NOT REHIRE ({doNotRehireCount})
           </Button>
         )}
       </div>
@@ -213,6 +266,24 @@ export default function Staff() {
                       )}
                       {s.first_name} {s.last_name}
                     </Link>
+                    {akaFor(s) && (
+                      <span className="ml-10 block text-xs text-muted-foreground">aka {akaFor(s)}</span>
+                    )}
+                    {s.do_not_rehire && (
+                      <span className="ml-2 inline-flex items-center gap-1.5 align-middle">
+                        <span className="inline-flex items-center rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
+                          Do Not Rehire
+                        </span>
+                        {(futureShiftCounts[s.id] || 0) > 0 && (
+                          <span
+                            title="Existing future shifts that must be removed manually"
+                            className="inline-flex items-center rounded border border-red-300 bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold text-red-700"
+                          >
+                            {futureShiftCounts[s.id]} future shift{futureShiftCounts[s.id] === 1 ? "" : "s"}
+                          </span>
+                        )}
+                      </span>
+                    )}
                   </TableCell>
                   <TableCell>
                     {rolesByStaff[s.id]?.length ? (
@@ -241,7 +312,7 @@ export default function Staff() {
                       facilityMap[s.assigned_facility_id] || "—"
                     )}
                   </TableCell>
-                  <TableCell className="text-sm text-muted-foreground">{s.email || s.phone || "—"}</TableCell>
+                  <TableCell className="text-sm text-muted-foreground">{s.contact_email || s.contact_phone || "—"}</TableCell>
                   <TableCell>
                     <Badge variant="outline" className={s.status === "active" ? "bg-emerald-100 text-emerald-700" : "bg-gray-100 text-gray-500"}>
                       {s.status}

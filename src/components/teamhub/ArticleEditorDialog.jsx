@@ -13,12 +13,28 @@ import {
   Select, SelectTrigger, SelectValue, SelectContent, SelectItem,
 } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
-import { Loader2, ImagePlus } from "lucide-react";
-import { uploadKbImage } from "@/lib/supabaseStorageClient";
+import { Loader2, Paperclip } from "lucide-react";
+import { uploadKbFile } from "@/lib/supabaseStorageClient";
 import { KB_ROLE_OPTIONS, slugifyTitle, SOP_TEMPLATE } from "@/lib/kbRoles";
 import MarkdownView from "@/components/teamhub/MarkdownView";
 
 const STATUS_OPTIONS = ["draft", "published", "archived"];
+
+// Non-image document types the editor accepts (in addition to any image/*).
+// The kb-images bucket has no MIME restriction, so this list is the only gate.
+const ALLOWED_DOC_TYPES = [
+  "application/pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document", // .docx
+  "application/msword", // .doc
+  "text/markdown",
+  "text/plain",
+];
+
+// The `accept` attribute for the file input: images plus the doc types above,
+// with a few extensions as a fallback for browsers that report empty MIME types.
+const FILE_ACCEPT = ["image/*", ...ALLOWED_DOC_TYPES, ".pdf", ".doc", ".docx", ".md", ".txt"].join(",");
+
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
 
 // Ensure a slug is unique among kb_article rows (excluding the row being edited).
 async function uniqueSlug(base, currentId) {
@@ -58,10 +74,27 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
 
-  // Reset the form each time the dialog opens (either to the edited article's
-  // values, or to sensible new-article defaults with the SOP scaffold).
+  // Tracks which article the form was last seeded for during the current open
+  // ("__new__" for the create form). Guards the effect below so it seeds the
+  // fields exactly ONCE per open — never re-applying the stored record over the
+  // author's live edits. Without this, a background refetch of the article query
+  // (refetchOnWindowFocus is on) hands back a new `article` object mid-edit and
+  // clobbers the textarea with the saved body, making deletions/replacements
+  // appear to revert. Reset to null on close so the next open re-seeds.
+  const seededForRef = useRef(null);
+
+  // Seed the form ONCE when the dialog opens (to the edited article's values, or
+  // to new-article defaults with the SOP scaffold). Intentionally keyed on the
+  // article id, not object identity, so query refetches that return an equal
+  // record do not re-run the body reset and wipe in-progress edits.
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      seededForRef.current = null;
+      return;
+    }
+    const key = article ? article.id : "__new__";
+    if (seededForRef.current === key) return;
+    seededForRef.current = key;
     if (article) {
       setTitle(article.title || "");
       setCategoryId(article.category_id || "");
@@ -72,14 +105,23 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
       setBody(article.body_markdown || "");
     } else {
       setTitle("");
-      setCategoryId(categories?.[0]?.id || "");
+      setCategoryId("");
       setStatus("published");
       setPinned(false);
       setRequiresAck(true);
       setTargetRoles([]);
       setBody(SOP_TEMPLATE);
     }
-  }, [open, article, categories]);
+  }, [open, article]);
+
+  // For a NEW article, default the category once the list loads. Kept separate
+  // from the seed effect so it can never disturb the body or any other field the
+  // author is already editing; only fills the select when it is still empty.
+  useEffect(() => {
+    if (!open || isEdit || categoryId) return;
+    const first = categories?.[0]?.id;
+    if (first) setCategoryId(first);
+  }, [open, isEdit, categoryId, categories]);
 
   const toggleRole = (value) => {
     setTargetRoles((prev) => (prev.includes(value) ? prev.filter((r) => r !== value) : [...prev, value]));
@@ -100,20 +142,50 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
     });
   };
 
-  const handleImageFiles = async (files) => {
+  // Accept images (embedded inline) plus PDF/Word/Markdown/text documents
+  // (inserted as a titled download link). Extension fallback covers browsers
+  // that report an empty or generic MIME type for .md/.txt/.doc files.
+  const isAllowedFile = (file) => {
+    const type = file.type || "";
+    if (type.startsWith("image/")) return true;
+    if (ALLOWED_DOC_TYPES.includes(type)) return true;
+    return /\.(pdf|docx?|md|txt)$/i.test(file.name || "");
+  };
+
+  const handleFiles = async (files) => {
     const file = files && files[0];
     if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      toast({ title: "Not an image", description: "Only image files can be uploaded here.", variant: "destructive" });
+    if (!isAllowedFile(file)) {
+      toast({
+        title: "Unsupported file type",
+        description: "Upload an image, PDF, Word document, Markdown, or text file.",
+        variant: "destructive",
+      });
       return;
     }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      toast({
+        title: "File too large",
+        description: `That file is ${(file.size / 1024 / 1024).toFixed(1)} MB. The limit is 10 MB.`,
+        variant: "destructive",
+      });
+      return;
+    }
+    const isImage = (file.type || "").startsWith("image/");
     setUploading(true);
     try {
-      const { url } = await uploadKbImage(file);
-      insertAtCursor(`\n![${file.name.replace(/\.[^.]+$/, "")}](${url})\n`);
-      toast({ title: "Image inserted" });
+      const { url } = await uploadKbFile(file);
+      if (isImage) {
+        // Images embed inline; use the file name (sans extension) as alt text.
+        insertAtCursor(`\n![${file.name.replace(/\.[^.]+$/, "")}](${url})\n`);
+        toast({ title: "Image inserted" });
+      } else {
+        // Documents insert as a titled download link using the full file name.
+        insertAtCursor(`\n[${file.name}](${url})\n`);
+        toast({ title: "File attached" });
+      }
     } catch (err) {
-      toast({ title: "Image upload failed", description: err.message, variant: "destructive" });
+      toast({ title: "Upload failed", description: err.message, variant: "destructive" });
     } finally {
       setUploading(false);
     }
@@ -251,10 +323,10 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
               <div>
                 <input
                   type="file"
-                  accept="image/*"
+                  accept={FILE_ACCEPT}
                   id="kb-image-input"
                   className="hidden"
-                  onChange={(e) => { handleImageFiles(e.target.files); e.target.value = ""; }}
+                  onChange={(e) => { handleFiles(e.target.files); e.target.value = ""; }}
                 />
                 <Button
                   type="button"
@@ -263,8 +335,8 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
                   disabled={uploading}
                   onClick={() => document.getElementById("kb-image-input")?.click()}
                 >
-                  {uploading ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <ImagePlus className="w-4 h-4 mr-1" />}
-                  Insert image
+                  {uploading ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Paperclip className="w-4 h-4 mr-1" />}
+                  Insert image or file
                 </Button>
               </div>
             </div>
@@ -273,11 +345,11 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
                 ref={bodyRef}
                 value={body}
                 onChange={(e) => setBody(e.target.value)}
-                onDrop={(e) => { e.preventDefault(); handleImageFiles(e.dataTransfer.files); }}
+                onDrop={(e) => { e.preventDefault(); handleFiles(e.dataTransfer.files); }}
                 onDragOver={(e) => e.preventDefault()}
                 rows={22}
                 className="font-mono text-xs"
-                placeholder="Write the article in Markdown. Drag an image here or use Insert image."
+                placeholder="Write the article in Markdown. Drag an image or file here or use Insert image or file."
               />
               <div className="border border-border rounded-md p-4 overflow-y-auto max-h-[32rem] bg-background">
                 <p className="text-[0.65rem] uppercase tracking-wide text-muted-foreground mb-2">Live preview</p>

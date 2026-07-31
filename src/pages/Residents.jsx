@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Users, Plus, Pencil, Trash2, User, ChevronUp, ChevronDown, ChevronsUpDown, Home, BedDouble } from "lucide-react";
+import { Users, Plus, Pencil, Trash2, User, ChevronUp, ChevronDown, ChevronsUpDown, Home, BedDouble, RefreshCw } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { useReturnTo } from "@/hooks/useReturnTo";
 import { Button } from "@/components/ui/button";
@@ -18,6 +18,8 @@ import EmptyState from "@/components/EmptyState";
 import ResidentStatusBadge from "@/components/residents/ResidentStatusBadge";
 import DoNotReadmitBadge from "@/components/residents/DoNotReadmitBadge";
 import { getPlacementStatus } from "@/lib/placementStatus";
+import { useAuth } from "@/lib/AuthContext";
+import { canReactivateResident } from "@/lib/permissions";
 import { format } from "date-fns";
 
 const emptyResident = { first_name: "", last_name: "", date_of_birth: "", gender: "male", status: "pending" };
@@ -25,6 +27,8 @@ const emptyResident = { first_name: "", last_name: "", date_of_birth: "", gender
 export default function Residents() {
   const navigate = useNavigate();
   const { buildReturnTo } = useReturnTo();
+  const { actualFunctionalRole, actualUser } = useAuth();
+  const canReactivate = canReactivateResident(actualFunctionalRole, actualUser?.role, actualUser);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(emptyResident);
@@ -365,6 +369,17 @@ export default function Residents() {
                     </TableCell>
                     <TableCell>
                       <div className="flex gap-1">
+                        {isInactiveResident(r) && canReactivate && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8 text-emerald-700"
+                            title="Reactivate resident"
+                            onClick={() => navigate(`/reactivate/${r.id}`)}
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                          </Button>
+                        )}
                         <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openEdit(r)}><Pencil className="w-3.5 h-3.5" /></Button>
                         <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => setDeleteId(r.id)}><Trash2 className="w-3.5 h-3.5" /></Button>
                       </div>

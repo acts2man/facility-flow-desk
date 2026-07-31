@@ -229,6 +229,7 @@ function ActivationWizardBody() {
   const isMCRecup = aliasIsMCRecup(selectedAlias);
   const isMCLongTerm = aliasIsMCLongTerm(selectedAlias);
 
+  // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
   const moveInDate = assignment?.start_date || new Date().toISOString().split('T')[0];
 
   const handleActivate = async () => {
@@ -362,6 +363,7 @@ function ActivationWizardBody() {
       // Anchor next_invoice_date to the BILLING start, never to move-in.
       // For the legacy "new_move_in" path, billing start === move-in, so behavior is unchanged.
       let computedNextInvoiceDate = selectedAlias?.invoice_schedule === 'admission_date_anchored'
+        // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
         ? addDays(parseISO(effectiveBillingStart), selectedAlias?.billing_period_days || 30).toISOString().split('T')[0]
         : (draft?.next_invoice_date
             || computeNextInvoiceDateFromStart(effectiveBillingStart, selectedAlias)
@@ -954,6 +956,7 @@ function ActivationWizardBody() {
       // was added. Non-blocking — the sweep will heal anything we miss.
       try {
         const activeProfiles = await base44.entities.BillingProfile.filter({ resident_id: effectiveResidentId, status: 'active' });
+        // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
         const nowStr = new Date().toISOString().split('T')[0];
         // Wrap-packet applicability is decided by the selected payer alias —
         // already in scope. Mirror src/lib/wrapPacket.js isMCWrapPacketResident.

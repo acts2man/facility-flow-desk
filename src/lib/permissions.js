@@ -12,6 +12,15 @@
  *   accounting_manager, placement_agent
  */
 
+import { TAB_CHILDREN } from "@/lib/tabAccessConfig";
+
+// Flatten a granular group's child paths into the single path list used by
+// TAB_ACCESS_PATHS. Deriving the Facilities/Workforce entries from TAB_CHILDREN
+// (rather than re-listing them here) guarantees the two files can never drift.
+function flattenChildPaths(group) {
+  return (TAB_CHILDREN[group] || []).flatMap(c => c.paths);
+}
+
 // ── Role permissions (what each role CAN DO) ─────────────────────────────────
 export const ROLE_PERMISSIONS = {
   caregiver: [
@@ -155,10 +164,22 @@ export const ROLE_NAV_ACCESS = {
   caregiver: ["/"],
   care_home_staff: ["/"],
   care_home_admin: ["/"],
-  care_home_director: ["/"],
+  // care_home_director is normalized to home_director at auth time
+  // (AuthContext LEGACY_ROLE_ALIASES), so the effective role that reaches
+  // canAccess is always home_director. This entry is a defensive fallback for
+  // any un-normalized value; kept in sync with home_director below.
+  care_home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health"],
 
   home_admin: ["/"],
-  home_director: ["/"],
+  // Home Directors manage their own staff's training. Training is a Workforce
+  // page (compliance/training hours), gated by the standard route ACL — NOT
+  // pay data (canViewPayRates is unchanged; no payroll access granted).
+  // /attendance-alerts surfaces the workforce attendance alerts assigned to
+  // home_director (no-show / absent / late), scoped to their own homes. This is
+  // operational (not pay) data, so it is intentionally NOT payroll-gated.
+  // /staff-data-health surfaces contact/pay-SETUP completeness (Set/MISSING
+  // only — never a pay amount, so it is safe for this non-pay-rate role).
+  home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health"],
 
   // Full access — null means unrestricted
   executive_director: null,
@@ -183,6 +204,7 @@ export const ROLE_NAV_ACCESS = {
     "/alerts",
     "/residents",
     "/residents/:id",
+    "/residents/:id/face-sheet",
     "/residents-on-hold",
     "/billing-profiles",
     "/billing-profile-audit",
@@ -211,6 +233,9 @@ export const ROLE_NAV_ACCESS = {
     "/finance-gl",
     "/finance-reports",
     "/mastercare-outstanding",
+    "/reports/pni-outstanding",
+    "/cash-not-deposited",
+    "/custom-rates",
     "/intercompany-transfers-report",
     "/finance-export",
     "/finance-dashboard",
@@ -257,6 +282,7 @@ export const ROLE_NAV_ACCESS = {
     // Residents (all)
     "/residents",
     "/residents/:id",
+    "/residents/:id/face-sheet",
     "/residents-on-hold",
     "/assignments",
     "/roster",
@@ -290,6 +316,9 @@ export const ROLE_NAV_ACCESS = {
     "/finance-gl",
     "/finance-reports",
     "/mastercare-outstanding",
+    "/reports/pni-outstanding",
+    "/cash-not-deposited",
+    "/custom-rates",
     "/intercompany-transfers-report",
     "/finance-export",
     "/finance-dashboard",
@@ -325,6 +354,7 @@ export const ROLE_NAV_ACCESS = {
     "/leads/:id",
     "/residents",
     "/residents/:id",
+    "/residents/:id/face-sheet",
     "/roster",
     "/assignments",
     "/occupancy",
@@ -360,10 +390,15 @@ const SYSTEM_SETTINGS_PATHS = new Set([
   "/admin/impersonation-audit",
 ]);
 
-// Paths that are restricted to payroll roles (app_manager, it_department, executive_director, office_manager — see canAccessPayroll)
+// Paths that are restricted to the pay-rate tier (see canViewPayRates).
+// Covers the whole Payroll sidebar section: the two original disbursement pages
+// plus the Payout Preview (moved off Scheduling) and the Contractors view
+// (filtered vendor list that surfaces contractor pay).
 const PAYROLL_PATHS = new Set([
   "/payroll-dashboard",
   "/contractor-disbursement-export",
+  "/payout-preview",
+  "/contractors",
 ]);
 
 // Bank import is a finance-data operation. Tighter than /expense-coding:
@@ -385,19 +420,10 @@ function canAccessBankImport(functionalRole) {
 
 // Tab access path mappings — which routes are unlocked by each tab grant
 const TAB_ACCESS_PATHS = {
-  "Workforce": [
-    "/staff",
-    "/staff/:id",
-    "/staff-import",
-    "/scheduling",
-    "/timelogs",
-    "/timecard-approval",
-    "/time-off",
-    "/pto-balances",
-    "/contractor-portal",
-    "/training-dashboard",
-    "/attendance-exceptions",
-  ],
+  // Derived from TAB_CHILDREN (union of child paths) so the granular child
+  // registry and the route gate cannot drift. Same paths as before, sourced
+  // from one place.
+  "Workforce": flattenChildPaths("Workforce"),
   // Phase 1A nav restructure: the old "Finance" tab group was dismantled into
   // Bank Activity + Setup, with some pages pulled into Billing / Reports. The
   // legacy "Finance" key below is RETAINED (union of all moved paths) so users
@@ -419,30 +445,12 @@ const TAB_ACCESS_PATHS = {
     "/test-billing-run",
     "/transactions",
   ],
-  "Bank Activity": [
-    "/bank-activity",
-    "/bank-import",
-    "/expense-coding",
-    "/deposit-matching",
-    "/receipts-review",
-    "/transaction-reconciliation",
-    "/finance-reconciliation",
-    "/check-register",
-    "/payee-matching",
-    "/intercompany-transfers",
-    "/coded-transactions",
-    "/finance-gl",
-    "/finance/recurring",
-  ],
-  "Setup": [
-    "/bank-accounts",
-    "/bank-connections",
-    "/cardholders",
-    "/expense-categories",
-    "/vendor-rules",
-    "/vendors",
-    "/bulk-vendor-setup",
-  ],
+  // Derived from TAB_CHILDREN (union of child paths) — same as Facilities /
+  // Workforce — so the granular child registry and the route gate cannot drift.
+  // The union reproduces the exact former hardcoded lists (incl. the two
+  // nav-less routes /finance-reconciliation and /finance/recurring).
+  "Bank Activity": flattenChildPaths("Bank Activity"),
+  "Setup": flattenChildPaths("Setup"),
   // Legacy alias — kept for backward compatibility with stored tab_access grants.
   "Finance": [
     "/transactions",
@@ -463,6 +471,9 @@ const TAB_ACCESS_PATHS = {
     "/finance-gl",
     "/finance-reports",
     "/mastercare-outstanding",
+    "/reports/pni-outstanding",
+    "/cash-not-deposited",
+    "/custom-rates",
     "/finance-export",
     "/finance-dashboard",
     "/finance-alerts",
@@ -495,6 +506,9 @@ const TAB_ACCESS_PATHS = {
     "/profitability",
     "/finance-reports",
     "/mastercare-outstanding",
+    "/reports/pni-outstanding",
+    "/cash-not-deposited",
+    "/custom-rates",
     "/finance-dashboard",
     "/finance-export",
   ],
@@ -515,20 +529,14 @@ const TAB_ACCESS_PATHS = {
   "Residents": [
     "/residents",
     "/residents/:id",
+    "/residents/:id/face-sheet",
     "/residents-on-hold",
     "/assignments",
     "/roster",
     "/transfers",
   ],
-  "Facilities": [
-    "/facilities",
-    "/facilities/:id",
-    "/care-home",
-    "/bed-lease",
-    "/bed-lease/payouts",
-    "/partner-facilities",
-    "/rooms/:id",
-  ],
+  // Derived from TAB_CHILDREN (union of child paths) — see Workforce note above.
+  "Facilities": flattenChildPaths("Facilities"),
   "System": [
     "/infrastructure-import",
     "/bed-cleanup",
@@ -570,6 +578,24 @@ const TAB_ACCESS_PATHS = {
     "/facility-directory",
   ],
 };
+
+/**
+ * Expand one stored tab_access token into the route patterns it unlocks.
+ *   • A bare group key present in TAB_ACCESS_PATHS ("Facilities", "Finance",
+ *     "Bank Activity", …) => that group's full path list (unchanged behavior).
+ *   • A "Group:child-key" token whose child exists in TAB_CHILDREN => only that
+ *     child's paths.
+ * Anything unrecognized expands to [] (no access granted).
+ */
+function expandTabToken(token) {
+  if (TAB_ACCESS_PATHS[token]) return TAB_ACCESS_PATHS[token];
+  const idx = token.indexOf(":");
+  if (idx === -1) return [];
+  const group = token.slice(0, idx);
+  const key = token.slice(idx + 1);
+  const child = (TAB_CHILDREN[group] || []).find(c => c.key === key);
+  return child ? child.paths : [];
+}
 
 // Paths that are restricted to App Manager only (not Executive Director).
 const APP_MANAGER_ONLY_PATHS = new Set([
@@ -615,12 +641,110 @@ export function canReadAuditLog(functionalRole) {
 }
 
 /**
+ * SINGLE SOURCE OF TRUTH for pay-rate / payout visibility.
+ *
+ * Only the Owner / Executive tier may see caregiver pay rates, payout amounts,
+ * contractor disbursements, and the Payroll section:
+ *   • app_manager        — Owner (Troy).
+ *   • executive_director — Executive Director.
+ *   • office_manager     — Operations Supervisor; a FULL_ACCESS role documented
+ *                          as carrying "Payroll access" (RolesPermissions.jsx).
+ *
+ * Deliberately EXCLUDED (this predicate only ever RESTRICTS — it grants nothing
+ * that wasn't already reachable):
+ *   • it_department  — an admin/IT role; never had usable payroll page access
+ *     (no nav grant), so dropping it is inert.
+ *   • compliance_manager (relabeled "Team Lead") — a blanket-nav role, but pay
+ *     is not part of its remit.
+ *   • accounting_manager / resident_services_coordinator, caregivers, placement,
+ *     home_admin/home_director — none may see pay rates.
+ *
+ * This is enforced at FETCH time (payRateVisibility.js strips the columns from
+ * the shared data layer) AND at the route/nav layer (PAYROLL_PATHS below).
+ *
+ * @param {string|null|undefined} functionalRole
+ * @returns {boolean}
+ */
+export function canViewPayRates(functionalRole) {
+  return (
+    functionalRole === "app_manager" ||
+    functionalRole === "executive_director" ||
+    functionalRole === "office_manager"
+  );
+}
+
+/**
  * Returns true if the given functional role can access payroll data/pages.
- * app_manager, it_department, executive_director, and office_manager are allowed
- * (exec + OM both carry full payroll access per policy).
+ * Now an alias of the single canViewPayRates concept so the route gate, the
+ * component guards, and the fetch-level strip can never diverge. (This drops
+ * it_department from the prior tier — a restriction with no behavioral effect,
+ * since it_department has no payroll nav grant.)
  */
 export function canAccessPayroll(functionalRole) {
-  return functionalRole === "app_manager" || functionalRole === "it_department" || functionalRole === "executive_director" || functionalRole === "office_manager";
+  return canViewPayRates(functionalRole);
+}
+
+/**
+ * Who may review (approve/deny) PTO requests in the /time-off queue.
+ * Executive Director, Home Director, and Office Manager — plus the platform
+ * super-roles (app_manager / admin) that carry full access everywhere.
+ *
+ * Reviewers are HOME-SCOPED (they see requests for their own homes) EXCEPT the
+ * Executive Director, who sees every home. That home-scoping is applied by the
+ * page from the reviewer's UserFacilityAccess rows, not by this predicate.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string|null|undefined} platformRole  "admin" | "user"
+ */
+export function canReviewTimeOff(functionalRole, platformRole) {
+  return (
+    functionalRole === "executive_director" ||
+    functionalRole === "home_director" ||
+    functionalRole === "office_manager" ||
+    functionalRole === "app_manager" ||
+    platformRole === "admin"
+  );
+}
+
+/**
+ * Whether a reviewer sees EVERY home's PTO requests (true) or only their own
+ * homes (false). Only the Executive Director (and platform super-roles) see all.
+ */
+export function canReviewAllHomesTimeOff(functionalRole, platformRole) {
+  return (
+    functionalRole === "executive_director" ||
+    functionalRole === "app_manager" ||
+    platformRole === "admin"
+  );
+}
+
+/**
+ * Source-of-truth predicate for approving a "double shift" on an individual
+ * timecard (pay that single work_date at 2× the flat daily rate).
+ *
+ * This is a MANAGEMENT approval, NOT a pay-rate-visibility concept — it never
+ * reveals a dollar amount (the "2× DOUBLE SHIFT" badge and the checkbox carry no
+ * rate), so it is deliberately DISTINCT from canViewPayRates. Allowed:
+ *   • executive_director
+ *   • home_director   — NOT in the pay-rate tier, but owns floor staffing, so it
+ *                       must be able to approve the coverage-caused double shift.
+ *   • office_manager
+ *   • app_manager     — the Owner (Troy); every predicate in this file grants
+ *                       app_manager, and §17.10 requires he always has access.
+ *
+ * Everyone else is excluded — most importantly `caregiver` and `compliance_manager`
+ * (relabeled "Team Lead"), who must not even SEE the checkbox.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @returns {boolean}
+ */
+export function canApproveDoubleShift(functionalRole) {
+  return (
+    functionalRole === "executive_director" ||
+    functionalRole === "home_director" ||
+    functionalRole === "office_manager" ||
+    functionalRole === "app_manager"
+  );
 }
 
 /**
@@ -718,6 +842,36 @@ export function canSkipToPlaced(functionalRole, platformRole) {
   return SKIP_TO_PLACED_ROLES.has(functionalRole);
 }
 
+// Concrete probe path used to reuse the /activation/:residentId route ACL as the
+// convert-to-resident permission. A literal segment (not ":residentId") so it
+// exercises canAccess's normal pattern-matching against the stored
+// "/activation/:residentId" allow-list entry (and the "Placement" tab_access grant).
+const ACTIVATION_PROBE_PATH = "/activation/__probe__";
+
+/**
+ * Source-of-truth predicate for the "Convert to Resident" action in the
+ * placement pipeline. Convert feeds STRAIGHT into the activation wizard
+ * (/activation/:residentId), so anyone who cannot reach that route must not be
+ * able to start a conversion — otherwise the direct entity writes create a
+ * resident and the success redirect bounces the user to "Access Denied",
+ * leaving a half-converted phantom resident.
+ *
+ * Intentionally NOT a new allow-list: it delegates to canAccess for the
+ * activation route so the two can never drift. placement_agent is excluded
+ * because it is excluded from /activation/:residentId; resident_services_coordinator,
+ * the blanket-grant roles, platform admin, and any user with the "Placement"
+ * tab_access grant are included.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string|null|undefined} platformRole  "admin" | "user"
+ * @param {string[]} additionalRoles
+ * @param {string[]} tabAccess
+ * @returns {boolean}
+ */
+export function canConvertToResident(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
+  return canAccess(functionalRole, platformRole, ACTIVATION_PROBE_PATH, additionalRoles, tabAccess);
+}
+
 /**
  * Source-of-truth predicate for editing/deleting sensitive resident data.
  * Management + admin roles may edit/delete existing sensitive records on the
@@ -744,6 +898,35 @@ export function canManageSensitiveResidentData(functionalRole, platformRole) {
     functionalRole === "resident_services_coordinator"
   ) return true;
   if (!functionalRole && platformRole === "admin") return true;
+  return false;
+}
+
+/**
+ * Source-of-truth predicate for reactivating a discharged resident via the
+ * Resident Reactivation wizard. Gated to admins + resident services, mirroring
+ * the server-side gate on the `reactivate_resident` RPC (which is the real
+ * authority — this client predicate only decides whether the entry point is
+ * shown). Accepts either the coarse `department`/`departments` values on the
+ * user profile OR the resolved functional role, so a user marked as
+ * resident_services by department OR by functional role passes.
+ *
+ * Allowed: platform admin (or app_manager, its resolved functional role),
+ * resident_services_coordinator, or a user whose department/departments include
+ * "admin" or "resident_services".
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string|null|undefined} platformRole  "admin" | "user"
+ * @param {object|null} user  the effective user object (for department fields)
+ */
+export function canReactivateResident(functionalRole, platformRole, user = null) {
+  if (
+    functionalRole === "app_manager" ||
+    functionalRole === "resident_services_coordinator"
+  ) return true;
+  if (platformRole === "admin" || user?.role === "admin" || user?.is_admin === true) return true;
+  const depts = [user?.department, ...(Array.isArray(user?.departments) ? user.departments : [])]
+    .filter(Boolean);
+  if (depts.some((d) => d === "admin" || d === "resident_services")) return true;
   return false;
 }
 
@@ -819,6 +1002,39 @@ export function canManageExpenseCategories(functionalRole) {
 }
 
 /**
+ * Source-of-truth predicate for SETTING or CLEARING the permanent
+ * "DO NOT REHIRE" flag on a staff member.
+ *
+ * This is deliberately a NARROW, high-trust tier — narrower than ordinary staff
+ * management. Once set, the flag hard-blocks scheduling and reactivation, and
+ * clearing it is the entire escape hatch, so the SAME small tier governs both
+ * set and clear. Home Directors and Team Leads (compliance_manager) manage
+ * staff day to day but MUST NOT be able to clear a DO-NOT-REHIRE flag — that is
+ * the whole point of the feature.
+ *
+ * Allowed: executive_director, office_manager, app_manager (the Owner, Troy —
+ * always granted, per CLAUDE.md §10/§17.10). Everyone else is excluded.
+ *
+ * This is the CLIENT gate (shows/hides the control). The database is the real
+ * authority: block_reactivate_do_not_rehire() rejects reactivation of a flagged
+ * staff member regardless of client, and block_schedule_for_do_not_rehire()
+ * rejects scheduling them. See 20260728000000_staff_do_not_rehire.sql.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string|null|undefined} platformRole  "admin" | "user"
+ * @returns {boolean}
+ */
+export function canSetDoNotRehire(functionalRole, platformRole) {
+  if (
+    functionalRole === "executive_director" ||
+    functionalRole === "office_manager" ||
+    functionalRole === "app_manager"
+  ) return true;
+  if (!functionalRole && platformRole === "admin") return true;
+  return false;
+}
+
+/**
  * Check if a user can access a given path.
  * @param {string} functionalRole
  * @param {string} platformRole  "admin" | "user"
@@ -827,8 +1043,21 @@ export function canManageExpenseCategories(functionalRole) {
  * @param {string[]} tabAccess - tab names the user has explicit access to
  */
 export function canAccess(functionalRole, platformRole, path, additionalRoles = [], tabAccess = []) {
-  // Block payroll paths for everyone except app_manager and executive_director
-  if (PAYROLL_PATHS.has(path) && !canAccessPayroll(functionalRole)) return false;
+  // Block payroll paths for everyone except the payroll role-tier
+  // (canAccessPayroll) OR a user whose tab grant explicitly covers the path.
+  // This is a DENY-GUARD: it only prevents access; the positive grant for a tab
+  // is produced by the tab_access block below (unchanged). canAccessPayroll and
+  // its callers are untouched — so it_department (in the tier but with no
+  // downstream grant) still resolves to no-access, exactly as before.
+  if (
+    PAYROLL_PATHS.has(path) &&
+    !canAccessPayroll(functionalRole) &&
+    !(Array.isArray(tabAccess) && tabAccess.flatMap(expandTabToken).some(allowedPath => {
+      if (allowedPath === path) return true;
+      const pattern = allowedPath.replace(/:[^/]+/g, "[^/]+");
+      return new RegExp(`^${pattern}$`).test(path);
+    }))
+  ) return false;
   // Block app-manager-only paths for everyone else (incl. executive_director).
   if (APP_MANAGER_ONLY_PATHS.has(path) && functionalRole !== "app_manager") return false;
   // Block security paths for everyone except it_department, app_manager, executive_director
@@ -853,6 +1082,12 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // detail routes (/support/:ticketId).
   if (path === "/support" || path.startsWith("/support/")) return true;
 
+  // Tasks (general-purpose task module) is available to EVERY authenticated
+  // role — no role gating in v1 (anyone can assign to anyone). Grant it before
+  // the role-specific logic so no role is excluded, mirroring /team-hub and
+  // /support above.
+  if (path === "/tasks" || path.startsWith("/tasks/")) return true;
+
   // Functional role always wins for nav filtering.
   // Platform "admin" alone does NOT bypass nav — only app_manager functional role does.
   // it_department is intentionally NOT a blanket-grant role: it is restricted to
@@ -870,7 +1105,7 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
 
   // Check tab_access grants — if user has explicit tab access, check if path is in that tab
   if (Array.isArray(tabAccess) && tabAccess.length > 0) {
-    const tabPaths = tabAccess.flatMap(tab => TAB_ACCESS_PATHS[tab] || []);
+    const tabPaths = tabAccess.flatMap(expandTabToken);
     const pathIsInTab = tabPaths.some(allowedPath => {
       if (allowedPath === path) return true;
       const pattern = allowedPath.replace(/:[^/]+/g, "[^/]+");
@@ -886,6 +1121,70 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (allAllowedPaths.length === 0) return path === "/";
 
   return allAllowedPaths.some(allowedPath => {
+    if (allowedPath === path) return true;
+    const pattern = allowedPath.replace(/:[^/]+/g, "[^/]+");
+    return new RegExp(`^${pattern}$`).test(path);
+  });
+}
+
+// ── Sidebar nav-group visibility (default deny) ──────────────────────────────
+// The sidebar decides GROUP visibility separately from route-guarding. A group
+// renders only via a REAL grant — never because a role is a blanket short-circuit
+// in canAccess. Two predicates below give buildNavGroups exactly that:
+//
+//   • hasFullNavAccess  — the seats that see EVERY nav group. These are the
+//     blanket-grant roles whose sidebar SHOULD be the whole app. NOTE this set
+//     is DELIBERATELY smaller than the blanket set inside canAccess: it excludes
+//     `compliance_manager` (relabeled "Team Lead"). compliance_manager keeps its
+//     blanket ROUTE access in canAccess (unchanged — its guards/actions are
+//     untouched), but its SIDEBAR is tab_access-gated like every other non-full
+//     seat. This is the fix for the "Team Lead sees Billing/Bank Activity/Reports/
+//     Setup/System/System Settings" bug.
+//
+//   • hasExplicitRouteAccess — allow-list membership WITHOUT the blanket
+//     short-circuit. A role whose ROLE_NAV_ACCESS is `null` (blanket) contributes
+//     NOTHING here, so compliance_manager resolves to "no explicit route grants"
+//     and its groups come purely from tab_access. Array allow-list roles
+//     (accounting_manager, placement_agent, resident_services_coordinator, home_*,
+//     it_department, caregiver) behave exactly as before.
+
+// Roles whose sidebar is the ENTIRE operational nav (every group renders).
+const FULL_NAV_ROLES = new Set([
+  "app_manager",
+  "executive_director",
+  "office_manager",
+]);
+
+/**
+ * True when the seat should see every nav group (blanket sidebar). Mirrors the
+ * "no functional role + platform admin" fallback in canAccess. compliance_manager
+ * is intentionally excluded — see the note above.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string|null|undefined} platformRole  "admin" | "user"
+ * @returns {boolean}
+ */
+export function hasFullNavAccess(functionalRole, platformRole) {
+  if (FULL_NAV_ROLES.has(functionalRole)) return true;
+  if (!functionalRole && platformRole === "admin") return true;
+  return false;
+}
+
+/**
+ * True when `path` is reached through an EXPLICIT ROLE_NAV_ACCESS allow-list
+ * entry for the given roles. A `null` (blanket) allow-list contributes nothing,
+ * so this never fires for the blanket short-circuit roles — it is the signal the
+ * sidebar uses to default-deny groups for non-full-nav seats.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string[]} additionalRoles
+ * @param {string} path
+ * @returns {boolean}
+ */
+export function hasExplicitRouteAccess(functionalRole, additionalRoles = [], path) {
+  const allRoles = [functionalRole, ...additionalRoles].filter(Boolean);
+  const allowed = allRoles.flatMap(r => (Array.isArray(ROLE_NAV_ACCESS[r]) ? ROLE_NAV_ACCESS[r] : []));
+  return allowed.some(allowedPath => {
     if (allowedPath === path) return true;
     const pattern = allowedPath.replace(/:[^/]+/g, "[^/]+");
     return new RegExp(`^${pattern}$`).test(path);
@@ -961,7 +1260,11 @@ export function canAccessNoteType(role, noteType, action = "read") {
 }
 
 /** Roles that MUST be scoped to their assigned facilities */
-export const FACILITY_SCOPED_ROLES = new Set(["caregiver", "care_home_staff", "care_home_admin", "care_home_director", "home_admin", "home_director"]);
+// home_director / care_home_director intentionally NOT scoped: they are treated
+// as ordinary back-office roles with all-facility access (allowedFacilityIds =
+// null at bootstrap). Removing them here also drops the CaregiverPortal
+// "No facility assigned" gate. Their behavioral role-permissions are unchanged.
+export const FACILITY_SCOPED_ROLES = new Set(["caregiver", "care_home_staff", "care_home_admin", "home_admin"]);
 
 /**
  * Human-readable DISPLAY labels for functional roles.
@@ -984,6 +1287,12 @@ export const ROLE_LABELS = {
   // If you're confused why the UI says "Accountant" but the role is accounting_manager — this is why. Nothing functional changed.
   accounting_manager: "Accountant",
   it_department: "IT Department",
+  // DISPLAY-ONLY relabel (July 2026): the seat formerly shown as "Compliance
+  // Manager" is now called "Team Lead". The canonical functional-role VALUE is
+  // STILL "compliance_manager" everywhere that matters (permissions logic,
+  // functional_assignment.assigned_role, dashboards, banners, tests) — no user
+  // is assigned to it and nothing functional changed; only the visible text.
+  compliance_manager: "Team Lead",
 };
 
 /**

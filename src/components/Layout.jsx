@@ -4,8 +4,9 @@ import { base44 } from "@/api/base44Client";
 import { AssistantProvider } from "@/components/assistant/AssistantContext";
 import DockedAssistant from "@/components/assistant/DockedAssistant";
 import { SupportNotificationsProvider, SupportNavBadge } from "@/components/support/SupportNotificationsProvider";
+import { SupportAdminNotificationsProvider, SupportAdminNavBadge } from "@/components/support/SupportAdminNotificationsProvider";
 import {
-  Menu, ChevronRight, Shield, LogOut, GraduationCap,
+  Menu, ChevronRight, Shield, LogOut, GraduationCap, Home, Search,
 } from "lucide-react";
 
 // Routes that get the collapsed icon-rail sidebar (workspace takeover mode).
@@ -22,9 +23,12 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import UserProfileModal from "@/components/UserProfileModal";
 import AlertBadge from "@/components/AlertBadge";
 import DeliveryQueueBadge from "@/components/DeliveryQueueBadge";
+import TasksNavBadge from "@/components/TasksNavBadge";
+import AttendanceAlertsBadge from "@/components/AttendanceAlertsBadge";
 import ViewAsPicker from "@/components/ViewAsPicker";
 import ImpersonationRouteLogger from "@/components/ImpersonationRouteLogger";
 import GlobalSearchBar from "@/components/search/GlobalSearchBar";
+import ThemeToggle from "@/components/ThemeToggle";
 import MobileTopBar from "@/components/mobile/MobileTopBar";
 import MobileBottomTabBar from "@/components/mobile/MobileBottomTabBar";
 import MobileDrawer from "@/components/mobile/MobileDrawer";
@@ -38,6 +42,8 @@ import {
   buildNavGroups,
   isItemActive,
 } from "@/lib/navConfig";
+import { useFacility } from "@/lib/FacilityContext";
+import { insertMyHomesGroup, activeCareHomeFacilityId, canSeeMyHomes, filterFacilitiesByName, MY_HOMES_SEARCH_THRESHOLD } from "@/lib/myHomesNav";
 import { useRecentlyVisited } from "@/hooks/useRecentlyVisited";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useQuery } from "@tanstack/react-query";
@@ -182,6 +188,17 @@ function NavItem({ item, onNavigate, iconOnly = false }) {
         {item.supportBadge && (
           <span style={{ position: "absolute", top: 3, right: 3 }}>
             <SupportNavBadge />
+            <SupportAdminNavBadge />
+          </span>
+        )}
+        {item.tasksBadge && (
+          <span style={{ position: "absolute", top: 3, right: 3 }}>
+            <TasksNavBadge />
+          </span>
+        )}
+        {item.attendanceBadge && (
+          <span style={{ position: "absolute", top: 3, right: 3 }}>
+            <AttendanceAlertsBadge />
           </span>
         )}
       </Link>
@@ -213,7 +230,10 @@ function NavItem({ item, onNavigate, iconOnly = false }) {
       <span style={{ flex: 1 }}>{item.label}</span>
       {item.badge && <AlertBadge category={item.badge === "all" ? null : item.badge} />}
       {item.supportBadge && <SupportNavBadge />}
+      {item.supportBadge && <SupportAdminNavBadge />}
       {item.deliveryBadge && <DeliveryQueueBadge deliveryStatus={item.deliveryBadge} />}
+      {item.tasksBadge && <TasksNavBadge />}
+      {item.attendanceBadge && <AttendanceAlertsBadge />}
     </Link>
   );
 }
@@ -321,8 +341,111 @@ function NavGroup({ group, location, onNavigate, openDropdowns, toggleDropdown }
   );
 }
 
+// Desktop "My Homes" sidebar group. Data-driven (from FacilityContext), styled
+// to match NavGroup's dark collapsible. Clicking a home sets it active and
+// navigates to its full workspace at /care-home?facility_id=<id>.
+// Exported for render-regression tests (see myHomesSidebar.test.jsx). This is
+// the desktop "My Homes" group whose render path reads MY_HOMES_SEARCH_THRESHOLD
+// + filterFacilitiesByName — the identifiers that shipped unimported and crashed
+// home_director login.
+export function MyHomesNavGroup({ myFacilities, activeFacilityId, urlFacilityId, onSelect, onNavigate }) {
+  const [open, setOpen] = useState(true);
+  const [query, setQuery] = useState("");
+  const showSearch = myFacilities.length > MY_HOMES_SEARCH_THRESHOLD;
+  const visible = filterFacilitiesByName(myFacilities, query);
+
+  return (
+    <Collapsible open={open} onOpenChange={setOpen}>
+      <CollapsibleTrigger asChild>
+        <button
+          style={{
+            width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between",
+            padding: "0.5rem 0.75rem", borderRadius: "0.5rem", fontSize: "0.6875rem", fontWeight: "700",
+            letterSpacing: "0.07em", textTransform: "uppercase", color: "rgba(255,255,255,0.5)",
+            background: "transparent", border: "none", cursor: "pointer", transition: "all 0.2s ease",
+          }}
+          onMouseEnter={e => { e.currentTarget.style.color = "rgba(255,255,255,0.85)"; }}
+          onMouseLeave={e => { e.currentTarget.style.color = "rgba(255,255,255,0.5)"; }}
+        >
+          <span style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
+            <Home style={{ width: "0.8rem", height: "0.8rem" }} />
+            My Homes
+            <span style={{ opacity: 0.6, fontWeight: 600 }}>({myFacilities.length})</span>
+          </span>
+          <ChevronRight style={{
+            width: "0.75rem", height: "0.75rem", color: "rgba(255,255,255,0.4)",
+            transition: "transform 0.2s ease", transform: open ? "rotate(90deg)" : "rotate(0deg)",
+          }} />
+        </button>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <div style={{
+          marginLeft: "0.75rem", borderLeft: "2px solid rgba(255,255,255,0.1)", paddingLeft: "0.5rem",
+          paddingTop: "0.125rem", paddingBottom: "0.25rem", marginBottom: "0.25rem",
+        }}>
+          {showSearch && (
+            <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", padding: "0.25rem 0.4rem", marginBottom: "0.25rem" }}>
+              <Search style={{ width: "0.8rem", height: "0.8rem", color: "rgba(255,255,255,0.4)", flexShrink: 0 }} />
+              <input
+                value={query}
+                onChange={e => setQuery(e.target.value)}
+                placeholder="Filter homes…"
+                style={{
+                  flex: 1, minWidth: 0, background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.1)",
+                  borderRadius: "0.35rem", padding: "0.25rem 0.5rem", fontSize: "0.75rem", color: "rgba(255,255,255,0.9)",
+                  outline: "none",
+                }}
+              />
+            </div>
+          )}
+          {visible.length === 0 ? (
+            <p style={{ fontSize: "0.72rem", color: "rgba(255,255,255,0.4)", padding: "0.4rem 0.5rem", fontStyle: "italic" }}>
+              No homes match.
+            </p>
+          ) : (
+            visible.map(f => {
+              const isActive = f.id === activeFacilityId || f.id === urlFacilityId;
+              return (
+                <button
+                  key={f.id}
+                  onClick={() => { onSelect(f.id); onNavigate?.(); }}
+                  aria-current={isActive ? "true" : undefined}
+                  style={{
+                    width: "100%", display: "flex", alignItems: "center", gap: "0.5rem", textAlign: "left",
+                    padding: "0.4rem 0.5rem", borderRadius: "0.4rem", fontSize: "0.8rem", border: "none", cursor: "pointer",
+                    background: isActive ? "rgba(212,162,59,0.18)" : "transparent",
+                    color: isActive ? "#f0d9a8" : "rgba(255,255,255,0.8)",
+                    fontWeight: isActive ? 600 : 400, transition: "background 0.15s ease",
+                  }}
+                  onMouseEnter={e => { if (!isActive) e.currentTarget.style.background = "rgba(255,255,255,0.06)"; }}
+                  onMouseLeave={e => { if (!isActive) e.currentTarget.style.background = "transparent"; }}
+                >
+                  <Building2Dot active={isActive} />
+                  <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{f.name}</span>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+// Tiny leading dot for a My Homes row (active = accent, else muted).
+function Building2Dot({ active }) {
+  return (
+    <span style={{
+      width: "0.4rem", height: "0.4rem", borderRadius: "9999px", flexShrink: 0,
+      background: active ? "#d4a23b" : "rgba(255,255,255,0.35)",
+    }} />
+  );
+}
+
 function LayoutShell() {
   const location = useLocation();
+  const navigate = useNavigate();
+  const { myFacilities, activeFacilityId, setActiveFacility } = useFacility();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [user, setUser] = useState(null);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -419,7 +542,18 @@ function LayoutShell() {
   if (tabAccess?.length > 0) {
     console.log('Tab access granted:', tabAccess);
   }
-  const navGroups = buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess);
+  const baseNavGroups = buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess);
+
+  // Inject the data-driven "My Homes" group directly under Facilities. Gated to
+  // home_admin / home_director (MY_HOMES_ROLES) so unrestricted back-office roles
+  // don't get an all-homes group; inside that gate it is driven purely by
+  // user_facility_access scope (myFacilities) — NOT by tab_access /
+  // ROLE_NAV_ACCESS — so a newly provisioned home_admin sees their homes at once.
+  const showMyHomes = canSeeMyHomes(functionalRole) && myFacilities.length > 0;
+  const urlFacilityId = activeCareHomeFacilityId(location);
+  const navGroups = showMyHomes
+    ? insertMyHomesGroup(baseNavGroups, { label: "My Homes", __myHomes: true, items: [] })
+    : baseNavGroups;
 
   // Workspace-takeover detection. When on /communications (or any future
   // workspace route), collapse the global sidebar to an icon-only rail so
@@ -605,14 +739,24 @@ function LayoutShell() {
               <IconRailNav groups={navGroups} />
             ) : (
               navGroups.map((group, i) => (
-                <React.Fragment key={i}>
-                  <NavGroup
-                    group={group}
-                    location={location}
-                    onNavigate={closeMobile}
-                    openDropdowns={openDropdowns}
-                    toggleDropdown={toggleDropdown}
-                  />
+                <React.Fragment key={group.__myHomes ? "my-homes" : i}>
+                  {group.__myHomes ? (
+                    <MyHomesNavGroup
+                      myFacilities={myFacilities}
+                      activeFacilityId={activeFacilityId}
+                      urlFacilityId={urlFacilityId}
+                      onSelect={(id) => { setActiveFacility(id); navigate(`/care-home?facility_id=${id}`); }}
+                      onNavigate={closeMobile}
+                    />
+                  ) : (
+                    <NavGroup
+                      group={group}
+                      location={location}
+                      onNavigate={closeMobile}
+                      openDropdowns={openDropdowns}
+                      toggleDropdown={toggleDropdown}
+                    />
+                  )}
                   {i < navGroups.length - 1 && (
                     <div style={{ height: "1px", background: "rgba(255,255,255,0.06)", margin: "0.25rem 0.75rem" }} />
                   )}
@@ -781,6 +925,7 @@ function LayoutShell() {
             )}
             <div className="flex-1" />
             <GlobalSearchBar />
+            <ThemeToggle />
           </header>
 
           <main className="flex-1 overflow-y-auto p-6">
@@ -818,10 +963,12 @@ function LayoutShell() {
 export default function Layout() {
   return (
     <SupportNotificationsProvider>
-      <AssistantProvider>
-        <LayoutShell />
-        <DockedAssistant />
-      </AssistantProvider>
+      <SupportAdminNotificationsProvider>
+        <AssistantProvider>
+          <LayoutShell />
+          <DockedAssistant />
+        </AssistantProvider>
+      </SupportAdminNotificationsProvider>
     </SupportNotificationsProvider>
   );
 }

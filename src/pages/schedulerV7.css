@@ -35,7 +35,8 @@
 .ssc-sched-v7 .mark{width:46px;height:46px;border-radius:15px;background:linear-gradient(140deg,var(--teal),var(--teal-2));display:flex;align-items:center;justify-content:center;color:var(--teal-ink);font-weight:800;font-size:14px;box-shadow:0 8px 26px var(--teal-glow)}
 .ssc-sched-v7 .brand h1{font-family:var(--disp);font-size:19px;margin:0;letter-spacing:-.4px;font-weight:700}
 .ssc-sched-v7 .brand .s{font-size:12px;color:var(--ink-3);margin-top:2px;font-weight:500}
-.ssc-sched-v7 .controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.ssc-sched-v7 .controls{display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+.ssc-sched-v7 .controls-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end}
 .ssc-sched-v7 .seg{display:flex;background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:4px}
 .ssc-sched-v7 .seg button{border:0;background:transparent;font:inherit;font-size:13px;font-weight:600;color:var(--ink-2);padding:8px 16px;border-radius:10px;cursor:pointer;transition:.18s}
 .ssc-sched-v7 .seg button.on{background:linear-gradient(140deg,var(--teal),var(--teal-2));color:var(--teal-ink);box-shadow:0 6px 18px var(--teal-glow)}
@@ -67,6 +68,9 @@
 .ssc-sched-v7 .tbtn.gold{background:linear-gradient(140deg,var(--gold),var(--gold-2));color:#241a06;border:0}
 .ssc-sched-v7 .tbtn.gold:hover{filter:brightness(1.05);color:#241a06}
 .ssc-sched-v7 select.llcsel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:9px 12px;font:inherit;font-size:12.5px;font-weight:600;color:var(--ink-2);outline:none;cursor:pointer}
+/* Static, informational label (not a control) in the top-right stack. */
+.ssc-sched-v7 .payperiod{font-size:11.5px;font-weight:600;color:var(--ink-3);white-space:nowrap;letter-spacing:.2px;padding:0 2px}
+.ssc-sched-v7 .payperiod.muted{opacity:.7;font-style:italic}
 .ssc-sched-v7 .strip{display:grid;grid-template-columns:repeat(4,1fr);gap:13px;margin-bottom:16px}
 .ssc-sched-v7 .stat{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:15px 17px;position:relative;overflow:hidden}
 .ssc-sched-v7 .stat .top{display:flex;align-items:center;justify-content:space-between}
@@ -105,6 +109,11 @@
 .ssc-sched-v7 .chip:hover{border-color:var(--teal)}
 .ssc-sched-v7 .chip.clash{background:var(--clash-bg);border-color:var(--clash)}
 .ssc-sched-v7 .chip.ghost{background:var(--clash-bg);border:1px dashed var(--clash);color:#ffd7da}
+/* DO NOT REHIRE — an existing shift for a flagged staff member. Never
+   auto-removed; must be pulled by hand. A HARD red treatment (stronger than a
+   clash) so it is impossible to miss on the board. */
+.ssc-sched-v7 .chip.dnr{background:var(--clash-bg);border:2px solid var(--clash);box-shadow:0 0 0 1px var(--clash);color:var(--clash);font-weight:800}
+.ssc-sched-v7 .warn.dnr{color:var(--clash);font-weight:800;text-transform:uppercase;letter-spacing:.02em}
 /* Card label = full source_name. Take the available width and wrap to 2 lines,
    ellipsing only very long free-text — never clip to a single glyph. The action
    buttons collapse to zero width until hover (below) so they don't steal the
@@ -112,6 +121,13 @@
 .ssc-sched-v7 .chip{min-width:0}
 .ssc-sched-v7 .chip .nm{flex:1 1 auto;min-width:0;white-space:normal;overflow-wrap:break-word;line-height:1.2;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .ssc-sched-v7 .warn{font-size:9.5px;color:var(--clash);margin:-2px 0 5px 4px;font-weight:700}
+/* Non-standard hours (late start / early end). The ACTUAL times ride on the chip
+   in red so a Home Director reads "11:00 AM start" at a glance. Standard 07:00→
+   06:59-next-day shifts render nothing here, so only the rare exceptions show. */
+.ssc-sched-v7 .chip.nshours{border-color:var(--clash)}
+.ssc-sched-v7 .chip .nsh{flex:0 0 auto;background:var(--clash-bg);color:var(--clash);border-radius:6px;padding:1px 5px;font-size:9.5px;font-weight:800;letter-spacing:.01em;white-space:nowrap}
+.ssc-sched-v7 .crow .meta.nsh{color:var(--clash);font-weight:800}
+.ssc-sched-v7 .warn.nsw{color:var(--clash)}
 .ssc-sched-v7 .slot,.ssc-sched-v7 .dslot{border:1.5px dashed var(--gap);color:var(--gap);background:var(--gap-bg);border-radius:11px;padding:6px;font-size:11px;text-align:center;cursor:pointer;font-weight:700;transition:.14s}
 .ssc-sched-v7 .slot:hover,.ssc-sched-v7 .dslot:hover{filter:brightness(1.1)}
 .ssc-sched-v7 .dslot{padding:9px;font-size:11.5px;border-radius:12px}
@@ -168,6 +184,8 @@
 .ssc-sched-v7 .att .go:hover{text-decoration:underline}
 .ssc-sched-v7 .empty{font-size:12px;color:var(--ink-3);text-align:center;padding:16px 6px}
 .ssc-sched-v7 .pool{display:flex;flex-wrap:wrap;gap:8px}
+.ssc-sched-v7 .pool{max-height:280px;overflow-y:auto;padding-right:4px}
+.ssc-sched-v7 #attention{max-height:340px;overflow-y:auto;padding-right:4px}
 .ssc-sched-v7 .pchip{display:flex;align-items:center;gap:8px;background:var(--panel-2);border:1px solid var(--line-2);border-radius:11px;padding:5px 11px 5px 5px;font-size:12px;font-weight:600;cursor:grab;transition:.14s}
 .ssc-sched-v7 .pchip:hover{border-color:var(--teal)}
 .ssc-sched-v7 .pchip:active{cursor:grabbing}
@@ -318,6 +336,15 @@
 .ssc-sched-v7 .rmbtn:hover{color:var(--clash);background:var(--clash-bg)}
 .ssc-sched-v7 .crow .rmbtn{opacity:0}
 .ssc-sched-v7 .chip .rmbtn{position:absolute;top:50%;right:4px;margin-left:0;transform:translateY(-50%);background:var(--panel-3)}
+/* Break-times (☕) button — always visible info affordance. Clicking it only
+   surfaces the caregiver's break windows; it never selects, moves, or removes.
+   On the compact week chip the edit/remove buttons overlay the right edge, so
+   `.has-brk` reserves room and the ☕ sits just left of that hover zone. */
+.ssc-sched-v7 .brkbtn{flex-shrink:0;font-size:12px;line-height:1;color:var(--ink-3);cursor:pointer;padding:1px 3px;border-radius:6px;transition:.14s;background:none;border:none}
+.ssc-sched-v7 .brkbtn:hover{color:var(--ink);background:var(--panel-3)}
+.ssc-sched-v7 .brkbtn:focus-visible{outline:2px solid var(--teal);outline-offset:1px}
+.ssc-sched-v7 .chip.has-brk{padding-right:46px}
+.ssc-sched-v7 .crow .brkbtn{margin-left:6px}
 .ssc-sched-v7 .slot.addmore,.ssc-sched-v7 .dslot.addmore{border-style:dotted;border-color:var(--line);color:var(--ink-3);background:transparent}
 .ssc-sched-v7 .slot.addmore:hover,.ssc-sched-v7 .dslot.addmore:hover{border-color:var(--teal);color:var(--teal);filter:none}
 .ssc-sched-v7 .editscope{display:flex;gap:6px;margin:0 0 10px}

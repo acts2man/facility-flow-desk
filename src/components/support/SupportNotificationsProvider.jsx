@@ -25,6 +25,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { useToast } from "@/components/ui/use-toast";
 import { ToastAction } from "@/components/ui/toast";
 import { Badge } from "@/components/ui/badge";
+import { useSupportAdmin } from "./supportAdmin";
 
 const SupportNotificationsContext = createContext(null);
 
@@ -57,17 +58,64 @@ export function SupportNotificationsProvider({ children }) {
     activeTicketRef.current = ticketId || null;
   }, []);
 
-  // Re-pull the unread count. The RPC resolves the current user server-side via
-  // auth.uid(), so it needs no argument. Best-effort — quiet on failure.
+  // Re-pull the unread count. Scoped to the signed-in reporter: it counts ONLY
+  // the user's OWN tickets (reporter_id = current user) that carry a
+  // reporter-facing message (staff/system, non-internal) newer than the user's
+  // own `ticket_seen.last_seen_at` for that ticket. A user who has reported no
+  // tickets therefore always resolves to 0 → no badge. Best-effort — quiet on
+  // failure. (Computed client-side so the badge can never surface tickets the
+  // user does not own; RLS/permissions are untouched — this is COUNT-only.)
   const refreshUnread = useCallback(async () => {
+    if (!userId) {
+      setUnreadCount(0);
+      return;
+    }
     try {
-      const { data, error } = await supabase.rpc("get_unread_support_count");
-      if (error) throw error;
-      setUnreadCount(typeof data === "number" ? data : Number(data) || 0);
+      // 1) The user's own tickets. No owned tickets → nothing to count.
+      const { data: myTickets, error: tErr } = await supabase
+        .from("support_ticket")
+        .select("id")
+        .eq("reporter_id", userId);
+      if (tErr) throw tErr;
+      const ticketIds = (myTickets || []).map((t) => t.id);
+      if (ticketIds.length === 0) {
+        setUnreadCount(0);
+        return;
+      }
+
+      // 2) When the user last saw each of their own tickets.
+      const { data: seenRows, error: sErr } = await supabase
+        .from("ticket_seen")
+        .select("ticket_id,last_seen_at")
+        .eq("user_id", userId)
+        .in("ticket_id", ticketIds);
+      if (sErr) throw sErr;
+      const seenAt = new Map();
+      (seenRows || []).forEach((r) => seenAt.set(r.ticket_id, r.last_seen_at));
+
+      // 3) Reporter-facing messages on those tickets. A ticket is "unread" when
+      // it has at least one such message created after the user's last_seen_at
+      // (or ever, if the user has never opened it).
+      const { data: msgs, error: mErr } = await supabase
+        .from("ticket_message")
+        .select("ticket_id,created_at")
+        .in("ticket_id", ticketIds)
+        .eq("is_internal", false)
+        .in("author_kind", ["staff", "system"]);
+      if (mErr) throw mErr;
+
+      const unread = new Set();
+      (msgs || []).forEach((m) => {
+        const seen = seenAt.get(m.ticket_id);
+        if (!seen || new Date(m.created_at) > new Date(seen)) {
+          unread.add(m.ticket_id);
+        }
+      });
+      setUnreadCount(unread.size);
     } catch (e) {
       console.warn("support unread count refresh failed", e);
     }
-  }, []);
+  }, [userId]);
 
   // Mark a ticket seen for the current user, then refresh the badge. Called from
   // the ticket detail view when the reporter opens / is actively reading it.
@@ -208,7 +256,15 @@ export function SupportNotificationsProvider({ children }) {
  * Alerts badge (see AlertBadge.jsx). Renders nothing when there's no unread.
  */
 export function SupportNavBadge() {
+  const isAdmin = useSupportAdmin();
+  const { isImpersonating } = useAuth();
   const { unreadCount } = useSupportNotifications();
+  // Admins see the admin-unread badge (SupportAdminNavBadge) instead of the
+  // reporter count, so this reporter badge hides for them — EXCEPT while
+  // impersonating: the admin badge (auth.uid()-based) is suppressed during
+  // impersonation, so the viewed user's own reporter count (keyed on the
+  // effective user id, DB-backed against their identity) is what shows (STEP 5).
+  if (isAdmin && !isImpersonating) return null;
   if (!unreadCount || unreadCount <= 0) return null;
   return (
     <Badge className="text-xs border-0 ml-auto bg-blue-100 text-blue-700">

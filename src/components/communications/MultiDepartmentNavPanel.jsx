@@ -4,6 +4,7 @@ import { DEPARTMENT_COLORS } from "@/lib/departmentColors";
 import { getInternalDepartmentLabel } from "@/lib/departmentEmailConfig";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
 import FoldersSection from "./workspace/FoldersSection";
+import LlcInboxSection from "./workspace/LlcInboxSection";
 import { useThreadDropTarget } from "./workspace/useThreadDropTarget";
 
 // Signature accent shared across the comms workspace (selected/active states).
@@ -94,6 +95,9 @@ export default function MultiDepartmentNavPanel({
   onCreateFolder,
   onDeleteFolder,
   onDropThreads,
+  llcSenders = [],
+  activeLlcId,
+  onSelectLlc,
 }) {
   const { isThreadUnread } = useThreadReadState();
   const deptUnread = useMemo(() => {
@@ -169,6 +173,13 @@ export default function MultiDepartmentNavPanel({
         active={selectedView.type === "trash"}
         onClick={() => onSelectView({ type: "trash" })}
         onDropThreads={onDropThreads ? (ids) => onDropThreads({ type: "trash" }, ids) : undefined}
+      />
+
+      <LlcInboxSection
+        senders={llcSenders}
+        allThreads={allThreads}
+        activeLlcId={activeLlcId}
+        onSelectLlc={onSelectLlc}
       />
 
       <FoldersSection
