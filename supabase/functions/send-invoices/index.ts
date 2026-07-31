@@ -9,6 +9,21 @@
 //
 // ⚠️ Reconcile this against the deployed send-invoices before `supabase functions
 // deploy send-invoices` (this file is committed from a pasted copy of live).
+//
+// REQUIRED SECRETS
+//   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
+//   RESEND_API_KEY (or RESEND)
+//   STRIPE_SECRET_KEY_<LLC>  — per-LLC, optional (see ../_shared/resolveStripeKey.ts)
+//   INVOICE_SWEEP_CRON_TOKEN — shared secret the pg_cron 'invoice-resend-sweep'
+//     job must present in the request body to run a blanket sweep. Required for
+//     the blanket-sweep path ONLY; the UI paths (force_real / invoice_id /
+//     invoice_ids) never need it.
+//
+// ⚠️ verify_jwt MUST stay TRUE for this function. It performs real sends and has
+// no internal role check, so the platform JWT gate is the only thing standing
+// between an anonymous caller and a mass email. The cron authenticates by
+// sending the service-role key in the Authorization header AND the
+// INVOICE_SWEEP_CRON_TOKEN in the body — never by turning verify_jwt off.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { resolveStripeKey } from "../_shared/resolveStripeKey.ts";
@@ -62,6 +77,39 @@ Deno.serve(async (req) => {
       return json({ ok: false, error: "force_real requires invoice_id or invoice_ids — refusing to real-send a blanket sweep" }, 400);
     }
 
+    // ── Blanket-sweep gates ──────────────────────────────────────────────────
+    // A "blanket sweep" is a call carrying NO force_real and NO explicit ids —
+    // the automated path driven by the pg_cron job 'invoice-resend-sweep' (every
+    // 10 minutes). The UI paths (force_real / invoice_id / invoice_ids) are
+    // deliberate operator actions and pass through both gates untouched.
+    const isBlanketSweep = !forceReal && !singleId && !idList;
+
+    if (isBlanketSweep) {
+      // (1) CRON AUTH — layered ON TOP of verify_jwt, which stays TRUE. Any
+      // signed-in browser session already satisfies the platform JWT gate, so
+      // without this a stray/forged UI call could trigger an unattended mass
+      // send. The cron presents the service-role key in the Authorization
+      // header AND this shared token in the body; nothing else may sweep.
+      // Checked BEFORE the sandbox gate so an unauthorized caller never gets a
+      // 200 and never learns the sandbox state.
+      const cronToken = Deno.env.get("INVOICE_SWEEP_CRON_TOKEN") ?? "";
+      const supplied = typeof (body as any).cron_token === "string" ? (body as any).cron_token : "";
+      if (!cronToken || supplied !== cronToken) {
+        return json({ ok: false, error: "blanket sweep requires a valid cron_token" }, 401);
+      }
+
+      // (2) SANDBOX GATE (critical) — the auto-sweep must ONLY ever fire REAL
+      // sends. A sandbox send goes to BOOKKEEPING but still flips the invoice
+      // to 'sent', which would permanently stop it ever reaching the real payer
+      // once sandbox is switched off. So while email_sandbox != 'off' the sweep
+      // selects nothing and sends nothing — the whole feature ships DORMANT and
+      // only wakes up when sandbox is turned off. Operator sends are unaffected:
+      // they still preview through sandbox exactly as before.
+      if (sandbox) {
+        return json({ ok: true, skipped: "sandbox_on", sandbox: true, sent: 0, failed: 0 });
+      }
+    }
+
     // Duplicate-send guard. A row stays 'queued' for the several seconds a send
     // takes (PDF render + storage download + Stripe link + Resend), so concurrent
     // invocations could re-select and re-send it. The atomic claim below flips the
@@ -81,9 +129,22 @@ Deno.serve(async (req) => {
     if (singleId) q = q.eq("id", singleId);
     else if (idList) q = q.in("id", idList);
     // Blanket sweep: due-and-queued rows, PLUS rows stuck in 'sending' past the
-    // stale window (a prior run crashed before reaching a terminal status).
-    else q = q.or(`and(delivery_status.eq.queued,scheduled_send_at.lte.${nowIso}),and(delivery_status.eq.sending,last_delivery_attempted_at.lt.${staleIso})`);
-    const { data: invs, error: e1 } = await q.limit(200);
+    // stale window (a prior run crashed before reaching a terminal status),
+    // PLUS 'failed' rows that have not yet burned the attempt cap — those are
+    // the transient breakages (Resend 5xx, PDF render timeout) the auto-resend
+    // sweep exists to clear. coalesce(delivery_attempts,0) < 5 is expressed as
+    // "is null OR < 5" because PostgREST's lt. drops NULLs. Deliberately NOT
+    // selected: 'manual_delivery_required' (a human owns it) and 'sent' (done).
+    else q = q.or(
+      `and(delivery_status.eq.queued,scheduled_send_at.lte.${nowIso}),` +
+      `and(delivery_status.eq.sending,last_delivery_attempted_at.lt.${staleIso}),` +
+      `and(delivery_status.eq.failed,or(delivery_attempts.is.null,delivery_attempts.lt.5))`
+    );
+    // Small bites on the sweep. 200 invoices of PDF render + storage download +
+    // Stripe link + Resend in one invocation is what timed out at month-end,
+    // stranding rows mid-flight; 25 finishes reliably and the leftovers clear on
+    // the next 10-minute run. The explicit-id path keeps its original 200.
+    const { data: invs, error: e1 } = await q.limit(isBlanketSweep ? 25 : 200);
     if (e1) return json({ ok: false, error: e1.message }, 500);
     if (!invs || invs.length === 0) return json({ ok: true, sandbox, force_real: forceReal, sent: 0, failed: 0, note: "nothing to send" });
 
@@ -155,9 +216,15 @@ Deno.serve(async (req) => {
           claimQ = claimQ.or(`delivery_status.neq.sending,last_delivery_attempted_at.lt.${staleIso},last_delivery_attempted_at.is.null`);
         } else {
           // Blanket sweep = automated, must stay idempotent: claim ONLY from
-          // 'queued' plus a stale 'sending'. This is where the concurrency bug
-          // lived; do not weaken it.
-          claimQ = claimQ.or(`delivery_status.eq.queued,and(delivery_status.eq.sending,last_delivery_attempted_at.lt.${staleIso})`);
+          // 'queued', a stale 'sending', or an under-cap 'failed'. This is where
+          // the concurrency bug lived; do not weaken it. The 'failed' arm MUST
+          // mirror the sweep's selection filter above — without it every failed
+          // row this sweep selects would fail the compare-and-swap and report
+          // 'skipped_already_claimed', making the auto-resend a no-op. It keeps
+          // every property that makes the claim safe: a FRESH 'sending' is still
+          // unclaimable, exactly one concurrent run wins, and delivery_attempts
+          // still increments so the cap trips at 5.
+          claimQ = claimQ.or(`delivery_status.eq.queued,and(delivery_status.eq.sending,last_delivery_attempted_at.lt.${staleIso}),and(delivery_status.eq.failed,or(delivery_attempts.is.null,delivery_attempts.lt.5))`);
         }
         const { data: claimed } = await claimQ.select("id");
         if (!claimed || claimed.length === 0) {
@@ -353,7 +420,9 @@ Deno.serve(async (req) => {
       } catch (err) {
         // Write the terminal state so the row never lingers in 'sending'. It
         // stays reclaimable by an explicit invoice_id/invoice_ids retry (which
-        // claims from 'failed'); the blanket sweep will NOT re-pick it.
+        // claims from 'failed'), and — since the auto-resend sweep — by the
+        // blanket sweep too, until delivery_attempts reaches the cap of 5, at
+        // which point the sweep stops re-picking it and a human owns it.
         try {
           await supa.from("accounting_invoice").update({
             delivery_status: "failed",
