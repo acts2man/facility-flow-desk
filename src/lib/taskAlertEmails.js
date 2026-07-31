@@ -7,15 +7,25 @@
 // HARD REUSE RULE: every task email goes through the SAME shared Resend sender
 // the CRM inbox uses — the `crm-send-messages` edge function, invoked as
 // base44.functions.invoke("crmSendMessage", …). We do NOT talk to Resend
-// directly and we add NO sandbox bypass. That sender:
+// directly. That sender:
 //   • applies SANDBOX_MODE / SANDBOX_REDIRECT_EMAIL automatically (redirects the
-//     recipient + tags the subject) — task mail inherits it for free;
+//     recipient + tags the subject) UNLESS the individual message opts out with
+//     `bypass_sandbox: true` — which task mail deliberately does, see below;
 //   • logs the send to `communication_message` (from_email, to_email, subject,
 //     body_text, body_html, resend_email_id, …) — but ONLY when a thread_id is
 //     supplied. So we attach every task email to a hidden per-task thread (see
 //     getOrCreateTaskThread) purely so the send is logged like all other
 //     outbound mail. That thread uses a non-inbox inbox_type ("task") so it
 //     never surfaces in any personal / team / internal inbox query.
+//
+// SANDBOX OPT-OUT (deliberate): task email is INTERNAL staff notification —
+// "you were assigned this", "this is overdue", "your task was sent back". It is
+// never payer-facing, so it must reach the actual person; redirecting it to the
+// sandbox address means the assignee simply never learns they have work waiting.
+// Every task send therefore passes `bypass_sandbox: true`, the per-message opt-in
+// the crm-send-messages edge function supports. This changes NOTHING for anyone
+// else: payer-facing senders (invoices, statements, MasterCare reports) never set
+// the flag and keep sandboxing exactly as before.
 //
 // Best-effort by design: a missing recipient email, a thread hiccup, or a send
 // failure is swallowed (logged to console) — it must NEVER block or fail the
@@ -175,8 +185,21 @@ function esc(s) {
     .replace(/>/g, "&gt;");
 }
 
+// One HTML paragraph's worth of text: escape first (never trust the task text),
+// THEN turn any bare http(s) URL into a real anchor so the "Open it here: …"
+// link is clickable instead of dead text. Escaping runs first so the anchor is
+// the only markup that can ever reach the body. The plain-text half of the
+// email keeps the raw URL untouched — see `text` in sendTaskAlertEmail.
+// (Identical to the fix in the task-reminder-sweep edge function.)
+function htmlLine(l) {
+  return esc(l).replace(
+    /(https?:\/\/[^\s<]+)/g,
+    '<a href="$1" style="color:#2563eb;text-decoration:underline">$1</a>',
+  );
+}
+
 function linesToHtml(lines) {
-  return lines.map((l) => `<p>${esc(l)}</p>`).join("\n");
+  return lines.map((l) => `<p>${htmlLine(l)}</p>`).join("\n");
 }
 
 /**
@@ -248,10 +271,13 @@ export async function sendTaskAlertEmail(base44, { task, alertType, recipientUse
     const text = built.lines.join("\n\n");
     const body_html = linesToHtml(built.lines);
 
-    // Single recipient only — no cc, no bcc. Sandbox redirect is applied inside
-    // the edge function automatically; we pass nothing that could bypass it.
+    // Single recipient only — no cc, no bcc. `bypass_sandbox` is the per-message
+    // opt-out described in the header: internal staff notification must reach the
+    // real person, so it skips SANDBOX_MODE / SANDBOX_REDIRECT_EMAIL for THIS
+    // message only. No other sender is affected.
     await base44.functions.invoke("crmSendMessage", {
       type: "email",
+      bypass_sandbox: true,
       to_email: to,
       from_email: TASK_FROM_EMAIL,
       from_display_name: TASK_FROM_NAME,

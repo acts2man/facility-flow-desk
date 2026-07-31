@@ -6,7 +6,7 @@ import { useSearchParams, Link } from "react-router-dom";
 import { format } from "date-fns";
 import {
   Plus, Paperclip, Send, CheckCircle2, Undo2, Clock, AlertTriangle,
-  Inbox, ListChecks, Loader2, MessageSquare, Pencil, X, Link2,
+  Inbox, ListChecks, Loader2, MessageSquare, Pencil, X, Link2, Ban, Trash2,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -17,10 +17,14 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import {
+  AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle,
+  AlertDialogDescription, AlertDialogFooter,
+} from "@/components/ui/alert-dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import PageHeader from "@/components/PageHeader";
 import { useToast } from "@/components/ui/use-toast";
-import { roleDisplayName } from "@/lib/permissions";
+import { roleDisplayName, canEditTask, canCancelTask, canDeleteTask } from "@/lib/permissions";
 import { makeUserVisibility } from "@/lib/userVisibility";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import {
@@ -67,7 +71,10 @@ const displayName = (u) =>
   u?.display_name || [u?.first_name, u?.last_name].filter(Boolean).join(" ") || u?.email || "Unknown";
 
 export default function Tasks() {
-  const { user } = useAuth();
+  // `functionalRole` is the EFFECTIVE identity's role — same identity as `user`,
+  // which is who every mutation on this page records as the actor. Edit / cancel
+  // / delete standing is resolved from it via canEditTask / canDeleteTask.
+  const { user, functionalRole } = useAuth();
   const { toast } = useToast();
   const qc = useQueryClient();
   const [searchParams] = useSearchParams();
@@ -391,6 +398,159 @@ export default function Tasks() {
     onError: (e) => toast({ title: "Can't edit", description: e.message, variant: "destructive" }),
   });
 
+  // ── Edit / cancel / delete an assigned task ───────────────────────────────
+  // Standing is enforced by canEditTask / canDeleteTask (src/lib/permissions.js);
+  // the controls are not rendered at all for anyone else.
+
+  // Edit: only the fields that actually CHANGED are written, and the change set
+  // drives both the audit detail line and whether anyone gets emailed. A typo fix
+  // notifies nobody; a reassignment re-points the alerts and mails the new person.
+  const editMutation = useMutation({
+    mutationFn: async ({ task, form }) => {
+      const nowIso = new Date().toISOString();
+      const patch = {};
+      const parts = [];
+
+      const nextAssignee = form.assigned_to;
+      const assigneeChanged = nextAssignee !== task.assigned_to;
+      if (assigneeChanged) {
+        patch.assigned_to = nextAssignee;
+        parts.push(`assignee ${nameFor(task.assigned_to)} → ${nameFor(nextAssignee)}`);
+      }
+
+      const nextTitle = form.title.trim();
+      if (nextTitle !== (task.title || "")) {
+        patch.title = nextTitle;
+        parts.push(`title "${task.title || ""}" → "${nextTitle}"`);
+      }
+
+      const nextDue = form.due_date || null;
+      const dueChanged = nextDue !== (task.due_date || null);
+      if (dueChanged) {
+        patch.due_date = nextDue;
+        parts.push(`due date ${task.due_date || "none"} → ${nextDue || "none"}`);
+        // The daily sweep's "already fired today" guard is (reminder_stage,
+        // last_reminder_at). Clearing both makes it re-evaluate cleanly against
+        // the NEW date instead of treating an old stage as already served.
+        patch.reminder_stage = null;
+        patch.last_reminder_at = null;
+      }
+
+      const nextAc = form.acceptance_criteria.trim();
+      if (nextAc !== (task.acceptance_criteria || "")) {
+        patch.acceptance_criteria = nextAc;
+        parts.push("acceptance criteria updated");
+      }
+
+      const nextReviewer = form.reviewer_id || null;
+      if (nextReviewer !== (task.reviewer_id || null)) {
+        patch.reviewer_id = nextReviewer;
+        parts.push(
+          `reviewer ${task.reviewer_id ? nameFor(task.reviewer_id) : "none"} → ${nextReviewer ? nameFor(nextReviewer) : "none"}`,
+        );
+      }
+
+      if (form.priority !== task.priority) {
+        patch.priority = form.priority;
+        parts.push(`priority ${task.priority} → ${form.priority}`);
+      }
+
+      const nextDesc = form.description?.trim() || null;
+      if (nextDesc !== (task.description || null)) {
+        patch.description = nextDesc;
+        parts.push("description updated");
+      }
+
+      if (parts.length === 0) return { changed: false, assigneeChanged: false };
+
+      await base44.entities.Task.update(task.id, { ...patch, last_activity_at: nowIso });
+      await writeTaskEvent(base44, {
+        taskId: task.id,
+        event: "edited",
+        actorId: user?.id,
+        detail: parts.join("; "),
+      });
+
+      if (assigneeChanged) {
+        // The old assignee's actionable alerts are void — resolve them FIRST so
+        // the ASSIGNED context_key guard is clear, then raise a fresh ASSIGNED
+        // alert on the new person (which is what fires their "new task" email).
+        // The old assignee gets no email.
+        await resolveTaskAlerts(base44, task.id, {
+          types: [
+            TASK_ALERT_TYPES.ASSIGNED,
+            TASK_ALERT_TYPES.REWORK,
+            TASK_ALERT_TYPES.OVERDUE,
+            TASK_ALERT_TYPES.REMINDER,
+          ],
+          resolvedBy: user?.email,
+        });
+        await createTaskAlert(base44, {
+          task: { ...task, ...patch },
+          alertType: TASK_ALERT_TYPES.ASSIGNED,
+          severity: "info",
+          assignedToUserId: nextAssignee,
+          actorName: displayName(user),
+        });
+      }
+      return { changed: true, assigneeChanged };
+    },
+    onSuccess: (res, { task }) => {
+      invalidateAll();
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
+      qc.invalidateQueries({ queryKey: ["task-metrics"] });
+      toast({
+        title: res?.changed ? "Task updated" : "No changes",
+        description: res?.assigneeChanged ? "The new assignee has been notified." : undefined,
+      });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // Cancel = the soft, preferred close. History is kept; no email goes out.
+  const cancelMutation = useMutation({
+    mutationFn: async ({ task, reason }) => {
+      const nowIso = new Date().toISOString();
+      await base44.entities.Task.update(task.id, {
+        status: "cancelled",
+        closed_at: nowIso,
+        last_activity_at: nowIso,
+      });
+      await writeTaskEvent(base44, {
+        taskId: task.id, event: "cancelled",
+        fromStatus: task.status, toStatus: "cancelled", actorId: user?.id, detail: reason,
+      });
+      await resolveTaskAlerts(base44, task.id, { resolvedBy: user?.email });
+    },
+    onSuccess: (_d, { task }) => {
+      invalidateAll();
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
+      qc.invalidateQueries({ queryKey: ["task-metrics"] });
+      toast({ title: "Task cancelled" });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // Hard delete — the escape hatch for a task filed by mistake. Alerts are
+  // resolved BEFORE the row goes, so no system_alert is left pointing at a task
+  // that no longer exists. task_comment / task_event carry ON DELETE CASCADE on
+  // task_id, so the thread cleans itself up — never delete those by hand.
+  const deleteMutation = useMutation({
+    mutationFn: async (task) => {
+      await resolveTaskAlerts(base44, task.id, { resolvedBy: user?.email });
+      await base44.entities.Task.delete(task.id);
+    },
+    onSuccess: () => {
+      setDetailTaskId(null);
+      qc.invalidateQueries({ queryKey: ["tasks"] });
+      qc.invalidateQueries({ queryKey: ["task-metrics"] });
+      qc.invalidateQueries({ queryKey: ["system-alerts"] });
+      qc.invalidateQueries({ queryKey: ["system-alerts-full"] });
+      toast({ title: "Task deleted" });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
   // ── Derived views ─────────────────────────────────────────────────────────
   const myQueue = useMemo(
     () =>
@@ -549,7 +709,11 @@ export default function Tasks() {
         open={!!detailTaskId}
         onOpenChange={(v) => setDetailTaskId(v ? detailTaskId : null)}
         currentUser={user}
+        functionalRole={functionalRole}
         nameFor={nameFor}
+        assignableUsers={assignableUsers}
+        userMap={userMap}
+        roleFor={roleFor}
         daysSinceActivity={detailTaskId ? daysSinceActivityByTask[detailTaskId] : undefined}
         onPostUpdate={(body, attachments) =>
           postUpdateMutation.mutateAsync({
@@ -569,13 +733,23 @@ export default function Tasks() {
         onAttachToTask={(file) =>
           attachMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), file })
         }
+        onEditTask={(form) =>
+          editMutation.mutateAsync({ task: tasks.find((t) => t.id === detailTaskId), form })
+        }
+        onCancelTask={(reason) =>
+          cancelMutation.mutateAsync({ task: tasks.find((t) => t.id === detailTaskId), reason })
+        }
+        onDeleteTask={() => deleteMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
         busy={
           postUpdateMutation.isPending ||
           editCommentMutation.isPending ||
           submitMutation.isPending ||
           approveMutation.isPending ||
           sendBackMutation.isPending ||
-          attachMutation.isPending
+          attachMutation.isPending ||
+          editMutation.isPending ||
+          cancelMutation.isPending ||
+          deleteMutation.isPending
         }
       />
     </div>
@@ -1042,27 +1216,130 @@ function AllTasksTable({ tasks, activeUsers, nameFor, metrics = [], focusTaskId,
   );
 }
 
+const EMPTY_TASK_FORM = {
+  assigned_to: "",
+  title: "",
+  due_date: "",
+  acceptance_criteria: "",
+  reviewer_id: "",
+  priority: "normal",
+  description: "",
+};
+
+// Required: assignee, title, due date, acceptance criteria. The acceptance
+// criteria gate is the whole point of the module — save is blocked without it.
+// ONE predicate shared by create and edit so the two can never drift.
+const taskFormValid = (form) =>
+  !!(form.assigned_to && form.title.trim() && form.due_date && form.acceptance_criteria.trim());
+
+// The task field layout, shared verbatim by CreateTaskDialog and EditTaskDialog:
+// a task is edited through exactly the form it was created with.
+function TaskFormFields({ form, set, activeUsers, roleFor }) {
+  const acCritEmpty = !form.acceptance_criteria.trim();
+  return (
+    <div className="space-y-4">
+      {/* Assign to (required) */}
+      <div>
+        <Label>Assign to <span className="text-red-500">*</span></Label>
+        <Select value={form.assigned_to} onValueChange={(v) => set("assigned_to", v)}>
+          <SelectTrigger><SelectValue placeholder="Choose a person" /></SelectTrigger>
+          <SelectContent>
+            {activeUsers.map((u) => (
+              <SelectItem key={u.id} value={u.id}>
+                <div className="flex flex-col">
+                  <span>{displayName(u)}</span>
+                  <span className="text-xs text-muted-foreground">{roleFor(u)}</span>
+                </div>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+
+      {/* Title (required) */}
+      <div>
+        <Label>Title <span className="text-red-500">*</span></Label>
+        <Input value={form.title} onChange={(e) => set("title", e.target.value)} placeholder="Short summary" />
+      </div>
+
+      {/* Due date (required) */}
+      <div>
+        <Label>Due date <span className="text-red-500">*</span></Label>
+        <Input type="date" value={form.due_date} onChange={(e) => set("due_date", e.target.value)} />
+      </div>
+
+      {/* Acceptance criteria (required) — the core of the module */}
+      <div>
+        <Label>This is done when… <span className="text-red-500">*</span></Label>
+        <Textarea
+          value={form.acceptance_criteria}
+          onChange={(e) => set("acceptance_criteria", e.target.value)}
+          placeholder="Describe exactly what 'done' looks like."
+          rows={3}
+          className={acCritEmpty ? "border-red-300 focus-visible:ring-red-400" : ""}
+        />
+        {acCritEmpty && (
+          <p className="text-xs text-red-500 mt-1">
+            Required — a task without a clear definition of done can't be saved.
+          </p>
+        )}
+      </div>
+
+      {/* Reviewer (optional) */}
+      <div>
+        <Label>Reviewer <span className="text-muted-foreground text-xs">(optional — leave empty for self-close)</span></Label>
+        <Select
+          value={form.reviewer_id || "none"}
+          onValueChange={(v) => set("reviewer_id", v === "none" ? "" : v)}
+        >
+          <SelectTrigger><SelectValue placeholder="No reviewer" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="none">No reviewer (assignee self-closes)</SelectItem>
+            {activeUsers.map((u) => (
+              <SelectItem key={u.id} value={u.id}>{displayName(u)}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+
+      {/* Priority */}
+      <div>
+        <Label>Priority</Label>
+        <Select value={form.priority} onValueChange={(v) => set("priority", v)}>
+          <SelectTrigger><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="low">Low</SelectItem>
+            <SelectItem value="normal">Normal</SelectItem>
+            <SelectItem value="high">High</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+
+      {/* TODO(phase 2): add a "Category" dropdown here (e.g. compliance /
+          billing / facilities). Intentionally NOT built in v1. */}
+
+      {/* Description (optional) */}
+      <div>
+        <Label>Description <span className="text-muted-foreground text-xs">(optional)</span></Label>
+        <Textarea
+          value={form.description}
+          onChange={(e) => set("description", e.target.value)}
+          placeholder="Any extra context."
+          rows={2}
+        />
+      </div>
+    </div>
+  );
+}
+
 function CreateTaskDialog({ open, onOpenChange, activeUsers, roleFor, onSubmit, submitting }) {
-  const empty = {
-    assigned_to: "",
-    title: "",
-    due_date: "",
-    acceptance_criteria: "",
-    reviewer_id: "",
-    priority: "normal",
-    description: "",
-  };
-  const [form, setForm] = useState(empty);
+  const [form, setForm] = useState(EMPTY_TASK_FORM);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
-  // Required: assignee, title, due date, acceptance criteria. The acceptance
-  // criteria gate is the whole point of the module — submit is blocked without it.
-  const acCritEmpty = !form.acceptance_criteria.trim();
-  const canSubmit =
-    form.assigned_to && form.title.trim() && form.due_date && !acCritEmpty && !submitting;
+  const canSubmit = taskFormValid(form) && !submitting;
 
   React.useEffect(() => {
-    if (open) setForm(empty);
+    if (open) setForm(EMPTY_TASK_FORM);
   }, [open]);
 
   return (
@@ -1072,98 +1349,7 @@ function CreateTaskDialog({ open, onOpenChange, activeUsers, roleFor, onSubmit, 
           <DialogTitle>New Task</DialogTitle>
         </DialogHeader>
 
-        <div className="space-y-4">
-          {/* Assign to (required) */}
-          <div>
-            <Label>Assign to <span className="text-red-500">*</span></Label>
-            <Select value={form.assigned_to} onValueChange={(v) => set("assigned_to", v)}>
-              <SelectTrigger><SelectValue placeholder="Choose a person" /></SelectTrigger>
-              <SelectContent>
-                {activeUsers.map((u) => (
-                  <SelectItem key={u.id} value={u.id}>
-                    <div className="flex flex-col">
-                      <span>{displayName(u)}</span>
-                      <span className="text-xs text-muted-foreground">{roleFor(u)}</span>
-                    </div>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          {/* Title (required) */}
-          <div>
-            <Label>Title <span className="text-red-500">*</span></Label>
-            <Input value={form.title} onChange={(e) => set("title", e.target.value)} placeholder="Short summary" />
-          </div>
-
-          {/* Due date (required) */}
-          <div>
-            <Label>Due date <span className="text-red-500">*</span></Label>
-            <Input type="date" value={form.due_date} onChange={(e) => set("due_date", e.target.value)} />
-          </div>
-
-          {/* Acceptance criteria (required) — the core of the module */}
-          <div>
-            <Label>This is done when… <span className="text-red-500">*</span></Label>
-            <Textarea
-              value={form.acceptance_criteria}
-              onChange={(e) => set("acceptance_criteria", e.target.value)}
-              placeholder="Describe exactly what 'done' looks like."
-              rows={3}
-              className={acCritEmpty ? "border-red-300 focus-visible:ring-red-400" : ""}
-            />
-            {acCritEmpty && (
-              <p className="text-xs text-red-500 mt-1">
-                Required — a task without a clear definition of done can't be created.
-              </p>
-            )}
-          </div>
-
-          {/* Reviewer (optional) */}
-          <div>
-            <Label>Reviewer <span className="text-muted-foreground text-xs">(optional — leave empty for self-close)</span></Label>
-            <Select
-              value={form.reviewer_id || "none"}
-              onValueChange={(v) => set("reviewer_id", v === "none" ? "" : v)}
-            >
-              <SelectTrigger><SelectValue placeholder="No reviewer" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">No reviewer (assignee self-closes)</SelectItem>
-                {activeUsers.map((u) => (
-                  <SelectItem key={u.id} value={u.id}>{displayName(u)}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          {/* Priority */}
-          <div>
-            <Label>Priority</Label>
-            <Select value={form.priority} onValueChange={(v) => set("priority", v)}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="low">Low</SelectItem>
-                <SelectItem value="normal">Normal</SelectItem>
-                <SelectItem value="high">High</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          {/* TODO(phase 2): add a "Category" dropdown here (e.g. compliance /
-              billing / facilities). Intentionally NOT built in v1. */}
-
-          {/* Description (optional) */}
-          <div>
-            <Label>Description <span className="text-muted-foreground text-xs">(optional)</span></Label>
-            <Textarea
-              value={form.description}
-              onChange={(e) => set("description", e.target.value)}
-              placeholder="Any extra context."
-              rows={2}
-            />
-          </div>
-        </div>
+        <TaskFormFields form={form} set={set} activeUsers={activeUsers} roleFor={roleFor} />
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
@@ -1173,6 +1359,210 @@ function CreateTaskDialog({ open, onOpenChange, activeUsers, roleFor, onSubmit, 
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+// Edit an existing task. Same fields, same validation as create. The form is
+// seeded from the task each time the dialog opens, so an abandoned edit never
+// leaks into the next one.
+function EditTaskDialog({ open, onOpenChange, task, activeUsers, userMap, roleFor, onSave, saving }) {
+  const [form, setForm] = useState(EMPTY_TASK_FORM);
+  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+
+  React.useEffect(() => {
+    if (!open || !task) return;
+    setForm({
+      assigned_to: task.assigned_to || "",
+      title: task.title || "",
+      due_date: task.due_date || "",
+      acceptance_criteria: task.acceptance_criteria || "",
+      reviewer_id: task.reviewer_id || "",
+      priority: task.priority || "normal",
+      description: task.description || "",
+    });
+  }, [open, task?.id]);
+
+  // The picker list is the normal assignable set, PLUS whoever is already on the
+  // task — otherwise reassigning a task held by someone since excluded from task
+  // assignment would silently blank their name out of the dropdown.
+  const pickerUsers = useMemo(() => {
+    const list = [...(activeUsers || [])];
+    for (const id of [task?.assigned_to, task?.reviewer_id]) {
+      if (id && userMap?.[id] && !list.some((u) => u.id === id)) list.push(userMap[id]);
+    }
+    return list;
+  }, [activeUsers, userMap, task?.assigned_to, task?.reviewer_id]);
+
+  if (!task) return null;
+  const canSave = taskFormValid(form) && !saving;
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Edit Task</DialogTitle>
+        </DialogHeader>
+
+        <TaskFormFields form={form} set={set} activeUsers={pickerUsers} roleFor={roleFor} />
+
+        <p className="text-xs text-muted-foreground">
+          Changing the assignee notifies the new person by email. Any other edit is
+          recorded on the timeline only — nobody is emailed.
+        </p>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
+          <Button
+            disabled={!canSave}
+            onClick={async () => {
+              try {
+                await onSave(form);
+                onOpenChange(false);
+              } catch {
+                // The mutation's onError already raised a toast — leave the
+                // dialog open so the edit isn't silently lost.
+              }
+            }}
+          >
+            {saving ? "Saving…" : "Save changes"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// Soft close. A reason is REQUIRED — it becomes the task_event detail, so the
+// timeline always says why the work stopped.
+function CancelTaskDialog({ open, onOpenChange, task, onConfirm, working }) {
+  const [reason, setReason] = useState("");
+
+  React.useEffect(() => {
+    if (!open) setReason("");
+  }, [open]);
+
+  return (
+    <AlertDialog open={open} onOpenChange={(v) => { if (!v) onOpenChange(false); }}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle className="flex items-center gap-2">
+            <Ban className="h-5 w-5 text-amber-600" /> Cancel this task?
+          </AlertDialogTitle>
+          <AlertDialogDescription asChild>
+            <div className="space-y-2 text-left">
+              <p className="text-sm text-muted-foreground">
+                “{task?.title}” will be marked <span className="font-medium text-foreground">Cancelled</span>{" "}
+                and drop out of everyone's queue. The task and its whole comment
+                history are kept — nothing is deleted, and no email goes out.
+              </p>
+            </div>
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+
+        <div className="space-y-1.5">
+          <Label htmlFor="cancel-reason">Reason <span className="text-red-500">*</span></Label>
+          <Textarea
+            id="cancel-reason"
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="Why is this task being cancelled?"
+            rows={2}
+          />
+        </div>
+
+        <AlertDialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={working}>
+            Keep task
+          </Button>
+          <Button
+            variant="destructive"
+            disabled={!reason.trim() || working}
+            onClick={async () => {
+              try {
+                await onConfirm(reason.trim());
+                onOpenChange(false);
+              } catch {
+                // onError toasted — keep the dialog open with the typed reason.
+              }
+            }}
+          >
+            {working ? "Cancelling…" : "Cancel task"}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
+// Hard delete — irreversible, executive_director / app_manager only. Typing the
+// confirm phrase is the brake; a mis-click can never destroy a thread.
+const DELETE_PHRASE = "DELETE";
+
+function DeleteTaskDialog({ open, onOpenChange, task, onConfirm, working }) {
+  const [confirmText, setConfirmText] = useState("");
+
+  React.useEffect(() => {
+    if (!open) setConfirmText("");
+  }, [open]);
+
+  const canDelete = confirmText.trim().toUpperCase() === DELETE_PHRASE && !working;
+
+  return (
+    <AlertDialog open={open} onOpenChange={(v) => { if (!v) onOpenChange(false); }}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle className="flex items-center gap-2 text-red-700">
+            <Trash2 className="h-5 w-5" /> Delete this task permanently?
+          </AlertDialogTitle>
+          <AlertDialogDescription asChild>
+            <div className="space-y-3 text-left">
+              <div className="rounded-md border-l-4 border-red-600 bg-red-50 px-3 py-2">
+                <p className="text-sm font-semibold text-red-900">
+                  This permanently removes “{task?.title}” and its ENTIRE comment
+                  and activity history. This cannot be undone.
+                </p>
+              </div>
+              {task?.status === "approved" && (
+                <p className="text-sm font-medium text-amber-700">
+                  Heads up: this task was already completed and approved. Deleting it
+                  erases the record that the work was done.
+                </p>
+              )}
+              <p className="text-sm text-muted-foreground">
+                If you only want it out of the queue, use{" "}
+                <span className="font-medium text-foreground">Cancel task</span> instead —
+                that keeps the history. To delete anyway, type{" "}
+                <span className="font-semibold text-foreground">{DELETE_PHRASE}</span> below.
+              </p>
+            </div>
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+
+        <div className="space-y-1.5">
+          <Label htmlFor="task-delete-confirm">Type {DELETE_PHRASE} to confirm</Label>
+          <Input
+            id="task-delete-confirm"
+            value={confirmText}
+            onChange={(e) => setConfirmText(e.target.value)}
+            placeholder={DELETE_PHRASE}
+            autoComplete="off"
+          />
+        </div>
+
+        <AlertDialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={working}>
+            Keep task
+          </Button>
+          <Button
+            className="bg-red-600 text-white hover:bg-red-700"
+            disabled={!canDelete}
+            onClick={() => { onConfirm(); onOpenChange(false); }}
+          >
+            {working ? "Deleting…" : "Delete permanently"}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 
@@ -1204,6 +1594,7 @@ function eventLine(ev, nameOf) {
     case "submitted": return selfClosed ? `${who} completed this task (no reviewer)` : `${who} submitted for review`;
     case "approved": return selfClosed ? null : `${who} approved this task`;
     case "sent_back": return `${who} sent it back${ev.detail ? `: ${ev.detail}` : ""}`;
+    case "edited": return `${who} edited this task${ev.detail ? `: ${ev.detail}` : ""}`;
     case "reminded": return `Reminder sent${ev.detail ? ` (${ev.detail})` : ""}`;
     case "escalated": return `Escalated${ev.detail ? ` (${ev.detail})` : ""}`;
     case "cancelled": return `${who} cancelled this task`;
@@ -1212,11 +1603,15 @@ function eventLine(ev, nameOf) {
 }
 
 function TaskDetailDialog({
-  task, open, onOpenChange, currentUser, nameFor, daysSinceActivity,
-  onPostUpdate, onEditComment, onSubmit, onApprove, onSendBack, onAttachToTask, busy,
+  task, open, onOpenChange, currentUser, functionalRole, nameFor, assignableUsers, userMap,
+  roleFor, daysSinceActivity, onPostUpdate, onEditComment, onSubmit, onApprove, onSendBack,
+  onAttachToTask, onEditTask, onCancelTask, onDeleteTask, busy,
 }) {
   const qc = useQueryClient();
   const taskId = task?.id || null;
+  const [editOpen, setEditOpen] = useState(false);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
 
   // Thread = task_comment rows + task_event rows for this task, fetched together.
   const { data: thread = { comments: [], events: [] }, isLoading } = useQuery({
@@ -1268,6 +1663,14 @@ function TaskDetailDialog({
   const canSubmit = isAssignee && ["pending", "rework"].includes(task.status);
   const canReview = isReviewer && task.status === "submitted";
 
+  // Edit / cancel / delete standing. A terminal task (approved / cancelled) is
+  // no longer editable or cancellable — for a mis-filed one, delete is the only
+  // remaining lever. Users with no standing at all see none of these controls.
+  const terminal = task.status === "approved" || task.status === "cancelled";
+  const mayEdit = !terminal && canEditTask(task, currentUser, functionalRole);
+  const mayCancel = !terminal && canCancelTask(task, currentUser, functionalRole);
+  const mayDelete = canDeleteTask(functionalRole);
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
@@ -1284,6 +1687,35 @@ function TaskDetailDialog({
             )}
             <SilenceMarker status={task.status} daysSinceActivity={daysSinceActivity} />
           </DialogTitle>
+          {(mayEdit || mayCancel || mayDelete) && (
+            <div className="flex flex-wrap items-center gap-1 pt-1">
+              {mayEdit && (
+                <Button
+                  size="sm" variant="ghost" disabled={busy}
+                  onClick={() => setEditOpen(true)} className="h-7 gap-1.5 px-2 text-xs"
+                >
+                  <Pencil className="w-3.5 h-3.5" /> Edit
+                </Button>
+              )}
+              {mayCancel && (
+                <Button
+                  size="sm" variant="ghost" disabled={busy}
+                  onClick={() => setCancelOpen(true)} className="h-7 gap-1.5 px-2 text-xs"
+                >
+                  <Ban className="w-3.5 h-3.5" /> Cancel task
+                </Button>
+              )}
+              {mayDelete && (
+                <Button
+                  size="sm" variant="ghost" disabled={busy}
+                  onClick={() => setDeleteOpen(true)}
+                  className="h-7 gap-1.5 px-2 text-xs text-red-600 hover:text-red-700 hover:bg-red-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Delete
+                </Button>
+              )}
+            </div>
+          )}
         </DialogHeader>
 
         {/* Task facts */}
@@ -1344,6 +1776,37 @@ function TaskDetailDialog({
           uploadedBy={currentUser?.email}
           busy={busy}
         />
+
+        {mayEdit && (
+          <EditTaskDialog
+            open={editOpen}
+            onOpenChange={setEditOpen}
+            task={task}
+            activeUsers={assignableUsers}
+            userMap={userMap}
+            roleFor={roleFor}
+            onSave={onEditTask}
+            saving={busy}
+          />
+        )}
+        {mayCancel && (
+          <CancelTaskDialog
+            open={cancelOpen}
+            onOpenChange={setCancelOpen}
+            task={task}
+            onConfirm={onCancelTask}
+            working={busy}
+          />
+        )}
+        {mayDelete && (
+          <DeleteTaskDialog
+            open={deleteOpen}
+            onOpenChange={setDeleteOpen}
+            task={task}
+            onConfirm={onDeleteTask}
+            working={busy}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );
