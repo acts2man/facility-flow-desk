@@ -1,5 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { renderReceiptEmail, docNounOf } from "../_shared/caregiverEmails.ts";
+import { renderReceiptEmail, docNounOf, returnedNoticeCopy } from "../_shared/caregiverEmails.ts";
 
 // ============================================================================
 // timesheet-portal — anonymous (verify_jwt=false), service-role edge function
@@ -236,6 +236,11 @@ Deno.serve(async (req) => {
   const brand = { color: sender?.brand_color ?? "#134C3F", button: sender?.brand_button ?? "#1F6F5C", font: sender?.brand_font ?? "Georgia, serif" };
   const sheet = {
     llc_name: sender?.display_name ?? "", reply_to: sender?.reply_to || sender?.from_address || "", brand,
+    // The LLC's own noun for this document ("Service Log", "Time Log", "Work
+    // Summary Report", …). The page needs it to title its own headings and
+    // buttons; without it the only word it could use is "timesheet", which must
+    // never reach a 1099 contractor whose LLC calls the document something else.
+    doc_noun: docNounOf(sender ?? {}),
     first_name: staff.first_name, full_name: `${staff.first_name} ${staff.last_name}`.trim(),
     facility_name: fac.display_name, facility_address: fac.address ?? "",
     service_date: sa.service_date, date_label: laDate(sa.shift_start),
@@ -258,6 +263,12 @@ Deno.serve(async (req) => {
     returned: !!prefill,
     rejection_note: prefill ? (card!.rejection_note ?? null) : null,
     rejected_at_label: prefill && card!.rejected_at ? laStamp(card!.rejected_at) : null,
+    // Wording for the notice the page shows above the form in this state, and
+    // for the submit button (which stops saying "submit" and starts saying
+    // "resubmit"). Resolved server-side off the LLC's doc_noun so all twelve
+    // LLCs stay in their own vocabulary and the page hardcodes no caregiver-
+    // facing copy. Null in every other state.
+    returned_notice: prefill ? returnedNoticeCopy(sender ?? {}) : null,
     prior_signature_name: prefill?.signature_name ?? null,
     prior_caregiver_note: prefill?.caregiver_note ?? null,
     prior_sleep_disclosure_ok: prefill ? prefill.sleep_disclosure_ok : null,
@@ -288,6 +299,8 @@ Deno.serve(async (req) => {
       returned: state === "returned",
       rejection_note: state === "returned" ? (card!.rejection_note ?? null) : null,
       rejected_at_label: state === "returned" && card!.rejected_at ? laStamp(card!.rejected_at) : null,
+      returned_notice: state === "returned" ? returnedNoticeCopy(sender ?? {}) : null,
+      doc_noun: sheet.doc_noun,
       prefill,
       // A returned timecard signs (resubmits) exactly like an open one.
       can_sign: state === "open" || state === "returned", can_ack: canAck,

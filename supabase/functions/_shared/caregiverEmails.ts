@@ -65,6 +65,40 @@ export function docNounOf(sender: Pick<Sender, "doc_noun">): string {
   return (sender.doc_noun && sender.doc_noun.trim()) ? sender.doc_noun.trim() : "Timesheet";
 }
 
+// ── Returned-for-correction notice (PAGE copy, not an email) ────────────────
+// When a reviewer rejects a timecard the portal reopens it in the `returned`
+// state — a fully signable form the caregiver EDITS and resubmits. The page
+// shows a notice above that form, and these are its words.
+//
+// They live here, beside docNounOf, for two reasons:
+//   • they obey the same noun rule every caregiver-facing string obeys — a 1099
+//     contractor never reads the word "timesheet" unless their own LLC's
+//     doc_noun is literally "Timesheet";
+//   • the notice must read as the continuation of the rejection email the
+//     caregiver just tapped through from ("Your <doc> for <date> at <home> was
+//     returned by the office and needs a correction" — src/lib/timecardReject.js).
+//     Same event, two surfaces; they have to be edited together.
+//
+// Tone is fixed by that email: RETURNED / SENT BACK. Never "rejected", never an
+// error, never alarm styling. The person reading this is usually on a phone,
+// early in the morning, being asked to fix one thing.
+export interface ReturnedNotice {
+  heading: string;      // "sent back for a correction", in the LLC's own noun
+  note_label: string;   // attribution above the reviewer's verbatim words
+  instruction: string;  // what to do about it
+  submit_label: string; // replaces the first-time submit wording
+}
+
+export function returnedNoticeCopy(sender: Pick<Sender, "doc_noun">): ReturnedNotice {
+  const docNoun = docNounOf(sender);
+  return {
+    heading: `Your ${docNoun} was sent back for a correction`,
+    note_label: "The office wrote:",
+    instruction: `Please update your entry below, then send your ${docNoun} back to us.`,
+    submit_label: `Resubmit my ${docNoun}`,
+  };
+}
+
 // ── low-level helpers ───────────────────────────────────────────────────────
 const esc = (s: unknown) =>
   String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
