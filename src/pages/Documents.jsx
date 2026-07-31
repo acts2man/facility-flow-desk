@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from "react";
 import { useLocation } from "react-router-dom";
-import { base44 } from "@/api/base44Client";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Input } from "@/components/ui/input";
@@ -13,7 +12,7 @@ import {
   Calculator, DollarSign, FileText, Brain, ClipboardList, Activity, Heart,
   FileCheck, Folder, Upload, Search, ChevronRight, Eye, Download, Edit,
   Share, Trash2, Loader2, Stethoscope, CreditCard, Scale, Building2, UserCog,
-  HeartHandshake
+  HeartHandshake, PenLine
 } from "lucide-react";
 
 import CostBreakdownGenerator from "@/components/documents/CostBreakdownGenerator";
@@ -27,6 +26,7 @@ import PreplacementAppraisalGenerator from "@/components/documents/PreplacementA
 import AdmissionAgreement604Generator from "@/components/documents/AdmissionAgreement604Generator";
 import MedicalAssessmentGenerator from "@/components/documents/MedicalAssessmentGenerator";
 import MasterCareECMReferralGenerator from "@/components/documents/MasterCareECMReferralGenerator";
+import LetterheadLetterGenerator from "@/components/documents/LetterheadLetterGenerator";
 
 const STORAGE_KEY = "saved_documents";
 
@@ -52,6 +52,7 @@ const documentTypes = [
   { id: "admission_agreement", name: "LIC 604 Admission Agreement", icon: FileText, color: "bg-purple-100 text-purple-800" },
   { id: "medical_assessment", name: "LIC 602A Medical Assessment", icon: Heart, color: "bg-red-100 text-red-800" },
   { id: "mc_ecm_referral", name: "MasterCare ECM Referral", icon: HeartHandshake, color: "bg-teal-100 text-teal-800" },
+  { id: "letterhead_letter", name: "Letterhead / Letter", icon: PenLine, color: "bg-slate-100 text-slate-800" },
   { id: "medical_document", name: "Medical Documents", icon: Stethoscope, color: "bg-cyan-100 text-cyan-800" },
   { id: "payer_authorization", name: "Payer Authorizations", icon: CreditCard, color: "bg-amber-100 text-amber-800" },
   { id: "legal_document", name: "Legal Documents", icon: Scale, color: "bg-slate-100 text-slate-800" },
@@ -84,12 +85,13 @@ const documentGenerators = [
   { id: "admission_agreement", name: "LIC 604 - Admission Agreement", icon: FileText, color: "bg-purple-100 text-purple-800", description: "Generate a filled LIC 604 from the current template and save it to the resident's documents" },
   { id: "medical_assessment", name: "LIC 602A - Medical Assessment", icon: Heart, color: "bg-red-100 text-red-800", description: "Medical assessment for residential care facilities for the elderly" },
   { id: "mc_ecm_referral", name: "MasterCare ECM Referral", icon: HeartHandshake, color: "bg-teal-100 text-teal-800", description: "Auto-fill the MasterCare ECM referral from assessment data and save the filled PDF to the resident's documents" },
+  { id: "letterhead_letter", name: "Letterhead / Letter", icon: PenLine, color: "bg-slate-100 text-slate-800", description: "Write a letter on a home's letterhead, optionally addressed RE: a resident, and print or save it as a PDF" },
 ];
 
 // admission_agreement is intentionally NOT editable: the LIC 604 flow generates a
 // server-side DOCX + resident_document row (not a localStorage draft), so there is
 // no local document to re-open for editing.
-const EDITABLE_TYPES = ["cost_breakdown", "rate_justification", "care_statement", "dementia_assessment", "rcfe_placement", "mental_health", "heavy_care", "preplacement_appraisal", "medical_assessment"];
+const EDITABLE_TYPES = ["cost_breakdown", "rate_justification", "care_statement", "dementia_assessment", "rcfe_placement", "mental_health", "heavy_care", "preplacement_appraisal", "medical_assessment", "letterhead_letter"];
 
 const typeToView = {
   cost_breakdown: "cost_breakdown_generator",
@@ -103,6 +105,7 @@ const typeToView = {
   admission_agreement: "admission_agreement_generator",
   medical_assessment: "medical_assessment_generator",
   mc_ecm_referral: "mc_ecm_referral_generator",
+  letterhead_letter: "letterhead_letter_generator",
 };
 
 export default function Documents() {
@@ -229,6 +232,7 @@ export default function Documents() {
       admission_agreement_generator: <AdmissionAgreement604Generator {...genProps} />,
       medical_assessment_generator: <MedicalAssessmentGenerator {...genProps} />,
       mc_ecm_referral_generator: <MasterCareECMReferralGenerator {...genProps} />,
+      letterhead_letter_generator: <LetterheadLetterGenerator {...genProps} />,
     };
     return generators[view] || null;
   }
