@@ -139,7 +139,6 @@ export default function InvoiceAutomation() {
           billing_profile_id: item.id,
           date: periodStart,
           due_date: periodEnd,
-          terms: "net_30",
           subtotal: item.amount,
           tax: 0,
           total: item.amount,
