@@ -1034,6 +1034,62 @@ export function canSetDoNotRehire(functionalRole, platformRole) {
   return false;
 }
 
+// ── Task module: edit / cancel / delete ─────────────────────────────────────
+// The functional role fed to these predicates is resolved the same way every
+// other Tasks-page role check resolves it — makeUserVisibility(...).roleFor(user)
+// in src/lib/userVisibility.js (case-insensitive user_email join onto
+// functional_assignment). Nothing new is introduced here.
+
+/** Roles that may administer ANY task regardless of their relationship to it. */
+const TASK_ADMIN_ROLES = new Set(["executive_director", "app_manager"]);
+
+/** True when the functional role administers every task (edit/cancel/delete). */
+function isTaskAdminRole(functionalRole) {
+  return TASK_ADMIN_ROLES.has(
+    typeof functionalRole === "string" ? functionalRole.trim().toLowerCase() : "",
+  );
+}
+
+/**
+ * Who may EDIT (correct a typo, move the due date, reassign) or CANCEL a task.
+ *
+ * The people with legitimate standing over a task: whoever created it
+ * (assigned_by), whoever has to sign it off (reviewer_id), plus the
+ * executive_director / app_manager tier. Notably NOT the assignee — a person
+ * cannot rewrite the definition of the work handed to them, or their own due
+ * date.
+ *
+ * Status is a SEPARATE gate the caller applies (a terminal task is not editable).
+ *
+ * @param {{assigned_by?:string, reviewer_id?:string}|null|undefined} task
+ * @param {{id?:string}|null|undefined} user  the acting user_profile
+ * @param {string|null|undefined} functionalRole
+ * @returns {boolean}
+ */
+export function canEditTask(task, user, functionalRole) {
+  if (!task || !user?.id) return false;
+  if (isTaskAdminRole(functionalRole)) return true;
+  return task.assigned_by === user.id || task.reviewer_id === user.id;
+}
+
+/** Cancel (soft close) carries the exact same standing as edit. */
+export function canCancelTask(task, user, functionalRole) {
+  return canEditTask(task, user, functionalRole);
+}
+
+/**
+ * Who may HARD DELETE a task — executive_director / app_manager ONLY. This
+ * destroys the task and (via ON DELETE CASCADE) its whole comment + event
+ * history, so it is deliberately a narrower tier than edit/cancel: the creator
+ * and reviewer get the reversible path (cancel), not the irreversible one.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @returns {boolean}
+ */
+export function canDeleteTask(functionalRole) {
+  return isTaskAdminRole(functionalRole);
+}
+
 /**
  * Check if a user can access a given path.
  * @param {string} functionalRole
