@@ -17,7 +17,7 @@ import {
   AlertTriangle, Download, Clock, CheckCircle2, XCircle, PenLine,
   Moon, UserPlus, Send, ClipboardCheck, Lock, ShieldAlert, FileWarning,
   ChevronUp, ChevronDown, ChevronsUpDown, RotateCcw, FileText,
-  MailCheck, Loader2, Ban, FileDown, ExternalLink, Layers, Eye,
+  MailCheck, Loader2, Ban, FileDown, ExternalLink, Layers, Eye, DollarSign,
 } from 'lucide-react';
 import * as api from '@/lib/timesheetsData';
 import PayPeriodBanner from '@/components/scheduling/PayPeriodBanner';
@@ -30,6 +30,7 @@ import {
 } from '@/components/timesheets/timesheetView';
 import { canApproveDoubleShift } from '@/lib/permissions';
 import DoubleShiftBadge from '@/components/workforce/DoubleShiftBadge';
+import PayrollAdjustmentDialog from '@/components/payroll/PayrollAdjustmentDialog';
 
 const STATUS_FILTERS = [
   { value: 'all', label: 'All statuses' },
@@ -802,6 +803,10 @@ export default function Timesheets() {
   const [editRow, setEditRow] = useState(null);
   const [previewRow, setPreviewRow] = useState(null); // read-only preview drawer
   const [dsRow, setDsRow] = useState(null); // timecard row whose double-shift is being set
+  // Payroll adjustment (flat bonus/deduction on the next payout). Distinct from
+  // dsRow above: double shift is a RATE MULTIPLIER on this timecard, an
+  // adjustment is a flat amount on the payout. They are not the same menu.
+  const [adjustRow, setAdjustRow] = useState(null);
   const [showRecap, setShowRecap] = useState(false);
   const [showBulk, setShowBulk] = useState(false);
   const [tab, setTab] = useState('all');
@@ -1165,6 +1170,7 @@ export default function Timesheets() {
             onDownloadDaily={downloadDaily} dlDaily={dlDaily}
             onDownloadPeriod={downloadPeriod} dlPeriod={dlPeriod}
             canDoubleShift={canDoubleShift} onDoubleShift={setDsRow}
+            onAdjust={setAdjustRow}
           />
         </TabsContent>
 
@@ -1199,7 +1205,7 @@ export default function Timesheets() {
                 <EmptyState text="No rows match the selected flags." />
               ) : (
                 <div className="space-y-2">
-                  {attentionShown.map(r => <AttentionCard key={r.assignmentId} row={r} onApprove={id => doStatus(id, 'approved')} onReject={openRejectFor} onOpenPreview={setPreviewRow} onEdit={setEditRow} onDownloadDaily={downloadDaily} dlDaily={dlDaily} canDoubleShift={canDoubleShift} onDoubleShift={setDsRow} />)}
+                  {attentionShown.map(r => <AttentionCard key={r.assignmentId} row={r} onApprove={id => doStatus(id, 'approved')} onReject={openRejectFor} onOpenPreview={setPreviewRow} onEdit={setEditRow} onDownloadDaily={downloadDaily} dlDaily={dlDaily} canDoubleShift={canDoubleShift} onDoubleShift={setDsRow} onAdjust={setAdjustRow} />)}
                 </div>
               )}
             </>
@@ -1264,6 +1270,12 @@ export default function Timesheets() {
       {enterRow && <EnterModal row={enterRow} onClose={() => setEnterRow(null)} onSaved={() => { setEnterRow(null); refetch(); }} />}
       {editRow && <TimecardDetailModal row={editRow} onClose={() => setEditRow(null)} onSaved={() => { setEditRow(null); refetch(); }} />}
       {dsRow && <DoubleShiftDialog row={dsRow} period={period} onClose={() => setDsRow(null)} onSaved={() => { setDsRow(null); refetch(); }} />}
+      <PayrollAdjustmentDialog
+        row={adjustRow}
+        open={!!adjustRow}
+        onClose={() => setAdjustRow(null)}
+        user={user}
+      />
       {showRecap && <SendRecapsModal period={period} rows={rows} onClose={() => setShowRecap(false)} onQueued={refetchRecaps} />}
       {showBulk && <BulkDownloadModal period={period} rows={filtered} onClose={() => setShowBulk(false)} />}
       <RejectTimecardDialog
@@ -1304,7 +1316,7 @@ function SortHead({ label, sortKey, sort, onSort, className }) {
   );
 }
 
-function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggleAll, selectableRows, sort, onSort, recapByKey = {}, onApprove, onReject, onOpenPreview, onEnter, onEdit, onDownloadDaily, dlDaily, onDownloadPeriod, dlPeriod, canDoubleShift, onDoubleShift }) {
+function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggleAll, selectableRows, sort, onSort, recapByKey = {}, onApprove, onReject, onOpenPreview, onEnter, onEdit, onDownloadDaily, dlDaily, onDownloadPeriod, dlPeriod, canDoubleShift, onDoubleShift, onAdjust }) {
   if (isLoading) return <div className="text-center text-sm text-muted-foreground py-12">Loading timesheets…</div>;
   if (!rows.length) return <EmptyState text="No shifts match the current filters." />;
   const hasSelectable = selectableRows.length > 0;
@@ -1404,6 +1416,19 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
                       <Layers className="w-4 h-4" />
                     </Button>
                   )}
+                  {/* Payroll adjustment — flat bonus/deduction on the next payout.
+                      Independent of the timecard: it can be raised on a scheduled
+                      row that has not been submitted yet. */}
+                  {r.staffId && (
+                    <Button
+                      size="sm" variant="ghost"
+                      onClick={() => onAdjust(r)}
+                      title="Record a bonus or deduction on this caregiver's next payout"
+                      aria-label={`Record a payroll adjustment for ${r.caregiverName}`}
+                    >
+                      <DollarSign className="w-4 h-4" />
+                    </Button>
+                  )}
                   {/* BUILD 1: signed daily sheet — only on rows that have a timecard. */}
                   {r.tc && (
                     <Button
@@ -1425,7 +1450,7 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
   );
 }
 
-function AttentionCard({ row, onApprove, onReject, onOpenPreview, onEdit, onDownloadDaily, dlDaily, canDoubleShift, onDoubleShift }) {
+function AttentionCard({ row, onApprove, onReject, onOpenPreview, onEdit, onDownloadDaily, dlDaily, canDoubleShift, onDoubleShift, onAdjust }) {
   const a = row.attention;
   const tc = row.tc || {};
   const tcId = row.tc && (row.statusKey === 'submitted' || row.statusKey === 'admin_manual') ? row.tc.id : null;
@@ -1458,6 +1483,16 @@ function AttentionCard({ row, onApprove, onReject, onOpenPreview, onEdit, onDown
                 aria-label={`${row.tc.double_shift ? 'Adjust' : 'Approve'} double shift for ${row.caregiverName}`}
               >
                 <Layers className="w-4 h-4" />
+              </Button>
+            )}
+            {row.staffId && onAdjust && (
+              <Button
+                size="sm" variant="ghost"
+                onClick={() => onAdjust(row)}
+                title="Record a bonus or deduction on this caregiver's next payout"
+                aria-label={`Record a payroll adjustment for ${row.caregiverName}`}
+              >
+                <DollarSign className="w-4 h-4" />
               </Button>
             )}
             {row.tc && onDownloadDaily && (

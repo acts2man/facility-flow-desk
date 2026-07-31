@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Clock, AlertTriangle, CheckCircle, XCircle, PenLine, History,
-  Eye, FileDown, Loader2, FileText, Moon,
+  Eye, FileDown, Loader2, FileText, Moon, DollarSign,
 } from "lucide-react";
 import * as api from "@/lib/timesheetsData";
 import { rejectTimecard } from "@/lib/timecardReject";
@@ -17,6 +17,7 @@ import RejectTimecardDialog from "@/components/timesheets/RejectTimecardDialog";
 import TimecardDetailModal from "@/components/timesheets/TimecardDetailModal";
 import { TimesheetDrawer } from "@/components/timesheets/timesheetView";
 import DoubleShiftBadge from "@/components/workforce/DoubleShiftBadge";
+import PayrollAdjustmentDialog from "@/components/payroll/PayrollAdjustmentDialog";
 
 // Hours from the clocked span (Pacific wall-clock, DST-safe, overnight-aware).
 function hoursFor(tc) {
@@ -40,6 +41,7 @@ export default function TimecardApproval() {
   const [editRow, setEditRow] = useState(null);       // audited view/edit modal
   const [rejectRow, setRejectRow] = useState(null);   // reject-with-comment dialog
   const [rejecting, setRejecting] = useState(false);
+  const [adjustRow, setAdjustRow] = useState(null);   // payroll adjustment dialog
   const [dlDaily, setDlDaily] = useState(() => new Set()); // by timecard id
 
   const prevPeriodCount = useMemo(() => rows.filter((r) => r.periodKind === "previous").length, [rows]);
@@ -254,6 +256,19 @@ export default function TimecardApproval() {
                       <Button size="sm" variant="outline" onClick={() => setEditRow(row)}>
                         <PenLine className="w-4 h-4 mr-1" />Edit
                       </Button>
+                      {/* Payroll adjustment — a flat bonus/deduction on the next
+                          payout. Never changes gross (the 1099 figure), only net.
+                          Needs a caregiver on the row to attach to. */}
+                      {row.staffId && (
+                        <Button
+                          size="sm" variant="outline"
+                          onClick={() => setAdjustRow(row)}
+                          title="Record a bonus or deduction on this caregiver's next payout"
+                          aria-label={`Record a payroll adjustment for ${row.caregiverName}`}
+                        >
+                          <DollarSign className="w-4 h-4 mr-1" />Adjustment
+                        </Button>
+                      )}
                       <Button size="sm" variant="outline" onClick={() => downloadDaily(row)} disabled={dlDaily.has(tc.id)} title="Download the signed daily timecard PDF">
                         {dlDaily.has(tc.id) ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <FileDown className="w-4 h-4 mr-1" />}
                         PDF
@@ -284,6 +299,12 @@ export default function TimecardApproval() {
         submitting={rejecting}
         onClose={() => { if (!rejecting) setRejectRow(null); }}
         onConfirm={submitReject}
+      />
+      <PayrollAdjustmentDialog
+        row={adjustRow}
+        open={!!adjustRow}
+        onClose={() => setAdjustRow(null)}
+        user={user}
       />
     </PayrollAccessGuard>
   );
