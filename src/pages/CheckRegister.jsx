@@ -172,6 +172,29 @@ function suggestNextCheckNumber(existingForAccount) {
   return next.length >= maxWidth ? next : next.padStart(maxWidth, "0");
 }
 
+/**
+ * A check number is unique PER BANK ACCOUNT by definition, so recording the same
+ * number twice on one account is always an error — it inflates the outstanding
+ * balance with money that was never spent. Returns the offending register row, or
+ * null when the number is free.
+ *
+ * Two rules that are easy to get wrong:
+ *  - Numbers compare as TRIMMED STRINGS, never as numbers. "0042" and "42" are
+ *    different checks off the same book and must not collide.
+ *  - A VOID check releases its number. Voiding is the documented way to correct a
+ *    misrecorded check and then re-enter it, so void rows never block reuse.
+ * The same number on a DIFFERENT bank account is legitimate and stays allowed.
+ */
+function findDuplicateCheck(existingEntries, bankAccountId, checkNumber) {
+  const wanted = String(checkNumber || "").trim();
+  if (!bankAccountId || !wanted) return null;
+  return (existingEntries || []).find(e =>
+    e.bank_account_id === bankAccountId &&
+    e.status !== "void" &&
+    String(e.check_number || "").trim() === wanted
+  ) || null;
+}
+
 export default function CheckRegister() {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -1334,6 +1357,11 @@ function AddCheckDialog({
 }) {
   const { toast } = useToast();
   const [saving, setSaving] = useState(false);
+  // `saving` state can't stop a second click on its own: setSaving(true) doesn't
+  // apply until React re-renders, so two fast clicks can both enter handleSave and
+  // fire two creates. This ref flips SYNCHRONOUSLY and is the actual re-entrancy
+  // guard; the `saving` state is only what greys the buttons out.
+  const savingRef = useRef(false);
   const [checkType, setCheckType] = useState("payment"); // "payment" | "refund"
   const [form, setForm] = useState({
     bank_account_id: "",
@@ -1415,6 +1443,7 @@ function AddCheckDialog({
   }, [checkType]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleSave = async () => {
+    if (savingRef.current) return; // a create is already in flight — swallow the extra click
     if (!form.bank_account_id) return toast({ title: "Bank account is required", variant: "destructive" });
     if (!derivedLlc) return toast({ title: "Selected bank account has no LLC — cannot record check", variant: "destructive" });
     if (!form.check_number?.trim()) return toast({ title: "Check number is required", variant: "destructive" });
@@ -1428,6 +1457,24 @@ function AddCheckDialog({
     const allocError = validateAllocationSplit({ allocations, amountNum, isRefund, gridCategories });
     if (allocError) return toast({ title: allocError, variant: "destructive" });
 
+    // HARD BLOCK on a duplicate check number for this bank account. This is not a
+    // confirm-and-continue: a check number is unique per account by definition, so
+    // there is no legitimate "yes, record it anyway". Name the existing check in the
+    // toast so the operator can tell a fat-fingered number from a double-submit.
+    const dupe = findDuplicateCheck(existingEntries, form.bank_account_id, form.check_number);
+    if (dupe) {
+      const dupeVendor = vendors.find(v => v.id === dupe.vendor_id);
+      // Non-vendor refund payees have no FK — their name lives in memo (routeCheckPayee).
+      const dupePayee = dupeVendor?.display_name || dupeVendor?.legal_name || dupe.memo?.trim() || "Unknown payee";
+      const dupeDate = dupe.check_date ? format(parseISO(dupe.check_date), "MMM d, yyyy") : "no date";
+      return toast({
+        title: `Check #${String(dupe.check_number).trim()} already exists on ${bankAccount?.account_name || "this account"}`,
+        description: `${dupePayee} · ${fmtMoney(dupe.amount)} · dated ${dupeDate}. Void the existing check first, or use a different number.`,
+        variant: "destructive",
+      });
+    }
+
+    savingRef.current = true;
     setSaving(true);
     try {
       const me = await base44.auth.me().catch(() => null);
@@ -1474,12 +1521,15 @@ function AddCheckDialog({
     } catch (err) {
       toast({ title: "Save failed", description: err.message, variant: "destructive" });
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    // Ignore ESC / overlay-click dismissal while a create is in flight, so the
+    // dialog can't be torn down mid-write.
+    <Dialog open={open} onOpenChange={(o) => { if (!saving) onOpenChange(o); }}>
       <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Add {isRefund ? "Refund" : "Check"}</DialogTitle>
