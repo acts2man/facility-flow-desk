@@ -37,12 +37,19 @@ import { useToast } from "@/components/ui/use-toast";
 import { Plus, Pencil, Trash2, AlertCircle } from "lucide-react";
 import VendorRuleCleanupTool from "@/components/admin/VendorRuleCleanupTool";
 import { llcDisplayName } from "@/lib/llcDisplayNames";
+import { DEFAULT_MATCH_TYPE, DUPLICATE_RULE_MESSAGE, isDuplicateRuleError } from "@/lib/vendorRules";
 
 // match_type drives how match_pattern is tested against the bank-transaction
-// text. The backend autoCodeTransaction fn lives on the Base44 platform (not in
-// this repo) so the exact enum isn't verifiable from source — we default new
-// rules to "substring" and offer the three behaviors the reader honors.
+// text.
+//
+// "contains" is the DB column's own default and the behaviour the deployed
+// apply_vendor_rules RPC implements (a bare `ILIKE '%' || match_pattern || '%'`)
+// — it is also what every live rule row uses and what the inline "Create Rule?"
+// popup on /expense-coding writes. It was missing from this list, so editing
+// any real rule opened the Select with no value shown and silently rewrote the
+// type on save. It is now the first entry and the default for new rules.
 const MATCH_TYPES = [
+  { value: "contains", label: "Contains (what the importer uses)" },
   { value: "substring", label: "Substring (word boundary)" },
   { value: "exact", label: "Exact" },
   { value: "regex", label: "Regex" },
@@ -52,7 +59,7 @@ const ANY = "__any__";
 
 const EMPTY_FORM = {
   match_pattern: "",
-  match_type: "substring",
+  match_type: DEFAULT_MATCH_TYPE,
   category_id: "",
   vendor_id: "",
   facility_id: "",
@@ -172,7 +179,7 @@ export default function VendorRulesPage() {
 
       const payload = {
         match_pattern: formData.match_pattern.trim(),
-        match_type: formData.match_type || "substring",
+        match_type: formData.match_type || DEFAULT_MATCH_TYPE,
         category_id: formData.category_id,
         vendor_id: formData.vendor_id || null,
         facility_id: formData.facility_id || null,
@@ -197,7 +204,17 @@ export default function VendorRulesPage() {
       setShowModal(false);
       resetForm();
     },
-    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+    // uq_vendor_rule_pattern is a partial UNIQUE index on
+    // (lower(btrim(match_pattern)), match_type) WHERE active. Translate its
+    // 23505 into plain English instead of leaking the raw constraint text.
+    onError: (err) =>
+      toast({
+        title: "Error",
+        description: isDuplicateRuleError(err)
+          ? `${DUPLICATE_RULE_MESSAGE} — edit the existing rule instead of adding a second one.`
+          : err.message,
+        variant: "destructive",
+      }),
   });
 
   const deleteMutation = useMutation({
@@ -215,7 +232,7 @@ export default function VendorRulesPage() {
   const handleEdit = (rule) => {
     setFormData({
       match_pattern: rule.match_pattern || "",
-      match_type: rule.match_type || "substring",
+      match_type: rule.match_type || DEFAULT_MATCH_TYPE,
       category_id: rule.category_id || "",
       vendor_id: rule.vendor_id || "",
       facility_id: rule.facility_id || "",
@@ -319,7 +336,7 @@ export default function VendorRulesPage() {
                       <TableCell className="font-medium">{rule.match_pattern}</TableCell>
                       <TableCell>
                         <Badge variant="outline" className="text-xs">
-                          {rule.match_type || "substring"}
+                          {rule.match_type || DEFAULT_MATCH_TYPE}
                         </Badge>
                       </TableCell>
                       <TableCell className="text-sm">{categoryLabel(rule.category_id)}</TableCell>

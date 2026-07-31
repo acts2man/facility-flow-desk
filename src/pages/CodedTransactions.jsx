@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
-import { format, parseISO, startOfMonth, endOfMonth } from "date-fns";
-import { Search, Eye, Pencil } from "lucide-react";
+import { format, parseISO } from "date-fns";
+import { Search, Eye, Pencil, Wand2 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,25 @@ import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import EditCodingModal from "@/components/transactions/EditCodingModal";
 import { accountTypeOf, isDepositTransaction } from "@/lib/financeUtils";
+import { autoCodedRulePattern, autoCodedTransactionIds, isAutoCodedAllocation } from "@/lib/vendorRules";
+
+// Machine coding vs hand coding. apply_vendor_rules is the only writer that
+// stamps an allocation's notes with "Auto-coded by vendor rule: <pattern>" —
+// transaction_allocation has no origin column — so that prefix is the signal.
+// Titled with the rule pattern where we have it, so a bookkeeper can tell WHICH
+// rule fired without opening the row.
+function AutoCodedBadge({ pattern, className = "" }) {
+  return (
+    <Badge
+      variant="outline"
+      className={`text-[10px] bg-violet-50 text-violet-700 border-violet-200 gap-1 ${className}`}
+      title={pattern ? `Auto-coded by vendor rule: ${pattern}` : "Auto-coded by a vendor rule"}
+    >
+      <Wand2 className="w-2.5 h-2.5" />
+      Auto
+    </Badge>
+  );
+}
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -81,9 +100,14 @@ function TransactionDetailsDialog({ transaction, allocations, categories, facili
                 const category = categories.find(c => c.id === alloc.expense_category_id);
                 return (
                   <div key={idx} className="p-2 border border-border rounded text-xs bg-muted/20">
-                    <div className="flex justify-between">
+                    <div className="flex justify-between items-start gap-2">
                       <span><span className="font-semibold">Facility:</span> {facility?.name || "—"}</span>
-                      <span className="font-semibold">{fmt(alloc.amount)}</span>
+                      <span className="flex items-center gap-1.5 shrink-0">
+                        {isAutoCodedAllocation(alloc) && (
+                          <AutoCodedBadge pattern={autoCodedRulePattern(alloc)} />
+                        )}
+                        <span className="font-semibold">{fmt(alloc.amount)}</span>
+                      </span>
                     </div>
                     <div><span className="font-semibold">Category:</span> {category?.name || "—"}</div>
                     {alloc.notes && <div className="mt-1"><span className="font-semibold">Notes:</span> {alloc.notes}</div>}
@@ -215,6 +239,21 @@ export default function CodedTransactions() {
     return map;
   }, [categories]);
 
+  // O(1) "was this row machine-coded?" lookup for the table.
+  const autoCodedIds = useMemo(() => autoCodedTransactionIds(allocations), [allocations]);
+
+  // The rule pattern behind each auto-coded row, for the badge tooltip. A split
+  // could in principle carry more than one; first one wins for the tooltip.
+  const autoRulePatternByTx = useMemo(() => {
+    const map = new Map();
+    allocations.forEach(a => {
+      if (!a?.bank_transaction_id || map.has(a.bank_transaction_id)) return;
+      const pattern = autoCodedRulePattern(a);
+      if (pattern) map.set(a.bank_transaction_id, pattern);
+    });
+    return map;
+  }, [allocations]);
+
   const accountTypeByTx = useMemo(() => {
     const allocsByTx = new Map();
     allocations.forEach(a => {
@@ -311,10 +350,15 @@ export default function CodedTransactions() {
                       </TableCell>
                       <TableCell className="text-sm max-w-xs truncate">{t.description}</TableCell>
                       <TableCell>
-                        {t.vendor_name
-                          ? <Badge variant="outline" className="text-xs">{t.vendor_name}</Badge>
-                          : <span className="text-xs text-muted-foreground italic">Not set</span>
-                        }
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {t.vendor_name
+                            ? <Badge variant="outline" className="text-xs">{t.vendor_name}</Badge>
+                            : <span className="text-xs text-muted-foreground italic">Not set</span>
+                          }
+                          {autoCodedIds.has(t.id) && (
+                            <AutoCodedBadge pattern={autoRulePatternByTx.get(t.id)} />
+                          )}
+                        </div>
                       </TableCell>
                       <TableCell className={`text-right font-semibold text-sm ${isInflow ? "text-emerald-600" : "text-red-600"}`}>
                         {fmtSigned(signed)}

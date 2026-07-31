@@ -48,11 +48,12 @@ function haystack(v) {
  *  - vendorName: current free-text / display name (bank_transaction.vendor_name)
  *  - onSelect:   ({ payee_vendor_id, vendor_name }) => void — called on pick or create
  *  - hideContractors: when true (default), 1099 contractors (payee_type ===
- *      "1099_contractor") are excluded from the selectable list. In expense
- *      coding, contractors/caregivers are chosen via the Staff/Contractor field,
- *      not as AP vendors, so ~200 of them just clutter this picker. Real
- *      companies (vendor_corporate, other, and null/untyped rows) are kept.
- *      Pass false to show every active vendor (e.g. a general AP context).
+ *      "1099_contractor") are kept out of the IDLE BROWSE LIST — in expense
+ *      coding, contractors/caregivers are normally chosen via the
+ *      Staff/Contractor field, and ~206 of them would bury the real companies
+ *      (vendor_corporate, other, and null/untyped rows). They remain fully
+ *      searchable: typing a query searches every active vendor regardless of
+ *      payee_type. Pass false to also list them when idle.
  *  - disabled, className, inputClassName, buttonClassName, placeholder
  */
 export default function VendorCombobox({
@@ -71,8 +72,23 @@ export default function VendorCombobox({
   const [query, setQuery] = useState("");
   const ref = useRef(null);
 
-  // Active vendors only, alphabetical by display name (server sort, 229 rows —
+  // Active vendors only, alphabetical by display name (server sort, ~243 rows —
   // a plain client-side filter is plenty fast).
+  //
+  // TWO THINGS THIS DELIBERATELY DOES NOT DO:
+  //
+  //  1. It does not read `vendor.active`. The table carries BOTH `active` and
+  //     `is_active` and they disagree on ~70 rows (171 vs 240 true), because
+  //     only `is_active` has ever been written by the app — every vendor form,
+  //     the Vendors page filter, and provisionVendorFromStaff all set
+  //     `is_active`. `is_active` is therefore the ONLY activity flag in the UI;
+  //     `active` is dead weight being renamed to `active_deprecated` by
+  //     supabase/migrations/20260731000000_vendor_active_deprecated.sql.
+  //
+  //  2. It does not scope vendors to the transaction's llc_id. Vendor identity
+  //     is org-wide here — 224 of 243 vendors have a NULL llc_id and 206 are
+  //     1099 contractors who work across LLCs — so any LLC filter would empty
+  //     the picker for almost every transaction. Do not add one.
   const { data: vendors = [] } = useQuery({
     queryKey: VENDORS_QUERY_KEY,
     queryFn: async () => {
@@ -98,9 +114,10 @@ export default function VendorCombobox({
   const selected = vendorId ? vendors.find((v) => v.id === vendorId) : null;
   const q = query.trim().toLowerCase();
 
-  // The list the user can pick from. Contractors are hidden by default (they're
-  // selected via the Staff/Contractor field in coding, not as AP vendors).
-  const selectableVendors = useMemo(
+  // The idle browse list. Contractors are kept out of it because ~206 of the
+  // ~240 active vendors are 1099 contractors and they'd bury the handful of
+  // real companies a coder is usually looking for.
+  const browsableVendors = useMemo(
     () =>
       hideContractors
         ? vendors.filter((v) => v.payee_type !== "1099_contractor")
@@ -108,10 +125,17 @@ export default function VendorCombobox({
     [vendors, hideContractors],
   );
 
+  // SEARCH IS NEVER FILTERED BY payee_type. Hiding contractors from the idle
+  // list is a decluttering choice; hiding them from search made real, active,
+  // correctly-configured vendors look like they didn't exist (e.g. Filipe
+  // Naikaso — active, payee_type='1099_contractor', linked to his staff record,
+  // and simply absent from the dropdown). Typing a name now searches every
+  // active vendor, contractor or not, and contractor hits are badged so the
+  // coder knows what they're picking.
   const filtered = useMemo(() => {
-    if (!q) return selectableVendors.slice(0, 50);
-    return selectableVendors.filter((v) => haystack(v).includes(q)).slice(0, 50);
-  }, [selectableVendors, q]);
+    if (!q) return browsableVendors.slice(0, 50);
+    return vendors.filter((v) => haystack(v).includes(q)).slice(0, 50);
+  }, [vendors, browsableVendors, q]);
 
   // Offer "+ Add" only when the typed text doesn't already exist as a vendor
   // name (any searchable field, case-insensitive).
@@ -223,13 +247,28 @@ export default function VendorCombobox({
               >
                 <Check className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${v.id === vendorId ? "opacity-100" : "opacity-0"}`} />
                 <span className="min-w-0">
-                  <span className="block font-medium truncate">{vendorLabel(v)}</span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="font-medium truncate">{vendorLabel(v)}</span>
+                    {v.payee_type === "1099_contractor" && (
+                      <span className="shrink-0 text-[10px] leading-none px-1.5 py-0.5 rounded border border-amber-200 bg-amber-50 text-amber-700">
+                        1099
+                      </span>
+                    )}
+                  </span>
                   {v.legal_name && v.legal_name !== vendorLabel(v) && (
                     <span className="block text-xs text-muted-foreground truncate">{v.legal_name}</span>
                   )}
                 </span>
               </button>
             ))}
+
+            {/* Contractors are off the idle list but ARE searchable — say so,
+                otherwise the picker reads as "this vendor doesn't exist". */}
+            {hideContractors && !q && (
+              <div className="px-3 py-2 text-[11px] text-muted-foreground border-t">
+                Type to search all active vendors, including 1099 contractors.
+              </div>
+            )}
 
             {filtered.length === 0 && !showCreate && (
               <div className="px-3 py-4 text-sm text-muted-foreground text-center">No matches</div>
