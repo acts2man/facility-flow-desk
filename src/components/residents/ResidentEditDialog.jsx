@@ -8,12 +8,14 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
 import { RESIDENT_STATUSES } from "@/lib/residentStatus";
+import { DISCHARGE_TYPES, DISCHARGE_STATUSES as DISCHARGE_STATUS_VALUES, statusForDischargeType } from "@/lib/dischargeTypes";
 import { logActivity } from "@/lib/activityLog";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { Upload, Ban } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { canManageDoNotReadmit } from "@/lib/doNotReadmit";
 import { CODE_STATUS_OPTIONS, CODE_STATUS_NONE } from "@/lib/codeStatus";
+import { todayLA } from "@/lib/dateLA";
 import StopBedLeasePayoutPrompt from "@/components/residents/StopBedLeasePayoutPrompt";
 
 export default function ResidentEditDialog({ open, onOpenChange, resident }) {
@@ -33,6 +35,11 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
   // Linked payout-stop prompt shown after a discharge when the resident still
   // has an active bed-lease payout rate. { rate, dischargeDate }.
   const [stopPayoutPrompt, setStopPayoutPrompt] = useState(null);
+  // Discharge inputs — only rendered (and only required) when the status change
+  // is actually a discharge transition. Both are mandatory: discharge_resident
+  // rejects a null/future date and an unknown type.
+  const [dischargeDate, setDischargeDate] = useState("");
+  const [dischargeType, setDischargeType] = useState("");
   const isNewResident = !resident;
 
   const formatDateForInput = (dateStr) => {
@@ -80,10 +87,22 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
     if (open && resident) {
       setDnrOn(resident.do_not_readmit === true);
       setDnrReason(resident.do_not_readmit_reason || "");
+      // Never carry a discharge date/type across opens — each discharge must be
+      // entered deliberately.
+      setDischargeDate("");
+      setDischargeType("");
     }
   }, [open, resident]);
 
-  const DISCHARGE_STATUSES = new Set(["discharged", "deceased", "voluntary_left", "evicted"]);
+  const DISCHARGE_STATUSES = new Set(DISCHARGE_STATUS_VALUES);
+
+  // Picking a discharge status here is a DISCHARGE, not a field edit — it runs
+  // the atomic discharge_resident RPC. That RPC requires a real discharge date
+  // and a discharge type, so the form collects both instead of silently
+  // stamping today's date (which is what the old path did).
+  const isDischargeTransition =
+    !!resident && !DISCHARGE_STATUSES.has(resident.status) && DISCHARGE_STATUSES.has(form.status);
+  const dischargeReady = !isDischargeTransition || (!!dischargeDate && !!dischargeType);
 
   const saveMutation = useMutation({
     mutationFn: async (data) => {
@@ -163,8 +182,9 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
     mutationFn: async (data) => {
       const prev = resident.status;
       const isDischarge = !DISCHARGE_STATUSES.has(prev) && DISCHARGE_STATUSES.has(data.status);
-      // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
-      const dischargeDate = new Date().toISOString().split("T")[0];
+      if (isDischarge && (!dischargeDate || !dischargeType)) {
+        throw new Error("A discharge date and discharge type are required to discharge a resident.");
+      }
 
       // ── Do-Not-Readmit patch ──────────────────────────────────────────────
       // Built ONLY when the user (with permission) actually changed the flag or
@@ -198,19 +218,27 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
         }
       }
 
-      // If transitioning into a discharge state, deactivate billing FIRST (atomic)
+      // A discharge transition is handed WHOLE to discharge_resident: it owns
+      // resident.status, the discharge fields, the bed/room pointers, the stay,
+      // the assignment, the bed release, the recurring-billing disarm and the
+      // resident_status_history row — in one transaction. This dialog must not
+      // half-do any of that itself, which is exactly how residents ended up
+      // discharged with no discharge_date and an open stay.
+      //
+      // Validation failures RAISE server-side, so `invoke` throws with the real
+      // message and nothing was written.
+      let dischargeResult = null;
       if (isDischarge) {
-        const dischargeRes = await base44.functions.invoke("dischargeResidentBilling", {
+        const dischargeRes = await base44.functions.invoke("dischargeResident", {
           resident_id: resident.id,
-          new_status: data.status,
           discharge_date: dischargeDate,
+          discharge_type: dischargeType,
+          notes: null,
         });
         if (!dischargeRes.data?.success) {
-          // discharge_resident returns its failure message in `reason`; older
-          // call sites used `error`. Surface whichever the RPC provides so a
-          // failed discharge shows the real reason instead of a generic message.
-          throw new Error(dischargeRes.data?.reason || dischargeRes.data?.error || "Failed to deactivate billing profiles at discharge. Resident status was NOT changed.");
+          throw new Error(dischargeRes.data?.reason || dischargeRes.data?.error || "Discharge failed. Resident status was NOT changed.");
         }
+        dischargeResult = dischargeRes.data;
       }
 
       // Sanitize before update: the raw form sends "" for any unset optional
@@ -225,23 +253,34 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
           [k, v === "" && !REQUIRED_KEYS.has(k) ? null : v]
         )
       );
+      // On a discharge the RPC already set the status (and it may not be the one
+      // picked here — 'voluntary_left'/'evicted' land on 'discharged'). Writing
+      // the form value back over it would undo that, so status is dropped from
+      // the patch and the remaining field edits are saved as normal.
+      if (isDischarge) delete payload.status;
 
       const result = await base44.entities.Resident.update(
         resident.id,
         dnrPatch ? { ...payload, ...dnrPatch } : payload,
       );
-      // Log status change if it changed
+      // Log status change if it changed. On a discharge, discharge_resident has
+      // already written the resident_status_history row (with the discharge date,
+      // type and actor) — writing another here would double-log it.
       if (prev !== data.status) {
-        await base44.entities.ResidentStatusHistory.create({
-          resident_id: resident.id,
-          previous_status: prev,
-          new_status: data.status,
-        });
+        if (!isDischarge) {
+          await base44.entities.ResidentStatusHistory.create({
+            resident_id: resident.id,
+            previous_status: prev,
+            new_status: data.status,
+          });
+        }
         logActivity({
           action_type: "resident_transferred",
           entity_type: "Resident",
           entity_id: resident.id,
-          description: `Status changed from ${prev} to ${data.status}`,
+          description: isDischarge
+            ? `Discharged (${dischargeType}) on ${dischargeDate}; status ${prev} → ${dischargeResult?.status_set}`
+            : `Status changed from ${prev} to ${data.status}`,
         });
       }
 
@@ -403,6 +442,49 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
                 </Select>
               </div>
             </div>
+
+            {/* Discharge transition — required inputs. Choosing a discharge
+                status here runs the atomic discharge_resident RPC on save; it
+                refuses a missing/future date or an unknown type, so both are
+                collected up front instead of being defaulted behind the user's
+                back (which is how discharges landed with no discharge_date). */}
+            {isDischargeTransition && (
+              <div className="mt-3 rounded-md border border-orange-300 bg-orange-50/60 p-3 space-y-3">
+                <p className="text-sm font-semibold text-orange-900">
+                  This discharges {resident?.first_name} {resident?.last_name}
+                </p>
+                <p className="text-xs text-orange-900">
+                  Saving closes their stay and active assignment, releases the bed (unless another live resident is on it),
+                  and disarms recurring billing. The final invoice is a separate step and is NOT generated here.
+                </p>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <Label>Discharge Date *</Label>
+                    <Input
+                      type="date"
+                      max={todayLA()}
+                      value={dischargeDate}
+                      onChange={e => setDischargeDate(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <Label>Discharge Type *</Label>
+                    <Select value={dischargeType} onValueChange={setDischargeType}>
+                      <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
+                      <SelectContent>
+                        {DISCHARGE_TYPES.map(t => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+                {dischargeType && statusForDischargeType(dischargeType) !== form.status && (
+                  <p className="text-xs text-orange-900">
+                    Status will be saved as <span className="font-semibold">{statusForDischargeType(dischargeType)}</span> —
+                    the discharge routine only sets <em>discharged</em> or <em>deceased</em>. The destination is recorded as the discharge type.
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Do Not Readmit — gated to roles that can edit resident status.
@@ -530,7 +612,7 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
             } else {
               updateMutation.mutate(form);
             }
-          }} disabled={!form.first_name || !form.last_name || saveMutation.isPending || updateMutation.isPending || checkingMatch || (!isNewResident && canEditDnr && dnrOn && !dnrReason.trim())}>
+          }} disabled={!form.first_name || !form.last_name || saveMutation.isPending || updateMutation.isPending || checkingMatch || (!isNewResident && canEditDnr && dnrOn && !dnrReason.trim()) || !dischargeReady}>
             {checkingMatch ? "Checking..." : saveMutation.isPending || updateMutation.isPending ? "Saving..." : isNewResident ? "Create Resident" : "Save Changes"}
           </Button>
         </DialogFooter>

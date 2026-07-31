@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { MapPin, X, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
+import { LIVE_RESIDENT_STATUSES } from "@/lib/residentStatus";
 
 function ResidentRow({ resident, room, assignment }) {
   const isHospice = resident.health_flags?.includes?.("hospice");
@@ -73,8 +74,10 @@ export default function WhoIsWhereReport() {
 
   const roomMap = useMemo(() => Object.fromEntries(rooms.map(r => [r.id, r])), [rooms]);
 
+  // Everyone we still hold a bed for: the live statuses, plus the two
+  // temporarily-out states (a hospitalized/ER resident has not left).
   const placedResidents = useMemo(() =>
-    residents.filter(r => ["placed", "active", "hospitalized", "er"].includes(r.status)),
+    residents.filter(r => [...LIVE_RESIDENT_STATUSES, "hospitalized", "er"].includes(r.status)),
   [residents]);
 
   const uniquePayers = useMemo(() => [...new Set(placedResidents.map(r => r.payer_type).filter(Boolean))], [placedResidents]);
