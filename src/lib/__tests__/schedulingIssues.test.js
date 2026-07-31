@@ -502,6 +502,46 @@ describe('detectIssues — no_link_issued', () => {
     expect(issues.filter((i) => i.type === 'no_link_issued')).toHaveLength(0);
   });
 
+  // A link can never be issued to a caregiver with no email — the issuer skips
+  // them as no_email. Flagging "no link issued" there asks a Home Director for a
+  // send the system cannot make, so NO EMAIL owns those shifts instead.
+  it('does NOT flag a caregiver with no email — No email owns that shift', () => {
+    const noEmail = { s1: { id: 's1', name: 'Atelaite Peti', status: 'active', email: null } };
+    const { issues } = run({
+      staffById: noEmail, timesheetLinks: {}, nowMs: at('2026-07-29T20:00:00Z'),
+    });
+    expect(issues.filter((i) => i.type === 'no_link_issued')).toHaveLength(0);
+  });
+
+  it('a no-email caregiver still surfaces — under No email, covering every shift', () => {
+    const noEmail = { s1: { id: 's1', name: 'Atelaite Peti', status: 'active', email: null } };
+    const sixDays = range(DAY, 6);
+    const assignments = sixDays.map((d, i) => asg('f1', d.iso, 's1', {
+      shift_start: `${d.iso}T14:00:00Z`, slot: 1, id: `ne${i}`,
+    }));
+    const { issues, cellIssues } = detectIssues({
+      assignments, staffById: noEmail, facById: FAC, homes: HOMES, days: sixDays,
+      staffWithPayRate: payRate, timesheetLinks: {}, nowMs: at('2026-08-05T20:00:00Z'),
+    });
+    expect(issues.filter((i) => i.type === 'no_link_issued')).toHaveLength(0);
+    // ONE per-caregiver No email row, but it carries all six cells, so every
+    // shift is still reachable from the panel.
+    const ne = issues.filter((i) => i.type === 'no_email');
+    expect(ne).toHaveLength(1);
+    expect(ne[0].cells).toHaveLength(6);
+    sixDays.forEach((d) => {
+      const entries = cellIssues.get(cellKey('f1', d.iso)) || [];
+      expect(entries.some((e) => e.type === 'no_email')).toBe(true);
+      expect(entries.some((e) => e.type === 'no_link_issued')).toBe(false);
+    });
+  });
+
+  it('a caregiver missing from the directory is left to No email, not double-flagged', () => {
+    const { issues } = run({ staffById: {}, timesheetLinks: {}, nowMs: at('2026-07-29T20:00:00Z') });
+    expect(issues.filter((i) => i.type === 'no_link_issued')).toHaveLength(0);
+    expect(issues.filter((i) => i.type === 'no_email')).toHaveLength(1);
+  });
+
   it('does NOT flag an unlinked row — an empty slot has nobody to email', () => {
     const { issues } = detectIssues({
       assignments: [asg('f1', DAY, null, { shift_start: START, source_name: 'Spreadsheet Name' })],

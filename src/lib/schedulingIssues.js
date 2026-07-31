@@ -20,8 +20,13 @@
 //                          staff_role_assignment) — they would be paid $0.
 //   NO EMAIL (20)          staff.contact_email is null/empty — no timesheet link.
 //   NO LINK ISSUED         shift starts within LINK_WINDOW_HOURS (or has already
-//                          started), has no timesheet_link row and no timecard —
-//                          the caregiver has no way to submit their hours.
+//                          started), the caregiver HAS an email, and there is no
+//                          timesheet_link row and no timecard — the caregiver has
+//                          no way to submit their hours AND a link would fix it.
+//                          A submitted timecard (nothing outstanding) and a
+//                          caregiver with no email (a link can never be sent —
+//                          NO EMAIL owns those shifts) are both excluded, so
+//                          every row here is one a human can actually clear.
 //   UNCOVERED SHIFT        active 'main' facility with no NON-TRAINEE assignment
 //                          on a day (a trainee-only day is shadowing, not
 //                          coverage, so it reads uncovered).
@@ -86,7 +91,7 @@ export const ISSUE_EXPLAIN = {
   inactive_scheduled: 'A caregiver whose directory record is inactive is still on the schedule.',
   no_pay_rate: 'No pay rate on file for this caregiver — they would be paid nothing.',
   no_email: 'No email on file — this caregiver can’t be sent a timesheet link.',
-  no_link_issued: 'This shift starts within 15 hours (or has already started) and no link was ever issued for it — the automatic run had already passed when it was added. The caregiver cannot submit their hours until a link is sent.',
+  no_link_issued: 'This shift starts within 15 hours (or has already started) and no link was ever issued for it — the automatic run had already passed when it was added. The caregiver cannot submit their hours until a link is sent. Only shifts a link would actually fix are counted: a shift whose hours are already in on a timecard is not listed, and a caregiver with no email on file appears under No email instead.',
   non_standard_hours: 'Shift starts after 7:00 AM or ends before 6:59 AM the next day — the home is partly unstaffed. Live-in shifts run 7:00 AM to 6:59 AM the following day.',
   uncovered: 'A care home has no caregiver scheduled on this day. A trainee alone does not count — trainees are shadowing, not covering.',
   long_stretch: 'Scheduled 14 or more days in a row without a day off.',
@@ -476,10 +481,25 @@ export function detectIssues({
   //
   // Flagged per assignment when ALL of:
   //   • a caregiver is linked (an empty slot has nobody to email),
+  //   • that caregiver HAS an email on file — see the exclusion note below,
   //   • the shift starts within LINK_WINDOW_HOURS or has already started,
   //   • no live timesheet_link row exists for it, and
   //   • no timecard was submitted for (staff, facility, date) — hours captured
   //     another way (an admin_manual card) are not a payroll gap.
+  //
+  // WHAT THIS FLAG IS FOR — and what it deliberately leaves to other rules. Every
+  // row under "No link issued" must be one a human can clear by sending a link.
+  // Both exclusions above exist because the alternative is a flag people learn to
+  // ignore, which is worse than no flag:
+  //   • TIMECARD ALREADY SUBMITTED — nothing is outstanding. The hours are in.
+  //     This also matches the issuer, which skips such a shift as
+  //     `already_submitted` (issue-timesheet-links, any card status), so flagging
+  //     it would point at a send that cannot happen.
+  //   • NO EMAIL ON FILE — a link can never be issued; the issuer skips these as
+  //     `no_email`. That is a different problem with a different fix (put an email
+  //     on the directory record), and NO EMAIL above ALREADY flags every one of
+  //     that caregiver's visible cells. Those shifts do not disappear from the
+  //     board — they surface under the heading that owns them.
   //
   // Opt-in, exactly like NO PAY RATE: with timesheetLinks null the rule is skipped
   // entirely rather than flagging every shift on a board that never loaded links.
@@ -487,6 +507,11 @@ export function detectIssues({
     for (const a of staffed) {
       if (linkIsLive(timesheetLinks[a.id])) continue;
       if (timecardKeys && timecardKeys.has(`${a.staff_id}|${a.facility_id}|${a.service_date}`)) continue;
+      // No email → the issuer can only skip it (no_email). NO EMAIL owns this
+      // shift; claiming a link was not "issued" would be asking for a send the
+      // system cannot make. A caregiver missing from the directory map entirely
+      // reads as no-email here AND above, so they stay visible under NO EMAIL.
+      if (!hasEmail(staffById[a.staff_id])) continue;
       const h = hoursUntilInstant(a.shift_start, nowMs);
       if (h === null || h >= LINK_WINDOW_HOURS) continue; // still ahead of the run
       const ck = cellKey(a.facility_id, a.service_date);
