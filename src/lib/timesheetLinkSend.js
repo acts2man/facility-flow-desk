@@ -80,6 +80,47 @@ export async function sendLinkNow(scheduleAssignmentId) {
   return data || { ok: true, sent: 0, skipped: 0, reason: 'not_sent', results: [] };
 }
 
+// Issue a REPLACEMENT link for one shift whose timecard was just rejected, and
+// return the new token so the caller can put it in the rejection email.
+//
+// Distinct from sendLinkNow above, and deliberately NOT folded into it: that one
+// sends the caregiver a "your <doc> is ready" email for a shift with no timecard
+// yet, and stops on the link_exists / already_submitted guards. This one is for a
+// shift that HAS a timecard — a rejected one — so both of those guards are true
+// by definition and would skip it; `reissue_rejected` relaxes exactly those two.
+// The dispatcher independently re-checks that the timecard really is
+// status='rejected' before issuing, so a browser cannot use this to mint a link
+// for any other shift, and it sends NO email: the rejection email is the delivery
+// vehicle, and a second "your <doc> is ready" note would contradict it.
+//
+// Both go through the SAME dispatcher, so token generation and the valid_until
+// grace stay in one place (issue-timesheet-links + the
+// enforce_timesheet_link_grace trigger); nothing is duplicated here.
+//
+// Returns { token, url, valid_until } or null. Never throws — a rejection must
+// not fail because a link could not be minted.
+export async function issueCorrectionLink(scheduleAssignmentId) {
+  if (!scheduleAssignmentId) return null;
+  try {
+    const { data, error } = await supabase.functions.invoke('issue-timesheet-links', {
+      body: { only_shift_ids: [scheduleAssignmentId], reissue_rejected: true },
+    });
+    if (error || !data?.ok) {
+      console.warn('[issueCorrectionLink] dispatcher call failed', error || data?.error);
+      return null;
+    }
+    const r = (data.results || []).find((x) => x && x.token);
+    if (!r) {
+      console.warn('[issueCorrectionLink] no link issued', (data.results || [])[0]?.skipped || 'unknown');
+      return null;
+    }
+    return { token: r.token, url: r.url || null, valid_until: r.valid_until || null };
+  } catch (e) {
+    console.warn('[issueCorrectionLink] threw', e);
+    return null;
+  }
+}
+
 // Human-readable reason a targeted send was skipped, so the prompt can explain
 // why nothing went out instead of just "not sent". `docNoun` is the LLC's own
 // name for the document.
