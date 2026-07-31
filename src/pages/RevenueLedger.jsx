@@ -12,6 +12,7 @@ import FinanceWrapper from "@/components/finance/FinanceWrapper";
 import ScopeSelector from "@/components/finance/ScopeSelector";
 import { useLLC } from "@/components/finance/LLCContext";
 import { formatCurrency, safeFormat } from "@/lib/financeUtils";
+import { LIVE_RESIDENT_STATUSES } from "@/lib/residentStatus";
 
 const AGING_COLORS = {
   current: "text-emerald-600",
@@ -56,9 +57,12 @@ function RevenueLedgerInner() {
     queryFn: () => base44.entities.AccountingInvoice.filter({ status: { $in: ["open", "overdue"] } }, "-due_date", 300),
   });
 
+  // Resident head-count per LLC shown alongside AR. This is a CENSUS, so it must
+  // include both live statuses — filtering on 'placed' alone dropped every
+  // 'active' resident and undercounted most LLCs to near zero.
   const { data: residents = [] } = useQuery({
-    queryKey: ["residents", "placed"],
-    queryFn: () => base44.entities.Resident.filter({ status: "placed" }),
+    queryKey: ["residents", "live"],
+    queryFn: () => base44.entities.Resident.filter({ status: { $in: LIVE_RESIDENT_STATUSES } }),
   });
 
   const llcMap = useMemo(() => Object.fromEntries(allLLCs.map(l => [l.id, l])), [allLLCs]);

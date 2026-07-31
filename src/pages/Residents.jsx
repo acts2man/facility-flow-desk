@@ -21,6 +21,8 @@ import { getPlacementStatus } from "@/lib/placementStatus";
 import { useAuth } from "@/lib/AuthContext";
 import { canReactivateResident } from "@/lib/permissions";
 import { format } from "date-fns";
+import { isLiveResidentStatus, getResidentStatus } from "@/lib/residentStatus";
+import { isDischargeStatus } from "@/lib/dischargeTypes";
 
 const emptyResident = { first_name: "", last_name: "", date_of_birth: "", gender: "male", status: "pending" };
 
@@ -142,7 +144,7 @@ export default function Residents() {
     []
   );
   const isCurrentResident = React.useCallback(
-    (r) => r.status === "active" || r.status === "placed",
+    (r) => isLiveResidentStatus(r.status),
     []
   );
 
@@ -193,6 +195,13 @@ export default function Residents() {
 
   const saveMutation = useMutation({
     mutationFn: async (data) => {
+      // A discharge can never be a plain field write: it has to close the stay,
+      // release the bed and disarm recurring billing in one transaction
+      // (discharge_resident). This quick-edit cannot do that, so it refuses the
+      // transition outright rather than leaving a half-discharged resident.
+      if (editing && data.status !== editing.status && isDischargeStatus(data.status)) {
+        throw new Error("Discharge can't be done from this quick edit. Open the resident and use Discharge — it records the discharge date and type and releases the bed.");
+      }
       // Duplicate check: same first_name + last_name + date_of_birth
       if (!editing) {
         const existing = await base44.entities.Resident.filter({
@@ -415,14 +424,29 @@ export default function Residents() {
               </div>
               <div>
                 <Label>Status</Label>
+                {/* 'Discharged' is deliberately NOT an option here. Setting it
+                    from this quick-edit wrote status straight to the resident row
+                    and nothing else — no discharge_date, no stay closed, no bed
+                    released, no recurring billing disarmed. Discharge is an
+                    atomic operation (discharge_resident); it belongs to the
+                    Discharge action on the resident's detail page, which
+                    collects the required date and type. */}
                 <Select value={form.status || ""} onValueChange={(v) => setForm({ ...form, status: v })}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="pending">Pending</SelectItem>
                     <SelectItem value="active">Active</SelectItem>
-                    <SelectItem value="discharged">Discharged</SelectItem>
+                    {/* Keep whatever the resident already is visible (e.g. an
+                        already-discharged record) so the field is not blank —
+                        re-selecting it is a no-op, it just cannot be set here. */}
+                    {form.status && !["pending", "active"].includes(form.status) && (
+                      <SelectItem value={form.status}>{getResidentStatus(form.status).label}</SelectItem>
+                    )}
                   </SelectContent>
                 </Select>
+                <p className="text-xs text-muted-foreground mt-1">
+                  To discharge, open the resident and use Discharge — it needs a discharge date and type.
+                </p>
               </div>
             </div>
           </div>

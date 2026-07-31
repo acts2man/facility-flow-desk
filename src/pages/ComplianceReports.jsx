@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Shield, FileText, CheckCircle2, AlertTriangle, Clock, RefreshCw, Download } from "lucide-react";
+import { isLiveResidentStatus } from "@/lib/residentStatus";
 
 const today = format(new Date(), "yyyy-MM-dd");
 
@@ -49,7 +50,8 @@ export default function ComplianceReports() {
   const overdueTasks = filteredTasks.filter(t => t.due_date < today && t.status !== "completed" && !t.completed_flag).length;
   const openIncidents = filteredIncidents.filter(i => ["Open", "In Progress", "Escalated"].includes(i.status)).length;
 
-  const placedResidents = residents.filter(r => r.status === "placed" || r.status === "active");
+  // In-house census the compliance report is scoped to — 'active' and 'placed'.
+  const placedResidents = residents.filter(r => isLiveResidentStatus(r.status));
 
   const exportCSV = (data, filename, headers) => {
     const rows = [headers, ...data];

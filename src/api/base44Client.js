@@ -305,23 +305,42 @@ const FUNCTION_ROUTES = {
   },
 
   // discharge_resident(p_resident_id uuid, p_discharge_date date,
-  //   p_discharge_type text DEFAULT 'discharged', p_bill_through date DEFAULT NULL,
-  //   p_reason text DEFAULT NULL) returns jsonb { success, status_set, reason, ... }.
-  // Atomic server-side discharge: closes the active assignment, frees the bed,
-  // deactivates billing profiles, sets resident.status, and mints the final
-  // invoice. The dedicated Discharge dialog (ResidentDetail) calls this RPC
-  // directly; this route covers the EDIT-DIALOG discharge-as-status-change path
-  // (ResidentEditDialog) whose legacy dischargeResidentBilling call site sends
-  // { resident_id, new_status, discharge_date }. The args mapper tolerates both
-  // call sites' key names (discharge_type / discharge_status / new_status).
-  dischargeResidentBilling: {
+  //   p_discharge_type text, p_notes text DEFAULT NULL) returns jsonb
+  //   { success, status_set, bed_released, stays_closed, profiles_disarmed, ... }.
+  // ONE atomic transaction: resident status + discharge fields + bed/room
+  // pointers, resident_stay closure, assignment closure, GUARDED bed release
+  // (left alone when another live resident is on it), recurring-billing disarm,
+  // and the resident_status_history audit row.
+  //
+  // It does NOT mint the final invoice any more — that moved out to
+  // generateDischargeFinalInvoices below and is an explicit second step.
+  //
+  // Validation failures RAISE (invalid/missing/future date, unknown discharge
+  // type, already-discharged resident), so they arrive as a thrown Postgres
+  // error with a readable message rather than { success:false }.
+  dischargeResident: {
     rpc: 'discharge_resident',
     args: (p = {}) => ({
       p_resident_id:    p.resident_id,
       p_discharge_date: p.discharge_date,
-      p_discharge_type: p.discharge_type ?? p.discharge_status ?? p.new_status,
+      p_discharge_type: p.discharge_type,
+      p_notes:          p.notes ?? p.reason ?? null,
+    }),
+  },
+
+  // generate_discharge_final_invoices(p_resident_id uuid, p_bill_through date,
+  //   p_discharge_type text, p_discharge_date date) returns jsonb
+  //   { success, bill_through, invoices, skipped }.
+  // The final-invoice sweep that used to run inside discharge_resident. Kept as
+  // its own explicit step so discharge never silently mints revenue. Bill-through
+  // defaults to the resident's discharge_date.
+  generateDischargeFinalInvoices: {
+    rpc: 'generate_discharge_final_invoices',
+    args: (p = {}) => ({
+      p_resident_id:    p.resident_id,
       p_bill_through:   p.bill_through ?? null,
-      p_reason:         p.reason ?? p.notes ?? null,
+      p_discharge_type: p.discharge_type ?? null,
+      p_discharge_date: p.discharge_date ?? null,
     }),
   },
 

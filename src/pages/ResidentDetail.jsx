@@ -13,7 +13,6 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
-import { format } from "date-fns";
 import TransferDialog from "@/components/residents/TransferDialog";
 import AssignmentHistory from "@/components/residents/AssignmentHistory";
 import ResidentBillingTab from "@/components/billing/ResidentBillingTab";
@@ -44,7 +43,14 @@ import ActiveHoldBanner from "@/components/billing/ActiveHoldBanner";
 import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicationsTab";
 import StayHistorySection from "@/components/residents/StayHistorySection";
 import { isInactiveResident } from "@/lib/residentStatus";
+import { DISCHARGE_TYPES, statusForDischargeType } from "@/lib/dischargeTypes";
+import { todayLA } from "@/lib/dateLA";
 import { canReactivateResident } from "@/lib/permissions";
+
+// Blank on purpose — discharge_date and discharge_type are REQUIRED. No
+// silently-defaulted "today", no defaulted type: a wrong discharge date
+// misprices the final invoice and a wrong type mislabels the record.
+const EMPTY_DISCHARGE_FORM = { date: "", type: "", reason: "", finalInvoice: false };
 
 export default function ResidentDetail() {
   const { id } = useParams();
@@ -58,7 +64,7 @@ export default function ResidentDetail() {
 
   const [transferOpen, setTransferOpen] = useState(false);
   const [dischargeOpen, setDischargeOpen] = useState(false);
-  const [dischargeForm, setDischargeForm] = useState({ date: "", type: "discharged", reason: "" });
+  const [dischargeForm, setDischargeForm] = useState(EMPTY_DISCHARGE_FORM);
   const [vacatingOpen, setVacatingOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
@@ -167,36 +173,83 @@ export default function ResidentDetail() {
     window.open(`/residents/${id}/face-sheet`, "_blank", "noopener,noreferrer");
   }, [id]);
 
-  // Discharge resident — single atomic Supabase RPC. discharge_resident closes
-  // the active assignment, frees the bed, deactivates billing profiles, sets
-  // resident.status, and mints the final invoice — all server-side. The UI does
-  // NONE of that; it only calls the RPC and handles the jsonb result.
+  // Discharge resident — ONE atomic Supabase RPC. discharge_resident sets the
+  // status and discharge fields, nulls the bed/room pointers, closes the stay
+  // and the active assignment, releases the bed (only when no other live
+  // resident is on it), disarms recurring billing, and writes the
+  // resident_status_history row — all in a single transaction, all or nothing.
+  // The UI does NONE of that itself.
+  //
+  // Billing is deliberately NOT part of it: the final-invoice sweep is a
+  // SECOND, separate RPC, run only when the user explicitly opts in below.
   const dischargeMutation = useMutation({
     mutationFn: async () => {
-      const { date, type, reason } = dischargeForm;
-      const dischargeDate = date || format(new Date(), "yyyy-MM-dd");
+      const { date, type, reason, finalInvoice } = dischargeForm;
+      // Belt-and-braces — the confirm button is already disabled without these,
+      // and the RPC raises on them too.
+      if (!date) throw new Error("Discharge date is required.");
+      if (!type) throw new Error("Discharge type is required.");
 
       const { data, error } = await supabase.rpc('discharge_resident', {
         p_resident_id: id,
-        p_discharge_date: dischargeDate,
+        p_discharge_date: date,
         p_discharge_type: type,
-        p_bill_through: null, // function defaults bill-through to discharge_date
-        p_reason: reason || null,
+        p_notes: reason || null,
       });
 
-      // RPC returns a jsonb object; it does NOT throw on logical failure.
+      // Validation failures RAISE inside the function, so they arrive here as
+      // `error` with the Postgres message (future date, unknown type, already
+      // discharged, …) and nothing was written.
       if (error) throw new Error(error.message);
       if (!data?.success) throw new Error(data?.reason || "Discharge failed.");
-      return data;
+
+      // Explicit, opted-in second step. A failure here must NOT read as a
+      // failed discharge — the discharge is already committed.
+      let finalInvoiceResult = null;
+      let finalInvoiceError = null;
+      if (finalInvoice) {
+        const { data: invData, error: invErr } = await supabase.rpc('generate_discharge_final_invoices', {
+          p_resident_id: id,
+          p_bill_through: date,
+          p_discharge_type: type,
+          p_discharge_date: date,
+        });
+        if (invErr) finalInvoiceError = invErr.message;
+        else finalInvoiceResult = invData;
+      }
+      return { ...data, finalInvoiceResult, finalInvoiceError };
     },
     onSuccess: (data) => {
       qc.invalidateQueries({ queryKey: ["residents"] });
       qc.invalidateQueries({ queryKey: ["resident-assignments", id] });
       qc.invalidateQueries({ queryKey: ["all-beds"] });
       qc.invalidateQueries({ queryKey: ["billing-profiles", id] });
+      qc.invalidateQueries({ queryKey: ["resident-stays", id] });
+      qc.invalidateQueries({ queryKey: ["resident-invoices", id] });
       setDischargeOpen(false);
-      setDischargeForm({ date: "", type: "discharged", reason: "" });
-      toast({ title: "Resident discharged", description: `Discharged (status: ${data.status_set})` });
+      setDischargeForm(EMPTY_DISCHARGE_FORM);
+
+      const bits = [`status: ${data.status_set}`];
+      if (data.stays_closed) bits.push(`${data.stays_closed} stay closed`);
+      bits.push(data.bed_released
+        ? "bed released"
+        : (data.beds_kept_occupied ? "bed kept (another live resident on it)" : "no bed to release"));
+      if (data.profiles_disarmed) bits.push(`${data.profiles_disarmed} recurring profile(s) disarmed`);
+      toast({ title: "Resident discharged", description: bits.join(" · ") });
+
+      if (data.finalInvoiceError) {
+        toast({
+          title: "Discharge saved — final invoice FAILED",
+          description: `${data.finalInvoiceError}. Re-run the final invoice separately.`,
+          variant: "destructive",
+        });
+      } else if (data.finalInvoiceResult) {
+        const n = (data.finalInvoiceResult.invoices || []).length;
+        toast({
+          title: n ? `Final invoice: ${n} generated` : "Final invoice: nothing to bill",
+          description: (data.finalInvoiceResult.skipped || []).map(s => `${s.payer}: ${s.reason}`).join(" · ") || undefined,
+        });
+      }
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
@@ -566,36 +619,39 @@ export default function ResidentDetail() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={dischargeOpen} onOpenChange={(v) => { setDischargeOpen(v); if (!v) setDischargeForm({ date: "", type: "discharged", reason: "" }); }}>
+      <Dialog open={dischargeOpen} onOpenChange={(v) => { setDischargeOpen(v); if (!v) setDischargeForm(EMPTY_DISCHARGE_FORM); }}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>Discharge {resident.first_name} {resident.last_name}</DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
             <p className="text-sm text-muted-foreground">
-              This will close their active assignment and deactivate all billing profiles. This action is difficult to undo.
+              Closes their stay and active assignment, releases the bed, and disarms recurring billing — in one step, all or nothing. This action is difficult to undo.
             </p>
             <div>
               <Label>Discharge Date *</Label>
               <Input
                 type="date"
                 className="mt-1"
+                max={todayLA()}
                 value={dischargeForm.date}
                 onChange={e => setDischargeForm(f => ({ ...f, date: e.target.value }))}
               />
-              <p className="text-xs text-muted-foreground mt-1">Defaults to today if left blank</p>
+              <p className="text-xs text-muted-foreground mt-1">Required — the day they actually left. Cannot be in the future.</p>
             </div>
             <div>
               <Label>Discharge Type *</Label>
               <Select value={dischargeForm.type} onValueChange={v => setDischargeForm(f => ({ ...f, type: v }))}>
-                <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+                <SelectTrigger className="mt-1"><SelectValue placeholder="Select a discharge type" /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="discharged">Discharged</SelectItem>
-                  <SelectItem value="deceased">Deceased</SelectItem>
-                  <SelectItem value="voluntary_left">Voluntary Left (AMA)</SelectItem>
-                  <SelectItem value="evicted">Evicted</SelectItem>
+                  {DISCHARGE_TYPES.map(t => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
                 </SelectContent>
               </Select>
+              {dischargeForm.type && (
+                <p className="text-xs text-muted-foreground mt-1">
+                  Status will be set to <span className="font-medium">{statusForDischargeType(dischargeForm.type)}</span>.
+                </p>
+              )}
             </div>
             <div>
               <Label>Reason / Notes</Label>
@@ -606,13 +662,30 @@ export default function ResidentDetail() {
                 onChange={e => setDischargeForm(f => ({ ...f, reason: e.target.value }))}
               />
             </div>
+            {/* Billing is NOT part of the discharge transaction. Unchecked by
+                default so no discharge ever mints revenue by accident; ticking
+                it runs the final-invoice sweep as a separate call afterwards. */}
+            <label className="flex items-start gap-2 rounded-md border p-3 text-sm">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={dischargeForm.finalInvoice}
+                onChange={e => setDischargeForm(f => ({ ...f, finalInvoice: e.target.checked }))}
+              />
+              <span>
+                Also generate final invoice(s) through the discharge date
+                <span className="block text-xs text-muted-foreground">
+                  Separate billing step. Leave unchecked to discharge only.
+                </span>
+              </span>
+            </label>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDischargeOpen(false)}>Cancel</Button>
             <Button
               className="bg-orange-600 text-white hover:bg-orange-700"
               onClick={() => dischargeMutation.mutate()}
-              disabled={dischargeMutation.isPending}
+              disabled={dischargeMutation.isPending || !dischargeForm.date || !dischargeForm.type}
             >
               {dischargeMutation.isPending ? "Discharging..." : "Confirm Discharge"}
             </Button>

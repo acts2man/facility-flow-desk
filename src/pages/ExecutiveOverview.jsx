@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { LIVE_RESIDENT_STATUSES } from "@/lib/residentStatus";
 import {
   LayoutDashboard, Users, Building2, DollarSign, RefreshCw,
   UserCog, AlertTriangle, CheckCircle2, TrendingUp, Bed
@@ -71,7 +72,8 @@ export default function ExecutiveOverview() {
     selectedLLC === "all" ? facilities : facilities.filter(f => f.llc_id === selectedLLC),
   [facilities, selectedLLC]);
 
-  const activeResidents = scopedResidents.filter(r => ["placed", "active"].includes(r.status));
+  // Census KPI — 'placed' counts as live, same as 'active' (LIVE_RESIDENT_STATUSES).
+  const activeResidents = scopedResidents.filter(r => LIVE_RESIDENT_STATUSES.includes(r.status));
   const hospitalized = scopedResidents.filter(r => ["hospitalized", "er"].includes(r.status)).length;
   const openIncidents = incidents.filter(i => ["Open", "In Progress", "Escalated"].includes(i.status)).length;
 

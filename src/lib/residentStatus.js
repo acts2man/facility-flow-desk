@@ -19,6 +19,25 @@ export const RESIDENT_STATUSES = [
   { value: "archived",             label: "Archived",              color: "bg-gray-100 text-gray-400", terminal: true },
 ];
 
+// ── LIVE (in-house) resident statuses ───────────────────────────────────────
+// 'placed' is NOT a pipeline stage — a placed resident is physically in a bed,
+// with an open stay and active billing, exactly like an 'active' one. The two
+// values are historical duplicates that both mean "living here right now".
+//
+// Filtering occupancy / census / vacancy / bed-availability on status='active'
+// alone therefore silently drops every 'placed' resident. Use this constant for
+// any such filter. The SQL half of the same definition is
+// public.live_resident_statuses() (see the atomic-discharge migration) — keep
+// the two in sync.
+//
+// NOT for billing or clinical filters: those may legitimately want 'active'
+// only, and are left alone on purpose.
+export const LIVE_RESIDENT_STATUSES = ["active", "placed"];
+
+export function isLiveResidentStatus(status) {
+  return LIVE_RESIDENT_STATUSES.includes(status);
+}
+
 const statusMap = Object.fromEntries(RESIDENT_STATUSES.map(s => [s.value, s]));
 
 export function getResidentStatus(value) {
