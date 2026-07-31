@@ -42,6 +42,7 @@ import CustomRateBanner from "@/components/residents/CustomRateBanner";
 import ActiveHoldBanner from "@/components/billing/ActiveHoldBanner";
 import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicationsTab";
 import StayHistorySection from "@/components/residents/StayHistorySection";
+import ReactivateResidentDialog from "@/components/residents/ReactivateResidentDialog";
 import { isInactiveResident } from "@/lib/residentStatus";
 import { DISCHARGE_TYPES, statusForDischargeType } from "@/lib/dischargeTypes";
 import { todayLA } from "@/lib/dateLA";
@@ -69,6 +70,7 @@ export default function ResidentDetail() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
+  const [reactivateOpen, setReactivateOpen] = useState(false);
   const [holdDialogOpen, setHoldDialogOpen] = useState(false);
   const [holdDialogMode, setHoldDialogMode] = useState("place"); // "place" | "return"
   const [vacateDate, setVacateDate] = useState("");
@@ -433,9 +435,12 @@ export default function ResidentDetail() {
             <LogOut className="w-3.5 h-3.5 mr-1.5" />Discharge
           </Button>
         )}
+        {/* Reactivation entry point — only for a resident who is no longer
+            active (discharged / deceased / evicted / archived), and only for
+            roles the reactivate_resident RPC will actually accept. */}
         {isInactiveResident(resident.status) && canReactivate && (
-          <Button size="sm" variant="outline" className="border-emerald-300 text-emerald-700 hover:bg-emerald-50" onClick={() => navigate(`/reactivate/${resident.id}`)}>
-            <RefreshCw className="w-3.5 h-3.5 mr-1.5" />Reactivate
+          <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700 text-white" onClick={() => setReactivateOpen(true)}>
+            <RefreshCw className="w-3.5 h-3.5 mr-1.5" />Reactivate Resident
           </Button>
         )}
         <Button size="sm" variant="outline" onClick={() => setNoteOpen(true)}>
@@ -545,6 +550,17 @@ export default function ResidentDetail() {
 
       {/* Dialogs */}
       <ResidentEditDialog open={editOpen} onOpenChange={setEditOpen} resident={resident} />
+
+      <ReactivateResidentDialog
+        open={reactivateOpen}
+        onOpenChange={setReactivateOpen}
+        resident={resident}
+        onReactivated={() => {
+          qc.invalidateQueries({ queryKey: ["residents", "by-id", id] });
+          qc.invalidateQueries({ queryKey: ["resident-stays", id] });
+          navigate(`/residents/${id}`);
+        }}
+      />
 
       <HoldEventDialog
         open={holdDialogOpen}

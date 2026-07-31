@@ -931,6 +931,27 @@ export function canReactivateResident(functionalRole, platformRole, user = null)
 }
 
 /**
+ * Predicate for OVERRIDING a Do-Not-Readmit block during reactivation.
+ *
+ * Deliberately NARROWER than canReactivateResident: resident services may
+ * reactivate an ordinary discharged resident, but only an admin / app_manager
+ * may force a reactivation past the do-not-readmit flag (which the override
+ * also clears). The `reactivate_resident` RPC accepts the override from anyone
+ * who passes its own coarser gate, so this client predicate is the only thing
+ * keeping the override out of resident services' hands — keep it strict, and do
+ * not widen it to the `department` fields.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string|null|undefined} platformRole  "admin" | "user"
+ * @param {object|null} user  the effective user object
+ */
+export function canOverrideDoNotReadmit(functionalRole, platformRole, user = null) {
+  if (functionalRole === "app_manager") return true;
+  if (platformRole === "admin" || user?.role === "admin" || user?.is_admin === true) return true;
+  return false;
+}
+
+/**
  * Scoped predicate for editing a resident's PCP (Primary Care Physician)
  * status, appointments, and bypass on the PCP & Transportation tab.
  *
