@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { StatusBadge, PriorityBadge } from "./TicketBadges";
-import { categoryLabel, supportAuthorDisplay } from "./supportConstants";
+import { categoryLabel, supportAuthorDisplay, statusLabelForViewer } from "./supportConstants";
 import { formatTimestamp } from "@/lib/dates";
 import { fetchTicket, fetchTicketMessages, postReply, postStaffMessage, notifySupport, listTicketAttachments, uploadTicketAttachment } from "./supportApi";
 import { useSupportAdmin } from "./supportAdmin";
@@ -411,7 +411,10 @@ export default function TicketDetail() {
                 </Badge>
               )}
               <PriorityBadge priority={ticket.priority} />
-              <StatusBadge status={ticket.status} />
+              <StatusBadge
+                status={ticket.status}
+                label={statusLabelForViewer(ticket.status, { isAdmin, isReporter })}
+              />
             </div>
           </div>
         </CardContent>

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { Loader2, UserCheck, CheckCircle2, Archive, ArchiveRestore, Trash2, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -9,13 +9,17 @@ import {
 import {
   Dialog, DialogContent, DialogHeader, DialogFooter, DialogTitle, DialogDescription,
 } from "@/components/ui/dialog";
-import { STATUS_CONFIG, TICKET_PRIORITIES } from "./supportConstants";
-import { updateTicketFields, notifySupport, archiveTicket, unarchiveTicket, deleteTicket } from "./supportApi";
+import { STATUS_CONFIG, TICKET_PRIORITIES, statusLabelForViewer } from "./supportConstants";
+import { updateTicketFields, assignTicket, fetchAssignableAdmins, fetchUserProfilesByIds, notifySupport, archiveTicket, unarchiveTicket, deleteTicket } from "./supportApi";
 
-const STATUS_OPTIONS = Object.entries(STATUS_CONFIG).map(([value, cfg]) => ({
+// This bar is admin-only, so status labels use the admin perspective
+// (waiting_on_user → "Waiting on reporter").
+const STATUS_OPTIONS = Object.keys(STATUS_CONFIG).map((value) => ({
   value,
-  label: cfg.label,
+  label: statusLabelForViewer(value, { isAdmin: true }),
 }));
+
+const UNASSIGNED = "__unassigned__";
 
 export default function AdminControlBar({ ticket, user, onUpdated, onDeleted, toast }) {
   const [savingField, setSavingField] = useState(null); // 'status' | 'priority' | 'assign'
@@ -28,6 +32,44 @@ export default function AdminControlBar({ ticket, user, onUpdated, onDeleted, to
 
   const assignedToMe = ticket.assigned_to && ticket.assigned_to === user?.id;
   const isArchived = !!ticket.archived_at;
+
+  // Assignable admins (for the assignee dropdown).
+  const [admins, setAdmins] = useState([]);
+  const [adminsLoading, setAdminsLoading] = useState(true);
+  const [adminsError, setAdminsError] = useState(false);
+  // Name of the current assignee — resolved so the dropdown can display an
+  // assignee even if they're not in the active-admin list (e.g. deactivated).
+  const [assigneeName, setAssigneeName] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setAdminsLoading(true);
+    setAdminsError(false);
+    fetchAssignableAdmins()
+      .then((list) => { if (!cancelled) setAdmins(list); })
+      .catch(() => { if (!cancelled) setAdminsError(true); })
+      .finally(() => { if (!cancelled) setAdminsLoading(false); });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!ticket.assigned_to) { setAssigneeName(null); return undefined; }
+    let cancelled = false;
+    fetchUserProfilesByIds([ticket.assigned_to])
+      .then((m) => { if (!cancelled) setAssigneeName(m[ticket.assigned_to]?.full_name || null); })
+      .catch(() => { /* best-effort — falls back to a generic label */ });
+    return () => { cancelled = true; };
+  }, [ticket.assigned_to]);
+
+  // Dropdown options: active admins, plus the current assignee if they aren't an
+  // active admin (so the current value always renders).
+  const assigneeOptions = useMemo(() => {
+    const opts = admins.map((a) => ({ value: a.id, label: a.name }));
+    if (ticket.assigned_to && !opts.some((o) => o.value === ticket.assigned_to)) {
+      opts.unshift({ value: ticket.assigned_to, label: assigneeName || "Currently assigned" });
+    }
+    return opts;
+  }, [admins, ticket.assigned_to, assigneeName]);
 
   const runUpdate = async (fields, fieldKey, successMsg, onSuccess) => {
     setSavingField(fieldKey);
@@ -56,6 +98,26 @@ export default function AdminControlBar({ ticket, user, onUpdated, onDeleted, to
       notifySupport("reporter_update", ticket.id);
       if (v === "escalated") notifySupport("manager_escalation", ticket.id);
     });
+
+  // Assign / unassign via the dedicated supportApi helper (which reuses the
+  // whitelisted update path, keeping DB audit/triggers intact). Assignment
+  // changes deliberately send no notification (matches prior behavior).
+  const handleAssign = async (userId) => {
+    setSavingField("assign");
+    try {
+      await assignTicket(ticket.id, userId);
+      toast({ title: userId ? "Ticket assigned" : "Assignment cleared" });
+      await onUpdated();
+    } catch (err) {
+      toast({
+        title: "Couldn't update assignment",
+        description: err?.message || "Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setSavingField(null);
+    }
+  };
 
   const handleResolve = async () => {
     setResolving(true);
@@ -162,20 +224,45 @@ export default function AdminControlBar({ ticket, user, onUpdated, onDeleted, to
           </Select>
         </div>
 
-        <div className="flex items-center gap-2 sm:ml-auto">
-          <Button
-            variant="outline"
-            onClick={() => runUpdate({ assigned_to: user?.id }, "assign", "Assigned to you")}
-            disabled={savingField === "assign" || assignedToMe}
-          >
-            {savingField === "assign" ? (
-              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-            ) : (
-              <UserCheck className="w-4 h-4 mr-2" />
-            )}
-            {assignedToMe ? "Assigned to you" : "Assign to me"}
-          </Button>
+        <div className="space-y-1.5 sm:ml-auto">
+          <Label className="text-xs text-muted-foreground">Assignee</Label>
+          <div className="flex items-center gap-2">
+            <Select
+              value={ticket.assigned_to || UNASSIGNED}
+              onValueChange={(v) => handleAssign(v === UNASSIGNED ? null : v)}
+              disabled={savingField === "assign" || adminsLoading}
+            >
+              <SelectTrigger className="w-full sm:w-52">
+                <SelectValue placeholder={adminsLoading ? "Loading…" : "Unassigned"} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={UNASSIGNED}>Unassigned</SelectItem>
+                {assigneeOptions.map((o) => (
+                  <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
 
+            {/* Quick self-assign affordance (dropdown is the primary control). */}
+            <Button
+              variant="outline"
+              size="icon"
+              title={assignedToMe ? "Assigned to you" : "Assign to me"}
+              aria-label={assignedToMe ? "Assigned to you" : "Assign to me"}
+              onClick={() => handleAssign(user?.id)}
+              disabled={savingField === "assign" || assignedToMe || !user?.id}
+            >
+              {savingField === "assign"
+                ? <Loader2 className="w-4 h-4 animate-spin" />
+                : <UserCheck className="w-4 h-4" />}
+            </Button>
+          </div>
+          {adminsError && (
+            <p className="text-[11px] text-destructive">Couldn't load admins — self-assign still works.</p>
+          )}
+        </div>
+
+        <div className="flex items-end">
           <Button
             onClick={() => {
               setResolutionSummary(ticket.resolution_summary || "");

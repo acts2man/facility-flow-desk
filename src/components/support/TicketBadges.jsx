@@ -2,11 +2,11 @@ import React from "react";
 import { Badge } from "@/components/ui/badge";
 import { statusConfig, priorityConfig } from "./supportConstants";
 
-export function StatusBadge({ status, className = "" }) {
+export function StatusBadge({ status, label, className = "" }) {
   const cfg = statusConfig(status);
   return (
     <Badge variant="outline" className={`${cfg.className} ${className}`.trim()}>
-      {cfg.label}
+      {label || cfg.label}
     </Badge>
   );
 }
