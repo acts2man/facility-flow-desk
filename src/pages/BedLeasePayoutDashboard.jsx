@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import PageHeader from "@/components/PageHeader";
 import { mcInvoiceFilter, liveMcInvoices, sumMc, matchedMargin, readyToPay } from "@/lib/bedLeaseMastercare";
 import RecordPayoutModal from "@/components/bedlease/RecordPayoutModal";
+import PayoutsDuePanel from "@/components/bedlease/PayoutsDuePanel";
 
 // USD formatter shared with BedLease / BedLeaseDetail.
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
@@ -112,6 +113,9 @@ export default function BedLeasePayoutDashboard() {
       return { name: fac?.name || "Unknown home", navId: null };
     };
   }, [bedLeaseFacilities, facilities]);
+
+  // Name-only view of the same resolver, for the Payouts Due panel.
+  const homeNameFor = useCallback((fid) => homeForFacilityId(fid).name, [homeForFacilityId]);
 
   // ── Payout summary cards (service_month <= current month only) ────────────
   const summary = useMemo(() => {
@@ -251,6 +255,14 @@ export default function BedLeasePayoutDashboard() {
       >
         {backButton}
       </PageHeader>
+
+      {/* Scheduled payouts that are due/overdue — the on-page surface for the
+          bed_lease_payout_due alerts. Renders nothing when there are none. */}
+      <PayoutsDuePanel
+        obligations={obligations}
+        residentNameFor={residentNameFor}
+        homeNameFor={homeNameFor}
+      />
 
       {/* Payout summary cards — computed over service months up to the current month. */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 mb-3">

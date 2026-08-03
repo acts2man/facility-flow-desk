@@ -44,6 +44,7 @@ export default function RecordPayoutModal({
   residentNameFor,
   initialResidentId = "",
   initialSelectedIds = [],
+  onRecorded,
   onClose,
 }) {
   const qc = useQueryClient();
@@ -143,9 +144,16 @@ export default function RecordPayoutModal({
       ["bed-lease-ledger-residents"],
       ["bl-payout-dash-obligations"],
       ["bl-payout-dash-mc-invoices"],
+      // Payouts Due panel — the sweep only resolves the alert on its next daily
+      // run, so the panel hides paid obligations itself off this refetch.
+      ["bl-payouts-due-alerts"],
     ]) {
       qc.invalidateQueries({ queryKey: key });
     }
+
+    // Let the caller drop the just-paid obligations optimistically, ahead of the
+    // refetch. Only fires on a successful RPC — never on cancel.
+    onRecorded?.(selectedIds);
 
     onClose();
   }
