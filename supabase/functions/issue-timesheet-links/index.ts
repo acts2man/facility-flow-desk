@@ -245,9 +245,37 @@ Deno.serve(async (req) => {
     if (!sender.domain_verified) { skip("domain_not_verified", { llc: fac.llc_id }); continue; }
 
     const { data: staff } = await supabase.from("staff")
-      .select("id, first_name, last_name, contact_email").eq("id", s.staff_id).maybeSingle();
+      .select("id, first_name, last_name, contact_email, email_bounced_at, email_bounce_reason")
+      .eq("id", s.staff_id).maybeSingle();
     const recipient = overrideTo ?? staff?.contact_email;
     if (!staff || !recipient) { skip("no_email", { staff: s.staff_id }); continue; }
+
+    // ── KNOWN-BOUNCING ADDRESS ────────────────────────────────────────────────
+    // staff.email_bounced_at is set by the resend-inbound webhook on a hard
+    // bounce or a spam complaint (see the record_email_delivery_event RPC). Mail
+    // is demonstrably not reaching this person, so sending again would burn a
+    // send, stamp a sent_at that means nothing, and — worst of all — mint a
+    // timesheet_link that makes the board read "they have a link and aren't using
+    // it". That is the exact failure this whole change exists to end.
+    //
+    // We skip BEFORE inserting the link, mirroring how `no_email` behaves: no
+    // link row, no email, an auditable skip reason in the results array. The
+    // shift does NOT vanish — the scheduling board treats a bouncing address the
+    // same as no email at all, so it surfaces under NO EMAIL until the address is
+    // fixed. Editing contact_email clears the flag (DB trigger) and the next run
+    // sends normally.
+    //
+    // A cron override_to send is exempt: it is a test redirect to a different
+    // mailbox, so the caregiver's own address is irrelevant to whether it lands.
+    if (!overrideTo && staff.email_bounced_at) {
+      skip("email_bouncing", {
+        staff: s.staff_id,
+        to: staff.contact_email,
+        reason: staff.email_bounce_reason ?? "hard_bounce",
+        bouncing_since: staff.email_bounced_at,
+      });
+      continue;
+    }
 
     const { data: card } = await supabase.from("timecard")
       .select("id, status").eq("staff_id", s.staff_id).eq("facility_id", s.facility_id).eq("work_date", s.service_date).maybeSingle();
@@ -337,7 +365,12 @@ Deno.serve(async (req) => {
     }
     const r = send.resp;
     const rj = await r.json().catch(() => ({}));
-    await supabase.from("timesheet_link").update({ sent_at: nowIso }).eq("id", created.id);
+    // resend_email_id is the join key a later bounce event uses to name the exact
+    // shift whose link never arrived. Until now the id was only ever written to
+    // communication_message inside the try/catch below — which is best-effort and
+    // can be skipped entirely — so a bounce could not be traced back to a shift.
+    await supabase.from("timesheet_link")
+      .update({ sent_at: nowIso, resend_email_id: rj?.id ?? null }).eq("id", created.id);
 
     try {
       const { data: period } = await supabase.from("pay_period")

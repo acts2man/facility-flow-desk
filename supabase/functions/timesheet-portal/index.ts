@@ -87,7 +87,7 @@ Deno.serve(async (req) => {
 
   const [{ data: sa }, { data: staff }, { data: fac }, { data: sender }] = await Promise.all([
     supabase.from("schedule_assignment").select("id, service_date, shift_start, shift_end, ack_status, ack_at, expected_arrival, absence_reason, break_1_start, break_1_end, break_2_start, break_2_end, break_3_start, break_3_end").eq("id", link.schedule_assignment_id).maybeSingle(),
-    supabase.from("staff").select("id, first_name, last_name, contact_email, esign_consent_at").eq("id", link.staff_id).maybeSingle(),
+    supabase.from("staff").select("id, first_name, last_name, contact_email, esign_consent_at, email_bounced_at").eq("id", link.staff_id).maybeSingle(),
     supabase.from("facility").select("id, display_name, address, break_count").eq("id", link.facility_id).maybeSingle(),
     supabase.from("llc_sender").select("llc_id, display_name, from_address, reply_to, portal_base_url, brand_color, brand_button, brand_font, doc_noun, email_variant, email_copy").eq("llc_id", link.llc_id).maybeSingle(),
   ]);
@@ -393,7 +393,10 @@ Deno.serve(async (req) => {
     await supabase.from("timesheet_link").update({ used_at: at, status: "used" }).eq("id", link.id);
     if (!staff.esign_consent_at) await supabase.from("staff").update({ esign_consent_at: at }).eq("id", staff.id);
 
-    if (RESEND_KEY && staff.contact_email && sender?.from_address) {
+    // The submission itself is ALREADY SAVED above — only the courtesy receipt is
+    // gated here. A known-bouncing address gets no receipt (it cannot arrive), but
+    // nothing about the timecard, the link status or the esign consent changes.
+    if (RESEND_KEY && staff.contact_email && !staff.email_bounced_at && sender?.from_address) {
       try {
         const base = (sender.portal_base_url ?? "").replace(/\/+$/, "");
         const receiptBreaks = b.map((x: any) => ({ out: hhmm(x.out) ?? "", in: hhmm(x.in) ?? "" }));

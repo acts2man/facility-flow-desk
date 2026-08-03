@@ -562,3 +562,99 @@ describe('detectIssues — no_link_issued', () => {
     expect(ISSUE_TYPES.no_link_issued.severity).toBe('payroll');
   });
 });
+
+// ── Bouncing email addresses ────────────────────────────────────────────────
+// The regression this whole feature exists to prevent: apiniu737@yahoo.com is on
+// Resend's suppression list, so eight timesheet links were accepted by Resend and
+// delivered to nobody. Because contact_email was populated, the board showed a
+// caregiver who "has a link and isn't using it". A bouncing address is
+// functionally identical to no address, and must read that way.
+describe('detectIssues — bouncing email is treated as unreachable', () => {
+  const DAY = '2026-07-29';
+  const days = [day(DAY)];
+  const START = '2026-07-29T14:00:00Z';
+  const payRate = new Set(['s1']);
+  const at = (iso) => new Date(iso).getTime();
+
+  const bouncing = (extra = {}) => ({
+    s1: {
+      id: 's1', name: 'Apimeleki Niumataiwalu', status: 'active',
+      email: 'apiniu737@yahoo.com', emailBouncedAt: '2026-07-25T15:04:00Z',
+      emailBounceReason: 'hard_bounce', ...extra,
+    },
+  });
+  const working = {
+    s1: { id: 's1', name: 'Torika Cowa', status: 'active', email: 't@x.com' },
+  };
+
+  const run = (staffById, over = {}) => detectIssues({
+    assignments: [asg('f1', DAY, 's1', { shift_start: START })],
+    staffById, facById: FAC, homes: HOMES, days, staffWithPayRate: payRate, ...over,
+  });
+
+  it('flags a bouncing address under No email, not as a healthy caregiver', () => {
+    const { issues } = run(bouncing());
+    const ne = issues.filter((i) => i.type === 'no_email');
+    expect(ne).toHaveLength(1);
+    expect(ne[0].bouncing).toBe(true);
+    expect(ne[0].severity).toBe('payroll');
+    expect(ne[0].detail).toMatch(/bouncing/i);
+  });
+
+  it('names the reason distinctly for a spam complaint', () => {
+    const { issues } = run(bouncing({ emailBounceReason: 'complaint' }));
+    expect(issues.find((i) => i.type === 'no_email').detail).toMatch(/spam/i);
+  });
+
+  it('says "No email on file" — not "bouncing" — when there is genuinely no address', () => {
+    const none = { s1: { id: 's1', name: 'Nobody', status: 'active', email: null } };
+    const found = run(none).issues.find((i) => i.type === 'no_email');
+    expect(found.bouncing).toBe(false);
+    expect(found.detail).toMatch(/No email on file/);
+  });
+
+  it('does NOT ALSO flag "No link issued" — a link to a dead address cannot be sent', () => {
+    const { issues } = run(bouncing(), {
+      timesheetLinks: {}, nowMs: at('2026-07-29T20:00:00Z'),
+    });
+    expect(issues.filter((i) => i.type === 'no_link_issued')).toHaveLength(0);
+    expect(issues.filter((i) => i.type === 'no_email')).toHaveLength(1);
+  });
+
+  it('marks every one of that caregiver’s visible cells, so no shift is hidden', () => {
+    const eightDays = range(DAY, 8);
+    const assignments = eightDays.map((d, i) => asg('f1', d.iso, 's1', {
+      shift_start: `${d.iso}T14:00:00Z`, slot: 1, id: `b${i}`,
+    }));
+    const { issues, cellIssues } = detectIssues({
+      assignments, staffById: bouncing(), facById: FAC, homes: HOMES, days: eightDays,
+      staffWithPayRate: payRate, timesheetLinks: {}, nowMs: at('2026-08-07T20:00:00Z'),
+    });
+    const ne = issues.filter((i) => i.type === 'no_email');
+    expect(ne).toHaveLength(1);
+    expect(ne[0].cells).toHaveLength(8);
+    eightDays.forEach((d) => {
+      const entries = cellIssues.get(cellKey('f1', d.iso)) || [];
+      expect(entries.some((e) => e.type === 'no_email' && e.bouncing === true)).toBe(true);
+    });
+  });
+
+  // The other half of the guarantee: a working address must be affected in NO
+  // way by any of this.
+  it('leaves a working address completely alone', () => {
+    const { issues } = run(working, { timesheetLinks: {}, nowMs: at('2026-07-29T10:00:00Z') });
+    expect(issues.filter((i) => i.type === 'no_email')).toHaveLength(0);
+    // ...and the ordinary No-link-issued rule still fires for them as before.
+    expect(issues.filter((i) => i.type === 'no_link_issued')).toHaveLength(1);
+  });
+
+  it('a delivery delay alone never marks anyone unreachable', () => {
+    // emailDeliveryDelayedAt is not part of the board's staff shape at all; only
+    // emailBouncedAt can make someone unreachable. A staff row with no
+    // emailBouncedAt is reachable no matter what else is on it.
+    const delayed = {
+      s1: { id: 's1', name: 'Slow Mailbox', status: 'active', email: 's@x.com', emailBouncedAt: null },
+    };
+    expect(run(delayed).issues.filter((i) => i.type === 'no_email')).toHaveLength(0);
+  });
+});

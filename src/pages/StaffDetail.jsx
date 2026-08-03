@@ -15,6 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { formatDateOnly, formatDateTimePT, formatHHMM } from "@/lib/timezone";
 import StaffFormDialog from "@/components/workforce/StaffFormDialog";
 import { DoNotRehireBanner, DoNotRehireControl } from "@/components/workforce/DoNotRehireControls";
+import EmailBouncingBanner from "@/components/workforce/EmailBouncingBanner";
 import ClockInOutButton from "@/components/workforce/ClockInOutButton";
 import ShiftFormDialog from "@/components/workforce/ShiftFormDialog";
 import StaffDocumentsTab from "@/components/workforce/StaffDocumentsTab";
@@ -256,6 +257,10 @@ export default function StaffDetail() {
       </Link>
 
       <DoNotRehireBanner staff={staff} />
+      {/* Renders only when this caregiver's address is known-bouncing. Placed
+          above the header so it is the first thing read on the profile — the
+          reason they look unresponsive is the address, not the person. */}
+      <EmailBouncingBanner staff={staff} />
 
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div className="flex items-center gap-4">

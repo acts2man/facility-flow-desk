@@ -17,6 +17,14 @@
 //   2. The row objects this module returns carry booleans only — `payRate:
 //      true|false` — never a number. The page renders "Set" / "MISSING".
 //
+// ── EMAIL: PRESENCE vs DELIVERABILITY ───────────────────────────────────────
+// The Email column used to answer "is contact_email filled in?", which reported
+// a green check for an address Resend has permanently suppressed. It now answers
+// "can we actually reach this person?", and rows carry THREE extra fields
+// (emailBouncing / emailBounceReason / emailBouncedAt) so the page can show
+// "Email bouncing" as a state distinct from "No email" — different problem,
+// different fix. See supabase/migrations/20260803000000_email_bounce_handling.sql.
+//
 // `payment_method` is a text enum (direct_deposit / live_check), NOT a wage, and
 // is explicitly in scope to display. payRateVisibility.js strips it from the
 // shared staff read for non-payroll roles, so we fetch it with a scoped
@@ -98,6 +106,7 @@ export async function loadStaffDataHealth() {
     payRateRoleRows,        // staff_ids with any per-role pay_rate set
     paymentMethodRows,      // {id, payment_method} — scoped, no wage columns
     schedRows,              // {staff_id, service_date} within the last 365d + future
+    bouncingRows,           // staff whose address is known-bouncing (usually 0-few)
   ] = await Promise.all([
     // Base facts (names/status/role/facility/contact) via the entity layer, the
     // same source Staff.jsx uses. Any pay columns it may carry are ignored — we
@@ -112,7 +121,24 @@ export async function loadStaffDataHealth() {
     fetchAll(() => supabase.from("staff_role_assignment").select("staff_id").not("pay_rate", "is", null)),
     fetchAll(() => supabase.from("staff").select("id,payment_method")),
     fetchAll(() => supabase.from("schedule_assignment").select("staff_id,service_date").gte("service_date", start365)),
+    // Email DELIVERABILITY, kept separate from the base staff read so the page
+    // never depends on the entity layer carrying these columns. Set by the
+    // resend-inbound webhook on a hard bounce or spam complaint; cleared by a DB
+    // trigger the moment contact_email is edited. "Has an address" and "mail
+    // actually reaches them" are different facts and this page must show both —
+    // an address that bounces looked perfectly healthy here until now. Filtered
+    // server-side to the bouncing rows only, so this stays a handful of rows.
+    fetchAll(() => supabase
+      .from("staff")
+      .select("id,email_bounced_at,email_bounce_reason,email_bounce_detail")
+      .not("email_bounced_at", "is", null)),
   ]);
+
+  // id → bounce facts. Only bouncing staff are in this map, so a plain lookup
+  // miss means "reachable as far as we know".
+  const bounceByStaff = Object.fromEntries(
+    (bouncingRows || []).map((r) => [r.id, r]),
+  );
 
   const facById = Object.fromEntries((facilities || []).map((f) => [f.id, f]));
 
@@ -149,12 +175,22 @@ export async function loadStaffDataHealth() {
 
   const rows = (staffRows || []).map((s) => {
     const vendor = vendorByStaff[s.id];
-    const email = nonEmpty(s.contact_email);
+    const hasAddress = nonEmpty(s.contact_email);
+    const bounce = bounceByStaff[s.id] || null;
+    const emailBouncing = hasAddress && !!bounce;
+    // `email` is the DELIVERABILITY answer, not the presence answer: an address
+    // that bounces is not "on file" in any sense that matters, so it must never
+    // render a green check. The page distinguishes the two states (MISSING vs
+    // BOUNCING) using emailBouncing below.
+    const email = hasAddress && !emailBouncing;
     const phone = nonEmpty(s.contact_phone);
     const payRate = payRateSet.has(s.id);
     const ach = achOnFile(vendor);
     const w9 = !!(vendor && (vendor.w9_received_at || vendor.w9_url));
-    const crmLogin = email && loginEmails.has(s.contact_email.trim().toLowerCase());
+    // A CRM login is about the account existing, not about mail reaching them —
+    // key it off the address being present, so a bouncing address doesn't
+    // spuriously report the login as missing too.
+    const crmLogin = hasAddress && loginEmails.has(s.contact_email.trim().toLowerCase());
     const method = methodByStaff[s.id] || null;
     const fac = s.assigned_facility_id ? facById[s.assigned_facility_id] : null;
 
@@ -168,7 +204,14 @@ export async function loadStaffDataHealth() {
       facilityId: s.assigned_facility_id || null,
       home: fac ? fac.name : "—",
       status: s.status || "—",
+      // email === false covers BOTH "no address" and "address is bouncing"; the
+      // three fields below say which, so the page can render a distinct state.
       email,
+      emailAddress: s.contact_email || null,
+      emailBouncing,
+      emailBounceReason: bounce?.email_bounce_reason || null,
+      emailBounceDetail: bounce?.email_bounce_detail || null,
+      emailBouncedAt: bounce?.email_bounced_at || null,
       phone,
       payRate,
       paymentMethod: method, // stored code or null
