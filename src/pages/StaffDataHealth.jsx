@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import {
   CheckCircle2, XCircle, Download, HeartPulse, ArrowUp, ArrowDown, ChevronsUpDown,
-  Ban, ShieldAlert, CalendarClock,
+  Ban, ShieldAlert, CalendarClock, MailWarning,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -37,6 +37,35 @@ function Indicator({ ok }) {
       <span className="text-xs">MISSING</span>
     </span>
   );
+}
+
+// The Email column is TRI-state, not a boolean. "No email" and "Email bouncing"
+// are different problems with different fixes, and collapsing them is exactly how
+// eight undelivered timesheet links went unnoticed: contact_email was filled in,
+// so the column showed a green check while every message was being rejected.
+//   on file  → green check
+//   BOUNCING → amber, with the reason and the date it started on hover
+//   MISSING  → red, unchanged
+function EmailIndicator({ row }) {
+  if (row.emailBouncing) {
+    const since = row.emailBouncedAt ? formatDateOnly(row.emailBouncedAt) : null;
+    const reason = row.emailBounceReason === "complaint" ? "marked as spam" : "hard bounce";
+    return (
+      <span
+        className="inline-flex items-center gap-1 text-amber-600 font-medium"
+        title={[
+          `${row.emailAddress || "This address"} is not accepting our mail (${reason}).`,
+          since ? `Bouncing since ${since}.` : null,
+          row.emailBounceDetail || null,
+          "Edit the address on their staff profile to clear this and try again.",
+        ].filter(Boolean).join(" ")}
+      >
+        <MailWarning className="w-4 h-4" />
+        <span className="text-xs">BOUNCING</span>
+      </span>
+    );
+  }
+  return <Indicator ok={row.email} />;
 }
 
 function SummaryCard({ label, value, tone }) {
@@ -211,7 +240,10 @@ const COLUMNS = [
   { key: "name", label: "Name", sortVal: (r) => r.name.toLowerCase(), align: "left" },
   { key: "home", label: "Home", sortVal: (r) => r.home.toLowerCase(), align: "left" },
   { key: "status", label: "Status", sortVal: (r) => r.status, align: "left" },
-  { key: "email", label: "Email", sortVal: (r) => (r.email ? 1 : 0), align: "center" },
+  // Sorts worst-first within the column: missing (0) < bouncing (1) < on file (2).
+  // A bouncing address ranks above no address at all because at least an address
+  // is on record to correct.
+  { key: "email", label: "Email", sortVal: (r) => (r.email ? 2 : r.emailBouncing ? 1 : 0), align: "center" },
   { key: "phone", label: "Phone", sortVal: (r) => (r.phone ? 1 : 0), align: "center" },
   { key: "payRate", label: "Pay Rate", sortVal: (r) => (r.payRate ? 1 : 0), align: "center" },
   { key: "paymentMethod", label: "Payment Method", sortVal: (r) => r.paymentMethodLabel, align: "left" },
@@ -250,7 +282,10 @@ export default function StaffDataHealth() {
     const active = rows.filter((r) => r.status === "active").length;
     return {
       active,
-      missingEmail: rows.filter((r) => !r.email).length,
+      // "Missing email" counts genuinely-absent addresses only; a bouncing one
+      // gets its own tile so the two never hide inside a single number.
+      missingEmail: rows.filter((r) => !r.email && !r.emailBouncing).length,
+      emailBouncing: rows.filter((r) => r.emailBouncing).length,
       missingPhone: rows.filter((r) => !r.phone).length,
       missingPayRate: rows.filter((r) => !r.payRate).length,
       onLiveCheck: rows.filter((r) => r.paymentMethod === "live_check").length,
@@ -310,7 +345,11 @@ export default function StaffDataHealth() {
       r.name,
       r.home,
       STATUS_LABEL(r.status),
-      yesNo(r.email),
+      // Export must carry the same three states as the screen — "MISSING" for a
+      // bouncing address would send someone hunting for an address that is there.
+      r.emailBouncing
+        ? `BOUNCING${r.emailBouncedAt ? ` since ${formatDateOnly(r.emailBouncedAt)}` : ""}`
+        : yesNo(r.email),
       yesNo(r.phone),
       yesNo(r.payRate), // "On file"/"MISSING" — never a pay amount
       r.paymentMethodLabel,
@@ -345,9 +384,10 @@ export default function StaffDataHealth() {
       </PageHeader>
 
       {/* Summary cards */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 mb-5">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-7 gap-3 mb-5">
         <SummaryCard label="Active staff" value={summary.active} />
         <SummaryCard label="Missing email" value={summary.missingEmail} tone={summary.missingEmail ? "danger" : "default"} />
+        <SummaryCard label="Email bouncing" value={summary.emailBouncing} tone={summary.emailBouncing ? "warn" : "default"} />
         <SummaryCard label="Missing phone" value={summary.missingPhone} tone={summary.missingPhone ? "danger" : "default"} />
         <SummaryCard label="Missing pay rate" value={summary.missingPayRate} tone={summary.missingPayRate ? "danger" : "default"} />
         <SummaryCard label="On live check" value={summary.onLiveCheck} tone={summary.onLiveCheck ? "warn" : "default"} />
@@ -438,7 +478,7 @@ export default function StaffDataHealth() {
                       {STATUS_LABEL(r.status)}
                     </Badge>
                   </TableCell>
-                  <TableCell className="text-center"><Indicator ok={r.email} /></TableCell>
+                  <TableCell className="text-center"><EmailIndicator row={r} /></TableCell>
                   <TableCell className="text-center"><Indicator ok={r.phone} /></TableCell>
                   <TableCell className="text-center"><Indicator ok={r.payRate} /></TableCell>
                   <TableCell className="whitespace-nowrap">

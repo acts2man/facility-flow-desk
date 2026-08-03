@@ -105,11 +105,16 @@ Deno.serve(async (req) => {
     if (card) { skipped++; continue; }
 
     const [{ data: staff }, { data: fac }, { data: sender }] = await Promise.all([
-      supabase.from("staff").select("first_name, contact_email").eq("id", l.staff_id).maybeSingle(),
+      supabase.from("staff").select("first_name, contact_email, email_bounced_at").eq("id", l.staff_id).maybeSingle(),
       supabase.from("facility").select("display_name, address").eq("id", l.facility_id).maybeSingle(),
       supabase.from("llc_sender").select("display_name, from_address, reply_to, portal_base_url, domain_verified, is_active, brand_color, brand_button, brand_font, doc_noun").eq("llc_id", l.llc_id).maybeSingle(),
     ]);
     if (!staff?.contact_email || !fac || !sender?.is_active || !sender.domain_verified) { skipped++; continue; }
+    // Known-bouncing address — chasing it wastes two more sends per shift and
+    // tells the caregiver nothing, because nothing arrives. Same rule the issuer
+    // applies (see issue-timesheet-links); the shift stays visible on the board
+    // under NO EMAIL until the address is fixed.
+    if (staff.email_bounced_at) { skipped++; results.push({ reminder: due, skipped: "email_bouncing", to: staff.contact_email }); continue; }
 
     const docNoun = docNounOf(sender);
     const copy = COPY[due](docNoun);
@@ -131,7 +136,10 @@ Deno.serve(async (req) => {
     const rj = await r.json().catch(() => ({}));
 
     const col = due === 1 ? "reminder1_sent_at" : "reminder2_sent_at";
-    await supabase.from("timesheet_link").update({ [col]: nowIso }).eq("id", l.id);
+    // Overwrite resend_email_id with the reminder's id: a bounce event names the
+    // MOST RECENT message that carried this link, which is the one we want traced.
+    await supabase.from("timesheet_link")
+      .update({ [col]: nowIso, resend_email_id: rj?.id ?? null }).eq("id", l.id);
 
     try {
       const { data: period } = await supabase.from("pay_period").select("period_start").lte("period_start", sa.service_date).gte("period_end", sa.service_date).maybeSingle();

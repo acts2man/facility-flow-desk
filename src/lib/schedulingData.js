@@ -170,8 +170,8 @@ export async function getSchedulingBootstrap() {
   // the network response even though the Payout Preview page is gated away.
   const canSeePay = getPayRateVisibility();
   const staffCols = canSeePay
-    ? 'id,first_name,last_name,aka_names,role,status,do_not_rehire,contact_phone,contact_email,pay_rate,payment_method,payout_llc_override'
-    : 'id,first_name,last_name,aka_names,role,status,do_not_rehire,contact_phone,contact_email';
+    ? 'id,first_name,last_name,aka_names,role,status,do_not_rehire,contact_phone,contact_email,email_bounced_at,email_bounce_reason,pay_rate,payment_method,payout_llc_override'
+    : 'id,first_name,last_name,aka_names,role,status,do_not_rehire,contact_phone,contact_email,email_bounced_at,email_bounce_reason';
   const [staffR, facR, senderR, llcR] = await Promise.all([
     supabase
       .from('staff')
@@ -205,6 +205,13 @@ export async function getSchedulingBootstrap() {
     do_not_rehire: !!s.do_not_rehire,
     phone: s.contact_phone || null,
     email: s.contact_email || null,
+    // Deliverability, not just presence. staff.email_bounced_at is set by the
+    // resend-inbound webhook on a hard bounce or spam complaint; while it is set,
+    // mail is demonstrably not reaching this person, so the board must treat the
+    // address as unusable even though contact_email is filled in. See
+    // emailReachable() in schedulingIssues.js — this is what NO EMAIL now keys on.
+    emailBouncedAt: s.email_bounced_at || null,
+    emailBounceReason: s.email_bounce_reason || null,
     // Only present when authorized (the columns aren't even selected otherwise).
     pay_rate: canSeePay ? s.pay_rate : undefined,
     payment_method: canSeePay ? (s.payment_method || null) : undefined,
