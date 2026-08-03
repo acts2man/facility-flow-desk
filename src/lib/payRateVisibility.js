@@ -61,8 +61,15 @@ export const PAY_RATE_STRIP_COLUMNS = {
     "pay_cycle_start_date",
     "pay_one_time_date",
   ],
-  disbursement_entry: ["rate", "gross_disbursement", "pay_basis"],
-  disbursement_batch: ["total_gross"],
+  // net_disbursement / adjustments_total and their batch-level totals are payout
+  // money exactly like gross — they MUST be stripped alongside it, or the net a
+  // non-payroll viewer cannot see as gross leaks straight back through the net.
+  disbursement_entry: ["rate", "gross_disbursement", "pay_basis", "adjustments_total", "net_disbursement"],
+  disbursement_batch: ["total_gross", "total_adjustments", "total_net"],
+  // A payroll adjustment IS a dollar amount against a named worker. Everything
+  // that reveals the figure is stripped; the row itself (who/when/which LLC)
+  // stays readable so non-payroll screens can still tell one exists.
+  staff_payroll_adjustment: ["amount"],
 };
 
 /**

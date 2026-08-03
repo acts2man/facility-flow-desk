@@ -182,6 +182,12 @@ const KNOWN_TABLES = new Set([
   "timesheet_recap",
   "disbursement_batch",
   "disbursement_entry",
+  // Per-caregiver payroll adjustments (bonuses / deductions) that
+  // generate_disbursement_batch folds into disbursement_entry.net_disbursement.
+  // StaffPayrollAdjustment snake_cases cleanly to staff_payroll_adjustment, so no
+  // ENTITY_ALIASES pin is needed. NOTE: taxable_1099 is DERIVED in the database
+  // (BEFORE trigger + CHECK) — never send it from the app.
+  "staff_payroll_adjustment",
   "resident_note",
   "note_follow_up",
   "care_note",
