@@ -17,7 +17,7 @@ import {
   AlertTriangle, Download, Clock, CheckCircle2, XCircle, PenLine,
   Moon, UserPlus, Send, ClipboardCheck, Lock, ShieldAlert, FileWarning,
   ChevronUp, ChevronDown, ChevronsUpDown, RotateCcw, FileText,
-  MailCheck, Loader2, Ban, FileDown, ExternalLink, Layers, Eye,
+  MailCheck, Loader2, Ban, FileDown, ExternalLink, Layers, Eye, Wallet,
 } from 'lucide-react';
 import * as api from '@/lib/timesheetsData';
 import PayPeriodBanner from '@/components/scheduling/PayPeriodBanner';
@@ -28,8 +28,9 @@ import {
   StatusBadge, CHIP_TONE, ATTENTION_FLAGS, attentionFlagsFor, attentionSeverity,
   nameToneClass, AttentionChips, fmtDuration, TimesheetDrawer,
 } from '@/components/timesheets/timesheetView';
-import { canApproveDoubleShift } from '@/lib/permissions';
+import { canApproveDoubleShift, canViewPayRates } from '@/lib/permissions';
 import DoubleShiftBadge from '@/components/workforce/DoubleShiftBadge';
+import PayrollAdjustmentDialog from '@/components/workforce/PayrollAdjustmentDialog';
 
 const STATUS_FILTERS = [
   { value: 'all', label: 'All statuses' },
@@ -721,6 +722,10 @@ export default function Timesheets() {
   const qc = useQueryClient();
   // Only management may approve a double shift; caregivers / Team Leads never see it.
   const canDoubleShift = canApproveDoubleShift(functionalRole);
+  // Payroll adjustments are money. Unlike Timecard Approval, THIS page is not
+  // behind PayrollAccessGuard, so the action must be gated explicitly — the
+  // same pay-rate tier that is allowed to see a payout amount at all.
+  const canAdjustPay = canViewPayRates(functionalRole);
 
   const todayISO = useMemo(() => new Date().toLocaleDateString('en-CA', { timeZone: api.LA_TZ }), []);
   const { data: periods = [], isLoading: loadingPeriods } = useQuery({ queryKey: ['pay_periods'], queryFn: api.getPayPeriods });
@@ -802,6 +807,7 @@ export default function Timesheets() {
   const [editRow, setEditRow] = useState(null);
   const [previewRow, setPreviewRow] = useState(null); // read-only preview drawer
   const [dsRow, setDsRow] = useState(null); // timecard row whose double-shift is being set
+  const [adjRow, setAdjRow] = useState(null);   // payroll adjustment dialog
   const [showRecap, setShowRecap] = useState(false);
   const [showBulk, setShowBulk] = useState(false);
   const [tab, setTab] = useState('all');
@@ -1165,6 +1171,7 @@ export default function Timesheets() {
             onDownloadDaily={downloadDaily} dlDaily={dlDaily}
             onDownloadPeriod={downloadPeriod} dlPeriod={dlPeriod}
             canDoubleShift={canDoubleShift} onDoubleShift={setDsRow}
+            canAdjustPay={canAdjustPay} onAdjust={setAdjRow}
           />
         </TabsContent>
 
@@ -1199,7 +1206,7 @@ export default function Timesheets() {
                 <EmptyState text="No rows match the selected flags." />
               ) : (
                 <div className="space-y-2">
-                  {attentionShown.map(r => <AttentionCard key={r.assignmentId} row={r} onApprove={id => doStatus(id, 'approved')} onReject={openRejectFor} onOpenPreview={setPreviewRow} onEdit={setEditRow} onDownloadDaily={downloadDaily} dlDaily={dlDaily} canDoubleShift={canDoubleShift} onDoubleShift={setDsRow} />)}
+                  {attentionShown.map(r => <AttentionCard key={r.assignmentId} row={r} onApprove={id => doStatus(id, 'approved')} onReject={openRejectFor} onOpenPreview={setPreviewRow} onEdit={setEditRow} onDownloadDaily={downloadDaily} dlDaily={dlDaily} canDoubleShift={canDoubleShift} onDoubleShift={setDsRow} canAdjustPay={canAdjustPay} onAdjust={setAdjRow} />)}
                 </div>
               )}
             </>
@@ -1264,6 +1271,17 @@ export default function Timesheets() {
       {enterRow && <EnterModal row={enterRow} onClose={() => setEnterRow(null)} onSaved={() => { setEnterRow(null); refetch(); }} />}
       {editRow && <TimecardDetailModal row={editRow} onClose={() => setEditRow(null)} onSaved={() => { setEditRow(null); refetch(); }} />}
       {dsRow && <DoubleShiftDialog row={dsRow} period={period} onClose={() => setDsRow(null)} onSaved={() => { setDsRow(null); refetch(); }} />}
+      {adjRow && (
+        <PayrollAdjustmentDialog
+          row={adjRow}
+          onClose={() => setAdjRow(null)}
+          onSaved={() => {
+            setAdjRow(null);
+            // Refresh the outstanding list so reopening the dialog shows the new row.
+            qc.invalidateQueries({ queryKey: ['adjustment-outstanding'] });
+          }}
+        />
+      )}
       {showRecap && <SendRecapsModal period={period} rows={rows} onClose={() => setShowRecap(false)} onQueued={refetchRecaps} />}
       {showBulk && <BulkDownloadModal period={period} rows={filtered} onClose={() => setShowBulk(false)} />}
       <RejectTimecardDialog
@@ -1304,7 +1322,7 @@ function SortHead({ label, sortKey, sort, onSort, className }) {
   );
 }
 
-function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggleAll, selectableRows, sort, onSort, recapByKey = {}, onApprove, onReject, onOpenPreview, onEnter, onEdit, onDownloadDaily, dlDaily, onDownloadPeriod, dlPeriod, canDoubleShift, onDoubleShift }) {
+function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggleAll, selectableRows, sort, onSort, recapByKey = {}, onApprove, onReject, onOpenPreview, onEnter, onEdit, onDownloadDaily, dlDaily, onDownloadPeriod, dlPeriod, canDoubleShift, onDoubleShift, canAdjustPay, onAdjust }) {
   if (isLoading) return <div className="text-center text-sm text-muted-foreground py-12">Loading timesheets…</div>;
   if (!rows.length) return <EmptyState text="No shifts match the current filters." />;
   const hasSelectable = selectableRows.length > 0;
@@ -1404,6 +1422,20 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
                       <Layers className="w-4 h-4" />
                     </Button>
                   )}
+                  {/* Payroll adjustment — pay-rate tier only (canAdjustPay).
+                      Keyed off the caregiver, not the timecard: a bonus or a
+                      deduction is period-level, so it is offered even on a row
+                      with no card yet. */}
+                  {canAdjustPay && r.staffId && (
+                    <Button
+                      size="sm" variant="ghost"
+                      onClick={() => onAdjust(r)}
+                      title="Add a bonus or deduction to this caregiver's payout"
+                      aria-label={`Add a payroll adjustment for ${r.caregiverName}`}
+                    >
+                      <Wallet className="w-4 h-4" />
+                    </Button>
+                  )}
                   {/* BUILD 1: signed daily sheet — only on rows that have a timecard. */}
                   {r.tc && (
                     <Button
@@ -1425,7 +1457,7 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
   );
 }
 
-function AttentionCard({ row, onApprove, onReject, onOpenPreview, onEdit, onDownloadDaily, dlDaily, canDoubleShift, onDoubleShift }) {
+function AttentionCard({ row, onApprove, onReject, onOpenPreview, onEdit, onDownloadDaily, dlDaily, canDoubleShift, onDoubleShift, canAdjustPay, onAdjust }) {
   const a = row.attention;
   const tc = row.tc || {};
   const tcId = row.tc && (row.statusKey === 'submitted' || row.statusKey === 'admin_manual') ? row.tc.id : null;
@@ -1458,6 +1490,16 @@ function AttentionCard({ row, onApprove, onReject, onOpenPreview, onEdit, onDown
                 aria-label={`${row.tc.double_shift ? 'Adjust' : 'Approve'} double shift for ${row.caregiverName}`}
               >
                 <Layers className="w-4 h-4" />
+              </Button>
+            )}
+            {canAdjustPay && row.staffId && (
+              <Button
+                size="sm" variant="ghost"
+                onClick={() => onAdjust(row)}
+                title="Add a bonus or deduction to this caregiver's payout"
+                aria-label={`Add a payroll adjustment for ${row.caregiverName}`}
+              >
+                <Wallet className="w-4 h-4" />
               </Button>
             )}
             {row.tc && onDownloadDaily && (

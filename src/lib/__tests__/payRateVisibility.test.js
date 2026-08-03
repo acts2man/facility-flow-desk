@@ -67,6 +67,40 @@ describe("stripPayFields — fetch-level enforcement", () => {
     expect("total_gross" in stripPayFields("disbursement_batch", { total_gross: 999 })).toBe(false);
   });
 
+  // NET is just as sensitive as GROSS. Stripping gross but leaving
+  // net_disbursement behind would leak the payout straight back to a viewer who
+  // is not allowed to see it — and net is the number on the actual check.
+  it("removes the adjustment/net payout columns too", () => {
+    setPayRateVisibility(false);
+    const entry = stripPayFields("disbursement_entry", {
+      id: "e1", staff_name: "A B", gross_disbursement: 100, adjustments_total: -26.96, net_disbursement: 73.04,
+    });
+    expect("adjustments_total" in entry).toBe(false);
+    expect("net_disbursement" in entry).toBe(false);
+    expect("gross_disbursement" in entry).toBe(false);
+    // Non-money identifying columns survive, so the row still renders.
+    expect(entry.staff_name).toBe("A B");
+
+    const batch = stripPayFields("disbursement_batch", {
+      id: "b1", total_gross: 999, total_adjustments: -50, total_net: 949,
+    });
+    expect("total_adjustments" in batch).toBe(false);
+    expect("total_net" in batch).toBe(false);
+    expect("total_gross" in batch).toBe(false);
+  });
+
+  it("strips the amount from a payroll adjustment but keeps the row readable", () => {
+    setPayRateVisibility(false);
+    const a = stripPayFields("staff_payroll_adjustment", {
+      id: "a1", staff_id: "s1", llc_id: "LLC-0001", adjustment_type: "deduction",
+      amount: -26.96, description: "Lyft ride", applied: false,
+    });
+    expect("amount" in a).toBe(false);
+    expect(a.adjustment_type).toBe("deduction");
+    expect(a.llc_id).toBe("LLC-0001");
+    expect(a.applied).toBe(false);
+  });
+
   it("passes rows through untouched when authorized", () => {
     setPayRateVisibility(true);
     const row = { id: "s1", pay_rate: 25 };
