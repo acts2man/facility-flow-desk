@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { Check, Lock, StickyNote, MessageSquare, X, Split, Coffee, Pin, SlidersHorizontal } from "lucide-react";
-import { topSeverity, evaluateShiftHours } from "@/lib/schedulingIssues";
+import { topSeverity, evaluateShiftHours, siblingCoverage } from "@/lib/schedulingIssues";
 import { MAX_SLOTS } from "@/lib/schedulingConstants";
 
 // A chip carries several tiny affordances (break icon, remove ×) packed side by
@@ -153,7 +153,7 @@ function BreakBadge({ brkWins, manual, manualReason, manualAt }) {
   );
 }
 
-function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggable, noTimesheet, onApprovedPto, onChipClick, onChipRemove, onDragStartRow }) {
+function SlotChip({ row, cellRows, staffById, chipEntries, dayCount, highlighted, draggable, noTimesheet, onApprovedPto, onChipClick, onChipRemove, onDragStartRow }) {
   const confirmed = !!row.confirmed_at;
   const staff = row.staff_id ? staffById[row.staff_id] : null;
   // DO NOT REHIRE — an EXISTING shift for a flagged staff member is never
@@ -171,7 +171,12 @@ function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggabl
   // chip in red so a Home Director reads "11:00 AM start" at a glance without
   // opening anything. Standard 07:00→06:59 shifts return null here, so the vast
   // majority of chips stay clean (no times) — only the exceptions show.
-  const hrs = evaluateShiftHours(row);
+  // A PARTIAL DAY / HANDOVER is judged against the cell's other rows, so a day
+  // two caregivers divided reads as intentional (indigo, BOTH ends shown) rather
+  // than as an uncovered home (red). Somebody scanning the week has to see that
+  // Aug 1 was covered by two people at different times — hence real times on
+  // BOTH chips, not a badge.
+  const hrs = evaluateShiftHours(row, siblingCoverage(row, cellRows || []));
   // Auto-staggered break windows for this caregiver (coverage at a glance).
   const brkWins = breakWindows(row);
   // The single severity dot's own tooltip names the specific problem(s).
@@ -224,7 +229,15 @@ function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggabl
           Trainee
         </span>
       )}
-      {hrs && (
+      {hrs && (hrs.handover ? (
+        <span
+          title={`Partial day / handover — this caregiver worked ${hrs.timesLabel}. Another caregiver covers the rest of this day at this home.`}
+          aria-label={`Partial day handover: worked ${hrs.timesLabel}`}
+          className="shrink-0 rounded bg-indigo-100 px-1 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-200"
+        >
+          {hrs.spanLabel}
+        </span>
+      ) : (
         <span
           title={`Non-standard hours — ${hrs.timesLabel}. Standard live-in shift is 7:00 AM–6:59 AM next day.`}
           aria-label={`Non-standard hours: ${hrs.timesLabel}`}
@@ -232,7 +245,7 @@ function SlotChip({ row, staffById, chipEntries, dayCount, highlighted, draggabl
         >
           {hrs.chipLabel}
         </span>
-      )}
+      ))}
       {doNotRehire ? (
         <span
           title="NEEDS ATTENTION — DO NOT REHIRE. Remove this shift manually."
@@ -464,6 +477,7 @@ export default function ScheduleGrid({
                             <SlotChip
                               key={row.id}
                               row={row}
+                              cellRows={rows}
                               staffById={staffById}
                               chipEntries={chipEntries}
                               dayCount={dayCount}

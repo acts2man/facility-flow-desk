@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Check, Lock, LockOpen, Trash2, AlertTriangle, Plus, Loader2, PhoneOff, Clock, UserX, X, Split, Coffee, Pin, RotateCcw, GraduationCap } from "lucide-react";
+import { Check, Lock, LockOpen, Trash2, AlertTriangle, Plus, Loader2, PhoneOff, Clock, UserX, X, Split, Coffee, Pin, RotateCcw, GraduationCap, ArrowRightLeft } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -28,7 +28,7 @@ import {
 } from "@/lib/schedulingData";
 import { breakCollisions } from "@/lib/breakStagger";
 import { findPtoConflict, ptoOverrideNote } from "@/lib/timeOffConflicts";
-import { evaluateShiftHours } from "@/lib/schedulingIssues";
+import { evaluateShiftHours, siblingCoverage } from "@/lib/schedulingIssues";
 import { MAX_SLOTS } from "@/lib/schedulingConstants";
 
 // Postgres `time` comes back "HH:MM:SS"; <input type=time> wants "HH:MM".
@@ -150,7 +150,7 @@ function nextFreeSlot(rows) {
   return 0;
 }
 
-function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, siblings = [], warned, onWrite, busy, onMarkSplit, home, day, periodEnd, onChanged }) {
+function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, siblings = [], warned, onWrite, busy, onMarkSplit, onMarkHandover, home, day, periodEnd, onChanged }) {
   // Removing a shift is destructive with no undo here, so the trash button arms
   // an inline confirmation (naming caregiver, home, and date) instead of
   // deleting on the first click.
@@ -261,7 +261,9 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, sib
   const label = staff ? staff.name : row.source_name || "Unassigned";
   // Non-standard hours (late start / early end) — the exact window, in red, so
   // the detail view shows what the board chip flagged. null for standard shifts.
-  const hrs = evaluateShiftHours(row);
+  // Judged WITH the cell's other rows, so a partial-day handover reads as a
+  // divided day (indigo) rather than as a hole in the roster (red).
+  const hrs = evaluateShiftHours(row, siblingCoverage(row, siblings));
 
   return (
     <div
@@ -286,14 +288,21 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, sib
               <Split className="h-3 w-3" /> Split{row.is_pay_home ? " · pay home" : ""}
             </span>
           )}
-          {hrs && (
+          {hrs && (hrs.handover ? (
+            <span
+              title={`Partial day / handover — this caregiver worked ${hrs.timesLabel}. Another caregiver on this cell covers the rest of the day.`}
+              className="flex items-center gap-1 rounded bg-indigo-100 px-1.5 py-0.5 text-xs font-medium text-indigo-800 dark:bg-indigo-500/15 dark:text-indigo-300"
+            >
+              <ArrowRightLeft className="h-3 w-3" /> {hrs.timesLabel}
+            </span>
+          ) : (
             <span
               title={`Standard live-in shift is 7:00 AM–6:59 AM next day.${hrs.coverageGap ? ` This shift leaves the ${hrs.coverageGap}.` : ""}`}
               className="flex items-center gap-1 rounded bg-red-100 px-1.5 py-0.5 text-xs font-medium text-red-700 dark:bg-red-500/15 dark:text-red-300"
             >
               <Clock className="h-3 w-3" /> {hrs.timesLabel}
             </span>
-          )}
+          ))}
         </div>
         <div className="flex items-center gap-1">
           {editable && row.staff_id && onMarkSplit && (
@@ -308,6 +317,24 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, sib
             >
               <Split className="mr-1 h-3.5 w-3.5" />
               {row.split_group_id ? "Edit split" : "Split"}
+            </Button>
+          )}
+          {/* PARTIAL DAY / HANDOVER — a different problem from the Split beside
+              it. Split = ONE caregiver across TWO homes. This = TWO caregivers
+              dividing ONE day at THIS home, which is why it only appears once
+              somebody else is on the cell. Never affects pay. */}
+          {editable && row.staff_id && onMarkHandover && siblings.some((s) => s.staff_id) && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="text-indigo-700 hover:text-indigo-800 dark:text-indigo-300"
+              disabled={busy}
+              title="Two caregivers split this day at this home — record the handover time"
+              onClick={() => onMarkHandover(row)}
+            >
+              <ArrowRightLeft className="mr-1 h-3.5 w-3.5" />
+              Handover
             </Button>
           )}
           {editable && (
@@ -637,6 +664,7 @@ export default function CellActionsDialog({
   requestPtoOverride,
   onChanged,
   onMarkSplit,
+  onMarkHandover,
   onCreated,
 }) {
   const { toast } = useToast();
@@ -739,6 +767,7 @@ export default function CellActionsDialog({
               onWrite={onWrite}
               busy={busy}
               onMarkSplit={onMarkSplit}
+              onMarkHandover={onMarkHandover}
               home={home}
               day={day}
               periodEnd={periodEnd}
