@@ -1,0 +1,366 @@
+import React, { useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
+import { canReviewUnavailability, canReviewAllHomesUnavailability } from "@/lib/permissions";
+import {
+  fetchUnavailabilityQueue,
+  acknowledgeUnavailability,
+  flagUnavailabilityConflict,
+} from "@/lib/unavailabilityQueue";
+import {
+  STATUS,
+  STATUS_LABEL,
+  EXPECTED_NOTICE_DAYS,
+  formatNotice,
+  reasonLabel,
+  sortSubmitted,
+} from "@/lib/unavailability";
+import PageHeader from "@/components/PageHeader";
+import { Card, CardContent } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
+} from "@/components/ui/dialog";
+import { useToast } from "@/components/ui/use-toast";
+import {
+  Calendar, Home, Clock, CheckCircle2, AlertTriangle, AlertCircle, ShieldAlert, Loader2, User,
+} from "lucide-react";
+
+// ── Date/time formatting (UTC-safe for DATE columns; Pacific for timestamps) ─
+// starts_on / ends_on are DATE columns — format them in UTC so they never slip
+// a day. requested_at / decided_at are timestamptz — show them in Pacific.
+function fmtDate(iso) {
+  if (!iso) return "—";
+  const [y, m, d] = String(iso).split("-").map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+  return dt.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+}
+function fmtRange(startsOn, endsOn) {
+  if (!endsOn || endsOn === startsOn) return fmtDate(startsOn);
+  return `${fmtDate(startsOn)} – ${fmtDate(endsOn)}`;
+}
+function fmtWhen(ts) {
+  if (!ts) return "—";
+  const normalized = String(ts).endsWith("Z") || /[+-]\d\d:?\d\d$/.test(ts) ? ts : `${ts}Z`;
+  try {
+    return new Date(normalized).toLocaleString("en-US", {
+      timeZone: "America/Los_Angeles", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+    });
+  } catch {
+    return "—";
+  }
+}
+const prettyVia = (via) => {
+  if (!via) return "Entered by the office";
+  if (via === "caregiver_link") return "Caregiver link";
+  if (via === "caregiver_portal") return "Caregiver link";
+  return String(via).replace(/_/g, " ");
+};
+
+const STATUS_META = {
+  [STATUS.SUBMITTED]: { cls: "bg-blue-100 text-blue-800 border-blue-200 dark:bg-blue-950 dark:text-blue-300", Icon: AlertCircle },
+  [STATUS.ACKNOWLEDGED]: { cls: "bg-green-100 text-green-800 border-green-200 dark:bg-green-950 dark:text-green-300", Icon: CheckCircle2 },
+  [STATUS.CONFLICT]: { cls: "bg-red-100 text-red-800 border-red-200 dark:bg-red-950 dark:text-red-300", Icon: AlertTriangle },
+};
+
+// ── Decision dialog ─────────────────────────────────────────────────────────
+// Acknowledge = note optional (an acknowledgement needs no justification).
+// Flag a conflict = note REQUIRED — that note is what the office says back to
+// the caregiver about the coverage problem, and it is the only thing they get.
+function DecisionDialog({ row, mode, onClose, onDecided }) {
+  const { user } = useAuth();
+  const { toast } = useToast();
+  const [note, setNote] = useState("");
+  const [saving, setSaving] = useState(false);
+  const flagging = mode === "conflict";
+
+  const submit = async () => {
+    if (flagging && !note.trim()) {
+      toast({
+        variant: "destructive",
+        title: "Explain the conflict",
+        description: "A note is required — the caregiver sees this as the reason.",
+      });
+      return;
+    }
+    setSaving(true);
+    try {
+      const args = { decidedBy: user?.id || null, note };
+      if (flagging) await flagUnavailabilityConflict(row.id, args);
+      else await acknowledgeUnavailability(row.id, args);
+      toast({
+        title: flagging ? "Conflict flagged" : "Notice acknowledged",
+        description: `${row.staffName || "Caregiver"} · ${fmtRange(row.starts_on, row.ends_on)}`,
+      });
+      onDecided();
+    } catch (e) {
+      toast({ variant: "destructive", title: "Could not save", description: String(e?.message || e) });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o && !saving) onClose(); }}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{flagging ? "Flag a coverage conflict" : "Acknowledge unavailability"}</DialogTitle>
+          <DialogDescription>
+            {row.staffName || "Caregiver"}{row.homeName ? ` · ${row.homeName}` : ""} · {fmtRange(row.starts_on, row.ends_on)}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-2">
+          <label className="text-sm font-medium">
+            {flagging ? "What's the coverage problem? (required)" : "Note (optional)"}
+          </label>
+          <Textarea
+            rows={3}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder={flagging
+              ? "e.g. You're the only caregiver at H4 those two days — can we talk about the 12th?"
+              : "Add an optional note for the caregiver…"}
+          />
+          {flagging
+            ? <p className="text-xs text-muted-foreground">This is what the caregiver sees back from the office.</p>
+            : <p className="text-xs text-muted-foreground">We'll staff around these dates.</p>}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
+          <Button
+            onClick={submit}
+            disabled={saving}
+            className={flagging ? "bg-red-600 hover:bg-red-700 text-white" : ""}
+          >
+            {saving
+              ? <><Loader2 className="w-4 h-4 mr-1 animate-spin" />Saving…</>
+              : flagging ? "Flag a conflict" : "Acknowledge"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// One row of the queue: who, which home, which dates, why, when and how they
+// told us — plus the notice they gave, on EVERY row, so a pattern is visible
+// over time without anyone building a report.
+function NoticeCard({ row, canDecide, onAcknowledge, onFlag }) {
+  const meta = STATUS_META[row.status] || STATUS_META[STATUS.SUBMITTED];
+  const short = row.shortNotice;
+  return (
+    <Card className={short && row.status === STATUS.SUBMITTED ? "border-amber-400 dark:border-amber-700" : undefined}>
+      <CardContent className="pt-5">
+        <div className="flex items-start justify-between gap-3 mb-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 font-semibold text-foreground">
+              <User className="w-4 h-4 text-muted-foreground shrink-0" />
+              <span className="truncate">{row.staffName || <span className="text-muted-foreground italic">Unlinked staff</span>}</span>
+            </div>
+            {row.homeName && (
+              <div className="flex items-center gap-1.5 text-xs text-muted-foreground mt-0.5">
+                <Home className="w-3.5 h-3.5" />{row.homeName}
+              </div>
+            )}
+          </div>
+          <Badge variant="outline" className={`${meta.cls} text-xs flex items-center gap-1 shrink-0`}>
+            <meta.Icon className="w-3 h-3" />{STATUS_LABEL[row.status] || row.status}
+          </Badge>
+        </div>
+
+        <div className="flex items-center gap-2 text-sm font-medium mb-2">
+          <Calendar className="w-4 h-4 text-muted-foreground" />
+          {fmtRange(row.starts_on, row.ends_on)}
+        </div>
+
+        {/* Notice given — shown on every row, flagged amber under 14 days. It
+            never blocks anything; it only says which ones put coverage at risk. */}
+        <div className="flex flex-wrap items-center gap-1.5 mb-2">
+          {short ? (
+            <Badge variant="outline" className="text-xs bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800 flex items-center gap-1">
+              <AlertTriangle className="w-3 h-3" />SHORT NOTICE · {formatNotice(row.noticeDays)}
+            </Badge>
+          ) : (
+            <Badge variant="secondary" className="text-xs">{formatNotice(row.noticeDays)}</Badge>
+          )}
+          {row.reason && <Badge variant="outline" className="text-xs">{reasonLabel(row.reason)}</Badge>}
+        </div>
+
+        {row.note && <p className="text-sm text-muted-foreground mb-2 line-clamp-3">{row.note}</p>}
+
+        <div className="text-xs text-muted-foreground space-y-0.5 mb-3">
+          <p className="flex items-center gap-1">
+            <Clock className="w-3 h-3" />
+            Submitted {fmtWhen(row.requested_at || row.created_at)} · {prettyVia(row.requested_via)}
+          </p>
+          {row.status !== STATUS.SUBMITTED && row.decided_at && (
+            <p>
+              {STATUS_LABEL[row.status]} {fmtWhen(row.decided_at)}
+              {row.decision_note ? ` — “${row.decision_note}”` : ""}
+            </p>
+          )}
+        </div>
+
+        {row.status === STATUS.SUBMITTED && canDecide && (
+          <div className="flex gap-2">
+            <Button size="sm" className="bg-green-600 hover:bg-green-700 text-white" onClick={() => onAcknowledge(row)}>
+              <CheckCircle2 className="w-4 h-4 mr-1" />Acknowledge
+            </Button>
+            <Button size="sm" variant="outline" className="border-red-300 text-red-700 hover:bg-red-50 dark:hover:bg-red-950" onClick={() => onFlag(row)}>
+              <AlertTriangle className="w-4 h-4 mr-1" />Flag a conflict
+            </Button>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function QueueGrid({ rows, isLoading, emptyText, canDecide, onAcknowledge, onFlag }) {
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center h-48">
+        <Loader2 className="w-8 h-8 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+  if (!rows.length) {
+    return (
+      <div className="flex flex-col items-center justify-center h-48 text-muted-foreground">
+        <Calendar className="w-10 h-10 mb-2 opacity-40" />
+        <p>{emptyText}</p>
+      </div>
+    );
+  }
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+      {rows.map((row) => (
+        <NoticeCard key={row.id} row={row} canDecide={canDecide} onAcknowledge={onAcknowledge} onFlag={onFlag} />
+      ))}
+    </div>
+  );
+}
+
+export default function Unavailability() {
+  const { user, functionalRole, isReadOnly } = useAuth();
+  const qc = useQueryClient();
+  const [tab, setTab] = useState("submitted");
+  const [decision, setDecision] = useState(null); // { row, mode }
+
+  const isReviewer = canReviewUnavailability(functionalRole, user?.role);
+  const seeAllHomes = canReviewAllHomesUnavailability(functionalRole, user?.role);
+
+  // Home scope for non-Executive reviewers: their UserFacilityAccess facility
+  // ids. Executive Director / super-roles see every home (null = unrestricted).
+  const { data: allowedHomeIds = null } = useQuery({
+    queryKey: ["unavailability-reviewer-homes", user?.email],
+    enabled: isReviewer && !seeAllHomes && !!user?.email,
+    queryFn: async () => {
+      const rows = await base44.entities.UserFacilityAccess.filter({ user_email: user.email });
+      return (Array.isArray(rows) ? rows : []).map((r) => r.facility_id).filter(Boolean);
+    },
+  });
+
+  const submittedQ = useQuery({ queryKey: ["unavailability-queue", "submitted"], queryFn: () => fetchUnavailabilityQueue([STATUS.SUBMITTED]), enabled: isReviewer });
+  const acknowledgedQ = useQuery({ queryKey: ["unavailability-queue", "acknowledged"], queryFn: () => fetchUnavailabilityQueue([STATUS.ACKNOWLEDGED]), enabled: isReviewer });
+  const conflictQ = useQuery({ queryKey: ["unavailability-queue", "conflict"], queryFn: () => fetchUnavailabilityQueue([STATUS.CONFLICT]), enabled: isReviewer });
+
+  // Scope a fetched set to the reviewer's homes (Executive Director = all).
+  // Scoped reviewers never see notices whose staff has no assigned home.
+  const scope = useMemo(() => {
+    if (seeAllHomes) return (rows) => rows;
+    const set = new Set(allowedHomeIds || []);
+    return (rows) => rows.filter((r) => r.homeId && set.has(r.homeId));
+  }, [seeAllHomes, allowedHomeIds]);
+
+  // Submitted is sorted SHORT NOTICE first — nothing is hidden or dropped, the
+  // riskiest coverage just surfaces before the rest.
+  const submittedRows = useMemo(() => sortSubmitted(scope(submittedQ.data || [])), [submittedQ.data, scope]);
+  const acknowledgedRows = useMemo(() => scope(acknowledgedQ.data || []), [acknowledgedQ.data, scope]);
+  const conflictRows = useMemo(() => scope(conflictQ.data || []), [conflictQ.data, scope]);
+  const shortNoticeCount = submittedRows.filter((r) => r.shortNotice).length;
+
+  const refreshAll = () => qc.invalidateQueries({ queryKey: ["unavailability-queue"] });
+  const canDecide = isReviewer && !isReadOnly;
+
+  if (!isReviewer) {
+    return (
+      <>
+        <PageHeader title="Unavailability" description="Days caregivers have told us they can't work" />
+        <div className="flex flex-col items-center justify-center h-64 text-muted-foreground">
+          <ShieldAlert className="w-12 h-12 mb-3 opacity-40" />
+          <p className="text-lg font-semibold text-foreground">No access to this queue</p>
+          <p className="text-sm">Only Executive Directors, Home Directors, and Office Managers can review unavailability.</p>
+          <p className="text-sm mt-1">Caregivers mark days unavailable from their own daily link.</p>
+        </div>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <PageHeader
+        title="Unavailability"
+        description={seeAllHomes
+          ? "Days caregivers have told us they can't work, across all homes"
+          : "Days caregivers have told us they can't work, for your homes"}
+      />
+
+      {isReadOnly && (
+        <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 p-2 text-xs text-amber-800 dark:text-amber-300 mb-4">
+          You're viewing as another user — actions are disabled.
+        </div>
+      )}
+
+      {shortNoticeCount > 0 && (
+        <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 p-2 text-xs text-amber-800 dark:text-amber-300 mb-4 flex items-center gap-1.5">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+          {shortNoticeCount} notice{shortNoticeCount === 1 ? "" : "s"} came in under {EXPECTED_NOTICE_DAYS} days — sorted to the top so you can staff them first.
+        </div>
+      )}
+
+      <Tabs value={tab} onValueChange={setTab}>
+        <TabsList>
+          <TabsTrigger value="submitted" className="gap-1.5">
+            Submitted
+            {submittedRows.length > 0 && (
+              <span className="ml-1 rounded-full bg-blue-600 text-white text-[10px] font-bold px-1.5 py-0.5 leading-none">{submittedRows.length}</span>
+            )}
+          </TabsTrigger>
+          <TabsTrigger value="acknowledged">Acknowledged</TabsTrigger>
+          <TabsTrigger value="conflict">Conflict</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="submitted" className="mt-4">
+          <QueueGrid
+            rows={submittedRows}
+            isLoading={submittedQ.isLoading}
+            emptyText="Nothing new — no caregiver has told us about upcoming days."
+            canDecide={canDecide}
+            onAcknowledge={(row) => setDecision({ row, mode: "acknowledge" })}
+            onFlag={(row) => setDecision({ row, mode: "conflict" })}
+          />
+        </TabsContent>
+        <TabsContent value="acknowledged" className="mt-4">
+          <QueueGrid rows={acknowledgedRows} isLoading={acknowledgedQ.isLoading} emptyText="Nothing acknowledged yet." canDecide={false} />
+        </TabsContent>
+        <TabsContent value="conflict" className="mt-4">
+          <QueueGrid rows={conflictRows} isLoading={conflictQ.isLoading} emptyText="No coverage conflicts flagged." canDecide={false} />
+        </TabsContent>
+      </Tabs>
+
+      {decision && (
+        <DecisionDialog
+          row={decision.row}
+          mode={decision.mode}
+          onClose={() => setDecision(null)}
+          onDecided={() => { setDecision(null); refreshAll(); }}
+        />
+      )}
+    </>
+  );
+}

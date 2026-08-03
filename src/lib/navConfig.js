@@ -15,7 +15,7 @@
 
 import {
   Building2, Users, Kanban, CalendarCheck2, DollarSign, UserCog, Trash2,
-  CalendarDays, Clock, LayoutDashboard, ShieldCheck, DatabaseZap,
+  CalendarDays, CalendarOff, Clock, LayoutDashboard, ShieldCheck, DatabaseZap,
   ClipboardList, ClipboardCheck, FileText, BarChart2,
   MapPin, Bed, Briefcase, AlertTriangle, AlertOctagon, Receipt, TrendingUp, Settings,
   UserCheck, Home, ArrowLeftRight, ArrowDownToLine, Shield, LinkIcon, Zap,
@@ -24,7 +24,7 @@ import {
   GraduationCap, History, PauseCircle, LifeBuoy, Wallet, BadgeDollarSign,
 } from "lucide-react";
 import { canAccess, canAccessSecurity, hasFullNavAccess, hasExplicitRouteAccess } from "@/lib/permissions";
-import { childToken, findChildKeyForPath } from "@/lib/tabAccessConfig";
+import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { isRestrictedAlertRole, RESTRICTED_HIDDEN_CATEGORIES } from "@/lib/alertVisibility";
 
 export const ALL_NAV_ITEMS = [
@@ -72,8 +72,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Workforce", label: "Time Clock",            path: "/timelogs",                       icon: Clock },
   { group: "Workforce", label: "Timesheets",           path: "/timesheets",                     icon: ClipboardCheck },
   { group: "Workforce", label: "Timecard Approval",     path: "/timecard-approval",              icon: FileText },
-  { group: "Workforce", label: "PTO",                   path: "/time-off",                       icon: UserCheck },
-  { group: "Workforce", label: "PTO Balances",          path: "/pto-balances",                   icon: Clock },
+  { group: "Workforce", label: "Unavailability",       path: "/unavailability",                 icon: CalendarOff },
   { group: "Workforce", label: "Training",              path: "/training-dashboard",             icon: Award },
   { group: "Workforce", label: "Attendance Exceptions", path: "/attendance-exceptions",          icon: AlertTriangle },
   { group: "Workforce", label: "Attendance Alerts",     path: "/attendance-alerts",              icon: Bell, attendanceBadge: true },
@@ -314,7 +313,16 @@ function itemHasTabAccess(item, tabAccess) {
   if (tabAccess.includes(group)) return true;
   const path = item.path.split("?")[0];
   const childKey = findChildKeyForPath(group, path);
-  return childKey ? tabAccess.includes(childToken(group, childKey)) : false;
+  if (!childKey) return false;
+  if (tabAccess.includes(childToken(group, childKey))) return true;
+  // A stored token may use a LEGACY child key (child keys live in
+  // user_profile.tab_access, so a rename must not revoke anyone's nav item).
+  // Canonicalise each stored token for this group before comparing.
+  return tabAccess.some(t =>
+    typeof t === "string" &&
+    t.startsWith(`${group}:`) &&
+    canonicalChildKey(group, t.slice(group.length + 1)) === childKey,
+  );
 }
 
 export function buildNavGroups(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {

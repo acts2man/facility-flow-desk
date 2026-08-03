@@ -37,6 +37,19 @@ const shortDate = (d: string) => new Intl.DateTimeFormat("en-US", { timeZone: "A
 // All caregiver-facing email markup and copy now live in the shared,
 // data-driven renderer (see ../_shared/caregiverEmails.ts). This function
 // only assembles the structured facts and hands them off.
+//
+// THE UNAVAILABILITY LINE lives there too, in renderLinkEmail — styled per
+// variant so it reads as part of each of the twelve layouts rather than a block
+// bolted on the end. It is on the DAILY LINK EMAIL deliberately: that is the one
+// surface caregivers open every day, and its absence is why the portal's
+// unavailability actions have never been used once. It deep-links to the SAME
+// /t/{token} page this email already points at (?a=unavailable), so no new
+// token, route or link lifetime is involved.
+//
+// ⚠️ STILL REQUIRED OUTSIDE THIS REPO: the twelve portal sites must handle
+// ?a=unavailable and call the timesheet-portal actions `list_unavailability` /
+// `submit_unavailability`. Until they do, this line points at a page that does
+// not yet render the form.
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });

@@ -15,6 +15,9 @@ const labelsFor = (groups, groupLabel) =>
 const TEAM_LEAD_TOKENS = [
   "Residents", "Documents", "Communications", "Facilities:care-homes",
   "Workforce:scheduling", "Workforce:time-clock", "Workforce:timesheets", "Workforce:timecard-approval",
+  // "Workforce:pto" / "Workforce:pto-balances" are the LEGACY keys these users
+  // actually carry in production — kept verbatim here on purpose, so this test
+  // proves the rename did not revoke them.
   "Workforce:pto", "Workforce:pto-balances", "Workforce:training", "Workforce:attendance-exceptions",
 ];
 
@@ -46,7 +49,8 @@ describe("compliance_manager (Team Lead) sidebar is tab_access-gated (default de
   it("Workforce shows only the granted children, not Staff Directory", () => {
     const wf = labelsFor(groups, "Workforce");
     expect(wf).toContain("Scheduling");
-    expect(wf).toContain("PTO");
+    // The stored legacy "Workforce:pto" token still lights the renamed item.
+    expect(wf).toContain("Unavailability");
     expect(wf).not.toContain("Staff Directory");
   });
 });

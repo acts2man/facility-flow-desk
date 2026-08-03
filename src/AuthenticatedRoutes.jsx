@@ -38,8 +38,7 @@ import SchedulerV7 from '@/pages/SchedulerV7';
 import TimeLogs from '@/pages/TimeLogs';
 import Timesheets from '@/pages/Timesheets';
 import TimecardApproval from '@/pages/TimecardApproval';
-import TimeOff from '@/pages/TimeOff';
-import PTOBalances from '@/pages/PTOBalances';
+import Unavailability from '@/pages/Unavailability';
 import ContractorPortal from '@/pages/ContractorPortal';
 import TrainingDashboard from '@/pages/TrainingDashboard';
 import AttendanceExceptions from '@/pages/AttendanceExceptions';
@@ -374,8 +373,11 @@ export default function AuthenticatedRoutes() {
         <Route path="/timelogs" element={<TimeLogs />} />
         <Route path="/timesheets" element={<Timesheets />} />
         <Route path="/timecard-approval" element={<TimecardApproval />} />
-        <Route path="/time-off" element={<TimeOff />} />
-        <Route path="/pto-balances" element={<PTOBalances />} />
+        <Route path="/unavailability" element={<Unavailability />} />
+        {/* Legacy path from before the rename — three users hold a stored
+            "Workforce:pto" grant whose paths still include it, and old links /
+            bookmarks exist. Renders the same queue rather than 404ing. */}
+        <Route path="/time-off" element={<Unavailability />} />
         <Route path="/contractor-portal" element={<ContractorPortal />} />
         <Route path="/training-dashboard" element={<TrainingDashboard />} />
         <Route path="/attendance-exceptions" element={<AttendanceExceptions />} />

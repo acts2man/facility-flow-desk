@@ -21,10 +21,27 @@ const LA_TIMEZONE = "America/Los_Angeles";
  * @returns {string} e.g. '2026-07-24'
  */
 export function todayLA() {
+  return laDateOf(new Date());
+}
+
+/**
+ * The Pacific calendar date an arbitrary instant falls on, as 'YYYY-MM-DD'.
+ *
+ * Same rule as todayLA(), for a timestamp that is NOT now — e.g. reducing a
+ * timestamptz column (`requested_at`) to the calendar day it happened on, which
+ * a UTC `.toISOString().slice(0,10)` gets wrong for anything logged between
+ * ~4pm PT and midnight.
+ *
+ * @param {Date|string|number} instant
+ * @returns {string|null} e.g. '2026-07-24', or null when unparseable
+ */
+export function laDateOf(instant) {
+  const d = instant instanceof Date ? instant : new Date(instant);
+  if (Number.isNaN(d.getTime())) return null;
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: LA_TIMEZONE,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-  }).format(new Date());
+  }).format(d);
 }

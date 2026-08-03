@@ -177,7 +177,6 @@ export default function PayrollDashboard() {
             <TabsList>
               <TabsTrigger value="overview">Overview</TabsTrigger>
               <TabsTrigger value="missed">Missed Shifts</TabsTrigger>
-              <TabsTrigger value="pto">PTO Balances</TabsTrigger>
             </TabsList>
 
             <TabsContent value="overview">
@@ -230,16 +229,6 @@ export default function PayrollDashboard() {
               </Card>
             </TabsContent>
 
-            <TabsContent value="pto">
-              <Card>
-                <CardContent className="pt-6">
-                  <p className="text-sm text-muted-foreground mb-4">
-                    View and manage contractor PTO balances. Only PTO-eligible contractors are shown.
-                  </p>
-                  <Button>View All PTO Balances</Button>
-                </CardContent>
-              </Card>
-            </TabsContent>
           </Tabs>
         </>
       )}

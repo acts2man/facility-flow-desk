@@ -25,7 +25,7 @@ function makeQuery() {
 }
 
 // time_off reads terminate on `.or(...)` (never `.range`) and return the
-// approved-PTO rows staged in store.timeOff for the test.
+// acknowledged-unavailability rows staged in store.timeOff for the test.
 function makeTimeOffQuery() {
   const q = {};
   q.select = () => q;
@@ -149,8 +149,8 @@ describe("copyWeekScoped — copy last period into the (empty) next period", () 
     expect(r).toMatchObject({ copied: 0, skipped: 0, found: 0 });
   });
 
-  it("approved PTO blocks the copy until an override reason is given, then stamps the note", async () => {
-    // s1's 7/11 shift copies to 7/25 — where s1 has APPROVED time off.
+  it("acknowledged unavailability blocks the copy until an override reason is given, then stamps the note", async () => {
+    // s1's 7/11 shift copies to 7/25 — where s1 is ACKNOWLEDGED unavailable.
     store.rows = [src("2026-07-11", "s1", 7, 1, 6), src("2026-07-18", "s2", 7, 1, 6)];
     store.timeOff = [
       { id: "t1", staff_id: "s1", starts_on: "2026-07-24", ends_on: "2026-07-27", reason: "Vacation" },
@@ -165,12 +165,12 @@ describe("copyWeekScoped — copy last period into the (empty) next period", () 
     expect(blocked.conflicts[0]).toMatchObject({ staff_id: "s1", service_date: "2026-07-25", reason: "Vacation" });
 
     // Second pass: override reason supplied → everything writes; the conflicting
-    // row carries the "PTO OVERRIDE: …" marker, the clean row does not.
+    // row carries the "UNAVAILABLE OVERRIDE: …" marker, the clean row does not.
     const done = await copyWeekScoped(SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, [LS2], { overrideReason: "Coverage emergency" });
     expect(done).toMatchObject({ copied: 2, needsOverride: false });
     const s1Row = store.inserts.find((r) => r.service_date === "2026-07-25");
     const s2Row = store.inserts.find((r) => r.service_date === "2026-08-01");
-    expect(s1Row.note).toBe("PTO OVERRIDE: Coverage emergency");
+    expect(s1Row.note).toBe("UNAVAILABLE OVERRIDE: Coverage emergency");
     expect(s2Row.note).toBeUndefined();
   });
 

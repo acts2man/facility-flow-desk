@@ -68,7 +68,7 @@ export default function CopyLastWeekDialog({
   const [homeId, setHomeId] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null); // { copied, skipped, found } | null
-  // Approved-PTO conflicts surfaced before commit; the copy writes nothing until
+  // Acknowledged-unavailability conflicts surfaced before commit; the copy writes nothing until
   // the scheduler supplies a single override reason for all of them.
   const [conflicts, setConflicts] = useState(null); // array | null
   const [overrideReason, setOverrideReason] = useState("");
@@ -128,12 +128,12 @@ export default function CopyLastWeekDialog({
         `${r.copied} shift${r.copied === 1 ? "" : "s"} copied, ` +
         `${r.skipped} skipped (already scheduled), ` +
         `${found} source shift${found === 1 ? "" : "s"} found — ${scopeLabel}` +
-        (overrodeCount ? ` · ${overrodeCount} scheduled over approved PTO.` : "."),
+        (overrodeCount ? ` · ${overrodeCount} scheduled over acknowledged unavailable days.` : "."),
     });
     if (onDone) await onDone();
   };
 
-  // First pass: no override reason. If any planned shift lands on approved PTO,
+  // First pass: no override reason. If any planned shift lands on an acknowledged unavailable day,
   // copyWeekScoped writes NOTHING and returns the conflict list to confirm.
   const run = async () => {
     if (!windows || !scopeReady || busy) return;
@@ -155,12 +155,12 @@ export default function CopyLastWeekDialog({
     }
   };
 
-  // Second pass: commit everything, stamping "PTO OVERRIDE: <reason>" on the
+  // Second pass: commit everything, stamping "UNAVAILABLE OVERRIDE: <reason>" on the
   // conflicting rows.
   const runWithOverride = async () => {
     if (busy || !windows) return;
     if (!overrideReason.trim()) {
-      toast({ variant: "destructive", title: "Reason required", description: "A reason is required to schedule over approved time off." });
+      toast({ variant: "destructive", title: "Reason required", description: "A reason is required to schedule over an acknowledged unavailable day." });
       return;
     }
     setBusy(true);
@@ -254,7 +254,7 @@ export default function CopyLastWeekDialog({
         {conflicts && !result && (
           <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 p-3 text-sm">
             <div className="font-semibold text-amber-900 dark:text-amber-200 mb-1">
-              {conflicts.length} shift{conflicts.length === 1 ? "" : "s"} would land on approved time off
+              {conflicts.length} shift{conflicts.length === 1 ? "" : "s"} would land on acknowledged unavailable days
             </div>
             <p className="text-xs text-amber-800 dark:text-amber-300 mb-2">
               Nothing has been copied yet. Review the conflicts, then add a reason to schedule over them (or cancel).
@@ -275,7 +275,7 @@ export default function CopyLastWeekDialog({
               placeholder="e.g. Coverage emergency — no other caregiver available"
               disabled={busy}
             />
-            <p className="text-[11px] text-muted-foreground mt-1">Saved as “PTO OVERRIDE: …” on each conflicting shift.</p>
+            <p className="text-[11px] text-muted-foreground mt-1">Saved as “UNAVAILABLE OVERRIDE: …” on each conflicting shift.</p>
           </div>
         )}
 
@@ -317,7 +317,7 @@ export default function CopyLastWeekDialog({
               disabled={!caps.canManage || busy || !overrideReason.trim()}
             >
               {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Copy anyway (override PTO)
+              Copy anyway (override unavailability)
             </Button>
           ) : (
             <Button onClick={run} disabled={!caps.canManage || !scopeReady || busy || !windows}>

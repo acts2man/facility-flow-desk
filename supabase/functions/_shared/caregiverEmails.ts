@@ -153,11 +153,85 @@ function resolveFields(sender: Sender, firstRaw: string, dateRaw: string): Field
 const CAP = { facility: "Facility", address: "Address", date: "Date", shift: "Shift", break: "Break", signed: "Signed", note: "Your note", correct: "Request a correction" };
 const SLEEP_NOTE = "You reported that you were not able to get five hours of uninterrupted sleep. We have received your disclosure.";
 
+// ── UNAVAILABILITY LINE (link email only) ───────────────────────────────────
+// The one surface caregivers actually open every day. Without this line the
+// portal's unavailability form exists but nobody is ever told about it — which
+// is exactly why public.time_off has never had a row.
+//
+// The wording is fixed and deliberate. Caregivers here are 1099 contractors:
+// they give NOTICE of days they are not available, they do not request leave.
+// The words "time off", "PTO", "leave", "vacation" and "request" must NEVER
+// appear in it — that vocabulary is a worker-classification signal under
+// California's ABC test. There is no email_copy key for it for the same reason:
+// per-LLC copy could reintroduce the wording this exists to keep out.
+const UNAVAIL_HEAD = "Need to mark days you're unavailable?";
+const UNAVAIL_SUB = "Let us know which dates you can't work.";
+// Deep-links to the same /t/{token} portal page, matching the ?a= convention
+// the late / absent links already use.
+const unavailHref = (url: string) => `${url}?a=unavailable`;
+
 // ── structural inputs (already html-escaped where noted) ────────────────────
 interface LinkStruct {
   llc: string; first: string; facility: string; address: string;
-  date: string; shift: string; url: string; lateUrl: string; absentUrl: string; replyTo: string;
+  date: string; shift: string; url: string; lateUrl: string; absentUrl: string;
+  unavailUrl: string; replyTo: string;
 }
+
+// Per-variant rendering of the unavailability line, so it reads as part of each
+// layout rather than a block bolted onto the bottom of twelve different designs.
+// Each entry borrows that variant's own idiom — the plaintext one is a sentence,
+// the memo one is a monospace field, the receipt one sits between dashed rules,
+// and so on. Same copy in every case.
+const unavailBlock: Record<string, (t: Fields, s: LinkStruct) => string> = {
+  plaintext: (t, s) =>
+    `<p style="margin:0 0 16px;color:#555">${UNAVAIL_HEAD} <a href="${s.unavailUrl}" style="color:${t.brand.color}">${UNAVAIL_SUB}</a></p>`,
+
+  letterhead: (t, s) =>
+    `<p style="margin:0 0 6px;font-size:14px">${UNAVAIL_HEAD}</p>
+<p style="margin:0 0 26px;font-size:14px"><a href="${s.unavailUrl}" style="color:${t.brand.color}">${UNAVAIL_SUB}</a></p>`,
+
+  table: (t, s) =>
+    `<p style="margin:8px 0 0;font-size:12px">${UNAVAIL_HEAD} <a href="${s.unavailUrl}" style="color:${t.brand.color}">${UNAVAIL_SUB}</a></p>`,
+
+  memo: (t, s) =>
+    `<p style="margin:0 0 4px;font-size:13px;font-family:${MONO};color:#555">UNAVAILABLE DATES:</p>
+<p style="margin:0 0 18px;font-size:13px">${UNAVAIL_HEAD} <a href="${s.unavailUrl}" style="color:${t.brand.color}">${UNAVAIL_SUB}</a></p>`,
+
+  minimal: (t, s) =>
+    `<p style="margin:14px 0 0;font-size:12px;color:#bbb">${UNAVAIL_HEAD} <a href="${s.unavailUrl}" style="color:#999">${UNAVAIL_SUB}</a></p>`,
+
+  banner: (t, s) =>
+    `<p style="margin:14px 0 0;font-size:14px;color:#888">${UNAVAIL_HEAD}<br><a href="${s.unavailUrl}" style="color:${t.brand.color}">${UNAVAIL_SUB}</a></p>`,
+
+  split: (t, s) =>
+    `<div style="padding:0 24px 14px;text-align:center;font-size:13px;color:#8a97a0">${UNAVAIL_HEAD}
+<a href="${s.unavailUrl}" style="color:${t.brand.color}">${UNAVAIL_SUB}</a></div>`,
+
+  checklist: (t, s) =>
+    `<p style="margin:14px 0 0;font-size:13px;text-align:center;color:#8a8474">${UNAVAIL_HEAD}
+<a href="${s.unavailUrl}" style="color:${t.brand.color}">${UNAVAIL_SUB}</a></p>`,
+
+  card: (t, s) =>
+    `<div style="margin:14px 0 0;border:1px solid #E4E0D7;border-radius:10px;padding:11px 13px;font-size:12.5px;color:#6E6759;line-height:1.5">
+${UNAVAIL_HEAD}<br><a href="${s.unavailUrl}" style="color:${t.brand.color};font-weight:600;text-decoration:none">${UNAVAIL_SUB}</a></div>`,
+
+  receipt: (t, s) =>
+    `<div style="border-top:1px dashed #999;margin:14px 0"></div>
+<p style="margin:0;text-align:center;font-size:11.5px;font-family:${MONO}">${UNAVAIL_HEAD}<br>
+<a href="${s.unavailUrl}" style="color:${t.brand.color}">${UNAVAIL_SUB}</a></p>`,
+
+  tiles: (t, s) =>
+    `<p style="margin:12px 0 0;font-size:13px;color:#b09a90">${UNAVAIL_HEAD}
+<a href="${s.unavailUrl}" style="color:${t.brand.color}">${UNAVAIL_SUB}</a></p>`,
+
+  letter: (t, s) =>
+    `<p style="margin:0 0 16px;font-size:15px;line-height:1.7">${UNAVAIL_HEAD} <a href="${s.unavailUrl}" style="color:${t.brand.color}">${UNAVAIL_SUB}</a></p>`,
+};
+
+// Resolve the block for a variant, falling back to the card treatment exactly
+// as the variant maps themselves do — so a new/unknown variant still carries
+// the line rather than silently dropping it.
+const unavail = (t: Fields, s: LinkStruct) => (unavailBlock[t.variant] ?? unavailBlock.card)(t, s);
 interface Brk { out: string; in: string }
 interface ReceiptStruct {
   llc: string; first: string; facility: string; address: string;
@@ -183,6 +257,7 @@ const linkVariants: Record<string, LinkFn> = {
 <p style="margin:0 0 16px">Shift: ${s.shift}</p>
 <p style="margin:0 0 16px"><a href="${s.url}" style="color:${t.brand.color}">${t.button} &raquo;</a></p>
 <p style="margin:0 0 18px;color:#555">If plans change: <a href="${s.lateUrl}" style="color:${t.brand.color}">${t.lateLabel}</a> &nbsp;or&nbsp; <a href="${s.absentUrl}" style="color:${t.brand.color}">${t.absentLabel}</a>.</p>
+${unavail(t, s)}
 <p style="margin:0;color:#777;font-size:13px">${t.footer}</p>
 <p style="margin:8px 0 0;color:#777;font-size:13px">Just reply to this email with any questions (${s.replyTo}).</p>
 </div>`),
@@ -204,6 +279,7 @@ const linkVariants: Record<string, LinkFn> = {
 <p style="margin:0 0 26px;text-align:center"><a href="${s.url}" style="display:inline-block;padding:12px 30px;border:2px solid ${t.brand.color};color:${t.brand.color};text-decoration:none;font-size:15px;letter-spacing:.5px">${t.button}</a></p>
 <p style="margin:0 0 6px;font-size:14px">Arriving late, or unable to attend?</p>
 <p style="margin:0 0 26px;font-size:14px"><a href="${s.lateUrl}" style="color:${t.brand.color}">${t.lateLabel}</a> &nbsp;|&nbsp; <a href="${s.absentUrl}" style="color:${t.brand.color}">${t.absentLabel}</a></p>
+${unavail(t, s)}
 <hr style="border:none;border-top:1px solid #ddd;margin:24px 0 16px">
 <p style="margin:0;font-size:13px;color:#666">Sincerely,</p>
 <p style="margin:3px 0 0;font-size:15px;color:${t.brand.color}">${s.llc}</p>
@@ -228,6 +304,7 @@ ${s.address ? `<tr><td style="padding:6px 8px;border:1px solid #ccc">${CAP.addre
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:10px"><tr><td>
 <a href="${s.url}" style="display:block;text-align:center;background:${t.brand.button};color:#ffffff;padding:10px;text-decoration:none;font-size:13px;font-weight:bold">${t.button}</a></td></tr></table>
 <p style="margin:8px 0 0;font-size:12px"><a href="${s.lateUrl}" style="color:${t.brand.color}">${t.lateLabel}</a> &nbsp;|&nbsp; <a href="${s.absentUrl}" style="color:${t.brand.color}">${t.absentLabel}</a></p>
+${unavail(t, s)}
 <p style="margin:10px 0 0;font-size:11px;color:#777">${t.footer} &middot; ${s.replyTo}</p>
 </div>`),
 
@@ -247,6 +324,7 @@ ${s.address ? `<tr><td style="padding:6px 8px;border:1px solid #ccc">${CAP.addre
 <p style="margin:16px 0"><a href="${s.url}" style="display:inline-block;background:${t.brand.button};color:#ffffff;padding:11px 24px;text-decoration:none;font-size:14px">${t.button}</a></p>
 <p style="margin:0 0 4px;font-size:13px;font-family:${MONO};color:#555">STATUS OPTIONS:</p>
 <p style="margin:0 0 18px;font-size:13px"><a href="${s.lateUrl}" style="color:${t.brand.color}">${t.lateLabel}</a> &nbsp;/&nbsp; <a href="${s.absentUrl}" style="color:${t.brand.color}">${t.absentLabel}</a></p>
+${unavail(t, s)}
 <p style="margin:0;font-size:11px;color:#888;border-top:1px solid #ddd;padding-top:10px">${t.footer} &mdash; ${s.replyTo}</p>
 </div>`);
   },
@@ -260,6 +338,7 @@ ${s.address ? `<tr><td style="padding:6px 8px;border:1px solid #ccc">${CAP.addre
 <p style="margin:0 0 30px"><a href="${s.url}" style="color:${t.brand.color};font-weight:bold">${t.button} &rarr;</a></p>
 <p style="margin:0;font-size:13px;color:#999">${s.date} &middot; ${s.facility} &middot; ${s.shift}</p>
 <p style="margin:14px 0 0;font-size:12px;color:#bbb"><a href="${s.lateUrl}" style="color:#999">${t.lateLabel}</a> &middot; <a href="${s.absentUrl}" style="color:#999">${t.absentLabel}</a></p>
+${unavail(t, s)}
 </div>`),
 
   // 6 ── banner: large full-width colour banner, oversized headline, one big
@@ -275,7 +354,8 @@ ${s.address ? `<tr><td style="padding:6px 8px;border:1px solid #ccc">${CAP.addre
 <p style="margin:0 0 24px;font-size:15px;color:#555">${t.intro}</p>
 <a href="${s.url}" style="display:inline-block;background:${t.brand.button};color:#ffffff;padding:18px 42px;font-size:18px;font-weight:800;text-decoration:none;border-radius:6px">${t.button}</a>
 <p style="margin:24px 0 0;font-size:14px;color:#888">${s.date} &middot; ${s.facility}<br>${s.shift}</p>
-<p style="margin:18px 0 0;font-size:14px"><a href="${s.lateUrl}" style="color:${t.brand.color}">${t.lateLabel}</a> &nbsp;&nbsp; <a href="${s.absentUrl}" style="color:${t.brand.color}">${t.absentLabel}</a></p></div>
+<p style="margin:18px 0 0;font-size:14px"><a href="${s.lateUrl}" style="color:${t.brand.color}">${t.lateLabel}</a> &nbsp;&nbsp; <a href="${s.absentUrl}" style="color:${t.brand.color}">${t.absentLabel}</a></p>
+${unavail(t, s)}</div>
 <div style="background:#fafafa;padding:16px 28px;text-align:center;font-size:11px;color:#999">${t.footer} &middot; ${s.replyTo}</div>
 </div>`),
 
@@ -299,6 +379,7 @@ ${row(CAP.facility, s.facility)}${s.address ? row(CAP.address, s.address) : ""}$
 <a href="${s.url}" style="display:inline-block;background:#ffffff;color:${t.brand.color};padding:13px 32px;font-weight:700;text-decoration:none;font-size:15px">${t.button}</a></div>
 <div style="padding:14px 24px;text-align:center;font-size:13px">
 <a href="${s.lateUrl}" style="color:${t.brand.color}">${t.lateLabel}</a> &nbsp;&middot;&nbsp; <a href="${s.absentUrl}" style="color:${t.brand.color}">${t.absentLabel}</a></div>
+${unavail(t, s)}
 <div style="padding:0 24px 18px;font-size:11px;color:#99a3ab;text-align:center">${t.footer} &middot; ${s.replyTo}</div>
 </div>`);
   },
@@ -320,6 +401,7 @@ ${item(CAP.facility, s.facility)}${s.address ? item(CAP.address, s.address) : ""
 </table>
 <div style="margin:20px 0 0"><a href="${s.url}" style="display:block;text-align:center;background:${t.brand.button};color:#ffffff;padding:14px;text-decoration:none;font-weight:700;font-size:15px;border-radius:6px">${t.button}</a></div>
 <p style="margin:16px 0 0;font-size:13px;text-align:center"><a href="${s.lateUrl}" style="color:${t.brand.color}">${t.lateLabel}</a> &nbsp;&middot;&nbsp; <a href="${s.absentUrl}" style="color:${t.brand.color}">${t.absentLabel}</a></p>
+${unavail(t, s)}
 <p style="margin:16px 0 0;font-size:11px;color:#9a9484">${t.footer} &middot; ${s.replyTo}</p>
 </div>`);
   },
@@ -343,6 +425,7 @@ ${item(CAP.facility, s.facility)}${s.address ? item(CAP.address, s.address) : ""
 <td width="50%" style="padding-right:6px" valign="top"><a href="${s.lateUrl}" style="display:block;text-align:center;background:#FBFAF7;color:#9A6B22;text-decoration:none;padding:12px 6px;border-radius:9px;font-weight:600;font-size:13.5px;border:1.5px solid #C79A45">${t.lateLabel}</a></td>
 <td width="50%" style="padding-left:6px" valign="top"><a href="${s.absentUrl}" style="display:block;text-align:center;background:#FBFAF7;color:#A63D3D;text-decoration:none;padding:12px 6px;border-radius:9px;font-weight:600;font-size:13.5px;border:1.5px solid #D89191">${t.absentLabel}</a></td>
 </tr></table>
+${unavail(t, s)}
 <p style="margin:18px 0 0;font-size:11.5px;color:#6E6759;line-height:1.55">${t.footer}</p>
 <p style="margin:12px 0 0;font-size:11.5px;color:#6E6759;line-height:1.55">Questions? Email ${s.replyTo}</p>
 </div></div>`),
@@ -367,6 +450,7 @@ ${line("FACILITY", s.facility)}${s.address ? line("ADDR", s.address) : ""}${line
 ${dash}
 <a href="${s.url}" style="display:block;text-align:center;background:${t.brand.button};color:#ffffff;padding:12px;text-decoration:none;font-family:${MONO};font-size:13px;letter-spacing:1px">${t.button}</a>
 <p style="margin:12px 0 0;text-align:center;font-size:12px"><a href="${s.lateUrl}" style="color:${t.brand.color}">${t.lateLabel}</a> // <a href="${s.absentUrl}" style="color:${t.brand.color}">${t.absentLabel}</a></p>
+${unavail(t, s)}
 ${dash}
 <p style="margin:0;font-size:10.5px;color:#888;text-align:center;font-family:${MONO}">${t.footer}<br>${s.replyTo}</p>
 </div>`);
@@ -395,6 +479,7 @@ ${dash}
 <a href="${s.url}" style="display:block;text-align:center;background:${t.brand.button};color:#ffffff;padding:14px;text-decoration:none;font-weight:700;border-radius:8px;font-size:15px">${t.button}</a></div>
 <div style="padding:12px 24px 20px;text-align:center;font-size:13px">
 <a href="${s.lateUrl}" style="color:${t.brand.color}">${t.lateLabel}</a> &nbsp;&middot;&nbsp; <a href="${s.absentUrl}" style="color:${t.brand.color}">${t.absentLabel}</a>
+${unavail(t, s)}
 <p style="margin:12px 0 0;font-size:11px;color:#b09a90">${t.footer} &middot; ${s.replyTo}</p></div>
 </div>`);
   },
@@ -408,6 +493,7 @@ ${dash}
 <p style="margin:0 0 16px;font-size:15px;line-height:1.7">Your shift at ${s.facility} is on ${s.date}, ${s.shift}. When you have a moment, follow the link below to record what you actually worked and sign off.</p>
 <p style="margin:0 0 22px"><a href="${s.url}" style="color:${t.brand.color};font-weight:700;font-size:15px">${t.button} &rarr;</a></p>
 <p style="margin:0 0 16px;font-size:15px;line-height:1.7">If something comes up and you'll be late, or you can't make it in at all, you can let us know here: <a href="${s.lateUrl}" style="color:${t.brand.color}">${t.lateLabel}</a>, or <a href="${s.absentUrl}" style="color:${t.brand.color}">${t.absentLabel}</a>.</p>
+${unavail(t, s)}
 <p style="margin:22px 0 4px;font-size:15px">Warmly,</p>
 <p style="margin:0;font-size:15px;color:${t.brand.color}">${s.llc}</p>
 <p style="margin:20px 0 0;font-size:12px;color:#8a869a">${t.footer} Questions? ${s.replyTo}</p>
@@ -730,6 +816,7 @@ export function renderLinkEmail(i: LinkEmailInput): { subject: string; html: str
     url,
     lateUrl: url + "?a=late",
     absentUrl: url + "?a=absent",
+    unavailUrl: unavailHref(url),
     replyTo: esc(i.replyTo),
   };
   const fn = linkVariants[t.variant] ?? linkVariants.card;

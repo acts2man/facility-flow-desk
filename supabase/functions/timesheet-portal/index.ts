@@ -12,16 +12,29 @@ import { renderReceiptEmail, docNounOf } from "../_shared/caregiverEmails.ts";
 //
 // Actions:
 //   fetch, acknowledge, submit, request_link, request_correction  (unchanged)
-//   list_time_off, request_time_off                               (added — PTO)
+//   list_unavailability, submit_unavailability                    (see below)
 //
 // States returned by `fetch`: open, returned, submitted, absent, period_locked,
 // expired, not_yet, before_shift_end. "returned" is a REJECTED timecard the
 // caregiver may correct and resubmit — see the RETURNED-FOR-CORRECTION block
 // below; `submit` UPDATES that row instead of inserting a second one.
 //
-// The two PTO actions reuse the EXACT same token→staff_id resolution the
-// timesheet submission uses. They touch only public.time_off (+ the token's own
-// timesheet_link row, already loaded). No login, PIN, or email lookup.
+// ── UNAVAILABILITY (the two actions below) ──────────────────────────────────
+// Caregivers here are 1099 contractors. They do not request leave and nobody
+// approves it: they give NOTICE of days they are not available, and the office
+// acknowledges it and staffs around it. Every string in these two actions uses
+// that vocabulary — never "time off", "PTO", "leave", "vacation" or "request".
+//
+// They reuse the EXACT same token→staff_id resolution the timesheet submission
+// uses. They touch only public.time_off (+ the token's own timesheet_link row,
+// already loaded). No login, no PIN, no email lookup — caregivers have no CRM
+// account and never will, which is why the session-email approach in PR #537
+// could never fire.
+//
+// These replace the `list_time_off` / `request_time_off` actions added in
+// PR #542, which were never reachable from any of the twelve portal sites AND
+// could not have written a row if they had been: both of their payload values
+// violated live CHECK constraints (see WHAT PR #542 GOT WRONG, below).
 // ============================================================================
 
 const CERT_VERSION = "2026-07-22";
@@ -44,15 +57,46 @@ const CERT_POINTS = [
 const SLEEP_DISCLOSURE = "If you were unable to get five (5) hours of uninterrupted sleep during this shift, you must submit a written report of the reason why, an incident report, and proof and a log of who this was reported to.";
 const STANDARD_BREAKS = [{ out: "11:00", in: "12:00" }, { out: "14:00", in: "15:00" }, { out: "18:00", in: "19:00" }];
 
-// ── PTO request guardrails (added) ──────────────────────────────────────────
-// Time-off request categories a caregiver may pick (stored on time_off.scope,
-// a NOT NULL column). Kept server-side so a tampered client can't inject junk.
-const TIME_OFF_SCOPES = ["vacation", "sick", "personal", "bereavement", "family", "jury_duty", "unpaid", "other"];
+// ── Unavailability guardrails ───────────────────────────────────────────────
+//
+// WHAT PR #542 GOT WRONG — both of its payload values were illegal
+// ----------------------------------------------------------------
+// public.time_off carries two live CHECK constraints, and neither was met, so
+// every insert that action could ever have attempted would have been rejected
+// by Postgres. This change adds NO migration, so the values below are the ones
+// the constraints actually allow:
+//
+//   chk_scope: scope IN ('today','week','range','indefinite','permanent')
+//     `scope` is a DURATION, not a leave category. PR #542 wrote
+//     'vacation'/'sick'/'bereavement'/'jury_duty'/'unpaid' into it — rejected,
+//     and those are leave categories, i.e. exactly the employment vocabulary
+//     this change removes. The caregiver's REASON now goes in `reason` (free
+//     text, unconstrained), which is the column the office queue has always
+//     rendered as the reason; `scope` carries the legal duration.
+//
+//   time_off_status_chk: status IN ('requested','approved','denied','cancelled')
+//     PR #542 wrote status='pending' — rejected. Submitted is stored
+//     'requested'. (Acknowledged = 'approved', Conflict = 'denied'.)
+//
+// Mirrors src/lib/unavailability.js on the CRM side. If a migration ever widens
+// either constraint, change both files together.
+const UNAVAILABLE_REASONS = ["not_available", "committed_elsewhere", "personal", "medical", "other"];
+const STATUS_SUBMITTED = "requested";
+// Duration values chk_scope allows for a caregiver-submitted date range.
+const SCOPE_SINGLE_DAY = "today";
+const SCOPE_RANGE = "range";
+
+// The office asks for at least this much notice. It is an EXPECTATION, never a
+// gate — see the submit_unavailability handler. Nothing here rejects, delays or
+// hides a short-notice notice.
+const EXPECTED_NOTICE_DAYS = 14;
+
 // Rate limits, keyed to the staff member the token resolves to (one token = one
-// shift = one staff). A leaked link therefore cannot flood the review queue.
-const PTO_RATE_WINDOW_MS = 60_000; // no more than N submissions per rolling minute
-const PTO_RATE_MAX_IN_WINDOW = 3;
-const PTO_MAX_OPEN_PENDING = 20;   // hard cap on outstanding pending requests
+// shift = one staff). A leaked link therefore cannot flood the office queue.
+// Unchanged from PR #542.
+const RATE_WINDOW_MS = 60_000;   // no more than N submissions per rolling minute
+const RATE_MAX_IN_WINDOW = 3;
+const MAX_OPEN_SUBMITTED = 20;   // hard cap on outstanding un-actioned notices
 
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { ...cors, "Content-Type": "application/json" } });
@@ -62,8 +106,21 @@ const laStamp = (i: string) => new Intl.DateTimeFormat("en-US", { timeZone: "Ame
 const hhmm = (t: string | null) => { if (!t) return null; const [h, m] = String(t).split(":"); const hr = Number(h); return `${hr % 12 === 0 ? 12 : hr % 12}:${m} ${hr >= 12 ? "PM" : "AM"}`; };
 const laInput = (i: string) => { const p = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(new Date(i)); const g = (t: string) => p.find(x => x.type === t)?.value ?? "00"; return `${g("year")}-${g("month")}-${g("day")}T${g("hour") === "24" ? "00" : g("hour")}:${g("minute")}`; };
 
-// YYYY-MM-DD calendar date validator for PTO request dates.
+// YYYY-MM-DD calendar date validator for unavailability dates.
 const isYmd = (s: unknown) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s);
+// Today's calendar date in Pacific. Deno runs in UTC, so a plain
+// .toISOString().slice(0,10) yields TOMORROW between ~4pm PT and midnight —
+// which would silently mis-state the notice period on every evening submission
+// (CLAUDE.md rule 10).
+const todayLA = () =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit" })
+    .format(new Date());
+// Whole days between two YYYY-MM-DD calendar dates (UTC math → no DST slips).
+const daysBetween = (fromYmd: string, toYmd: string) => {
+  const [y1, m1, d1] = fromYmd.split("-").map(Number);
+  const [y2, m2, d2] = toYmd.split("-").map(Number);
+  return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86_400_000);
+};
 
 // The submission-receipt email is rendered by the shared, data-driven renderer
 // (see ../_shared/caregiverEmails.ts) so it matches the LLC's link-email variant
@@ -100,11 +157,13 @@ Deno.serve(async (req) => {
   const notYet = now < new Date(link.valid_from);
   const linkRevoked = link.status === "revoked" || link.status === "expired";
 
-  // ── PTO: list this token's OWN time-off requests ───────────────────────────
-  // Strictly scoped to the staff_id the token resolves to — a token can never
-  // read another staff member's requests. Allowed on any live (non-revoked)
-  // token so a caregiver can check status even after the shift window closes.
-  if (action === "list_time_off") {
+  // ── UNAVAILABILITY: list this token's OWN notices ──────────────────────────
+  // Strictly scoped to the staff_id the token resolves to — `.eq('staff_id',
+  // link.staff_id)` is the ONLY filter that identifies a person here, so a token
+  // can never read another caregiver's notices. Allowed on any live
+  // (non-revoked) token so a caregiver can check back even after the shift
+  // window closes.
+  if (action === "list_unavailability") {
     if (linkRevoked) return json({ ok: false, error: "invalid_link" }, 404);
     const { data: rows, error } = await supabase.from("time_off")
       .select("id, scope, reason, starts_on, ends_on, note, status, requested_at, requested_via, decided_at, decision_note")
@@ -112,54 +171,84 @@ Deno.serve(async (req) => {
       .order("created_at", { ascending: false })
       .limit(100);
     if (error) return json({ ok: false, error: "read_failed", detail: error.message }, 500);
-    return json({ ok: true, staff_first: staff.first_name, scopes: TIME_OFF_SCOPES, requests: rows ?? [] });
+    // `status` comes back as the stored code; the portal page maps it to
+    // Submitted / Acknowledged / Conflict (see status_labels).
+    return json({
+      ok: true,
+      staff_first: staff.first_name,
+      reasons: UNAVAILABLE_REASONS,
+      expected_notice_days: EXPECTED_NOTICE_DAYS,
+      status_labels: { requested: "Submitted", approved: "Acknowledged", denied: "Conflict", cancelled: "Withdrawn" },
+      notices: rows ?? [],
+    });
   }
 
-  // ── PTO: submit a new time-off request ─────────────────────────────────────
+  // ── UNAVAILABILITY: submit a new notice ────────────────────────────────────
   // Writes ONLY to public.time_off. created_by stays null (no user account).
   // requested_via='caregiver_link'. submit_ip captured like the timecard submit.
-  if (action === "request_time_off") {
+  if (action === "submit_unavailability") {
     if (linkRevoked) return json({ ok: false, error: "invalid_link" }, 404);
-    if (expired) return json({ ok: false, error: "expired", message: "This link has expired. Ask your home for a new link to request time off." }, 409);
+    if (expired) return json({ ok: false, error: "expired", message: "This link has expired. Ask your home for a new link so you can tell us about these dates." }, 409);
     if (notYet) return json({ ok: false, error: "not_yet" }, 409);
 
     const p = body.payload ?? {};
-    const scope = String(p.scope ?? "").trim();
+    const reason = String(p.reason ?? "").trim();
     const startsOn = String(p.starts_on ?? "").trim();
-    const endsOn = String(p.ends_on ?? "").trim();
-    const reason = p.reason ? String(p.reason).trim().slice(0, 200) : null;
+    const endsOn = String(p.ends_on ?? "").trim() || startsOn;
     const note = p.note ? String(p.note).trim().slice(0, 2000) : null;
-    if (!TIME_OFF_SCOPES.includes(scope)) return json({ ok: false, error: "bad_scope" }, 400);
+    if (!UNAVAILABLE_REASONS.includes(reason)) return json({ ok: false, error: "bad_reason" }, 400);
     if (!isYmd(startsOn) || !isYmd(endsOn)) return json({ ok: false, error: "dates_required" }, 400);
-    if (endsOn < startsOn) return json({ ok: false, error: "bad_range", message: "The end date can't be before the start date." }, 400);
+    if (endsOn < startsOn) return json({ ok: false, error: "bad_range", message: "The last day can't be before the first day." }, 400);
 
-    // Rate limit per token's staff: short-window throttle + outstanding-pending cap.
-    const since = new Date(now.getTime() - PTO_RATE_WINDOW_MS).toISOString();
+    // Rate limit per token's staff: short-window throttle + outstanding cap.
+    // Unchanged from PR #542 apart from the status code it counts.
+    const since = new Date(now.getTime() - RATE_WINDOW_MS).toISOString();
     const { count: recent } = await supabase.from("time_off")
       .select("id", { count: "exact", head: true })
       .eq("staff_id", link.staff_id).eq("requested_via", "caregiver_link").gte("requested_at", since);
-    if ((recent ?? 0) >= PTO_RATE_MAX_IN_WINDOW) return json({ ok: false, error: "rate_limited", message: "Too many requests just now. Please wait a minute and try again." }, 429);
-    const { count: pendingCount } = await supabase.from("time_off")
+    if ((recent ?? 0) >= RATE_MAX_IN_WINDOW) return json({ ok: false, error: "rate_limited", message: "That's a few in a row. Give it a minute and try again." }, 429);
+    const { count: openCount } = await supabase.from("time_off")
       .select("id", { count: "exact", head: true })
-      .eq("staff_id", link.staff_id).eq("requested_via", "caregiver_link").eq("status", "pending");
-    if ((pendingCount ?? 0) >= PTO_MAX_OPEN_PENDING) return json({ ok: false, error: "too_many_pending", message: "You already have several pending requests. Please wait for those to be reviewed." }, 429);
+      .eq("staff_id", link.staff_id).eq("requested_via", "caregiver_link").eq("status", STATUS_SUBMITTED);
+    if ((openCount ?? 0) >= MAX_OPEN_SUBMITTED) return json({ ok: false, error: "too_many_open", message: "You've told us about several sets of dates already. We'll get back to you on those first." }, 429);
+
+    // NOTICE PERIOD — measured and REPORTED, never enforced.
+    // A caregiver who cannot work tomorrow must still be able to tell us: a
+    // blocked form means they tell nobody, and controlling when a contractor may
+    // decline work is a worse classification signal than the notice expectation
+    // itself. So this is computed for the office's view and echoed back as
+    // information — there is deliberately no branch here that rejects, delays or
+    // hides a short-notice submission.
+    const noticeDays = daysBetween(todayLA(), startsOn);
+    const shortNotice = noticeDays < EXPECTED_NOTICE_DAYS;
 
     const at = now.toISOString();
     const { data: created, error } = await supabase.from("time_off").insert({
       staff_id: link.staff_id,
-      scope,
+      // `scope` is the DURATION (chk_scope); the caregiver's category is `reason`.
+      scope: endsOn === startsOn ? SCOPE_SINGLE_DAY : SCOPE_RANGE,
       reason,
       starts_on: startsOn,
       ends_on: endsOn,
       note,
-      status: "pending",
+      status: STATUS_SUBMITTED,
       requested_via: "caregiver_link",
       requested_at: at,
       created_by: null,
       submit_ip: ip,
     }).select("id").single();
     if (error) return json({ ok: false, error: "insert_failed", detail: error.message }, 500);
-    return json({ ok: true, request_id: created.id, message: "Your time-off request has been sent for approval." });
+    return json({
+      ok: true,
+      notice_id: created.id,
+      notice_days: noticeDays,
+      short_notice: shortNotice,
+      // Both messages CONFIRM the submission. The short-notice one names the
+      // expectation without withdrawing anything — the notice is already saved.
+      message: shortNotice
+        ? "Thanks for letting us know. That's less than two weeks out, so we may need to talk about covering those days — we'll be in touch."
+        : "Thanks for letting us know. We'll work around these dates.",
+    });
   }
 
   // Every column the correction form needs to prefill is selected here: a

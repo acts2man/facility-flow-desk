@@ -66,8 +66,7 @@ export const TAB_CHILDREN = {
     { key: "time-clock",            label: "Time Clock",            paths: ["/timelogs"] },
     { key: "timesheets",            label: "Timesheets",            paths: ["/timesheets"] },
     { key: "timecard-approval",     label: "Timecard Approval",     paths: ["/timecard-approval"] },
-    { key: "pto",                   label: "PTO",                   paths: ["/time-off"] },
-    { key: "pto-balances",          label: "PTO Balances",          paths: ["/pto-balances"] },
+    { key: "unavailability",        label: "Unavailability",        paths: ["/unavailability", "/time-off"] },
     { key: "training",              label: "Training",              paths: ["/training-dashboard"] },
     { key: "attendance-exceptions", label: "Attendance Exceptions", paths: ["/attendance-exceptions"] },
     { key: "attendance-alerts",     label: "Attendance Alerts",     paths: ["/attendance-alerts"] },
@@ -109,6 +108,28 @@ export const TAB_CHILDREN = {
   ],
 };
 
+// ── Legacy child keys ───────────────────────────────────────────────────────
+// Child keys are STORED in user_profile.tab_access, so renaming one would
+// silently revoke every user holding the old token. Any rename must therefore
+// land here as an alias, mapping old key → current key, and the alias stays
+// until the stored grants are migrated.
+//
+//   "pto"          → "unavailability"  (the queue, renamed with the feature)
+//   "pto-balances" → (nothing)         the page was DELETED — it read Base44
+//                                      entities that do not exist in this
+//                                      database and rendered nothing. It has no
+//                                      successor, and must not resolve to the
+//                                      unavailability queue: that would silently
+//                                      widen three users' access.
+const LEGACY_CHILD_KEYS = {
+  Workforce: { "pto": "unavailability" },
+};
+
+/** Current child key for a possibly-legacy stored key (identity if not legacy). */
+export function canonicalChildKey(group, key) {
+  return LEGACY_CHILD_KEYS[group]?.[key] ?? key;
+}
+
 /** Canonical child-grant token for a (group, childKey). */
 export function childToken(group, key) {
   return `${group}:${key}`;
@@ -146,7 +167,14 @@ export function getGrantedChildKeys(tabAccess, group) {
   const children = getChildren(group);
   if (isGroupFullyGranted(tabAccess, group)) return children.map(c => c.key);
   if (!Array.isArray(tabAccess)) return [];
-  return children.filter(c => tabAccess.includes(childToken(group, c.key))).map(c => c.key);
+  // Stored tokens are canonicalised first so a legacy key (e.g. "Workforce:pto")
+  // still reads as the grant it always was.
+  const granted = new Set(
+    tabAccess
+      .filter(t => typeof t === "string" && t.startsWith(`${group}:`))
+      .map(t => canonicalChildKey(group, t.slice(group.length + 1))),
+  );
+  return children.filter(c => granted.has(c.key)).map(c => c.key);
 }
 
 /**

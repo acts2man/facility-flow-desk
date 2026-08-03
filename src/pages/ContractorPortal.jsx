@@ -12,7 +12,6 @@ export default function ContractorPortal() {
   const [weekTimecards, setWeekTimecards] = useState([]);
   const [monthTimecards, setMonthTimecards] = useState([]);
   const [upcomingShifts, setUpcomingShifts] = useState([]);
-  const [ptoBalance, setPtoBalance] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
@@ -32,7 +31,7 @@ export default function ContractorPortal() {
           const monthStart = startOfMonth(today);
           const monthEnd = endOfMonth(today);
 
-          const [weekData, monthData, shiftsData, balanceData] = await Promise.all([
+          const [weekData, monthData, shiftsData] = await Promise.all([
             base44.entities.Timecard.filter({
               contractor_id: c.id,
               shift_date: { $gte: weekStart.toISOString(), $lte: weekEnd.toISOString() },
@@ -48,15 +47,11 @@ export default function ContractorPortal() {
               shift_date: { $gte: today.toISOString() },
               status: 'scheduled'
             }, 'shift_date', 5),
-            base44.entities.ContractorPTOBalance.filter({ contractor_id: c.id })
           ]);
 
           setWeekTimecards(weekData || []);
           setMonthTimecards(monthData || []);
           setUpcomingShifts(shiftsData || []);
-          if (balanceData && balanceData.length > 0) {
-            setPtoBalance(balanceData[0]);
-          }
         }
       } catch (error) {
         console.error("Error loading contractor portal:", error);
@@ -144,41 +139,7 @@ export default function ContractorPortal() {
         </Card>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <Card>
-          <CardHeader>
-            <CardTitle>PTO Balance</CardTitle>
-          </CardHeader>
-          <CardContent>
-            {ptoBalance ? (
-              <div className="space-y-4">
-                <div className="grid grid-cols-3 gap-4">
-                  <div>
-                    <p className="text-xs text-muted-foreground">Available</p>
-                    <p className="text-2xl font-bold text-green-600">{(ptoBalance.pto_hours_balance || 0).toFixed(1)}</p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-muted-foreground">Used</p>
-                    <p className="text-2xl font-bold">—</p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-muted-foreground">Remaining</p>
-                    <p className="text-2xl font-bold text-blue-600">{(ptoBalance.pto_hours_balance || 0).toFixed(1)}</p>
-                  </div>
-                </div>
-                <div className="pt-4 border-t space-y-1 text-sm">
-                  <p><span className="text-muted-foreground">Tenure:</span> <span className="font-medium">{ptoBalance.current_tenure_months || 0} months</span></p>
-                  <p><span className="text-muted-foreground">Last Accrual:</span> <span className="font-medium">
-                    {ptoBalance.last_accrual_run_at ? format(parseISO(ptoBalance.last_accrual_run_at), 'MMM d, yyyy') : 'Never'}
-                  </span></p>
-                </div>
-              </div>
-            ) : (
-              <p className="text-muted-foreground">No PTO balance data available</p>
-            )}
-          </CardContent>
-        </Card>
-
+      <div className="grid grid-cols-1 gap-6">
         <Card>
           <CardHeader>
             <CardTitle>Upcoming Schedule</CardTitle>

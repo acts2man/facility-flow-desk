@@ -107,7 +107,11 @@ export default function CaregiverDashboard({ user }) {
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-8">
         {[
           { label: "Clock In / Out", to: "/timelogs", icon: Clock },
-          { label: "Request Time Off", to: "/time-off", icon: CalendarDays },
+          // No "mark days unavailable" action here on purpose. /unavailability is
+          // the OFFICE queue — a caregiver-role user only ever sees its no-access
+          // screen, so linking it from this dashboard is a dead end. Caregivers
+          // mark days unavailable from their own daily link (/t/{token}), which
+          // is the only surface they actually have.
           { label: "View Residents", to: "/residents", icon: Users },
           { label: "View Roster", to: "/roster", icon: CheckCircle },
         ].map(item => (

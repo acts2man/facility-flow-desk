@@ -373,9 +373,10 @@ export async function changeAssignmentStaff(id, staffId, sourceName) {
   return true;
 }
 
-// Time-off rows overlapping a week (starts on/before the week end AND has no
-// end or ends on/after the week start).
-export async function getWeekTimeOff(startISO, endISO) {
+// Unavailability rows overlapping a week (starts on/before the week end AND has
+// no end or ends on/after the week start). Still public.time_off — the table
+// name is deliberately unchanged; see src/lib/unavailability.js.
+export async function getWeekUnavailability(startISO, endISO) {
   return fetchAll(() =>
     supabase
       .from('time_off')
@@ -385,14 +386,22 @@ export async function getWeekTimeOff(startISO, endISO) {
   );
 }
 
-// Persist a time-off block. Requires a linked staff_id — unlinked spreadsheet
-// names cannot be marked off in the database (there's no FK target). Returns
-// the created row(s). `scope` mirrors the drawer UI vocabulary.
-export async function createTimeOff({ staff_id, scope, reason, starts_on, ends_on, note }) {
-  if (!staff_id) throw new Error('Cannot save time-off for an unlinked spreadsheet name — link the name to a staff member first.');
+// The drawer's duration vocabulary → the values time_off.chk_scope actually
+// allows ('today','week','range','indefinite','permanent'). The drawer has
+// always sent the abbreviated 'indef' / 'perm', which the CHECK constraint
+// rejects — so "Indefinite" and "Permanent" silently failed to save. Normalising
+// here fixes both without a migration.
+const SCOPE_ALIASES = { indef: 'indefinite', perm: 'permanent' };
+
+// Persist an unavailability block. Requires a linked staff_id — unlinked
+// spreadsheet names cannot be marked unavailable in the database (there's no FK
+// target). Returns the created row(s).
+export async function createUnavailability({ staff_id, scope, reason, starts_on, ends_on, note }) {
+  if (!staff_id) throw new Error('Cannot mark an unlinked spreadsheet name unavailable — link the name to a staff member first.');
+  const requested = scope || 'range';
   const row = {
     staff_id,
-    scope: scope || 'range',
+    scope: SCOPE_ALIASES[requested] || requested,
     reason: reason || null,
     starts_on,
     ends_on: ends_on || null,
@@ -403,9 +412,9 @@ export async function createTimeOff({ staff_id, scope, reason, starts_on, ends_o
   return data;
 }
 
-// Delete every time-off row for `staff_id` that overlaps [startISO, endISO].
-// Used by the drawer's "Clear" affordance to reset time-off for the week.
-export async function clearTimeOffInRange(staff_id, startISO, endISO) {
+// Delete every unavailability row for `staff_id` that overlaps
+// [startISO, endISO]. Used by the drawer's "Clear" affordance.
+export async function clearUnavailabilityInRange(staff_id, startISO, endISO) {
   if (!staff_id) return true;
   const { error } = await supabase
     .from('time_off')

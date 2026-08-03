@@ -226,7 +226,7 @@ DEPARTMENT 3: WORKFORCE MANAGEMENT
 Purpose
 --------
 Full staff and contractor workforce lifecycle — scheduling, time tracking, timecard approval,
-PTO, payroll export, and training.
+unavailability, payroll export, and training.
 
 Entities
 ---------
@@ -240,7 +240,7 @@ Entities
 
 Roles in the Workforce System
 ------------------------------
-- Caregiver — clock in/out, view own timesheet, request PTO, view assigned care home
+- Caregiver — clock in/out, view own timesheet, mark days unavailable, view assigned care home
 - Home Admin — manage schedules, approve timesheet edits, view staff, verify compliance tasks
 - Home Director — full facility-level management including reports, transfers, occupancy, compliance
 
@@ -260,7 +260,7 @@ Key Pages
 /timelogs                     — Time log management
 /timecard-approval            — Timecard review queue
 /attendance-exceptions        — Exception flags
-/pto-balances                 — PTO management
+/unavailability               — Days caregivers have told us they cannot work
 /payroll-dashboard            — Payroll overview
 /contractor-portal            — Self-service portal for contractors
 /contractor-disbursement-export — Export contractor pay data

@@ -12,7 +12,7 @@
  *   accounting_manager, placement_agent
  */
 
-import { TAB_CHILDREN } from "@/lib/tabAccessConfig";
+import { TAB_CHILDREN, canonicalChildKey } from "@/lib/tabAccessConfig";
 
 // Flatten a granular group's child paths into the single path list used by
 // TAB_ACCESS_PATHS. Deriving the Facilities/Workforce entries from TAB_CHILDREN
@@ -29,7 +29,7 @@ export const ROLE_PERMISSIONS = {
     "view_assigned_care_home",
     "view_residents_basic",
     "upload_activity_photos",
-    "request_pto",
+    "report_unavailability",
   ],
   home_admin: [
     // inherits caregiver
@@ -38,14 +38,13 @@ export const ROLE_PERMISSIONS = {
     "view_assigned_care_home",
     "view_residents_basic",
     "upload_activity_photos",
-    "request_pto",
+    "report_unavailability",
     // home_admin specific
     "approve_timesheet_edits",
     "manage_staff_schedules",
     "verify_compliance_tasks",
     "view_staff",
     "view_documents",
-    "view_pto_balances",
   ],
   home_director: [
     // inherits home_admin (all of the above)
@@ -54,13 +53,12 @@ export const ROLE_PERMISSIONS = {
     "view_assigned_care_home",
     "view_residents_basic",
     "upload_activity_photos",
-    "request_pto",
+    "report_unavailability",
     "approve_timesheet_edits",
     "manage_staff_schedules",
     "verify_compliance_tasks",
     "view_staff",
     "view_documents",
-    "view_pto_balances",
     // home_director specific
     "override_compliance",
     "publish_schedules",
@@ -592,7 +590,9 @@ function expandTabToken(token) {
   const idx = token.indexOf(":");
   if (idx === -1) return [];
   const group = token.slice(0, idx);
-  const key = token.slice(idx + 1);
+  // A legacy stored key resolves to the child that replaced it, so a rename
+  // never silently revokes a grant already in user_profile.tab_access.
+  const key = canonicalChildKey(group, token.slice(idx + 1));
   const child = (TAB_CHILDREN[group] || []).find(c => c.key === key);
   return child ? child.paths : [];
 }
@@ -685,18 +685,22 @@ export function canAccessPayroll(functionalRole) {
 }
 
 /**
- * Who may review (approve/deny) PTO requests in the /time-off queue.
+ * Who may work the /unavailability queue — acknowledging the days caregivers
+ * tell us they can't work, or flagging a coverage conflict back to them.
  * Executive Director, Home Director, and Office Manager — plus the platform
  * super-roles (app_manager / admin) that carry full access everywhere.
  *
- * Reviewers are HOME-SCOPED (they see requests for their own homes) EXCEPT the
+ * Nobody "approves" anything here: caregivers are 1099 contractors giving
+ * notice, and the office acknowledges it and staffs around it.
+ *
+ * Reviewers are HOME-SCOPED (they see notices for their own homes) EXCEPT the
  * Executive Director, who sees every home. That home-scoping is applied by the
  * page from the reviewer's UserFacilityAccess rows, not by this predicate.
  *
  * @param {string|null|undefined} functionalRole
  * @param {string|null|undefined} platformRole  "admin" | "user"
  */
-export function canReviewTimeOff(functionalRole, platformRole) {
+export function canReviewUnavailability(functionalRole, platformRole) {
   return (
     functionalRole === "executive_director" ||
     functionalRole === "home_director" ||
@@ -707,10 +711,11 @@ export function canReviewTimeOff(functionalRole, platformRole) {
 }
 
 /**
- * Whether a reviewer sees EVERY home's PTO requests (true) or only their own
- * homes (false). Only the Executive Director (and platform super-roles) see all.
+ * Whether a reviewer sees EVERY home's unavailability notices (true) or only
+ * their own homes (false). Only the Executive Director (and platform
+ * super-roles) see all.
  */
-export function canReviewAllHomesTimeOff(functionalRole, platformRole) {
+export function canReviewAllHomesUnavailability(functionalRole, platformRole) {
   return (
     functionalRole === "executive_director" ||
     functionalRole === "app_manager" ||

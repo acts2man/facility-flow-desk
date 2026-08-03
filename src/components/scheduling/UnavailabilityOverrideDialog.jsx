@@ -6,17 +6,20 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { CalendarOff, AlertTriangle } from "lucide-react";
-import { ptoConflictMessage } from "@/lib/timeOffConflicts";
+import { unavailabilityConflictMessage } from "@/lib/unavailabilityConflicts";
 
-// Blocking confirmation shown before a shift is booked over APPROVED time off.
-// Warn-and-override (NOT a hard block): a typed reason is required, then the
-// caller stamps "PTO OVERRIDE: <reason>" onto the assignment note.
+// Blocking confirmation shown before a shift is booked over a day the caregiver
+// told us they're unavailable AND the office acknowledged. Warn-and-override
+// (NOT a hard block): a typed reason is required, then the caller stamps
+// "UNAVAILABLE OVERRIDE: <reason>" onto the assignment note.
+//
+// Behaviour is exactly as built in PR #537 — only the wording changed.
 //
 // Controlled by the parent via a `request` object:
 //   { mode: 'single', name, block }            — one caregiver/one day
 //   { mode: 'bulk',  conflicts: [{name,dateLabel,reason}] } — many (paste/copy)
 // The parent supplies onConfirm(reason) and onCancel(); both close the dialog.
-export default function PtoOverrideDialog({ request, onConfirm, onCancel }) {
+export default function UnavailabilityOverrideDialog({ request, onConfirm, onCancel }) {
   const [reason, setReason] = useState("");
   const [touched, setTouched] = useState(false);
   useEffect(() => { setReason(""); setTouched(false); }, [request]);
@@ -37,12 +40,12 @@ export default function PtoOverrideDialog({ request, onConfirm, onCancel }) {
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <CalendarOff className="w-5 h-5 text-amber-600" />
-            Approved time off
+            Marked unavailable
           </DialogTitle>
           <DialogDescription>
             {bulk
-              ? `${conflicts.length} shift${conflicts.length === 1 ? "" : "s"} would be scheduled over approved time off. Scheduling anyway requires a reason.`
-              : ptoConflictMessage(request.name, request.block)}
+              ? `${conflicts.length} shift${conflicts.length === 1 ? "" : "s"} would be scheduled on days we acknowledged as unavailable. Scheduling anyway requires a reason.`
+              : unavailabilityConflictMessage(request.name, request.block)}
           </DialogDescription>
         </DialogHeader>
 
@@ -71,7 +74,7 @@ export default function PtoOverrideDialog({ request, onConfirm, onCancel }) {
           {touched && !canConfirm && (
             <p className="text-xs text-red-600 flex items-center gap-1"><AlertTriangle className="w-3 h-3" />A reason is required to override.</p>
           )}
-          <p className="text-[11px] text-muted-foreground">Saved on the shift as “PTO OVERRIDE: …”.</p>
+          <p className="text-[11px] text-muted-foreground">Saved on the shift as “UNAVAILABLE OVERRIDE: …”.</p>
         </div>
 
         <DialogFooter>
