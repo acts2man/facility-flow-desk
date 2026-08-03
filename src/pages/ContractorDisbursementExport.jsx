@@ -174,8 +174,14 @@ export default function ContractorDisbursementExport() {
                   onCheckedChange={setExcludeUnpaid}
                   id="exclude-unpaid"
                 />
+                {/* Relabelled only — "unpaid time off" is leave vocabulary in a
+                    1099 disbursement screen, and implies paid days exist. The
+                    disbursement calculation is deliberately UNTOUCHED.
+                    NOTE: this checkbox is inert — `excludeUnpaid` is read
+                    nowhere but here, so it has never affected an export. Worth
+                    removing outright once that's confirmed. */}
                 <label htmlFor="exclude-unpaid" className="text-sm cursor-pointer">
-                  Exclude unpaid time off
+                  Exclude days not worked
                 </label>
               </div>
 

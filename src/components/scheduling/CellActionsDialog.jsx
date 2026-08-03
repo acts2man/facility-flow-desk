@@ -27,7 +27,7 @@ import {
   setTraineeForRemainingShifts,
 } from "@/lib/schedulingData";
 import { breakCollisions } from "@/lib/breakStagger";
-import { findPtoConflict, ptoOverrideNote } from "@/lib/timeOffConflicts";
+import { findUnavailabilityConflict, unavailabilityOverrideNote } from "@/lib/unavailabilityConflicts";
 import { evaluateShiftHours, siblingCoverage } from "@/lib/schedulingIssues";
 import { MAX_SLOTS } from "@/lib/schedulingConstants";
 
@@ -660,8 +660,8 @@ export default function CellActionsDialog({
   userEmail,
   userId,
   warnedStaffIds,
-  ptoIndex,
-  requestPtoOverride,
+  unavailIndex,
+  requestUnavailabilityOverride,
   onChanged,
   onMarkSplit,
   onMarkHandover,
@@ -698,14 +698,14 @@ export default function CellActionsDialog({
   // same-day timesheet prompt (BUILD 5) when the shift starts inside 15 hours.
   const handleAdd = async (s) => {
     if (!s || !freeSlot) return;
-    // Approved-PTO guard: if this caregiver is on approved time off this day,
+    // Unavailability guard: if this caregiver has this day marked unavailable,
     // require a typed override reason before booking (warn-and-override).
     let overrideNote;
-    const block = ptoIndex && requestPtoOverride ? findPtoConflict(ptoIndex, s.id, day.iso) : null;
+    const block = unavailIndex && requestUnavailabilityOverride ? findUnavailabilityConflict(unavailIndex, s.id, day.iso) : null;
     if (block) {
-      const reason = await requestPtoOverride({ mode: "single", name: s.name, block });
+      const reason = await requestUnavailabilityOverride({ mode: "single", name: s.name, block });
       if (!reason) return; // backed out of overriding
-      overrideNote = ptoOverrideNote(reason);
+      overrideNote = unavailabilityOverrideNote(reason);
     }
     setBusy(true);
     try {

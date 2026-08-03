@@ -21,15 +21,15 @@ import AvailableStaffPanel from "@/components/scheduling/AvailableStaffPanel";
 import SplitShiftDialog from "@/components/scheduling/SplitShiftDialog";
 import PartialDayHandoverDialog from "@/components/scheduling/PartialDayHandoverDialog";
 import SameDayTimesheetPrompt from "@/components/scheduling/SameDayTimesheetPrompt";
-import PtoOverrideDialog from "@/components/scheduling/PtoOverrideDialog";
+import UnavailabilityOverrideDialog from "@/components/scheduling/UnavailabilityOverrideDialog";
 import RemoveShiftConfirmDialog from "@/components/scheduling/RemoveShiftConfirmDialog";
 import {
-  fetchApprovedTimeOff,
-  buildPtoIndex,
-  buildPtoDayKeySet,
-  findPtoConflict,
-  ptoOverrideNote,
-} from "@/lib/timeOffConflicts";
+  fetchAcknowledgedUnavailability,
+  buildUnavailabilityIndex,
+  buildUnavailableDayKeySet,
+  findUnavailabilityConflict,
+  unavailabilityOverrideNote,
+} from "@/lib/unavailabilityConflicts";
 import { exportCSV } from "@/lib/reportExporters";
 import { computeDoublePayWarnings } from "@/lib/schedulingValidation";
 import { detectIssues, ISSUE_TYPES } from "@/lib/schedulingIssues";
@@ -238,47 +238,48 @@ export default function Scheduling() {
       : a));
   }, [assignmentsQ.data, splitMetaQ.data]);
 
-  // Approved time off overlapping the visible window — drives the calendar PTO
-  // marker AND the warn-and-override guard on every create/move/paste/copy.
-  const approvedPtoQ = useQuery({
-    queryKey: ["sched-approved-pto", rangeStart, rangeEnd],
-    queryFn: () => fetchApprovedTimeOff(rangeStart, rangeEnd),
+  // Acknowledged unavailability overlapping the visible window — drives the
+  // calendar marker AND the warn-and-override guard on every
+  // create/move/paste/copy.
+  const unavailabilityQ = useQuery({
+    queryKey: ["sched-acknowledged-unavailability", rangeStart, rangeEnd],
+    queryFn: () => fetchAcknowledgedUnavailability(rangeStart, rangeEnd),
     enabled: !!rangeStart && !!rangeEnd,
     placeholderData: keepPreviousData,
   });
 
   const days = useMemo(() => buildDays(rangeStart, rangeEnd), [rangeStart, rangeEnd]);
 
-  const ptoRows = approvedPtoQ.data || [];
-  const ptoIndex = useMemo(() => buildPtoIndex(ptoRows), [ptoRows]);
-  const ptoDayKeys = useMemo(() => buildPtoDayKeySet(ptoRows, days), [ptoRows, days]);
+  const unavailRows = unavailabilityQ.data || [];
+  const unavailIndex = useMemo(() => buildUnavailabilityIndex(unavailRows), [unavailRows]);
+  const unavailDayKeys = useMemo(() => buildUnavailableDayKeySet(unavailRows, days), [unavailRows, days]);
 
   // ── Warn-and-override plumbing ──────────────────────────────────────────────
-  // A promise-based confirmation: guards await requestPtoOverride(...) which
-  // opens PtoOverrideDialog and resolves with the typed reason (or null on
+  // A promise-based confirmation: guards await requestUnavailabilityOverride(...) which
+  // opens UnavailabilityOverrideDialog and resolves with the typed reason (or null on
   // cancel). One dialog instance serves single (drag/click) and bulk (paste)
   // conflicts.
-  const [ptoRequest, setPtoRequest] = useState(null);
-  const ptoResolverRef = useRef(null);
-  const requestPtoOverride = (request) => new Promise((resolve) => {
-    ptoResolverRef.current = resolve;
-    setPtoRequest(request);
+  const [overrideRequest, setOverrideRequest] = useState(null);
+  const overrideResolverRef = useRef(null);
+  const requestUnavailabilityOverride = (request) => new Promise((resolve) => {
+    overrideResolverRef.current = resolve;
+    setOverrideRequest(request);
   });
-  const resolvePto = (value) => {
-    const r = ptoResolverRef.current;
-    ptoResolverRef.current = null;
-    setPtoRequest(null);
+  const resolveOverride = (value) => {
+    const r = overrideResolverRef.current;
+    overrideResolverRef.current = null;
+    setOverrideRequest(null);
     if (r) r(value);
   };
   // Guard a single (staff, date) placement. Returns { proceed, note }: note
-  // carries the "PTO OVERRIDE: …" marker when the scheduler chooses to override.
-  const guardSinglePto = async (staffId, staffName, serviceDateISO) => {
+  // carries the "UNAVAILABLE OVERRIDE: …" marker when the scheduler chooses to override.
+  const guardSingleUnavailability = async (staffId, staffName, serviceDateISO) => {
     if (!staffId) return { proceed: true, note: null };
-    const block = findPtoConflict(ptoIndex, staffId, serviceDateISO);
+    const block = findUnavailabilityConflict(unavailIndex, staffId, serviceDateISO);
     if (!block) return { proceed: true, note: null };
-    const reason = await requestPtoOverride({ mode: "single", name: staffName, block });
+    const reason = await requestUnavailabilityOverride({ mode: "single", name: staffName, block });
     if (!reason) return { proceed: false, note: null };
-    return { proceed: true, note: ptoOverrideNote(reason) };
+    return { proceed: true, note: unavailabilityOverrideNote(reason) };
   };
 
   const { staffById = {}, homes = [], facById = {}, llcOptions = [] } = bootstrapQ.data || {};
@@ -566,8 +567,8 @@ export default function Scheduling() {
           toast({ variant: "destructive", title: "Cell is full", description: `All ${MAX_SLOTS} slots are filled — free one first.` });
           return;
         }
-        const g = await guardSinglePto(staff.id, staff.name, day.iso);
-        if (!g.proceed) return; // scheduler backed out of overriding approved PTO
+        const g = await guardSingleUnavailability(staff.id, staff.name, day.iso);
+        if (!g.proceed) return; // scheduler backed out of overriding an acknowledged unavailable day
         const created = await createAssignment({ facility_id: home.id, service_date: day.iso, slot, staff_id: staff.id, source_name: staff.name, note: g.note });
         toast({ title: `Assigned ${staff.name}` });
         await refreshAssignments();
@@ -583,8 +584,8 @@ export default function Scheduling() {
           return;
         }
         const moveName = row.staff_id ? (staffById[row.staff_id]?.name || row.source_name || "Caregiver") : null;
-        const g = await guardSinglePto(row.staff_id, moveName, day.iso);
-        if (!g.proceed) return; // scheduler backed out of overriding approved PTO
+        const g = await guardSingleUnavailability(row.staff_id, moveName, day.iso);
+        if (!g.proceed) return; // scheduler backed out of overriding an acknowledged unavailable day
         await moveAssignment(row, { facility_id: home.id, service_date: day.iso, slot, note: g.note });
         toast({ title: "Assignment moved" });
       } else {
@@ -672,15 +673,15 @@ export default function Scheduling() {
 
   const pasteInto = async (home, day) => {
     if (!clipboard?.rows?.length) return;
-    // Bulk PTO guard: surface every caregiver in the paste set who is on
-    // approved time off THAT day BEFORE committing, and collect one override
+    // Bulk unavailability guard: surface every caregiver in the paste set who is on
+    // an acknowledged unavailable day THAT day BEFORE committing, and collect one override
     // reason for all of them (never a silent skip).
     const dateLabel = day.label ? `${day.dow} ${day.label}` : day.iso;
     const conflictStaffIds = new Set();
     const conflicts = [];
     clipboard.rows.forEach((src) => {
       if (!src.staff_id || conflictStaffIds.has(src.staff_id)) return;
-      const block = findPtoConflict(ptoIndex, src.staff_id, day.iso);
+      const block = findUnavailabilityConflict(unavailIndex, src.staff_id, day.iso);
       if (block) {
         conflictStaffIds.add(src.staff_id);
         conflicts.push({ name: staffById[src.staff_id]?.name || src.source_name || "Caregiver", dateLabel, reason: block.reason });
@@ -688,9 +689,9 @@ export default function Scheduling() {
     });
     let overrideNote = null;
     if (conflicts.length) {
-      const reason = await requestPtoOverride({ mode: "bulk", conflicts });
+      const reason = await requestUnavailabilityOverride({ mode: "bulk", conflicts });
       if (!reason) return; // scheduler cancelled the whole paste
-      overrideNote = ptoOverrideNote(reason);
+      overrideNote = unavailabilityOverrideNote(reason);
     }
 
     const used = new Set((cellIndex[`${home.id}|${day.iso}`] || []).map((r) => r.slot));
@@ -1043,7 +1044,7 @@ export default function Scheduling() {
               copiedCellKey={copiedCellKey}
               conflictCellKeys={conflictCells}
               noTimesheetIds={noTimesheetIds}
-              ptoStaffDates={ptoDayKeys}
+              unavailStaffDates={unavailDayKeys}
               onCellClick={(home, day) => setSelectedCell({ home, day })}
               onChipClick={onChipClick}
               onChipRemove={requestRemove}
@@ -1090,8 +1091,8 @@ export default function Scheduling() {
         userEmail={user?.email}
         userId={user?.id}
         warnedStaffIds={selectedCell ? warnByDate[selectedCell.day.iso] : undefined}
-        ptoIndex={ptoIndex}
-        requestPtoOverride={requestPtoOverride}
+        unavailIndex={unavailIndex}
+        requestUnavailabilityOverride={requestUnavailabilityOverride}
         onChanged={refreshAssignments}
         onMarkSplit={openSplitForRow}
         onMarkHandover={openHandoverForRow}
@@ -1153,11 +1154,11 @@ export default function Scheduling() {
         onDone={refreshAssignments}
       />
 
-      {/* Approved-PTO warn-and-override (single + bulk) */}
-      <PtoOverrideDialog
-        request={ptoRequest}
-        onConfirm={(reason) => resolvePto(reason)}
-        onCancel={() => resolvePto(null)}
+      {/* Unavailability warn-and-override (single + bulk) */}
+      <UnavailabilityOverrideDialog
+        request={overrideRequest}
+        onConfirm={(reason) => resolveOverride(reason)}
+        onCancel={() => resolveOverride(null)}
       />
     </div>
   );

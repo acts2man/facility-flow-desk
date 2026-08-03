@@ -130,11 +130,26 @@ describe("route gate (canAccess)", () => {
     expect(canAccess("it_department", "user", "/payroll-dashboard", [], [])).toBe(false);
   });
 
-  it("PTO split: pto grant opens /time-off only; pto-balances grant opens /pto-balances only", () => {
+  it("unavailability grant opens the queue on both its current and legacy path", () => {
+    expect(asUser("/unavailability", ["Workforce:unavailability"])).toBe(true);
+    expect(asUser("/time-off", ["Workforce:unavailability"])).toBe(true);
+    expect(asUser("/scheduling", ["Workforce:unavailability"])).toBe(false);
+  });
+
+  // Child keys are STORED in user_profile.tab_access, so renaming "pto" to
+  // "unavailability" must not revoke the three users who hold the old token.
+  it("the LEGACY Workforce:pto token still opens the renamed queue", () => {
+    expect(asUser("/unavailability", ["Workforce:pto"])).toBe(true);
     expect(asUser("/time-off", ["Workforce:pto"])).toBe(true);
-    expect(asUser("/pto-balances", ["Workforce:pto"])).toBe(false);
-    expect(asUser("/pto-balances", ["Workforce:pto-balances"])).toBe(true);
-    expect(asUser("/time-off", ["Workforce:pto-balances"])).toBe(false);
+  });
+
+  // The PTO Balances page was DELETED (it read entities that do not exist in
+  // this database). Its stored token must expand to NOTHING — resolving it to
+  // the unavailability queue would silently widen three users' access.
+  it("the LEGACY Workforce:pto-balances token grants nothing at all", () => {
+    expect(asUser("/pto-balances", ["Workforce:pto-balances"])).toBe(false);
+    expect(asUser("/unavailability", ["Workforce:pto-balances"])).toBe(false);
+    expect(asUser("/scheduling", ["Workforce:pto-balances"])).toBe(false);
   });
 
   it("other groups behave exactly as before (bare-only)", () => {
@@ -165,7 +180,7 @@ describe("nav visibility (buildNavGroups)", () => {
     const labels = labelsFor(groups, "Workforce");
     expect(labels).toEqual(expect.arrayContaining(["Staff Directory", "Scheduling"]));
     expect(labels).not.toContain("Time Clock");
-    expect(labels).not.toContain("PTO");
+    expect(labels).not.toContain("Unavailability");
     expect(labels).not.toContain("Payroll Dashboard"); // no owning child => hidden under granular
   });
 
@@ -184,15 +199,17 @@ describe("nav visibility (buildNavGroups)", () => {
     // they moved to the role-locked Payroll section, so no child owns them.
     expect(findChildKeyForPath("Workforce", "/payroll-dashboard")).toBeNull();
     expect(findChildKeyForPath("Workforce", "/contractor-disbursement-export")).toBeNull();
-    expect(findChildKeyForPath("Workforce", "/pto-balances")).toBe("pto-balances");
-    expect(findChildKeyForPath("Workforce", "/time-off")).toBe("pto");
+    // The deleted PTO Balances page no longer has a route or an owning child.
+    expect(findChildKeyForPath("Workforce", "/pto-balances")).toBeNull();
+    expect(findChildKeyForPath("Workforce", "/unavailability")).toBe("unavailability");
+    // The pre-rename path still maps to the same child (the route is kept).
+    expect(findChildKeyForPath("Workforce", "/time-off")).toBe("unavailability");
   });
 
-  it("granular pto-balances child surfaces its nav item; payroll never does", () => {
-    const groups = buildNavGroups("caregiver", "user", [], ["Workforce:pto-balances"]);
+  it("granular unavailability child surfaces its nav item; payroll never does", () => {
+    const groups = buildNavGroups("caregiver", "user", [], ["Workforce:unavailability"]);
     const labels = labelsFor(groups, "Workforce");
-    expect(labels).toContain("PTO Balances");
-    expect(labels).not.toContain("PTO");
+    expect(labels).toContain("Unavailability");
     expect(labels).not.toContain("Staff Directory");
     // A Workforce child grant can never light a payroll item.
     expect(labels).not.toContain("Payroll Dashboard");

@@ -22,7 +22,7 @@ import { getPayRateVisibility } from '@/lib/payRateVisibility';
 // across DST; shiftDateDays shifts a YYYY-MM-DD by N days. These are the crux of
 // PR #485's time-faithful "Copy last week" and are reused verbatim here.
 import { laTimestamp, defaultShiftEnd, shiftTimestampDays, shiftDateDays } from '@/lib/schedulerV7Data';
-import { fetchApprovedTimeOff, buildPtoIndex, findPtoConflict, ptoOverrideNote } from '@/lib/timeOffConflicts';
+import { fetchAcknowledgedUnavailability, buildUnavailabilityIndex, findUnavailabilityConflict, unavailabilityOverrideNote } from '@/lib/unavailabilityConflicts';
 import { MAX_SLOTS } from '@/lib/schedulingConstants';
 // Partial day / handover arithmetic — pure, no Supabase, unit-tested separately.
 import {
@@ -39,8 +39,8 @@ const stripHash = (name) => (name || '').replace(/^#\d+\s*/, '').trim();
 const ASSIGNMENT_INSERT_COLS = [
   'facility_id', 'service_date', 'slot', 'staff_id', 'source_name',
   'source', 'status', 'shift_start', 'shift_end',
-  // `note` carries the "PTO OVERRIDE: <reason>" marker when a scheduler books a
-  // shift over a caregiver's APPROVED time off (warn-and-override). It's a real
+  // `note` carries the "UNAVAILABLE OVERRIDE: <reason>" marker when a scheduler books a
+  // shift over a caregiver's ACKNOWLEDGED unavailable day (warn-and-override). It's a real
   // column; the allowlist keeps every other stray field out.
   'note',
 ];
@@ -79,7 +79,7 @@ const ASSIGNMENT_ACK_COLS = [
 // the allowlist keeps a stray field from ever reaching the table.
 const ASSIGNMENT_MOVE_COLS = [
   'facility_id', 'service_date', 'slot', 'shift_start', 'shift_end',
-  // Moving a shift onto an approved-PTO date records the override reason too.
+  // Moving a shift onto an acknowledged unavailable date records the override reason too.
   'note',
 ];
 // Split-shift columns (BUILD 1). These are NOT yet on schedule_assignment — the
@@ -578,12 +578,12 @@ export async function clearCellBreaksManual(id) {
 // in those facilities are copied (one LLC's homes, or a single home).
 // Returns { copied, skipped, found } — `found` is the number of source shifts in
 // scope, so the caller can always report an outcome even when nothing was written.
-// PTO guard (BUILD — schedule guard): before committing, every planned insert is
-// checked against APPROVED time off in the target window. If any land on a
-// caregiver's approved PTO the copy does NOT write — it returns
+// Unavailability guard (BUILD — schedule guard): before committing, every planned insert is
+// checked against ACKNOWLEDGED unavailability in the target window. If any land on a
+// caregiver's acknowledged unavailable days the copy does NOT write — it returns
 // { needsOverride:true, conflicts } so the caller can surface a conflict summary
 // and collect a single typed override reason. Re-called with `overrideReason`,
-// it writes everything and stamps "PTO OVERRIDE: <reason>" on the note of each
+// it writes everything and stamps "UNAVAILABLE OVERRIDE: <reason>" on the note of each
 // conflicting row (a warn-and-override, never a silent skip).
 export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartISO, targetEndISO, facilityIds = null, { overrideReason = null } = {}) {
   const scope = Array.isArray(facilityIds) && facilityIds.length ? new Set(facilityIds) : null;
@@ -649,20 +649,20 @@ export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartIS
     noteSlot(r.facility_id, service_date, slot);
   }
 
-  // ── Approved-PTO conflict check ─────────────────────────────────────────────
-  // Detect which planned inserts land on a caregiver's APPROVED time off in the
+  // ── Acknowledged-unavailability conflict check ─────────────────────────────────────────────
+  // Detect which planned inserts land on a caregiver's ACKNOWLEDGED unavailable days in the
   // target window. Only linked rows (staff_id) can conflict, so skip the fetch
   // entirely when nothing planned is linked to a staff member.
   const anyLinked = toInsert.some((r) => r.staff_id);
-  const ptoIndex = anyLinked
-    ? buildPtoIndex(await fetchApprovedTimeOff(targetStartISO, targetEndISO))
+  const unavailIndex = anyLinked
+    ? buildUnavailabilityIndex(await fetchAcknowledgedUnavailability(targetStartISO, targetEndISO))
     : new Map();
   const conflicts = [];
   toInsert.forEach((row) => {
     if (!row.staff_id) return;
-    const block = findPtoConflict(ptoIndex, row.staff_id, row.service_date);
+    const block = findUnavailabilityConflict(unavailIndex, row.staff_id, row.service_date);
     if (block) {
-      row.__ptoBlock = block; // transient marker, stripped before insert
+      row.__unavailBlock = block; // transient marker, stripped before insert
       conflicts.push({
         staff_id: row.staff_id,
         source_name: row.source_name || null,
@@ -681,11 +681,11 @@ export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartIS
     return { needsOverride: true, conflicts, copied: 0, skipped: 0, found: srcRows.length };
   }
 
-  const note = overrideReason?.trim() ? ptoOverrideNote(overrideReason) : null;
+  const note = overrideReason?.trim() ? unavailabilityOverrideNote(overrideReason) : null;
   let copied = 0;
   for (const row of toInsert) {
-    const hadConflict = !!row.__ptoBlock;
-    delete row.__ptoBlock;
+    const hadConflict = !!row.__unavailBlock;
+    delete row.__unavailBlock;
     // Stamp the override marker only on the rows that actually conflict.
     const finalRow = hadConflict && note ? pick({ ...row, note }, ASSIGNMENT_INSERT_COLS) : row;
     // UNIQUE(facility_id, service_date, slot) is the final backstop: a
