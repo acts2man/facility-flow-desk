@@ -19,6 +19,7 @@ import CopyLastWeekDialog from "@/components/scheduling/CopyLastWeekDialog";
 import CaregiverDetailPanel from "@/components/scheduling/CaregiverDetailPanel";
 import AvailableStaffPanel from "@/components/scheduling/AvailableStaffPanel";
 import SplitShiftDialog from "@/components/scheduling/SplitShiftDialog";
+import PartialDayHandoverDialog from "@/components/scheduling/PartialDayHandoverDialog";
 import SameDayTimesheetPrompt from "@/components/scheduling/SameDayTimesheetPrompt";
 import PtoOverrideDialog from "@/components/scheduling/PtoOverrideDialog";
 import RemoveShiftConfirmDialog from "@/components/scheduling/RemoveShiftConfirmDialog";
@@ -140,6 +141,10 @@ export default function Scheduling() {
 
   // Split-shift dialog (BUILD 1) + same-day timesheet prompt (BUILD 5).
   const [splitCtx, setSplitCtx] = useState(null); // { staff, serviceDate, dayLabel, dayRows }
+  // PARTIAL DAY / HANDOVER — TWO caregivers dividing ONE day at ONE home. A
+  // different problem from the split above (ONE caregiver, TWO homes), which is
+  // left exactly as it was.
+  const [handoverCtx, setHandoverCtx] = useState(null); // { home, day, rows, initialRowId }
   const [tsPrompt, setTsPrompt] = useState(null); // { assignmentId, staffName, firstName, docNoun, homeLabel, whenLabel }
   // Grid filters.
   const [llcFilter, setLlcFilter] = useState("all");
@@ -632,6 +637,20 @@ export default function Scheduling() {
     });
   };
 
+  // Open the partial-day / handover dialog for the CELL the clicked row sits in.
+  // Unlike a split, a handover is a property of the home-day (two caregivers
+  // dividing it), so the whole cell goes in; the clicked chip is only the default
+  // "started the day" pick, which the user can change.
+  const openHandoverForRow = (row) => {
+    if (!row?.facility_id || !row?.service_date) return;
+    const home = homes.find((h) => h.id === row.facility_id);
+    const dayObj = days.find((d) => d.iso === row.service_date);
+    if (!home || !dayObj) return;
+    const cellRows = cellIndex[`${row.facility_id}|${row.service_date}`] || [];
+    setSelectedCell(null); // close the cell dialog so this one is unobstructed
+    setHandoverCtx({ home, day: dayObj, rows: cellRows, initialRowId: row.id });
+  };
+
   // ── Summary tiles → board filter ────────────────────────────────────────────
   const onPickTile = (kind) => {
     if (kind === "available") {
@@ -1075,6 +1094,7 @@ export default function Scheduling() {
         requestPtoOverride={requestPtoOverride}
         onChanged={refreshAssignments}
         onMarkSplit={openSplitForRow}
+        onMarkHandover={openHandoverForRow}
         onCreated={(created) => selectedCell && maybePromptTimesheet(created, selectedCell.home, selectedCell.day)}
       />
 
@@ -1106,6 +1126,22 @@ export default function Scheduling() {
         dayLabel={splitCtx?.dayLabel}
         dayRows={splitCtx?.dayRows || []}
         homeLabelFor={homeLabelFor}
+        onSaved={refreshAssignments}
+      />
+
+      {/* Partial day / handover — TWO caregivers, ONE day, ONE home. Records the
+          real hours and the reason; never touches pay. */}
+      <PartialDayHandoverDialog
+        open={!!handoverCtx}
+        onOpenChange={(o) => !o && setHandoverCtx(null)}
+        home={handoverCtx?.home}
+        day={handoverCtx?.day}
+        rows={handoverCtx?.rows || []}
+        staffById={staffById}
+        initialRowId={handoverCtx?.initialRowId}
+        timesheetLinks={tsLinksQ.data || null}
+        docNoun={handoverCtx?.home ? docNounForFacility(handoverCtx.home.id) : "Timesheet"}
+        userId={user?.id}
         onSaved={refreshAssignments}
       />
 

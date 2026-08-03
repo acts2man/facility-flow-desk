@@ -161,7 +161,7 @@ function hoursUntilInstant(ts, nowMs) {
 // A timesheet_link map entry counts as a real, live link only when it actually
 // reached (or was consumed by) the caregiver. A 'revoked' row is a failed send —
 // treating it as issued would hide exactly the gap this rule exists to surface.
-const linkIsLive = (link) => !!(link && (link.sent_at
+export const linkIsLive = (link) => !!(link && (link.sent_at
   || link.status === 'issued' || link.status === 'used' || link.status === 'sent'));
 
 // ── Non-standard-hours support ──────────────────────────────────────────────
@@ -206,6 +206,43 @@ function fmt12(h, m) {
 }
 
 /**
+ * Which ends of THIS row's shift another caregiver on the same home-day already
+ * covers. This is what tells a partial-day handover apart from a genuine
+ * coverage hole: if Merelisoni works 7:00 AM–5:00 PM and Gabriela works
+ * 5:00 PM–6:59 AM, neither shift leaves the home unstaffed even though both run
+ * non-standard hours. Purely structural — it compares the real instants and
+ * needs no marker, so it is right even for hours set some other way.
+ *
+ * A row's LATE START is covered when some sibling is still on shift at that
+ * moment (sibling.shift_end >= this.shift_start). A row's EARLY END is covered
+ * when some sibling starts by then (sibling.shift_start <= this.shift_end).
+ *
+ * @param {object} row      the row being judged.
+ * @param {Array}  siblings the OTHER rows on the same (facility, service_date).
+ * @returns {{startCovered:boolean, endCovered:boolean}}
+ */
+export function siblingCoverage(row, siblings) {
+  const ms = (ts) => {
+    if (!ts) return null;
+    const s = String(ts);
+    const t = new Date(/[Zz]$|[+-]\d\d:?\d\d$/.test(s) ? s : `${s}Z`).getTime();
+    return isNaN(t) ? null : t;
+  };
+  const start = ms(row?.shift_start);
+  const end = ms(row?.shift_end);
+  let startCovered = false;
+  let endCovered = false;
+  for (const other of siblings || []) {
+    if (!other || other.id === row?.id) continue;
+    const oStart = ms(other.shift_start);
+    const oEnd = ms(other.shift_end);
+    if (start != null && oStart != null && oEnd != null && oStart <= start && oEnd >= start) startCovered = true;
+    if (end != null && oStart != null && oEnd != null && oStart <= end && oEnd >= end) endCovered = true;
+  }
+  return { startCovered, endCovered };
+}
+
+/**
  * Decide whether ONE assignment row runs non-standard hours, and describe it.
  * The single source of truth for BOTH the aggregate detection below and the
  * per-shift display on the board (the grid chip and the cell dialog import this).
@@ -214,16 +251,27 @@ function fmt12(h, m) {
  * their own purple badge and explain their own hours), or a row missing either
  * instant (can't judge → never a false flag). Otherwise an object describing the
  * exception:
- *   { startOff, endOff, startLabel, endLabel, timesLabel, chipLabel, coverageGap }
+ *   { startOff, endOff, startLabel, endLabel, timesLabel, chipLabel, spanLabel,
+ *     coverageGap, handover }
  *   • chipLabel   — the SHORT, exception-only label for the grid chip
  *                   ("11:00 AM start", "ends 9:00 AM", "11:00 AM–2:00 PM").
+ *   • spanLabel   — always the full window, short ("7:00 AM–5:00 PM"). This is
+ *                   what a handover chip shows, because on a divided day the
+ *                   scheduler needs BOTH ends, not just the off-standard one.
  *   • timesLabel  — the full window ("11:00 AM – 6:59 AM (next day)").
- *   • coverageGap — the unstaffed window in plain words, or null.
+ *   • coverageGap — the unstaffed window in plain words, or null. NEVER stated
+ *                   for an end another caregiver on the cell actually covers.
+ *   • handover    — true when the off-standard end(s) are covered by a sibling,
+ *                   i.e. this is a divided day, not a hole in the roster.
  *
  * @param {object} row schedule_assignment row (service_date, shift_start,
  *                     shift_end, split_group_id).
+ * @param {object|null} coverage optional { startCovered, endCovered } from
+ *                     siblingCoverage(). Omit it and behaviour is exactly as
+ *                     before — every caller that does not know the cell's other
+ *                     rows keeps its original, conservative result.
  */
-export function evaluateShiftHours(row) {
+export function evaluateShiftHours(row, coverage = null) {
   if (!row || row.split_group_id) return null; // splits are intentional, already badged
   const sd = row.service_date;
   const start = laPartsOf(row.shift_start);
@@ -245,18 +293,28 @@ export function evaluateShiftHours(row) {
   if (startOff && endOff) chipLabel = `${startLabel}–${endLabel}`;
   else if (startOff) chipLabel = `${startLabel} start`;
   else chipLabel = `ends ${endLabel}`;
+  const spanLabel = `${startLabel}–${endLabel}`;
+
+  // A divided day: every end that is off-standard is picked up by another
+  // caregiver on this same cell. The hours still need showing (that is the whole
+  // point), but calling the home "uncovered" would be a false audit finding.
+  const startCovered = !!coverage?.startCovered;
+  const endCovered = !!coverage?.endCovered;
+  const handover = !!((startOff && startCovered) || (endOff && endCovered))
+    && (!startOff || startCovered) && (!endOff || endCovered);
 
   // The plainly-stated unstaffed window — the reason this matters. A late start
   // leaves 07:00→start empty; an early (same-day) end leaves end→06:59-next-day
-  // empty. Only stated for the single-sided cases, where it's unambiguous.
+  // empty. Only stated for the single-sided cases, where it's unambiguous, and
+  // never when a sibling on the cell demonstrably covers that end.
   let coverageGap = null;
-  if (startOff && !endOff && partsISO(start) === sd) {
+  if (startOff && !endOff && partsISO(start) === sd && !startCovered) {
     coverageGap = `home uncovered 7:00 AM–${startLabel}`;
-  } else if (endOff && !startOff && !endNextDay) {
+  } else if (endOff && !startOff && !endNextDay && !endCovered) {
     coverageGap = `home uncovered ${endLabel}–6:59 AM next day`;
   }
 
-  return { startOff, endOff, startLabel, endLabel, timesLabel, chipLabel, coverageGap };
+  return { startOff, endOff, startLabel, endLabel, timesLabel, chipLabel, spanLabel, coverageGap, handover };
 }
 
 /**
@@ -584,11 +642,23 @@ export function detectIssues({
   // flagged. Splits and rows missing an instant are skipped by evaluateShiftHours.
   // Every row is checked (linked OR unlinked) so an off-standard spreadsheet name
   // surfaces too; the cell entry carries the labels the grid/dialog render.
+  // Siblings per (facility, service_date), so a partial-day handover is judged
+  // against the caregivers who actually cover the rest of the day rather than in
+  // isolation. Built once here, not per row.
+  const rowsByCell = new Map();
   for (const a of inRangeRows) {
-    const nh = evaluateShiftHours(a);
-    if (!nh) continue;
     const ck = cellKey(a.facility_id, a.service_date);
-    const message = `Non-standard hours: ${nh.timesLabel} (standard 7:00 AM–6:59 AM next day)${nh.coverageGap ? ` — ${nh.coverageGap}` : ''}`;
+    if (!rowsByCell.has(ck)) rowsByCell.set(ck, []);
+    rowsByCell.get(ck).push(a);
+  }
+  for (const a of inRangeRows) {
+    const ck0 = cellKey(a.facility_id, a.service_date);
+    const nh = evaluateShiftHours(a, siblingCoverage(a, rowsByCell.get(ck0) || []));
+    if (!nh) continue;
+    const ck = ck0;
+    const message = nh.handover
+      ? `Partial day / handover: ${nh.timesLabel} — the rest of the day is covered by another caregiver at this home`
+      : `Non-standard hours: ${nh.timesLabel} (standard 7:00 AM–6:59 AM next day)${nh.coverageGap ? ` — ${nh.coverageGap}` : ''}`;
     addCell(ck, { type: 'non_standard_hours', severity: 'nonstandard', staffId: a.staff_id || null, message, hours: nh });
     if (a.staff_id) markStaff(a.staff_id, 'non_standard_hours');
     const who = (a.staff_id && staffById[a.staff_id]?.name) || a.source_name || 'Shift';

@@ -128,6 +128,15 @@
 .ssc-sched-v7 .chip .nsh{flex:0 0 auto;background:var(--clash-bg);color:var(--clash);border-radius:6px;padding:1px 5px;font-size:9.5px;font-weight:800;letter-spacing:.01em;white-space:nowrap}
 .ssc-sched-v7 .crow .meta.nsh{color:var(--clash);font-weight:800}
 .ssc-sched-v7 .warn.nsw{color:var(--clash)}
+/* PARTIAL DAY / HANDOVER — two caregivers divided ONE day at ONE home, so the
+   hours are non-standard but the home is NOT uncovered. Indigo, not red: the
+   times still ride on the chip (that is the point — a week scan has to show
+   Aug 1 was covered by two people at different times) but it reads as a
+   deliberate record rather than a coverage failure. */
+.ssc-sched-v7 .chip.nshours.handover{border-color:#6366f1}
+.ssc-sched-v7 .chip .nsh.handover{background:#e0e7ff;color:#3730a3}
+.ssc-sched-v7 .crow .meta.nsh.handover{color:#4338ca}
+.ssc-sched-v7 .warn.nsw.handover{color:#4338ca}
 .ssc-sched-v7 .slot,.ssc-sched-v7 .dslot{border:1.5px dashed var(--gap);color:var(--gap);background:var(--gap-bg);border-radius:11px;padding:6px;font-size:11px;text-align:center;cursor:pointer;font-weight:700;transition:.14s}
 .ssc-sched-v7 .slot:hover,.ssc-sched-v7 .dslot:hover{filter:brightness(1.1)}
 .ssc-sched-v7 .dslot{padding:9px;font-size:11.5px;border-radius:12px}

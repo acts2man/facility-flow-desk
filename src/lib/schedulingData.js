@@ -24,6 +24,11 @@ import { getPayRateVisibility } from '@/lib/payRateVisibility';
 import { laTimestamp, defaultShiftEnd, shiftTimestampDays, shiftDateDays } from '@/lib/schedulerV7Data';
 import { fetchApprovedTimeOff, buildPtoIndex, findPtoConflict, ptoOverrideNote } from '@/lib/timeOffConflicts';
 import { MAX_SLOTS } from '@/lib/schedulingConstants';
+// Partial day / handover arithmetic — pure, no Supabase, unit-tested separately.
+import {
+  hmToMinutes, minutesToHm, handoverPlan, handoverNoteLine, applyHandoverNote,
+  validateHandoverTime, validateBreaks,
+} from '@/lib/partialDayHandover';
 
 // UI-only "#NN " prefix is stripped for display (CLAUDE.md rule 8).
 const stripHash = (name) => (name || '').replace(/^#\d+\s*/, '').trim();
@@ -90,6 +95,17 @@ const ASSIGNMENT_MOVE_COLS = [
 // shift_start (arrive at the second home) instants — no new time columns needed.
 const ASSIGNMENT_SPLIT_COLS = [
   'split_group_id', 'is_pay_home', 'shift_start', 'shift_end',
+];
+// Partial day / handover columns. Two caregivers divide ONE day at ONE home, so
+// each row gets its REAL hours, its own breaks inside those hours, and the shared
+// audit note. All of these already exist on schedule_assignment — no migration.
+// breaks_manual MUST ride along in the same UPDATE: trg_stagger_breaks fires
+// AFTER every write and recompute_staggered_breaks would otherwise put the
+// slot-pattern breaks straight back (it skips only `breaks_manual is not true`).
+const ASSIGNMENT_HANDOVER_COLS = [
+  'shift_start', 'shift_end', 'note',
+  'break_1_start', 'break_1_end', 'break_2_start', 'break_2_end', 'break_3_start', 'break_3_end',
+  'breaks_manual', 'breaks_manual_reason', 'breaks_manual_by', 'breaks_manual_at',
 ];
 function pick(obj, allow) {
   const out = {};
@@ -177,7 +193,7 @@ export async function getSchedulingBootstrap() {
       .from('staff')
       .select(staffCols)
       .order('first_name', { ascending: true }),
-    supabase.from('facility').select('id,home_number,name,display_name,capacity,llc_id,status,facility_type'),
+    supabase.from('facility').select('id,home_number,name,display_name,capacity,llc_id,status,facility_type,break_count'),
     // doc_noun = the caregiver-facing name each LLC gives the document ("Activity
     // Log", "Time Log", "Service Log", …). Caregivers are 1099 contractors, so the
     // word "timesheet" must never reach them OR the scheduler prompting on their
@@ -249,6 +265,10 @@ export async function getSchedulingBootstrap() {
       llc_label: llcLabelFor(f.llc_id),
       status: f.status,
       facility_type: f.facility_type,
+      // How many breaks this home gives per shift. Used when proposing break
+      // windows for a partial-day handover so a 10-hour leg is not handed the
+      // full-day pattern. Defaults to 3 (the value every main home carries).
+      break_count: Number.isFinite(f.break_count) ? f.break_count : 3,
     };
   });
 
@@ -264,6 +284,7 @@ export async function getSchedulingBootstrap() {
       llc_id: f.llc_id || null,
       llc_label: llcLabelFor(f.llc_id),
       capacity: f.capacity || 0,
+      break_count: Number.isFinite(f.break_count) ? f.break_count : 3,
     }))
     .sort((a, b) => a.n - b.n);
 
@@ -855,6 +876,221 @@ export async function clearSplit(splitGroupId) {
     throw err;
   }
 }
+
+// ── Partial day / handover ──────────────────────────────────────────────────
+// TWO caregivers divide ONE day at ONE home. Not the split-shift feature (that
+// is ONE caregiver across TWO homes and is untouched by everything below).
+//
+// It happens for real: Sat Aug 1 2026, Home 10 — Merelisoni worked 7:00 AM–5:00
+// PM and Gabriela was brought in urgently at 5:00 PM for 5:00 PM–6:59 AM. Both
+// rows carried the standard live-in window, so the board showed two full 24-hour
+// shifts over the same hours and both documents would have prefilled a full day.
+// It had to be fixed by hand in SQL. This is that fix, done properly.
+//
+// PAY IS UNAFFECTED. Both caregivers are paid a FULL DAY at their flat daily
+// rate however the hours divide. Nothing here reads or writes pay_days, a rate,
+// or the disbursement calc — this changes the RECORD only.
+
+// The pay period containing a date, with its lock state. `status` is the
+// authority ('open' = editable); this is the same rule recompute_staggered_breaks
+// applies in Postgres — coalesce(status,'open') <> 'open' means locked.
+export async function getPayPeriodForDate(dateISO) {
+  const { data, error } = await supabase
+    .from('pay_period')
+    .select('period_start,period_end,status,lock_at')
+    .lte('period_start', dateISO)
+    .gte('period_end', dateISO)
+    .limit(1);
+  if (error) throw error;
+  return (data || [])[0] || null;
+}
+
+/**
+ * Everything that would stop a handover being recorded on this cell, found
+ * BEFORE the dialog lets anyone type — so the UI can say why instead of failing
+ * silently on save.
+ *
+ *   • a submitted timecard for either caregiver — their signed hours are already
+ *     downstream of the schedule and must not be rewritten underneath them;
+ *   • a locked / finalized pay period — the same guard the DB itself applies.
+ *
+ * @returns {{ blockers: Array<{kind:string,message:string}>, period: object|null }}
+ */
+export async function getHandoverBlockers({ rows, serviceDate, nameFor }) {
+  const blockers = [];
+  const who = (r) => (nameFor ? nameFor(r) : null) || r?.source_name || 'This caregiver';
+
+  const period = await getPayPeriodForDate(serviceDate);
+  if (period && (period.status || 'open') !== 'open') {
+    blockers.push({
+      kind: 'period_locked',
+      message: `The pay period ${period.period_start} – ${period.period_end} is ${period.status}. Shift times in a closed period can't be changed here — reopen the period first.`,
+    });
+  }
+
+  const checks = await Promise.all(
+    (rows || []).map(async (r) => ({ row: r, hasCard: await assignmentHasTimecard(r) })),
+  );
+  checks.forEach(({ row, hasCard }) => {
+    if (hasCard) {
+      blockers.push({
+        kind: 'timecard_submitted',
+        message: `${who(row)} has already submitted their hours for this day. Changing the shift now would contradict a document they signed — handle it from the Timesheets screen instead.`,
+      });
+    }
+  });
+
+  return { blockers, period };
+}
+
+// A real instant for an offset in minutes from the day's start, built in PACIFIC
+// WALL-CLOCK terms (never start + N milliseconds), so a handover on a DST
+// changeover day still lands on the intended clock time.
+function instantFromDayOffset(serviceDate, dayStartHM, offsetMinutes) {
+  const base = hmToMinutes(dayStartHM);
+  const abs = base + offsetMinutes;
+  const dayShift = Math.floor(abs / 1440);
+  const dateISO = dayShift ? shiftDateDays(serviceDate, dayShift) : serviceDate;
+  return laTimeStampHM(dateISO, minutesToHm(abs));
+}
+
+// Break windows → the six `time` columns, padding unused slots with null so a
+// shorter leg never keeps a stale third break from the auto-stagger pattern.
+function breakColumns(breaks) {
+  const b = (breaks || []).filter((x) => x && x.start && x.end).slice(0, 3);
+  return {
+    break_1_start: b[0]?.start ?? null, break_1_end: b[0]?.end ?? null,
+    break_2_start: b[1]?.start ?? null, break_2_end: b[1]?.end ?? null,
+    break_3_start: b[2]?.start ?? null, break_3_end: b[2]?.end ?? null,
+  };
+}
+
+// The subset of a row we can put back if the second write fails.
+const HANDOVER_SNAPSHOT_FIELDS = [
+  'shift_start', 'shift_end', 'note',
+  'break_1_start', 'break_1_end', 'break_2_start', 'break_2_end', 'break_3_start', 'break_3_end',
+  'breaks_manual', 'breaks_manual_reason', 'breaks_manual_by', 'breaks_manual_at',
+];
+
+/**
+ * Record a partial day / handover on two assignments of the SAME home-day.
+ *
+ *   first  → shift_start = the day's normal start, shift_end = the handover time
+ *   second → shift_start = the handover time,      shift_end = the day's normal end
+ *
+ * Both rows also get:
+ *   • the shared audit note, prefixed "PARTIAL DAY / HANDOVER at <time> — <reason>"
+ *     (a reason is REQUIRED — it is the audit trail and the point of the feature);
+ *   • breaks re-set INSIDE their own hours, with breaks_manual = true so
+ *     trg_stagger_breaks stops putting the slot pattern back over them. The pin
+ *     and the times go in ONE update per row precisely because that trigger fires
+ *     AFTER every write.
+ *
+ * The guards are re-checked here, not just in the UI: a submitted timecard or a
+ * locked pay period aborts before anything is written. If the second row's write
+ * fails the first is restored, so a day is never left half-divided.
+ *
+ * Writes NOTHING pay-related. Returns { first, second }.
+ */
+export async function applyPartialDayHandover({
+  serviceDate,
+  first,
+  second,
+  handoverTime,
+  reason,
+  firstBreaks,
+  secondBreaks,
+  userId,
+  nameFor,
+}) {
+  if (!first?.id || !second?.id || first.id === second.id) {
+    throw new Error('A handover needs two different caregivers on the same home and day.');
+  }
+  if (first.facility_id !== second.facility_id || first.service_date !== second.service_date) {
+    throw new Error('Both shifts must be at the same home on the same day.');
+  }
+  const why = String(reason || '').trim();
+  if (!why) throw new Error('A reason is required — it is the audit record for why the day was divided.');
+
+  // The day's normal window, taken from the shifts themselves: earliest start,
+  // latest end. For an ordinary live-in day that is 07:00 → 06:59 next morning.
+  const dayStartHM = laWallHM(earliestInstant([first.shift_start, second.shift_start])) || '07:00';
+  const dayEndHM = laWallHM(latestInstant([first.shift_end, second.shift_end])) || '06:59';
+
+  const timeError = validateHandoverTime(handoverTime, dayStartHM, dayEndHM);
+  if (timeError) { const e = new Error(timeError); e.code = 'HANDOVER_TIME_INVALID'; throw e; }
+
+  const plan = handoverPlan({ dayStartHM, dayEndHM, handoverHM: handoverTime });
+  if (!plan) throw new Error('That handover time does not divide this day into two shifts.');
+
+  const firstBreakErr = validateBreaks(firstBreaks, plan.first.startHM, plan.first.endHM);
+  if (firstBreakErr) { const e = new Error(firstBreakErr); e.code = 'HANDOVER_BREAKS_INVALID'; throw e; }
+  const secondBreakErr = validateBreaks(secondBreaks, plan.second.startHM, plan.second.endHM);
+  if (secondBreakErr) { const e = new Error(secondBreakErr); e.code = 'HANDOVER_BREAKS_INVALID'; throw e; }
+
+  // Re-check the guards against the live database, not just the loaded board.
+  const { blockers } = await getHandoverBlockers({ rows: [first, second], serviceDate, nameFor });
+  if (blockers.length) {
+    const e = new Error(blockers.map((b) => b.message).join(' '));
+    e.code = blockers[0].kind === 'period_locked' ? 'PERIOD_LOCKED' : 'TIMECARD_EXISTS';
+    throw e;
+  }
+
+  const stamp = new Date().toISOString();
+  const pinned = { breaks_manual: true, breaks_manual_reason: handoverNoteLine(handoverTime, why), breaks_manual_by: userId || null, breaks_manual_at: stamp };
+
+  const firstPayload = pick({
+    shift_start: instantFromDayOffset(serviceDate, dayStartHM, plan.first.startOffset),
+    shift_end: instantFromDayOffset(serviceDate, dayStartHM, plan.first.endOffset),
+    note: applyHandoverNote(first.note, handoverTime, why),
+    ...breakColumns(firstBreaks),
+    ...pinned,
+  }, ASSIGNMENT_HANDOVER_COLS);
+
+  const secondPayload = pick({
+    shift_start: instantFromDayOffset(serviceDate, dayStartHM, plan.second.startOffset),
+    shift_end: instantFromDayOffset(serviceDate, dayStartHM, plan.second.endOffset),
+    note: applyHandoverNote(second.note, handoverTime, why),
+    ...breakColumns(secondBreaks),
+    ...pinned,
+  }, ASSIGNMENT_HANDOVER_COLS);
+
+  // Snapshot the first row so a failure on the second can put it back exactly.
+  const before = {};
+  HANDOVER_SNAPSHOT_FIELDS.forEach((k) => { before[k] = first[k] ?? null; });
+
+  const firstR = await supabase.from('schedule_assignment').update(firstPayload).eq('id', first.id).select().single();
+  if (firstR.error) throw firstR.error;
+
+  const secondR = await supabase.from('schedule_assignment').update(secondPayload).eq('id', second.id).select().single();
+  if (secondR.error) {
+    await supabase.from('schedule_assignment')
+      .update(pick(before, ASSIGNMENT_HANDOVER_COLS))
+      .eq('id', first.id);
+    throw secondR.error;
+  }
+
+  return { first: firstR.data, second: secondR.data };
+}
+
+// The Pacific wall-clock 'HH:MM' of an instant (null-safe).
+function laWallHM(ts) {
+  if (!ts) return null;
+  const s = String(ts);
+  const d = new Date(/[Zz]$|[+-]\d\d:?\d\d$/.test(s) ? s : `${s}Z`);
+  if (isNaN(d.getTime())) return null;
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'America/Los_Angeles', hour: '2-digit', minute: '2-digit', hour12: false,
+  }).format(d);
+}
+const instantMs = (ts) => {
+  if (!ts) return null;
+  const s = String(ts);
+  const t = new Date(/[Zz]$|[+-]\d\d:?\d\d$/.test(s) ? s : `${s}Z`).getTime();
+  return isNaN(t) ? null : t;
+};
+const earliestInstant = (list) => (list || []).filter(Boolean).sort((a, b) => (instantMs(a) ?? 0) - (instantMs(b) ?? 0))[0] || null;
+const latestInstant = (list) => (list || []).filter(Boolean).sort((a, b) => (instantMs(b) ?? 0) - (instantMs(a) ?? 0))[0] || null;
 
 // ── Timesheet links for the visible range (BUILD 5) ─────────────────────────
 // Which shifts already had a timesheet link issued. Keyed by
