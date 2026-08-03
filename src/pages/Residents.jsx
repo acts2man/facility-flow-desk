@@ -17,6 +17,7 @@ import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import ResidentStatusBadge from "@/components/residents/ResidentStatusBadge";
 import DoNotReadmitBadge from "@/components/residents/DoNotReadmitBadge";
+import ReactivateResidentDialog from "@/components/residents/ReactivateResidentDialog";
 import { getPlacementStatus } from "@/lib/placementStatus";
 import { useAuth } from "@/lib/AuthContext";
 import { canReactivateResident } from "@/lib/permissions";
@@ -35,6 +36,8 @@ export default function Residents() {
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(emptyResident);
   const [deleteId, setDeleteId] = useState(null);
+  // Resident whose reactivation wizard is open (null = closed).
+  const [reactivateResident, setReactivateResident] = useState(null);
   const [sortColumn, setSortColumn] = useState(null);
   const [sortDirection, setSortDirection] = useState("asc");
   // Category filter: "all" | "main" (care homes) | "bed_lease". Default "all".
@@ -384,7 +387,7 @@ export default function Residents() {
                             size="icon"
                             className="h-8 w-8 text-emerald-700"
                             title="Reactivate resident"
-                            onClick={() => navigate(`/reactivate/${r.id}`)}
+                            onClick={() => setReactivateResident(r)}
                           >
                             <RefreshCw className="w-3.5 h-3.5" />
                           </Button>
@@ -458,6 +461,19 @@ export default function Residents() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {reactivateResident && (
+        <ReactivateResidentDialog
+          open={!!reactivateResident}
+          onOpenChange={(v) => { if (!v) setReactivateResident(null); }}
+          resident={reactivateResident}
+          onReactivated={() => {
+            const id = reactivateResident.id;
+            setReactivateResident(null);
+            navigate(buildReturnTo(`/residents/${id}`));
+          }}
+        />
+      )}
 
       <AlertDialog open={!!deleteId} onOpenChange={() => setDeleteId(null)}>
         <AlertDialogContent>

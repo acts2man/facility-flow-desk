@@ -1,5 +1,5 @@
 import React from 'react';
-import { Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes } from 'react-router-dom';
 import PageNotFound from './lib/PageNotFound';
 import { useAuth } from '@/lib/AuthContext';
 import UserNotRegisteredError from '@/components/UserNotRegisteredError';
@@ -24,7 +24,6 @@ import PendingActivations from '@/pages/PendingActivations';
 import IntakeQueue from '@/pages/IntakeQueue';
 import LeadDetail from '@/pages/LeadDetail';
 import ActivationWizard from '@/pages/ActivationWizard';
-import ReactivationWizard from '@/pages/ReactivationWizard';
 import BackfillPlans from '@/pages/BackfillPlans';
 import BackfillPlanDetail from '@/pages/BackfillPlanDetail';
 import Revenue from '@/pages/Revenue';
@@ -361,7 +360,10 @@ export default function AuthenticatedRoutes() {
           element={<ResponsiveContainer mobileView={<MobileLeadDetail />} desktopView={<LeadDetail />} />}
         />
         <Route path="/activation/:residentId" element={<ActivationWizard />} />
-        <Route path="/reactivate/:residentId" element={<ReactivationWizard />} />
+        {/* /reactivate/:residentId retired — reactivation is now the
+            ReactivateResidentDialog wizard launched from the resident detail
+            page and the resident directory row action. */}
+        <Route path="/reactivate/:residentId" element={<Navigate to="/residents" replace />} />
         <Route path="/backfill/:id" element={<BackfillPlanDetail />} />
         <Route path="/revenue" element={<Revenue />} />
         <Route path="/staff" element={<Staff />} />
