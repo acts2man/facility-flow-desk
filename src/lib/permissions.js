@@ -695,15 +695,23 @@ export function canAccessPayroll(functionalRole) {
 /**
  * Who may work the /unavailability queue — acknowledging the days caregivers
  * tell us they can't work, or flagging a coverage conflict back to them.
- * Executive Director, Home Director, and Office Manager — plus the platform
- * super-roles (app_manager / admin) that carry full access everywhere.
+ * Executive Director, Home Director, Office Manager, and compliance_manager
+ * (relabeled "Team Lead") — plus the platform super-roles (app_manager / admin)
+ * that carry full access everywhere.
+ *
+ * Team Leads are the people who actually work this queue day to day, which is
+ * why they're here. This grants queue access ONLY — it says nothing about pay
+ * data, which Team Leads still may never see (canViewPayRates / canAccessPayroll
+ * deliberately exclude them, and that is unchanged).
  *
  * Nobody "approves" anything here: caregivers are 1099 contractors giving
  * notice, and the office acknowledges it and staffs around it.
  *
  * Reviewers are HOME-SCOPED (they see notices for their own homes) EXCEPT the
- * Executive Director, who sees every home. That home-scoping is applied by the
- * page from the reviewer's UserFacilityAccess rows, not by this predicate.
+ * Executive Director, who sees every home. Team Leads are home-scoped like Home
+ * Directors — see canReviewAllHomesUnavailability, which they are NOT in. That
+ * home-scoping is applied by the page from the reviewer's UserFacilityAccess
+ * rows, not by this predicate.
  *
  * @param {string|null|undefined} functionalRole
  * @param {string|null|undefined} platformRole  "admin" | "user"
@@ -713,6 +721,7 @@ export function canReviewUnavailability(functionalRole, platformRole) {
     functionalRole === "executive_director" ||
     functionalRole === "home_director" ||
     functionalRole === "office_manager" ||
+    functionalRole === "compliance_manager" ||
     functionalRole === "app_manager" ||
     platformRole === "admin"
   );
