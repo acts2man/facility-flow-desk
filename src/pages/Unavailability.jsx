@@ -13,9 +13,12 @@ import {
   STATUS_LABEL,
   EXPECTED_NOTICE_DAYS,
   formatNotice,
+  formatNoticeDate,
+  formatNoticeDates,
   reasonLabel,
   sortSubmitted,
 } from "@/lib/unavailability";
+import { notifyUnavailabilityDecision } from "@/lib/unavailabilityNotify";
 import PageHeader from "@/components/PageHeader";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -28,21 +31,17 @@ import {
 import { useToast } from "@/components/ui/use-toast";
 import {
   Calendar, Home, Clock, CheckCircle2, AlertTriangle, AlertCircle, ShieldAlert, Loader2, User,
+  MailWarning,
 } from "lucide-react";
 
 // ── Date/time formatting (UTC-safe for DATE columns; Pacific for timestamps) ─
-// starts_on / ends_on are DATE columns — format them in UTC so they never slip
-// a day. requested_at / decided_at are timestamptz — show them in Pacific.
-function fmtDate(iso) {
-  if (!iso) return "—";
-  const [y, m, d] = String(iso).split("-").map(Number);
-  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
-  return dt.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
-}
-function fmtRange(startsOn, endsOn) {
-  if (!endsOn || endsOn === startsOn) return fmtDate(startsOn);
-  return `${fmtDate(startsOn)} – ${fmtDate(endsOn)}`;
-}
+// starts_on / ends_on are DATE columns — formatNoticeDate / formatNoticeDates format them in
+// UTC so they never slip a day. Those two live in lib/unavailability.js rather
+// than here because the EMAIL the caregiver now gets back must name exactly the
+// dates this screen names. requested_at / decided_at are timestamptz — shown in
+// Pacific below.
+const fmtDate = (iso) => formatNoticeDate(iso) || "—";
+const fmtRange = (startsOn, endsOn) => (startsOn ? formatNoticeDates(startsOn, endsOn) : "—");
 function fmtWhen(ts) {
   if (!ts) return "—";
   const normalized = String(ts).endsWith("Z") || /[+-]\d\d:?\d\d$/.test(ts) ? ts : `${ts}Z`;
@@ -67,10 +66,23 @@ const STATUS_META = {
   [STATUS.CONFLICT]: { cls: "bg-red-100 text-red-800 border-red-200 dark:bg-red-950 dark:text-red-300", Icon: AlertTriangle },
 };
 
+// Reviewer-facing explanation of why a caregiver was not told, keyed by the
+// reason lib/unavailabilityNotify.js returns. Never shown to the caregiver.
+const NOT_TOLD_TEXT = {
+  no_email: "No email on file — they have NOT been told.",
+  email_bouncing: "Their email address is bouncing — they have NOT been told.",
+  send_failed: "The email did not send — they have NOT been told.",
+};
+
 // ── Decision dialog ─────────────────────────────────────────────────────────
 // Acknowledge = note optional (an acknowledgement needs no justification).
 // Flag a conflict = note REQUIRED — that note is what the office says back to
-// the caregiver about the coverage problem, and it is the only thing they get.
+// the caregiver about the coverage problem, and it is emailed to them verbatim.
+//
+// ORDER MATTERS: the decision is written first and the email goes out after it
+// has committed, so a Resend hiccup can never roll back a conflict. If the
+// caregiver cannot be emailed the decision still stands and the reviewer is told
+// to phone them — see notifyUnavailabilityDecision.
 function DecisionDialog({ row, mode, onClose, onDecided }) {
   const { user } = useAuth();
   const { toast } = useToast();
@@ -92,9 +104,34 @@ function DecisionDialog({ row, mode, onClose, onDecided }) {
       const args = { decidedBy: user?.id || null, note };
       if (flagging) await flagUnavailabilityConflict(row.id, args);
       else await acknowledgeUnavailability(row.id, args);
+
+      // The decision is COMMITTED at this point. Telling the caregiver happens
+      // strictly afterwards and strictly best-effort: notifyUnavailabilityDecision
+      // never throws, and even if it did, the try/catch here would report a
+      // decision that has already landed. A mail problem must never undo an
+      // acknowledgement or a conflict.
+      let sent = { emailed: false, reason: "send_failed", taskId: null };
+      try {
+        sent = await notifyUnavailabilityDecision({
+          row, kind: flagging ? "conflict" : "acknowledged", note, user,
+        });
+      } catch (e) {
+        console.warn("[Unavailability] notify failed (decision already saved)", e);
+      }
+
+      const who = row.staffName || "Caregiver";
+      const dates = fmtRange(row.starts_on, row.ends_on);
       toast({
-        title: flagging ? "Conflict flagged" : "Notice acknowledged",
-        description: `${row.staffName || "Caregiver"} · ${fmtRange(row.starts_on, row.ends_on)}`,
+        // A conflict the caregiver never received is the dangerous outcome this
+        // whole flow exists to prevent, so it is never a quiet success toast.
+        variant: sent.emailed ? undefined : "destructive",
+        title: sent.emailed
+          ? (flagging ? "Conflict flagged and sent" : "Notice acknowledged and sent")
+          : (flagging ? "Conflict flagged — CALL THEM" : "Acknowledged — caregiver not emailed"),
+        description: sent.emailed
+          ? `${who} · ${dates} — emailed from their home's own address.`
+          : `${who} · ${dates}. ${NOT_TOLD_TEXT[sent.reason] || "They could not be emailed."} ` +
+            `${sent.taskId ? "Follow-up task created (flagged NO EMAIL)." : "Create a follow-up yourself — the task could not be created."}`,
       });
       onDecided();
     } catch (e) {
@@ -126,8 +163,18 @@ function DecisionDialog({ row, mode, onClose, onDecided }) {
               : "Add an optional note for the caregiver…"}
           />
           {flagging
-            ? <p className="text-xs text-muted-foreground">This is what the caregiver sees back from the office.</p>
-            : <p className="text-xs text-muted-foreground">We'll staff around these dates.</p>}
+            ? <p className="text-xs text-muted-foreground">This is emailed to the caregiver verbatim, from their own home's address.</p>
+            : <p className="text-xs text-muted-foreground">We'll staff around these dates. They get an email either way.</p>}
+          {/* Said BEFORE the reviewer commits, because it changes what they have
+              to do next: an unreachable caregiver has to be phoned. */}
+          {!row.emailReachable && (
+            <p className="text-xs font-medium text-amber-700 dark:text-amber-400 flex items-start gap-1.5">
+              <MailWarning className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+              {row.emailBouncedAt
+                ? "Their email address is bouncing — this will not reach them. You'll need to call them, and we'll create a follow-up task."
+                : "No email on file — this will not reach them. You'll need to call them, and we'll create a follow-up task."}
+            </p>
+          )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
@@ -188,6 +235,17 @@ function NoticeCard({ row, canDecide, onAcknowledge, onFlag }) {
             <Badge variant="secondary" className="text-xs">{formatNotice(row.noticeDays)}</Badge>
           )}
           {row.reason && <Badge variant="outline" className="text-xs">{reasonLabel(row.reason)}</Badge>}
+          {/* Whether this caregiver will actually HEAR the decision. Shown
+              before the reviewer decides, not just after: on a conflict, a
+              caregiver who can't be emailed has to be phoned, and knowing that
+              up front is the difference between a covered and an uncovered
+              home. Mirrors the scheduling board's NO EMAIL rule. */}
+          {!row.emailReachable && (
+            <Badge variant="outline" className="text-xs bg-slate-100 text-slate-800 border-slate-300 dark:bg-slate-900 dark:text-slate-300 dark:border-slate-700 flex items-center gap-1">
+              <MailWarning className="w-3 h-3" />
+              {row.emailBouncedAt ? "EMAIL BOUNCING · call them" : "NO EMAIL · call them"}
+            </Badge>
+          )}
         </div>
 
         {row.note && <p className="text-sm text-muted-foreground mb-2 line-clamp-3">{row.note}</p>}

@@ -15,7 +15,9 @@
 //
 // The conflict note is not paperwork: it is what the office says back to the
 // caregiver about the coverage problem, so it is required at both layers (here
-// and in the dialog).
+// and in the dialog). It is now EMAILED to them verbatim — see
+// src/lib/unavailabilityNotify.js, which the page calls once a decision below
+// has already landed.
 //
 // Office-authored scheduler "mark off" rows default to 'approved' at the DB
 // level, so they already read as Acknowledged with no backfill.
@@ -51,12 +53,20 @@ export async function fetchUnavailabilityQueue(statuses) {
 async function enrich(rows) {
   const staffIds = Array.from(new Set(rows.map((r) => r.staff_id).filter(Boolean)));
   if (!staffIds.length) {
-    return rows.map((r) => decorateNotice({ ...r, staffName: null, homeId: null, homeName: null }));
+    return rows.map((r) => decorateNotice({
+      ...r, staffName: null, homeId: null, homeName: null,
+      contactEmail: '', emailBouncedAt: null, emailReachable: false,
+    }));
   }
 
+  // contact_email / email_bounced_at are carried so the queue can show the
+  // office, BEFORE they decide, that this caregiver cannot be emailed back —
+  // and so lib/unavailabilityNotify.js doesn't have to re-fetch the same row to
+  // find that out. Neither field affects what the queue shows or how a decision
+  // is made; they only answer "will they actually hear about this?".
   const { data: staff, error: sErr } = await supabase
     .from('staff')
-    .select('id,first_name,last_name,assigned_facility_id')
+    .select('id,first_name,last_name,assigned_facility_id,contact_email,email_bounced_at')
     .in('id', staffIds);
   if (sErr) throw sErr;
   const staffById = {};
@@ -75,11 +85,18 @@ async function enrich(rows) {
   return rows.map((r) => {
     const s = r.staff_id ? staffById[r.staff_id] : null;
     const fac = s?.assigned_facility_id ? facById[s.assigned_facility_id] : null;
+    const contactEmail = (s?.contact_email || '').trim();
+    const emailBouncedAt = s?.email_bounced_at || null;
     return decorateNotice({
       ...r,
       staffName: s ? `${s.first_name || ''} ${s.last_name || ''}`.trim() || null : null,
       homeId: s?.assigned_facility_id || null,
       homeName: fac ? `${fac.home_number ? `H${fac.home_number} ` : ''}${stripHash(fac.name)}`.trim() : null,
+      contactEmail,
+      emailBouncedAt,
+      // An address that Resend has hard-bounced is functionally identical to no
+      // address at all — the same test the scheduling board's NO EMAIL rule uses.
+      emailReachable: !!contactEmail && !emailBouncedAt,
     });
   });
 }
@@ -119,8 +136,13 @@ export async function acknowledgeUnavailability(id, { decidedBy, note }) {
 }
 
 // Flag a coverage conflict on a submitted notice. A note is REQUIRED: it is the
-// office's explanation of the coverage problem and the only thing the caregiver
-// gets back, so an empty one is rejected here as well as in the form.
+// office's explanation of the coverage problem, and it is reproduced verbatim in
+// the email the caregiver gets back, so an empty one is rejected here as well as
+// in the form.
+//
+// This function does NOT send that email. The page sends it AFTER this write
+// returns (notifyUnavailabilityDecision), so a mail failure can never roll back
+// a conflict — by then the compare-and-swap below has already committed.
 export async function flagUnavailabilityConflict(id, { decidedBy, note }) {
   const text = note?.trim();
   if (!text) {

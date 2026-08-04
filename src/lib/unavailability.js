@@ -177,6 +177,40 @@ export function formatNotice(days) {
   return `${days} days' notice`;
 }
 
+// ── Date label ──────────────────────────────────────────────────────────────
+// ONE formatter for the dates a notice covers, shared by the office queue and
+// by the emails the caregiver gets back (lib/unavailabilityNotify.js). They MUST
+// agree: a reviewer's toast saying "Aug 12 – Aug 14" and an email saying
+// something else about the same row is how a coverage conversation goes wrong.
+//
+// starts_on / ends_on are DATE columns, not timestamps. They are parsed and
+// formatted in UTC on purpose: a bare 'YYYY-MM-DD' fed to `new Date()` is UTC
+// midnight, which renders as the PREVIOUS day in Pacific. This is not the
+// CLAUDE.md rule-10 case (no "now" is involved) — there is no clock here, only a
+// calendar date that must print as itself.
+const DATE_FMT = { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' };
+
+/** 'YYYY-MM-DD' → "Aug 12, 2026". Returns '' for a missing/invalid date. */
+export function formatNoticeDate(iso) {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(String(iso))) return '';
+  const [y, m, d] = String(iso).split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-US', DATE_FMT);
+}
+
+/**
+ * The dates a notice covers, as one caregiver-readable label:
+ *   single day → "Aug 12, 2026"
+ *   range      → "Aug 12, 2026 – Aug 14, 2026"
+ */
+export function formatNoticeDates(startsOn, endsOn) {
+  const from = formatNoticeDate(startsOn);
+  if (!endsOn || endsOn === startsOn) return from || 'these dates';
+  const to = formatNoticeDate(endsOn);
+  if (!from) return to || 'these dates';
+  if (!to) return from;
+  return `${from} – ${to}`;
+}
+
 /**
  * Submitted-tab ordering: SHORT NOTICE first (soonest start first), then
  * everything else newest-first. The office needs to see the ones that put

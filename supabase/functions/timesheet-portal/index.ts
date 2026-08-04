@@ -1,5 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { renderReceiptEmail, docNounOf } from "../_shared/caregiverEmails.ts";
+import { renderUnavailabilityEmail } from "../_shared/unavailabilityEmails.ts";
 
 // ============================================================================
 // timesheet-portal — anonymous (verify_jwt=false), service-role edge function
@@ -115,6 +116,19 @@ const isYmd = (s: unknown) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.tes
 const todayLA = () =>
   new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit" })
     .format(new Date());
+// A YYYY-MM-DD calendar date as "Aug 12, 2026". Formatted in UTC on purpose:
+// these are DATE values, not instants, and `new Date("2026-08-12")` is UTC
+// midnight — rendering it in Pacific would print Aug 11. Mirrors
+// formatNoticeDate() in src/lib/unavailability.js so the office queue and the
+// caregiver's email name exactly the same days.
+const ymdLabel = (ymd: string) => {
+  const [y, m, d] = ymd.split("-").map(Number);
+  return new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" })
+    .format(new Date(Date.UTC(y, m - 1, d)));
+};
+const ymdRangeLabel = (from: string, to: string) =>
+  (!to || to === from) ? ymdLabel(from) : `${ymdLabel(from)} – ${ymdLabel(to)}`;
+
 // Whole days between two YYYY-MM-DD calendar dates (UTC math → no DST slips).
 const daysBetween = (fromYmd: string, toYmd: string) => {
   const [y1, m1, d1] = fromYmd.split("-").map(Number);
@@ -238,6 +252,45 @@ Deno.serve(async (req) => {
       submit_ip: ip,
     }).select("id").single();
     if (error) return json({ ok: false, error: "insert_failed", detail: error.message }, 500);
+
+    // ── CONFIRMATION EMAIL — best-effort, AFTER the row is saved ─────────────
+    // The notice is already in the queue by this point. This block only tells
+    // the caregiver it arrived, so nothing in it may affect the submission: it
+    // runs after the insert, everything is inside a try/catch, and a Resend
+    // failure falls straight through to the same success response the caregiver
+    // would have got anyway. A caregiver must never be told their notice failed
+    // because an email did.
+    //
+    // Gated exactly like the timecard receipt above: a known-bouncing address
+    // gets nothing, because mail to it does not arrive. When the caregiver has
+    // no usable address the office is the one who finds out — the /unavailability
+    // queue flags the row NO EMAIL so a reviewer knows to phone them.
+    //
+    // The email is sent as the caregiver's OWN LLC (llc_sender resolved from the
+    // link's llc_id, loaded at the top of this function). The parent company
+    // never appears.
+    if (RESEND_KEY && staff.contact_email && !staff.email_bounced_at && sender?.from_address) {
+      try {
+        const { subject, html, text } = renderUnavailabilityEmail("confirmation", {
+          sender,
+          first: staff.first_name,
+          datesLabel: ymdRangeLabel(startsOn, endsOn),
+          shortNotice,
+          replyTo: sender.reply_to || sender.from_address,
+        });
+        await fetch("https://api.resend.com/emails", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${RESEND_KEY}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            from: `${sender.display_name ?? ""} <${sender.from_address}>`,
+            to: [staff.contact_email],
+            reply_to: sender.reply_to || sender.from_address,
+            subject, html, text,
+          }),
+        });
+      } catch (_) { /* never blocks the submission */ }
+    }
+
     return json({
       ok: true,
       notice_id: created.id,

@@ -138,6 +138,49 @@ describe("notice period is measured and reported, NEVER enforced", () => {
   });
 });
 
+describe("the caregiver is told their notice arrived — without that ever risking it", () => {
+  it("sends the confirmation through the shared renderer, as the LLC's own identity", () => {
+    expect(portalCode).toContain(
+      'import { renderUnavailabilityEmail } from "../_shared/unavailabilityEmails.ts"',
+    );
+    expect(submitHandler).toContain('renderUnavailabilityEmail("confirmation"');
+    // Same LLC identity the receipt email uses — never a shared/parent address.
+    expect(submitHandler).toContain("sender.from_address");
+    expect(submitHandler).not.toContain("sacseniorcarecrm");
+  });
+
+  it("passes the short-notice fact through, so the caregiver hears it too", () => {
+    expect(submitHandler).toMatch(/renderUnavailabilityEmail\("confirmation", \{[\s\S]*?shortNotice,/);
+  });
+
+  it("names the dates in UTC — a DATE column must not print as the day before", () => {
+    expect(portalCode).toContain('const ymdLabel = (ymd: string)');
+    expect(portalCode).toMatch(/ymdLabel[\s\S]{0,200}timeZone: "UTC"/);
+    expect(submitHandler).toContain("datesLabel: ymdRangeLabel(startsOn, endsOn)");
+  });
+
+  it("is gated on a deliverable address, exactly like the timecard receipt", () => {
+    expect(submitHandler).toContain(
+      "if (RESEND_KEY && staff.contact_email && !staff.email_bounced_at && sender?.from_address)",
+    );
+  });
+
+  it("CANNOT fail the submission: it runs after the insert, inside a try/catch", () => {
+    const insertAt = submitHandler.indexOf('.from("time_off").insert(');
+    const mailAt = submitHandler.indexOf("renderUnavailabilityEmail");
+    expect(insertAt).toBeGreaterThan(-1);
+    expect(mailAt).toBeGreaterThan(insertAt);
+
+    // Everything from the gate to the success response is one try/catch, and
+    // that block contains no `return` — a mail problem cannot change what the
+    // caregiver is told about their own submission.
+    const block = submitHandler.slice(submitHandler.indexOf("if (RESEND_KEY"), submitHandler.indexOf("return json({\n      ok: true,"));
+    expect(block).toContain("try {");
+    expect(block).toContain("} catch (_) {");
+    expect(block).not.toMatch(/\breturn\b/);
+  });
+});
+
 describe("vocabulary — no employment wording reaches a caregiver", () => {
   const BANNED = ["time off", "time-off", "pto", "vacation", "sick leave", "leave request"];
 
