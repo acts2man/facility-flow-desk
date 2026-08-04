@@ -2,7 +2,9 @@ import React, { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
 import { useToast } from "@/components/ui/use-toast";
-import PayrollAccessGuard from "@/components/PayrollAccessGuard";
+import TimecardApprovalGuard from "@/components/TimecardApprovalGuard";
+import { scopeRowsToHomes } from "@/lib/timecardApprovalAccess";
+import { useTimecardApprovalScope } from "@/lib/useTimecardApprovalScope";
 import PageHeader from "@/components/PageHeader";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -30,10 +32,27 @@ export default function TimecardApproval() {
   const { toast } = useToast();
   const qc = useQueryClient();
 
-  const { data: rows = [], isLoading } = useQuery({
-    queryKey: ["timecard_approval_pending"],
-    queryFn: api.loadPendingApprovals,
+  // Who may act here, and over which homes. A Home Director / Team Lead is
+  // scoped to their own homes and sees NO pay figure anywhere on this page; the
+  // Executive Director / Office Manager / App Manager tier is unchanged.
+  const { isReady, canSeePay, seesAllHomes, allowedFacilityIds } = useTimecardApprovalScope();
+
+  // The home set is part of the cache key — a scoped viewer must never read a
+  // wider viewer's cached queue out of the query cache.
+  const homeKey = allowedFacilityIds === null ? "all" : [...allowedFacilityIds].sort().join(",");
+
+  const { data: fetchedRows = [], isLoading: isFetching } = useQuery({
+    queryKey: ["timecard_approval_pending", homeKey],
+    queryFn: () => api.loadPendingApprovals({ facilityIds: allowedFacilityIds }),
+    enabled: isReady,
   });
+  // Second pass over the already-scoped fetch: a row we cannot attribute to one
+  // of this reviewer's homes never renders, whatever the query returned.
+  const rows = useMemo(
+    () => scopeRowsToHomes(fetchedRows, allowedFacilityIds),
+    [fetchedRows, allowedFacilityIds],
+  );
+  const isLoading = !isReady || isFetching;
   const refetch = () => qc.invalidateQueries({ queryKey: ["timecard_approval_pending"] });
 
   const [busyId, setBusyId] = useState(null);
@@ -106,10 +125,12 @@ export default function TimecardApproval() {
   };
 
   return (
-    <PayrollAccessGuard requireAction="write">
+    <TimecardApprovalGuard>
       <PageHeader
         title="Timecard Approval"
-        description="Review and approve caregiver timecards across every open pay period"
+        description={seesAllHomes
+          ? "Review and approve caregiver timecards across every open pay period"
+          : "Review and approve timecards for your homes, across every open pay period"}
       >
         <Badge variant="outline" className="gap-2">
           <Clock className="w-3 h-3" />
@@ -143,7 +164,9 @@ export default function TimecardApproval() {
         <div className="flex flex-col items-center justify-center h-64">
           <CheckCircle className="w-12 h-12 text-green-500 mb-3" />
           <p className="text-lg font-semibold text-foreground">All Caught Up!</p>
-          <p className="text-sm text-muted-foreground">No timecards pending approval in any open pay period.</p>
+          <p className="text-sm text-muted-foreground">
+            No timecards pending approval{seesAllHomes ? "" : " at your homes"} in any open pay period.
+          </p>
         </div>
       ) : (
         <div className="space-y-4">
@@ -257,15 +280,19 @@ export default function TimecardApproval() {
                         <PenLine className="w-4 h-4 mr-1" />Edit
                       </Button>
                       {/* Bonus / deduction against this caregiver's NET payout.
-                          The page already sits behind PayrollAccessGuard, so
-                          everyone who can see it holds canViewPayRates. */}
-                      <Button
-                        size="sm" variant="outline" onClick={() => setAdjRow(row)}
-                        title="Add a bonus or deduction to this caregiver's payout"
-                        aria-label={`Add a payroll adjustment for ${row.caregiverName}`}
-                      >
-                        <Wallet className="w-4 h-4 mr-1" />Adjustment
-                      </Button>
+                          The ONLY money-bearing control on this page — it opens a
+                          dialog of dollar amounts — so it is gated on
+                          canViewPayRates, NOT on "can reach this page". A Home
+                          Director / Team Lead approves and rejects without it. */}
+                      {canSeePay && (
+                        <Button
+                          size="sm" variant="outline" onClick={() => setAdjRow(row)}
+                          title="Add a bonus or deduction to this caregiver's payout"
+                          aria-label={`Add a payroll adjustment for ${row.caregiverName}`}
+                        >
+                          <Wallet className="w-4 h-4 mr-1" />Adjustment
+                        </Button>
+                      )}
                       <Button size="sm" variant="outline" onClick={() => downloadDaily(row)} disabled={dlDaily.has(tc.id)} title="Download the signed daily timecard PDF">
                         {dlDaily.has(tc.id) ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <FileDown className="w-4 h-4 mr-1" />}
                         PDF
@@ -290,7 +317,7 @@ export default function TimecardApproval() {
         dlDaily={dlDaily}
       />
       {editRow && <TimecardDetailModal row={editRow} onClose={() => setEditRow(null)} onSaved={() => { setEditRow(null); refetch(); }} />}
-      {adjRow && (
+      {canSeePay && adjRow && (
         <PayrollAdjustmentDialog
           row={adjRow}
           onClose={() => setAdjRow(null)}
@@ -308,6 +335,6 @@ export default function TimecardApproval() {
         onClose={() => { if (!rejecting) setRejectRow(null); }}
         onConfirm={submitReject}
       />
-    </PayrollAccessGuard>
+    </TimecardApprovalGuard>
   );
 }

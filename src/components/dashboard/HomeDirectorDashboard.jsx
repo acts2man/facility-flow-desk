@@ -174,7 +174,10 @@ export default function HomeDirectorDashboard({ user }) {
         {[
           { label: "Occupancy View",         to: "/occupancy",            icon: Bed },
           { label: "Resident Directory",     to: "/residents",            icon: Users },
-          { label: "Attendance Exceptions",  to: "/attendance-exceptions",icon: AlertTriangle },
+          // /attendance-exceptions is a payroll-tier report this role cannot open
+          // (dead link, reported in PR #606). /attendance-alerts is the
+          // home-scoped attendance surface this seat actually has access to.
+          { label: "Attendance Alerts",      to: "/attendance-alerts",    icon: AlertTriangle },
           { label: "Compliance Reports",     to: "/compliance-reports",   icon: ShieldCheck },
           { label: "Report Center",          to: "/reports",              icon: BarChart2 },
           { label: "Transfers",              to: "/transfers",            icon: Building2 },

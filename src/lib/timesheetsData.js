@@ -632,9 +632,21 @@ export function noteFlags(tc) {
 // tagged with the pay period its work_date falls in (period + periodKind), and
 // carries note flags. Sort order: overdue stragglers from a PREVIOUS (closed)
 // period weigh highest, then note/sleep-flagged cards, then newest work_date.
-export async function loadPendingApprovals() {
+//
+// `facilityIds` scopes the queue to a home-scoped reviewer's own homes (Home
+// Director / Team Lead — see lib/timecardApprovalAccess.js). It is applied to the
+// QUERY, so another home's card never reaches the browser at all; pass null (the
+// default) for the all-homes tier. An EMPTY array means "no homes assigned" and
+// short-circuits to no rows — never to every row.
+export async function loadPendingApprovals({ facilityIds = null } = {}) {
+  const scoped = Array.isArray(facilityIds);
+  if (scoped && facilityIds.length === 0) return [];
+
+  const timecardQuery = { status: { $in: PENDING_APPROVAL_STATUSES } };
+  if (scoped) timecardQuery.facility_id = { $in: facilityIds };
+
   const [timecards, facilities, staff, llcSenders, payPeriods] = await Promise.all([
-    base44.entities.Timecard.filter({ status: { $in: PENDING_APPROVAL_STATUSES } }, '-work_date', 5000),
+    base44.entities.Timecard.filter(timecardQuery, '-work_date', 5000),
     base44.entities.Facility.list('display_name', 2000),
     base44.entities.Staff.list('first_name', 3000),
     base44.entities.LlcSender.list('llc_id', 500),
@@ -663,8 +675,10 @@ export async function loadPendingApprovals() {
   if (dates.length) {
     const minDate = dates.reduce((a, b) => (a < b ? a : b), dates[0]);
     const maxDate = dates.reduce((a, b) => (a > b ? a : b), dates[0]);
+    const assignmentQuery = { service_date: { $gte: minDate, $lte: maxDate } };
+    if (scoped) assignmentQuery.facility_id = { $in: facilityIds };
     const assignments = await base44.entities.ScheduleAssignment.filter(
-      { service_date: { $gte: minDate, $lte: maxDate } }, 'service_date', 5000,
+      assignmentQuery, 'service_date', 5000,
     ) || [];
     assignments.forEach(a => {
       const k = `${a.staff_id}|${a.facility_id}|${a.service_date}`;

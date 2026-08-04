@@ -166,9 +166,11 @@ export const ROLE_NAV_ACCESS = {
   // (AuthContext LEGACY_ROLE_ALIASES), so the effective role that reaches
   // canAccess is always home_director. This entry is a defensive fallback for
   // any un-normalized value; kept in sync with home_director below.
-  care_home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health"],
+  care_home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval"],
 
-  home_admin: ["/"],
+  // /attendance-alerts is the home-scoped attendance surface for this seat (the
+  // Home Admin dashboard links to it). It is operational, never pay data.
+  home_admin: ["/", "/attendance-alerts"],
   // Home Directors manage their own staff's training. Training is a Workforce
   // page (compliance/training hours), gated by the standard route ACL — NOT
   // pay data (canViewPayRates is unchanged; no payroll access granted).
@@ -177,7 +179,13 @@ export const ROLE_NAV_ACCESS = {
   // operational (not pay) data, so it is intentionally NOT payroll-gated.
   // /staff-data-health surfaces contact/pay-SETUP completeness (Set/MISSING
   // only — never a pay amount, so it is safe for this non-pay-rate role).
-  home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health"],
+  // /timecard-approval is the pending-timecard queue, SCOPED to this seat's own
+  // homes and stripped of every pay figure — approving a card asks "did this
+  // person work this shift?", which is exactly this seat's knowledge, and needs
+  // no rate. See lib/timecardApprovalAccess.js. canViewPayRates is UNCHANGED:
+  // home_director still cannot reach /payroll-dashboard, /payout-preview,
+  // /contractor-disbursement-export or /contractors (PAYROLL_PATHS below).
+  home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval"],
 
   // Full access — null means unrestricted
   executive_director: null,

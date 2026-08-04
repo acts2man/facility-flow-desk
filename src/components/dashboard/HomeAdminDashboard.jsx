@@ -117,7 +117,10 @@ export default function HomeAdminDashboard({ user }) {
         {[
           { label: "Resident Roster",      to: "/roster",               icon: CheckCircle },
           { label: "Timecard Approval",    to: "/timecard-approval",    icon: Clock },
-          { label: "Attendance Exceptions",to: "/attendance-exceptions",icon: AlertTriangle },
+          // /attendance-exceptions is a payroll-tier report this role cannot open
+          // (dead link, reported in PR #606). /attendance-alerts is the
+          // home-scoped attendance surface this seat actually has access to.
+          { label: "Attendance Alerts",    to: "/attendance-alerts",    icon: AlertTriangle },
           { label: "Staff Directory",      to: "/staff",                icon: UserCog },
           { label: "Documents",            to: "/documents",            icon: FileText },
           { label: "Scheduling",           to: "/scheduling",           icon: Clock },
