@@ -73,12 +73,20 @@ export function seesAllHomesTimecards(functionalRole) {
 }
 
 /**
- * True when the viewer may see ANY monetary figure on this page (the payroll
- * adjustment dialog, which is a dollar amount against a named worker).
+ * True when the viewer may see a RATE, a GROSS or a NET on this page.
  *
  * A thin, intentional alias of canViewPayRates so the call site reads as a
  * pay-visibility decision rather than a role list — the predicate itself stays
  * the single source of truth in permissions.js.
+ *
+ * NOTE this no longer gates the payroll adjustment dialog. An adjustment AMOUNT
+ * is an expense against a worker (a Lyft ride, a TB test), not a wage, and is
+ * governed by canCreatePayrollAdjustment — a deliberately WIDER tier that
+ * includes the home-scoped floor management who incur those expenses. Nothing
+ * on this page currently renders a rate/gross/net, so this predicate has no live
+ * call site; it is kept as the named home for the concept, so that anything
+ * money-bearing added here is gated on pay visibility rather than on "can reach
+ * this page".
  */
 export function canSeeTimecardPay(functionalRole) {
   return canViewPayRates(functionalRole);

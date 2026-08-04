@@ -23,6 +23,21 @@
 // Process-wide flag. false = do NOT expose pay rates (the safe default).
 let _canViewPayRates = false;
 
+// SECOND, SEPARATE flag: may the viewer receive an adjustment AMOUNT?
+//
+// An adjustment amount is an EXPENSE against a named worker (a Lyft ride, a TB
+// test), not a wage — see canCreatePayrollAdjustment in permissions.js. The
+// roles that record those expenses (home_director / compliance_manager) must be
+// able to read the outstanding ones, or the duplicate guard in
+// PayrollAdjustmentDialog renders every existing adjustment as $0.00 and quietly
+// stops being a guard at all.
+//
+// It is a distinct flag rather than a widening of _canViewPayRates so that
+// nothing else in PAY_RATE_STRIP_COLUMNS moves with it: rates, gross, net and
+// the batch totals stay keyed to the pay-rate flag alone. Same fail-CLOSED
+// default (false = strip).
+let _canViewAdjustmentAmounts = false;
+
 /** Set by AuthContext whenever the effective functional role changes. */
 export function setPayRateVisibility(canView) {
   _canViewPayRates = !!canView;
@@ -31,6 +46,16 @@ export function setPayRateVisibility(canView) {
 /** True when the current viewer may receive pay-rate / payout columns. */
 export function getPayRateVisibility() {
   return _canViewPayRates;
+}
+
+/** Set by AuthContext alongside setPayRateVisibility. */
+export function setAdjustmentAmountVisibility(canView) {
+  _canViewAdjustmentAmounts = !!canView;
+}
+
+/** True when the current viewer may receive staff_payroll_adjustment.amount. */
+export function getAdjustmentAmountVisibility() {
+  return _canViewAdjustmentAmounts;
 }
 
 // Columns removed from each table's rows on read when the viewer lacks the
@@ -69,6 +94,11 @@ export const PAY_RATE_STRIP_COLUMNS = {
   // A payroll adjustment IS a dollar amount against a named worker. Everything
   // that reveals the figure is stripped; the row itself (who/when/which LLC)
   // stays readable so non-payroll screens can still tell one exists.
+  //
+  // NOTE this entry is the ONE table gated on _canViewAdjustmentAmounts rather
+  // than on _canViewPayRates — see columnsToStrip below. An adjustment amount is
+  // an expense, not a wage, so the roles that record expenses can read it while
+  // remaining fully stripped of rates, gross, net and batch totals.
   staff_payroll_adjustment: ["amount"],
 };
 
@@ -78,8 +108,12 @@ export const PAY_RATE_STRIP_COLUMNS = {
 // Every table that queue fetches was checked against this strip list:
 //
 //   staff                   → pay_rate & friends STRIPPED above. ✔
-//   staff_payroll_adjustment→ amount STRIPPED above; the dialog that reads it is
-//                             additionally hidden unless canViewPayRates. ✔
+//   staff_payroll_adjustment→ amount readable ONLY to canCreatePayrollAdjustment
+//                             (permissions.js), which is the pay-rate tier PLUS
+//                             home_director / compliance_manager — the seats that
+//                             record the expense. Stripped for everyone else.
+//                             The dialog that reads it is gated on the same
+//                             predicate, and home-scoped per row. ✔
 //   timecard                → carries NO monetary column. pay_days / double_shift
 //                             are a rate MULTIPLIER and a boolean, never a
 //                             dollar figure (this is why canApproveDoubleShift
@@ -102,9 +136,8 @@ export const PAY_RATE_STRIP_COLUMNS = {
  * common path allocates nothing).
  */
 export function stripPayFields(table, row) {
-  if (_canViewPayRates) return row;
-  const cols = PAY_RATE_STRIP_COLUMNS[table];
-  if (!cols || !row || typeof row !== "object") return row;
+  const cols = columnsToStrip(table);
+  if (!cols.length || !row || typeof row !== "object") return row;
   let out = row;
   for (const c of cols) {
     if (c in out) {
@@ -117,6 +150,27 @@ export function stripPayFields(table, row) {
 
 /** Array form of stripPayFields. */
 export function stripPayList(table, rows) {
-  if (_canViewPayRates || !PAY_RATE_STRIP_COLUMNS[table]) return rows || [];
+  if (!columnsToStrip(table).length) return rows || [];
   return (rows || []).map((r) => stripPayFields(table, r));
 }
+
+/**
+ * The columns to remove from `table` for the CURRENT viewer — the one place the
+ * two flags are combined.
+ *
+ * staff_payroll_adjustment.amount answers to its own flag
+ * (_canViewAdjustmentAmounts) because an adjustment amount is an expense, not a
+ * wage; every other table answers to _canViewPayRates alone. A viewer who holds
+ * neither flag is stripped exactly as before this split.
+ */
+function columnsToStrip(table) {
+  if (table === ADJUSTMENT_TABLE) {
+    return _canViewPayRates || _canViewAdjustmentAmounts ? EMPTY : ADJUSTMENT_COLUMNS;
+  }
+  if (_canViewPayRates) return EMPTY;
+  return PAY_RATE_STRIP_COLUMNS[table] || EMPTY;
+}
+
+const EMPTY = Object.freeze([]);
+const ADJUSTMENT_TABLE = "staff_payroll_adjustment";
+const ADJUSTMENT_COLUMNS = PAY_RATE_STRIP_COLUMNS[ADJUSTMENT_TABLE];

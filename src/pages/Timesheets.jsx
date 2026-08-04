@@ -28,7 +28,8 @@ import {
   StatusBadge, CHIP_TONE, ATTENTION_FLAGS, attentionFlagsFor, attentionSeverity,
   nameToneClass, AttentionChips, fmtDuration, TimesheetDrawer,
 } from '@/components/timesheets/timesheetView';
-import { canApproveDoubleShift, canViewPayRates } from '@/lib/permissions';
+import { canApproveDoubleShift } from '@/lib/permissions';
+import { useAdjustmentScope } from '@/lib/useAdjustmentScope';
 import DoubleShiftBadge from '@/components/workforce/DoubleShiftBadge';
 import PayrollAdjustmentDialog from '@/components/workforce/PayrollAdjustmentDialog';
 
@@ -722,10 +723,17 @@ export default function Timesheets() {
   const qc = useQueryClient();
   // Only management may approve a double shift; caregivers / Team Leads never see it.
   const canDoubleShift = canApproveDoubleShift(functionalRole);
-  // Payroll adjustments are money. Unlike Timecard Approval, THIS page is not
-  // behind PayrollAccessGuard, so the action must be gated explicitly — the
-  // same pay-rate tier that is allowed to see a payout amount at all.
-  const canAdjustPay = canViewPayRates(functionalRole);
+  // Payroll adjustments are money, but an adjustment amount is an EXPENSE, not a
+  // wage — so the gate is canCreatePayrollAdjustment, which is WIDER than
+  // canViewPayRates and includes the Home Director / Team Lead who actually knows
+  // SSC paid for the Lyft ride. This page is not behind PayrollAccessGuard, so
+  // the action is gated explicitly.
+  //
+  // CRITICALLY, unlike /timecard-approval, this page does NO auth-based home
+  // scoping — its home dropdown is a user-chosen FILTER, so every home's rows
+  // render. canAdjustRow therefore carries the whole home-scope rule here: a
+  // scoped viewer gets the action only on caregivers at their own homes.
+  const { canAdjustRow } = useAdjustmentScope();
 
   const todayISO = useMemo(() => new Date().toLocaleDateString('en-CA', { timeZone: api.LA_TZ }), []);
   const { data: periods = [], isLoading: loadingPeriods } = useQuery({ queryKey: ['pay_periods'], queryFn: api.getPayPeriods });
@@ -1171,7 +1179,7 @@ export default function Timesheets() {
             onDownloadDaily={downloadDaily} dlDaily={dlDaily}
             onDownloadPeriod={downloadPeriod} dlPeriod={dlPeriod}
             canDoubleShift={canDoubleShift} onDoubleShift={setDsRow}
-            canAdjustPay={canAdjustPay} onAdjust={setAdjRow}
+            canAdjustRow={canAdjustRow} onAdjust={setAdjRow}
           />
         </TabsContent>
 
@@ -1206,7 +1214,7 @@ export default function Timesheets() {
                 <EmptyState text="No rows match the selected flags." />
               ) : (
                 <div className="space-y-2">
-                  {attentionShown.map(r => <AttentionCard key={r.assignmentId} row={r} onApprove={id => doStatus(id, 'approved')} onReject={openRejectFor} onOpenPreview={setPreviewRow} onEdit={setEditRow} onDownloadDaily={downloadDaily} dlDaily={dlDaily} canDoubleShift={canDoubleShift} onDoubleShift={setDsRow} canAdjustPay={canAdjustPay} onAdjust={setAdjRow} />)}
+                  {attentionShown.map(r => <AttentionCard key={r.assignmentId} row={r} onApprove={id => doStatus(id, 'approved')} onReject={openRejectFor} onOpenPreview={setPreviewRow} onEdit={setEditRow} onDownloadDaily={downloadDaily} dlDaily={dlDaily} canDoubleShift={canDoubleShift} onDoubleShift={setDsRow} canAdjustRow={canAdjustRow} onAdjust={setAdjRow} />)}
                 </div>
               )}
             </>
@@ -1271,7 +1279,7 @@ export default function Timesheets() {
       {enterRow && <EnterModal row={enterRow} onClose={() => setEnterRow(null)} onSaved={() => { setEnterRow(null); refetch(); }} />}
       {editRow && <TimecardDetailModal row={editRow} onClose={() => setEditRow(null)} onSaved={() => { setEditRow(null); refetch(); }} />}
       {dsRow && <DoubleShiftDialog row={dsRow} period={period} onClose={() => setDsRow(null)} onSaved={() => { setDsRow(null); refetch(); }} />}
-      {adjRow && (
+      {adjRow && canAdjustRow(adjRow) && (
         <PayrollAdjustmentDialog
           row={adjRow}
           onClose={() => setAdjRow(null)}
@@ -1322,7 +1330,7 @@ function SortHead({ label, sortKey, sort, onSort, className }) {
   );
 }
 
-function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggleAll, selectableRows, sort, onSort, recapByKey = {}, onApprove, onReject, onOpenPreview, onEnter, onEdit, onDownloadDaily, dlDaily, onDownloadPeriod, dlPeriod, canDoubleShift, onDoubleShift, canAdjustPay, onAdjust }) {
+function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggleAll, selectableRows, sort, onSort, recapByKey = {}, onApprove, onReject, onOpenPreview, onEnter, onEdit, onDownloadDaily, dlDaily, onDownloadPeriod, dlPeriod, canDoubleShift, onDoubleShift, canAdjustRow, onAdjust }) {
   if (isLoading) return <div className="text-center text-sm text-muted-foreground py-12">Loading timesheets…</div>;
   if (!rows.length) return <EmptyState text="No shifts match the current filters." />;
   const hasSelectable = selectableRows.length > 0;
@@ -1422,11 +1430,12 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
                       <Layers className="w-4 h-4" />
                     </Button>
                   )}
-                  {/* Payroll adjustment — pay-rate tier only (canAdjustPay).
+                  {/* Payroll adjustment — canCreatePayrollAdjustment, home-scoped
+                      per row (canAdjustRow, which also requires r.staffId).
                       Keyed off the caregiver, not the timecard: a bonus or a
                       deduction is period-level, so it is offered even on a row
                       with no card yet. */}
-                  {canAdjustPay && r.staffId && (
+                  {canAdjustRow(r) && (
                     <Button
                       size="sm" variant="ghost"
                       onClick={() => onAdjust(r)}
@@ -1457,7 +1466,7 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
   );
 }
 
-function AttentionCard({ row, onApprove, onReject, onOpenPreview, onEdit, onDownloadDaily, dlDaily, canDoubleShift, onDoubleShift, canAdjustPay, onAdjust }) {
+function AttentionCard({ row, onApprove, onReject, onOpenPreview, onEdit, onDownloadDaily, dlDaily, canDoubleShift, onDoubleShift, canAdjustRow, onAdjust }) {
   const a = row.attention;
   const tc = row.tc || {};
   const tcId = row.tc && (row.statusKey === 'submitted' || row.statusKey === 'admin_manual') ? row.tc.id : null;
@@ -1492,7 +1501,7 @@ function AttentionCard({ row, onApprove, onReject, onOpenPreview, onEdit, onDown
                 <Layers className="w-4 h-4" />
               </Button>
             )}
-            {canAdjustPay && row.staffId && (
+            {canAdjustRow(row) && (
               <Button
                 size="sm" variant="ghost"
                 onClick={() => onAdjust(row)}

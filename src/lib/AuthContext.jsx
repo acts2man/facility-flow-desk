@@ -5,8 +5,8 @@ import { supabase } from '@/lib/supabaseClient';
 // Imported from permissions.js (NOT facilityAccess.js) on purpose:
 // facilityAccess.js imports useAuth from this module, so importing from it here
 // would create a circular dependency. permissions.js has no such back-edge.
-import { FACILITY_SCOPED_ROLES, canViewPayRates } from '@/lib/permissions';
-import { setPayRateVisibility } from '@/lib/payRateVisibility';
+import { FACILITY_SCOPED_ROLES, canViewPayRates, canCreatePayrollAdjustment } from '@/lib/permissions';
+import { setPayRateVisibility, setAdjustmentAmountVisibility } from '@/lib/payRateVisibility';
 
 const AuthContext = createContext();
 
@@ -470,6 +470,11 @@ export const AuthProvider = ({ children }) => {
   // pay_rate to an authorized page's first query, or (worse) leave the fail-closed
   // default in place. The call is idempotent and derived purely from the role.
   setPayRateVisibility(canViewPayRates(effectiveFunctionalRole));
+  // Adjustment AMOUNTS ride a separate flag: an expense against a worker is not
+  // a wage, so the seats that record expenses (Home Director / Team Lead) read
+  // them while staying fully stripped of rates, gross, net and batch totals.
+  // Set here, synchronously, for exactly the reasons above.
+  setAdjustmentAmountVisibility(canCreatePayrollAdjustment(effectiveFunctionalRole));
 
   // True only after the auth bootstrap finished SUCCESSFULLY (role + facility
   // access actually fetched, not silently defaulted on error). Dependent
