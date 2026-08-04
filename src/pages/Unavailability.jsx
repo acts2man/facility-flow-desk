@@ -352,7 +352,7 @@ export default function Unavailability() {
         <div className="flex flex-col items-center justify-center h-64 text-muted-foreground">
           <ShieldAlert className="w-12 h-12 mb-3 opacity-40" />
           <p className="text-lg font-semibold text-foreground">No access to this queue</p>
-          <p className="text-sm">Only Executive Directors, Home Directors, and Office Managers can review unavailability.</p>
+          <p className="text-sm">Only Executive Directors, Home Directors, Office Managers, and Team Leads can review unavailability.</p>
           <p className="text-sm mt-1">Caregivers mark days unavailable from their own daily link.</p>
         </div>
       </>
