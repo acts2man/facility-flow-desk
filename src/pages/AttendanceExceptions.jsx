@@ -1,6 +1,6 @@
 import React, { useMemo, useState, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, Download, AlertTriangle, Clock, UserX, PhoneOff, Info } from "lucide-react";
+import { ChevronRight, Download, AlertTriangle, Clock, UserX, PhoneOff, Info, FileClock } from "lucide-react";
 import PayrollAccessGuard from "@/components/PayrollAccessGuard";
 import PageHeader from "@/components/PageHeader";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -23,15 +23,22 @@ import {
 } from "@/lib/attendanceExceptionsData";
 import { exportCSV } from "@/lib/reportExporters";
 
-// Per-category visual treatment. NCNS is the loud one.
+// Per-category visual treatment. NCNS is the loud one — and it is now the ONLY
+// loud one, because it is now the only category that actually asserts a no-show.
+// NO_TIMESHEET is deliberately styled as neutral admin work (slate, document
+// icon): it is a missing document, not a missing person, and must not read as an
+// accusation at a glance.
 const CAT_STYLE = {
   NCNS: { badge: "bg-red-600 text-white", card: "border-red-300 bg-red-50", text: "text-red-700", icon: PhoneOff },
   ABSENT: { badge: "bg-amber-100 text-amber-800", card: "border-amber-200", text: "text-amber-700", icon: UserX },
   LATE: { badge: "bg-yellow-100 text-yellow-800", card: "border-yellow-200", text: "text-yellow-700", icon: Clock },
   NO_RESPONSE: { badge: "bg-slate-200 text-slate-700", card: "border-slate-200", text: "text-slate-600", icon: AlertTriangle },
+  NO_TIMESHEET: { badge: "bg-slate-100 text-slate-700", card: "border-slate-200", text: "text-slate-600", icon: FileClock },
 };
 
-// A short human detail per exception row.
+// A short human detail per exception row. `ex.docNoun` is the LLC's own name for
+// the document ("Activity Log", "Time Log", …) — caregivers here are 1099
+// contractors and several LLCs never use the word "timesheet".
 function detailFor(ex) {
   if (ex.category === "LATE") {
     const arr = ex.expected_arrival ? `Expected ${formatTimeStr(ex.expected_arrival)}` : "Expected arrival not given";
@@ -40,9 +47,19 @@ function detailFor(ex) {
   }
   if (ex.category === "ABSENT") return ex.absence_reason || "No reason given";
   if (ex.category === "NCNS") {
-    return ex.exception_type === "no_call_no_show"
-      ? "Office-flagged no-call-no-show"
-      : "Shift ended with no response and no timecard";
+    // Only ever reached for a RECORDED no-show, so the detail can name its source.
+    return ex.exception_reason?.trim()
+      || (ex.exception_type === "no_call_no_show"
+        ? "Office-flagged no-call-no-show"
+        : "Recorded no-show");
+  }
+  if (ex.category === "NO_TIMESHEET") {
+    const noun = ex.docNoun || "Timesheet";
+    // The confirmed ack is worth surfacing: it is positive evidence that this row
+    // is paperwork, not attendance.
+    return ex.ack_status === "confirmed"
+      ? `${noun} not submitted · caregiver confirmed this shift`
+      : `${noun} not submitted`;
   }
   return "No pre-shift response";
 }
@@ -68,6 +85,7 @@ export default function AttendanceExceptions() {
     facById = {},
     homes = [],
     llcOptions = [],
+    docNounForFacility = null,
   } = bootstrapQ.data || {};
 
   // Default the date range to the current pay period once it loads.
@@ -98,9 +116,12 @@ export default function AttendanceExceptions() {
         homeId: ex.facility_id,
         llcId: home?.llc_id || null,
         llcLabel: home?.llc_label || "—",
+        // This LLC's own word for the document, so the paperwork category never
+        // says "timesheet" to an LLC that doesn't use that term.
+        docNoun: docNounForFacility ? docNounForFacility(ex.facility_id) : "Timesheet",
       };
     });
-  }, [exceptionsQ.data, facById, staffById]);
+  }, [exceptionsQ.data, facById, staffById, docNounForFacility]);
 
   // Home options constrained to the selected LLC.
   const homeOptions = useMemo(
@@ -127,27 +148,39 @@ export default function AttendanceExceptions() {
     [enriched, llcFilter, homeFilter, caregiverFilter, categoryFilter],
   );
 
-  // Category totals over the current view.
+  // Category totals over the current view. Seeded from CATEGORY_ORDER so adding a
+  // category can never leave a counter undefined.
+  const zeroCounts = () => Object.fromEntries(CATEGORY_ORDER.map((k) => [k, 0]));
+
   const totals = useMemo(() => {
-    const t = { NCNS: 0, ABSENT: 0, LATE: 0, NO_RESPONSE: 0 };
+    const t = zeroCounts();
     filtered.forEach((ex) => { t[ex.category] += 1; });
     return t;
   }, [filtered]);
 
-  // Per-caregiver rollup, worst-first (severity-weighted, then total, then name).
+  // Per-caregiver rollup, worst-first. `score` is severity-weighted and
+  // NO_TIMESHEET carries weight 0, so a pile of unfiled paperwork can never push
+  // a caregiver up this list — only recorded attendance events do that. Ties fall
+  // back to attendance-event count (not total rows) for the same reason.
   const rollup = useMemo(() => {
     const by = new Map();
     filtered.forEach((ex) => {
       let r = by.get(ex.staffKey);
       if (!r) {
-        r = { key: ex.staffKey, name: ex.staffName, NCNS: 0, ABSENT: 0, LATE: 0, NO_RESPONSE: 0, total: 0, score: 0 };
+        r = { key: ex.staffKey, name: ex.staffName, ...zeroCounts(), total: 0, attendanceTotal: 0, score: 0 };
         by.set(ex.staffKey, r);
       }
       r[ex.category] += 1;
       r.total += 1;
+      if (CATEGORIES[ex.category].attendance) r.attendanceTotal += 1;
       r.score += CATEGORIES[ex.category].weight;
     });
-    return [...by.values()].sort((a, b) => b.score - a.score || b.total - a.total || a.name.localeCompare(b.name));
+    return [...by.values()].sort(
+      (a, b) =>
+        b.score - a.score ||
+        b.attendanceTotal - a.attendanceTotal ||
+        a.name.localeCompare(b.name),
+    );
   }, [filtered]);
 
   // Drill-in: the selected caregiver's individual dated exceptions, newest first.
@@ -193,12 +226,7 @@ export default function AttendanceExceptions() {
   const loading = bootstrapQ.isLoading || exceptionsQ.isLoading || (!range.start && periodQ.isLoading);
   const err = bootstrapQ.error || exceptionsQ.error;
 
-  const summaryCards = [
-    { key: "NCNS", label: "No-Call No-Show" },
-    { key: "ABSENT", label: "Absent" },
-    { key: "LATE", label: "Late" },
-    { key: "NO_RESPONSE", label: "No Response" },
-  ];
+  const summaryCards = CATEGORY_ORDER.map((key) => ({ key, label: CATEGORIES[key].label }));
 
   return (
     <PayrollAccessGuard requireAction="read">
@@ -212,16 +240,28 @@ export default function AttendanceExceptions() {
         </Button>
       </PageHeader>
 
-      {/* Source-distinction limitation note (BUILD 2) */}
+      {/* How each category is evidenced — the distinction this page turns on. */}
       <div className="mb-4 flex items-start gap-2 rounded-md border border-blue-200 bg-blue-50 p-3 text-xs text-blue-800">
         <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-        <span>
-          Late / Absent / Confirmed acks are stored identically whether a caregiver reported them from
-          their emailed link or the office recorded them from the Scheduling board — there is no column
-          yet to tell the two apart (a dedicated <code className="rounded bg-blue-100 px-1">ack_source</code>{" "}
-          column is proposed). Office-flagged no-call-no-shows are the exception: they are marked distinctly
-          and show as "Office-flagged" below.
-        </span>
+        <div className="space-y-1.5">
+          <p>
+            <strong>No-Call No-Show, Absent and Late are only ever shown when they were actually
+            recorded</strong> — an office no-show flag, or the caregiver's own pre-shift response. They are
+            never inferred from a missing document.
+          </p>
+          <p>
+            <strong>Timesheet Not Submitted is a paperwork gap, not an absence.</strong> The shift is over
+            and no timesheet has been filed for it. That says nothing about whether the caregiver worked,
+            and most of these are shifts that were worked normally while the electronic-timesheet rollout
+            catches up. Do not read this column as attendance.
+          </p>
+          <p className="text-blue-700">
+            Late / Absent / Confirmed acks are stored identically whether a caregiver reported them from
+            their emailed link or the office recorded them from the Scheduling board — there is no column
+            yet to tell the two apart (a dedicated <code className="rounded bg-blue-100 px-1">ack_source</code>{" "}
+            column is proposed).
+          </p>
+        </div>
       </div>
 
       {/* Filters */}
@@ -295,7 +335,7 @@ export default function AttendanceExceptions() {
       </Card>
 
       {/* Summary cards — NCNS prominent */}
-      <div className="mb-6 grid grid-cols-2 gap-4 md:grid-cols-4">
+      <div className="mb-6 grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-5">
         {summaryCards.map(({ key, label }) => {
           const s = CAT_STYLE[key];
           const Icon = s.icon;
@@ -344,6 +384,11 @@ export default function AttendanceExceptions() {
                     <TableHead className="text-center">Absent</TableHead>
                     <TableHead className="text-center">Late</TableHead>
                     <TableHead className="text-center">No Response</TableHead>
+                    {/* Separated and captioned so it never reads as an attendance column. */}
+                    <TableHead className="border-l text-center font-normal text-muted-foreground">
+                      No Timesheet
+                      <span className="block text-[10px] font-normal">paperwork</span>
+                    </TableHead>
                     <TableHead className="text-center">Total</TableHead>
                     <TableHead className="w-8" />
                   </TableRow>
@@ -351,7 +396,7 @@ export default function AttendanceExceptions() {
                 <TableBody>
                   {rollup.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
+                      <TableCell colSpan={8} className="py-8 text-center text-muted-foreground">
                         No attendance exceptions in this range.
                       </TableCell>
                     </TableRow>
@@ -371,6 +416,7 @@ export default function AttendanceExceptions() {
                         <TableCell className="text-center">{r.ABSENT || <span className="text-muted-foreground">0</span>}</TableCell>
                         <TableCell className="text-center">{r.LATE || <span className="text-muted-foreground">0</span>}</TableCell>
                         <TableCell className="text-center">{r.NO_RESPONSE || <span className="text-muted-foreground">0</span>}</TableCell>
+                        <TableCell className="border-l text-center text-muted-foreground">{r.NO_TIMESHEET || 0}</TableCell>
                         <TableCell className="text-center font-semibold">{r.total}</TableCell>
                         <TableCell>
                           <ChevronRight
