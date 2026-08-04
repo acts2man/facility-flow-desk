@@ -5,6 +5,7 @@ import { useToast } from "@/components/ui/use-toast";
 import TimecardApprovalGuard from "@/components/TimecardApprovalGuard";
 import { scopeRowsToHomes } from "@/lib/timecardApprovalAccess";
 import { useTimecardApprovalScope } from "@/lib/useTimecardApprovalScope";
+import { useAdjustmentScope } from "@/lib/useAdjustmentScope";
 import PageHeader from "@/components/PageHeader";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -35,7 +36,12 @@ export default function TimecardApproval() {
   // Who may act here, and over which homes. A Home Director / Team Lead is
   // scoped to their own homes and sees NO pay figure anywhere on this page; the
   // Executive Director / Office Manager / App Manager tier is unchanged.
-  const { isReady, canSeePay, seesAllHomes, allowedFacilityIds } = useTimecardApprovalScope();
+  const { isReady, seesAllHomes, allowedFacilityIds } = useTimecardApprovalScope();
+  // Who may record an expense against a caregiver. A WIDER tier than pay
+  // visibility (canCreatePayrollAdjustment) and home-scoped per row — see
+  // useAdjustmentScope. canSeePay is deliberately no longer consulted for this:
+  // the adjustment is an expense, not a rate.
+  const { canAdjustRow } = useAdjustmentScope();
 
   // The home set is part of the cache key — a scoped viewer must never read a
   // wider viewer's cached queue out of the query cache.
@@ -280,11 +286,13 @@ export default function TimecardApproval() {
                         <PenLine className="w-4 h-4 mr-1" />Edit
                       </Button>
                       {/* Bonus / deduction against this caregiver's NET payout.
-                          The ONLY money-bearing control on this page — it opens a
-                          dialog of dollar amounts — so it is gated on
-                          canViewPayRates, NOT on "can reach this page". A Home
-                          Director / Team Lead approves and rejects without it. */}
-                      {canSeePay && (
+                          Gated on canCreatePayrollAdjustment, NOT canViewPayRates:
+                          an adjustment amount is an EXPENSE (a Lyft ride, a TB
+                          test), not a wage, and the Home Director / Team Lead is
+                          the one who knows SSC paid it. They still see no rate,
+                          gross or net anywhere. canAdjustRow also home-scopes it,
+                          belt-and-braces — this queue's rows are already scoped. */}
+                      {canAdjustRow(row) && (
                         <Button
                           size="sm" variant="outline" onClick={() => setAdjRow(row)}
                           title="Add a bonus or deduction to this caregiver's payout"
@@ -317,7 +325,7 @@ export default function TimecardApproval() {
         dlDaily={dlDaily}
       />
       {editRow && <TimecardDetailModal row={editRow} onClose={() => setEditRow(null)} onSaved={() => { setEditRow(null); refetch(); }} />}
-      {canSeePay && adjRow && (
+      {adjRow && canAdjustRow(adjRow) && (
         <PayrollAdjustmentDialog
           row={adjRow}
           onClose={() => setAdjRow(null)}

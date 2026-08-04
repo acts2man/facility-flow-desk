@@ -693,6 +693,84 @@ export function canAccessPayroll(functionalRole) {
 }
 
 /**
+ * Who may create a payroll adjustment — a bonus or a deduction against one
+ * caregiver's NET payout (the Adjustment row action on /timecard-approval and
+ * /timesheets, which opens PayrollAdjustmentDialog).
+ *
+ * WHY THIS IS A SEPARATE PREDICATE, AND NOT canViewPayRates
+ * An adjustment AMOUNT is not a PAY RATE. A -$26.96 Lyft deduction or a +$100
+ * bonus reveals nothing about what a caregiver earns per day. canViewPayRates
+ * governs rates, gross pay and the payout/disbursement pages, and
+ * compliance_manager and home_director remain excluded from all of it.
+ * Conflating the two is what kept the people closest to the expense from being
+ * able to record it: the Home Director and the Team Lead are the ones who know
+ * that SSC paid for someone's Lyft ride, TB test or CPR training, and they had
+ * to relay it up to be keyed in by hand.
+ *
+ * Allowed: the pay-rate tier PLUS floor management.
+ *   • app_manager / executive_director / office_manager — already the pay tier.
+ *   • home_director / compliance_manager ("Team Lead") — home-scoped floor
+ *     management. See adjustmentSeesAllHomes: they may only adjust caregivers at
+ *     homes in their own user_facility_access, exactly as /timecard-approval
+ *     already scopes them.
+ *
+ * Everyone else — caregiver, home_admin, placement_agent, accounting_manager,
+ * resident_services_coordinator, it_department — is excluded.
+ *
+ * This grants the ADJUSTMENT only. It does NOT grant a rate, a gross, a net, or
+ * any payroll page; canViewPayRates / canAccessPayroll and PAYROLL_PATHS are
+ * deliberately untouched, so these roles still cannot reach /payroll-dashboard,
+ * /payout-preview, /contractor-disbursement-export or /contractors.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @returns {boolean}
+ */
+export function canCreatePayrollAdjustment(functionalRole) {
+  return (
+    canViewPayRates(functionalRole) ||
+    functionalRole === "home_director" ||
+    functionalRole === "compliance_manager"
+  );
+}
+
+/**
+ * True when an adjustment-capable role may adjust a caregiver at ANY home
+ * (false = only homes in their own user_facility_access).
+ *
+ * Exactly the pay-rate tier — the same invariant timecardApprovalAccess.js
+ * asserts: nobody sees every home without also holding canViewPayRates, so
+ * widening this can never hand a home-scoped seat the whole company.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @returns {boolean}
+ */
+export function adjustmentSeesAllHomes(functionalRole) {
+  return canViewPayRates(functionalRole);
+}
+
+/**
+ * Whether a viewer may adjust the caregiver on ONE row — the whole rule in a
+ * pure function, so it is unit-testable without React or Supabase (the same
+ * split timecardApprovalAccess.js uses for scopeRowsToHomes).
+ *
+ * `allowedFacilityIds === null` means unrestricted (the all-homes tier). An
+ * ARRAY — including an empty one — means "only these homes", and a row with no
+ * facilityId is REFUSED: a caregiver we cannot attribute to a home is one a
+ * home-scoped viewer has no standing over. Empty array => nothing, which is
+ * also the fail-closed state while the home set is still loading.
+ *
+ * @param {{staffId?: string|null, facilityId?: string|null}|null|undefined} row
+ * @param {string[]|null} allowedFacilityIds
+ * @param {boolean} canAdjust  result of canCreatePayrollAdjustment
+ * @returns {boolean}
+ */
+export function canAdjustRowForHomes(row, allowedFacilityIds, canAdjust) {
+  if (!canAdjust || !row?.staffId) return false;
+  if (!Array.isArray(allowedFacilityIds)) return true;
+  return !!row.facilityId && allowedFacilityIds.includes(row.facilityId);
+}
+
+/**
  * Who may work the /unavailability queue — acknowledging the days caregivers
  * tell us they can't work, or flagging a coverage conflict back to them.
  * Executive Director, Home Director, Office Manager, and compliance_manager
