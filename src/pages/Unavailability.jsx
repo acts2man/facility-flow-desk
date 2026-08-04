@@ -314,7 +314,7 @@ export default function Unavailability() {
 
   // Home scope for non-Executive reviewers: their UserFacilityAccess facility
   // ids. Executive Director / super-roles see every home (null = unrestricted).
-  const { data: allowedHomeIds = null } = useQuery({
+  const { data: allowedHomeIds = null, isLoading: homesLoading } = useQuery({
     queryKey: ["unavailability-reviewer-homes", user?.email],
     enabled: isReviewer && !seeAllHomes && !!user?.email,
     queryFn: async () => {
@@ -322,6 +322,30 @@ export default function Unavailability() {
       return (Array.isArray(rows) ? rows : []).map((r) => r.facility_id).filter(Boolean);
     },
   });
+
+  // "I don't know this reviewer's homes yet" is LOADING — it is NOT "there is
+  // nothing here".
+  //
+  // Until the query above resolves, allowedHomeIds is null, `scope` below builds
+  // an EMPTY allow-list from it, and every row is filtered out. The queue
+  // queries resolve independently and faster, so their own isLoading is already
+  // false by then — which sent QueueGrid straight past the spinner to
+  // "Nothing new — no caregiver has told us about upcoming days." A Team Lead or
+  // Home Director opening the page was told, confidently, that there were no
+  // notices, before the app knew which homes they hold. It read as an access
+  // failure and was reported as one.
+  //
+  // THIS IS THE RECURRING BUG CLASS IN THIS REPO: a message INFERRED from
+  // missing data rather than read from a recorded state. Absent data means we do
+  // not know yet; only a resolved, empty result means "none". Before adding any
+  // reassuring empty state, check what it renders while its inputs are still in
+  // flight.
+  //
+  // Gated on !seeAllHomes so the all-homes tier can never acquire a loading
+  // state: that tier disables the fetch entirely and `scope` ignores
+  // allowedHomeIds for it. React Query v5 already reports isLoading false for a
+  // disabled query, so this guard is belt-and-braces against that changing.
+  const homeScopePending = !seeAllHomes && homesLoading;
 
   const submittedQ = useQuery({ queryKey: ["unavailability-queue", "submitted"], queryFn: () => fetchUnavailabilityQueue([STATUS.SUBMITTED]), enabled: isReviewer });
   const acknowledgedQ = useQuery({ queryKey: ["unavailability-queue", "acknowledged"], queryFn: () => fetchUnavailabilityQueue([STATUS.ACKNOWLEDGED]), enabled: isReviewer });
@@ -396,7 +420,7 @@ export default function Unavailability() {
         <TabsContent value="submitted" className="mt-4">
           <QueueGrid
             rows={submittedRows}
-            isLoading={submittedQ.isLoading}
+            isLoading={submittedQ.isLoading || homeScopePending}
             emptyText="Nothing new — no caregiver has told us about upcoming days."
             canDecide={canDecide}
             onAcknowledge={(row) => setDecision({ row, mode: "acknowledge" })}
@@ -404,10 +428,10 @@ export default function Unavailability() {
           />
         </TabsContent>
         <TabsContent value="acknowledged" className="mt-4">
-          <QueueGrid rows={acknowledgedRows} isLoading={acknowledgedQ.isLoading} emptyText="Nothing acknowledged yet." canDecide={false} />
+          <QueueGrid rows={acknowledgedRows} isLoading={acknowledgedQ.isLoading || homeScopePending} emptyText="Nothing acknowledged yet." canDecide={false} />
         </TabsContent>
         <TabsContent value="conflict" className="mt-4">
-          <QueueGrid rows={conflictRows} isLoading={conflictQ.isLoading} emptyText="No coverage conflicts flagged." canDecide={false} />
+          <QueueGrid rows={conflictRows} isLoading={conflictQ.isLoading || homeScopePending} emptyText="No coverage conflicts flagged." canDecide={false} />
         </TabsContent>
       </Tabs>
 
