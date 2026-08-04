@@ -17,7 +17,28 @@
 //   shift_start/end   timestamptz  — real shift instants (Pacific-faithful)
 //
 // A timecard keyed (staff_id, facility_id, work_date) means the caregiver
-// actually worked — its PRESENCE resolves a would-be no-call-no-show.
+// submitted their hours for that shift.
+//
+// ── THE RULE THIS MODULE EXISTS TO ENFORCE ──────────────────────────────────
+// A MISSING TIMECARD IS NOT EVIDENCE OF AN ABSENCE. It is evidence of a missing
+// document, and nothing more.
+//
+// This module previously read "shift ended + no ack + no timecard" as a
+// no-call-no-show. On the live data that predicate returned 215 no-call-no-shows
+// for one pay period against 2 recorded ones — 66 of them for caregivers who had
+// explicitly CONFIRMED the shift. Every one of those people worked; what was
+// missing was the electronic timesheet, which is a known rollout backlog tracked
+// on its own surface. "No-call no-show" is a disciplinary term, so inferring it
+// from absent data accused ~99% of the flagged caregivers of something they did
+// not do.
+//
+// Therefore:
+//   • NCNS is asserted ONLY from a recorded no-show column. Never inferred.
+//   • ABSENT / LATE are asserted ONLY from a recorded ack. Never inferred.
+//   • A shift that ended with no timesheet is NO_TIMESHEET — a PAPERWORK gap,
+//     carrying no claim about whether the caregiver showed up.
+//   • NO_RESPONSE states only the literal fact that no pre-shift ack is on file
+//     while the shift is underway. It makes no attendance claim either.
 // ============================================================================
 import { supabase } from '@/lib/supabaseClient';
 import { getPeriodAssignments } from '@/lib/schedulingData';
@@ -25,14 +46,21 @@ import { getPeriodAssignments } from '@/lib/schedulingData';
 export const TZ = 'America/Los_Angeles';
 
 // One row per category — label, short code, and a severity weight used to sort
-// caregivers worst-first. No-call-no-show is the one that matters most.
+// caregivers worst-first.
+//
+// `attendance: true` marks the categories that make a claim about whether the
+// caregiver showed up. Those are the only ones carrying disciplinary weight, and
+// every one of them is backed by a recorded column. NO_TIMESHEET is deliberately
+// weight 0 and attendance:false — a caregiver with 20 unsubmitted timesheets must
+// never outrank, or even register beside, a caregiver with one real no-show.
 export const CATEGORIES = {
-  NCNS: { key: 'NCNS', label: 'No-Call No-Show', short: 'NCNS', weight: 1000 },
-  ABSENT: { key: 'ABSENT', label: 'Absent', short: 'Absent', weight: 100 },
-  LATE: { key: 'LATE', label: 'Late', short: 'Late', weight: 10 },
-  NO_RESPONSE: { key: 'NO_RESPONSE', label: 'No Response', short: 'No Response', weight: 1 },
+  NCNS: { key: 'NCNS', label: 'No-Call No-Show', short: 'NCNS', weight: 1000, attendance: true },
+  ABSENT: { key: 'ABSENT', label: 'Absent', short: 'Absent', weight: 100, attendance: true },
+  LATE: { key: 'LATE', label: 'Late', short: 'Late', weight: 10, attendance: true },
+  NO_RESPONSE: { key: 'NO_RESPONSE', label: 'No Response', short: 'No Response', weight: 1, attendance: false },
+  NO_TIMESHEET: { key: 'NO_TIMESHEET', label: 'Timesheet Not Submitted', short: 'No Timesheet', weight: 0, attendance: false },
 };
-export const CATEGORY_ORDER = ['NCNS', 'ABSENT', 'LATE', 'NO_RESPONSE'];
+export const CATEGORY_ORDER = ['NCNS', 'ABSENT', 'LATE', 'NO_RESPONSE', 'NO_TIMESHEET'];
 
 // ── Time helpers (all Pacific) ──────────────────────────────────────────────
 const _clockFmt = new Intl.DateTimeFormat('en-US', {
@@ -84,21 +112,28 @@ export function classifyRow(row, { now, hasTimecard }) {
   const ack = row.ack_status || null;
   const started = row.shift_start ? new Date(row.shift_start) <= now : false;
   const ended = row.shift_end ? new Date(row.shift_end) <= now : false;
-  const flaggedNoShow = row.exception_type === 'no_call_no_show';
 
-  // A real caregiver response wins first.
+  // 1) RECORDED no-show. The only two ways this can be true are an office flag on
+  //    exception_type, or a no-show ack. (The live CHECK constraint
+  //    sched_ack_status_chk admits only null/confirmed/late/absent, so the
+  //    ack_status arm cannot fire today — it is here so that if a no-show value is
+  //    ever added to that constraint, it lands in this category and not in a
+  //    derived one.) Checked FIRST: a deliberate office flag outranks any ack.
+  if (row.exception_type === 'no_call_no_show' || ack === 'no_call_no_show') return 'NCNS';
+
+  // 2) RECORDED caregiver responses.
   if (ack === 'late') return 'LATE';
   if (ack === 'absent') return 'ABSENT';
 
-  // No-call-no-show: only for an assigned caregiver with NO timecard. Fires when
-  // the office flagged it proactively, or (derived) once the shift has ended with
-  // no response / a bare confirm and still nobody clocked in.
-  if (row.staff_id && !hasTimecard) {
-    if (flaggedNoShow) return 'NCNS';
-    if (ended && (ack === null || ack === 'confirmed')) return 'NCNS';
-  }
+  // 3) PAPERWORK GAP — the shift is over and no timesheet exists for it. This
+  //    says nothing about whether the caregiver worked; on the live data these
+  //    are overwhelmingly people who DID work and simply have not filed the
+  //    document yet (the electronic-timesheet rollout backlog). It must never be
+  //    presented as, or scored as, an absence.
+  if (row.staff_id && ended && !hasTimecard) return 'NO_TIMESHEET';
 
-  // No response: still silent, shift is underway but not yet ended.
+  // 4) No pre-shift ack on file while the shift is underway. A statement about a
+  //    missing message, not about a missing person.
   if (ack === null && started && !ended) return 'NO_RESPONSE';
 
   return null;
