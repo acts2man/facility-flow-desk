@@ -72,6 +72,29 @@ export const PAY_RATE_STRIP_COLUMNS = {
   staff_payroll_adjustment: ["amount"],
 };
 
+// ── Audit: Timecard Approval (facility-scoped reviewers) ────────────────────
+// /timecard-approval is now reachable by home_director and compliance_manager
+// ("Team Lead"), who do NOT hold canViewPayRates (see lib/timecardApprovalAccess.js).
+// Every table that queue fetches was checked against this strip list:
+//
+//   staff                   → pay_rate & friends STRIPPED above. ✔
+//   staff_payroll_adjustment→ amount STRIPPED above; the dialog that reads it is
+//                             additionally hidden unless canViewPayRates. ✔
+//   timecard                → carries NO monetary column. pay_days / double_shift
+//                             are a rate MULTIPLIER and a boolean, never a
+//                             dollar figure (this is why canApproveDoubleShift
+//                             already includes home_director). ✔
+//   facility / llc_sender / pay_period / schedule_assignment / user_facility_access
+//                           → no wage or payout column exists on any of them. ✔
+//
+// The only PDF the page can produce is render-timesheet-pdf type='daily', which
+// renders times and the signed certification and contains no money. The type
+// ='period' sheet DOES print rate and totals — it is NOT reachable from this
+// page, and must not be added to it without a canViewPayRates gate.
+//
+// If you add a money-bearing column to any table above, add it to
+// PAY_RATE_STRIP_COLUMNS in the SAME edit.
+
 /**
  * Remove pay/payout columns from a single row when the viewer lacks the
  * permission. Returns the row untouched when the viewer is authorized, when the
