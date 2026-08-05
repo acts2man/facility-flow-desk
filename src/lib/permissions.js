@@ -610,6 +610,33 @@ const APP_MANAGER_ONLY_PATHS = new Set([
   "/admin/impersonation-audit",
 ]);
 
+// Administrative Personnel — the executive-only directory of non-caregiver
+// people (executives, owners, administrators, consultants) whose records carry
+// address, compensation, SSN and banking details.
+//
+// WHY THIS GATE KEYS OFF THE PLATFORM ROLE, NOT A FUNCTIONAL ROLE
+// The backing table's RLS grants every read/write to `is_exec()`, which is
+// `user_profile.role = 'admin'`. Gating the client on a functional role instead
+// would hand an executive_director whose PLATFORM role is 'user' a nav item and
+// a page that then 42501s on every call. One signal, both layers.
+//
+// This is also why it must be a DENY-GUARD ahead of the blanket short-circuits
+// in canAccess: executive_director / office_manager / compliance_manager ("Team
+// Lead") all return true there on functional role alone.
+export const ADMIN_PERSONNEL_PATH = "/admin-personnel";
+const ADMIN_PERSONNEL_PATHS = new Set([ADMIN_PERSONNEL_PATH]);
+
+/**
+ * Whether this seat may reach the Administrative Personnel directory.
+ * Mirrors the server-side `is_exec()` predicate exactly.
+ *
+ * @param {string|null|undefined} platformRole  "admin" | "user"
+ * @returns {boolean}
+ */
+export function canAccessAdminPersonnel(platformRole) {
+  return platformRole === "admin";
+}
+
 // Paths gated to the IT/Security role and the two roles with full operational visibility.
 // `compliance_manager` is intentionally NOT included.
 const SECURITY_PATHS = new Set([
@@ -1220,6 +1247,15 @@ export function canDeleteTask(functionalRole) {
  * @param {string[]} tabAccess - tab names the user has explicit access to
  */
 export function canAccess(functionalRole, platformRole, path, additionalRoles = [], tabAccess = []) {
+  // Administrative Personnel resolves TOTALLY from the platform role — it both
+  // denies and grants here, and returns before any other rule runs. Nothing
+  // below can widen it (no blanket functional-role short-circuit, no tab_access
+  // token, no ROLE_NAV_ACCESS entry) and nothing below can narrow it either:
+  // an exec who also holds a functional role with a restrictive allow-list
+  // (accounting_manager, compliance_manager, …) would otherwise fall through to
+  // that list and be denied a page the server is happy to serve them. One rule,
+  // byte-for-byte the same predicate as is_exec().
+  if (ADMIN_PERSONNEL_PATHS.has(path)) return canAccessAdminPersonnel(platformRole);
   // Block payroll paths for everyone except the payroll role-tier
   // (canAccessPayroll) OR a user whose tab grant explicitly covers the path.
   // This is a DENY-GUARD: it only prevents access; the positive grant for a tab

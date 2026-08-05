@@ -4,9 +4,9 @@ import { useAuth } from "@/lib/AuthContext";
 import { canAccessSSN } from "@/lib/permissions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
-import { Eye, EyeOff, Pencil, ShieldAlert, Lock, X } from "lucide-react";
+import PinPromptDialog from "@/components/security/PinPromptDialog";
+import { Eye, EyeOff, Pencil, ShieldAlert, X } from "lucide-react";
 
 const REVEAL_SECONDS = 60;
 
@@ -48,7 +48,6 @@ export default function SSNField({
   const { toast } = useToast();
 
   const [pinDialog, setPinDialog] = useState(null); // 'reveal' | 'edit' | null
-  const [pin, setPin] = useState("");
   const [pinError, setPinError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [revealedSSN, setRevealedSSN] = useState(null);
@@ -109,7 +108,6 @@ export default function SSNField({
       });
       return;
     }
-    setPin("");
     setPinError("");
     setPinDialog(mode);
   };
@@ -121,7 +119,9 @@ export default function SSNField({
     setCountdown(0);
   };
 
-  const submitPin = async () => {
+  // `pin` is owned by PinPromptDialog and handed in here; it is never stored on
+  // this component except for the brief window the edit flow needs it (editPin).
+  const submitPin = async (pin) => {
     if (!/^\d{4}$/.test(pin)) {
       setPinError("PIN must be 4 digits");
       return;
@@ -143,7 +143,6 @@ export default function SSNField({
         setRevealedSSN(res.data.ssn);
         setCountdown(REVEAL_SECONDS);
         setPinDialog(null);
-        setPin("");
       } else if (pinDialog === "edit") {
         // Verify PIN by fetching once with a placeholder reveal? No — instead, we just
         // open the edit field. PIN is required again at Save time via editSSN.
@@ -154,7 +153,6 @@ export default function SSNField({
         setPinDialog(null);
         // Stash the PIN in state for the save call
         setEditPin(pin);
-        setPin("");
       }
     } catch (err) {
       const msg = err?.response?.data?.error || err?.message || "Error";
@@ -254,43 +252,16 @@ export default function SSNField({
         )}
       </div>
 
-      <Dialog open={!!pinDialog} onOpenChange={(v) => { if (!v) { setPinDialog(null); setPin(""); setPinError(""); } }}>
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Lock className="w-4 h-4" />
-              Enter Your 4-Digit PIN
-            </DialogTitle>
-          </DialogHeader>
-          <div className="space-y-3">
-            <p className="text-sm text-muted-foreground">
-              {pinDialog === "edit"
-                ? "Enter your PIN to edit this SSN."
-                : "Enter your PIN to view this SSN."}
-            </p>
-            <Input
-              type="password"
-              inputMode="numeric"
-              pattern="[0-9]*"
-              maxLength={4}
-              value={pin}
-              onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
-              onKeyDown={(e) => e.key === "Enter" && submitPin()}
-              className="font-mono text-center text-lg tracking-widest"
-              autoFocus
-            />
-            {pinError && <p className="text-sm text-destructive">{pinError}</p>}
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => { setPinDialog(null); setPin(""); setPinError(""); }}>
-              Cancel
-            </Button>
-            <Button onClick={submitPin} disabled={submitting || pin.length !== 4}>
-              {submitting ? "Verifying..." : "Submit"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <PinPromptDialog
+        open={!!pinDialog}
+        onOpenChange={() => { setPinDialog(null); setPinError(""); }}
+        description={pinDialog === "edit"
+          ? "Enter your PIN to edit this SSN."
+          : "Enter your PIN to view this SSN."}
+        error={pinError}
+        submitting={submitting}
+        onSubmit={submitPin}
+      />
     </>
   );
 }
