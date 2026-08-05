@@ -19,6 +19,7 @@ import {
   setPayRateVisibility,
   setAdjustmentAmountVisibility,
   stripPayFields,
+  stripPayList,
 } from "@/lib/payRateVisibility";
 
 const ADJUSTERS = ["app_manager", "executive_director", "office_manager", "home_director", "compliance_manager"];
@@ -160,5 +161,86 @@ describe("adjustment amount visibility — the fetch-level split", () => {
     }
     setAdjustmentAmountVisibility(canCreatePayrollAdjustment("caregiver"));
     expect("amount" in stripPayFields("staff_payroll_adjustment", { amount: -26.96 })).toBe(false);
+  });
+});
+
+// ============================================================================
+// EXTRA DAYS PAYOUT — the one row where the #609 reasoning breaks.
+//
+// #609's argument for letting a non-pay-rate seat read an adjustment amount is
+// that the amount is an EXPENSE (a Lyft ride, a TB test) and says nothing about
+// what the worker earns. That holds for a row entered in dollars. It does not
+// hold for a row entered in DAYS: amount IS days_count x the daily rate, so a
+// Team Lead who enters 2 days and reads back $340.00 has the rate exactly.
+//
+// These tests pin the narrower rule: days_count non-null => only canViewPayRates
+// clears the amount, and the day count survives so the UI can still say
+// "2 days".
+// ============================================================================
+describe("days-based adjustments — amount is a rate in disguise", () => {
+  beforeEach(() => {
+    setPayRateVisibility(false);
+    setAdjustmentAmountVisibility(false);
+  });
+
+  const daysRow = () => ({
+    id: "a9", staff_id: "s1", llc_id: "LLC-0002", adjustment_type: "addition",
+    amount: 340, days_count: 2, description: "Extra Days Payout - 2 days. Covered two homes.",
+    applied: false,
+  });
+
+  it("gives a non-pay-rate role NO amount on a days row, even holding the adjustment flag", () => {
+    setAdjustmentAmountVisibility(true); // exactly what #609 grants a Team Lead
+    const out = stripPayFields("staff_payroll_adjustment", daysRow());
+    expect("amount" in out).toBe(false);
+    // The day count is what they typed; it carries no rate, so it stays.
+    expect(out.days_count).toBe(2);
+    expect(out.description).toContain("2 days");
+  });
+
+  it("wires to the real predicate: every non-pay-rate adjuster seat is stripped", () => {
+    for (const r of NEW_SEATS) {
+      setPayRateVisibility(canViewPayRates(r));
+      setAdjustmentAmountVisibility(canCreatePayrollAdjustment(r));
+      const out = stripPayFields("staff_payroll_adjustment", daysRow());
+      expect("amount" in out).toBe(false);
+      expect(out.days_count).toBe(2);
+    }
+  });
+
+  it("still shows the amount to the pay-rate tier (they see days AND dollars)", () => {
+    for (const r of ["app_manager", "executive_director", "office_manager"]) {
+      setPayRateVisibility(canViewPayRates(r));
+      setAdjustmentAmountVisibility(canCreatePayrollAdjustment(r));
+      const out = stripPayFields("staff_payroll_adjustment", daysRow());
+      expect(out.amount).toBe(340);
+      expect(out.days_count).toBe(2);
+    }
+  });
+
+  it("leaves the DOLLAR path exactly as #609 left it (days_count null => flag decides)", () => {
+    const dollarRow = { id: "a1", amount: -26.96, days_count: null, description: "Lyft ride" };
+    setAdjustmentAmountVisibility(true);
+    expect(stripPayFields("staff_payroll_adjustment", dollarRow).amount).toBe(-26.96);
+    setAdjustmentAmountVisibility(false);
+    expect("amount" in stripPayFields("staff_payroll_adjustment", dollarRow)).toBe(false);
+  });
+
+  it("strips per ROW, not per list — a days row in a mixed list does not free-ride", () => {
+    setAdjustmentAmountVisibility(true);
+    const [dollars, days] = stripPayList("staff_payroll_adjustment", [
+      { id: "a1", amount: -26.96, days_count: null },
+      daysRow(),
+    ]);
+    expect(dollars.amount).toBe(-26.96);
+    expect("amount" in days).toBe(false);
+  });
+
+  it("fails CLOSED on a days_count it cannot read", () => {
+    setAdjustmentAmountVisibility(true);
+    for (const d of [0, "2.00", NaN]) {
+      const out = stripPayFields("staff_payroll_adjustment", { id: "a1", amount: 340, days_count: d });
+      expect("amount" in out).toBe(false);
+    }
   });
 });
