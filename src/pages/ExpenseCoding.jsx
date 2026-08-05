@@ -21,7 +21,7 @@ import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import VendorCombobox, { vendorLabel } from "@/components/finance/VendorCombobox";
 import { findRegisterMatchesForTransaction, clearCheck } from "@/lib/checkClearingMatch";
-import { byResidentName, byStaffName, byFacilityOrder, facilityOptionsForTransaction, matchVendorRuleForTransaction } from "@/lib/codingSort";
+import { byResidentName, byStaffName, byFacilityOrder, facilityOptionsForTransaction, matchVendorRuleForTransaction, resolveRuleVendorLink } from "@/lib/codingSort";
 import { llcDisplayName } from "@/lib/llcDisplayNames";
 import { isDepositTransaction } from "@/lib/financeUtils";
 import { isGiftCard1099Category, isGiftCard1099CategoryId, giftCardRowMissingWorker, allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
@@ -439,11 +439,47 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
 
   const { data: vendorRules = [] } = useQuery({ queryKey: ["vendor-rules"], queryFn: () => base44.entities.VendorRule.list() });
 
+  // Vendors — shares VendorCombobox's cache key so we resolve a vendor's display
+  // name (for a rule match or a matched check) without a second fetch.
+  //
+  // Declared HERE, above the rule auto-suggest effect, because `vendors.length`
+  // is one of that effect's dependencies: a dep array is evaluated during render,
+  // at the useEffect call, so a `const` declared further down would be read
+  // before initialization (TDZ ReferenceError). Referencing it only inside an
+  // effect BODY would be fine — in a dep array it is not.
+  const { data: vendors = [] } = useQuery({
+    queryKey: ["vendors", "coding-combobox"],
+    queryFn: async () => {
+      const all = await base44.entities.Vendor.list("display_name", 5000);
+      return all.filter((v) => v.is_active !== false);
+    },
+  });
+  const vendorById = useMemo(() => Object.fromEntries(vendors.map((v) => [v.id, v])), [vendors]);
+
   // Auto-suggest from vendor rules (preserves default facility).
-  // Uses the shared matchVendorRuleForTransaction helper — the SAME matcher bulk
-  // coding uses — reading the real vendor_rule schema: match_pattern /
-  // match_type / category_id / facility_id / active.
+  //
+  // Applies the FULL rule, not just its category. A matched rule contributes:
+  //   · category_id  → the allocation's expense category
+  //   · vendor_id    → payee_vendor_id + a clean vendor_name (this used to be
+  //                    dropped: every rule carries a vendor_id, yet the Vendor
+  //                    field still opened on "Select vendor…")
+  //   · vendor.staff_id → the allocation's staff_id, for an ACTIVE 1099
+  //                    contractor only (see resolveRuleVendorLink)
+  // Facility deliberately still comes from defaultFacilityId — every live rule
+  // has facility_id NULL, so the LLC's single-facility auto-select is the real
+  // source and `match.facility_id ||` is just a forward-compatible fallback.
+  //
+  // TWO REFS, NOT ONE: the vendor + staff lists can settle AFTER the rules do,
+  // and the category prefill must not wait on them (a failed vendors fetch would
+  // then leave the coder with nothing). So the first pass applies immediately
+  // with whatever resolved, and a single later pass patches the staff hop in
+  // once the lists land — patching the one suggested row rather than resetting
+  // the array, so a split the coder already started is left alone. `ruleComplete`
+  // latches as soon as the hop can't improve, so this never loops.
+  const ruleApplied = useRef(false);
+  const ruleComplete = useRef(false);
   useEffect(() => {
+    if (ruleComplete.current) return;
     if (!vendorRules.length) return;
     // A check-register match is more specific (exact amount + payee + date) than a
     // name-pattern rule — never let a late-resolving rule clobber that prefill (#478).
@@ -452,17 +488,46 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
     // uses (#480) — reads the real vendor_rule schema: match_pattern / match_type /
     // category_id / facility_id / active.
     const match = matchVendorRuleForTransaction(vendorRules, transaction);
-    if (match) {
+    if (!match) return;
+
+    // Shared with the bulk path so single and bulk coding apply rules identically.
+    const { vendor, staffId, resolved, staffPending } = resolveRuleVendorLink(
+      match.vendor_id,
+      vendors,
+      staff,
+    );
+
+    // The id can be applied before the vendor list settles: VendorCombobox
+    // resolves its trigger label from the full (unfiltered) list, so the field
+    // reads correctly on its own once the fetch lands — which also means a
+    // contractor kept off the idle browse list still displays by name.
+    if (match.vendor_id) {
+      setPayeeVendorId(match.vendor_id);
+      if (vendor) setVendorName(vendorLabel(vendor));
+    }
+
+    if (!ruleApplied.current) {
+      ruleApplied.current = true;
       setAllocations([{
         facility_id: match.facility_id || defaultFacilityId,
         expense_category_id: match.category_id,
         resident_id: null,
-        staff_id: null,
+        staff_id: staffId,
         amount: txAmount,
         notes: "",
       }]);
+    } else if (staffId) {
+      // Refining pass — only the untouched single suggested row, and only when
+      // no worker/resident has been chosen in the meantime.
+      setAllocations(prev =>
+        prev.length === 1 && !prev[0].staff_id && !prev[0].resident_id
+          ? [{ ...prev[0], staff_id: staffId }]
+          : prev
+      );
     }
-  }, [vendorRules.length, defaultFacilityId]);
+
+    if (!match.vendor_id || (resolved && !staffPending)) ruleComplete.current = true;
+  }, [vendorRules.length, vendors.length, staff.length, defaultFacilityId]);
 
   // ── Check-register auto-match ──────────────────────────────────────────────
   // When the row is a bank CHECK debit, surface the outstanding written check it
@@ -472,17 +537,6 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
   // cleared transactionally (see saveMutation).
   const registerLlcId = llcId || transaction.llc_id || null;
   const isCheckTxn = /check/i.test(transaction.description || "");
-
-  // Vendors — shares VendorCombobox's cache key so we resolve a matched check's
-  // vendor display name without a second fetch.
-  const { data: vendors = [] } = useQuery({
-    queryKey: ["vendors", "coding-combobox"],
-    queryFn: async () => {
-      const all = await base44.entities.Vendor.list("display_name", 5000);
-      return all.filter((v) => v.is_active !== false);
-    },
-  });
-  const vendorById = useMemo(() => Object.fromEntries(vendors.map((v) => [v.id, v])), [vendors]);
 
   const { data: registerCandidates = [] } = useQuery({
     queryKey: ["register-check-candidates", transaction.id, registerLlcId],
@@ -936,7 +990,7 @@ function BulkResultDialog({ result, onClose }) {
 // TransactionAllocation.create + validateAndCodeTransaction path used by single
 // coding — never bypassing validation. Facility for each transaction is
 // resolved from its own LLC via the single-facility auto-select rule.
-function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules, llcKeyForRow, onDone }) {
+function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules, staff, llcKeyForRow, onDone }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [categoryId, setCategoryId] = useState("");
@@ -959,6 +1013,17 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
   const count = selectedTransactions.length;
   const canApply = count > 0 && (useRuleSuggested || !!categoryId) && !progress;
 
+  // Vendors, for the rule → vendor → staff hop in rule-suggested mode. Shares
+  // VendorCombobox's cache key (the picker rendered in this very bar populates
+  // it), so this is a cache read, not an extra round trip.
+  const { data: vendors = [] } = useQuery({
+    queryKey: ["vendors", "coding-combobox"],
+    queryFn: async () => {
+      const all = await base44.entities.Vendor.list("display_name", 5000);
+      return all.filter((v) => v.is_active !== false);
+    },
+  });
+
   // Code ONE transaction through the shared single-coding path. Returns
   // { coded: true } or { reason } (a skip). Never throws — errors become skips.
   async function codeOne(t) {
@@ -973,11 +1038,28 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
       if (!autoFacilityId) return { reason: "needs manual facility (LLC has multiple facilities)" };
 
       // Category: fixed, or each transaction's own rule-suggested category.
+      //
+      // In rule-suggested mode the row ALSO inherits its own rule's vendor and
+      // contractor staff link. Stamping the bar's single hand-picked vendor onto
+      // a batch where every row matched a different rule is simply wrong — the
+      // rule already knows each row's payee. Outside rule-suggested mode nothing
+      // changes: the shared hand-picked vendor still applies to every row.
       let cat = categoryId;
+      let rowVendorId = payeeVendorId;
+      let rowVendorName = vendorName;
+      let rowStaffId = null;
       if (useRuleSuggested) {
         const rule = matchVendorRuleForTransaction(vendorRules, t);
         if (!rule || !rule.category_id) return { reason: "no rule match" };
         cat = rule.category_id;
+        if (rule.vendor_id) {
+          // Same helper the single-coding suggester uses — identical semantics,
+          // including "active 1099 contractors only" for the staff hop.
+          const { vendor, staffId } = resolveRuleVendorLink(rule.vendor_id, vendors, staff);
+          rowVendorId = rule.vendor_id;
+          rowVendorName = vendor ? vendorLabel(vendor) : (t.vendor_name || vendorName);
+          rowStaffId = staffId;
+        }
       }
       if (!cat) return { reason: "no category" };
 
@@ -987,11 +1069,12 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
         return { reason: "1099 gift-card category — code individually to assign the worker" };
       }
 
-      // Optional vendor applied to the transaction (same fields as single coding).
-      if (payeeVendorId || vendorName) {
+      // Vendor applied to the transaction (same fields as single coding) — the
+      // row's own rule vendor in rule-suggested mode, else the bar's pick.
+      if (rowVendorId || rowVendorName) {
         await base44.entities.BankTransaction.update(t.id, {
-          payee_vendor_id: payeeVendorId || null,
-          vendor_name: vendorName || t.vendor_name || null,
+          payee_vendor_id: rowVendorId || null,
+          vendor_name: rowVendorName || t.vendor_name || null,
         });
       }
 
@@ -1001,13 +1084,15 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
         await Promise.all(prior.map(a => base44.entities.TransactionAllocation.delete(a.id)));
       }
 
-      // ONE allocation = the transaction's full amount.
+      // ONE allocation = the transaction's full amount. staff_id is set only from
+      // the rule's contractor hop (null for a fixed-category batch, and null for
+      // non-contractor vendors) — no worker picker exists in bulk.
       await base44.entities.TransactionAllocation.create({
         bank_transaction_id: t.id,
         facility_id: toUuidOrNull(autoFacilityId),
         expense_category_id: toUuidOrNull(cat),
         resident_id: null,
-        staff_id: null,
+        staff_id: toUuidOrNull(rowStaffId),
         amount: Math.abs(t.amount || 0),
         notes: "",
       });
@@ -1524,6 +1609,7 @@ export default function ExpenseCoding() {
           categories={categories}
           facilities={facilities}
           vendorRules={vendorRules}
+          staff={staff}
           llcKeyForRow={llcKeyForRow}
           onDone={(codedIds) => setSelectedIds(prev => {
             const next = new Set(prev);
