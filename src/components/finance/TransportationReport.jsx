@@ -9,6 +9,7 @@ import { Download } from "lucide-react";
 import { safeFormat, exportToCSV } from "@/lib/financeUtils";
 import PrescheduledPill from "@/components/residents/PrescheduledPill";
 import { apptDaysNotice } from "@/lib/transportationPrescheduling";
+import { buildScopedLLCCodes, scopedLLCLabel, buildScopeCaption, buildReportFilename } from "@/lib/reportScope";
 
 // Transport-mode labels (mirror the ResidentTransportation schema / tab).
 const TRANSPORT_MODE_LABEL = {
@@ -130,13 +131,12 @@ export default function TransportationReport({ residents, scopeLLCIds, allLLCs =
 
   const facilityMap = useMemo(() => Object.fromEntries((facilities || []).map(f => [f.id, f])), [facilities]);
 
-  // Residents store llc_id as the code string ("LLC-0001"); scopeLLCIds holds DB ObjectIDs.
-  const scopedLLCCodes = useMemo(() => {
-    if (!allLLCs.length) return null;
-    if (scopeLLCIds.length >= allLLCs.length) return null;
-    const codes = new Set(allLLCs.filter(l => scopeLLCIds.includes(l.id)).map(l => l.llc_id).filter(Boolean));
-    return codes.size > 0 ? codes : null;
-  }, [allLLCs, scopeLLCIds]);
+  // Residents store llc_id as the LLC code string ("LLC-0001"). null = no filtering.
+  const scopedLLCCodes = useMemo(() => buildScopedLLCCodes(scopeLLCIds, allLLCs), [scopeLLCIds, allLLCs]);
+
+  const homeName = facilityId ? facilityMap[facilityId]?.name : null;
+  const llcLabel = scopedLLCLabel(scopedLLCCodes, allLLCs);
+  const scopeCaption = buildScopeCaption({ llcLabel, homeName, asOf });
 
   const filteredResidents = useMemo(() => {
     let result = (residents || []).filter(r => {
@@ -270,11 +270,13 @@ export default function TransportationReport({ residents, scopeLLCIds, allLLCs =
             days_notice: row.rep && apptDaysNotice(row.rep) !== null ? apptDaysNotice(row.rep) : "—",
             other_appointments: row.appts.length > 1 ? row.appts.length - 1 : 0,
             status: row.status.key,
-          })), "transportation_report.csv")}>
+          })), buildReportFilename("transportation", { homeName, llcLabel }))}>
             <Download className="w-3.5 h-3.5 mr-1" />CSV
           </Button>
         </div>
       </div>
+
+      <p className="text-xs text-muted-foreground mb-2">{scopeCaption}</p>
 
       <Table>
         <TableHeader>

@@ -1,29 +1,63 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { differenceInDays, parseISO } from "date-fns";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Download } from "lucide-react";
 import { safeFormat, exportToCSV } from "@/lib/financeUtils";
+import {
+  buildScopedLLCCodes,
+  scopedLLCLabel,
+  buildScopeCaption,
+  buildReportFilename,
+  complianceStatusOf,
+} from "@/lib/reportScope";
 
 // LIC603Record uses `expiration_date` (confirmed from schema)
-function getExpiryBadge(expirationDate, asOf) {
-  if (!expirationDate) return { label: "Missing Expiry", className: "bg-gray-100 text-gray-600 border-gray-200" };
-  const asOfDate = asOf ? parseISO(asOf) : new Date();
-  const days = differenceInDays(parseISO(expirationDate), asOfDate);
-  if (days < 0)   return { label: "Expired",             className: "bg-red-100 text-red-700 border-red-200" };
-  if (days <= 30) return { label: `Expires in ${days}d`, className: "bg-orange-50 text-orange-600 border-orange-200" };
-  return           { label: "Active",                    className: "bg-emerald-50 text-emerald-700 border-emerald-200" };
+const STATUS_BADGE = {
+  no_record:      { label: "No Record",      className: "bg-gray-100 text-gray-500 border-gray-200" },
+  missing_expiry: { label: "Missing Expiry", className: "bg-gray-100 text-gray-600 border-gray-200" },
+  expired:        { label: "Expired",        className: "bg-red-100 text-red-700 border-red-200" },
+  expiring_30:    { label: "Expiring Soon",  className: "bg-orange-50 text-orange-600 border-orange-200" },
+  current:        { label: "Active",         className: "bg-emerald-50 text-emerald-700 border-emerald-200" },
+};
+
+// Same styling as STATUS_BADGE, but the "expiring" case counts down the days.
+function badgeFor(statusKey, record, asOfDate) {
+  const base = STATUS_BADGE[statusKey] || STATUS_BADGE.no_record;
+  if (statusKey !== "expiring_30") return base;
+  const days = differenceInDays(parseISO(record.expiration_date), asOfDate);
+  return { ...base, label: `Expires in ${days}d` };
 }
 
+// Summary chips — clicking one drives the shared compliance-status filter.
+const CHIPS = [
+  { key: "no_record",      label: "No 603 on File",     valueClass: "text-gray-600" },
+  { key: "expired",        label: "Expired",            valueClass: "text-red-600" },
+  { key: "expiring_30",    label: "Expiring ≤ 30 Days", valueClass: "text-orange-600" },
+  { key: "missing_expiry", label: "Missing Expiry Date", valueClass: "text-gray-500" },
+  { key: "current",        label: "Current",            valueClass: "text-emerald-600" },
+];
+
 /**
- * @param {string[]} scopeLLCIds   - LLCs in scope (from ScopeSelector)
- * @param {string|null} facilityId - Optional single facility filter
- * @param {object[]} facilities    - All facility records (for name display)
+ * @param {string[]} scopeLLCIds        - LLCs in scope (from ScopeSelector)
+ * @param {string|null} facilityId      - Optional single home filter
+ * @param {object[]} facilities         - All facility records (for name display)
+ * @param {string} complianceStatus     - "all" | one of CHIPS[].key; filters rows + CSV, never the chips
+ * @param {function} onComplianceStatusChange - Lets a chip click drive the parent's filter
  */
-export default function LIC603Report({ residents, scopeLLCIds, allLLCs = [], asOf, search, facilityId, residentId, facilities = [] }) {
+export default function LIC603Report({
+  residents, scopeLLCIds, allLLCs = [], asOf, search, facilityId, residentId, facilities = [],
+  complianceStatus = "all", onComplianceStatusChange,
+}) {
+  // Discharged / deceased residents are excluded by default — a compliance queue
+  // is about people currently in a bed.
+  const [includeInactive, setIncludeInactive] = useState(false);
+
   const { data: records = [] } = useQuery({
     queryKey: ["lic603-records"],
     queryFn: () => base44.entities.LIC603Record.list(),
@@ -31,18 +65,16 @@ export default function LIC603Report({ residents, scopeLLCIds, allLLCs = [], asO
 
   const facilityMap = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f])), [facilities]);
 
-  // Residents store llc_id as the LLC code string ("LLC-0001"), but scopeLLCIds contains
-  // database ObjectIDs. Build a set of LLC code strings for the scoped LLCs.
-  const scopedLLCCodes = useMemo(() => {
-    // null = show all (no LLC filtering)
-    if (!allLLCs.length) return null;
-    if (scopeLLCIds.length >= allLLCs.length) return null;
-    const codes = new Set(allLLCs.filter(l => scopeLLCIds.includes(l.id)).map(l => l.llc_id).filter(Boolean));
-    return codes.size > 0 ? codes : null;
-  }, [allLLCs, scopeLLCIds]);
+  // Residents store llc_id as the LLC code string ("LLC-0001"). null = no filtering.
+  const scopedLLCCodes = useMemo(() => buildScopedLLCCodes(scopeLLCIds, allLLCs), [scopeLLCIds, allLLCs]);
+
+  const homeName = facilityId ? facilityMap[facilityId]?.name : null;
+  const llcLabel = scopedLLCLabel(scopedLLCCodes, allLLCs);
+  const scopeCaption = buildScopeCaption({ llcLabel, homeName, complianceStatus, asOf });
 
   const filteredResidents = useMemo(() => {
     let result = residents.filter(r => {
+      if (!includeInactive && r.status !== "active") return false;
       if (residentId && r.id !== residentId) return false;
       if (scopedLLCCodes && !scopedLLCCodes.has(r.llc_id)) return false;
       if (facilityId && r.assigned_facility_id !== facilityId) return false;
@@ -53,7 +85,7 @@ export default function LIC603Report({ residents, scopeLLCIds, allLLCs = [], asO
       result = result.filter(r => `${r.first_name} ${r.last_name}`.toLowerCase().includes(q));
     }
     return result;
-  }, [residents, scopedLLCCodes, facilityId, residentId, search]);
+  }, [residents, scopedLLCCodes, facilityId, residentId, search, includeInactive]);
 
   // Keep the most recently dated record per resident
   const recordByResident = useMemo(() => {
@@ -66,11 +98,15 @@ export default function LIC603Report({ residents, scopeLLCIds, allLLCs = [], asO
     return m;
   }, [records]);
 
+  const asOfDate = useMemo(() => (asOf ? parseISO(asOf) : new Date()), [asOf]);
+
+  // Every resident in scope, with their compliance status. The chips count these
+  // — they always show totals for the selected home/LLC, unfiltered by status.
   const rows = useMemo(() => {
-    return filteredResidents.map(r => ({
-      resident: r,
-      record: recordByResident[r.id] || null,
-    })).sort((a, b) => {
+    return filteredResidents.map(r => {
+      const record = recordByResident[r.id] || null;
+      return { resident: r, record, statusKey: complianceStatusOf(record, asOfDate) };
+    }).sort((a, b) => {
       // No record first (most urgent), then soonest expiry
       if (!a.record && b.record) return -1;
       if (a.record && !b.record) return 1;
@@ -78,50 +114,72 @@ export default function LIC603Report({ residents, scopeLLCIds, allLLCs = [], asO
       if (!b.record?.expiration_date) return -1;
       return a.record.expiration_date.localeCompare(b.record.expiration_date);
     });
-  }, [filteredResidents, recordByResident]);
+  }, [filteredResidents, recordByResident, asOfDate]);
 
-  const asOfDate          = asOf ? parseISO(asOf) : new Date();
-  const noRecordCount     = rows.filter(r => !r.record).length;
-  const missingExpiryCount= rows.filter(r => r.record && !r.record.expiration_date).length;
-  const expiredCount      = rows.filter(r => r.record?.expiration_date && differenceInDays(parseISO(r.record.expiration_date), asOfDate) < 0).length;
-  const expiringSoonCount = rows.filter(r => r.record?.expiration_date && differenceInDays(parseISO(r.record.expiration_date), asOfDate) >= 0 && differenceInDays(parseISO(r.record.expiration_date), asOfDate) <= 30).length;
+  // Status filter applies to the table and the CSV only.
+  const visibleRows = useMemo(
+    () => (complianceStatus === "all" ? rows : rows.filter(r => r.statusKey === complianceStatus)),
+    [rows, complianceStatus],
+  );
+
+  const counts = useMemo(() => {
+    const c = { no_record: 0, missing_expiry: 0, expired: 0, expiring_30: 0, current: 0 };
+    for (const row of rows) c[row.statusKey] += 1;
+    return c;
+  }, [rows]);
+
+  const chipClass = (active) =>
+    `border rounded-lg px-4 py-2 bg-card text-center transition-colors ${
+      active ? "ring-2 ring-primary border-primary" : "hover:bg-accent"
+    }`;
+  const selectStatus = (key) => onComplianceStatusChange?.(complianceStatus === key ? "all" : key);
+
+  const handleExport = () => exportToCSV(
+    visibleRows.map(({ resident: r, record: rec, statusKey }) => ({
+      resident: `${r.first_name} ${r.last_name}`,
+      facility: facilityMap[r.assigned_facility_id]?.name || "—",
+      resident_status: r.status || "—",
+      expiration_date: rec?.expiration_date || "—",
+      status: badgeFor(statusKey, rec, asOfDate).label,
+      document_url: rec?.document_url || "—",
+    })),
+    buildReportFilename("lic603", { homeName, llcLabel, complianceStatus }),
+  );
 
   return (
     <div className="p-4">
-      {/* Summary chips */}
+      {/* Roster scope */}
+      <div className="flex items-center gap-2 mb-3">
+        <Checkbox
+          id="lic603-include-inactive"
+          checked={includeInactive}
+          onCheckedChange={(v) => setIncludeInactive(v === true)}
+        />
+        <Label htmlFor="lic603-include-inactive" className="text-xs text-muted-foreground cursor-pointer">
+          Include discharged / deceased
+        </Label>
+      </div>
+
+      {/* Summary chips — always totals for the selected home/LLC; click to filter */}
       <div className="flex flex-wrap gap-3 mb-4">
-        <div className="border rounded-lg px-4 py-2 bg-card text-center">
+        <button type="button" onClick={() => onComplianceStatusChange?.("all")} className={chipClass(complianceStatus === "all")}>
           <p className="text-xs text-muted-foreground">Total Residents</p>
-          <p className="text-xl font-bold">{filteredResidents.length}</p>
-        </div>
-        <div className="border rounded-lg px-4 py-2 bg-card text-center">
-          <p className="text-xs text-muted-foreground">No 603 on File</p>
-          <p className="text-xl font-bold text-gray-600">{noRecordCount}</p>
-        </div>
-        <div className="border rounded-lg px-4 py-2 bg-card text-center">
-          <p className="text-xs text-muted-foreground">Expired</p>
-          <p className="text-xl font-bold text-red-600">{expiredCount}</p>
-        </div>
-        <div className="border rounded-lg px-4 py-2 bg-card text-center">
-          <p className="text-xs text-muted-foreground">Expiring ≤ 30 Days</p>
-          <p className="text-xl font-bold text-orange-600">{expiringSoonCount}</p>
-        </div>
-        <div className="border rounded-lg px-4 py-2 bg-card text-center">
-          <p className="text-xs text-muted-foreground">Missing Expiry Date</p>
-          <p className="text-xl font-bold text-gray-500">{missingExpiryCount}</p>
-        </div>
+          <p className="text-xl font-bold">{rows.length}</p>
+        </button>
+        {CHIPS.map(chip => (
+          <button key={chip.key} type="button" onClick={() => selectStatus(chip.key)} className={chipClass(complianceStatus === chip.key)}>
+            <p className="text-xs text-muted-foreground">{chip.label}</p>
+            <p className={`text-xl font-bold ${chip.valueClass}`}>{counts[chip.key]}</p>
+          </button>
+        ))}
         <div className="ml-auto flex items-end">
-          <Button size="sm" variant="outline" onClick={() => exportToCSV(rows.map(({ resident: r, record: rec }) => ({
-            resident: `${r.first_name} ${r.last_name}`,
-            facility: facilityMap[r.assigned_facility_id]?.name || "—",
-            expiration_date: rec?.expiration_date || "—",
-            status: rec ? (getExpiryBadge(rec.expiration_date, asOf).label) : "No Record",
-            document_url: rec?.document_url || "—",
-          })), "lic603_report.csv")}>
+          <Button size="sm" variant="outline" onClick={handleExport}>
             <Download className="w-3.5 h-3.5 mr-1" />CSV
           </Button>
         </div>
       </div>
+
+      <p className="text-xs text-muted-foreground mb-2">{scopeCaption}</p>
 
       <Table>
         <TableHeader>
@@ -135,14 +193,16 @@ export default function LIC603Report({ residents, scopeLLCIds, allLLCs = [], asO
           </TableRow>
         </TableHeader>
         <TableBody>
-          {rows.length === 0 ? (
+          {visibleRows.length === 0 ? (
             <TableRow>
               <TableCell colSpan={6} className="text-center text-sm text-muted-foreground py-8">
-                No residents found for the selected scope.
+                {rows.length === 0
+                  ? "No residents found for the selected scope."
+                  : "No residents match the selected status."}
               </TableCell>
             </TableRow>
-          ) : rows.map(({ resident: r, record: rec }) => {
-            const expiryBadge = rec ? getExpiryBadge(rec.expiration_date, asOf) : null;
+          ) : visibleRows.map(({ resident: r, record: rec, statusKey }) => {
+            const badge = badgeFor(statusKey, rec, asOfDate);
             const facilityName = facilityMap[r.assigned_facility_id]?.name;
             return (
               <TableRow key={r.id} className={!rec || !rec.expiration_date ? "bg-gray-50/50" : ""}>
@@ -157,11 +217,7 @@ export default function LIC603Report({ residents, scopeLLCIds, allLLCs = [], asO
                     : <span className="text-muted-foreground italic">Not set</span>}
                 </TableCell>
                 <TableCell>
-                  {rec ? (
-                    <Badge variant="outline" className={`text-xs ${expiryBadge.className}`}>{expiryBadge.label}</Badge>
-                  ) : (
-                    <Badge variant="outline" className="text-xs bg-gray-100 text-gray-500 border-gray-200">No Record</Badge>
-                  )}
+                  <Badge variant="outline" className={`text-xs ${badge.className}`}>{badge.label}</Badge>
                 </TableCell>
                 <TableCell className="text-xs">
                   {rec?.document_url ? (

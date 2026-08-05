@@ -29,6 +29,7 @@ import FinanceWrapper from "@/components/finance/FinanceWrapper";
 import ScopeSelector from "@/components/finance/ScopeSelector";
 import { useLLC } from "@/components/finance/LLCContext";
 import { formatCurrency, safeFormat, exportToCSV } from "@/lib/financeUtils";
+import { buildScopedLLCCodes, facilitiesInScope, COMPLIANCE_STATUS_OPTIONS } from "@/lib/reportScope";
 import ReportTypeSelector, { REPORT_TYPES, getAllowedGroups } from "@/components/finance/ReportTypeSelector";
 import { useAuth } from "@/lib/AuthContext";
 import InlineCollectionsPanel from "@/components/finance/InlineCollectionsPanel";
@@ -594,7 +595,7 @@ function BulkActionsBar({ selectedIds, allIds, onSelectAll, onClear, onBulkFollo
 // ─── Main workspace ───────────────────────────────────────────────────────────
 
 function FinanceReportsInner() {
-  const { scopeLLCIds, allLLCs, setSelectedLLCId, selectedFacilityId } = useLLC();
+  const { scopeLLCIds, allLLCs, selectedLLCId, setSelectedLLCId, selectedFacilityId } = useLLC();
   const { user } = useAuth();
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -618,6 +619,8 @@ function FinanceReportsInner() {
   const [search, setSearch]           = useState("");
   const [payerFilter, setPayerFilter] = useState("all");
   const [facilityFilter, setFacilityFilter] = useState("all");
+  const [homeFilter, setHomeFilter]   = useState("all"); // single-home filter for resident-data reports
+  const [complianceStatus, setComplianceStatus] = useState("all"); // LIC 602/603/625 row filter
   const [smartFilter, setSmartFilter] = useState(null); // { resident_id, facility_id, llc_id, payer_alias_id, invoice_id }
   const [selectedIds, setSelectedIds] = useState(new Set());
 
@@ -632,7 +635,14 @@ function FinanceReportsInner() {
     setSelectedIds(new Set());
     setFacilityFilter("all");
     setSmartFilter(null);
+    setHomeFilter("all");
+    setComplianceStatus("all");
   }, [reportType]);
+
+  // A new LLC scope invalidates a home picked from the previous scope.
+  useEffect(() => {
+    setHomeFilter("all");
+  }, [selectedLLCId]);
 
   const handleSmartFilter = (filters) => {
     setSmartFilter(filters);
@@ -729,6 +739,24 @@ function FinanceReportsInner() {
   const isLIC603Report       = reportType === "lic_603_compliance";
   const isLIC625Report       = reportType === "lic_625_compliance";
   const isResidentDataReport = isInsuranceReport || isTransportationReport || isLIC602Report || isLIC603Report || isLIC625Report || isBillingContactReport;
+  // LIC compliance reports take the Status filter.
+  const isLICComplianceReport = isLIC602Report || isLIC603Report || isLIC625Report;
+  // Reports that render one row per resident and accept an external home filter.
+  // (Residents by Billing Contact is excluded — it ships its own Facility select.)
+  const isHomeScopedReport = isInsuranceReport || isTransportationReport || isResidentsByPayerType || isRevenueAtRisk || isLICComplianceReport;
+
+  // Home picker options — active homes inside the current LLC scope. Facility.llc_id
+  // is an LLC code string, so it goes through the same scoping helper the reports use.
+  const scopedLLCCodes = useMemo(() => buildScopedLLCCodes(scopeLLCIds, allLLCs), [scopeLLCIds, allLLCs]);
+  const homeOptions    = useMemo(() => facilitiesInScope(facilities, scopedLLCCodes), [facilities, scopedLLCCodes]);
+
+  // Facility passed down to the resident-data reports.
+  // Precedence: smart filter > Home picker > ScopeSelector's "By Facility" scope.
+  const reportFacilityId =
+    smartFilter?.facility_id ||
+    (homeFilter !== "all" ? homeFilter : null) ||
+    selectedFacilityId ||
+    null;
 
   // ── filtered invoices ──
   const filteredInvoices = useMemo(() => {
@@ -849,6 +877,31 @@ function FinanceReportsInner() {
               onStartDateChange={setStartDate}
               onEndDateChange={setEndDate}
             />
+
+            {isHomeScopedReport && (
+              <div className="min-w-52">
+                <Label className="text-xs mb-1 block">Home</Label>
+                <Select value={homeFilter} onValueChange={setHomeFilter}>
+                  <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Homes</SelectItem>
+                    {homeOptions.map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+
+            {isLICComplianceReport && (
+              <div className="min-w-44">
+                <Label className="text-xs mb-1 block">Status</Label>
+                <Select value={complianceStatus} onValueChange={setComplianceStatus}>
+                  <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {COMPLIANCE_STATUS_OPTIONS.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
 
             <div className="flex-1 min-w-64">
               <Label className="text-xs mb-1 block">Search &amp; Filter</Label>
@@ -1005,7 +1058,7 @@ function FinanceReportsInner() {
             <p className="text-xs text-muted-foreground mt-0.5">Insurance policy status and expiration dates for all residents</p>
           </CardHeader>
           <CardContent className="p-0 pb-2">
-            <InsuranceReport residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={smartFilter?.facility_id || selectedFacilityId || null} residentId={smartFilter?.resident_id || null} facilities={facilities} />
+            <InsuranceReport residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={reportFacilityId} residentId={smartFilter?.resident_id || null} facilities={facilities} />
           </CardContent>
         </Card>
       )}
@@ -1018,7 +1071,7 @@ function FinanceReportsInner() {
             <p className="text-xs text-muted-foreground mt-0.5">Billing profiles grouped by payer, with recuperative Day-90 and charity-setup worklists</p>
           </CardHeader>
           <CardContent className="p-0 pb-2">
-            <ResidentsByPayerType residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={smartFilter?.facility_id || selectedFacilityId || null} residentId={smartFilter?.resident_id || null} facilities={facilities} />
+            <ResidentsByPayerType residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={reportFacilityId} residentId={smartFilter?.resident_id || null} facilities={facilities} />
           </CardContent>
         </Card>
       )}
@@ -1031,7 +1084,7 @@ function FinanceReportsInner() {
             <p className="text-xs text-muted-foreground mt-0.5">Recoverable revenue at risk (recup→LT gaps, insurance lapses) and forgone charity subsidy — all dollar figures are estimates</p>
           </CardHeader>
           <CardContent className="p-0 pb-2">
-            <RevenueAtRisk residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={smartFilter?.facility_id || selectedFacilityId || null} residentId={smartFilter?.resident_id || null} facilities={facilities} />
+            <RevenueAtRisk residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={reportFacilityId} residentId={smartFilter?.resident_id || null} facilities={facilities} />
           </CardContent>
         </Card>
       )}
@@ -1044,7 +1097,7 @@ function FinanceReportsInner() {
             <p className="text-xs text-muted-foreground mt-0.5">MotiveCare appointments and PCS status for all residents</p>
           </CardHeader>
           <CardContent className="p-0 pb-2">
-            <TransportationReport residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={smartFilter?.facility_id || selectedFacilityId || null} residentId={smartFilter?.resident_id || null} facilities={facilities} />
+            <TransportationReport residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={reportFacilityId} residentId={smartFilter?.resident_id || null} facilities={facilities} />
           </CardContent>
         </Card>
       )}
@@ -1057,7 +1110,7 @@ function FinanceReportsInner() {
             <p className="text-xs text-muted-foreground mt-0.5">LIC 602 records on file and expiration status for all residents</p>
           </CardHeader>
           <CardContent className="p-0 pb-2">
-            <LIC602Report residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={smartFilter?.facility_id || selectedFacilityId || null} residentId={smartFilter?.resident_id || null} facilities={facilities} />
+            <LIC602Report residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={reportFacilityId} residentId={smartFilter?.resident_id || null} facilities={facilities} complianceStatus={complianceStatus} onComplianceStatusChange={setComplianceStatus} />
           </CardContent>
         </Card>
       )}
@@ -1070,7 +1123,7 @@ function FinanceReportsInner() {
             <p className="text-xs text-muted-foreground mt-0.5">LIC 603 records on file and expiration status for all residents</p>
           </CardHeader>
           <CardContent className="p-0 pb-2">
-            <LIC603Report residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={smartFilter?.facility_id || selectedFacilityId || null} residentId={smartFilter?.resident_id || null} facilities={facilities} />
+            <LIC603Report residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={reportFacilityId} residentId={smartFilter?.resident_id || null} facilities={facilities} complianceStatus={complianceStatus} onComplianceStatusChange={setComplianceStatus} />
           </CardContent>
         </Card>
       )}
@@ -1083,7 +1136,7 @@ function FinanceReportsInner() {
             <p className="text-xs text-muted-foreground mt-0.5">LIC 625 records on file and expiration status for all residents</p>
           </CardHeader>
           <CardContent className="p-0 pb-2">
-            <LIC625Report residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={smartFilter?.facility_id || selectedFacilityId || null} residentId={smartFilter?.resident_id || null} facilities={facilities} />
+            <LIC625Report residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={reportFacilityId} residentId={smartFilter?.resident_id || null} facilities={facilities} complianceStatus={complianceStatus} onComplianceStatusChange={setComplianceStatus} />
           </CardContent>
         </Card>
       )}

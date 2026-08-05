@@ -5,6 +5,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Download } from "lucide-react";
 import { safeFormat, exportToCSV, formatCurrency } from "@/lib/financeUtils";
 import { useRevenueAtRisk, summarizeBuckets } from "@/hooks/useRevenueAtRisk";
+import { buildScopedLLCCodes, scopedLLCLabel, buildScopeCaption } from "@/lib/reportScope";
 
 const REASON_LABELS = {
   expired: "Expired",
@@ -28,15 +29,14 @@ export default function RevenueAtRisk({ residents, scopeLLCIds, allLLCs = [], as
 
   const facilityMap = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f])), [facilities]);
 
-  // Residents store llc_id as the LLC code string ("LLC-0001"), but scopeLLCIds
-  // contains database ObjectIDs. Build a set of LLC code strings for the scoped
-  // LLCs. (Identical to InsuranceReport / ResidentsByPayerType.)
-  const scopedLLCCodes = useMemo(() => {
-    if (!allLLCs.length) return null;
-    if (scopeLLCIds.length >= allLLCs.length) return null;
-    const codes = new Set(allLLCs.filter(l => scopeLLCIds.includes(l.id)).map(l => l.llc_id).filter(Boolean));
-    return codes.size > 0 ? codes : null;
-  }, [allLLCs, scopeLLCIds]);
+  // Residents store llc_id as the LLC code string ("LLC-0001"). null = no filtering.
+  const scopedLLCCodes = useMemo(() => buildScopedLLCCodes(scopeLLCIds, allLLCs), [scopeLLCIds, allLLCs]);
+
+  const scopeCaption = buildScopeCaption({
+    llcLabel: scopedLLCLabel(scopedLLCCodes, allLLCs),
+    homeName: facilityId ? facilityMap[facilityId]?.name : null,
+    asOf,
+  });
 
   // The set of resident IDs that pass this report's scope/search filter.
   const allowedIds = useMemo(() => {
@@ -105,6 +105,8 @@ export default function RevenueAtRisk({ residents, scopeLLCIds, allLLCs = [], as
           </Button>
         </div>
       </div>
+
+      <p className="text-xs text-muted-foreground mb-3">{scopeCaption}</p>
 
       {/* Count chips */}
       <div className="flex flex-wrap gap-2 mb-6">
