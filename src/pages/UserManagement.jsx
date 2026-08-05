@@ -14,6 +14,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Checkbox } from "@/components/ui/checkbox";
 import { AlertTriangle, Loader2, Pencil, Check, X, ChevronDown, Camera } from "lucide-react";
 import { useRef } from "react";
+import FinanceAccessSection from "@/components/admin/FinanceAccessSection";
 import {
   AVAILABLE_TABS,
   TAB_DESCRIPTIONS,
@@ -329,6 +330,10 @@ export default function UserManagement() {
           </div>
         </CardContent>
       </Card>
+
+      {/* Temporary finance access. Renders nothing (and queries nothing) unless
+          the signed-in user is an admin. */}
+      <FinanceAccessSection users={users} />
 
       {/* Edit User Modal */}
       <Dialog open={!!editingUser} onOpenChange={(open) => !open && setEditingUser(null)}>

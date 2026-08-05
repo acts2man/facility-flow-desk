@@ -327,6 +327,15 @@ const KNOWN_TABLES = new Set([
   "kb_category",
   "kb_article",
   "kb_acknowledgment",
+  // Time-boxed finance access grants (Finance access section on
+  // /user-management). FinanceAccessGrant snake_cases cleanly to
+  // finance_access_grant, so no ENTITY_ALIASES pin is needed. The table is
+  // admin-only at the database level, so a non-admin's read returns [] and a
+  // non-admin's write is rejected there — the UI gate is a second layer, not
+  // the only one. Registering it flips isMigrated true so the section's
+  // list()/create()/update() work instead of short-circuiting to [] / throwing
+  // "not yet migrated".
+  "finance_access_grant",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to
