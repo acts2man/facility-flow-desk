@@ -25,6 +25,7 @@ import AlertBadge from "@/components/AlertBadge";
 import DeliveryQueueBadge from "@/components/DeliveryQueueBadge";
 import TasksNavBadge from "@/components/TasksNavBadge";
 import AttendanceAlertsBadge from "@/components/AttendanceAlertsBadge";
+import AchSetupNavBadge from "@/components/AchSetupNavBadge";
 import ViewAsPicker from "@/components/ViewAsPicker";
 import ImpersonationRouteLogger from "@/components/ImpersonationRouteLogger";
 import GlobalSearchBar from "@/components/search/GlobalSearchBar";
@@ -201,6 +202,11 @@ function NavItem({ item, onNavigate, iconOnly = false }) {
             <AttendanceAlertsBadge />
           </span>
         )}
+        {item.achSetupBadge && (
+          <span style={{ position: "absolute", top: 3, right: 3 }}>
+            <AchSetupNavBadge />
+          </span>
+        )}
       </Link>
     );
   }
@@ -234,6 +240,7 @@ function NavItem({ item, onNavigate, iconOnly = false }) {
       {item.deliveryBadge && <DeliveryQueueBadge deliveryStatus={item.deliveryBadge} />}
       {item.tasksBadge && <TasksNavBadge />}
       {item.attendanceBadge && <AttendanceAlertsBadge />}
+      {item.achSetupBadge && <AchSetupNavBadge />}
     </Link>
   );
 }

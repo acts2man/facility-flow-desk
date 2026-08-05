@@ -1,0 +1,453 @@
+import React, { useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Landmark, Mail, Phone, CheckCircle2, Send } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { useToast } from "@/components/ui/use-toast";
+import PageHeader from "@/components/PageHeader";
+import EmptyState from "@/components/EmptyState";
+import { useAuth } from "@/lib/AuthContext";
+import { canAccessAchSetup } from "@/lib/permissions";
+import { formatCurrency } from "@/lib/financeUtils";
+import {
+  fetchAchGaps,
+  fetchAchLookups,
+  resolveGapIds,
+  needsBankingDetails,
+  groupByCompany,
+  groupByPerson,
+  markSubmitted,
+  markApproved,
+  markManyApproved,
+} from "@/lib/achEnrollmentData";
+
+/**
+ * ACH Setup Needed — the worklist of people who are scheduled to work for a
+ * company that has not yet approved them as an ACH payee.
+ *
+ * WHY THIS IS ITS OWN SCREEN
+ * The bank approves a payee per funding company, not per person, so someone can
+ * be set up at one company and not another. Approval takes 3 full business days,
+ * which means a gap noticed on payday is already a live check. The daily sweep
+ * already records these, but they sit mixed in with every other alert; this is
+ * the list you work down while sitting in the bank portal.
+ *
+ * WHY THE MAIN LIST IS GROUPED BY COMPANY
+ * One bank portal at a time. Everything for a company has to be on screen
+ * together, biggest exposure first, or the operator is bouncing between logins.
+ *
+ * ACCESS
+ * Exec-only. The route is already blocked for everyone else by Layout's Access
+ * Denied panel (canAccess → ACH_SETUP_PATHS in src/lib/permissions.js), so this
+ * component does not mount for them and fires no request. The guard below is a
+ * second, independent stop for the case where it is rendered outside that
+ * layout. Accounting roles are deliberately excluded — these rows carry pay
+ * exposure and bank account last-4 across companies.
+ */
+export default function AchSetupNeeded() {
+  const { user } = useAuth();
+  const isExec = canAccessAchSetup(user?.role);
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
+  // Selection is keyed on the resolved id pair, not on display strings, so a
+  // refetch that reorders rows can never move a tick onto a different person.
+  const [selected, setSelected] = useState(() => new Set());
+
+  const gapsQuery = useQuery({
+    queryKey: ["ach-gaps"],
+    queryFn: fetchAchGaps,
+    enabled: isExec,
+  });
+
+  const lookupsQuery = useQuery({
+    queryKey: ["ach-lookups"],
+    queryFn: fetchAchLookups,
+    enabled: isExec,
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const gaps = useMemo(() => gapsQuery.data || [], [gapsQuery.data]);
+  const lookups = lookupsQuery.data;
+
+  // Attach the resolved ids once, here, so every downstream consumer (row
+  // buttons, select-all, bulk approve) agrees on which rows are actionable.
+  const rows = useMemo(
+    () => gaps.map(row => ({ ...row, ids: resolveGapIds(row, lookups) })),
+    [gaps, lookups],
+  );
+
+  // Two different jobs. A person with no account on file anywhere cannot be
+  // actioned in the bank portal at all — they need chasing for their details
+  // first — so they are pulled out of the main worklist entirely and handled in
+  // their own section below.
+  const actionable = useMemo(() => rows.filter(r => !needsBankingDetails(r)), [rows]);
+  const chaseRows = useMemo(() => rows.filter(needsBankingDetails), [rows]);
+
+  const companies = useMemo(() => groupByCompany(actionable), [actionable]);
+  const people = useMemo(() => groupByPerson(chaseRows, lookups), [chaseRows, lookups]);
+
+  const totalExposure = useMemo(() => rows.reduce((sum, r) => sum + r.exposure, 0), [rows]);
+  const actionableExposure = useMemo(
+    () => actionable.reduce((sum, r) => sum + r.exposure, 0),
+    [actionable],
+  );
+  const chaseExposure = useMemo(
+    () => chaseRows.reduce((sum, r) => sum + r.exposure, 0),
+    [chaseRows],
+  );
+
+  const refresh = () => {
+    setSelected(new Set());
+    // The nav count badge shares this key, so it drops in step with the list.
+    queryClient.invalidateQueries({ queryKey: ["ach-gaps"] });
+  };
+
+  // Write failures surface as generic copy on purpose: a raw database error
+  // string would put internal table and column names on an operator's screen.
+  const writeError = (err) => {
+    console.error("[AchSetupNeeded] write failed", err);
+    toast({
+      title: "Could not save that change",
+      description: "Nothing was recorded. Try again, or contact an administrator if this continues.",
+      variant: "destructive",
+    });
+  };
+
+  const submitMutation = useMutation({
+    mutationFn: markSubmitted,
+    onSuccess: (_data, vars) => {
+      toast({ title: `${vars.worker} marked as submitted to the bank` });
+      refresh();
+    },
+    onError: writeError,
+  });
+
+  const approveMutation = useMutation({
+    mutationFn: markApproved,
+    onSuccess: (_data, vars) => {
+      toast({ title: `${vars.worker} approved` });
+      refresh();
+    },
+    onError: writeError,
+  });
+
+  const bulkApproveMutation = useMutation({
+    mutationFn: markManyApproved,
+    onSuccess: (_data, vars) => {
+      toast({ title: `${vars.length} ${vars.length === 1 ? "person" : "people"} approved` });
+      refresh();
+    },
+    onError: writeError,
+  });
+
+  const busy =
+    submitMutation.isPending || approveMutation.isPending || bulkApproveMutation.isPending;
+
+  const keyOf = (row) => `${row.ids.staff_id}::${row.ids.llc_id}`;
+
+  const toggle = (row) => {
+    const key = keyOf(row);
+    setSelected(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+  };
+
+  const toggleCompany = (companyRows, allOn) => {
+    setSelected(prev => {
+      const next = new Set(prev);
+      for (const row of companyRows) {
+        if (!row.ids.resolved) continue;
+        if (allOn) next.delete(keyOf(row)); else next.add(keyOf(row));
+      }
+      return next;
+    });
+  };
+
+  // Selection is a set of keys; map it back to id pairs for the write. Reading
+  // from `actionable` (not from stale state) means a row that disappeared on a
+  // refetch can never be included in a batch.
+  const selectedIds = useMemo(
+    () => actionable
+      .filter(r => r.ids.resolved && selected.has(keyOf(r)))
+      .map(r => ({ staff_id: r.ids.staff_id, llc_id: r.ids.llc_id })),
+    [actionable, selected],
+  );
+
+  if (!isExec) return null;
+
+  const isLoading = gapsQuery.isLoading || lookupsQuery.isLoading;
+  const loadError = gapsQuery.isError || lookupsQuery.isError;
+
+  return (
+    <div className="p-4 md:p-6">
+      <PageHeader
+        title="ACH Setup Needed"
+        description="The bank needs 3 full business days to approve a new payee. Anyone listed here will be paid by live check if they are not set up before the period closes."
+      />
+
+      {isLoading ? (
+        <div className="flex justify-center py-16">
+          <div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+        </div>
+      ) : loadError ? (
+        <EmptyState
+          icon={Landmark}
+          title="Could not load the worklist"
+          description="Try again, or contact an administrator if this continues."
+        />
+      ) : (
+        <>
+          <div className="grid gap-3 sm:grid-cols-2 mb-6">
+            <SummaryTile label="Open gaps" value={rows.length} />
+            <SummaryTile label="Total exposure" value={formatCurrency(totalExposure)} />
+          </div>
+
+          {/* ── The worklist proper: people the bank can be asked about today ── */}
+          <div className="flex items-baseline justify-between gap-3 flex-wrap mb-3">
+            <div>
+              <h2 className="text-lg font-semibold text-foreground">Ready for the bank portal</h2>
+              <p className="text-sm text-muted-foreground">
+                {actionable.length} {actionable.length === 1 ? "person" : "people"} ·{" "}
+                {formatCurrency(actionableExposure)} at risk. Their account is already known —
+                the payee just has to be added at this company.
+              </p>
+            </div>
+            {selectedIds.length > 0 && (
+              <Button
+                disabled={busy}
+                onClick={() => bulkApproveMutation.mutate(selectedIds)}
+              >
+                <CheckCircle2 className="w-4 h-4 mr-1.5" />
+                Mark {selectedIds.length} selected approved
+              </Button>
+            )}
+          </div>
+
+          {companies.length === 0 ? (
+            <EmptyState
+              icon={CheckCircle2}
+              title="Nothing waiting on the bank"
+              description="Everyone whose account is on file is already approved at every company they are scheduled to work for."
+            />
+          ) : (
+            <div className="space-y-4">
+              {companies.map(company => {
+                const selectable = company.rows.filter(r => r.ids.resolved);
+                const allOn =
+                  selectable.length > 0 && selectable.every(r => selected.has(keyOf(r)));
+                return (
+                  <Card key={company.llc_name}>
+                    <CardContent className="p-0">
+                      <div className="flex items-center gap-3 px-4 py-3 border-b bg-muted/40">
+                        {selectable.length > 0 && (
+                          <Checkbox
+                            checked={allOn}
+                            onCheckedChange={() => toggleCompany(company.rows, allOn)}
+                            aria-label={`Select everyone at ${company.llc_name}`}
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="font-semibold text-foreground truncate">
+                            {company.llc_name}
+                          </div>
+                          <div className="text-xs text-muted-foreground">
+                            {company.rows.length}{" "}
+                            {company.rows.length === 1 ? "person" : "people"} ·{" "}
+                            {formatCurrency(company.exposure)} at risk
+                          </div>
+                        </div>
+                      </div>
+
+                      <ul className="divide-y">
+                        {company.rows.map(row => (
+                          <GapRow
+                            key={`${row.worker}::${row.llc_name}`}
+                            row={row}
+                            checked={row.ids.resolved && selected.has(keyOf(row))}
+                            onToggle={() => toggle(row)}
+                            busy={busy}
+                            onSubmitted={() => submitMutation.mutate({
+                              staff_id: row.ids.staff_id,
+                              llc_id: row.ids.llc_id,
+                              worker: row.worker,
+                            })}
+                            onApproved={() => approveMutation.mutate({
+                              staff_id: row.ids.staff_id,
+                              llc_id: row.ids.llc_id,
+                              worker: row.worker,
+                            })}
+                          />
+                        ))}
+                      </ul>
+                    </CardContent>
+                  </Card>
+                );
+              })}
+            </div>
+          )}
+
+          {/* ── The other job: people we cannot ask the bank about yet ── */}
+          {people.length > 0 && (
+            <div className="mt-10">
+              <h2 className="text-lg font-semibold text-foreground">Need banking details</h2>
+              <p className="text-sm text-muted-foreground mb-3">
+                {people.length} {people.length === 1 ? "person has" : "people have"} no account on
+                file at any company · {formatCurrency(chaseExposure)} at risk. Nothing can be set up
+                in the bank portal until they supply an account, so chase them first — one call
+                clears every company they are short at.
+              </p>
+
+              <div className="space-y-3">
+                {people.map(person => (
+                  <Card key={person.worker}>
+                    <CardContent className="p-4">
+                      <div className="flex items-start justify-between gap-3 flex-wrap">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-foreground">{person.worker}</div>
+                          <div className="text-xs text-muted-foreground mt-0.5">
+                            {person.days} {person.days === 1 ? "day" : "days"} scheduled across{" "}
+                            {person.companies.length}{" "}
+                            {person.companies.length === 1 ? "company" : "companies"} ·{" "}
+                            {formatCurrency(person.exposure)} at risk
+                          </div>
+                          <div className="flex items-center gap-4 mt-2 text-sm flex-wrap">
+                            {person.contact_email ? (
+                              <a
+                                className="inline-flex items-center gap-1.5 text-primary hover:underline"
+                                href={`mailto:${person.contact_email}`}
+                              >
+                                <Mail className="w-3.5 h-3.5" />
+                                {person.contact_email}
+                              </a>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                                <Mail className="w-3.5 h-3.5" />
+                                No email on file
+                              </span>
+                            )}
+                            {person.contact_phone ? (
+                              <a
+                                className="inline-flex items-center gap-1.5 text-primary hover:underline"
+                                href={`tel:${person.contact_phone}`}
+                              >
+                                <Phone className="w-3.5 h-3.5" />
+                                {person.contact_phone}
+                              </a>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                                <Phone className="w-3.5 h-3.5" />
+                                No phone on file
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <Badge className="text-xs border-0 bg-gray-100 text-gray-700">
+                          Need banking details
+                        </Badge>
+                      </div>
+
+                      <ul className="mt-3 pt-3 border-t space-y-1.5">
+                        {person.companies.map(c => (
+                          <li
+                            key={c.llc_name}
+                            className="flex items-center justify-between gap-3 text-sm"
+                          >
+                            <span className="text-foreground truncate">{c.llc_name}</span>
+                            <span className="text-muted-foreground whitespace-nowrap">
+                              {c.days} {c.days === 1 ? "day" : "days"} ·{" "}
+                              {formatCurrency(c.exposure)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function SummaryTile({ label, value }) {
+  return (
+    <Card>
+      <CardContent className="p-4">
+        <div className="text-xs uppercase tracking-wide text-muted-foreground">{label}</div>
+        <div className="text-2xl font-semibold text-foreground mt-1">{value}</div>
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * One person at one company.
+ *
+ * The badge distinguishes the two states that matter to whoever is in the bank
+ * portal: "pending" means the payee has been submitted and the 3-day clock is
+ * running, anything else means nothing has been sent yet. (The sweep can also
+ * report a deactivated enrollment, which is the same job as never having had
+ * one, so it reads as "Not set up" too.)
+ */
+function GapRow({ row, checked, onToggle, busy, onSubmitted, onApproved }) {
+  const pending = row.gap === "pending";
+  const badgeClass = pending ? "bg-yellow-100 text-yellow-700" : "bg-red-100 text-red-700";
+  const badgeLabel = pending ? "Awaiting bank approval" : "Not set up";
+
+  return (
+    <li className="flex items-start gap-3 px-4 py-3">
+      <div className="pt-1">
+        {row.ids.resolved ? (
+          <Checkbox
+            checked={checked}
+            onCheckedChange={onToggle}
+            aria-label={`Select ${row.worker}`}
+          />
+        ) : (
+          <span className="inline-block w-4" />
+        )}
+      </div>
+
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="font-medium text-foreground">{row.worker}</span>
+          <Badge className={`text-xs border-0 ${badgeClass}`}>{badgeLabel}</Badge>
+        </div>
+        <div className="text-xs text-muted-foreground mt-0.5">
+          {row.days} {row.days === 1 ? "day" : "days"} scheduled ·{" "}
+          {formatCurrency(row.exposure)} at risk
+        </div>
+        <div className="text-sm text-muted-foreground mt-1">{row.note}</div>
+        {!row.ids.resolved && (
+          <div className="text-xs text-amber-700 mt-1">
+            {row.ids.reason} This one has to be set up by hand.
+          </div>
+        )}
+      </div>
+
+      {row.ids.resolved && (
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Offered on every row here, including ones already awaiting
+              approval: a payee can be re-submitted after the bank bounces it,
+              and re-clicking restarts the 3-day clock from today. */}
+          <Button variant="outline" size="sm" disabled={busy} onClick={onSubmitted}>
+            <Send className="w-3.5 h-3.5 mr-1.5" />
+            Submitted to bank
+          </Button>
+          <Button size="sm" disabled={busy} onClick={onApproved}>
+            <CheckCircle2 className="w-3.5 h-3.5 mr-1.5" />
+            Approved
+          </Button>
+        </div>
+      )}
+    </li>
+  );
+}

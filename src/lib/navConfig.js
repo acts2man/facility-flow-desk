@@ -27,6 +27,7 @@ import {
 import {
   canAccess, canAccessSecurity, hasFullNavAccess, hasExplicitRouteAccess,
   canAccessAdminPersonnel, ADMIN_PERSONNEL_PATH,
+  canAccessAchSetup, ACH_SETUP_PATH,
 } from "@/lib/permissions";
 import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { isRestrictedAlertRole, RESTRICTED_HIDDEN_CATEGORIES } from "@/lib/alertVisibility";
@@ -90,6 +91,11 @@ export const ALL_NAV_ITEMS = [
   { group: "Payroll", label: "Payroll Dashboard",    path: "/payroll-dashboard",              icon: LayoutDashboard },
   { group: "Payroll", label: "Disbursement Export",  path: "/contractor-disbursement-export", icon: DatabaseZap },
   { group: "Payroll", label: "Contractors",          path: "/contractors",                    icon: Briefcase },
+  // Grouped with Payroll because that is where the operator already is when pay
+  // is on their mind, but gated HARDER than the rest of the group: exec-only,
+  // decided by the platform role in buildNavGroups below and in canAccess. The
+  // rows carry pay exposure and bank account last-4 across companies.
+  { group: "Payroll", label: "ACH Setup Needed",     path: ACH_SETUP_PATH,                    icon: Landmark, achSetupBadge: true },
 
   // Executive-only directory of non-caregiver personnel. Deliberately its own
   // group and NOT under Workforce — these people are not in the caregiver staff
@@ -381,6 +387,12 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
     // below from hiding the item from an exec who also holds a functional role
     // with a restrictive allow-list (compliance_manager, accounting_manager, …).
     if (item.path === ADMIN_PERSONNEL_PATH) return canAccessAdminPersonnel(platformRole);
+    // ACH Setup Needed — same hard, both-directions filter, same reasoning. It
+    // lives in the Payroll group, so without this early return a Payroll
+    // tab_access token would light it for a non-exec, and the group-gating
+    // below would hide it from an exec whose functional role carries a
+    // restrictive allow-list.
+    if (item.path === ACH_SETUP_PATH) return canAccessAchSetup(platformRole);
     // Home Director / Team Lead (compliance_manager) never see the billing /
     // finance / placement Alert nav entries (or their badges, which live inside
     // the entry). Removes the entry outright, regardless of any tab_access /

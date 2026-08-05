@@ -637,6 +637,35 @@ export function canAccessAdminPersonnel(platformRole) {
   return platformRole === "admin";
 }
 
+// ACH Setup Needed — the worklist of people who are not yet approved as an ACH
+// payee at a company they are scheduled to work for. Restricted to the same
+// executive tier as Administrative Personnel, and for the same kind of reason:
+// every row carries a worker's pay exposure and, in its note, the last 4 of a
+// bank account they hold at another company. That is cross-company pay and
+// banking data, so the ACCOUNTING roles are deliberately excluded — being able
+// to bill for a home is not standing to see what its caregivers are owed.
+//
+// Gated on the PLATFORM role for the same reason canAccessAdminPersonnel is:
+// one signal for nav, route and page, with no functional role able to widen it.
+// This must also be a DENY-GUARD that runs BEFORE the blanket short-circuits in
+// canAccess — executive_director / office_manager / compliance_manager all
+// return true there on functional role alone, and office_manager in particular
+// sits inside canAccessPayroll, so leaning on PAYROLL_PATHS would let a
+// non-exec Operations Supervisor straight in.
+export const ACH_SETUP_PATH = "/ach-setup-needed";
+const ACH_SETUP_PATHS = new Set([ACH_SETUP_PATH]);
+
+/**
+ * Whether this seat may reach the ACH Setup Needed worklist.
+ * Same predicate as canAccessAdminPersonnel — platform role 'admin' only.
+ *
+ * @param {string|null|undefined} platformRole  "admin" | "user"
+ * @returns {boolean}
+ */
+export function canAccessAchSetup(platformRole) {
+  return platformRole === "admin";
+}
+
 // Paths gated to the IT/Security role and the two roles with full operational visibility.
 // `compliance_manager` is intentionally NOT included.
 const SECURITY_PATHS = new Set([
@@ -1256,6 +1285,13 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // that list and be denied a page the server is happy to serve them. One rule,
   // byte-for-byte the same predicate as is_exec().
   if (ADMIN_PERSONNEL_PATHS.has(path)) return canAccessAdminPersonnel(platformRole);
+  // ACH Setup Needed resolves the same way, and for the same reasons — see the
+  // comment on ACH_SETUP_PATH. It sits in the Payroll nav group but is NOT in
+  // PAYROLL_PATHS: returning here means the payroll deny-guard below never runs
+  // for it, which is intended. Exec-only is strictly narrower than the payroll
+  // tier (which includes office_manager), so adding it there would be dead code
+  // at best and a second, looser gate at worst.
+  if (ACH_SETUP_PATHS.has(path)) return canAccessAchSetup(platformRole);
   // Block payroll paths for everyone except the payroll role-tier
   // (canAccessPayroll) OR a user whose tab grant explicitly covers the path.
   // This is a DENY-GUARD: it only prevents access; the positive grant for a tab
