@@ -1,11 +1,10 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/use-toast";
 import { Loader2, Layers, Building2, AlertTriangle, CheckCircle2, User } from "lucide-react";
@@ -24,14 +23,22 @@ function depositReference(t) {
 }
 
 /**
- * MasterCareBatchDialog — apply ONE lump deposit across MANY open MasterCare
- * invoices spanning residents and LLCs (the MasterCare remittance case).
+ * PayerLumpBatchDialog — apply ONE lump deposit across MANY open invoices
+ * spanning residents and LLCs (the payer-remittance case; MasterCare is the
+ * common one, hence the original name).
  *
- * Candidate set: every open/overdue MasterCare invoice with a positive balance,
- * across all residents and LLCs (a lump is NOT LLC-scoped). Posting routes
- * through the shared applyDepositAcrossInvoices helper, so each payment is
- * stamped with the deposit's bank_transaction_id + a shared reference exactly
- * like the single-resident path — keeping reversal/un-reconcile consistent.
+ * Candidate set, either:
+ *   (a) `invoices` prop supplied — the caller already picked the set (the
+ *       CandidateInvoiceDialog multi-select spanning residents). Used as-is; the
+ *       MasterCare query is skipped entirely.
+ *   (b) no `invoices` prop — legacy behaviour, unchanged: every open/overdue
+ *       MasterCare invoice with a positive balance, across all residents and
+ *       LLCs (a lump is NOT LLC-scoped).
+ *
+ * Posting routes through the shared applyDepositAcrossInvoices helper, so each
+ * payment is stamped with the deposit's bank_transaction_id + a shared reference
+ * exactly like the single-resident path — keeping reversal/un-reconcile
+ * consistent.
  *
  * Partial is allowed (with a warning): the operator can apply less than the full
  * deposit. On a partial apply the deposit is NOT reconciled — it stays in the
@@ -39,7 +46,7 @@ function depositReference(t) {
  * "Already applied" is recomputed from the linked payments on every open, so the
  * running total stays correct across re-runs.
  */
-export default function MasterCareBatchDialog({
+export default function PayerLumpBatchDialog({
   open,
   onOpenChange,
   deposit,
@@ -47,6 +54,7 @@ export default function MasterCareBatchDialog({
   facilityMap = {},
   residentById = {},
   llcLabel = (x) => x,
+  invoices = null,
   onSuccess,
 }) {
   const qc = useQueryClient();
@@ -56,6 +64,10 @@ export default function MasterCareBatchDialog({
 
   const depositAmount = useMemo(() => round2(Math.abs(Number(deposit?.amount) || 0)), [deposit]);
 
+  // An injected set means the caller already chose the invoices (the ranked
+  // candidate picker); the MasterCare discovery query is then skipped entirely.
+  const hasInjectedSet = Array.isArray(invoices);
+
   // MasterCare = every payer alias whose canonical starts with "mastercare"
   // (covers mastercare_recuperative + mastercare_long_term).
   const masterCareAliasIds = useMemo(
@@ -64,20 +76,24 @@ export default function MasterCareBatchDialog({
   );
 
   // All OPEN MasterCare invoices, across residents AND LLCs (no LLC scope).
-  const { data: rawInvoices = [], isLoading } = useQuery({
+  // Disabled when an invoice set was injected.
+  const { data: queriedInvoices = [], isLoading: isLoadingQuery } = useQuery({
     queryKey: ["mastercare-open-invoices", masterCareAliasIds],
     queryFn: () => base44.entities.AccountingInvoice.filter(
       { payer_alias_id: { $in: masterCareAliasIds }, status: { $in: ["open", "overdue"] } },
       "-date",
       1000,
     ),
-    enabled: open && masterCareAliasIds.length > 0,
+    enabled: open && !hasInjectedSet && masterCareAliasIds.length > 0,
   });
+
+  const rawInvoices = hasInjectedSet ? invoices : queriedInvoices;
+  const isLoading = hasInjectedSet ? false : isLoadingQuery;
 
   // Payments already linked to THIS deposit (so re-runs show the right remaining).
   // Exclude soft-deleted (voided) allocations: a voided prior application should
   // free its budget back up, not keep counting against this deposit's remaining.
-  const { data: linkedPayments = [] } = useQuery({
+  const { data: linkedPayments = [], isLoading: loadingLinked } = useQuery({
     queryKey: ["deposit-linked-payments", deposit?.id],
     queryFn: () => base44.entities.AccountingPayment
       .filter({ bank_transaction_id: deposit.id }, "-payment_date", 1000)
@@ -98,6 +114,30 @@ export default function MasterCareBatchDialog({
       .sort((a, b) => new Date(a.date) - new Date(b.date)),
     [rawInvoices],
   );
+
+  // An injected set means the operator ALREADY chose these invoices in the
+  // candidate picker, so seed each at its full balance (greedily capped by the
+  // run budget) instead of making them retype every amount. Seeded once per
+  // open + set, and only after the linked-payment read settles so the budget is
+  // real. Everything downstream is untouched: the per-invoice balance errors and
+  // the over-budget hard block judge these seeded numbers exactly as typed ones.
+  const seededFor = useRef(null);
+  useEffect(() => {
+    if (!open) { seededFor.current = null; return; }
+    if (!hasInjectedSet || loadingLinked) return;
+    const key = `${deposit?.id || ""}:${eligibleInvoices.map(i => i.id).join(",")}`;
+    if (seededFor.current === key) return;
+    seededFor.current = key;
+    let room = runBudget;
+    const next = {};
+    for (const inv of eligibleInvoices) {
+      const amt = round2(Math.min(inv.balance || 0, room));
+      if (amt <= 0) break;
+      next[inv.id] = amt.toFixed(2);
+      room = round2(room - amt);
+    }
+    setAllocations(next);
+  }, [open, hasInjectedSet, loadingLinked, deposit?.id, eligibleInvoices, runBudget]);
 
   // Group by resident for display.
   const groups = useMemo(() => {
@@ -180,7 +220,7 @@ export default function MasterCareBatchDialog({
       // a sync failure never rolls back the posted payments.
       for (const rid of residentIds) {
         try { await syncCollectionBalanceFromInvoices(rid); }
-        catch (e) { console.warn("[MasterCareBatchDialog] collection sync failed for", rid, e?.message); }
+        catch (e) { console.warn("[PayerLumpBatchDialog] collection sync failed for", rid, e?.message); }
       }
       return { count: lines.length, fullyApplied };
     },
@@ -190,9 +230,10 @@ export default function MasterCareBatchDialog({
       qc.invalidateQueries({ queryKey: ["bank-transactions"] });
       qc.invalidateQueries({ queryKey: ["collection-cases"] });
       qc.invalidateQueries({ queryKey: ["mastercare-open-invoices"] });
+      qc.invalidateQueries({ queryKey: ["candidate-invoices"] });
       qc.invalidateQueries({ queryKey: ["deposit-linked-payments", deposit?.id] });
       toast({
-        title: "MasterCare batch applied",
+        title: "Payer lump applied",
         description: `${fmt(totalAllocated)} applied across ${count} invoice${count === 1 ? "" : "s"}.${
           full ? " Deposit fully reconciled." : ` Deposit stays open — ${fmt(remaining)} remaining.`
         }`,
@@ -217,7 +258,9 @@ export default function MasterCareBatchDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Layers className="w-4 h-4 text-emerald-600" />
-            MasterCare Batch — Apply Lump Deposit Across Invoices
+            {hasInjectedSet
+              ? "Payer Lump — Apply Deposit Across Selected Invoices"
+              : "Payer Lump — Apply Deposit Across MasterCare Invoices"}
           </DialogTitle>
         </DialogHeader>
 
@@ -265,7 +308,7 @@ export default function MasterCareBatchDialog({
               </span>
             </div>
 
-            {masterCareAliasIds.length === 0 ? (
+            {!hasInjectedSet && masterCareAliasIds.length === 0 ? (
               <div className="text-sm text-muted-foreground text-center py-8 border rounded-md bg-muted/20">
                 No MasterCare payer alias found (canonical starting with “mastercare”).
               </div>
@@ -273,7 +316,9 @@ export default function MasterCareBatchDialog({
               <div className="flex justify-center py-10"><Loader2 className="w-5 h-5 animate-spin text-muted-foreground" /></div>
             ) : eligibleInvoices.length === 0 ? (
               <div className="text-sm text-muted-foreground text-center py-8 border rounded-md bg-muted/20">
-                No open MasterCare invoices with a balance.
+                {hasInjectedSet
+                  ? "None of the selected invoices still has a balance."
+                  : "No open MasterCare invoices with a balance."}
               </div>
             ) : (
               <div className="space-y-4">
