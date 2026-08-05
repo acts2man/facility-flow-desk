@@ -27,7 +27,7 @@ function billingEntityMailingAddress(be) {
   return [be.address_street, cityState, be.address_zip].filter(Boolean).join(" ").trim();
 }
 
-export function buildInvoicePdfBase64({ invoice, facility, billingEntity, resident, lineItems, payerAlias }) {
+export function buildInvoicePdfBase64({ invoice, facility, billingEntity, resident, lineItems, payerAlias, llc = null }) {
   const facilityName = facility?.name || "";
   const facilityAddress = facility?.address || "";
   const facilityContact = facility?.administrator_contact || "";
@@ -275,25 +275,60 @@ export function buildInvoicePdfBase64({ invoice, facility, billingEntity, reside
   pdf.text(money(invoice.total), pageWidth - margin, yPos, { align: "right" });
   yPos += 12;
 
-  // ── Make checks payable to ────────────────────────────────────────────────
-  // Remit mirrors the edge function's remitName: room_and_board is the hard
-  // literal "Sacramento Senior Care"; bed_lease keeps the billing-entity display
-  // name; everything else is the physical home's clean payable name.
+  // ── Remit payment to ──────────────────────────────────────────────────────
+  // Payee name + mailing address for check payments, mirroring the deployed
+  // render-invoice-pdf edge function so the in-app preview and the emailed PDF
+  // agree. The address comes from llc.remit_to_address and NEVER
+  // llc.principal_address (that is the licensee/legal address, a private
+  // residence for several LLCs).
+  //
+  // Payee falls back to the existing remit name, which mirrors the edge
+  // function's remitName: room_and_board is the hard literal "Sacramento Senior
+  // Care"; bed_lease keeps the billing-entity display name; everything else is
+  // the physical home's clean payable name.
   const payableTo = isRoomAndBoard
     ? "Sacramento Senior Care"
     : (billingEntityDisplayName || cleanNameForPayable(facilityName));
-  if (payableTo) {
-    if (yPos > pageHeight - 30) {
+  const remitPayee = llc?.remit_to_name?.trim() || payableTo;
+  // Umbrella masking is preserved on the fallback: for bed_lease/room_and_board
+  // the address is the billing entity's mailing address (or nothing at all) —
+  // never the physical home's street.
+  const remitAddress = llc?.remit_to_address?.trim()
+    || (isUmbrella ? billingEntityMailingAddress(billingEntity) : facilityAddress);
+  const remitNote = llc?.remit_instructions?.trim() || "";
+
+  if (remitPayee || remitAddress || remitNote) {
+    const blockH = 5
+      + (remitPayee ? 5 : 0)
+      + (remitAddress ? 5 : 0)
+      + (remitNote ? 5 : 0);
+    if (yPos + blockH > pageHeight - 22) {
       pdf.addPage();
       yPos = margin;
     }
     pdf.setFont("helvetica", "normal");
-    pdf.setFontSize(10);
+    pdf.setFontSize(8);
     pdf.setTextColor(...GREY);
-    pdf.text("Make checks payable to:", margin, yPos);
-    pdf.setFont("helvetica", "bold");
-    pdf.setTextColor(0, 0, 0);
-    pdf.text(payableTo, margin, yPos + 5);
+    pdf.text("REMIT PAYMENT TO", margin, yPos);
+    yPos += 5;
+    if (remitPayee) {
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(10);
+      pdf.setTextColor(0, 0, 0);
+      pdf.text(remitPayee, margin, yPos);
+      yPos += 5;
+    }
+    pdf.setFont("helvetica", "normal");
+    pdf.setFontSize(9);
+    pdf.setTextColor(...GREY);
+    if (remitAddress) {
+      pdf.text(remitAddress, margin, yPos);
+      yPos += 5;
+    }
+    if (remitNote) {
+      pdf.text(remitNote, margin, yPos);
+      yPos += 5;
+    }
   }
 
   // ── Footer ────────────────────────────────────────────────────────────────

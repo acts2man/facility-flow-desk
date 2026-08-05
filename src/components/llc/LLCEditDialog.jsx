@@ -34,6 +34,9 @@ export default function LLCEditDialog({ open, onOpenChange, llc, onSuccess }) {
     legal_name: llc?.name || "",
     ein: llc?.ein || "",
     license_number: llc?.ccld || "",
+    remit_to_name: llc?.remit_to_name || "",
+    remit_to_address: llc?.remit_to_address || "",
+    remit_instructions: llc?.remit_instructions || "",
     change_notes: "",
     pending_license_change: llc?.pending_license_change || false,
   });
@@ -45,6 +48,9 @@ export default function LLCEditDialog({ open, onOpenChange, llc, onSuccess }) {
         legal_name: llc.name || "",
         ein: llc.ein || "",
         license_number: llc.ccld || "",
+        remit_to_name: llc.remit_to_name || "",
+        remit_to_address: llc.remit_to_address || "",
+        remit_instructions: llc.remit_instructions || "",
         change_notes: "",
         pending_license_change: llc.pending_license_change || false,
       });
@@ -124,6 +130,25 @@ export default function LLCEditDialog({ open, onOpenChange, llc, onSuccess }) {
           toast({ title: "LLC code assigned", description: `Set to ${llcIdValue}.` });
         } catch (err) {
           toast({ title: "Failed to assign LLC code", description: err.message, variant: "destructive" });
+          setSaving(false);
+          return;
+        }
+      }
+
+      // ── Remit-to block ────────────────────────────────────────────────
+      // Written directly via LLC.update, the same escape hatch the llc_id
+      // fill-in above uses: updateLLCDetails only carries legal_name / ein /
+      // license_number, so these columns have no path through it. Only written
+      // when something actually changed.
+      const remitPatch = {};
+      for (const f of ["remit_to_name", "remit_to_address", "remit_instructions"]) {
+        if (formData[f] !== (llc[f] || "")) remitPatch[f] = formData[f] || null;
+      }
+      if (Object.keys(remitPatch).length > 0) {
+        try {
+          await base44.entities.LLC.update(llc.id, remitPatch);
+        } catch (err) {
+          toast({ title: "Failed to save remit details", description: err.message, variant: "destructive" });
           setSaving(false);
           return;
         }
@@ -271,6 +296,43 @@ export default function LLCEditDialog({ open, onOpenChange, llc, onSuccess }) {
                   className="mt-1"
                 />
               </div>
+            </div>
+
+            {/* Remit-to block — printed on invoice PDFs. Deliberately separate
+                from the principal/licensee address, which is a private
+                residence for several LLCs and is never used for remit. */}
+            <div>
+              <label className="text-sm font-medium">Remit-To Name (payee on checks)</label>
+              <Input
+                value={formData.remit_to_name}
+                onChange={(e) => setFormData({ ...formData, remit_to_name: e.target.value })}
+                placeholder="Payee name printed on the invoice"
+                className="mt-1"
+              />
+            </div>
+
+            <div>
+              <label className="text-sm font-medium">Remit-To Address (where checks are mailed)</label>
+              <textarea
+                rows={2}
+                value={formData.remit_to_address}
+                onChange={(e) => setFormData({ ...formData, remit_to_address: e.target.value })}
+                placeholder="Mailing address for check payments"
+                className="w-full border rounded-md p-2 text-sm mt-1"
+              />
+              <p className="text-xs text-muted-foreground mt-1">
+                This is where payers mail checks. It is separate from the principal/licensee address.
+              </p>
+            </div>
+
+            <div>
+              <label className="text-sm font-medium">Payment Instructions (optional)</label>
+              <Input
+                value={formData.remit_instructions}
+                onChange={(e) => setFormData({ ...formData, remit_instructions: e.target.value })}
+                placeholder="e.g. Include invoice number on the memo line"
+                className="mt-1"
+              />
             </div>
 
             <div>

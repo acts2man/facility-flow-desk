@@ -27,7 +27,7 @@ export default function LLCList() {
   const [showFormModal, setShowFormModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [editingLlc, setEditingLlc] = useState(null);
-  const [formData, setFormData] = useState({ name: "", ein: "", principal_address: "", licensee: "", ccld: "", default_collector_email: "", status: "active", notes: "" });
+  const [formData, setFormData] = useState({ name: "", ein: "", principal_address: "", remit_to_name: "", remit_to_address: "", remit_instructions: "", licensee: "", ccld: "", default_collector_email: "", status: "active", notes: "" });
   const [isLoading, setIsLoading] = useState(true);
   const [importing, setImporting] = useState(false);
   const [showEditDialog, setShowEditDialog] = useState(false);
@@ -94,7 +94,7 @@ export default function LLCList() {
       setLlcs(updated);
       setShowFormModal(false);
       setEditingLlc(null);
-      setFormData({ name: "", ein: "", principal_address: "", licensee: "", ccld: "", default_collector_email: "", status: "active", notes: "" });
+      setFormData({ name: "", ein: "", principal_address: "", remit_to_name: "", remit_to_address: "", remit_instructions: "", licensee: "", ccld: "", default_collector_email: "", status: "active", notes: "" });
     } catch (error) {
       console.error("Error saving LLC:", error);
       toast({ title: 'Error saving LLC', description: error.message, variant: 'destructive' });
@@ -176,7 +176,7 @@ export default function LLCList() {
             <Upload className="w-4 h-4" />
             Import CSV
           </Button>
-          <Button onClick={() => { setEditingLlc(null); setFormData({ name: "", ein: "", principal_address: "", licensee: "", ccld: "", default_collector_email: "", status: "active", notes: "" }); setShowFormModal(true); }} className="gap-2">
+          <Button onClick={() => { setEditingLlc(null); setFormData({ name: "", ein: "", principal_address: "", remit_to_name: "", remit_to_address: "", remit_instructions: "", licensee: "", ccld: "", default_collector_email: "", status: "active", notes: "" }); setShowFormModal(true); }} className="gap-2">
             <Plus className="w-4 h-4" />
             Add New LLC
           </Button>
@@ -340,6 +340,38 @@ export default function LLCList() {
                 onChange={e => setFormData({ ...formData, principal_address: e.target.value })}
                 placeholder="Principal business address of the LLC entity"
                 className="w-full h-20 border rounded-md p-2 text-sm"
+              />
+            </div>
+            {/* Remit-to block — printed on invoice PDFs. Deliberately separate
+                from Principal Address, which is the licensee/legal address and
+                is a private residence for several LLCs. Never used for remit. */}
+            <div>
+              <label className="text-sm font-medium">Remit-To Name (payee on checks)</label>
+              <Input
+                value={formData.remit_to_name}
+                onChange={e => setFormData({ ...formData, remit_to_name: e.target.value })}
+                placeholder="Payee name printed on the invoice"
+              />
+            </div>
+            <div>
+              <label className="text-sm font-medium">Remit-To Address (where checks are mailed)</label>
+              <textarea
+                rows={2}
+                value={formData.remit_to_address}
+                onChange={e => setFormData({ ...formData, remit_to_address: e.target.value })}
+                placeholder="Mailing address for check payments"
+                className="w-full border rounded-md p-2 text-sm"
+              />
+              <p className="text-xs text-muted-foreground mt-1">
+                This is where payers mail checks. It is separate from the principal/licensee address.
+              </p>
+            </div>
+            <div>
+              <label className="text-sm font-medium">Payment Instructions (optional)</label>
+              <Input
+                value={formData.remit_instructions}
+                onChange={e => setFormData({ ...formData, remit_instructions: e.target.value })}
+                placeholder="e.g. Include invoice number on the memo line"
               />
             </div>
             <div className="grid grid-cols-2 gap-4">
