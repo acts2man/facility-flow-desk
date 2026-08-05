@@ -1,9 +1,9 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { format, parseISO, differenceInCalendarDays } from "date-fns";
-import { Search, ArrowDownToLine, Building2, Loader2, Plus, X, Tag, Link2, Unlink, CheckCircle2, Layers, ChevronRight, ChevronDown, Wallet } from "lucide-react";
+import { Search, ArrowDownToLine, Building2, Loader2, Plus, X, Tag, Link2, Unlink, CheckCircle2, Layers, ChevronRight, ChevronDown, Wallet, AlertTriangle } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,12 +12,14 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import PostPaymentSplitDialog from "@/components/billing/PostPaymentSplitDialog";
 import MasterCareBatchDialog from "@/components/billing/MasterCareBatchDialog";
 import { isDepositTransaction, accountTypeOf } from "@/lib/financeUtils";
+import { llcDisplayName } from "@/lib/llcDisplayNames";
 import {
   buildReconcileCards,
   sumSelectedCards,
@@ -31,8 +33,70 @@ function fmt(n) {
 
 // The deposit's best human-readable reference, mirroring the prefill order the
 // PostPaymentSplitDialog uses for reference_number (#252).
+//
+// This used to fall through `t.external_id`, which is not a column on
+// bank_transaction — it read undefined on every row, so the middle term never
+// contributed anything. check_number → description are the real columns.
 function depositReference(t) {
-  return t.check_number || t.external_id || t.description || "—";
+  return t.check_number || t.description || "—";
+}
+
+// Supabase/PostgREST returns at most 1000 rows per request. Page at exactly that
+// size so each round trip carries a full page.
+const DEPOSIT_PAGE_SIZE = 1000;
+
+// Hard safety stop on the paging loop: 20 pages = 20,000 deposits, far past any
+// real queue. Hitting it flags the load truncated instead of spinning forever.
+const MAX_DEPOSIT_PAGES = 20;
+
+// Stable identity for the query's default value, so `useQuery`'s fallback isn't a
+// fresh object on every render (which would re-run every downstream useMemo).
+const EMPTY_QUEUE = { transactions: [], loaded: 0, total: 0, cappedOut: false };
+
+// Read EVERY bank_transaction matching `query`, in 1000-row pages, newest first.
+// The adapter's 4-arg filter() applies an id tiebreaker under the hood so pages
+// can't shift, duplicate, or skip rows when many deposits share a date. Rows are
+// deduped by id anyway as cheap insurance against an import landing mid-fetch.
+//
+// The loop stops on the first short page. If the server's row cap were ever
+// tuned below 1000 that would stop early — the count() comparison in the query
+// below is what catches it, and the amber banner says so out loud rather than
+// quietly hiding rows the way the old capped fetch did.
+async function fetchAllDeposits(query) {
+  const seen = new Set();
+  const out = [];
+  let offset = 0;
+  for (let page = 0; page < MAX_DEPOSIT_PAGES; page++) {
+    const rows = await base44.entities.BankTransaction.filter(
+      query,
+      "-transaction_date",
+      DEPOSIT_PAGE_SIZE,
+      offset,
+    );
+    rows.forEach(row => {
+      if (seen.has(row.id)) return;
+      seen.add(row.id);
+      out.push(row);
+    });
+    if (rows.length < DEPOSIT_PAGE_SIZE) return { rows: out, cappedOut: false };
+    offset += rows.length;
+  }
+  return { rows: out, cappedOut: true };
+}
+
+// Filter selections survive a reload: the operator works one LLC at a time,
+// often across sessions. Only the LLC pick and the open-only toggle persist —
+// the search box is deliberately transient.
+const FILTER_STORAGE_KEY = "depositMatchingFilters";
+
+function loadStoredFilters() {
+  try {
+    const raw = window.localStorage.getItem(FILTER_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
 }
 
 // Resolved-state of a deposit, used to drive the mutually-exclusive actions.
@@ -732,6 +796,10 @@ export default function DepositMatching() {
   const { toast } = useToast();
 
   const [search, setSearch] = useState("");
+  // Persisted filters (see FILTER_STORAGE_KEY). Open-only defaults ON — the
+  // queue's job is the unresolved deposits; coded/reconciled rows are history.
+  const [llcFilter, setLlcFilter] = useState(() => loadStoredFilters().llcFilter || "all");
+  const [openOnly, setOpenOnly] = useState(() => loadStoredFilters().openOnly !== false);
   // AR-match flow: deposit → resident → PostPaymentSplitDialog (#252).
   const [matchDeposit, setMatchDeposit] = useState(null);
   const [residentId, setResidentId] = useState("");
@@ -742,16 +810,48 @@ export default function DepositMatching() {
   // MasterCare batch flow: apply one lump deposit across many payer invoices.
   const [batchDeposit, setBatchDeposit] = useState(null);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(FILTER_STORAGE_KEY, JSON.stringify({ llcFilter, openOnly }));
+    } catch {
+      // Private-mode / quota failures are not worth breaking the page over.
+    }
+  }, [llcFilter, openOnly]);
+
   // Credit deposits in any of the three relevant states so resolved deposits stay
   // visible with their state (the hard-block affordance), not just the open ones.
-  const { data: pending = [], isLoading } = useQuery({
+  //
+  // This used to be ONE unpaginated 2000-row filter() call. The adapter maps a
+  // 3-arg filter() to .limit(), and PostgREST hard-caps a request at 1000 rows,
+  // so the page silently received 1000 — and because the query was not
+  // direction-filtered, most of that budget went to DEBITS that
+  // isDepositTransaction then threw away client-side. Only 209 of 475 open
+  // deposits ever reached the browser, and everything older than ~Mar 18 was
+  // invisible. Two fixes: credits are selected in the DB (direction is NOT NULL
+  // and CHECK-constrained, so an equality filter is exact — the client-side
+  // isDepositTransaction below stays the authority regardless), and the read is
+  // paginated to completion.
+  const { data: queue = EMPTY_QUEUE, isLoading } = useQuery({
     queryKey: ["bank-transactions", "deposit-queue"],
-    queryFn: () => base44.entities.BankTransaction.filter(
-      { status: { $in: ["pending_coding", "coded", "reconciled"] } },
-      "-transaction_date",
-      2000,
-    ),
+    queryFn: async () => {
+      const depositQuery = {
+        status: { $in: ["pending_coding", "coded", "reconciled"] },
+        direction: "credit",
+      };
+      const [{ rows, cappedOut }, total] = await Promise.all([
+        fetchAllDeposits(depositQuery),
+        // Counted with the SAME filter as the fetch, so `loaded` and `total`
+        // stay comparable and the truncation guard means what it says.
+        base44.entities.BankTransaction.count(depositQuery),
+      ]);
+      return { transactions: rows, loaded: rows.length, total, cappedOut };
+    },
   });
+  const pending = queue.transactions;
+
+  // Says so out loud rather than quietly showing a partial queue — the exact
+  // failure this paginated fetch exists to end.
+  const isTruncated = !isLoading && (queue.cappedOut || queue.loaded < queue.total);
 
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
   const { data: residents = [] } = useQuery({ queryKey: ["residents", "all"], queryFn: () => base44.entities.Resident.list() });
@@ -802,22 +902,55 @@ export default function DepositMatching() {
     [residents]
   );
 
-  // Credit deposits, optionally text-filtered. Resolved ones are kept (badged).
+  // Every loaded credit deposit, before any filter. The header counts off THIS
+  // set, so it states the size of the real queue rather than of whatever the
+  // current filters happen to show.
+  const allDeposits = useMemo(() => pending.filter(t => isDepositTransaction(t)), [pending]);
+  const allOpenDeposits = useMemo(
+    () => allDeposits.filter(t => depositState(t, codedTxIds) === "open"),
+    [allDeposits, codedTxIds]
+  );
+  const totalOpen = useMemo(
+    () => allOpenDeposits.reduce((s, t) => s + Math.abs(t.amount || 0), 0),
+    [allOpenDeposits]
+  );
+
+  // The visible list: LLC → state → text search, over the FULL loaded set.
+  // Resolved rows are kept when "Open only" is off (badged with their state).
   const deposits = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return pending
-      .filter(t => isDepositTransaction(t))
+    // Records store the canonical custom llc_id (CLAUDE.md §3 rule 3); match an
+    // entity id on either side defensively, same as Expense Coding.
+    const filterLlc = llcFilter === "all"
+      ? null
+      : llcs.find(l => l.llc_id === llcFilter || l.id === llcFilter);
+    const matchesLlc = (t) => {
+      if (llcFilter === "all") return true;
+      if (t.llc_id === llcFilter) return true;
+      const rowLlc = llcs.find(l => l.llc_id === t.llc_id || l.id === t.llc_id);
+      return !!filterLlc && !!rowLlc && filterLlc.id === rowLlc.id;
+    };
+    return allDeposits
+      .filter(matchesLlc)
+      .filter(t => !openOnly || depositState(t, codedTxIds) === "open")
       .filter(t => !q
         || (t.description || "").toLowerCase().includes(q)
         || (t.vendor_name || "").toLowerCase().includes(q)
         || (t.check_number || "").toLowerCase().includes(q));
-  }, [pending, search]);
+  }, [allDeposits, search, llcFilter, openOnly, llcs, codedTxIds]);
 
-  const openDeposits = useMemo(
+  // Open subtotal for what's on screen — what the operator is actually working
+  // through once they've narrowed to one LLC.
+  const viewOpenDeposits = useMemo(
     () => deposits.filter(t => depositState(t, codedTxIds) === "open"),
     [deposits, codedTxIds]
   );
-  const totalOpen = useMemo(() => openDeposits.reduce((s, t) => s + Math.abs(t.amount || 0), 0), [openDeposits]);
+  const viewOpenTotal = useMemo(
+    () => viewOpenDeposits.reduce((s, t) => s + Math.abs(t.amount || 0), 0),
+    [viewOpenDeposits]
+  );
+  const isNarrowed = deposits.length !== allDeposits.length;
+  const hasActiveFilters = llcFilter !== "all" || openOnly || !!search.trim();
 
   const selectedResident = useMemo(
     () => residents.find(r => r.id === residentId) || null,
@@ -908,10 +1041,47 @@ export default function DepositMatching() {
     <div>
       <PageHeader
         title="Deposit Matching"
-        description={`${openDeposits.length} unresolved deposit${openDeposits.length === 1 ? "" : "s"} · ${fmt(totalOpen)} incoming`}
+        description={
+          isLoading
+            ? "Loading deposits…"
+            : `${allOpenDeposits.length.toLocaleString()} unresolved deposit${allOpenDeposits.length === 1 ? "" : "s"} · ${fmt(totalOpen)} incoming`
+        }
       />
 
+      {isTruncated && (
+        <div className="mb-4 flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+          <span>
+            Only {queue.loaded.toLocaleString()} of {queue.total.toLocaleString()} deposits loaded.
+            The filters and search below cover the loaded rows only — reload the page before working
+            the queue, so older deposits aren't quietly left behind.
+          </span>
+        </div>
+      )}
+
       <div className="flex flex-wrap gap-3 mb-4">
+        <Select value={llcFilter} onValueChange={setLlcFilter}>
+          <SelectTrigger className="w-52 h-8 text-xs"><SelectValue placeholder="All LLCs" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All LLCs</SelectItem>
+            {/* Emit canonical custom llc_id (CLAUDE.md §3 rule 3); the filter logic above also accepts entity-id format defensively. */}
+            {[...llcs].sort((a, b) => (a.name || "").localeCompare(b.name || "")).map(l => (
+              <SelectItem key={l.id} value={l.llc_id || l.id}>{l.llc_id || l.id} — {llcDisplayName(l)}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <button
+          type="button"
+          onClick={() => setOpenOnly(v => !v)}
+          aria-pressed={openOnly}
+          className={`px-3 h-8 rounded-md text-xs font-medium transition-colors border ${
+            openOnly
+              ? "bg-emerald-100 border-emerald-300 text-emerald-700"
+              : "bg-background border-border text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          Open only
+        </button>
         <div className="relative flex-1 min-w-48">
           <Search className="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-muted-foreground" />
           <Input
@@ -923,6 +1093,17 @@ export default function DepositMatching() {
         </div>
       </div>
 
+      {!isLoading && allDeposits.length > 0 && (
+        <div className="mb-3 text-xs text-muted-foreground">
+          {isNarrowed
+            ? `Showing ${deposits.length.toLocaleString()} of ${allDeposits.length.toLocaleString()} deposits`
+            : `Showing all ${allDeposits.length.toLocaleString()} deposits`}
+          {viewOpenDeposits.length > 0 && (
+            <> · <span className="font-medium text-foreground">{fmt(viewOpenTotal)}</span> unresolved in view</>
+          )}
+        </div>
+      )}
+
       <Card>
         <CardContent className="p-0">
           {isLoading ? (
@@ -932,10 +1113,15 @@ export default function DepositMatching() {
           ) : deposits.length === 0 ? (
             <EmptyState
               icon={ArrowDownToLine}
-              title="No deposits"
-              description="Incoming deposits to match to invoices or code as income/refunds will appear here."
+              title={allDeposits.length > 0 && hasActiveFilters ? "No deposits match these filters" : "No deposits"}
+              description={
+                allDeposits.length > 0 && hasActiveFilters
+                  ? "Try a different LLC, clear the search, or switch off “Open only” to include coded and reconciled deposits."
+                  : "Incoming deposits to match to invoices or code as income/refunds will appear here."
+              }
             />
           ) : (
+            <TooltipProvider>
             <Table>
               <TableHeader>
                 <TableRow>
@@ -961,14 +1147,18 @@ export default function DepositMatching() {
                       </TableCell>
                       <TableCell className="text-sm max-w-xs">
                         <div className="truncate">{t.description || "—"}</div>
-                        {(t.check_number || t.external_id) && (
+                        {/* check_number is the only reference column on
+                            bank_transaction — the old `|| t.external_id`
+                            fallback named a column that doesn't exist. */}
+                        {t.check_number && (
                           <div className="text-xs text-muted-foreground truncate">
-                            Ref: {t.check_number || t.external_id}
+                            Ref: {t.check_number}
                           </div>
                         )}
                       </TableCell>
                       <TableCell className="text-sm">
-                        {ba?.account_name || ba?.account_number || "—"}
+                        {/* bank_account stores last_four, not account_number. */}
+                        {ba?.account_name || (ba?.last_four ? `••••${ba.last_four}` : "—")}
                       </TableCell>
                       <TableCell className="text-sm">{llcLabel(t.llc_id)}</TableCell>
                       <TableCell>
@@ -988,33 +1178,69 @@ export default function DepositMatching() {
                         ) : state === "coded" ? (
                           <div className="flex items-center gap-2">
                             <Badge className="bg-blue-100 text-blue-700 text-xs">Coded</Badge>
-                            <Button size="sm" variant="outline" className="h-7 text-xs" disabled>Match</Button>
+                            <Tooltip>
+                              {/* A disabled button fires no pointer events, so the
+                                  trigger has to be a wrapper element. */}
+                              <TooltipTrigger asChild>
+                                <span tabIndex={0}>
+                                  <Button size="sm" variant="outline" className="h-7 text-xs" disabled>Match</Button>
+                                </span>
+                              </TooltipTrigger>
+                              <TooltipContent className="max-w-xs">
+                                Already coded to income/expense. Reverse the coding before matching to invoices.
+                              </TooltipContent>
+                            </Tooltip>
                           </div>
                         ) : (
                           <div className="flex items-center gap-1.5">
-                            <Button
-                              size="sm"
-                              className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
-                              onClick={() => setReconcileDeposit(t)}
-                            >
-                              <Link2 className="w-3 h-3 mr-1" />Reconcile
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="h-7 text-xs"
-                              onClick={() => startMatch(t)}
-                            >
-                              Match to Invoice
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="h-7 text-xs"
-                              onClick={() => setCodeDeposit(t)}
-                            >
-                              Code
-                            </Button>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Button
+                                  size="sm"
+                                  className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                                  onClick={() => setReconcileDeposit(t)}
+                                >
+                                  <Link2 className="w-3 h-3 mr-1" />Reconcile
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent className="max-w-xs">
+                                The payment was already entered (check posted on arrival, or a legacy import).
+                                Links this bank deposit to those existing payment rows. Creates nothing and
+                                changes no invoice.
+                              </TooltipContent>
+                            </Tooltip>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 text-xs"
+                                  onClick={() => startMatch(t)}
+                                >
+                                  Match to Invoice
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent className="max-w-xs">
+                                The payment has not been entered yet. Finds the open invoice(s) this deposit
+                                pays, creates the payment(s), and reduces the invoice balance.
+                              </TooltipContent>
+                            </Tooltip>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 text-xs"
+                                  onClick={() => setCodeDeposit(t)}
+                                >
+                                  Code
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent className="max-w-xs">
+                                Not a resident payment. Books this deposit as other income
+                                (placement/consulting) or as a refund that nets an expense category down.
+                              </TooltipContent>
+                            </Tooltip>
                           </div>
                         )}
                       </TableCell>
@@ -1023,6 +1249,7 @@ export default function DepositMatching() {
                 })}
               </TableBody>
             </Table>
+            </TooltipProvider>
           )}
         </CardContent>
       </Card>
