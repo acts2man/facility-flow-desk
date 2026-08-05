@@ -1,7 +1,6 @@
 import React, { useMemo, useState, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Download, AlertTriangle, Clock, UserX, PhoneOff, Info, FileClock } from "lucide-react";
-import PayrollAccessGuard from "@/components/PayrollAccessGuard";
 import PageHeader from "@/components/PageHeader";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -66,6 +65,25 @@ function detailFor(ex) {
 
 // Stable per-caregiver key (linked staff, else the display fallback name).
 const staffKeyOf = (ex) => ex.staff_id || `name:${ex.source_name || "unassigned"}`;
+
+// ── Why this page has no PayrollAccessGuard ─────────────────────────────────
+// It used to be wrapped in <PayrollAccessGuard requireAction="read">, i.e.
+// canViewPayRates — the same misapplied gate that /training-dashboard and
+// /timecard-approval have already been freed from. This page contains NO pay
+// data: every column is attendance (category, date, home, LLC, scheduled times,
+// ack) and so is the CSV export. There is no rate, gross, net or total to
+// protect, so the guard protected nothing while locking out the Team Leads
+// (compliance_manager) and Home Directors whose job this queue is.
+//
+// Access is now the ordinary route ACL (canAccess in lib/permissions.js) plus
+// the "Workforce:attendance-exceptions" tab grant — which is what
+// tabAccessConfig.js already said this page was: a Workforce child, deliberately
+// NOT one of the payroll children. The genuinely pay-bearing pages
+// (/payroll-dashboard, /payout-preview, /contractor-disbursement-export,
+// /contractors) keep PayrollAccessGuard, untouched.
+//
+// If a money-bearing column is ever added here, gate THAT column on
+// canViewPayRates — do not re-gate the whole page.
 
 export default function AttendanceExceptions() {
   const [range, setRange] = useState({ start: "", end: "" });
@@ -229,7 +247,7 @@ export default function AttendanceExceptions() {
   const summaryCards = CATEGORY_ORDER.map((key) => ({ key, label: CATEGORIES[key].label }));
 
   return (
-    <PayrollAccessGuard requireAction="read">
+    <>
       <PageHeader
         title="Attendance Exceptions"
         description="Caregiver pre-shift responses and no-shows. All times Pacific."
@@ -475,6 +493,6 @@ export default function AttendanceExceptions() {
           )}
         </div>
       )}
-    </PayrollAccessGuard>
+    </>
   );
 }
