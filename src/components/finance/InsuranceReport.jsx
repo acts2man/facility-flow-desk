@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Download, ArrowUp, ArrowDown, CornerDownRight } from "lucide-react";
 import { safeFormat, exportToCSV } from "@/lib/financeUtils";
+import { buildScopedLLCCodes, scopedLLCLabel, buildScopeCaption, buildReportFilename } from "@/lib/reportScope";
 
 function getExpiryBadge(expirationDate, asOf) {
   if (!expirationDate) return { label: "Missing Expiry", className: "bg-gray-100 text-gray-600 border-gray-200" };
@@ -84,15 +85,12 @@ export default function InsuranceReport({ residents, scopeLLCIds, allLLCs = [], 
   const facilityMap = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f])), [facilities]);
   const asOfDate = useMemo(() => (asOf ? parseISO(asOf) : new Date()), [asOf]);
 
-  // Residents store llc_id as the LLC code string ("LLC-0001"), but scopeLLCIds contains
-  // database ObjectIDs. Build a set of LLC code strings for the scoped LLCs.
-  const scopedLLCCodes = useMemo(() => {
-    // null = show all (no LLC filtering)
-    if (!allLLCs.length) return null;
-    if (scopeLLCIds.length >= allLLCs.length) return null;
-    const codes = new Set(allLLCs.filter(l => scopeLLCIds.includes(l.id)).map(l => l.llc_id).filter(Boolean));
-    return codes.size > 0 ? codes : null;
-  }, [allLLCs, scopeLLCIds]);
+  // Residents store llc_id as the LLC code string ("LLC-0001"). null = no filtering.
+  const scopedLLCCodes = useMemo(() => buildScopedLLCCodes(scopeLLCIds, allLLCs), [scopeLLCIds, allLLCs]);
+
+  const homeName = facilityId ? facilityMap[facilityId]?.name : null;
+  const llcLabel = scopedLLCLabel(scopedLLCCodes, allLLCs);
+  const scopeCaption = buildScopeCaption({ llcLabel, homeName, asOf });
 
   // Data-fetch layer filter: inactive residents are ALWAYS excluded so both the
   // summary cards and the table operate on the same active-only set.
@@ -223,7 +221,7 @@ export default function InsuranceReport({ residents, scopeLLCIds, allLLCs = [], 
         });
       }
     }
-    exportToCSV(data, "insurance_report.csv");
+    exportToCSV(data, buildReportFilename("insurance", { homeName, llcLabel }));
   };
 
   const SortHeader = ({ colKey, label }) => (
@@ -274,6 +272,8 @@ export default function InsuranceReport({ residents, scopeLLCIds, allLLCs = [], 
           </Button>
         </div>
       </div>
+
+      <p className="text-xs text-muted-foreground mb-2">{scopeCaption}</p>
 
       <Table>
         <TableHeader>

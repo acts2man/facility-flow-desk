@@ -11,6 +11,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Download, ChevronUp, ChevronDown, ChevronsUpDown } from "lucide-react";
 import { safeFormat } from "@/lib/financeUtils";
 import { exportCSV, exportXLSX, exportPDF } from "@/lib/reportExporters";
+import { buildScopedLLCCodes, scopedLLCLabel, buildScopeCaption } from "@/lib/reportScope";
 
 // ── Canonical payer-alias IDs (stable across environments) ───────────────────
 // Charity subsidy alias, MasterCare Recuperative alias, MasterCare Long-Term alias.
@@ -134,16 +135,14 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
   // The 90-day clock starts at recoup_start_date when present, else start_date.
   const clockStart = (p) => (isRecup(p) ? (p.recoup_start_date || p.start_date) : p.start_date);
 
-  // Residents store llc_id as the LLC code string ("LLC-0001"), but scopeLLCIds
-  // contains database ObjectIDs. Build a set of LLC code strings for the scoped
-  // LLCs. (Identical to InsuranceReport's scoping.)
-  const scopedLLCCodes = useMemo(() => {
-    // null = show all (no LLC filtering)
-    if (!allLLCs.length) return null;
-    if (scopeLLCIds.length >= allLLCs.length) return null;
-    const codes = new Set(allLLCs.filter(l => scopeLLCIds.includes(l.id)).map(l => l.llc_id).filter(Boolean));
-    return codes.size > 0 ? codes : null;
-  }, [allLLCs, scopeLLCIds]);
+  // Residents store llc_id as the LLC code string ("LLC-0001"). null = no filtering.
+  const scopedLLCCodes = useMemo(() => buildScopedLLCCodes(scopeLLCIds, allLLCs), [scopeLLCIds, allLLCs]);
+
+  const scopeCaption = buildScopeCaption({
+    llcLabel: scopedLLCLabel(scopedLLCCodes, allLLCs),
+    homeName: facilityId ? facilityMap[facilityId]?.name : null,
+    asOf,
+  });
 
   // Scope/search/facility-filtered residents, EXCLUDING placement-pipeline leads
   // (status "placed") which never belong in this report.
@@ -460,6 +459,8 @@ export default function ResidentsByPayerType({ residents, scopeLLCIds, allLLCs =
           </DropdownMenu>
         </div>
       </div>
+
+      <p className="text-xs text-muted-foreground mb-3">{scopeCaption}</p>
 
       {/* Recup — needs conversion: dedicated per-resident table (sortable headers) */}
       {showConversion && (
