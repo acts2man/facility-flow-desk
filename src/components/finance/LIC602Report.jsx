@@ -15,6 +15,8 @@ import {
   buildScopeCaption,
   buildReportFilename,
   complianceStatusOf,
+  excludeResidentsByFacilityType,
+  NON_LICENSED_FACILITY_TYPES,
 } from "@/lib/reportScope";
 
 // LIC602Record uses `expiration_date` (confirmed from schema)
@@ -73,19 +75,23 @@ export default function LIC602Report({
   const scopeCaption = buildScopeCaption({ llcLabel, homeName, complianceStatus, asOf });
 
   const filteredResidents = useMemo(() => {
-    let result = residents.filter(r => {
-      if (!includeInactive && r.status !== "active") return false;
-      if (residentId && r.id !== residentId) return false;
-      if (scopedLLCCodes && !scopedLLCCodes.has(r.llc_id)) return false;
-      if (facilityId && r.assigned_facility_id !== facilityId) return false;
-      return true;
-    });
+    // Bed-lease and room-and-board homes are out of scope — neither is an
+    // SSC-licensed RCFE, so SSC does not hold those LIC records. Dropped here,
+    // before the rows/chips are built, so chips, table and CSV all agree.
+    let result = excludeResidentsByFacilityType(residents, facilityMap, NON_LICENSED_FACILITY_TYPES)
+      .filter(r => {
+        if (!includeInactive && r.status !== "active") return false;
+        if (residentId && r.id !== residentId) return false;
+        if (scopedLLCCodes && !scopedLLCCodes.has(r.llc_id)) return false;
+        if (facilityId && r.assigned_facility_id !== facilityId) return false;
+        return true;
+      });
     if (search) {
       const q = search.toLowerCase();
       result = result.filter(r => `${r.first_name} ${r.last_name}`.toLowerCase().includes(q));
     }
     return result;
-  }, [residents, scopedLLCCodes, facilityId, residentId, search, includeInactive]);
+  }, [residents, facilityMap, scopedLLCCodes, facilityId, residentId, search, includeInactive]);
 
   // Keep the most recently dated record per resident
   const recordByResident = useMemo(() => {
