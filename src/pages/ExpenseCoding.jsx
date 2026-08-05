@@ -23,7 +23,6 @@ import VendorCombobox, { vendorLabel } from "@/components/finance/VendorCombobox
 import { findRegisterMatchesForTransaction, clearCheck } from "@/lib/checkClearingMatch";
 import { byResidentName, byStaffName, byFacilityOrder, facilityOptionsForTransaction, matchVendorRuleForTransaction } from "@/lib/codingSort";
 import { llcDisplayName } from "@/lib/llcDisplayNames";
-import { isDepositTransaction } from "@/lib/financeUtils";
 import { isGiftCard1099Category, isGiftCard1099CategoryId, giftCardRowMissingWorker, allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
 import {
   DEFAULT_MATCH_TYPE,
@@ -38,6 +37,43 @@ import {
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
+
+// ── Coding-queue fetch ───────────────────────────────────────────────────────
+// This queue used to load with `BankTransaction.filter({status:'pending_coding'})`
+// and NO limit, which silently inherited Supabase's 1,000-row default cap: the
+// newest 1,000 pending rows were fetched, ~220 deposits were then dropped
+// client-side, and the page rendered 780. Everything older than that cut-off was
+// invisible to search AND to select-all, so a bulk run quietly under-applied
+// while BulkResultDialog reported success for an incomplete job.
+//
+// The fix pushes EVERY filter into Postgres and makes the cap visible instead of
+// silent. The adapter's applyFilters has no ilike/$or and filter() takes no
+// offset, so these queries go through the raw supabase client (already imported
+// here for receipt uploads).
+const CODING_QUEUE_BUDGET = 1000;
+
+// Server-side mirror of isDepositTransaction() (src/lib/financeUtils.js).
+// bank_transaction.direction is NOT NULL and CHECK-constrained to
+// ('credit','debit','transfer'), and amount is NOT NULL CHECK (amount >= 0), so
+// the helper's three branches collapse exactly to:
+//   'debit'    → explicit non-deposit                     → keep
+//   'credit'   → explicit deposit                         → drop
+//   'transfer' → falls through to the sign test (amount > 0); under the >= 0
+//                CHECK that is a deposit unless the amount is exactly 0 → keep
+//                only amount <= 0.
+// Excluding deposits in the DB (rather than after the fetch) is also what stops
+// the row budget being spent on the ~475 pending credits this page never shows.
+const NON_DEPOSIT_OR = "direction.eq.debit,and(direction.eq.transfer,amount.lte.0)";
+
+// Quote a value for a PostgREST or()/in() list so commas, parens and spaces in
+// LLC codes, ids or search terms can't break out of the filter grammar.
+const pgQuote = (v) => `"${String(v).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+
+// Search term → an ilike pattern. Only the two characters that would escape the
+// quoted-value grammar are stripped; `%` / `_` typed by a user stay as SQL
+// wildcards, which can only ever WIDEN the match — this page's bug was silent
+// misses, so a superset is the safe direction to err in.
+const searchPattern = (term) => pgQuote(`%${term.replace(/["\\]/g, "")}%`);
 
 // Optional UUID columns (facility_id, expense_category_id, resident_id,
 // staff_id) reject "" — Postgres raises "invalid input syntax for type uuid".
@@ -1222,26 +1258,127 @@ export default function ExpenseCoding() {
   const [coding, setCoding] = useState(null);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
 
-  const { data: transactions = [], isLoading } = useQuery({
-    queryKey: ["bank-transactions", "coding-queue"],
-    // Expense coding handles DEBITS (money out) only. Incoming deposits (credits)
-    // are matched to AR invoices on the Deposit Matching page, not coded here, so
-    // exclude them from this queue. Sign-of-amount is the authoritative signal
-    // (see isDepositTransaction).
-    queryFn: async () => {
-      const rows = await base44.entities.BankTransaction.filter({ status: "pending_coding" }, "-transaction_date");
-      return rows.filter(t => !isDepositTransaction(t));
-    },
-  });
+  // Debounced copy of the search box — the search is a DB round trip now, so
+  // typing "SMUD" must cost one query, not four. Only this value is folded into
+  // the query key.
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const id = setTimeout(() => setDebouncedSearch(vendorSearch.trim()), 300);
+    return () => clearTimeout(id);
+  }, [vendorSearch]);
+
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
   const { data: categories = [] } = useQuery({ queryKey: ["expense-categories"], queryFn: () => base44.entities.ExpenseCategory.filter({ active: true }, "code", 1000) });
   const { data: residents = [] } = useQuery({ queryKey: ["residents", "all"], queryFn: () => base44.entities.Resident.list() });
   const { data: staff = [] } = useQuery({ queryKey: ["staff"], queryFn: () => base44.entities.Staff.list() });
   const { data: cardholders = [] } = useQuery({ queryKey: ["cardholders"], queryFn: () => base44.entities.CardHolder.list() });
   const { data: cardholderContacts = [] } = useQuery({ queryKey: ["cardholder-contacts"], queryFn: () => base44.entities.CardHolderContact.list() });
-  const { data: llcs = [] } = useQuery({ queryKey: ["llcs"], queryFn: () => base44.entities.LLC.list() });
-  const { data: bankAccounts = [] } = useQuery({ queryKey: ["bank-accounts", "all"], queryFn: () => base44.entities.BankAccount.list() });
+  const { data: llcs = [], isSuccess: llcsLoaded } = useQuery({ queryKey: ["llcs"], queryFn: () => base44.entities.LLC.list() });
+  const { data: bankAccounts = [], isSuccess: bankAccountsLoaded } = useQuery({ queryKey: ["bank-accounts", "all"], queryFn: () => base44.entities.BankAccount.list() });
   const { data: vendorRules = [] } = useQuery({ queryKey: ["vendor-rules"], queryFn: () => base44.entities.VendorRule.list() });
+
+  // Server-side form of the LLC filter. It has to reproduce llcKeyForRow(): a
+  // row's effective LLC is its own llc_id, or — when that is blank — the llc_id
+  // of its BankAccount. So the filter resolves the picked LLC to BOTH key
+  // formats (canonical llc_id and entity id, per CLAUDE.md §3 rule 3) and to the
+  // set of bank accounts on that LLC, and matches either way.
+  const llcScope = useMemo(() => {
+    if (llcFilter === "all") return null;
+    const match = llcs.find(l => l.llc_id === llcFilter || l.id === llcFilter);
+    const keys = Array.from(new Set([llcFilter, match?.llc_id, match?.id].filter(Boolean)));
+    const accountIds = bankAccounts.filter(b => b.llc_id && keys.includes(b.llc_id)).map(b => b.id);
+    return { keys, accountIds };
+  }, [llcFilter, llcs, bankAccounts]);
+
+  // An LLC-scoped query is only correct once the LLC + bank-account lists are in
+  // hand; firing early would resolve to a partial key set and hide rows.
+  const filtersReady = llcFilter === "all" || (llcsLoaded && bankAccountsLoaded);
+
+  const {
+    data: queue,
+    isLoading: queueLoading,
+    isFetching: queueFetching,
+    error: queueError,
+  } = useQuery({
+    // Every filter is in the key, so React Query refetches on any change and
+    // caches per filter combination. The ["bank-transactions"] prefix keeps the
+    // existing hierarchical invalidations (coding modal, bulk bar, vendor rules)
+    // working untouched.
+    queryKey: [
+      "bank-transactions",
+      "coding-queue",
+      {
+        llcKeys: llcScope?.keys ?? null,
+        llcAccounts: llcScope?.accountIds ?? null,
+        facility: facilityFilter,
+        missingReceiptOnly,
+        search: debouncedSearch,
+      },
+    ],
+    enabled: filtersReady,
+    queryFn: async () => {
+      // ONE filter builder feeds both the row fetch and the count, so the header
+      // number can never describe a different set than the table.
+      const build = (select, opts) => {
+        let q = supabase
+          .from("bank_transaction")
+          .select(select, opts)
+          .eq("status", "pending_coding")
+          // Expense coding handles DEBITS (money out) only. Incoming deposits
+          // are matched to AR invoices on the Deposit Matching page.
+          .or(NON_DEPOSIT_OR);
+
+        if (llcScope) {
+          const parts = [`llc_id.in.(${llcScope.keys.map(pgQuote).join(",")})`];
+          if (llcScope.accountIds.length > 0) {
+            // The bank-account fallback, for rows imported without an llc_id.
+            parts.push(`and(llc_id.is.null,bank_account_id.in.(${llcScope.accountIds.map(pgQuote).join(",")}))`);
+          }
+          q = q.or(parts.join(","));
+        }
+        if (facilityFilter !== "all") q = q.eq("facility_id", facilityFilter);
+        // "Missing receipt" is receipt_url IS NULL: the coding modal writes
+        // `receipt_url: receiptUrl || null`, so this column never holds "".
+        if (missingReceiptOnly) q = q.is("receipt_url", null);
+        if (debouncedSearch) {
+          const pattern = searchPattern(debouncedSearch);
+          q = q.or(`description.ilike.${pattern},vendor_name.ilike.${pattern}`);
+        }
+        return q;
+      };
+
+      const [rowsRes, countRes] = await Promise.all([
+        build("*")
+          .order("transaction_date", { ascending: false })
+          // Tie-break so a capped page is deterministic across refetches.
+          .order("id", { ascending: false })
+          .limit(CODING_QUEUE_BUDGET),
+        build("*", { count: "exact", head: true }),
+      ]);
+      if (rowsRes.error) throw new Error(rowsRes.error.message);
+      if (countRes.error) throw new Error(countRes.error.message);
+
+      const rows = rowsRes.data || [];
+      // The exact count is the authority on truncation — NOT a "budget + 1"
+      // probe row. PostgREST also enforces the project's own max-rows ceiling
+      // (1,000 on Supabase by default), so asking for BUDGET + 1 can come back
+      // as exactly BUDGET and a probe would report "complete" for a list that
+      // isn't. count=exact is unaffected by any row ceiling, so comparing it to
+      // what actually arrived detects a short read from EITHER cap.
+      const total = countRes.count ?? rows.length;
+      return { rows, total, truncated: total > rows.length };
+    },
+  });
+
+  const transactions = queue?.rows ?? [];
+  const totalPending = queue?.total ?? 0;
+  // How many actually arrived — the honest denominator for every message below,
+  // since the effective ceiling can be the project's max-rows rather than ours.
+  const loadedCount = transactions.length;
+  // True when more rows match than the budget allows. Everything honest about
+  // this page hangs off this flag: the notice, and the select-all gate.
+  const truncated = queue?.truncated ?? false;
+  const isLoading = queueLoading || !filtersReady;
 
   const cardholderByLastFour = useMemo(() => {
     const map = {};
@@ -1301,28 +1438,10 @@ export default function ExpenseCoding() {
     };
   };
 
-  const filtered = useMemo(() => transactions.filter(t => {
-    if (llcFilter !== "all") {
-      // Match against both formats (canonical or entity id) on the row's effective LLC key.
-      const rowKey = llcKeyForRow(t);
-      if (rowKey !== llcFilter) {
-        // Also allow match if the filter value is the entity id and the row stores the canonical (or vice versa).
-        const filterLlc = llcs.find(l => l.llc_id === llcFilter || l.id === llcFilter);
-        const rowLlc = llcs.find(l => l.llc_id === rowKey || l.id === rowKey);
-        if (!filterLlc || !rowLlc || filterLlc.id !== rowLlc.id) return false;
-      }
-    }
-    if (facilityFilter !== "all" && t.facility_id !== facilityFilter) return false;
-    if (missingReceiptOnly && t.receipt_url) return false;
-    if (vendorSearch) {
-      const q = vendorSearch.toLowerCase();
-      return (t.vendor_name || "").toLowerCase().includes(q) || (t.description || "").toLowerCase().includes(q);
-    }
-    return true;
-  }), [transactions, llcFilter, facilityFilter, vendorSearch, missingReceiptOnly, llcs, bankAccountById]);
-
-  // Only non-reconciled rows are selectable (reconciled rows can't be recoded).
-  const selectableFiltered = useMemo(() => filtered.filter(t => !t.reconciled), [filtered]);
+  // LLC / facility / receipt / search filtering all happens in Postgres now, so
+  // `transactions` IS the filtered set. Only non-reconciled rows are selectable
+  // (reconciled rows can't be recoded).
+  const selectableFiltered = useMemo(() => transactions.filter(t => !t.reconciled), [transactions]);
 
   // Prune selection to what's still in the filtered/visible set. Keeps the count
   // honest when filters change or coded rows drop off after a bulk run.
@@ -1333,26 +1452,47 @@ export default function ExpenseCoding() {
   const allVisibleSelected = selectableFiltered.length > 0 && visibleSelected.length === selectableFiltered.length;
   const someVisibleSelected = visibleSelected.length > 0 && !allVisibleSelected;
 
+  // Select-all may only mean "all matching". While the result is capped it would
+  // silently mean "the newest 1,000 of N" — which is how bulk coding used to
+  // under-apply — so it is gated off until a filter or search brings the match
+  // count under the budget.
+  const selectAllDisabled = selectableFiltered.length === 0 || truncated;
+
   const toggleRow = (id) => setSelectedIds(prev => {
     const next = new Set(prev);
     if (next.has(id)) next.delete(id); else next.add(id);
     return next;
   });
 
-  const toggleSelectAll = () => setSelectedIds(prev => {
-    const next = new Set(prev);
-    if (allVisibleSelected) {
-      // Deselect only the currently visible rows.
-      selectableFiltered.forEach(t => next.delete(t.id));
-    } else {
-      selectableFiltered.forEach(t => next.add(t.id));
-    }
-    return next;
-  });
+  const toggleSelectAll = () => {
+    if (selectAllDisabled) return;
+    setSelectedIds(prev => {
+      const next = new Set(prev);
+      // Not truncated → selectableFiltered is the COMPLETE set of matching
+      // codable rows, so this selects every match, not just what's on screen.
+      if (allVisibleSelected) {
+        selectableFiltered.forEach(t => next.delete(t.id));
+      } else {
+        selectableFiltered.forEach(t => next.add(t.id));
+      }
+      return next;
+    });
+  };
 
   return (
     <div>
-      <PageHeader title="Expense Coding" description={`${transactions.length} transactions pending categorization`} />
+      {/* Count comes from a head:true count query using the SAME filters as the
+          row fetch — never transactions.length, which is capped by the budget. */}
+      <PageHeader
+        title="Expense Coding"
+        description={
+          isLoading
+            ? "Loading pending transactions…"
+            : `${totalPending.toLocaleString()} transaction${totalPending === 1 ? "" : "s"} pending categorization${
+                truncated ? ` · showing the newest ${loadedCount.toLocaleString()}` : ""
+              }`
+        }
+      />
 
       <div className="flex flex-wrap gap-3 mb-4">
         <Select value={llcFilter} onValueChange={setLlcFilter}>
@@ -1372,9 +1512,14 @@ export default function ExpenseCoding() {
             {[...facilities].sort((a,b) => a.name.localeCompare(b.name)).map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
           </SelectContent>
         </Select>
+        {/* Searches the whole pending queue in Postgres (ilike on description +
+            vendor_name), not just the rows already on screen. */}
         <div className="relative flex-1 min-w-48">
           <Search className="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-muted-foreground" />
-          <Input placeholder="Search vendor or description..." value={vendorSearch} onChange={e => setVendorSearch(e.target.value)} className="pl-8 h-8 text-xs" />
+          <Input placeholder="Search all pending vendors or descriptions..." value={vendorSearch} onChange={e => setVendorSearch(e.target.value)} className="pl-8 h-8 text-xs" />
+          {queueFetching && !isLoading && (
+            <Loader2 className="absolute right-2.5 top-2.5 w-3.5 h-3.5 text-muted-foreground animate-spin" />
+          )}
         </div>
         <button
           onClick={() => setMissingReceiptOnly(!missingReceiptOnly)}
@@ -1388,6 +1533,25 @@ export default function ExpenseCoding() {
         </button>
         <ApplyVendorRulesButton />
       </div>
+
+      {/* The cap, stated out loud. Without this the page shows a partial list
+          that looks complete — the original bug. */}
+      {truncated && (
+        <div className="flex items-start gap-2 p-3 mb-3 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-sm">
+          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+          <div>
+            <p className="font-medium">
+              Showing the newest {loadedCount.toLocaleString()} of {totalPending.toLocaleString()} matching
+              transactions.
+            </p>
+            <p className="text-xs mt-0.5">
+              Select-all is switched off while the list is capped, so a bulk run can never quietly
+              apply to "some" of your matches. Pick an LLC, a facility, or type a vendor search —
+              select-all turns back on as soon as every match fits on the list.
+            </p>
+          </div>
+        </div>
+      )}
 
       {visibleSelected.length > 0 && (
         <BulkCodeBar
@@ -1408,8 +1572,24 @@ export default function ExpenseCoding() {
         <CardContent className="p-0">
           {isLoading ? (
             <div className="flex justify-center py-12"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>
-          ) : filtered.length === 0 ? (
-            <EmptyState icon={Code2} title="Queue empty" description="No transactions pending coding." />
+          ) : queueError ? (
+            // Surfaced rather than swallowed — a failed query must never look
+            // like an empty queue.
+            <EmptyState
+              icon={AlertTriangle}
+              title="Could not load the coding queue"
+              description={queueError.message}
+            />
+          ) : transactions.length === 0 ? (
+            <EmptyState
+              icon={Code2}
+              title="Queue empty"
+              description={
+                llcFilter !== "all" || facilityFilter !== "all" || missingReceiptOnly || debouncedSearch
+                  ? "No pending transactions match these filters."
+                  : "No transactions pending coding."
+              }
+            />
           ) : (
             <Table>
               <TableHeader>
@@ -1418,8 +1598,17 @@ export default function ExpenseCoding() {
                   <Checkbox
                     checked={allVisibleSelected ? true : (someVisibleSelected ? "indeterminate" : false)}
                     onCheckedChange={toggleSelectAll}
-                    aria-label="Select all visible transactions"
-                    disabled={selectableFiltered.length === 0}
+                    aria-label={
+                      truncated
+                        ? `Select all is unavailable — ${totalPending.toLocaleString()} transactions match but only the newest ${loadedCount.toLocaleString()} are loaded. Narrow the filters to select them all.`
+                        : `Select all ${selectableFiltered.length} matching transactions`
+                    }
+                    title={
+                      truncated
+                        ? "Narrow the filters until every match is loaded to select them all"
+                        : undefined
+                    }
+                    disabled={selectAllDisabled}
                   />
                 </TableHead>
                 <TableHead>Date</TableHead>
@@ -1434,7 +1623,7 @@ export default function ExpenseCoding() {
               </TableRow>
               </TableHeader>
               <TableBody>
-              {filtered.map(t => {
+              {transactions.map(t => {
                 const matchedCard = t.card_last_four ? cardholderByLastFour[t.card_last_four] : null;
                 const rowLlcKey = llcKeyForRow(t);
                 const acct = bankAccountById[t.bank_account_id];
