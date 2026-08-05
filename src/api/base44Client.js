@@ -1053,7 +1053,14 @@ const FUNCTION_ROUTES = {
       const payerAlias = invoice.payer_alias_id
         ? (await supabaseEntities.PayerAlias.filter({ id: invoice.payer_alias_id }))[0] || null
         : null;
-      const pdf_base64 = buildInvoicePdfBase64({ invoice, facility, billingEntity, resident, lineItems, payerAlias });
+      // Remit-to block on the PDF. Matched on the TEXT column `llc_id`
+      // (LLC-NNNN), not the row uuid — invoice.llc_id carries the canonical
+      // code. Null llc_id passes null through; the generator falls back to the
+      // existing remit name and never throws.
+      const llc = invoice.llc_id
+        ? (await supabaseEntities.LLC.filter({ llc_id: invoice.llc_id }))[0] || null
+        : null;
+      const pdf_base64 = buildInvoicePdfBase64({ invoice, facility, billingEntity, resident, lineItems, payerAlias, llc });
       return {
         pdf_base64,
         invoice_id,

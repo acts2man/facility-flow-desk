@@ -164,7 +164,7 @@ Deno.serve(async (req) => {
       t(String(it.quantity ?? ""), colQty, y, 9, font);
       t(money(it.unit_price), colUnit, y, 9, font);
       t(money(it.amount), colAmt, y, 9, font);
-      y -= 16; if (y < 120) break;
+      y -= 16; if (y < 190) break;
     }
     y -= 6;
     page.drawLine({ start: { x: colUnit, y }, end: { x: W - M, y }, thickness: 0.5, color: GRAY }); y -= 16;
@@ -182,9 +182,27 @@ Deno.serve(async (req) => {
     if (isSutter) {
       y -= 10;
       t("Approver: " + (prof?.approver_name ?? "—"), M, y, 9, font, GRAY); y -= 13;
-      t("PO #: " + (prof?.purchase_order_number ?? "—"), M, y, 9, font, GRAY);
+      t("PO #: " + (prof?.purchase_order_number ?? "—"), M, y, 9, font, GRAY); y -= 13;
     }
-    t("Remit to " + remitName + ".  Questions: billing@sacseniorcarecrm.com", M, 60, 8, font, GRAY);
+
+    // Payee name + mailing address for check payments. Address comes from
+    // llc.remit_to_address and NEVER llc.principal_address (licensee/legal
+    // address; a private residence for several LLCs). Umbrella masking is
+    // preserved: when the LLC remit columns are unset we fall back to
+    // remitName/remitAddr, already masked for bed_lease and room_and_board.
+    const remitToName = String(llc?.remit_to_name ?? "").trim() || remitName;
+    const remitToAddr = String(llc?.remit_to_address ?? "").trim() || remitAddr;
+    const remitNote   = String(llc?.remit_instructions ?? "").trim();
+
+    y -= 18;
+    if (y < 108) y = 108;
+    page.drawLine({ start: { x: M, y: y + 12 }, end: { x: M + 220, y: y + 12 }, thickness: 0.5, color: GRAY });
+    t("REMIT PAYMENT TO", M, y, 8, bold, GRAY); y -= 14;
+    t(remitToName, M, y, 10, bold, DARK); y -= 13;
+    if (remitToAddr) { t(remitToAddr, M, y, 9, font, GRAY); y -= 12; }
+    if (remitNote)   { t(remitNote,   M, y, 9, font, GRAY); y -= 12; }
+
+    t("Questions: billing@sacseniorcarecrm.com", M, 48, 8, font, GRAY);
 
     const bytes = await pdf.save();
     const path = `${invoice_id}.pdf`;
