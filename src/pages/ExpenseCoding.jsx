@@ -1277,9 +1277,20 @@ export default function ExpenseCoding() {
     // the older matches entirely and "select all + bulk code" quietly skipped
     // them — the queue looked finished while months of rows sat uncoded.
     queryFn: async () => {
-      const pending = { status: "pending_coding" };
+      // Credits are dropped in the DB rather than after the fetch. direction is
+      // NOT NULL and CHECK-constrained to ('credit','debit','transfer'), so
+      // `$ne: "credit"` keeps debits and transfers — a strict SUPERSET of what
+      // isDepositTransaction() calls a non-deposit, since it also treats a
+      // transfer with a positive amount as a deposit. The client-side filter
+      // below stays the authority on that edge, so this prefilter cannot drop a
+      // row the page would otherwise show; it just stops ~475 pending credits
+      // being paged across the wire and thrown away (1,762 rows fetched -> 1,287).
+      const pending = { status: "pending_coding", direction: { $ne: "credit" } };
       const [rows, pendingTotal] = await Promise.all([
         fetchAllPending(pending),
+        // Counted with the SAME filter as the fetch, so loadedPending and
+        // pendingTotal stay comparable and the truncation guard below keeps
+        // meaning what it says.
         base44.entities.BankTransaction.count(pending),
       ]);
       return {
@@ -1404,19 +1415,30 @@ export default function ExpenseCoding() {
     return next;
   });
 
+  // Select-all is only offered when it can mean ALL. While the load is short of
+  // the DB count, `filtered` is a partial view of the pending set, so ticking
+  // this box would mean "the rows that happened to arrive" — and bulk code would
+  // under-apply while BulkResultDialog reported success for an incomplete job.
+  // That is precisely the failure the paginated fetch exists to prevent, so the
+  // banner isn't left to carry it alone: the control is switched off.
+  const selectAllDisabled = selectableFiltered.length === 0 || isTruncated;
+
   // Select/deselect EVERY row matching the current filters and search — the full
   // filtered dataset, not a rendered window. Searching "SMUD" and hitting this
   // selects every pending SMUD row regardless of date, so bulk code covers them.
-  const toggleSelectAll = () => setSelectedIds(prev => {
-    const next = new Set(prev);
-    if (allVisibleSelected) {
-      // Deselect only the currently visible rows.
-      selectableFiltered.forEach(t => next.delete(t.id));
-    } else {
-      selectableFiltered.forEach(t => next.add(t.id));
-    }
-    return next;
-  });
+  const toggleSelectAll = () => {
+    if (selectAllDisabled) return;
+    setSelectedIds(prev => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        // Deselect only the currently visible rows.
+        selectableFiltered.forEach(t => next.delete(t.id));
+      } else {
+        selectableFiltered.forEach(t => next.add(t.id));
+      }
+      return next;
+    });
+  };
 
   const isNarrowed = filtered.length !== transactions.length;
 
@@ -1436,8 +1458,9 @@ export default function ExpenseCoding() {
           <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
           <span>
             Only {queue.loadedPending.toLocaleString()} of {queue.pendingTotal.toLocaleString()} pending
-            transactions loaded. Search and select-all cover the loaded rows only — reload the page before
-            bulk coding.
+            transactions loaded. Search covers the loaded rows only, and select-all has been switched off
+            so a bulk run can't quietly apply to just some of your matches — reload the page before bulk
+            coding.
           </span>
         </div>
       )}
@@ -1482,8 +1505,12 @@ export default function ExpenseCoding() {
           {isNarrowed
             ? `Showing ${filtered.length.toLocaleString()} of ${transactions.length.toLocaleString()} pending transactions`
             : `Showing all ${transactions.length.toLocaleString()} pending transactions`}
+          {/* Only claim full coverage when the load is actually complete — while
+              truncated, select-all is disabled and covers nothing. */}
           {selectableFiltered.length > 0 && (
-            <> · select-all covers all {selectableFiltered.length.toLocaleString()} matching</>
+            isTruncated
+              ? <> · select-all unavailable until every pending row is loaded</>
+              : <> · select-all covers all {selectableFiltered.length.toLocaleString()} matching</>
           )}
           {visibleSelected.length > 0 && (
             <> · <span className="font-medium text-foreground">{visibleSelected.length.toLocaleString()} selected</span></>
@@ -1520,8 +1547,13 @@ export default function ExpenseCoding() {
                   <Checkbox
                     checked={allVisibleSelected ? true : (someVisibleSelected ? "indeterminate" : false)}
                     onCheckedChange={toggleSelectAll}
-                    aria-label="Select all matching pending transactions"
-                    disabled={selectableFiltered.length === 0}
+                    aria-label={
+                      isTruncated
+                        ? `Select all is unavailable — only ${queue.loadedPending.toLocaleString()} of ${queue.pendingTotal.toLocaleString()} pending transactions loaded. Reload before bulk coding.`
+                        : `Select all ${selectableFiltered.length.toLocaleString()} matching pending transactions`
+                    }
+                    title={isTruncated ? "Reload the page to select every matching transaction" : undefined}
+                    disabled={selectAllDisabled}
                   />
                 </TableHead>
                 <TableHead>Date</TableHead>
