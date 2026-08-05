@@ -35,14 +35,52 @@ export const ATTENDANCE_ALERT_TYPES = {
   caregiver_late: { label: "Late", weight: 1 },
 };
 
-// Ops / supervisor tier: sees every home's attendance alerts. Matches the
-// pay-rate tier that already reaches the Attendance Exceptions payroll report
-// (canViewPayRates), so the two attendance surfaces share one audience.
+// Ops / supervisor tier: sees every home's attendance alerts.
+//
+// DELIBERATELY NOT WIDENED. This is a "sees ALL homes" predicate, and Team Leads
+// (compliance_manager) / Home Directors are home-scoped everywhere else in
+// Workforce (timecard approval, unavailability, payroll adjustments). Giving a
+// Team Lead access to this page is a ROLE grant, not an all-homes grant — see
+// ATTENDANCE_ROLE_PEERS below, which is where that is handled.
 export const ATTENDANCE_SUPERVISOR_ROLES = new Set([
   "app_manager",
   "executive_director",
   "office_manager",
 ]);
+
+// Roles a viewer additionally counts AS for the per-row targeting test below.
+//
+// THE PROBLEM: raise_attendance_alert() stamps assigned_role = 'home_director'
+// on every row it writes, and notify_roles is empty. roleMatchesAlert therefore
+// admitted exactly one non-supervisor role. A Team Lead (compliance_manager)
+// could open /attendance-alerts — the route ACL and the Workforce tab grant both
+// let them in — and every single row was filtered out, so the page reported
+// "All clear — no open attendance alerts." That is the empty-state-as-denial bug
+// class again: the reassuring message was inferred from a role mismatch, not
+// read from an actual absence of alerts.
+//
+// A Team Lead is floor management over the same homes as the Home Director; a
+// no-show at their home is theirs to action. So a Team Lead counts as a
+// home_director recipient for TARGETING purposes only.
+//
+// This changes WHICH ROWS' targeting admits them. It does NOT change home scope:
+// compliance_manager is absent from ATTENDANCE_SUPERVISOR_ROLES above, so
+// allowedFacilityIds still resolves from their own user_facility_access rows and
+// they see their own homes' alerts and no others.
+const ATTENDANCE_ROLE_PEERS = {
+  compliance_manager: ["home_director"],
+};
+
+// Expand a viewer's roles with the peer roles they count as. Pure and additive —
+// it never removes a role, so every other viewer's set is byte-identical.
+export function expandViewerRoles(roles = []) {
+  const out = new Set();
+  (roles || []).filter(Boolean).forEach((r) => {
+    out.add(r);
+    (ATTENDANCE_ROLE_PEERS[r] || []).forEach((p) => out.add(p));
+  });
+  return [...out];
+}
 
 // True when the viewer is an ops supervisor (or a bare platform admin with no
 // functional role) — they bypass the per-row role gate and the home scope.
@@ -53,14 +91,18 @@ export function isAttendanceSupervisor(functionalRole, additionalRoles = [], pla
 }
 
 // Does this alert row's role targeting admit the viewer? Follows the row's
-// assigned_role + notify_roles exactly; never broadens. Supervisors are handled
-// by the caller (they skip this gate entirely).
+// assigned_role + notify_roles exactly; never broadens THE ROW. Supervisors are
+// handled by the caller (they skip this gate entirely).
+//
+// The viewer's own roles are expanded by expandViewerRoles first, so a Team Lead
+// is admitted by a row targeted at home_director (see ATTENDANCE_ROLE_PEERS).
+// Home scope is applied separately by attendanceAlertVisible and is unaffected.
 export function roleMatchesAlert(alert, roles = []) {
   const allowed = new Set(
     [alert?.assigned_role, ...(alert?.notify_roles || [])].filter(Boolean),
   );
   if (allowed.size === 0) return false;
-  return (roles || []).some((r) => allowed.has(r));
+  return expandViewerRoles(roles).some((r) => allowed.has(r));
 }
 
 // Full visibility predicate: role gate (unless supervisor) AND home scope
