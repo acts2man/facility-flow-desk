@@ -126,6 +126,61 @@ export function matchVendorRuleForTransaction(vendorRules, transaction) {
   );
 }
 
+/**
+ * Resolve a vendor_rule's `vendor_id` into the two things the coding forms need
+ * beyond the category: the vendor record (for `payee_vendor_id` + a clean
+ * `vendor_name`) and the staff row the spend should be attributed to.
+ *
+ * WHY THIS EXISTS: matchVendorRuleForTransaction returns the FULL rule, but the
+ * coding forms used to read only `category_id` — so a rule that knew its payee
+ * still left the Vendor field on "Select vendor…", and a contractor's 1099
+ * attribution was silently dropped. Both the single-coding suggester and the
+ * bulk rule-suggested path now go through here, so they can't drift.
+ *
+ * THE STAFF HOP IS TWO STEPS: `vendor_rule` has no staff column at all. The
+ * link is `vendor.staff_id` (written by provisionVendorFromStaff), so the only
+ * route from a rule to a staff member is rule → vendor → staff.
+ *
+ * staffId is returned ONLY for `payee_type === "1099_contractor"` with an
+ * ACTIVE staff row. AllocationRow's Staff/Contractor picker lists active staff
+ * only, so handing it an inactive — or non-contractor — staff_id would set
+ * state the dropdown cannot render (the field would read "None" while a real id
+ * sat underneath it). Non-contractor vendors, and contractors with no staff
+ * record, resolve to null and leave the picker for the coder.
+ *
+ * Returns:
+ *   - vendor:       the matched vendor record, or null when unresolvable.
+ *   - staffId:      the active contractor's staff id, else null.
+ *   - resolved:     true once `vendorId` was found in `vendors`. Callers use
+ *                   this to tell "no vendor on the rule" apart from "the vendor
+ *                   list hasn't loaded yet".
+ *   - staffPending: true when the vendor is a contractor carrying a staff_id but
+ *                   the staff list is still empty — i.e. the hop is unfinished
+ *                   rather than genuinely absent, so a caller can retry once the
+ *                   staff fetch settles.
+ *
+ * Callers label the vendor with vendorLabel() themselves; this stays a pure
+ * data helper with no dependency on the picker component.
+ */
+export function resolveRuleVendorLink(vendorId, vendors, staff) {
+  if (!vendorId) return { vendor: null, staffId: null, resolved: false, staffPending: false };
+  const vendor = (Array.isArray(vendors) ? vendors : []).find((v) => v.id === vendorId) || null;
+  if (!vendor) return { vendor: null, staffId: null, resolved: false, staffPending: false };
+
+  const wantsStaff = vendor.payee_type === "1099_contractor" && !!vendor.staff_id;
+  const staffList = Array.isArray(staff) ? staff : [];
+  const staffId = wantsStaff
+    ? staffList.find((s) => s.id === vendor.staff_id && s.status === "active")?.id || null
+    : null;
+
+  return {
+    vendor,
+    staffId,
+    resolved: true,
+    staffPending: wantsStaff && !staffId && staffList.length === 0,
+  };
+}
+
 export function facilityOptionsForTransaction(facilities, transaction) {
   const list = Array.isArray(facilities) ? facilities : [];
   const llcId = transaction?.llc_id || null;
