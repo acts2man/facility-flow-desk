@@ -642,15 +642,44 @@ function makeEntity(supabase, name) {
     },
 
     // query is a Base44 filter object (plain values + operators). -> Array
-    async filter(query, sort, limit) {
+    //
+    // `offset` (optional, 4th arg) drives range-based pagination, mirroring
+    // list(): callers loop filter(q, sort, pageSize, skip), advancing skip until
+    // a page comes back empty. This is the ONLY way to read more than the
+    // PostgREST row cap — Supabase caps every request at 1000 rows, so an
+    // unpaginated filter() over a table with more matches is silently truncated
+    // with no error and no signal. Backward-compatible: a 1-to-3-arg call leaves
+    // offset undefined and behaves exactly as before.
+    //
+    // When paginating, always append an id-ascending tiebreaker. `sort` alone is
+    // rarely unique (e.g. "-transaction_date" — hundreds of rows share one
+    // date), and Postgres orders ties arbitrarily per request, so successive
+    // .range() pages could otherwise duplicate or skip rows.
+    async filter(query, sort, limit, offset) {
       if (!isMigrated) return [];
       let q = supabase.from(table).select("*");
       q = applyFilters(q, query);
       q = applySort(q, sort);
-      q = applyLimit(q, limit);
+      if (typeof offset === "number") {
+        q = q.order("id", { ascending: true });
+      }
+      q = applyLimit(q, limit, offset);
       const { data, error } = await q;
       if (error) throw error;
       return mapReadList(table, data);
+    },
+
+    // Exact number of rows matching a filter, WITHOUT transferring them
+    // (head: true sends no body). Lets a caller that paginates a large set state
+    // "N of N loaded" honestly, and detect it if the fetch is ever truncated
+    // again. -> Number
+    async count(query) {
+      if (!isMigrated) return 0;
+      let q = supabase.from(table).select("id", { count: "exact", head: true });
+      q = applyFilters(q, query);
+      const { count: total, error } = await q;
+      if (error) throw error;
+      return total || 0;
     },
 
     // -> single record object or null

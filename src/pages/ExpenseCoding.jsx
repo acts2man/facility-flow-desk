@@ -39,6 +39,46 @@ function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+// Supabase/PostgREST returns at most 1000 rows per request. Page at exactly that
+// size so each round trip carries a full page.
+const PENDING_PAGE_SIZE = 1000;
+
+// Stable identity for the query's default value, so `useQuery`'s fallback isn't a
+// fresh object on every render (which would re-run every downstream useMemo).
+const EMPTY_QUEUE = { transactions: [], loadedPending: 0, pendingTotal: 0 };
+
+// Read EVERY row matching `query` from bank_transaction, in 1000-row pages,
+// newest transaction first. The adapter's 4-arg filter() applies an id
+// tiebreaker under the hood so pages can't shift, duplicate, or skip rows when
+// many transactions share a date. Rows are still deduped by id here as cheap
+// insurance against an import landing mid-fetch.
+//
+// The cursor advances by the page's ACTUAL length, not by PENDING_PAGE_SIZE, and
+// stops only on an empty page. If the server's row cap is ever tuned below 1000,
+// assuming a full page would skip the rows between what came back and the
+// requested page end — the same class of silent truncation this fetch exists to
+// eliminate.
+async function fetchAllPending(query) {
+  const seen = new Set();
+  const out = [];
+  let offset = 0;
+  for (;;) {
+    const page = await base44.entities.BankTransaction.filter(
+      query,
+      "-transaction_date",
+      PENDING_PAGE_SIZE,
+      offset,
+    );
+    if (page.length === 0) return out;
+    page.forEach(row => {
+      if (seen.has(row.id)) return;
+      seen.add(row.id);
+      out.push(row);
+    });
+    offset += page.length;
+  }
+}
+
 // Optional UUID columns (facility_id, expense_category_id, resident_id,
 // staff_id) reject "" — Postgres raises "invalid input syntax for type uuid".
 // Unselected / "None" pickers hold "" or null; normalize both to a real NULL
@@ -1222,17 +1262,34 @@ export default function ExpenseCoding() {
   const [coding, setCoding] = useState(null);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
 
-  const { data: transactions = [], isLoading } = useQuery({
+  const { data: queue = EMPTY_QUEUE, isLoading } = useQuery({
     queryKey: ["bank-transactions", "coding-queue"],
     // Expense coding handles DEBITS (money out) only. Incoming deposits (credits)
     // are matched to AR invoices on the Deposit Matching page, not coded here, so
     // exclude them from this queue. Sign-of-amount is the authoritative signal
     // (see isDepositTransaction).
+    //
+    // The whole pending_coding set is loaded, PAGINATED. This used to be a single
+    // unpaginated filter() call, which Supabase silently capped at 1000 rows: with
+    // 1,762 pending rows sorted newest-first, everything older than the 1000th row
+    // never reached the client at all. Because search and select-all both run
+    // client-side over whatever is loaded, that cap meant searching "SMUD" missed
+    // the older matches entirely and "select all + bulk code" quietly skipped
+    // them — the queue looked finished while months of rows sat uncoded.
     queryFn: async () => {
-      const rows = await base44.entities.BankTransaction.filter({ status: "pending_coding" }, "-transaction_date");
-      return rows.filter(t => !isDepositTransaction(t));
+      const pending = { status: "pending_coding" };
+      const [rows, pendingTotal] = await Promise.all([
+        fetchAllPending(pending),
+        base44.entities.BankTransaction.count(pending),
+      ]);
+      return {
+        transactions: rows.filter(t => !isDepositTransaction(t)),
+        loadedPending: rows.length,
+        pendingTotal,
+      };
     },
   });
+  const transactions = queue.transactions;
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
   const { data: categories = [] } = useQuery({ queryKey: ["expense-categories"], queryFn: () => base44.entities.ExpenseCategory.filter({ active: true }, "code", 1000) });
   const { data: residents = [] } = useQuery({ queryKey: ["residents", "all"], queryFn: () => base44.entities.Resident.list() });
@@ -1322,7 +1379,15 @@ export default function ExpenseCoding() {
   }), [transactions, llcFilter, facilityFilter, vendorSearch, missingReceiptOnly, llcs, bankAccountById]);
 
   // Only non-reconciled rows are selectable (reconciled rows can't be recoded).
+  // `filtered` spans the ENTIRE pending set (see fetchAllPending), so this — and
+  // therefore select-all and bulk code — covers every matching pending row, not
+  // just the ones near the top of the list.
   const selectableFiltered = useMemo(() => filtered.filter(t => !t.reconciled), [filtered]);
+
+  // Truncation guard. The paginated fetch stops only once a page comes back
+  // empty, so these should always agree; if they ever diverge, the page says so
+  // out loud instead of quietly hiding rows the way the old capped fetch did.
+  const isTruncated = !isLoading && queue.loadedPending < queue.pendingTotal;
 
   // Prune selection to what's still in the filtered/visible set. Keeps the count
   // honest when filters change or coded rows drop off after a bulk run.
@@ -1339,6 +1404,9 @@ export default function ExpenseCoding() {
     return next;
   });
 
+  // Select/deselect EVERY row matching the current filters and search — the full
+  // filtered dataset, not a rendered window. Searching "SMUD" and hitting this
+  // selects every pending SMUD row regardless of date, so bulk code covers them.
   const toggleSelectAll = () => setSelectedIds(prev => {
     const next = new Set(prev);
     if (allVisibleSelected) {
@@ -1350,9 +1418,29 @@ export default function ExpenseCoding() {
     return next;
   });
 
+  const isNarrowed = filtered.length !== transactions.length;
+
   return (
     <div>
-      <PageHeader title="Expense Coding" description={`${transactions.length} transactions pending categorization`} />
+      <PageHeader
+        title="Expense Coding"
+        description={
+          isLoading
+            ? "Loading pending transactions…"
+            : `${transactions.length.toLocaleString()} transactions pending categorization`
+        }
+      />
+
+      {isTruncated && (
+        <div className="mb-4 flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+          <span>
+            Only {queue.loadedPending.toLocaleString()} of {queue.pendingTotal.toLocaleString()} pending
+            transactions loaded. Search and select-all cover the loaded rows only — reload the page before
+            bulk coding.
+          </span>
+        </div>
+      )}
 
       <div className="flex flex-wrap gap-3 mb-4">
         <Select value={llcFilter} onValueChange={setLlcFilter}>
@@ -1389,6 +1477,20 @@ export default function ExpenseCoding() {
         <ApplyVendorRulesButton />
       </div>
 
+      {!isLoading && transactions.length > 0 && (
+        <div className="mb-3 text-xs text-muted-foreground">
+          {isNarrowed
+            ? `Showing ${filtered.length.toLocaleString()} of ${transactions.length.toLocaleString()} pending transactions`
+            : `Showing all ${transactions.length.toLocaleString()} pending transactions`}
+          {selectableFiltered.length > 0 && (
+            <> · select-all covers all {selectableFiltered.length.toLocaleString()} matching</>
+          )}
+          {visibleSelected.length > 0 && (
+            <> · <span className="font-medium text-foreground">{visibleSelected.length.toLocaleString()} selected</span></>
+          )}
+        </div>
+      )}
+
       {visibleSelected.length > 0 && (
         <BulkCodeBar
           selectedTransactions={visibleSelected}
@@ -1418,7 +1520,7 @@ export default function ExpenseCoding() {
                   <Checkbox
                     checked={allVisibleSelected ? true : (someVisibleSelected ? "indeterminate" : false)}
                     onCheckedChange={toggleSelectAll}
-                    aria-label="Select all visible transactions"
+                    aria-label="Select all matching pending transactions"
                     disabled={selectableFiltered.length === 0}
                   />
                 </TableHead>
