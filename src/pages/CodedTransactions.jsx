@@ -149,6 +149,61 @@ export default function CodedTransactions() {
   const { data: residents = [] } = useQuery({ queryKey: ["residents", "all"], queryFn: () => base44.entities.Resident.list() });
   const { data: staff = [] } = useQuery({ queryKey: ["staff"], queryFn: () => base44.entities.Staff.list() });
 
+  // Allocations grouped by their parent transaction. Coded transactions carry
+  // their facility, category and split amounts here — bank_transaction.facility_id
+  // is NULL once a transaction is coded, because a single transaction can be
+  // split across several homes. Built once and reused by every derivation below.
+  const allocationsByTx = useMemo(() => {
+    const map = new Map();
+    allocations.forEach(a => {
+      if (!a.bank_transaction_id) return;
+      if (!map.has(a.bank_transaction_id)) map.set(a.bank_transaction_id, []);
+      map.get(a.bank_transaction_id).push(a);
+    });
+    return map;
+  }, [allocations]);
+
+  // Per-facility portion of each transaction, for the facility filter.
+  // null when "All Facilities" is selected (no facility filtering at all).
+  //
+  // A transaction belongs to the selected facility if ANY of its allocations
+  // point at it, and the amount shown is that facility's PORTION (the sum of the
+  // matching allocations) — not the whole transaction. That is what makes the
+  // facility total here tie out to the Profitability report, which also sums
+  // allocation amounts per facility. Facility resolution mirrors Profitability
+  // exactly: `allocation.facility_id` first, falling back to the parent
+  // transaction's facility_id for legacy rows that still carry one.
+  const facilityPortionByTx = useMemo(() => {
+    if (facilityFilter === "all") return null;
+    const map = new Map();
+    transactions.forEach(t => {
+      const allocs = allocationsByTx.get(t.id) || [];
+      let portion = 0;
+      let matched = false;
+      let isSplit = false;
+      allocs.forEach(a => {
+        const fid = a.facility_id || t.facility_id;
+        if (fid === facilityFilter) {
+          matched = true;
+          portion += Math.abs(a.amount || 0);
+        } else {
+          isSplit = true;
+        }
+      });
+      if (matched) map.set(t.id, { amount: portion, isSplit });
+    });
+    return map;
+  }, [transactions, allocationsByTx, facilityFilter]);
+
+  // Amount to display/total for a row: the facility's portion when a specific
+  // facility is selected, otherwise the whole transaction. Signed by direction
+  // either way — deposits in (+), debits out (−).
+  const rowSignedAmount = (t) => {
+    if (!facilityPortionByTx) return signedAmount(t);
+    const mag = facilityPortionByTx.get(t.id)?.amount || 0;
+    return isDepositTransaction(t) ? mag : -mag;
+  };
+
   // Searchable category text per transaction. A coded transaction has NO
   // category on the BankTransaction row itself — the category lives on its
   // TransactionAllocation split(s), and a transaction can have several. Join the
@@ -173,7 +228,9 @@ export default function CodedTransactions() {
   }, [allocations, categories]);
 
   const filtered = useMemo(() => transactions.filter(t => {
-    if (facilityFilter !== "all" && t.facility_id !== facilityFilter) return false;
+    // Facility comes from the allocations, never from t.facility_id (NULL on
+    // coded rows — filtering on it returned nothing for every specific home).
+    if (facilityPortionByTx && !facilityPortionByTx.has(t.id)) return false;
     if (monthFilter !== "all") {
       const txMonth = t.transaction_date?.substring(0, 7);
       if (txMonth !== monthFilter) return false;
@@ -187,14 +244,16 @@ export default function CodedTransactions() {
         || categoryText.includes(q);
     }
     return true;
-  }), [transactions, facilityFilter, monthFilter, vendorSearch, categorySearchTextByTx]);
+  }), [transactions, facilityPortionByTx, monthFilter, vendorSearch, categorySearchTextByTx]);
 
   // Net signed total: outflows (debits) subtract, inflows (deposits/credits)
   // add, so a refund coded to a contra-revenue account reduces the total rather
-  // than inflating it. Mirrors the per-row sign.
+  // than inflating it. Mirrors the per-row sign. Under a facility filter this
+  // sums only that facility's allocation portions, so it ties out to the
+  // Profitability report's total for the same home.
   const totalFiltered = useMemo(() =>
-    filtered.reduce((sum, t) => sum + signedAmount(t), 0),
-    [filtered]
+    filtered.reduce((sum, t) => sum + rowSignedAmount(t), 0),
+    [filtered, facilityPortionByTx]
   );
 
   // Coded transactions carry their facility on their TransactionAllocation rows,
@@ -208,15 +267,8 @@ export default function CodedTransactions() {
   }, [facilities]);
 
   const facilityLabelByTx = useMemo(() => {
-    const allocsByTx = new Map();
-    allocations.forEach(a => {
-      if (!a.bank_transaction_id) return;
-      if (!allocsByTx.has(a.bank_transaction_id)) allocsByTx.set(a.bank_transaction_id, []);
-      allocsByTx.get(a.bank_transaction_id).push(a);
-    });
-
     const labels = new Map();
-    allocsByTx.forEach((allocs, txId) => {
+    allocationsByTx.forEach((allocs, txId) => {
       const names = new Set();
       allocs.forEach(a => {
         const f = facilityById.get(a.facility_id);
@@ -227,7 +279,7 @@ export default function CodedTransactions() {
       else labels.set(txId, "Multiple");
     });
     return labels;
-  }, [allocations, facilityById]);
+  }, [allocationsByTx, facilityById]);
 
   // Account-type per transaction, derived from its allocation categories. Lets
   // coded income (6xx) read as positive revenue rather than masquerading as an
@@ -255,21 +307,14 @@ export default function CodedTransactions() {
   }, [allocations]);
 
   const accountTypeByTx = useMemo(() => {
-    const allocsByTx = new Map();
-    allocations.forEach(a => {
-      if (!a.bank_transaction_id) return;
-      if (!allocsByTx.has(a.bank_transaction_id)) allocsByTx.set(a.bank_transaction_id, []);
-      allocsByTx.get(a.bank_transaction_id).push(a);
-    });
-
     const types = new Map();
-    allocsByTx.forEach((allocs, txId) => {
+    allocationsByTx.forEach((allocs, txId) => {
       const set = new Set(allocs.map(a => accountTypeOf(categoryById.get(a.expense_category_id))));
       if (set.size === 1) types.set(txId, [...set][0]);
       else if (set.size > 1) types.set(txId, "mixed");
     });
     return types;
-  }, [allocations, categoryById]);
+  }, [allocationsByTx, categoryById]);
 
   return (
     <div>
@@ -338,7 +383,10 @@ export default function CodedTransactions() {
                   // Sign strictly by direction: a deposit (credit) is money in,
                   // a debit is money out — regardless of the coded category type.
                   const isInflow = isDepositTransaction(t);
-                  const signed = signedAmount(t);
+                  // Under a facility filter this is that facility's allocation
+                  // portion, not the full transaction amount.
+                  const portion = facilityPortionByTx?.get(t.id) || null;
+                  const signed = rowSignedAmount(t);
                   // A money-OUT (debit) coded to a contra-revenue/refund account
                   // (income category — only reachable when allow_refund_coding is
                   // set, e.g. 970) is a REFUND we paid out, not incoming revenue.
@@ -362,6 +410,14 @@ export default function CodedTransactions() {
                       </TableCell>
                       <TableCell className={`text-right font-semibold text-sm ${isInflow ? "text-emerald-600" : "text-red-600"}`}>
                         {fmtSigned(signed)}
+                        {portion?.isSplit && (
+                          <div
+                            className="text-[10px] font-normal text-muted-foreground"
+                            title="This transaction is split across facilities — showing this facility's portion"
+                          >
+                            of {fmt(t.amount)}
+                          </div>
+                        )}
                       </TableCell>
                       <TableCell>
                         {isRefund ? (
@@ -378,7 +434,18 @@ export default function CodedTransactions() {
                           <span className="text-xs text-muted-foreground">—</span>
                         )}
                       </TableCell>
-                      <TableCell className="text-sm">{facilityLabel || "—"}</TableCell>
+                      <TableCell className="text-sm">
+                        {portion ? (
+                          <span className="flex items-center gap-1.5 flex-wrap">
+                            {facilityById.get(facilityFilter)?.name || facilityLabel || "—"}
+                            {portion.isSplit && (
+                              <Badge variant="outline" className="text-[10px] text-muted-foreground">Split</Badge>
+                            )}
+                          </span>
+                        ) : (
+                          facilityLabel || "—"
+                        )}
+                      </TableCell>
                       <TableCell>
                         <div className="flex items-center gap-1">
                           <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setDetailsTransaction(t)}>
