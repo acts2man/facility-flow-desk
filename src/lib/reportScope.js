@@ -44,13 +44,51 @@ export function buildScopedLLCCodes(scopeLLCIds = [], allLLCs = []) {
  *
  * @param {object[]} facilities
  * @param {Set<string>|null} scopedLLCCodes
+ * @param {object} [options]
+ * @param {string[]} [options.excludeTypes]  facility_type values to leave out
+ *        (NON_LICENSED_FACILITY_TYPES for the LIC 602/603/625 compliance
+ *        reports). Default: nothing excluded — existing callers are unaffected.
  * @returns {object[]}
  */
-export function facilitiesInScope(facilities = [], scopedLLCCodes = null) {
+export function facilitiesInScope(facilities = [], scopedLLCCodes = null, { excludeTypes } = {}) {
+  const excluded = excludeTypes?.length ? new Set(excludeTypes) : null;
   return (facilities || [])
     .filter(f => f?.status === "active")
     .filter(f => !scopedLLCCodes || scopedLLCCodes.has(f.llc_id))
+    .filter(f => !excluded || !excluded.has(f?.facility_type))
     .sort((a, b) => String(a?.name || "").localeCompare(String(b?.name || ""), "en", { numeric: true }));
+}
+
+/**
+ * Facility types that are not SSC-licensed RCFEs, and whose residents are
+ * therefore out of scope for the LIC 602/603/625 compliance reports: SSC does
+ * not hold those records. Bed-lease homes are partner facilities (the partner's
+ * licensee holds them); room-and-board is not a licensed RCFE at all.
+ *
+ * Single definition shared by the Home dropdown on /finance-reports and the
+ * three LIC report components.
+ */
+export const NON_LICENSED_FACILITY_TYPES = ["bed_lease", "room_and_board"];
+
+/**
+ * Drop residents whose assigned facility is one of the excluded types.
+ *
+ * A resident with a null / unknown assigned_facility_id is KEPT: they are not
+ * leased, they are unassigned, and an unassigned resident missing a LIC record
+ * is exactly the compliance gap these reports exist to surface.
+ *
+ * @param {object[]} residents
+ * @param {Record<string, object>} facilityMap  facility.id -> facility record
+ * @param {string[]} [excludeTypes]
+ * @returns {object[]}
+ */
+export function excludeResidentsByFacilityType(residents = [], facilityMap = {}, excludeTypes = []) {
+  if (!excludeTypes?.length) return residents || [];
+  const excluded = new Set(excludeTypes);
+  return (residents || []).filter(r => {
+    const facility = facilityMap?.[r?.assigned_facility_id];
+    return !facility || !excluded.has(facility.facility_type);
+  });
 }
 
 /**

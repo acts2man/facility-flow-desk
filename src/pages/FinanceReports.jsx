@@ -29,7 +29,7 @@ import FinanceWrapper from "@/components/finance/FinanceWrapper";
 import ScopeSelector from "@/components/finance/ScopeSelector";
 import { useLLC } from "@/components/finance/LLCContext";
 import { formatCurrency, safeFormat, exportToCSV } from "@/lib/financeUtils";
-import { buildScopedLLCCodes, facilitiesInScope, COMPLIANCE_STATUS_OPTIONS } from "@/lib/reportScope";
+import { buildScopedLLCCodes, facilitiesInScope, COMPLIANCE_STATUS_OPTIONS, NON_LICENSED_FACILITY_TYPES } from "@/lib/reportScope";
 import ReportTypeSelector, { REPORT_TYPES, getAllowedGroups } from "@/components/finance/ReportTypeSelector";
 import { useAuth } from "@/lib/AuthContext";
 import InlineCollectionsPanel from "@/components/finance/InlineCollectionsPanel";
@@ -747,8 +747,22 @@ function FinanceReportsInner() {
 
   // Home picker options — active homes inside the current LLC scope. Facility.llc_id
   // is an LLC code string, so it goes through the same scoping helper the reports use.
+  // The LIC 602/603/625 reports drop the non-licensed homes (bed-lease and
+  // room-and-board) — SSC does not hold those LIC records. Every other report
+  // keeps the full home list.
   const scopedLLCCodes = useMemo(() => buildScopedLLCCodes(scopeLLCIds, allLLCs), [scopeLLCIds, allLLCs]);
-  const homeOptions    = useMemo(() => facilitiesInScope(facilities, scopedLLCCodes), [facilities, scopedLLCCodes]);
+  const homeOptions    = useMemo(
+    () => facilitiesInScope(facilities, scopedLLCCodes,
+      isLICComplianceReport ? { excludeTypes: NON_LICENSED_FACILITY_TYPES } : {}),
+    [facilities, scopedLLCCodes, isLICComplianceReport],
+  );
+
+  // A home carried over from a non-LIC report (stale state) may be non-licensed
+  // — it is not an option here, so fall back to "All Homes".
+  useEffect(() => {
+    if (!isLICComplianceReport || homeFilter === "all") return;
+    if (NON_LICENSED_FACILITY_TYPES.includes(facilityMap[homeFilter]?.facility_type)) setHomeFilter("all");
+  }, [isLICComplianceReport, homeFilter, facilityMap]);
 
   // Facility passed down to the resident-data reports.
   // Precedence: smart filter > Home picker > ScopeSelector's "By Facility" scope.
@@ -885,7 +899,11 @@ function FinanceReportsInner() {
                   <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All Homes</SelectItem>
-                    {homeOptions.map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
+                    {/* An LLC of only bed-lease / room-and-board homes has nothing to
+                        offer a LIC report — say so instead of showing a bare list. */}
+                    {homeOptions.length === 0 && isLICComplianceReport ? (
+                      <SelectItem value="__none__" disabled>No licensed homes in this entity</SelectItem>
+                    ) : homeOptions.map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </div>
@@ -1108,6 +1126,7 @@ function FinanceReportsInner() {
           <CardHeader className="pb-2">
             <CardTitle className="text-base">602s Compliance</CardTitle>
             <p className="text-xs text-muted-foreground mt-0.5">LIC 602 records on file and expiration status for all residents</p>
+            <p className="text-xs text-muted-foreground mt-0.5">Bed-lease and room-and-board homes are excluded — SSC does not hold those records.</p>
           </CardHeader>
           <CardContent className="p-0 pb-2">
             <LIC602Report residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={reportFacilityId} residentId={smartFilter?.resident_id || null} facilities={facilities} complianceStatus={complianceStatus} onComplianceStatusChange={setComplianceStatus} />
@@ -1121,6 +1140,7 @@ function FinanceReportsInner() {
           <CardHeader className="pb-2">
             <CardTitle className="text-base">603s Compliance</CardTitle>
             <p className="text-xs text-muted-foreground mt-0.5">LIC 603 records on file and expiration status for all residents</p>
+            <p className="text-xs text-muted-foreground mt-0.5">Bed-lease and room-and-board homes are excluded — SSC does not hold those records.</p>
           </CardHeader>
           <CardContent className="p-0 pb-2">
             <LIC603Report residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={reportFacilityId} residentId={smartFilter?.resident_id || null} facilities={facilities} complianceStatus={complianceStatus} onComplianceStatusChange={setComplianceStatus} />
@@ -1134,6 +1154,7 @@ function FinanceReportsInner() {
           <CardHeader className="pb-2">
             <CardTitle className="text-base">625s Compliance</CardTitle>
             <p className="text-xs text-muted-foreground mt-0.5">LIC 625 records on file and expiration status for all residents</p>
+            <p className="text-xs text-muted-foreground mt-0.5">Bed-lease and room-and-board homes are excluded — SSC does not hold those records.</p>
           </CardHeader>
           <CardContent className="p-0 pb-2">
             <LIC625Report residents={residents} scopeLLCIds={scopeLLCIds} allLLCs={allLLCs} asOf={asOf} search={search} facilityId={reportFacilityId} residentId={smartFilter?.resident_id || null} facilities={facilities} complianceStatus={complianceStatus} onComplianceStatusChange={setComplianceStatus} />
