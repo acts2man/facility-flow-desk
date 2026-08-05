@@ -48,6 +48,7 @@ import PayrollDashboard from '@/pages/PayrollDashboard';
 import ContractorDisbursementExport from '@/pages/ContractorDisbursementExport';
 import PayoutPreview from '@/pages/PayoutPreview';
 import Contractors from '@/pages/Contractors';
+import AdminPersonnel from '@/pages/AdminPersonnel';
 import AdminUsers from '@/pages/AdminUsers';
 import UserManagement from '@/pages/UserManagement';
 import ExpenseCategoryManagement from '@/pages/ExpenseCategoryManagement';
@@ -387,6 +388,11 @@ export default function AuthenticatedRoutes() {
         <Route path="/contractor-disbursement-export" element={<ContractorDisbursementExport />} />
         <Route path="/payout-preview" element={<PayoutPreview />} />
         <Route path="/contractors" element={<Contractors />} />
+        {/* Executive-only. Blocked by the same route ACL as every other page —
+            ADMIN_PERSONNEL_PATHS in src/lib/permissions.js denies anyone whose
+            PLATFORM role is not 'admin', so Layout renders Access Denied and
+            this element never mounts (and never queries) for them. */}
+        <Route path="/admin-personnel" element={<AdminPersonnel />} />
         <Route path="/AdminUsers" element={<AdminUsers />} />
         <Route path="/user-management" element={<UserManagement />} />
         <Route path="/RolesPermissions" element={<RolesPermissions />} />

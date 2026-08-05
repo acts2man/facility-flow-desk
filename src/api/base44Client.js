@@ -958,6 +958,36 @@ const FUNCTION_ROUTES = {
     }),
   },
 
+  // ── Administrative Personnel (executive-only) ─────────────────────────────
+  // admin_personnel carries a `SELECT ... USING (false)` policy: a direct select
+  // returns ZERO rows for EVERYONE, by design. The list MUST come from
+  // get_admin_personnel(), which is SECURITY DEFINER, omits every *_encrypted
+  // column, adds has_ssn / has_bank_account / has_bank_routing so the UI can say
+  // whether a number is on file, and writes an access record to audit_log on
+  // every call. It raises 42501 (thrown by the wrapper) for non-execs.
+  //
+  // NOTE the shape difference from the RPCs above: this one is a
+  // `RETURNS TABLE`, so supabase.rpc resolves to an ARRAY of rows, not jsonb.
+  getAdminPersonnel: {
+    rpc: 'get_admin_personnel',
+    args: (p = {}) => ({ p_reason: p.reason ?? null }),
+  },
+  // Secret read/write for admin_personnel. p_field is 'ssn' | 'bank_account' |
+  // 'bank_routing'. Both return jsonb, so the invoke wrapper hands it back as
+  // { data: <jsonb> } and a business { error: 'PIN_NOT_SET' | 'LOCKED' |
+  // 'INVALID_PIN' | 'nothing_on_file' | 'not_authorized' | 'bad_field' } arrives
+  // INSIDE data and is NOT thrown — the caller must branch on res.data.error.
+  // Every attempt is logged to ssn_access_log server-side; 3 wrong PINs lock the
+  // user out for 15 minutes.
+  revealAdminSecret: {
+    rpc: 'reveal_admin_secret',
+    args: (p = {}) => ({ p_pin: p.pin, p_id: p.id, p_field: p.field }),
+  },
+  saveAdminSecret: {
+    rpc: 'save_admin_secret',
+    args: (p = {}) => ({ p_pin: p.pin, p_id: p.id, p_field: p.field, p_value: p.value }),
+  },
+
   // Outbound communications send. Routed to a Supabase EDGE function (not an
   // RPC) because sending hits Resend over the network — SQL functions can't.
   // No args mapper: the raw call-site payload (type / to_email / from_email /

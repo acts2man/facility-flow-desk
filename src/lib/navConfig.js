@@ -22,8 +22,12 @@ import {
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
   GraduationCap, History, PauseCircle, LifeBuoy, Wallet, BadgeDollarSign,
+  Landmark,
 } from "lucide-react";
-import { canAccess, canAccessSecurity, hasFullNavAccess, hasExplicitRouteAccess } from "@/lib/permissions";
+import {
+  canAccess, canAccessSecurity, hasFullNavAccess, hasExplicitRouteAccess,
+  canAccessAdminPersonnel, ADMIN_PERSONNEL_PATH,
+} from "@/lib/permissions";
 import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { isRestrictedAlertRole, RESTRICTED_HIDDEN_CATEGORIES } from "@/lib/alertVisibility";
 
@@ -86,6 +90,13 @@ export const ALL_NAV_ITEMS = [
   { group: "Payroll", label: "Payroll Dashboard",    path: "/payroll-dashboard",              icon: LayoutDashboard },
   { group: "Payroll", label: "Disbursement Export",  path: "/contractor-disbursement-export", icon: DatabaseZap },
   { group: "Payroll", label: "Contractors",          path: "/contractors",                    icon: Briefcase },
+
+  // Executive-only directory of non-caregiver personnel. Deliberately its own
+  // group and NOT under Workforce — these people are not in the caregiver staff
+  // directory, and "Administrative" is absent from tabAccessConfig.AVAILABLE_TABS
+  // so no tab_access token can ever light it. The hard filter in buildNavGroups
+  // is the belt to that suspenders.
+  { group: "Administrative", label: "Administrative Personnel", path: ADMIN_PERSONNEL_PATH, icon: Landmark },
 
   { group: "System", label: "System Health", path: "/system-health", icon: ShieldCheck },
   { group: "System", label: "Impersonation Audit", path: "/admin/impersonation-audit", icon: Shield },
@@ -276,6 +287,7 @@ export const GROUP_ORDER = [
   "Facilities",
   "Workforce",
   "Payroll",
+  "Administrative",
   "Compliance",
   // Finance cluster (Phase 1A nav restructure): the old "Finance" group was
   // dismantled and split into Bank Activity + Setup; Reports pulled adjacent.
@@ -362,6 +374,13 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
   // never group-gated — they resolve exactly as before.
   const fullNav = hasFullNavAccess(functionalRole, platformRole);
   const visible = ALL_NAV_ITEMS.filter(item => {
+    // Administrative Personnel is decided ENTIRELY by the platform role, exactly
+    // as the route gate decides it. Returning early in both directions matters:
+    // it stops a tab_access token from lighting an item whose records hold SSN,
+    // banking and compensation data, AND it stops the default-deny group logic
+    // below from hiding the item from an exec who also holds a functional role
+    // with a restrictive allow-list (compliance_manager, accounting_manager, …).
+    if (item.path === ADMIN_PERSONNEL_PATH) return canAccessAdminPersonnel(platformRole);
     // Home Director / Team Lead (compliance_manager) never see the billing /
     // finance / placement Alert nav entries (or their badges, which live inside
     // the entry). Removes the entry outright, regardless of any tab_access /
