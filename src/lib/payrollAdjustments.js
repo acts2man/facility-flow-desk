@@ -18,9 +18,20 @@
 //   2. taxable_1099 is DERIVED from adjustment_type and is never sent from here.
 //      The database owns it (BEFORE trigger + CHECK constraint). There is
 //      deliberately no UI control for it.
+//
+// TWO WRITE PATHS, AND WHY
+//   • createAdjustment()      — the DOLLAR path. The user types an amount; this
+//     module inserts the row. Deduction, Reimbursement and dollar Bonus.
+//   • createExtraDaysPayout() — the DAY path. The user types DAYS and the
+//     SERVER does the money, via the create_extra_days_payout RPC. The people
+//     who authorise these (Team Leads, Home Directors) cannot see pay rates, so
+//     the rate must never reach the browser — not in a response, not to be
+//     multiplied here. This module therefore sends days and reads back a
+//     message; it never computes, requests, or receives an amount.
 // ============================================================================
 
 import { base44 } from '@/api/base44Client';
+import { supabase } from '@/lib/supabaseClient';
 import { todayLA } from '@/lib/dateLA';
 import { pickDefaultPeriod } from '@/lib/timesheetsData';
 
@@ -40,6 +51,30 @@ export const ADJUSTMENT_REASONS = [
 
 export function reasonLabel(value) {
   return ADJUSTMENT_REASONS.find(r => r.value === value)?.label || value || '';
+}
+
+// Day-entry bounds. These MIRROR the RPC's own checks (> 0, <= 14) so the form
+// can refuse an obviously bad figure without a round trip; the server rejection
+// remains the real gate. Halves are allowed because a half day is a real shift.
+export const EXTRA_DAYS_MIN = 0.5;
+export const EXTRA_DAYS_MAX = 14;
+export const EXTRA_DAYS_STEP = 0.5;
+
+/**
+ * "2 days" / "1 day" / "1.5 days" — the ONLY figure a viewer without
+ * canViewPayRates may be shown for a day-entered row. Never accompanied by a
+ * derived rate.
+ */
+export function daysLabel(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '';
+  const text = Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2)));
+  return `${text} day${n === 1 ? '' : 's'}`;
+}
+
+/** True when this adjustment row was entered as days rather than dollars. */
+export function isDaysBased(row) {
+  return row?.days_count !== null && row?.days_count !== undefined;
 }
 
 /**
@@ -131,12 +166,18 @@ export async function getOutstandingAdjustments(staffId) {
   return rows || [];
 }
 
+// The adjustment_type values the DOLLAR path may write, matching the table's
+// CHECK constraint. 'addition' here is the dollar Bonus; an Extra Days Payout is
+// also stored as 'addition' but goes through the RPC, never this function.
+const DOLLAR_TYPES = ['deduction', 'reimbursement', 'addition'];
+
 /**
- * Create one adjustment.
+ * Create one adjustment from a DOLLAR amount.
  *
  * `amount` arrives as a POSITIVE number from the form; deductions are stored
  * NEGATIVE, matching every row already on file (-26.96, -350.00, ...) and the
- * calc, which simply sums amounts onto gross.
+ * calc, which simply sums amounts onto gross. Reimbursements and bonuses are
+ * stored positive.
  *
  * taxable_1099 is NOT sent. The database derives it from adjustment_type.
  */
@@ -145,7 +186,7 @@ export async function createAdjustment({
 }) {
   if (!staffId) throw new Error('Missing caregiver.');
   if (!llcId) throw new Error('An LLC is required — an adjustment with no LLC can never be paid out.');
-  if (type !== 'addition' && type !== 'deduction') throw new Error('Type must be Bonus or Deduction.');
+  if (!DOLLAR_TYPES.includes(type)) throw new Error('Type must be Deduction, Reimbursement or Bonus.');
   if (!period?.period_start || !period?.period_end) throw new Error('Missing pay period.');
 
   const magnitude = Math.abs(Number(amount));
@@ -169,4 +210,47 @@ export async function createAdjustment({
     description,
     approved_by: approvedBy || null,
   });
+}
+
+/**
+ * Create an Extra Days Payout — the DAY path.
+ *
+ * The caller passes a day count; public.create_extra_days_payout resolves the
+ * caregiver's rate the same way generate_disbursement_batch does, multiplies,
+ * and inserts the row itself. No rate and no amount cross the wire in either
+ * direction, which is the entire point: the seats that authorise these payouts
+ * are barred from pay rates, and a returned amount divided by the days they
+ * just typed IS the rate.
+ *
+ * Returns the RPC's own jsonb verdict rather than throwing, so the form can
+ * render a specific server refusal ("No pay rate on file for …") inline instead
+ * of a raw exception:
+ *   { ok: true,  adjustment_id, staff, days, llc_id, already_batched,
+ *                lands_on_period_end, message }
+ *   { ok: false, error }
+ *
+ * `message` on success is not decoration — it names the period the payout will
+ * land on, and warns when the LLC has already been paid for the chosen period.
+ * Callers must show it, not toast it away.
+ */
+export async function createExtraDaysPayout({
+  staffId, llcId, days, note, period, createdBy,
+}) {
+  if (!staffId) return { ok: false, error: 'Missing caregiver.' };
+  if (!llcId) return { ok: false, error: 'An LLC is required — a payout with no LLC can never be paid out.' };
+  if (!period?.period_start || !period?.period_end) return { ok: false, error: 'Missing pay period.' };
+
+  const { data, error } = await supabase.rpc('create_extra_days_payout', {
+    p_staff_id: staffId,
+    p_llc_id: llcId,
+    p_days: Number(days),
+    p_note: (note || '').trim(),
+    p_period_start: period.period_start,
+    p_period_end: period.period_end,
+    p_created_by: createdBy || null,
+  });
+
+  if (error) return { ok: false, error: error.message || 'Could not record the payout.' };
+  if (!data || typeof data !== 'object') return { ok: false, error: 'Could not record the payout.' };
+  return data;
 }

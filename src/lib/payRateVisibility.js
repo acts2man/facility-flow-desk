@@ -99,6 +99,9 @@ export const PAY_RATE_STRIP_COLUMNS = {
   // than on _canViewPayRates — see columnsToStrip below. An adjustment amount is
   // an expense, not a wage, so the roles that record expenses can read it while
   // remaining fully stripped of rates, gross, net and batch totals.
+  //
+  // ...with ONE row-level exception, also in columnsToStrip: a row carrying a
+  // non-null days_count. See EXTRA DAYS below.
   staff_payroll_adjustment: ["amount"],
 };
 
@@ -129,6 +132,24 @@ export const PAY_RATE_STRIP_COLUMNS = {
 // If you add a money-bearing column to any table above, add it to
 // PAY_RATE_STRIP_COLUMNS in the SAME edit.
 
+// ── EXTRA DAYS: why one adjustment row is stripped harder than the rest ──────
+// The #609 reasoning — "an adjustment amount is an EXPENSE (a Lyft ride, a TB
+// test) and reveals nothing about earnings" — is sound for a row entered in
+// DOLLARS. It collapses for a row entered in DAYS.
+//
+// An Extra Days Payout row stores days_count alongside amount, and amount is
+// exactly days_count x the caregiver's daily rate. A viewer who entered 2 days
+// and reads back $340.00 has divided out a $170/day rate to the cent. That is
+// the pay rate this whole module exists to keep from them, arriving through the
+// one column #609 opened.
+//
+// So the rule is row-level, not table-level: when days_count is non-null and
+// the viewer lacks canViewPayRates, amount is stripped no matter what the
+// adjustment flag says. days_count itself stays — "2 days" is what the viewer
+// typed and carries no rate — so the UI has something truthful to render.
+// Stripping HERE, at the same layer #609 unstripped it, means a component that
+// forgets the rule simply has no amount to leak.
+
 /**
  * Remove pay/payout columns from a single row when the viewer lacks the
  * permission. Returns the row untouched when the viewer is authorized, when the
@@ -136,7 +157,7 @@ export const PAY_RATE_STRIP_COLUMNS = {
  * common path allocates nothing).
  */
 export function stripPayFields(table, row) {
-  const cols = columnsToStrip(table);
+  const cols = columnsToStrip(table, row);
   if (!cols.length || !row || typeof row !== "object") return row;
   let out = row;
   for (const c of cols) {
@@ -150,8 +171,22 @@ export function stripPayFields(table, row) {
 
 /** Array form of stripPayFields. */
 export function stripPayList(table, rows) {
-  if (!columnsToStrip(table).length) return rows || [];
+  if (!mayStrip(table)) return rows || [];
   return (rows || []).map((r) => stripPayFields(table, r));
+}
+
+/**
+ * True when `table` could strip ANY column for the current viewer. Cheap
+ * table-level pre-check so the authorized path skips the per-row map entirely.
+ *
+ * staff_payroll_adjustment cannot be decided from the flags alone (a days-based
+ * row strips even for a viewer the adjustment flag would clear), so anything
+ * short of canViewPayRates has to be examined row by row.
+ */
+function mayStrip(table) {
+  if (table === ADJUSTMENT_TABLE) return !_canViewPayRates;
+  if (_canViewPayRates) return false;
+  return (PAY_RATE_STRIP_COLUMNS[table] || EMPTY).length > 0;
 }
 
 /**
@@ -162,13 +197,34 @@ export function stripPayList(table, rows) {
  * (_canViewAdjustmentAmounts) because an adjustment amount is an expense, not a
  * wage; every other table answers to _canViewPayRates alone. A viewer who holds
  * neither flag is stripped exactly as before this split.
+ *
+ * EXCEPT a row with a non-null days_count, where amount IS the rate multiplied
+ * out and the expense argument does not hold — see the EXTRA DAYS note above.
+ * Only canViewPayRates clears that row.
  */
-function columnsToStrip(table) {
+function columnsToStrip(table, row) {
   if (table === ADJUSTMENT_TABLE) {
-    return _canViewPayRates || _canViewAdjustmentAmounts ? EMPTY : ADJUSTMENT_COLUMNS;
+    if (_canViewPayRates) return EMPTY;
+    if (isDaysBasedRow(row)) return ADJUSTMENT_COLUMNS;
+    return _canViewAdjustmentAmounts ? EMPTY : ADJUSTMENT_COLUMNS;
   }
   if (_canViewPayRates) return EMPTY;
   return PAY_RATE_STRIP_COLUMNS[table] || EMPTY;
+}
+
+/**
+ * True when this adjustment row was entered as DAYS (days_count non-null), so
+ * its amount divides straight back into a daily rate.
+ *
+ * Fail-CLOSED on anything unreadable: a non-object row, or a days_count that is
+ * present but not a number, is treated as days-based. Guessing "dollars" on a
+ * row we cannot parse is the guess that leaks.
+ */
+export function isDaysBasedRow(row) {
+  if (!row || typeof row !== "object") return true;
+  const d = row.days_count;
+  if (d === null || d === undefined) return false;
+  return true;
 }
 
 const EMPTY = Object.freeze([]);
