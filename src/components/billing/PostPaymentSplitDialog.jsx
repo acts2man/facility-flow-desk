@@ -126,10 +126,24 @@ async function resolveResidentLlc(residentId, facilityMap = {}) {
  * can exact-sum match each per-account deposit. A lone single-invoice, no-PNI
  * payment needs no group (check_group_id stays null).
  */
-export default function PostPaymentSplitDialog({ open, onOpenChange, residentId, resident, invoices = [], facilityMap = {}, payerAliases = [], bankTransaction = null, prefillInvoice = null }) {
+export default function PostPaymentSplitDialog({ open, onOpenChange, residentId, resident, invoices = [], facilityMap = {}, payerAliases = [], bankTransaction = null, prefillInvoice = null, prefillInvoices = null }) {
   const isDepositMatch = !!bankTransaction;
   const qc = useQueryClient();
   const { toast } = useToast();
+
+  // Invoices to pre-allocate on open. The row-level "Post Payment" fast path
+  // passes ONE (`prefillInvoice`); the deposit-matching candidate picker passes
+  // the whole SET the operator selected (`prefillInvoices`). Normalized to a
+  // list here so the reset effect below has a single shape to seed from — this
+  // is prefill only and changes nothing about how payments are written.
+  // Callers must keep the array's identity stable (memoize it); the reset effect
+  // depends on it.
+  const prefillList = useMemo(
+    () => (Array.isArray(prefillInvoices) && prefillInvoices.length > 0
+      ? prefillInvoices
+      : prefillInvoice ? [prefillInvoice] : []),
+    [prefillInvoices, prefillInvoice],
+  );
 
   // Step: "entry" | "overpayment_prompt" (overpayment prompt is deposit-match only)
   const [step, setStep] = useState("entry");
@@ -168,8 +182,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   const [cameraOpen, setCameraOpen] = useState(false);
 
   // Reset on open. Seed the first section from the resident this dialog was
-  // opened for; prefill the row-level "Post Payment" fast path when an invoice
-  // was passed (its balance pre-allocated, payer preset).
+  // opened for; pre-allocate every invoice in `prefillList` at its balance and
+  // preset the payer from the first (the row-level "Post Payment" fast path
+  // passes one invoice, the deposit-match candidate picker passes the selected set).
   useEffect(() => {
     if (!open) return;
     setStep("entry");
@@ -180,13 +195,14 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     setReferenceNumber(isDepositMatch
       ? (bankTransaction.check_number || bankTransaction.external_id || bankTransaction.description || "")
       : "");
-    const prefillBal = prefillInvoice ? (prefillInvoice.balance ?? prefillInvoice.total ?? 0) : 0;
+    const prefillAmt = (inv) => Number(inv?.balance ?? inv?.total ?? 0) || 0;
+    const prefillBal = Math.round(prefillList.reduce((s, inv) => s + prefillAmt(inv), 0) * 100) / 100;
     setTotalAmount(
       isDepositMatch ? String(Math.abs(Number(bankTransaction.amount) || 0))
-      : prefillInvoice ? String(prefillBal)
+      : prefillList.length > 0 ? String(prefillBal)
       : ""
     );
-    setPayerAliasId(prefillInvoice?.payer_alias_id || "");
+    setPayerAliasId(prefillList[0]?.payer_alias_id || "");
     setNotes("");
     setGlCode("");
     setLlcId("");
@@ -204,7 +220,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
           residentId,
           resident,
           subtotal: "",
-          allocations: prefillInvoice ? { [prefillInvoice.id]: String(prefillBal) } : {},
+          allocations: Object.fromEntries(prefillList.map(inv => [inv.id, String(prefillAmt(inv))])),
           pniEnabled: false,
           pniAmount: "",
           pniLlcId: "",
@@ -213,7 +229,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     // `resident` is intentionally excluded: residentId keys the section, and
     // including the prop object would reset the dialog (wiping added residents /
     // allocations) whenever the parent refetches.
-  }, [open, isDepositMatch, bankTransaction, residentId, prefillInvoice]);
+  }, [open, isDepositMatch, bankTransaction, residentId, prefillList]);
 
   const sectionResidentIds = useMemo(
     () => sections.map(s => s.residentId).filter(Boolean),

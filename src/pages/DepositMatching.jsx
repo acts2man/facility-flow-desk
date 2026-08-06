@@ -17,7 +17,8 @@ import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import PostPaymentSplitDialog from "@/components/billing/PostPaymentSplitDialog";
-import MasterCareBatchDialog from "@/components/billing/MasterCareBatchDialog";
+import PayerLumpBatchDialog from "@/components/billing/PayerLumpBatchDialog";
+import CandidateInvoiceDialog from "@/components/billing/CandidateInvoiceDialog";
 import { isDepositTransaction, accountTypeOf } from "@/lib/financeUtils";
 import { llcDisplayName } from "@/lib/llcDisplayNames";
 import {
@@ -800,15 +801,26 @@ export default function DepositMatching() {
   // queue's job is the unresolved deposits; coded/reconciled rows are history.
   const [llcFilter, setLlcFilter] = useState(() => loadStoredFilters().llcFilter || "all");
   const [openOnly, setOpenOnly] = useState(() => loadStoredFilters().openOnly !== false);
-  // AR-match flow: deposit → resident → PostPaymentSplitDialog (#252).
+  // AR-match flow: deposit → RANKED CANDIDATE INVOICES → posting dialog.
+  // Step 1 used to be a Select listing every resident in the building, with no
+  // hint of who a $1,444.07 deposit was for; invoices only appeared in step 2,
+  // after an unguided guess. Step 1 is now CandidateInvoiceDialog, and the
+  // resident Select survives only as an explicit fallback (residentPickerOpen).
   const [matchDeposit, setMatchDeposit] = useState(null);
+  const [residentPickerOpen, setResidentPickerOpen] = useState(false);
   const [residentId, setResidentId] = useState("");
+  // Invoices chosen in step 1, pre-allocated in PostPaymentSplitDialog. Held in
+  // state so its identity is stable — the dialog's reset effect depends on it.
+  const [prefillInvoices, setPrefillInvoices] = useState(null);
   // Income/refund coding flow.
   const [codeDeposit, setCodeDeposit] = useState(null);
   // Reconcile flow: link a deposit to an ALREADY-POSTED payment.
   const [reconcileDeposit, setReconcileDeposit] = useState(null);
-  // MasterCare batch flow: apply one lump deposit across many payer invoices.
+  // Payer-lump flow: apply one lump deposit across many invoices. batchInvoices
+  // null => the dialog discovers open MasterCare invoices itself (legacy path);
+  // an array => that exact set, as picked in step 1.
   const [batchDeposit, setBatchDeposit] = useState(null);
+  const [batchInvoices, setBatchInvoices] = useState(null);
 
   useEffect(() => {
     try {
@@ -969,13 +981,36 @@ export default function DepositMatching() {
       return;
     }
     setMatchDeposit(deposit);
+    setResidentPickerOpen(false);
     setResidentId("");
+    setPrefillInvoices(null);
   };
 
   const closeMatch = () => {
     setMatchDeposit(null);
+    setResidentPickerOpen(false);
     setResidentId("");
+    setPrefillInvoices(null);
     qc.invalidateQueries({ queryKey: ["bank-transactions"] });
+  };
+
+  // Step 1 → step 2, single resident: every selected invoice names the same
+  // resident, so the existing PostPaymentSplitDialog handles it unchanged — it
+  // just opens with those invoices already allocated.
+  const pickCandidateResident = (rid, invoices) => {
+    setPrefillInvoices(invoices);
+    setResidentId(rid);
+  };
+
+  // Step 1 → step 2, multiple residents: one deposit spanning residents is a
+  // payer lump by definition. Hand the chosen set to the lump dialog.
+  const pickCandidateLump = (invoices) => {
+    setBatchInvoices(invoices);
+    setBatchDeposit(matchDeposit);
+    setMatchDeposit(null);
+    setResidentPickerOpen(false);
+    setResidentId("");
+    setPrefillInvoices(null);
   };
 
   const closeCode = () => setCodeDeposit(null);
@@ -995,19 +1030,40 @@ export default function DepositMatching() {
     qc.invalidateQueries({ queryKey: ["pni-transactions"] });
   };
 
-  // MasterCare lump: skip the single-resident picker and open the batch dialog.
+  // MasterCare lump from inside the fallback picker: no chosen set, so the
+  // dialog discovers the open MasterCare invoices itself (unchanged behaviour).
   const startBatch = () => {
     if (!matchDeposit) return;
+    setBatchInvoices(null);
     setBatchDeposit(matchDeposit);
     setMatchDeposit(null);
+    setResidentPickerOpen(false);
     setResidentId("");
+    setPrefillInvoices(null);
   };
-  const closeBatch = () => setBatchDeposit(null);
+  // Same, straight off the row — the lump path used to be reachable ONLY by
+  // opening Match to Invoice and ignoring the resident dropdown, i.e. invisible
+  // to anyone who didn't already know it was there. 70 open deposits are lumps.
+  const startRowBatch = (deposit) => {
+    if (depositState(deposit, codedTxIds) === "coded") {
+      toast({
+        title: "Already coded",
+        description: "This deposit is coded to income/expense. Reverse the coding before matching it to invoices.",
+        variant: "destructive",
+      });
+      return;
+    }
+    setBatchInvoices(null);
+    setBatchDeposit(deposit);
+  };
+  const closeBatch = () => { setBatchDeposit(null); setBatchInvoices(null); };
   const onBatchSuccess = () => {
     setBatchDeposit(null);
+    setBatchInvoices(null);
     qc.invalidateQueries({ queryKey: ["bank-transactions"] });
     qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
     qc.invalidateQueries({ queryKey: ["accounting-payments"] });
+    qc.invalidateQueries({ queryKey: ["candidate-invoices"] });
   };
 
   // Un-reconcile: unlink the deposit from its payment(s) WITHOUT deleting them.
@@ -1130,7 +1186,7 @@ export default function DepositMatching() {
                   <TableHead>Description / Reference</TableHead>
                   <TableHead>Source Account</TableHead>
                   <TableHead>LLC</TableHead>
-                  <TableHead className="w-64">Actions</TableHead>
+                  <TableHead className="w-80">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -1192,7 +1248,7 @@ export default function DepositMatching() {
                             </Tooltip>
                           </div>
                         ) : (
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <Tooltip>
                               <TooltipTrigger asChild>
                                 <Button
@@ -1231,6 +1287,21 @@ export default function DepositMatching() {
                                   size="sm"
                                   variant="outline"
                                   className="h-7 text-xs"
+                                  onClick={() => startRowBatch(t)}
+                                >
+                                  <Layers className="w-3 h-3 mr-1" />Payer lump
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent className="max-w-xs">
+                                One ACH covering many residents. Allocate it across multiple invoices.
+                              </TooltipContent>
+                            </Tooltip>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 text-xs"
                                   onClick={() => setCodeDeposit(t)}
                                 >
                                   Code
@@ -1254,8 +1325,27 @@ export default function DepositMatching() {
         </CardContent>
       </Card>
 
-      {/* AR-match — Step 1: choose the resident this deposit belongs to. */}
-      <Dialog open={!!matchDeposit && !residentId} onOpenChange={(o) => { if (!o) closeMatch(); }}>
+      {/* AR-match — Step 1: the RANKED candidate invoices for this deposit. */}
+      {matchDeposit && !residentPickerOpen && !residentId && (
+        <CandidateInvoiceDialog
+          deposit={matchDeposit}
+          residentById={residentById}
+          facilityMap={facilityMap}
+          payerAliases={payerAliases}
+          llcLabel={llcLabel}
+          onPickResident={pickCandidateResident}
+          onPickLump={pickCandidateLump}
+          onFallback={() => setResidentPickerOpen(true)}
+          onClose={closeMatch}
+        />
+      )}
+
+      {/* AR-match — Step 1 FALLBACK: the original resident Select, kept behind
+          the "Can't find it? Pick by resident" link so nothing regresses. */}
+      <Dialog
+        open={!!matchDeposit && residentPickerOpen && !residentId}
+        onOpenChange={(o) => { if (!o) closeMatch(); }}
+      >
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -1304,12 +1394,14 @@ export default function DepositMatching() {
             </div>
           )}
           <DialogFooter>
+            <Button variant="outline" onClick={() => setResidentPickerOpen(false)}>← Back to candidates</Button>
             <Button variant="outline" onClick={closeMatch}>Cancel</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      {/* AR-match — Step 2: the shared posting engine (#252). */}
+      {/* AR-match — Step 2: the shared posting engine (#252), unchanged. When
+          step 1 picked invoices, they arrive pre-allocated. */}
       {matchDeposit && residentId && (
         <PostPaymentSplitDialog
           open={!!matchDeposit && !!residentId}
@@ -1320,6 +1412,7 @@ export default function DepositMatching() {
           facilityMap={facilityMap}
           payerAliases={payerAliases}
           bankTransaction={matchDeposit}
+          prefillInvoices={prefillInvoices}
         />
       )}
 
@@ -1346,9 +1439,10 @@ export default function DepositMatching() {
         />
       )}
 
-      {/* MasterCare lump — apply one deposit across many payer invoices. */}
+      {/* Payer lump — apply one deposit across many invoices. `invoices` null
+          => the dialog finds the open MasterCare invoices itself. */}
       {batchDeposit && (
-        <MasterCareBatchDialog
+        <PayerLumpBatchDialog
           open={!!batchDeposit}
           onOpenChange={(o) => { if (!o) closeBatch(); }}
           deposit={batchDeposit}
@@ -1356,6 +1450,7 @@ export default function DepositMatching() {
           facilityMap={facilityMap}
           residentById={residentById}
           llcLabel={llcLabel}
+          invoices={batchInvoices}
           onSuccess={onBatchSuccess}
         />
       )}
