@@ -80,6 +80,10 @@ const ENTITY_ALIASES = {
   TaskComment: "task_comment",
   // Read-only per-task cycle-time view (days to submit/close, days late, etc.).
   VTaskMetrics: "v_task_metrics",
+  // Read-only year-end payout rollup (cash allocations UNION the disbursement
+  // ledger). snakeCase('VPayoutSummary') collapses the leading VP acronym run to
+  // "vpayout_summary", so pin it — same reason as VTaskMetrics above.
+  VPayoutSummary: "v_payout_summary",
   IncidentReport: "incident_report",
   // LLC change/audit history. snakeCase('LLCAuditLog') collapses the LLCA
   // acronym run to "llcaudit_log" (only the t->L boundary splits), so pin it.
@@ -336,6 +340,18 @@ const KNOWN_TABLES = new Set([
   // list()/create()/update() work instead of short-circuiting to [] / throwing
   // "not yet migrated".
   "finance_access_grant",
+  // Cash allocation: the standing recipient split (cash_allocation_rule) and the
+  // per-payment rows it materialises (payment_allocation). Both entity names
+  // snake_case cleanly (CashAllocationRule / PaymentAllocation), so no
+  // ENTITY_ALIASES pin is needed. payment_allocation rows are normally WRITTEN BY
+  // THE DATABASE (the accounting_payment trigger calls apply_cash_allocation);
+  // the app only writes them when a user hand-edits a split, in which case every
+  // row it writes carries source='manual', which is what stops the automatic
+  // recompute for that payment.
+  "cash_allocation_rule",
+  "payment_allocation",
+  // Read-only year-end payout rollup by recipient / type / class / year.
+  "v_payout_summary",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to

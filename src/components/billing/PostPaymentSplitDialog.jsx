@@ -14,6 +14,7 @@ import { syncCollectionBalanceFromInvoices } from "@/lib/syncCollectionBalanceFr
 import { applyDepositAcrossInvoices, markDepositReconciled } from "@/lib/applyDepositAcrossInvoices";
 import { formatFacilityDisplayName } from "@/lib/facilityNames";
 import { CASHED_BY_OPTIONS } from "@/lib/cashNotDeposited";
+import PaymentAllocationEditor from "@/components/billing/PaymentAllocationEditor";
 import {
   computeSectionSplit,
   computeCheckReconciliation,
@@ -1473,7 +1474,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                     {cashNotDeposited && (
                       <div className="mt-3 space-y-2">
                         <div>
-                          <Label className="text-xs">Cashed by *</Label>
+                          <Label className="text-xs">Cash taken by *</Label>
                           <Select value={cashedByChoice} onValueChange={setCashedByChoice}>
                             <SelectTrigger className="mt-1.5 h-8 text-sm">
                               <SelectValue placeholder="Who took the cash…" />
@@ -1484,6 +1485,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                               ))}
                             </SelectContent>
                           </Select>
+                          <p className="text-[11px] text-muted-foreground mt-1">
+                            Custody only — who physically took the cash. Who it is split to is the Allocation below.
+                          </p>
                         </div>
                         {cashedByChoice === "other" && (
                           <div>
@@ -1504,9 +1508,20 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                         )}
                         {!cashSelectionValid && (
                           <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-1.5">
-                            ✗ Choose who cashed the payment{cashedByChoice === "other" ? " and enter their name" : ""}.
+                            ✗ Choose who took the cash{cashedByChoice === "other" ? " and enter their name" : ""}.
                           </p>
                         )}
+
+                        {/* Allocation PREVIEW. This dialog posts one payment row
+                            per invoice, and the split is written per row by the
+                            accounting_payment trigger AFTER insert — there is no
+                            payment id to edit against yet. The preview shows the
+                            split of the whole cashed check; editing lives in Edit
+                            Payment, where the rows actually exist. */}
+                        <PaymentAllocationEditor amount={manualGrandTotal} paymentId={null} readOnly />
+                        <p className="text-[11px] text-muted-foreground">
+                          The same percentage split is applied to each invoice&apos;s payment row on save.
+                        </p>
                       </div>
                     )}
                   </div>

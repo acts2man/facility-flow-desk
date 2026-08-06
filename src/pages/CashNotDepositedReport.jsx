@@ -12,7 +12,7 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Wallet, Download } from "lucide-react";
 import { exportCSV } from "@/lib/reportExporters";
-import { cashDispositionLabel } from "@/lib/cashNotDeposited";
+import { cashDispositionLabel, summarizeAllocation } from "@/lib/cashNotDeposited";
 
 // ── Cash Not Deposited per Home ──────────────────────────────────────────────
 // Read-only operational report of payments flagged cash_not_deposited=true: a
@@ -35,6 +35,8 @@ export default function CashNotDepositedReport() {
   const [dateTo, setDateTo] = useState(today);
   const [llcFilter, setLlcFilter] = useState("all");
   const [dispositionFilter, setDispositionFilter] = useState("all"); // all | owner_draw | 1099
+  const [recipientFilter, setRecipientFilter] = useState("all");     // allocation recipient_name
+  const [payoutClassFilter, setPayoutClassFilter] = useState("all"); // all | A | B
 
   // Source: cash-not-deposited payments (partial-indexed on the flag). Client
   // side we drop soft-deleted rows (task: is_soft_deleted = false).
@@ -57,6 +59,14 @@ export default function CashNotDepositedReport() {
     queryKey: ["llcs", "cnd-report"],
     queryFn: () => base44.entities.LLC.list("name", 500),
     staleTime: 60000,
+  });
+  // The recipient split for these payments. Loaded in one shot and indexed by
+  // payment_id — never a per-row query. Rows for payments outside the filters
+  // are simply never looked up.
+  const { data: allocations = [] } = useQuery({
+    queryKey: ["cash-not-deposited-allocations"],
+    queryFn: () => base44.entities.PaymentAllocation.list("created_at", 10000),
+    staleTime: 30000,
   });
 
   // Batched id → display lookups (never per-row queries).
@@ -87,6 +97,26 @@ export default function CashNotDepositedReport() {
     return Array.from(codes).sort((a, b) => llcName(a).localeCompare(llcName(b)));
   }, [rawPayments, llcName]);
 
+  // payment_id -> its allocation rows, sorted for a stable "Allocated to" string.
+  const allocByPayment = useMemo(() => {
+    const m = new Map();
+    for (const a of allocations) {
+      if (!m.has(a.payment_id)) m.set(a.payment_id, []);
+      m.get(a.payment_id).push(a);
+    }
+    for (const rows of m.values()) {
+      rows.sort((x, y) => String(x.recipient_name).localeCompare(String(y.recipient_name)));
+    }
+    return m;
+  }, [allocations]);
+
+  // Every recipient that actually appears in a split, for the filter select.
+  const recipientOptions = useMemo(() => {
+    const names = new Set();
+    for (const a of allocations) if (a.recipient_name) names.add(a.recipient_name);
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [allocations]);
+
   const filtered = useMemo(() => {
     return (rawPayments || [])
       .filter(p => !p.is_soft_deleted)
@@ -97,9 +127,18 @@ export default function CashNotDepositedReport() {
         if (!d) return false;
         if (llcFilter !== "all" && p.llc_id !== llcFilter) return false;
         if (dispositionFilter !== "all" && (p.cash_disposition || "") !== dispositionFilter) return false;
+        // Allocation filters match a payment when ANY of its split rows match —
+        // "show me every payment Javier is on", not "payments only Javier is on".
+        if (recipientFilter !== "all" || payoutClassFilter !== "all") {
+          const rows = allocByPayment.get(p.id) || [];
+          const hit = rows.some(r =>
+            (recipientFilter === "all" || r.recipient_name === recipientFilter) &&
+            (payoutClassFilter === "all" || r.payout_class === payoutClassFilter));
+          if (!hit) return false;
+        }
         return true;
       });
-  }, [rawPayments, dateFrom, dateTo, llcFilter, dispositionFilter]);
+  }, [rawPayments, dateFrom, dateTo, llcFilter, dispositionFilter, recipientFilter, payoutClassFilter, allocByPayment]);
 
   // Totals + disposition split.
   const grandTotal = useMemo(() => filtered.reduce((s, p) => s + Number(p.amount || 0), 0), [filtered]);
@@ -150,6 +189,7 @@ export default function CashNotDepositedReport() {
             p.payment_date || "",
             Number(p.amount || 0).toFixed(2),
             p.cash_taken_by || "",
+            summarizeAllocation(allocByPayment.get(p.id) || []),
             cashDispositionLabel(p.cash_disposition),
             p.reference_number || "",
             p.notes || "",
@@ -159,7 +199,7 @@ export default function CashNotDepositedReport() {
     }
     exportCSV({
       filename: `cash-not-deposited-${today}`,
-      headers: ["LLC", "Home", "Resident", "Payment Date", "Amount", "Cashed By", "Disposition", "Reference / Check #", "Notes"],
+      headers: ["LLC", "Home", "Resident", "Payment Date", "Amount", "Cash Taken By", "Allocated To", "Disposition", "Reference / Check #", "Notes"],
       rows,
     });
   };
@@ -215,6 +255,29 @@ export default function CashNotDepositedReport() {
                 </SelectContent>
               </Select>
             </div>
+            <div>
+              <label className="text-xs font-medium text-gray-500 mb-1 block">Allocated to</label>
+              <Select value={recipientFilter} onValueChange={setRecipientFilter}>
+                <SelectTrigger><SelectValue placeholder="All" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All recipients</SelectItem>
+                  {recipientOptions.map(name => (
+                    <SelectItem key={name} value={name}>{name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <label className="text-xs font-medium text-gray-500 mb-1 block">Payout class</label>
+              <Select value={payoutClassFilter} onValueChange={setPayoutClassFilter}>
+                <SelectTrigger><SelectValue placeholder="All" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All classes</SelectItem>
+                  <SelectItem value="A">A — Staff payouts</SelectItem>
+                  <SelectItem value="B">B — Cash allocations</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
           </div>
         </CardContent>
       </Card>
@@ -257,7 +320,8 @@ export default function CashNotDepositedReport() {
                 <TableHead>Resident</TableHead>
                 <TableHead className="whitespace-nowrap">Payment Date</TableHead>
                 <TableHead className="text-right">Amount</TableHead>
-                <TableHead>Cashed By</TableHead>
+                <TableHead>Cash Taken By</TableHead>
+                <TableHead>Allocated To</TableHead>
                 <TableHead>Disposition</TableHead>
                 <TableHead>Reference / Check #</TableHead>
                 <TableHead>Notes</TableHead>
@@ -265,19 +329,19 @@ export default function CashNotDepositedReport() {
             </TableHeader>
             <TableBody>
               {isLoading ? (
-                <TableRow><TableCell colSpan={7} className="text-center py-12 text-gray-400">Loading…</TableCell></TableRow>
+                <TableRow><TableCell colSpan={8} className="text-center py-12 text-gray-400">Loading…</TableCell></TableRow>
               ) : groups.length === 0 ? (
-                <TableRow><TableCell colSpan={7} className="text-center py-12 text-gray-400">No cash-not-deposited payments match the filters</TableCell></TableRow>
+                <TableRow><TableCell colSpan={8} className="text-center py-12 text-gray-400">No cash-not-deposited payments match the filters</TableCell></TableRow>
               ) : (
                 groups.map(g => (
                   <React.Fragment key={g.llcId || NONE}>
                     <TableRow className="bg-slate-100">
-                      <TableCell colSpan={7} className="font-semibold text-slate-800">{llcName(g.llcId)}</TableCell>
+                      <TableCell colSpan={8} className="font-semibold text-slate-800">{llcName(g.llcId)}</TableCell>
                     </TableRow>
                     {g.homes.map(h => (
                       <React.Fragment key={h.facilityId || NONE}>
                         <TableRow className="bg-slate-50">
-                          <TableCell colSpan={7} className="text-sm font-medium text-slate-600 pl-6">{homeLabel(h.facilityId)}</TableCell>
+                          <TableCell colSpan={8} className="text-sm font-medium text-slate-600 pl-6">{homeLabel(h.facilityId)}</TableCell>
                         </TableRow>
                         {h.rows.map(p => (
                           <TableRow key={p.id}>
@@ -285,6 +349,21 @@ export default function CashNotDepositedReport() {
                             <TableCell className="text-sm whitespace-nowrap">{fmtDate(p.payment_date)}</TableCell>
                             <TableCell className="text-right text-sm font-semibold">{fmt(p.amount)}</TableCell>
                             <TableCell className="text-sm">{p.cash_taken_by || "—"}</TableCell>
+                            {/* The split — custody (left) and allocation (here)
+                                are different questions and read differently. */}
+                            <TableCell className="text-xs">
+                              {(() => {
+                                const rows = allocByPayment.get(p.id) || [];
+                                if (rows.length === 0) return <span className="text-gray-400">—</span>;
+                                const isManual = rows.some(r => r.source === "manual");
+                                return (
+                                  <span className="flex items-center gap-1.5">
+                                    <span className="text-gray-700">{summarizeAllocation(rows)}</span>
+                                    {isManual && <Badge className="border-0 bg-amber-100 text-amber-800">Manual</Badge>}
+                                  </span>
+                                );
+                              })()}
+                            </TableCell>
                             <TableCell>
                               <Badge className={`border-0 ${p.cash_disposition === "owner_draw" ? "bg-blue-100 text-blue-700" : "bg-emerald-100 text-emerald-700"}`}>
                                 {cashDispositionLabel(p.cash_disposition)}
@@ -297,14 +376,14 @@ export default function CashNotDepositedReport() {
                         <TableRow className="bg-slate-50/60">
                           <TableCell colSpan={2} className="text-right text-xs font-medium text-slate-500 pl-8">Subtotal — {homeLabel(h.facilityId)}</TableCell>
                           <TableCell className="text-right text-sm font-semibold">{fmt(h.total)}</TableCell>
-                          <TableCell colSpan={4} />
+                          <TableCell colSpan={5} />
                         </TableRow>
                       </React.Fragment>
                     ))}
                     <TableRow className="bg-slate-100">
                       <TableCell colSpan={2} className="text-right text-xs font-semibold text-slate-700">Subtotal — {llcName(g.llcId)} ({g.count})</TableCell>
                       <TableCell className="text-right text-sm font-bold">{fmt(g.total)}</TableCell>
-                      <TableCell colSpan={4} />
+                      <TableCell colSpan={5} />
                     </TableRow>
                   </React.Fragment>
                 ))
@@ -313,7 +392,7 @@ export default function CashNotDepositedReport() {
                 <TableRow className="bg-rose-50">
                   <TableCell colSpan={2} className="text-right text-sm font-bold text-rose-700">Grand total ({filtered.length})</TableCell>
                   <TableCell className="text-right text-sm font-bold text-rose-700">{fmt(grandTotal)}</TableCell>
-                  <TableCell colSpan={4} />
+                  <TableCell colSpan={5} />
                 </TableRow>
               )}
             </TableBody>

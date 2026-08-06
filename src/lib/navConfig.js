@@ -91,6 +91,9 @@ export const ALL_NAV_ITEMS = [
   { group: "Payroll", label: "Payroll Dashboard",    path: "/payroll-dashboard",              icon: LayoutDashboard },
   { group: "Payroll", label: "Disbursement Export",  path: "/contractor-disbursement-export", icon: DatabaseZap },
   { group: "Payroll", label: "Contractors",          path: "/contractors",                    icon: Briefcase },
+  // Year-end rollup of everything paid out, by recipient: the disbursement
+  // ledger (class A) alongside the cash-not-deposited allocation split (class B).
+  { group: "Payroll", label: "Year-End Payout Summary", path: "/payout-summary",              icon: Receipt },
   // Grouped with Payroll because that is where the operator already is when pay
   // is on their mind, but gated HARDER than the rest of the group: exec-only,
   // decided by the platform role in buildNavGroups below and in canAccess. The

@@ -405,6 +405,9 @@ const PAYROLL_PATHS = new Set([
   "/contractor-disbursement-export",
   "/payout-preview",
   "/contractors",
+  // Year-end payout summary: per-person totals across the disbursement ledger
+  // and the cash allocations. Same pay-rate tier as the rest of this group.
+  "/payout-summary",
 ]);
 
 // Bank import is a finance-data operation. Tighter than /expense-coding:

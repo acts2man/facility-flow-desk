@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -14,6 +14,7 @@ import { syncCollectionBalanceFromInvoices } from "@/lib/syncCollectionBalanceFr
 import { uploadPaymentProofs } from "@/lib/supabaseStorageClient";
 import { formatFacilityDisplayName } from "@/lib/facilityNames";
 import { CASHED_BY_OPTIONS, cashDispositionLabel, deriveCashedByChoice } from "@/lib/cashNotDeposited";
+import PaymentAllocationEditor from "@/components/billing/PaymentAllocationEditor";
 import { Loader2, Pencil, AlertCircle, Paperclip, X, FileText, Wallet } from "lucide-react";
 
 // Attachment thumbnails treat these extensions as displayable images; anything
@@ -72,6 +73,14 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
   const [cashedByChoice, setCashedByChoice] = useState("");
   const [cashedByOther, setCashedByOther] = useState("");
 
+  // Allocation (who the cash is SPLIT to — distinct from who took custody of
+  // it). The rows are normally written by the apply_cash_allocation trigger;
+  // this state only matters when the user edits them, in which case we persist
+  // the whole split as source='manual' on save. `valid` blocks the save when
+  // the split doesn't total the payment amount.
+  const [alloc, setAlloc] = useState({ rows: [], dirty: false, valid: true, manual: false });
+  const handleAllocChange = useCallback((next) => setAlloc(next), []);
+
   // Attachments / check images. `existingUrls` are the already-uploaded public
   // URLs from payment.attachment_urls (removable); `newFiles` are freshly picked
   // Files pending upload on Save. Both are reflected in the UI immediately.
@@ -114,6 +123,12 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
     (cashNotDeposited && ((cashTakenBy || "") !== (payment?.cash_taken_by || "") ||
       (cashDisposition || "") !== (payment?.cash_disposition || "")));
 
+  // The amount the split has to add up to: the edited value once it parses,
+  // otherwise the payment as posted.
+  const allocAmount = !isNaN(parsedAmount) && parsedAmount > 0 ? parsedAmount : Number(originalAmount || 0);
+  // Block save on an unbalanced split (only when the tag is actually on).
+  const allocValid = !cashNotDeposited || alloc.valid;
+
   // Reset the form to the payment's current values each time it opens.
   useEffect(() => {
     if (open && payment) {
@@ -124,6 +139,7 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
       setNotes(payment.notes || "");
       setAmountReason("");
       setCashNotDeposited(!!payment.cash_not_deposited);
+      setAlloc({ rows: [], dirty: false, valid: true, manual: false });
       {
         const { choice, other } = deriveCashedByChoice(payment);
         setCashedByChoice(choice);
@@ -170,7 +186,10 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
         throw new Error("Amount must be greater than $0");
       }
       if (cashNotDeposited && !cashSelectionValid) {
-        throw new Error("Choose who cashed the payment (and enter a name for “Other”).");
+        throw new Error("Choose who took the cash (and enter a name for “Other”).");
+      }
+      if (cashNotDeposited && !alloc.valid) {
+        throw new Error("The allocation must total the payment amount, with each recipient listed once.");
       }
 
       const user = await resolveCurrentActor(base44);
@@ -222,6 +241,43 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
         cash_disposition: cashNotDeposited ? (cashDisposition || null) : null,
       };
       const writeCash = cashNotDeposited || cashFieldsChanged;
+
+      // Allocation persistence. The DATABASE owns the automatic split — the
+      // accounting_payment trigger calls apply_cash_allocation() and writes
+      // source='auto' rows. We only write when the user hand-edited the split,
+      // and then we replace the whole set with source='manual' rows, which is
+      // exactly what makes apply_cash_allocation() stop recomputing this
+      // payment. Un-tagging clears everything: a payment that isn't
+      // cash-not-deposited has no split to keep (the trigger drops the auto
+      // rows on its own, but manual rows would otherwise linger).
+      const replaceAllocation = async (targetPaymentId, rows) => {
+        const existing = await base44.entities.PaymentAllocation
+          .filter({ payment_id: targetPaymentId }, "created_at", 200) || [];
+        for (const row of existing) {
+          await base44.entities.PaymentAllocation.delete(row.id);
+        }
+        const clean = (rows || [])
+          .filter(r => (r.recipient_name || "").trim())
+          .map(r => ({
+            payment_id: targetPaymentId,
+            recipient_name: r.recipient_name.trim(),
+            recipient_staff_id: r.recipient_staff_id || null,
+            amount: Number(r.amount) || 0,
+            pct: r.pct == null || r.pct === "" ? null : Number(r.pct),
+            payout_type: r.payout_type,
+            payout_class: r.payout_class,
+            source: "manual",
+            rule_id: r.rule_id || null,
+          }));
+        if (clean.length) await base44.entities.PaymentAllocation.bulkCreate(clean);
+      };
+      const syncAllocation = async (targetPaymentId) => {
+        if (cashNotDeposited && alloc.dirty) {
+          await replaceAllocation(targetPaymentId, alloc.rows);
+        } else if (!cashNotDeposited && payment.cash_not_deposited) {
+          await replaceAllocation(targetPaymentId, []);
+        }
+      };
 
       // 1. Non-amount / attachment / cash-tag fields → plain update of the safe
       //    fields. This NEVER changes amount, invoice application, or balances.
@@ -276,6 +332,12 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
           performed_by: displayActor(user),
         });
 
+        // The amount edit reposted the payment under a NEW id, and the trigger
+        // has already written a fresh AUTO split against the new amount. A
+        // hand-edited split has to be re-applied to that new row, or the manual
+        // numbers would be silently replaced by the automatic ones.
+        await syncAllocation(res.data.payment_id || payment.id);
+
         // Re-sync CollectionCase.balance_due from the now-correct invoice
         // balances. Wrapped — a sync failure never undoes the committed edit.
         try {
@@ -286,7 +348,10 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
         return { amountChanged: true };
       }
 
-      // 3. Non-amount-only edit → audit the field changes (display-only).
+      // 3. Allocation — same row id on a non-amount edit, so write it here.
+      await syncAllocation(payment.id);
+
+      // 4. Non-amount-only edit → audit the field changes (display-only).
       if (nonAmountChanged || cashFieldsChanged) {
         const changes = {};
         if ((payment.payment_date || "") !== paymentDate) changes.payment_date = { before: payment.payment_date || null, after: paymentDate };
@@ -332,6 +397,10 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
       };
     },
     onSuccess: ({ amountChanged: didAmount, saved } = {}) => {
+      // The split changes on almost any of these paths (trigger-written or
+      // hand-written), so always refetch it.
+      qc.invalidateQueries({ queryKey: ["payment-allocations"] });
+      qc.invalidateQueries({ queryKey: ["cash-not-deposited-allocations"] });
       if (didAmount) {
         // Amount edit VOIDS the old row and reposts a NEW one (new id), so an
         // in-place patch can't express it — refetch to pick up the reposted row
@@ -365,7 +434,8 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      {/* Widen when the allocation table is showing — it needs the columns. */}
+      <DialogContent className={cashNotDeposited ? "max-w-2xl" : "max-w-md"}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Pencil className="w-4 h-4 text-emerald-600" />
@@ -491,7 +561,7 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
             {cashNotDeposited && (
               <div className="mt-3 space-y-2">
                 <div>
-                  <Label className="text-xs">Cashed by *</Label>
+                  <Label className="text-xs">Cash taken by *</Label>
                   <Select value={cashedByChoice} onValueChange={setCashedByChoice}>
                     <SelectTrigger className="mt-1.5 h-8 text-sm">
                       <SelectValue placeholder="Who took the cash…" />
@@ -502,6 +572,9 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
                       ))}
                     </SelectContent>
                   </Select>
+                  <p className="text-[11px] text-muted-foreground mt-1">
+                    Custody only — who physically took the cash. Who it is split to is the Allocation below.
+                  </p>
                 </div>
                 {cashedByChoice === "other" && (
                   <div>
@@ -521,9 +594,17 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
                 )}
                 {!cashSelectionValid && (
                   <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-1.5">
-                    ✗ Choose who cashed the payment{cashedByChoice === "other" ? " and enter their name" : ""}.
+                    ✗ Choose who took the cash{cashedByChoice === "other" ? " and enter their name" : ""}.
                   </p>
                 )}
+
+                {/* Who the cash is SPLIT to. Written by the DB trigger from the
+                    standing rules; editable here (which flips it to manual). */}
+                <PaymentAllocationEditor
+                  amount={allocAmount}
+                  paymentId={payment?.id || null}
+                  onStateChange={handleAllocChange}
+                />
               </div>
             )}
           </div>
@@ -593,7 +674,7 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
             onClick={() => editMutation.mutate()}
-            disabled={!paymentDate || !method || !cashSelectionValid || editMutation.isPending}
+            disabled={!paymentDate || !method || !cashSelectionValid || !allocValid || editMutation.isPending}
             className="bg-emerald-600 hover:bg-emerald-700 text-white"
           >
             {editMutation.isPending
