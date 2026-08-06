@@ -20,6 +20,21 @@
  *   +20   period  the deposit lands inside the invoice's service window,
  *                 extended 45 days for payer lag
  *   +10   llc     invoice.llc_id === deposit.llc_id
+ *   −150  periodMismatch  the invoice's period starts MORE than 45 days AFTER
+ *                 the deposit — money cannot pay a period that had not begun
+ *
+ * WHY THE PENALTY EXISTS AND WHY IT IS BIGGER THAN THE EXACT-AMOUNT BONUS:
+ * bank deposits run Jan–Jun 2026 while the OPEN invoices are concentrated in
+ * May–Aug 2026 (earlier months are largely status='paid' already). Rents recur
+ * at identical amounts, so the +100 exact-balance weight alone made a JANUARY
+ * deposit rank an AUGUST invoice first — with an "exact amount" badge, and
+ * pre-selected by soleStrongCandidate. Confirmed live: a $2,000 deposit dated
+ * 2026-01-05 auto-highlighted invoice LLC0001-INV-2026-0066 for period
+ * 2026-08-01 → 2026-08-31. Posting that credits January cash to an August
+ * invoice. The penalty must therefore be able to drive the score NEGATIVE so a
+ * perfect-amount future invoice can never outrank a merely plausible one.
+ * Mismatched rows stay in the list and stay selectable — genuine prepayments
+ * exist — they just sort below everything else and can never be auto-selected.
  */
 
 import { addDays, differenceInCalendarDays, parseISO } from "date-fns";
@@ -28,6 +43,18 @@ import { payerBrandLabel } from "@/lib/payerCanonical";
 const CENTS = 0.005;        // half-cent tolerance, matching reconcileGrouping.js
 const CLOSE_PCT = 0.01;     // "close" = within 1% of the deposit
 const PERIOD_LAG_DAYS = 45; // payers routinely remit well after the period ends
+
+/**
+ * How far AHEAD of the deposit an invoice's period may start before the pairing
+ * is treated as a mismatch. 45 days tolerates a legitimate prepayment of next
+ * month's rent (and a period_start that is really an invoice-issue date on
+ * legacy rows) without tolerating the Jan-deposit/Aug-invoice case above.
+ * Exported so the dialog's copy and soleStrongCandidate speak of one threshold.
+ */
+export const PERIOD_MISMATCH_GRACE_DAYS = 45;
+
+/** Penalty applied when the grace window is exceeded. See the note above. */
+export const PERIOD_MISMATCH_PENALTY = 150;
 
 export const CANDIDATE_WEIGHTS = Object.freeze({
   exact: 100,
@@ -103,8 +130,9 @@ function payerNeedles(alias) {
  * @param {object} deposit          bank_transaction row (amount, llc_id, transaction_date,
  *                                  description, vendor_name).
  * @param {object} payerAliasById   { [payer_alias_id]: PayerAlias }
- * @returns {{ score: number, flags: { exact: boolean, close: boolean, payer: boolean,
- *             period: boolean, llc: boolean } }}
+ * @returns {{ score: number, daysEarly: (number|null),
+ *             flags: { exact: boolean, close: boolean, payer: boolean,
+ *                      period: boolean, llc: boolean, periodMismatch: boolean } }}
  */
 export function scoreInvoiceCandidate(invoice, deposit, payerAliasById = {}) {
   const depAmt = amt(deposit?.amount);
@@ -131,6 +159,14 @@ export function scoreInvoiceCandidate(invoice, deposit, payerAliasById = {}) {
     differenceInCalendarDays(txn, start) >= 0 &&
     differenceInCalendarDays(addDays(end, PERIOD_LAG_DAYS), txn) >= 0;
 
+  // ── periodMismatch: the invoice's period had not started yet ──────────────
+  // The anchor is period_start, falling back to invoice.date — the SAME anchor
+  // the period term uses, so the two terms can never disagree about which date
+  // the invoice's service window begins on. daysEarly > 0 means the deposit
+  // predates that anchor; past the grace window it is a mismatch.
+  const daysEarly = start && txn ? differenceInCalendarDays(start, txn) : null;
+  const periodMismatch = daysEarly !== null && daysEarly > PERIOD_MISMATCH_GRACE_DAYS;
+
   // ── llc: same finance entity (CLAUDE.md §3 rule 3 — llc_id is canonical) ──
   const llc = !!invoice?.llc_id && !!deposit?.llc_id && invoice.llc_id === deposit.llc_id;
 
@@ -140,8 +176,12 @@ export function scoreInvoiceCandidate(invoice, deposit, payerAliasById = {}) {
   if (payer) score += CANDIDATE_WEIGHTS.payer;
   if (period) score += CANDIDATE_WEIGHTS.period;
   if (llc) score += CANDIDATE_WEIGHTS.llc;
+  // Applied LAST and deliberately larger than every positive weight combined
+  // could offset: a mismatched row lands below zero, i.e. below every
+  // in-window candidate, however perfect its amount.
+  if (periodMismatch) score -= PERIOD_MISMATCH_PENALTY;
 
-  return { score, flags: { exact, close, payer, period, llc } };
+  return { score, daysEarly, flags: { exact, close, payer, period, llc, periodMismatch } };
 }
 
 /** The score at (and above) which a row is treated as a one-click answer. */
@@ -151,7 +191,11 @@ export const STRONG_CANDIDATE_SCORE = CANDIDATE_WEIGHTS.exact;
  * Score every invoice and return them ranked: score DESC, then invoice date ASC
  * (oldest first) so equally-scored rows pay down the oldest debt first.
  *
- * @returns {Array<{ invoice: object, score: number, flags: object }>}
+ * Period-mismatched invoices are RANKED, NOT REMOVED. A genuine prepayment does
+ * happen, so the operator must still be able to reach one; the −150 penalty just
+ * puts every mismatch below every in-window candidate.
+ *
+ * @returns {Array<{ invoice: object, score: number, daysEarly: (number|null), flags: object }>}
  */
 export function rankInvoiceCandidates(invoices = [], deposit, payerAliasById = {}) {
   return (invoices || [])
@@ -171,9 +215,16 @@ export function rankInvoiceCandidates(invoices = [], deposit, payerAliasById = {
  * top-scorers must stay unhighlighted so the operator actually chooses.
  * Highlighting is a pre-selection, never a submit.
  *
+ * A period-mismatched row is NEVER returned, whatever it scores. The penalty
+ * already pushes it below zero, so this is belt-and-braces — but the rule is
+ * the point, not the arithmetic: ambiguity is safe, a confident wrong answer
+ * (January cash pre-selected onto an August invoice) is not.
+ *
  * @param {Array} ranked  Output of rankInvoiceCandidates.
  */
 export function soleStrongCandidate(ranked = []) {
-  const strong = (ranked || []).filter(r => r.score >= STRONG_CANDIDATE_SCORE);
+  const strong = (ranked || []).filter(
+    r => r.score >= STRONG_CANDIDATE_SCORE && !r.flags?.periodMismatch,
+  );
   return strong.length === 1 ? strong[0] : null;
 }

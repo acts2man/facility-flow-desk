@@ -1,13 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
-import { format, parseISO } from "date-fns";
+import { addDays, format, parseISO, subDays } from "date-fns";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { Loader2, Search, Building2, CheckCircle2, AlertTriangle, FileText, Users } from "lucide-react";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  Loader2, Search, Building2, CheckCircle2, AlertTriangle, FileText, Users,
+  CalendarX, ChevronDown, ChevronRight, Info, Link2,
+} from "lucide-react";
 import { isExactSum } from "@/lib/reconcileGrouping";
 import { rankInvoiceCandidates, soleStrongCandidate } from "@/lib/invoiceCandidateScore";
 
@@ -28,6 +32,12 @@ const INVOICE_PAGE_SIZE = 1000;
 // every downstream useMemo a brand-new empty object.
 const EMPTY_POOL = { rows: [], loaded: 0, total: 0 };
 
+// How far either side of the deposit date to look for already-posted payments
+// that were never linked to a bank deposit. 245 such payments totalling
+// $755,673 exist in the live window — those deposits belong on Reconcile, and
+// posting them through Match to Invoice would double-count the money.
+const UNLINKED_PAYMENT_WINDOW_DAYS = 30;
+
 /**
  * CandidateInvoiceDialog — step 1 of the AR-match flow.
  *
@@ -45,6 +55,14 @@ const EMPTY_POOL = { rows: [], loaded: 0, total: 0 };
  *   all selected invoices share one resident -> PostPaymentSplitDialog (pre-allocated)
  *   selection spans residents               -> PayerLumpBatchDialog (injected set)
  *   nothing suitable                        -> the old resident Select, via onFallback
+ *
+ * TWO GUARDS AGAINST A CONFIDENT WRONG ANSWER:
+ *  1. Period mismatch — invoices whose period starts long after the deposit are
+ *     demoted, badged, and folded under a collapsed divider. They stay
+ *     selectable (prepayments are real) but need an explicit acknowledgement.
+ *  2. Reconcile-first — if unlinked payments already exist in this LLC near this
+ *     date, this deposit is probably a Reconcile, not a Match; posting it here
+ *     would create a duplicate payment. Said out loud, with a handoff button.
  */
 export default function CandidateInvoiceDialog({
   deposit,
@@ -55,6 +73,7 @@ export default function CandidateInvoiceDialog({
   onPickResident,   // (residentId, invoices[]) => void
   onPickLump,       // (invoices[]) => void
   onFallback,       // () => void — open the legacy resident Select
+  onUseReconcile,   // () => void — close this and open ReconcileDepositDialog
   onClose,
 }) {
   const [search, setSearch] = useState("");
@@ -62,6 +81,11 @@ export default function CandidateInvoiceDialog({
   // default, with an escape hatch for the cross-LLC payer remittances.
   const [includeAllLLCs, setIncludeAllLLCs] = useState(false);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
+  // Later-period invoices are folded away by default — present, not prominent.
+  const [showLaterPeriods, setShowLaterPeriods] = useState(false);
+  // Explicit "yes, this really is a prepayment" acknowledgement. Required before
+  // Continue enables whenever a period-mismatched invoice is selected.
+  const [prepaymentAck, setPrepaymentAck] = useState(false);
 
   const depAmount = Math.abs(Number(deposit?.amount) || 0);
   const scopedLlcId = !includeAllLLCs ? (deposit?.llc_id || undefined) : undefined;
@@ -90,6 +114,52 @@ export default function CandidateInvoiceDialog({
   });
 
   const isTruncated = !isLoading && pool.loaded < pool.total;
+
+  // ── Reconcile-first hint ──────────────────────────────────────────────────
+  // Payments posted on arrival (or imported from QuickBooks) sit unlinked until
+  // the bank deposit is reconciled to them. If any exist in this LLC near this
+  // date, Match to Invoice is very likely the wrong door: it would CREATE a new
+  // payment beside the one already recorded.
+  const nearbyWindow = useMemo(() => {
+    if (!deposit?.transaction_date) return null;
+    try {
+      const d = parseISO(deposit.transaction_date);
+      if (Number.isNaN(d.getTime())) return null;
+      return {
+        from: format(subDays(d, UNLINKED_PAYMENT_WINDOW_DAYS), "yyyy-MM-dd"),
+        to: format(addDays(d, UNLINKED_PAYMENT_WINDOW_DAYS), "yyyy-MM-dd"),
+      };
+    } catch {
+      return null;
+    }
+  }, [deposit?.transaction_date]);
+
+  const { data: unlinkedNearby = [] } = useQuery({
+    queryKey: ["candidate-unlinked-payments", deposit?.llc_id, nearbyWindow?.from, nearbyWindow?.to],
+    queryFn: async () => {
+      const rows = await base44.entities.AccountingPayment.filter(
+        {
+          bank_transaction_id: null,           // -> .is(col, null) in the adapter
+          llc_id: deposit.llc_id,
+          payment_date: { $gte: nearbyWindow.from, $lte: nearbyWindow.to },
+        },
+        "-payment_date",
+        1000,
+      );
+      // Soft-deleted and cash-never-deposited rows are excluded CLIENT-side, not
+      // in the query: an equality filter would drop legacy NULLs, and a
+      // cash-not-deposited payment will never surface as a bank deposit, so
+      // counting it here would raise a false alarm. Same exclusions the
+      // reconcile picker applies to its own candidate pool.
+      return (rows || []).filter(p => !p.is_soft_deleted && !p.cash_not_deposited);
+    },
+    enabled: !!deposit?.id && !!deposit?.llc_id && !!nearbyWindow,
+  });
+
+  const unlinkedTotal = useMemo(
+    () => Math.round(unlinkedNearby.reduce((s, p) => s + Math.abs(Number(p.amount) || 0), 0) * 100) / 100,
+    [unlinkedNearby],
+  );
 
   // Only invoices with money still owed can absorb a deposit.
   const openInvoices = useMemo(
@@ -151,6 +221,12 @@ export default function CandidateInvoiceDialog({
     ].join(" ").toLowerCase().includes(q));
   }, [ranked, q, residentById]);
 
+  // Split, not filter: later-period invoices are folded under a collapsed
+  // divider so they never sit at the top wearing an "exact amount" badge, but
+  // they are still there for the genuine prepayment.
+  const inWindow = useMemo(() => visible.filter(r => !r.flags.periodMismatch), [visible]);
+  const laterPeriods = useMemo(() => visible.filter(r => r.flags.periodMismatch), [visible]);
+
   // Selection math runs over the FULL ranked set, so the search box hiding a row
   // never silently drops it from the running total.
   const selectedInvoices = useMemo(
@@ -178,17 +254,37 @@ export default function CandidateInvoiceDialog({
       ? residentIds[0]
       : null;
 
+  // Selected rows whose period starts after the deposit — each needs the
+  // operator to say out loud that it is a prepayment.
+  const selectedMismatched = useMemo(
+    () => ranked.filter(r => selectedIds.has(r.invoice.id) && r.flags.periodMismatch),
+    [ranked, selectedIds],
+  );
+  const needsPrepaymentAck = selectedMismatched.length > 0;
+
+  // Deselecting the last mismatched row must retract the acknowledgement, so a
+  // later mismatched pick can't inherit a stale "yes".
+  useEffect(() => {
+    if (!needsPrepaymentAck) setPrepaymentAck(false);
+  }, [needsPrepaymentAck]);
+
   const toggle = (id) => setSelectedIds(prev => {
     const next = new Set(prev);
     if (next.has(id)) next.delete(id); else next.add(id);
     return next;
   });
 
+  const canContinue = selectedInvoices.length > 0 && (!needsPrepaymentAck || prepaymentAck);
+
   const handleContinue = () => {
-    if (selectedInvoices.length === 0) return;
+    if (!canContinue) return;
     if (singleResidentId) onPickResident?.(singleResidentId, selectedInvoices);
     else onPickLump?.(selectedInvoices);
   };
+
+  const depositDateLabel = deposit?.transaction_date
+    ? format(parseISO(deposit.transaction_date), "MMM d, yyyy")
+    : "undated";
 
   const renderRow = ({ invoice: inv, flags }) => {
     const checked = selectedIds.has(inv.id);
@@ -222,6 +318,21 @@ export default function CandidateInvoiceDialog({
             {flags.exact && <Badge className="bg-emerald-100 text-emerald-700 text-[10px]">exact amount</Badge>}
             {flags.payer && <Badge className="bg-blue-100 text-blue-700 text-[10px]">payer</Badge>}
             {flags.period && <Badge className="bg-slate-100 text-slate-600 text-[10px]">period</Badge>}
+            {flags.periodMismatch && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span tabIndex={0}>
+                    <Badge variant="destructive" className="text-[10px] gap-1">
+                      <CalendarX className="w-2.5 h-2.5" />period mismatch
+                    </Badge>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent className="max-w-xs">
+                  This invoice’s period starts after the deposit date. It probably isn’t what
+                  this deposit paid.
+                </TooltipContent>
+              </Tooltip>
+            )}
           </div>
         </div>
       </label>
@@ -231,6 +342,9 @@ export default function CandidateInvoiceDialog({
   return (
     <Dialog open={!!deposit} onOpenChange={(o) => { if (!o) onClose?.(); }}>
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        {/* The page's TooltipProvider only wraps the deposit table, so the
+            period-mismatch tooltips need their own inside the dialog. */}
+        <TooltipProvider>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <FileText className="w-4 h-4 text-emerald-600" />
@@ -252,6 +366,32 @@ export default function CandidateInvoiceDialog({
             in the memo, service period, and LLC. Select one or more; the running total below
             has to account for the deposit.
           </p>
+
+          {/* Reconcile-first: the payment may already exist, unlinked. */}
+          {unlinkedNearby.length > 0 && (
+            <div className="flex items-start gap-2 rounded-md border border-blue-300 bg-blue-50 px-3 py-2 text-xs text-blue-900">
+              <Info className="w-4 h-4 mt-0.5 shrink-0" />
+              <div className="space-y-2 min-w-0">
+                <span className="block">
+                  <strong>{unlinkedNearby.length} payment{unlinkedNearby.length === 1 ? "" : "s"}</strong>
+                  {" "}totalling <strong>{fmt(unlinkedTotal)}</strong> are already recorded in this LLC
+                  near this date but not yet linked to a deposit. If this deposit is one of those,
+                  close this and use <strong>Reconcile</strong> instead — Match to Invoice would create
+                  a duplicate payment.
+                </span>
+                {onUseReconcile && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 text-xs border-blue-300 bg-white hover:bg-blue-100"
+                    onClick={() => onUseReconcile()}
+                  >
+                    <Link2 className="w-3 h-3 mr-1" />Use Reconcile instead
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
 
           {isTruncated && (
             <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
@@ -309,7 +449,44 @@ export default function CandidateInvoiceDialog({
                     </Button>
                   </div>
                 ) : (
-                  visible.map(renderRow)
+                  <>
+                    {inWindow.map(renderRow)}
+
+                    {inWindow.length === 0 && laterPeriods.length > 0 && (
+                      <p className="text-xs text-muted-foreground text-center py-3 border rounded-md bg-muted/20">
+                        No invoice whose period had started by {depositDateLabel}.
+                        The only matches are from later periods — open them below if this is a prepayment.
+                      </p>
+                    )}
+
+                    {/* Later periods: folded, never hidden. */}
+                    {laterPeriods.length > 0 && (
+                      <div className="border rounded-md">
+                        <button
+                          type="button"
+                          className="w-full flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground hover:bg-muted/40 rounded-md"
+                          onClick={() => setShowLaterPeriods(v => !v)}
+                          aria-expanded={showLaterPeriods}
+                        >
+                          {showLaterPeriods
+                            ? <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                            : <ChevronRight className="w-3.5 h-3.5 shrink-0" />}
+                          <CalendarX className="w-3.5 h-3.5 shrink-0 text-red-600" />
+                          <span className="font-medium text-foreground">
+                            Invoices from later periods ({laterPeriods.length})
+                          </span>
+                          <span className="truncate">
+                            — period starts after {depositDateLabel}
+                          </span>
+                        </button>
+                        {showLaterPeriods && (
+                          <div className="border-t bg-muted/20 p-2 space-y-2">
+                            {laterPeriods.map(renderRow)}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -339,6 +516,31 @@ export default function CandidateInvoiceDialog({
             )}
           </div>
 
+          {/* Prepayment acknowledgement — Continue stays disabled until ticked. */}
+          {needsPrepaymentAck && (
+            <div className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800 space-y-2">
+              <div className="flex items-start gap-2">
+                <CalendarX className="w-4 h-4 mt-0.5 shrink-0" />
+                <span>
+                  You’re applying a <strong>{depositDateLabel}</strong> deposit to a{" "}
+                  <strong>{periodLabel(selectedMismatched[0].invoice)}</strong> invoice
+                  {selectedMismatched.length > 1 && (
+                    <> (and {selectedMismatched.length - 1} other later-period invoice
+                      {selectedMismatched.length - 1 === 1 ? "" : "s"})</>
+                  )}. Continue only if this is a genuine prepayment.
+                </span>
+              </div>
+              <label className="flex items-center gap-2 cursor-pointer font-medium">
+                <input
+                  type="checkbox"
+                  checked={prepaymentAck}
+                  onChange={e => setPrepaymentAck(e.target.checked)}
+                />
+                Yes — this is a prepayment for a future period.
+              </label>
+            </div>
+          )}
+
           {residentIds.length > 1 && (
             <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
               <Users className="w-3.5 h-3.5 mt-0.5 shrink-0" />
@@ -363,16 +565,19 @@ export default function CandidateInvoiceDialog({
           <Button variant="outline" onClick={() => onClose?.()}>Cancel</Button>
           <Button
             className="bg-emerald-600 hover:bg-emerald-700 text-white"
-            disabled={selectedInvoices.length === 0}
+            disabled={!canContinue}
             onClick={handleContinue}
           >
             {selectedInvoices.length === 0
               ? "Continue"
-              : singleResidentId
-                ? `Continue — ${fmt(selectedTotal)}`
-                : `Continue — payer lump (${selectedInvoices.length})`}
+              : needsPrepaymentAck && !prepaymentAck
+                ? "Confirm the prepayment above"
+                : singleResidentId
+                  ? `Continue — ${fmt(selectedTotal)}`
+                  : `Continue — payer lump (${selectedInvoices.length})`}
           </Button>
         </DialogFooter>
+        </TooltipProvider>
       </DialogContent>
     </Dialog>
   );
