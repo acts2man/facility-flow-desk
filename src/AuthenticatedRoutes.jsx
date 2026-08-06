@@ -47,6 +47,7 @@ import StaffDataHealth from '@/pages/StaffDataHealth';
 import PayrollDashboard from '@/pages/PayrollDashboard';
 import ContractorDisbursementExport from '@/pages/ContractorDisbursementExport';
 import PayoutPreview from '@/pages/PayoutPreview';
+import PayoutSummary from '@/pages/PayoutSummary';
 import Contractors from '@/pages/Contractors';
 import AchSetupNeeded from '@/pages/AchSetupNeeded';
 import AdminPersonnel from '@/pages/AdminPersonnel';
@@ -388,6 +389,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/payroll-dashboard" element={<PayrollDashboard />} />
         <Route path="/contractor-disbursement-export" element={<ContractorDisbursementExport />} />
         <Route path="/payout-preview" element={<PayoutPreview />} />
+        <Route path="/payout-summary" element={<PayoutSummary />} />
         <Route path="/contractors" element={<Contractors />} />
         {/* Executive-only, despite sitting in the Payroll nav group — every row
             carries pay exposure and a bank account last-4 across companies.
