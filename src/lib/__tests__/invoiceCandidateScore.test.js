@@ -4,6 +4,9 @@ import {
   rankInvoiceCandidates,
   soleStrongCandidate,
   CANDIDATE_WEIGHTS,
+  PERIOD_MISMATCH_GRACE_DAYS,
+  PERIOD_MISMATCH_PENALTY,
+  STRONG_CANDIDATE_SCORE,
 } from "@/lib/invoiceCandidateScore";
 
 const MC = { id: "pa-mc", alias: "MasterCare Long-Term", canonical: "mastercare_long_term" };
@@ -34,7 +37,7 @@ const invoice = (over = {}) => ({
 describe("scoreInvoiceCandidate", () => {
   it("awards every signal when the invoice is the obvious answer", () => {
     const { score, flags } = scoreInvoiceCandidate(invoice(), deposit, ALIASES);
-    expect(flags).toEqual({ exact: true, close: false, payer: true, period: true, llc: true });
+    expect(flags).toEqual({ exact: true, close: false, payer: true, period: true, llc: true, periodMismatch: false });
     expect(score).toBe(
       CANDIDATE_WEIGHTS.exact + CANDIDATE_WEIGHTS.payer + CANDIDATE_WEIGHTS.period + CANDIDATE_WEIGHTS.llc,
     );
@@ -112,6 +115,85 @@ describe("scoreInvoiceCandidate", () => {
   });
 });
 
+// ── Period-distance guard ───────────────────────────────────────────────────
+// Deposits run Jan–Jun 2026; the OPEN invoices sit in May–Aug 2026. Rents recur
+// at identical amounts, so without this guard the +100 exact-balance weight let
+// a January deposit rank an August invoice first, badged "exact amount" and
+// pre-selected. Live case: $2,000 / 2026-01-05 → LLC0001-INV-2026-0066,
+// period 2026-08-01 → 2026-08-31.
+describe("scoreInvoiceCandidate — period mismatch", () => {
+  const janDeposit = { ...deposit, amount: 2000, transaction_date: "2026-01-05", description: "DEPOSIT" };
+  const augInvoice = invoice({
+    id: "inv-aug",
+    number: "LLC0001-INV-2026-0066",
+    balance: 2000,
+    period_start: "2026-08-01",
+    period_end: "2026-08-31",
+    date: "2026-08-01",
+  });
+
+  it("flags the confirmed Jan-deposit / Aug-invoice pairing and drives it negative", () => {
+    const { score, flags, daysEarly } = scoreInvoiceCandidate(augInvoice, janDeposit, ALIASES);
+    expect(flags.periodMismatch).toBe(true);
+    expect(flags.exact).toBe(true);       // the amount really does match — that was the trap
+    expect(daysEarly).toBe(208);
+    expect(score).toBeLessThan(0);
+  });
+
+  it("ranks an exact-but-8-months-future invoice BELOW a close-but-same-period one", () => {
+    const samePeriodClose = invoice({
+      id: "inv-jan",
+      balance: 1990,                      // within 1% of $2,000 — "close", not exact
+      period_start: "2026-01-01",
+      period_end: "2026-01-31",
+      date: "2026-01-01",
+    });
+    const ranked = rankInvoiceCandidates([augInvoice, samePeriodClose], janDeposit, ALIASES);
+    expect(ranked[0].invoice.id).toBe("inv-jan");
+    expect(ranked[1].invoice.id).toBe("inv-aug");
+    expect(ranked[1].score).toBeLessThan(ranked[0].score);
+  });
+
+  it("keeps mismatched rows in the list — a genuine prepayment must stay reachable", () => {
+    const ranked = rankInvoiceCandidates([augInvoice], janDeposit, ALIASES);
+    expect(ranked).toHaveLength(1);
+    expect(ranked[0].invoice.id).toBe("inv-aug");
+  });
+
+  it("does not flag a deposit landing inside the invoice period", () => {
+    const inWindow = { ...janDeposit, transaction_date: "2026-08-10" };
+    expect(scoreInvoiceCandidate(augInvoice, inWindow, ALIASES).flags.periodMismatch).toBe(false);
+  });
+
+  it("holds the grace boundary: exactly 45 days early is fine, 46 is not", () => {
+    const inv = invoice({ period_start: "2026-04-01", period_end: "2026-04-30", date: "2026-04-01" });
+    const at = { ...deposit, transaction_date: "2026-02-15" };   // 45 days before Apr 1
+    const past = { ...deposit, transaction_date: "2026-02-14" }; // 46 days before Apr 1
+    expect(scoreInvoiceCandidate(inv, at, ALIASES).daysEarly).toBe(PERIOD_MISMATCH_GRACE_DAYS);
+    expect(scoreInvoiceCandidate(inv, at, ALIASES).flags.periodMismatch).toBe(false);
+    expect(scoreInvoiceCandidate(inv, past, ALIASES).daysEarly).toBe(PERIOD_MISMATCH_GRACE_DAYS + 1);
+    expect(scoreInvoiceCandidate(inv, past, ALIASES).flags.periodMismatch).toBe(true);
+  });
+
+  it("anchors on invoice.date when period_start is null", () => {
+    const inv = invoice({ period_start: null, period_end: null, date: "2026-08-01" });
+    expect(scoreInvoiceCandidate(inv, janDeposit, ALIASES).flags.periodMismatch).toBe(true);
+  });
+
+  it("cannot flag a mismatch when the deposit has no date", () => {
+    const { flags, daysEarly } = scoreInvoiceCandidate(augInvoice, { ...janDeposit, transaction_date: null }, ALIASES);
+    expect(daysEarly).toBeNull();
+    expect(flags.periodMismatch).toBe(false);
+  });
+
+  it("subtracts exactly PERIOD_MISMATCH_PENALTY from the positive score", () => {
+    const inWindow = scoreInvoiceCandidate(augInvoice, { ...janDeposit, transaction_date: "2026-08-10" }, ALIASES);
+    const early = scoreInvoiceCandidate(augInvoice, janDeposit, ALIASES);
+    // The in-window read also earns the +20 period term the early one cannot.
+    expect(early.score).toBe(inWindow.score - CANDIDATE_WEIGHTS.period - PERIOD_MISMATCH_PENALTY);
+  });
+});
+
 describe("rankInvoiceCandidates", () => {
   it("sorts by score DESC — the exact match leads, not the newest invoice", () => {
     const newestButWrong = invoice({ id: "inv-new", balance: 500, date: "2026-05-01", period_start: "2026-05-01", period_end: "2026-05-31" });
@@ -152,5 +234,29 @@ describe("soleStrongCandidate", () => {
   it("returns null when nothing is strong", () => {
     const ranked = rankInvoiceCandidates([invoice({ balance: 12 })], deposit, ALIASES);
     expect(soleStrongCandidate(ranked)).toBeNull();
+  });
+
+  // The contract, stated independently of the arithmetic: even if a mismatched
+  // row somehow scored above the threshold, it must never be auto-selected.
+  it("returns null when the only 100+ row is a period mismatch", () => {
+    const ranked = [
+      { invoice: { id: "inv-future" }, score: STRONG_CANDIDATE_SCORE + 30, flags: { exact: true, periodMismatch: true } },
+      { invoice: { id: "inv-weak" }, score: 10, flags: { exact: false, periodMismatch: false } },
+    ];
+    expect(soleStrongCandidate(ranked)).toBeNull();
+  });
+
+  it("still picks the one clean strong row when a mismatched row also scores high", () => {
+    const ranked = [
+      { invoice: { id: "inv-future" }, score: STRONG_CANDIDATE_SCORE + 30, flags: { exact: true, periodMismatch: true } },
+      { invoice: { id: "inv-good" }, score: STRONG_CANDIDATE_SCORE, flags: { exact: true, periodMismatch: false } },
+    ];
+    expect(soleStrongCandidate(ranked)?.invoice.id).toBe("inv-good");
+  });
+
+  it("never auto-selects the live Jan-deposit / Aug-invoice pairing", () => {
+    const janDeposit = { ...deposit, amount: 2000, transaction_date: "2026-01-05", description: "DEPOSIT" };
+    const augInvoice = invoice({ id: "inv-aug", balance: 2000, period_start: "2026-08-01", period_end: "2026-08-31", date: "2026-08-01" });
+    expect(soleStrongCandidate(rankInvoiceCandidates([augInvoice], janDeposit, ALIASES))).toBeNull();
   });
 });

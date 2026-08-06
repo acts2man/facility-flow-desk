@@ -1013,6 +1013,20 @@ export default function DepositMatching() {
     setPrefillInvoices(null);
   };
 
+  // Wrong-door handoff. The candidate picker warns when unlinked payments
+  // already exist in this LLC near the deposit date — posting through Match to
+  // Invoice would create a SECOND payment for money already recorded. This
+  // takes the operator straight to Reconcile with the same deposit.
+  const switchToReconcile = () => {
+    if (!matchDeposit) return;
+    const deposit = matchDeposit;
+    setMatchDeposit(null);
+    setResidentPickerOpen(false);
+    setResidentId("");
+    setPrefillInvoices(null);
+    setReconcileDeposit(deposit);
+  };
+
   const closeCode = () => setCodeDeposit(null);
   const onCodeSuccess = () => {
     setCodeDeposit(null);
@@ -1027,6 +1041,8 @@ export default function DepositMatching() {
     qc.invalidateQueries({ queryKey: ["accounting-payments"] });
     qc.invalidateQueries({ queryKey: ["reconcile-candidates"] });
     qc.invalidateQueries({ queryKey: ["reconcile-pni-candidates"] });
+    // The candidate picker's reconcile-first hint counts these same unlinked rows.
+    qc.invalidateQueries({ queryKey: ["candidate-unlinked-payments"] });
     qc.invalidateQueries({ queryKey: ["pni-transactions"] });
   };
 
@@ -1336,6 +1352,7 @@ export default function DepositMatching() {
           onPickResident={pickCandidateResident}
           onPickLump={pickCandidateLump}
           onFallback={() => setResidentPickerOpen(true)}
+          onUseReconcile={switchToReconcile}
           onClose={closeMatch}
         />
       )}
