@@ -401,9 +401,9 @@ export default function MobilePostPayment() {
           />
         </div>
 
-        {/* Receipt */}
+        {/* Check image */}
         <div>
-          <p className="text-[11px] uppercase tracking-wider text-muted-foreground mb-1.5">Receipt / attachment</p>
+          <p className="text-[11px] uppercase tracking-wider text-muted-foreground mb-1.5">Check image</p>
           {receiptPreview ? (
             <div className="relative">
               <img
