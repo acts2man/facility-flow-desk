@@ -11,6 +11,7 @@ import CollectionCaseList from "@/components/collections/CollectionCaseList";
 import CollectionCaseDetail from "@/components/collections/CollectionCaseDetail";
 import CollectorPerformance from "@/pages/CollectorPerformance";
 import MastercareRemittanceImport from "@/components/collections/MastercareRemittanceImport";
+import MastercareRemittanceReview from "@/components/collections/MastercareRemittanceReview";
 import { splitCasesByDueness } from "@/lib/collectionsAging";
 
 /**
@@ -30,11 +31,12 @@ export default function FinanceCollections() {
   const today = format(new Date(), "yyyy-MM-dd");
 
   // Tab state synced to the ?tab= query param so search can deep-link straight
-  // to the merged Collector Performance view (/finance-collections?tab=performance)
-  // or to the weekly MasterCare remittance import
-  // (/finance-collections?tab=remittance).
+  // to the merged Collector Performance view (/finance-collections?tab=performance),
+  // to the weekly MasterCare remittance import (/finance-collections?tab=remittance),
+  // or to the review queue for the lines it could not match
+  // (/finance-collections?tab=remittance-review).
   const [searchParams, setSearchParams] = useSearchParams();
-  const TABS = ["performance", "remittance"];
+  const TABS = ["performance", "remittance", "remittance-review"];
   const activeTab = TABS.includes(searchParams.get("tab")) ? searchParams.get("tab") : "worklist";
   const setActiveTab = (val) => {
     const next = new URLSearchParams(searchParams);
@@ -138,6 +140,7 @@ export default function FinanceCollections() {
             <TabsTrigger value="worklist">Worklist</TabsTrigger>
             <TabsTrigger value="performance">Performance</TabsTrigger>
             <TabsTrigger value="remittance">Remittance</TabsTrigger>
+            <TabsTrigger value="remittance-review">Remittance Review</TabsTrigger>
           </TabsList>
         </Tabs>
       </div>
@@ -149,6 +152,10 @@ export default function FinanceCollections() {
       ) : activeTab === "remittance" ? (
         <div className="flex-1 min-h-0 overflow-auto px-4 pb-6">
           <MastercareRemittanceImport />
+        </div>
+      ) : activeTab === "remittance-review" ? (
+        <div className="flex-1 min-h-0 overflow-auto px-4 pb-6">
+          <MastercareRemittanceReview />
         </div>
       ) : (
       <>
