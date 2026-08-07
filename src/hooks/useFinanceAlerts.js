@@ -1,33 +1,12 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
-import { differenceInDays, parseISO, addDays } from "date-fns";
+import { differenceInDays } from "date-fns";
+import { calculateDueDate } from "@/lib/invoiceDueDate";
 
-// Prefer the invoice's explicit due_date when present (legacy imports always set it).
-// Otherwise compute from invoice.date + payer terms + grace period.
-// (Moved verbatim from FinanceAlerts.jsx so the page and the Billing Hub agree.)
-export function calculateDueDate(invoice, payerAlias) {
-  if (invoice.due_date) {
-    try { return parseISO(invoice.due_date); } catch { /* fall through */ }
-  }
-  if (!invoice.date) return null;
-  let termsDays = 30; // default
-  let graceDays = 5; // default
-
-  if (payerAlias?.canonical?.toLowerCase().includes("mastercare") && payerAlias.canonical.toLowerCase().includes("recuperative")) {
-    termsDays = 45;
-  } else if (payerAlias?.canonical?.toLowerCase().includes("private")) {
-    termsDays = 30;
-  } else if (payerAlias?.payment_terms_days) {
-    termsDays = payerAlias.payment_terms_days;
-  }
-
-  if (payerAlias?.grace_period_days) {
-    graceDays = payerAlias.grace_period_days;
-  }
-
-  return addDays(parseISO(invoice.date), termsDays + graceDays);
-}
+// calculateDueDate now lives in @/lib/invoiceDueDate so it stays pure and
+// unit-testable, and so this hook, FinanceReports (which held a verbatim duplicate),
+// and FinanceAlerts cannot drift apart again. Consumers import it from lib directly.
 
 /**
  * useFinanceAlerts — single source of truth for the four finance worklist
