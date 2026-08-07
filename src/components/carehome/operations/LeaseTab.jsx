@@ -15,9 +15,11 @@ import { FileSignature, Pencil } from "lucide-react";
 import {
   createRow, humanize, listLeases, optionList, updateRow,
 } from "@/lib/facilityOperationsData";
+import { FacilityDocumentsDisclosure } from "@/components/carehome/operations/FacilityDocuments";
 import {
   CheckboxField, DateField, DetailItem, EmptyState, ErrorState, ListSkeleton, NumberField,
-  SelectField, TabHeader, TextAreaField, TextField, ToneBadge, fmtDate, fmtMoney, text,
+  SelectField, TabHeader, TextAreaField, TextField, ToneBadge, fmtDate, fmtMoney,
+  recordAnchorId, text, useScrollToRecord,
 } from "@/components/carehome/operations/opsUi";
 
 const STATUS_TONE = { active: "green", pending: "amber", ended: "grey" };
@@ -29,7 +31,7 @@ const BLANK = {
   status: "active", notes: "",
 };
 
-export default function LeaseTab({ facilityId }) {
+export default function LeaseTab({ facilityId, focusId = null }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [editing, setEditing] = useState(null);
@@ -45,6 +47,8 @@ export default function LeaseTab({ facilityId }) {
     current: rows.find(r => r.status !== "ended") || null,
     history: rows.filter(r => r.status === "ended"),
   }), [rows]);
+
+  useScrollToRecord(focusId);
 
   const saveMutation = useMutation({
     mutationFn: ({ id, values }) =>
@@ -83,7 +87,7 @@ export default function LeaseTab({ facilityId }) {
       ) : (
         <div className="space-y-5">
           {current && (
-            <Card>
+            <Card id={recordAnchorId(current.id)}>
               <CardHeader className="pb-3 flex-row items-center justify-between space-y-0">
                 <CardTitle className="text-sm flex items-center gap-2">
                   {text(current.landlord_name, "Landlord not named")}
@@ -94,26 +98,37 @@ export default function LeaseTab({ facilityId }) {
                   <Pencil className="w-3.5 h-3.5 mr-1" /> Edit
                 </Button>
               </CardHeader>
-              <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                <DetailItem label="Landlord phone">{text(current.landlord_phone)}</DetailItem>
-                <DetailItem label="Landlord email">{text(current.landlord_email)}</DetailItem>
-                <DetailItem label="Landlord address" className="lg:col-span-1">
-                  <span className="whitespace-pre-wrap">{text(current.landlord_address)}</span>
-                </DetailItem>
-                <DetailItem label="Monthly rent">
-                  {fmtMoney(current.monthly_rent)}
-                  {current.rent_effective_year ? ` (${current.rent_effective_year})` : ""}
-                </DetailItem>
-                <DetailItem label="Payment method">{text(humanize(current.payment_method))}</DetailItem>
-                <DetailItem label="Due day">{text(current.payment_due_day)}</DetailItem>
-                <DetailItem label="Lease start">{fmtDate(current.lease_start_date)}</DetailItem>
-                <DetailItem label="Lease end">{fmtDate(current.lease_end_date)}</DetailItem>
-                <DetailItem label="Deposit">{fmtMoney(current.deposit_amount)}</DetailItem>
-                {current.notes && (
-                  <DetailItem label="Notes" className="sm:col-span-2 lg:col-span-3">
-                    <span className="whitespace-pre-wrap">{current.notes}</span>
+              <CardContent className="space-y-4">
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  <DetailItem label="Landlord phone">{text(current.landlord_phone)}</DetailItem>
+                  <DetailItem label="Landlord email">{text(current.landlord_email)}</DetailItem>
+                  <DetailItem label="Landlord address" className="lg:col-span-1">
+                    <span className="whitespace-pre-wrap">{text(current.landlord_address)}</span>
                   </DetailItem>
-                )}
+                  <DetailItem label="Monthly rent">
+                    {fmtMoney(current.monthly_rent)}
+                    {current.rent_effective_year ? ` (${current.rent_effective_year})` : ""}
+                  </DetailItem>
+                  <DetailItem label="Payment method">{text(humanize(current.payment_method))}</DetailItem>
+                  <DetailItem label="Due day">{text(current.payment_due_day)}</DetailItem>
+                  <DetailItem label="Lease start">{fmtDate(current.lease_start_date)}</DetailItem>
+                  <DetailItem label="Lease end">{fmtDate(current.lease_end_date)}</DetailItem>
+                  <DetailItem label="Deposit">{fmtMoney(current.deposit_amount)}</DetailItem>
+                  {current.notes && (
+                    <DetailItem label="Notes" className="sm:col-span-2 lg:col-span-3">
+                      <span className="whitespace-pre-wrap">{current.notes}</span>
+                    </DetailItem>
+                  )}
+                </div>
+
+                <FacilityDocumentsDisclosure
+                  facilityId={facilityId}
+                  entityType="lease"
+                  entityId={current.id}
+                  title="Lease documents"
+                  label="Documents (agreement, amendments)"
+                  defaultOpen={focusId === current.id}
+                />
               </CardContent>
             </Card>
           )}
@@ -135,16 +150,26 @@ export default function LeaseTab({ facilityId }) {
               </h4>
               <div className="border border-border rounded-lg divide-y divide-border">
                 {history.map(h => (
-                  <div key={h.id} className="p-3 grid gap-2 sm:grid-cols-4 text-sm">
-                    <div className="font-medium">
-                      {text(h.landlord_name, "Landlord not named")}
-                      {h.is_related_party && <ToneBadge tone="blue" className="ml-2">Related party</ToneBadge>}
+                  <div key={h.id} id={recordAnchorId(h.id)} className="p-3 space-y-2">
+                    <div className="grid gap-2 sm:grid-cols-4 text-sm">
+                      <div className="font-medium">
+                        {text(h.landlord_name, "Landlord not named")}
+                        {h.is_related_party && <ToneBadge tone="blue" className="ml-2">Related party</ToneBadge>}
+                      </div>
+                      <div className="text-muted-foreground">
+                        {fmtDate(h.lease_start_date)} – {fmtDate(h.lease_end_date)}
+                      </div>
+                      <div className="text-muted-foreground">{fmtMoney(h.monthly_rent)} / mo</div>
+                      <div className="text-muted-foreground">Deposit {fmtMoney(h.deposit_amount)}</div>
                     </div>
-                    <div className="text-muted-foreground">
-                      {fmtDate(h.lease_start_date)} – {fmtDate(h.lease_end_date)}
-                    </div>
-                    <div className="text-muted-foreground">{fmtMoney(h.monthly_rent)} / mo</div>
-                    <div className="text-muted-foreground">Deposit {fmtMoney(h.deposit_amount)}</div>
+                    <FacilityDocumentsDisclosure
+                      facilityId={facilityId}
+                      entityType="lease"
+                      entityId={h.id}
+                      title="Lease documents"
+                      label="Documents"
+                      defaultOpen={focusId === h.id}
+                    />
                   </div>
                 ))}
               </div>

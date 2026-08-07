@@ -19,10 +19,11 @@ import {
   createRow, deleteRow, facilityLabel, humanize, listFacilitiesForPicker,
   listInsurancePolicies, optionList, updateRow,
 } from "@/lib/facilityOperationsData";
+import { FacilityDocumentsDisclosure } from "@/components/carehome/operations/FacilityDocuments";
 import {
   CheckboxField, ConfirmDialog, DateField, DetailItem, EmptyState, ErrorState, ListSkeleton,
   NumberField, SelectField, TabHeader, TextAreaField, TextField, ToneBadge, daysUntil,
-  fmtDate, fmtMoney, text,
+  fmtDate, fmtMoney, recordAnchorId, text, useScrollToRecord,
 } from "@/components/carehome/operations/opsUi";
 
 const EXPIRING_SOON_DAYS = 60;
@@ -36,7 +37,7 @@ const BLANK = {
   agent_name: "", agent_phone: "", agent_email: "", status: "active", llc_id: "", notes: "",
 };
 
-export default function InsuranceTab({ facilityId }) {
+export default function InsuranceTab({ facilityId, focusId = null }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const today = todayLA();
@@ -75,6 +76,8 @@ export default function InsuranceTab({ facilityId }) {
     onSuccess: () => { qc.invalidateQueries({ queryKey }); setDeleting(null); toast({ title: "Policy deleted" }); },
     onError: (err) => toast({ title: "Delete failed", description: err.message, variant: "destructive" }),
   });
+
+  useScrollToRecord(focusId);
 
   const expiringCount = rows.filter(r => {
     const d = daysUntil(r.expiration_date, today);
@@ -117,6 +120,7 @@ export default function InsuranceTab({ facilityId }) {
             return (
               <Card
                 key={row.id}
+                id={recordAnchorId(row.id)}
                 className={expired ? "border-red-300 dark:border-red-900" : expiringSoon ? "border-amber-300 dark:border-amber-900" : ""}
               >
                 <CardHeader className="pb-3 flex-row items-start justify-between space-y-0 gap-2">
@@ -180,6 +184,15 @@ export default function InsuranceTab({ facilityId }) {
                       {row.notes}
                     </p>
                   )}
+
+                  <FacilityDocumentsDisclosure
+                    facilityId={facilityId}
+                    entityType="insurance_policy"
+                    entityId={row.id}
+                    title="Policy documents"
+                    label="Documents (COI, declarations)"
+                    defaultOpen={focusId === row.id}
+                  />
                 </CardContent>
               </Card>
             );

@@ -34,7 +34,6 @@
 
 import { supabase } from "@/lib/supabaseClient";
 import { base44 } from "@/api/base44Client";
-import { BUCKETS } from "@/lib/supabaseStorageClient";
 
 /** Ceiling on every list read in this module. */
 export const ROW_LIMIT = 500;
@@ -203,7 +202,11 @@ const FIELD_TYPES = {
     regional_office: "t", outcome: "t", estimated_days_to_completion: "i",
     narrative: "t", facility_rep_signature_name: "t", facility_rep_signature_date: "t",
     internal_status: "t", internal_owner_staff_id: "t", next_action: "t",
-    next_action_due_date: "t", document_urls: "a", notes: "t",
+    next_action_due_date: "t", notes: "t",
+    // document_urls is deliberately ABSENT. Visit scans now live in
+    // facility_document (entity_type='licensing_visit'); the legacy text[] is
+    // still read by the Licensing tab so nothing already uploaded disappears,
+    // but nothing in the app writes to it any more.
   },
   facility_licensing_allegation: {
     visit_id: "t", allegation_number: "i", allegation_text: "t", finding: "t",
@@ -548,22 +551,11 @@ export async function deleteLicensingVisit(visitId) {
   await deleteRow("facility_licensing_visit", visitId);
 }
 
-/**
- * Upload scans attached to a licensing visit and return their public URLs, for
- * the visit's `document_urls` text[].
- */
-export async function uploadLicensingDocuments(files, facilityId) {
-  const urls = [];
-  for (const [index, file] of Array.from(files).entries()) {
-    const ext = (file.name || "file").split(".").pop();
-    const safe = `${Date.now()}-${index}.${ext}`;
-    const path = `facility/${facilityId}/licensing/${safe}`;
-    const { error } = await supabase.storage.from(BUCKETS.FACILITY_DOCUMENTS).upload(path, file, { upsert: false });
-    if (error) throw new Error(error.message);
-    urls.push(supabase.storage.from(BUCKETS.FACILITY_DOCUMENTS).getPublicUrl(path).data.publicUrl);
-  }
-  return urls;
-}
+// Licensing-visit scans are uploaded through uploadFacilityDocuments() in
+// lib/facilityDocumentsData.js. The old uploadLicensingDocuments() helper that
+// lived here handed back getPublicUrl() links — those 400 against the private
+// facility-documents bucket, which is exactly why documents moved to
+// facility_document + signed URLs.
 
 // ---------------------------------------------------------------------------
 // Lookups shared by several tabs.

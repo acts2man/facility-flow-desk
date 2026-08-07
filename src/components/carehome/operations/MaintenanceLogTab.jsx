@@ -20,9 +20,11 @@ import { ChevronDown, ChevronRight, Hammer, Link2, Pencil } from "lucide-react";
 import {
   createRow, humanize, listMaintenance, listVendorsForPicker, optionList, updateRow, vendorLabel,
 } from "@/lib/facilityOperationsData";
+import FacilityDocuments from "@/components/carehome/operations/FacilityDocuments";
 import {
   CheckboxField, DateField, DetailItem, EmptyState, ErrorState, ListSkeleton, NumberField,
-  SelectField, TabHeader, TextAreaField, TextField, ToneBadge, fmtDate, fmtMoney, text,
+  SelectField, TabHeader, TextAreaField, TextField, ToneBadge, fmtDate, fmtMoney,
+  recordAnchorId, text, useFocusedRecord,
 } from "@/components/carehome/operations/opsUi";
 
 // Prescribed status colours.
@@ -57,7 +59,7 @@ function computeWarrantyExpiration(dateCompleted, months) {
   }
 }
 
-export default function MaintenanceLogTab({ facilityId }) {
+export default function MaintenanceLogTab({ facilityId, focusId = null }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [expanded, setExpanded] = useState(() => new Set());
@@ -95,6 +97,8 @@ export default function MaintenanceLogTab({ facilityId }) {
     next.has(id) ? next.delete(id) : next.add(id);
     return next;
   });
+
+  useFocusedRecord(focusId, setExpanded);
 
   const openCount = rows.filter(r => r.status === "open" || r.status === "waiting_vendor").length;
 
@@ -147,6 +151,7 @@ export default function MaintenanceLogTab({ facilityId }) {
                 return (
                   <React.Fragment key={row.id}>
                     <tr
+                      id={recordAnchorId(row.id)}
                       className="border-b border-border last:border-0 hover:bg-muted/30 cursor-pointer"
                       onClick={() => toggle(row.id)}
                     >
@@ -226,6 +231,14 @@ export default function MaintenanceLogTab({ facilityId }) {
                             <DetailItem label="Notes" className="sm:col-span-2 lg:col-span-4">
                               <span className="whitespace-pre-wrap">{text(row.notes)}</span>
                             </DetailItem>
+                            <div className="sm:col-span-2 lg:col-span-4">
+                              <FacilityDocuments
+                                facilityId={facilityId}
+                                entityType="maintenance"
+                                entityId={row.id}
+                                title="Invoices, receipts & warranties"
+                              />
+                            </div>
                           </div>
                         </td>
                       </tr>

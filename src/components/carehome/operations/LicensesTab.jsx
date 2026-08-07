@@ -22,10 +22,11 @@ import {
 import FacilityCredentialBlock, {
   SetSecretDialog, useFacilityPinStatus,
 } from "@/components/carehome/operations/FacilityCredentialField";
+import FacilityDocuments from "@/components/carehome/operations/FacilityDocuments";
 import {
   ConfirmDialog, DateField, DetailItem, EmptyState, ErrorState, ExternalLink, Field,
   ListSkeleton, NumberField, SelectField, TabHeader, TextAreaField, TextField, ToneBadge,
-  fmtDate, fmtMoney, text,
+  fmtDate, fmtMoney, recordAnchorId, text, useFocusedRecord,
 } from "@/components/carehome/operations/opsUi";
 
 // Standing colours are prescribed: good = green, suspended/expired/revoked =
@@ -46,7 +47,7 @@ const BLANK = {
   portal_url: "", login_username: "", notes: "",
 };
 
-export default function LicensesTab({ facilityId }) {
+export default function LicensesTab({ facilityId, focusId = null }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [expanded, setExpanded] = useState(() => new Set());
@@ -95,6 +96,8 @@ export default function LicensesTab({ facilityId }) {
     return next;
   });
 
+  useFocusedRecord(focusId, setExpanded);
+
   return (
     <div className="space-y-4">
       <TabHeader
@@ -138,6 +141,7 @@ export default function LicensesTab({ facilityId }) {
                 return (
                   <React.Fragment key={row.id}>
                     <tr
+                      id={recordAnchorId(row.id)}
                       className="border-b border-border last:border-0 hover:bg-muted/30 cursor-pointer"
                       onClick={() => toggle(row.id)}
                     >
@@ -197,6 +201,14 @@ export default function LicensesTab({ facilityId }) {
                                 securityQaUpdatedAt={row.security_qa_updated_at}
                                 pinStatus={pinStatus}
                                 onSaved={invalidate}
+                              />
+                            </div>
+                            <div className="sm:col-span-2 lg:col-span-3">
+                              <FacilityDocuments
+                                facilityId={facilityId}
+                                entityType="license"
+                                entityId={row.id}
+                                title="License documents"
                               />
                             </div>
                           </div>

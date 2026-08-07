@@ -15,7 +15,7 @@
  *     a UTC "today" would call a POC overdue up to a day early.
  */
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/use-toast";
@@ -28,10 +28,14 @@ import {
   associationName, deleteLicensingVisit, humanize, listAssociations, listLicensingVisits,
   listStaffForPicker,
 } from "@/lib/facilityOperationsData";
+import {
+  documentsQueryKey, getSignedUrlForPath, legacyStoragePathFromUrl, listFacilityDocuments,
+} from "@/lib/facilityDocumentsData";
 import LicensingVisitDialog from "@/components/carehome/operations/LicensingVisitDialog";
+import FacilityDocuments from "@/components/carehome/operations/FacilityDocuments";
 import {
   ConfirmDialog, DetailItem, EmptyState, ErrorState, ListSkeleton, TabHeader, ToneBadge,
-  daysUntil, fmtDate, fmtMoney, fmtTime, text,
+  daysUntil, fmtDate, fmtMoney, fmtTime, recordAnchorId, text, useFocusedRecord,
 } from "@/components/carehome/operations/opsUi";
 
 const POC_WARNING_DAYS = 14;
@@ -75,7 +79,7 @@ function namesMatch(a, b) {
   return [...small].every(t => large.has(t));
 }
 
-export default function LicensingTab({ facilityId }) {
+export default function LicensingTab({ facilityId, focusId = null }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const today = todayLA();
@@ -108,6 +112,21 @@ export default function LicensingTab({ facilityId }) {
       .filter(a => a.association_role === "administrator" && a.status === "active")
       .map(a => associationName(a, staffById)),
     [associations, staffById],
+  );
+
+  // Which visits already have facility_document rows. Scans are being migrated
+  // off facility_licensing_visit.document_urls: new uploads land in
+  // facility_document, and the legacy column is still READ so nothing that was
+  // uploaded before the move disappears — but a visit that has facility_document
+  // rows shows those and stops showing the legacy list.
+  const { data: visitDocuments = [] } = useQuery({
+    queryKey: documentsQueryKey(facilityId, ["licensing-visit-index"]),
+    queryFn: () => listFacilityDocuments(facilityId, { entityType: "licensing_visit" }),
+    enabled: !!facilityId,
+  });
+  const visitsWithDocuments = useMemo(
+    () => new Set(visitDocuments.map(d => d.entity_id).filter(Boolean)),
+    [visitDocuments],
   );
 
   const deleteMutation = useMutation({
@@ -144,6 +163,8 @@ export default function LicensingTab({ facilityId }) {
 
   const visitById = useMemo(() => new Map(visits.map(v => [v.id, v])), [visits]);
 
+  useFocusedRecord(focusId, setExpanded);
+
   return (
     <div className="space-y-4">
       <TabHeader
@@ -177,6 +198,8 @@ export default function LicensingTab({ facilityId }) {
             <VisitRow
               key={visit.id}
               visit={visit}
+              facilityId={facilityId}
+              hasFacilityDocuments={visitsWithDocuments.has(visit.id)}
               today={today}
               expanded={expanded.has(visit.id)}
               onToggle={() => toggle(visit.id)}
@@ -217,7 +240,8 @@ export default function LicensingTab({ facilityId }) {
 }
 
 function VisitRow({
-  visit, today, expanded, onToggle, onEdit, onDelete, activeAdministrators, visitById, onJumpToVisit,
+  visit, facilityId, hasFacilityDocuments, today, expanded, onToggle, onEdit, onDelete,
+  activeAdministrators, visitById, onJumpToVisit,
 }) {
   const openDeficiencies = visit.deficiencies.filter(d => d.status === "open").length;
   const unpaidPenalties = visit.penalties.filter(p => !p.paid).length;
@@ -229,6 +253,7 @@ function VisitRow({
   return (
     <div id={`licensing-visit-${visit.id}`} className="border border-border rounded-lg overflow-hidden">
       <div
+        id={recordAnchorId(visit.id)}
         className="flex items-start gap-3 p-3 cursor-pointer hover:bg-muted/30"
         onClick={onToggle}
       >
@@ -397,8 +422,18 @@ function VisitRow({
             )}
           </Section>
 
-          {(visit.document_urls || []).length > 0 && (
-            <Section title={`Documents (${visit.document_urls.length})`}>
+          <FacilityDocuments
+            facilityId={facilityId}
+            entityType="licensing_visit"
+            entityId={visit.id}
+            title="Visit documents"
+          />
+
+          {/* Legacy scans written to facility_licensing_visit.document_urls before
+              this visit's documents moved to facility_document. Hidden once the
+              visit has facility_document rows, which take precedence. */}
+          {!hasFacilityDocuments && (visit.document_urls || []).length > 0 && (
+            <Section title={`Earlier uploads (${visit.document_urls.length})`}>
               <DocumentThumbnails urls={visit.document_urls} />
             </Section>
           )}
@@ -549,16 +584,38 @@ function PenaltyCard({ penalty: p }) {
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|bmp)(\?|$)/i;
 
+/**
+ * Legacy document_urls tiles. Those URLs were written by getPublicUrl() before
+ * facility-documents became a private bucket, so each one is re-signed here —
+ * an unsigned link into a private bucket just 400s.
+ */
 function DocumentThumbnails({ urls }) {
+  const [hrefs, setHrefs] = useState(urls);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all(urls.map(async (url) => {
+      const path = legacyStoragePathFromUrl(url);
+      if (!path) return url;
+      try {
+        return (await getSignedUrlForPath(path)) || url;
+      } catch {
+        return url;
+      }
+    })).then(resolved => { if (!cancelled) setHrefs(resolved); });
+    return () => { cancelled = true; };
+  }, [urls]);
+
   return (
     <div className="flex flex-wrap gap-3">
       {urls.map((url, i) => {
         const name = decodeURIComponent(String(url).split("/").pop().split("?")[0] || `Document ${i + 1}`);
         const isImage = IMAGE_EXT.test(url);
+        const href = hrefs[i] || url;
         return (
           <a
             key={`${url}-${i}`}
-            href={url}
+            href={href}
             target="_blank"
             rel="noopener noreferrer"
             className="w-28 border border-border rounded-md overflow-hidden hover:border-primary transition-colors bg-background"
@@ -566,7 +623,7 @@ function DocumentThumbnails({ urls }) {
           >
             <div className="h-20 flex items-center justify-center bg-muted/40">
               {isImage ? (
-                <img src={url} alt={name} className="h-20 w-full object-cover" loading="lazy" />
+                <img src={href} alt={name} className="h-20 w-full object-cover" loading="lazy" />
               ) : (
                 <FileText className="w-7 h-7 text-muted-foreground" />
               )}
