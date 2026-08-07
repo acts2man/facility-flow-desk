@@ -20,10 +20,12 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/use-toast";
-import { FileText, Loader2, Plus, Trash2, Upload, X } from "lucide-react";
+import { FileText, Plus, Trash2, X } from "lucide-react";
+import { optionList, saveLicensingVisit } from "@/lib/facilityOperationsData";
 import {
-  optionList, saveLicensingVisit, uploadLicensingDocuments,
-} from "@/lib/facilityOperationsData";
+  DOCUMENT_TYPES_BY_ENTITY, documentTypeOptions, formatFileSize, uploadFacilityDocuments,
+} from "@/lib/facilityDocumentsData";
+import FacilityDocuments from "@/components/carehome/operations/FacilityDocuments";
 import {
   CheckboxField, DateField, Field, NumberField, SelectField, TextAreaField, TextField,
   fmtMoney,
@@ -75,15 +77,19 @@ export default function LicensingVisitDialog({ open, facilityId, visit, onClose,
   const [allegations, setAllegations] = useState([]);
   const [deficiencies, setDeficiencies] = useState([]);
   const [penalties, setPenalties] = useState([]);
-  const [documentUrls, setDocumentUrls] = useState([]);
   const [removed, setRemoved] = useState({ allegations: [], deficiencies: [], penalties: [] });
-  const [uploading, setUploading] = useState(false);
+  // A brand-new visit has no id to hang documents off yet, so files picked here
+  // are held until saveLicensingVisit() returns the id and then uploaded against
+  // it. An existing visit uploads straight away through <FacilityDocuments>.
+  const [pendingFiles, setPendingFiles] = useState([]);
+  const [pendingDocumentType, setPendingDocumentType] = useState("inspection_report");
 
   useEffect(() => {
     if (!open) return;
     setStep(1);
     setForm({ ...BLANK_VISIT, ...(visit || {}) });
-    setDocumentUrls(visit?.document_urls || []);
+    setPendingFiles([]);
+    setPendingDocumentType("inspection_report");
     setRemoved({ allegations: [], deficiencies: [], penalties: [] });
     setAllegations((visit?.allegations || []).map(a => ({ ...a, _key: nextKey() })));
     // Deficiencies get their keys first so penalties can reference them by the
@@ -101,17 +107,49 @@ export default function LicensingVisitDialog({ open, facilityId, visit, onClose,
   const setField = (field) => (value) => setForm(f => ({ ...f, [field]: value }));
 
   const saveMutation = useMutation({
-    mutationFn: () => saveLicensingVisit({
-      facilityId,
-      visitId: visit?.id,
-      visit: { ...form, document_urls: documentUrls.length ? documentUrls : null },
-      allegations,
-      deficiencies,
-      penalties,
-      removed,
-    }),
-    onSuccess: () => {
+    mutationFn: async () => {
+      // `document_urls` is NOT part of this payload — see FIELD_TYPES in
+      // facilityOperationsData. Scans go to facility_document instead.
+      const visitId = await saveLicensingVisit({
+        facilityId,
+        visitId: visit?.id,
+        visit: form,
+        allegations,
+        deficiencies,
+        penalties,
+        removed,
+      });
+
+      // The visit is already saved at this point. A failed upload must not read
+      // as a failed save, so it surfaces as its own warning and the dialog
+      // still closes clean — the files can be re-added from the visit's
+      // documents list.
+      let uploadError = null;
+      if (pendingFiles.length) {
+        try {
+          await uploadFacilityDocuments({
+            facilityId,
+            entityType: "licensing_visit",
+            entityId: visitId,
+            files: pendingFiles,
+            documentType: pendingDocumentType || null,
+            documentDate: form.visit_date || null,
+          });
+        } catch (err) {
+          uploadError = err;
+        }
+      }
+      return { visitId, uploadError };
+    },
+    onSuccess: ({ uploadError }) => {
       toast({ title: isNew ? "Visit recorded" : "Visit updated" });
+      if (uploadError) {
+        toast({
+          title: "Visit saved, documents did not upload",
+          description: `${uploadError.message} — add them again from the visit's documents list.`,
+          variant: "destructive",
+        });
+      }
       onSaved?.();
     },
     onError: (err) => toast({ title: "Save failed", description: err.message, variant: "destructive" }),
@@ -135,19 +173,6 @@ export default function LicensingVisitDialog({ open, facilityId, visit, onClose,
     // rather than pointing at a row that will not exist after save.
     if (collection === "deficiencies") {
       setPenalties(rows => rows.map(p => (p.deficiency_ref === key ? { ...p, deficiency_ref: "" } : p)));
-    }
-  };
-
-  const handleUpload = async (files) => {
-    if (!files?.length) return;
-    setUploading(true);
-    try {
-      const urls = await uploadLicensingDocuments(files, facilityId);
-      setDocumentUrls(prev => [...prev, ...urls]);
-    } catch (err) {
-      toast({ title: "Upload failed", description: err.message, variant: "destructive" });
-    } finally {
-      setUploading(false);
     }
   };
 
@@ -267,40 +292,61 @@ export default function LicensingVisitDialog({ open, facilityId, visit, onClose,
             <DateField label="Next action due" value={form.next_action_due_date}
                        onChange={setField("next_action_due_date")} />
 
-            <Field label="Documents" className="sm:col-span-2"
-                   hint="Scans of the LIC forms, notices and correspondence for this visit.">
-              <div className="space-y-2">
-                <label className="inline-flex items-center gap-2 text-sm border border-border rounded-md px-3 py-2 cursor-pointer hover:bg-muted/50">
-                  {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-                  {uploading ? "Uploading…" : "Upload files"}
-                  <input
+            {isNew ? (
+              <Field
+                label="Documents"
+                className="sm:col-span-2"
+                hint="Scans of the LIC 809 / 9099 / 421FC forms, notices and correspondence. They upload once the visit is saved."
+              >
+                <div className="space-y-3">
+                  <Input
                     type="file"
                     multiple
-                    className="hidden"
-                    disabled={uploading}
-                    onChange={(e) => { handleUpload(e.target.files); e.target.value = ""; }}
+                    onChange={(e) => setPendingFiles(prev => [...prev, ...Array.from(e.target.files || [])])}
                   />
-                </label>
-                {documentUrls.length > 0 && (
-                  <div className="flex flex-wrap gap-2">
-                    {documentUrls.map((url, i) => (
-                      <div key={`${url}-${i}`} className="flex items-center gap-1.5 border border-border rounded-md pl-2 pr-1 py-1">
-                        <FileText className="w-3.5 h-3.5 text-muted-foreground" />
-                        <a href={url} target="_blank" rel="noopener noreferrer"
-                           className="text-xs text-blue-600 hover:underline max-w-[160px] truncate">
-                          {decodeURIComponent(String(url).split("/").pop().split("?")[0])}
-                        </a>
-                        <Button variant="ghost" size="icon" className="h-5 w-5"
-                                onClick={() => setDocumentUrls(prev => prev.filter((_, idx) => idx !== i))}
-                                title="Remove">
-                          <X className="w-3 h-3" />
-                        </Button>
+                  {pendingFiles.length > 0 && (
+                    <>
+                      <div className="flex flex-wrap gap-2">
+                        {pendingFiles.map((file, i) => (
+                          <div key={`${file.name}-${i}`}
+                               className="flex items-center gap-1.5 border border-border rounded-md pl-2 pr-1 py-1">
+                            <FileText className="w-3.5 h-3.5 text-muted-foreground" />
+                            <span className="text-xs max-w-[180px] truncate">{file.name}</span>
+                            <span className="text-[10px] text-muted-foreground">{formatFileSize(file.size)}</span>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-5 w-5"
+                              title="Remove"
+                              onClick={() => setPendingFiles(prev => prev.filter((_, idx) => idx !== i))}
+                            >
+                              <X className="w-3 h-3" />
+                            </Button>
+                          </div>
+                        ))}
                       </div>
-                    ))}
-                  </div>
-                )}
+                      <SelectField
+                        label="Document type for these files"
+                        value={pendingDocumentType}
+                        onChange={setPendingDocumentType}
+                        options={documentTypeOptions(DOCUMENT_TYPES_BY_ENTITY.licensing_visit)}
+                        allowEmpty
+                        placeholder="Uncategorised"
+                      />
+                    </>
+                  )}
+                </div>
+              </Field>
+            ) : (
+              <div className="sm:col-span-2">
+                <FacilityDocuments
+                  facilityId={facilityId}
+                  entityType="licensing_visit"
+                  entityId={visit.id}
+                  title="Visit documents"
+                />
               </div>
-            </Field>
+            )}
 
             <TextAreaField label="Internal notes" className="sm:col-span-2"
                            value={form.notes} onChange={setField("notes")} />

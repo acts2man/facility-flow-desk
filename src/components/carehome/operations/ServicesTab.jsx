@@ -21,10 +21,11 @@ import {
   createRow, deleteRow, humanize, listServiceContracts, listVendorsForPicker, optionList,
   updateRow, vendorLabel,
 } from "@/lib/facilityOperationsData";
+import FacilityDocuments from "@/components/carehome/operations/FacilityDocuments";
 import {
   ConfirmDialog, DateField, DetailItem, EmptyState, ErrorState, ListSkeleton,
   NumberField, SelectField, TabHeader, TextAreaField, TextField, ToneBadge, daysUntil,
-  fmtDate, fmtMoney, text,
+  fmtDate, fmtMoney, recordAnchorId, text, useFocusedRecord,
 } from "@/components/carehome/operations/opsUi";
 
 const STATUS_TONE = { active: "green", pending: "amber", inactive: "grey", cancelled: "grey" };
@@ -38,7 +39,7 @@ const BLANK = {
   next_service_date: "", next_due_date: "", required_reason: "", status: "active", notes: "",
 };
 
-export default function ServicesTab({ facilityId }) {
+export default function ServicesTab({ facilityId, focusId = null }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const today = todayLA();
@@ -84,6 +85,8 @@ export default function ServicesTab({ facilityId }) {
     next.has(id) ? next.delete(id) : next.add(id);
     return next;
   });
+
+  useFocusedRecord(focusId, setExpanded);
 
   const dueSoonCount = rows.filter(r => {
     const d = daysUntil(r.next_due_date, today);
@@ -146,6 +149,7 @@ export default function ServicesTab({ facilityId }) {
                 return (
                   <React.Fragment key={row.id}>
                     <tr
+                      id={recordAnchorId(row.id)}
                       className={`border-b border-border last:border-0 cursor-pointer hover:bg-muted/30 ${rowTone}`}
                       onClick={() => toggle(row.id)}
                     >
@@ -205,6 +209,14 @@ export default function ServicesTab({ facilityId }) {
                             <DetailItem label="Notes" className="sm:col-span-2">
                               <span className="whitespace-pre-wrap">{text(row.notes)}</span>
                             </DetailItem>
+                            <div className="sm:col-span-2 lg:col-span-4">
+                              <FacilityDocuments
+                                facilityId={facilityId}
+                                entityType="service_contract"
+                                entityId={row.id}
+                                title="Contract documents"
+                              />
+                            </div>
                           </div>
                         </td>
                       </tr>

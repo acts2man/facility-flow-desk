@@ -29,7 +29,15 @@ export const OPERATIONS_TABS = [
   { id: "licensing",    label: "Licensing",    icon: ClipboardList },
 ];
 
-export default function OperationsTab({ facilityId, activeTab, onTabChange }) {
+/**
+ * @param {object} p
+ * @param {string} p.facilityId
+ * @param {string} p.activeTab      which sub-tab is showing
+ * @param {Function} p.onTabChange
+ * @param {string|null} [p.focusId] a record id a cross-tab link (Documents →
+ *   source tab) asked this sub-tab to open and scroll to.
+ */
+export default function OperationsTab({ facilityId, activeTab, onTabChange, focusId = null }) {
   if (!facilityId) {
     return (
       <div className="text-center py-16">
@@ -63,13 +71,13 @@ export default function OperationsTab({ facilityId, activeTab, onTabChange }) {
       </div>
 
       {activeTab === "utilities"    && <UtilitiesTab facilityId={facilityId} />}
-      {activeTab === "lease"        && <LeaseTab facilityId={facilityId} />}
-      {activeTab === "licenses"     && <LicensesTab facilityId={facilityId} />}
-      {activeTab === "associations" && <AssociationsTab facilityId={facilityId} />}
-      {activeTab === "services"     && <ServicesTab facilityId={facilityId} />}
-      {activeTab === "maintenance"  && <MaintenanceLogTab facilityId={facilityId} />}
-      {activeTab === "insurance"    && <InsuranceTab facilityId={facilityId} />}
-      {activeTab === "licensing"    && <LicensingTab facilityId={facilityId} />}
+      {activeTab === "lease"        && <LeaseTab facilityId={facilityId} focusId={focusId} />}
+      {activeTab === "licenses"     && <LicensesTab facilityId={facilityId} focusId={focusId} />}
+      {activeTab === "associations" && <AssociationsTab facilityId={facilityId} focusId={focusId} />}
+      {activeTab === "services"     && <ServicesTab facilityId={facilityId} focusId={focusId} />}
+      {activeTab === "maintenance"  && <MaintenanceLogTab facilityId={facilityId} focusId={focusId} />}
+      {activeTab === "insurance"    && <InsuranceTab facilityId={facilityId} focusId={focusId} />}
+      {activeTab === "licensing"    && <LicensingTab facilityId={facilityId} focusId={focusId} />}
     </div>
   );
 }

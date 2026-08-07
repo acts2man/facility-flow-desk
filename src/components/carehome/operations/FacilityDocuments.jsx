@@ -1,0 +1,359 @@
+/**
+ * The one documents component. Every Operations tab mounts it inside a record's
+ * expanded detail, scoped to that record:
+ *
+ *   <FacilityDocuments facilityId={id} entityType="lease" entityId={lease.id} />
+ *
+ * It lists that record's documents, uploads new ones, previews them inline
+ * through a signed URL (the bucket is private) and deletes them object-first.
+ *
+ * `documentTypes` narrows the type dropdown; omit it and the component uses the
+ * sensible per-tab list from DOCUMENT_TYPES_BY_ENTITY.
+ *
+ * Expiry is compared against todayLA() — the Pacific calendar date. A document
+ * expiring inside 60 days is amber, one already past is red.
+ */
+
+import React, { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle,
+} from "@/components/ui/dialog";
+import { useToast } from "@/components/ui/use-toast";
+import {
+  AlertTriangle, ChevronDown, ChevronRight, Expand, FileText, Loader2, Paperclip,
+  Trash2, Upload,
+} from "lucide-react";
+import { todayLA } from "@/lib/dateLA";
+import {
+  DOCUMENT_TYPES_BY_ENTITY, EXPIRING_SOON_DAYS, documentExpiryStatus,
+  documentTypeLabel, documentTypeOptions, documentsQueryKey, formatFileSize,
+  listFacilityDocuments, removeFacilityDocument, uploadFacilityDocuments,
+} from "@/lib/facilityDocumentsData";
+import FacilityDocumentPreview from "@/components/carehome/operations/FacilityDocumentPreview";
+import {
+  ConfirmDialog, DateField, Field, SelectField, TextAreaField, TextField, ToneBadge,
+  fmtDate, fmtDateTime,
+} from "@/components/carehome/operations/opsUi";
+
+/** Amber inside 60 days, red once past. Returns null with no expiration date. */
+export function ExpiryBadge({ expirationDate, today }) {
+  const status = documentExpiryStatus(expirationDate, today);
+  if (!status || status.status === "ok") return null;
+  return status.status === "expired"
+    ? <ToneBadge tone="red" icon={AlertTriangle}>Expired {fmtDate(expirationDate)}</ToneBadge>
+    : <ToneBadge tone="amber">Expires in {status.days}d</ToneBadge>;
+}
+
+export default function FacilityDocuments({
+  facilityId,
+  entityType,
+  entityId = null,
+  documentTypes,
+  title = "Documents",
+  className = "",
+}) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const today = todayLA();
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [previewing, setPreviewing] = useState(null);
+  const [deleting, setDeleting] = useState(null);
+
+  const scoped = entityType === "general" || !!entityId;
+
+  const queryKey = documentsQueryKey(facilityId, ["scoped", entityType, entityId || "none"]);
+  const { data: rows = [], isLoading, error } = useQuery({
+    queryKey,
+    queryFn: () => listFacilityDocuments(facilityId, { entityType, entityId }),
+    enabled: !!facilityId && scoped,
+  });
+
+  const invalidate = () => qc.invalidateQueries({ queryKey: documentsQueryKey(facilityId) });
+
+  const deleteMutation = useMutation({
+    mutationFn: (doc) => removeFacilityDocument(doc),
+    onSuccess: () => { invalidate(); setDeleting(null); toast({ title: "Document deleted" }); },
+    onError: (err) => toast({ title: "Delete failed", description: err.message, variant: "destructive" }),
+  });
+
+  const expiringCount = rows.filter(r => {
+    const s = documentExpiryStatus(r.expiration_date, today);
+    return s && s.status !== "ok";
+  }).length;
+
+  if (!scoped) {
+    return (
+      <div className={`border border-dashed border-border rounded-lg p-4 text-xs text-muted-foreground ${className}`}>
+        Save this record before attaching documents to it.
+      </div>
+    );
+  }
+
+  return (
+    <div className={`space-y-2 ${className}`}>
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-2">
+          <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            {title} ({rows.length})
+          </h4>
+          {expiringCount > 0 && (
+            <ToneBadge tone="amber">{expiringCount} expiring or expired</ToneBadge>
+          )}
+        </div>
+        <Button size="sm" variant="outline" onClick={() => setUploadOpen(true)}>
+          <Upload className="w-3.5 h-3.5 mr-1" /> Upload
+        </Button>
+      </div>
+
+      {isLoading ? (
+        <p className="text-xs text-muted-foreground py-2">Loading documents…</p>
+      ) : error ? (
+        <p className="text-xs text-destructive py-2 break-words">
+          Could not load documents: {error.message}
+        </p>
+      ) : rows.length === 0 ? (
+        <div className="border border-dashed border-border rounded-lg py-6 px-4 text-center">
+          <Paperclip className="w-6 h-6 text-muted-foreground/40 mx-auto mb-2" />
+          <p className="text-xs text-muted-foreground">No documents attached to this record yet.</p>
+          <Button size="sm" className="mt-3" onClick={() => setUploadOpen(true)}>
+            <Upload className="w-3.5 h-3.5 mr-1" /> Upload a document
+          </Button>
+        </div>
+      ) : (
+        <div className="border border-border rounded-lg divide-y divide-border bg-background">
+          {rows.map(doc => (
+            <DocumentRow
+              key={doc.id}
+              doc={doc}
+              today={today}
+              onExpand={() => setPreviewing(doc)}
+              onDelete={() => setDeleting(doc)}
+            />
+          ))}
+        </div>
+      )}
+
+      <FacilityDocumentUploadDialog
+        open={uploadOpen}
+        onOpenChange={setUploadOpen}
+        facilityId={facilityId}
+        entityType={entityType}
+        entityId={entityId}
+        documentTypes={documentTypes || DOCUMENT_TYPES_BY_ENTITY[entityType]}
+        onUploaded={invalidate}
+      />
+
+      <FacilityDocumentPreview doc={previewing} onClose={() => setPreviewing(null)} />
+
+      <ConfirmDialog
+        open={!!deleting}
+        onOpenChange={(v) => !v && setDeleting(null)}
+        title="Delete this document?"
+        description={`${deleting?.file_name || "This file"} will be removed from storage and from this record. This cannot be undone.`}
+        onConfirm={() => deleteMutation.mutate(deleting)}
+        busy={deleteMutation.isPending}
+      />
+    </div>
+  );
+}
+
+/** One compact row: name, type, dates, who uploaded it, expand and delete. */
+function DocumentRow({ doc, today, onExpand, onDelete }) {
+  const expiry = documentExpiryStatus(doc.expiration_date, today);
+  const tone = expiry?.status === "expired"
+    ? "bg-red-50 dark:bg-red-950/20"
+    : expiry?.status === "expiring" ? "bg-amber-50 dark:bg-amber-950/20" : "";
+
+  return (
+    <div className={`flex items-start gap-3 px-3 py-2 ${tone}`}>
+      <FileText className="w-4 h-4 text-muted-foreground shrink-0 mt-0.5" />
+
+      <div className="flex-1 min-w-0">
+        <button
+          type="button"
+          onClick={onExpand}
+          className="text-sm font-medium text-left hover:text-primary hover:underline break-all"
+        >
+          {doc.file_name}
+        </button>
+        {doc.title && <p className="text-xs text-muted-foreground break-words">{doc.title}</p>}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1 text-xs text-muted-foreground">
+          <span>{documentTypeLabel(doc.document_type)}</span>
+          {doc.document_date && <span>Dated {fmtDate(doc.document_date)}</span>}
+          {doc.expiration_date && <span>Expires {fmtDate(doc.expiration_date)}</span>}
+          <span>{formatFileSize(doc.file_size_bytes)}</span>
+          <span>
+            {fmtDateTime(doc.uploaded_at)}
+            {doc.uploaded_by_email ? ` · ${doc.uploaded_by_email}` : ""}
+          </span>
+        </div>
+        <div className="mt-1"><ExpiryBadge expirationDate={doc.expiration_date} today={today} /></div>
+      </div>
+
+      <div className="flex items-center gap-1 shrink-0">
+        <Button variant="ghost" size="icon" className="h-7 w-7" title="Expand" onClick={onExpand}>
+          <Expand className="w-3.5 h-3.5" />
+        </Button>
+        <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" title="Delete" onClick={onDelete}>
+          <Trash2 className="w-3.5 h-3.5" />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Collapsed-by-default wrapper, for the tabs whose records render as cards
+ * (Insurance, Lease) rather than as rows that already expand. Nothing is
+ * fetched until it is opened, so a home with twenty policies does not fire
+ * twenty document queries on arrival.
+ */
+export function FacilityDocumentsDisclosure({
+  label = "Documents", className = "", defaultOpen = false, ...props
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  // A cross-tab link (Documents → source tab) can flip defaultOpen after mount.
+  // It only ever opens — it never collapses something the user just opened.
+  useEffect(() => { if (defaultOpen) setOpen(true); }, [defaultOpen]);
+  return (
+    <div className={`border-t border-border pt-2 ${className}`}>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="h-7 px-2 -ml-2 text-xs text-muted-foreground"
+        onClick={() => setOpen(o => !o)}
+      >
+        {open ? <ChevronDown className="w-3.5 h-3.5 mr-1" /> : <ChevronRight className="w-3.5 h-3.5 mr-1" />}
+        <Paperclip className="w-3.5 h-3.5 mr-1" /> {label}
+      </Button>
+      {open && <FacilityDocuments className="mt-2" {...props} />}
+    </div>
+  );
+}
+
+const BLANK_UPLOAD = {
+  document_type: "", title: "", document_date: "", expiration_date: "", notes: "",
+};
+
+/**
+ * The upload dialog, shared by <FacilityDocuments> and the Documents tab.
+ *
+ * One metadata set applies to every file picked in a single go — that is what
+ * makes "drop the whole COI packet in at once" a two-click operation.
+ */
+export function FacilityDocumentUploadDialog({
+  open, onOpenChange, facilityId, entityType, entityId = null, documentTypes,
+  onUploaded, heading,
+}) {
+  const { toast } = useToast();
+  const [form, setForm] = useState(BLANK_UPLOAD);
+  const [files, setFiles] = useState([]);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (open) { setForm(BLANK_UPLOAD); setFiles([]); }
+  }, [open]);
+
+  const set = (field) => (value) => setForm(f => ({ ...f, [field]: value }));
+
+  const typeOptions = documentTypeOptions(
+    documentTypes || DOCUMENT_TYPES_BY_ENTITY[entityType] || DOCUMENT_TYPES_BY_ENTITY.general,
+  );
+
+  const submit = async () => {
+    if (!files.length) return;
+    setBusy(true);
+    try {
+      const rows = await uploadFacilityDocuments({
+        facilityId,
+        entityType,
+        entityId,
+        files,
+        documentType: form.document_type,
+        title: form.title,
+        documentDate: form.document_date,
+        expirationDate: form.expiration_date,
+        notes: form.notes,
+      });
+      toast({ title: rows.length === 1 ? "Document uploaded" : `${rows.length} documents uploaded` });
+      onUploaded?.(rows);
+      onOpenChange(false);
+    } catch (err) {
+      toast({ title: "Upload failed", description: err.message, variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => !busy && onOpenChange(v)}>
+      <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>{heading || "Upload documents"}</DialogTitle>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          <Field
+            label="Files"
+            hint="Pick one or more. Everything below is applied to every file in this upload."
+          >
+            <Input
+              type="file"
+              multiple
+              disabled={busy}
+              onChange={(e) => setFiles(Array.from(e.target.files || []))}
+            />
+          </Field>
+
+          {files.length > 0 && (
+            <ul className="text-xs text-muted-foreground border border-border rounded-md divide-y divide-border">
+              {files.map((f, i) => (
+                <li key={`${f.name}-${i}`} className="px-3 py-1.5 flex justify-between gap-3">
+                  <span className="truncate">{f.name}</span>
+                  <span className="shrink-0">{formatFileSize(f.size)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <SelectField
+              label="Document type"
+              value={form.document_type}
+              onChange={set("document_type")}
+              options={typeOptions}
+              allowEmpty
+              placeholder="Uncategorised"
+            />
+            <TextField
+              label="Title (optional)"
+              value={form.title}
+              onChange={set("title")}
+              placeholder="What this document is"
+            />
+            <DateField label="Document date" value={form.document_date} onChange={set("document_date")} />
+            <DateField
+              label="Expiration date"
+              value={form.expiration_date}
+              onChange={set("expiration_date")}
+              hint={`Flagged amber inside ${EXPIRING_SOON_DAYS} days, red once past.`}
+            />
+            <TextAreaField label="Notes" className="sm:col-span-2" rows={2}
+                           value={form.notes} onChange={set("notes")} />
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>Cancel</Button>
+          <Button onClick={submit} disabled={busy || !files.length}>
+            {busy && <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />}
+            {busy ? "Uploading…" : files.length > 1 ? `Upload ${files.length} files` : "Upload"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

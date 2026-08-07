@@ -20,15 +20,17 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/use-toast";
-import { Check, Pencil, Search, UserMinus, Users, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Pencil, Search, UserMinus, Users, X } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
 import {
   associationName, createRow, humanize, listAssociations, listStaffForPicker, optionList,
   removeAssociation, staffLabel, updateRow,
 } from "@/lib/facilityOperationsData";
+import FacilityDocuments from "@/components/carehome/operations/FacilityDocuments";
 import {
-  CheckboxField, ConfirmDialog, DateField, EmptyState, ErrorState, Field, ListSkeleton,
-  SelectField, TabHeader, TextAreaField, TextField, ToneBadge, fmtDate,
+  CheckboxField, ConfirmDialog, DateField, DetailItem, EmptyState, ErrorState, Field,
+  ListSkeleton, SelectField, TabHeader, TextAreaField, TextField, ToneBadge, fmtDate,
+  recordAnchorId, useFocusedRecord,
 } from "@/components/carehome/operations/opsUi";
 
 const STATUS_TONE = { active: "green", pending: "amber", removed: "grey" };
@@ -39,12 +41,21 @@ const BLANK = {
   certificate_expiration_date: "", status: "active", notes: "",
 };
 
-export default function AssociationsTab({ facilityId }) {
+export default function AssociationsTab({ facilityId, focusId = null }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [includeRemoved, setIncludeRemoved] = useState(false);
   const [editing, setEditing] = useState(null);
   const [removingRow, setRemovingRow] = useState(null);
+  const [expanded, setExpanded] = useState(() => new Set());
+
+  const toggle = (id) => setExpanded(prev => {
+    const next = new Set(prev);
+    next.has(id) ? next.delete(id) : next.add(id);
+    return next;
+  });
+
+  useFocusedRecord(focusId, setExpanded);
 
   const queryKey = ["facility-ops", "associations", facilityId, includeRemoved];
   const { data: rows = [], isLoading, error, refetch } = useQuery({
@@ -116,6 +127,7 @@ export default function AssociationsTab({ facilityId }) {
           <table className="w-full text-sm">
             <thead>
               <tr className="text-left text-xs text-muted-foreground border-b border-border bg-muted/40">
+                <th className="w-8" />
                 <th className="px-3 py-2 font-medium">Name</th>
                 <th className="px-3 py-2 font-medium">Role</th>
                 <th className="px-3 py-2 font-medium">Status</th>
@@ -127,8 +139,16 @@ export default function AssociationsTab({ facilityId }) {
             </thead>
             <tbody>
               {rows.map(row => (
-                <tr key={row.id} className="border-b border-border last:border-0 hover:bg-muted/30">
-                  <td className="px-3 py-2 font-medium">
+                <React.Fragment key={row.id}>
+                <tr
+                  id={recordAnchorId(row.id)}
+                  className="border-b border-border last:border-0 hover:bg-muted/30 cursor-pointer"
+                  onClick={() => toggle(row.id)}
+                >
+                  <td className="pl-3 text-muted-foreground">
+                    {expanded.has(row.id) ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                  </td>
+                  <td className="px-3 py-2 font-medium" onClick={(e) => e.stopPropagation()}>
                     {row.staff_id ? (
                       <Link to={`/staff/${row.staff_id}`} className="text-blue-600 hover:underline">
                         {associationName(row, staffById)}
@@ -151,7 +171,7 @@ export default function AssociationsTab({ facilityId }) {
                       : <span className="inline-flex items-center gap-1 text-muted-foreground"><X className="w-3.5 h-3.5" />No</span>}
                   </td>
                   <td className="px-3 py-2">{fmtDate(row.certificate_expiration_date)}</td>
-                  <td className="px-3 py-2 text-right whitespace-nowrap">
+                  <td className="px-3 py-2 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                     <Button variant="ghost" size="icon" className="h-7 w-7" title="Edit"
                             onClick={() => setEditing(row)}>
                       <Pencil className="w-3.5 h-3.5" />
@@ -164,6 +184,33 @@ export default function AssociationsTab({ facilityId }) {
                     )}
                   </td>
                 </tr>
+
+                {expanded.has(row.id) && (
+                  <tr className="bg-muted/20 border-b border-border last:border-0">
+                    <td />
+                    <td colSpan={7} className="px-3 py-3 space-y-3">
+                      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                        <DetailItem label="PIN code">
+                          {row.pin_code ? <span className="font-mono">{row.pin_code}</span> : "—"}
+                        </DetailItem>
+                        <DetailItem label="Background clearance">
+                          {fmtDate(row.background_clearance_date)}
+                        </DetailItem>
+                        <DetailItem label="Date removed">{fmtDate(row.date_removed)}</DetailItem>
+                        <DetailItem label="Notes" className="sm:col-span-2 lg:col-span-4">
+                          <span className="whitespace-pre-wrap">{row.notes || "—"}</span>
+                        </DetailItem>
+                      </div>
+                      <FacilityDocuments
+                        facilityId={facilityId}
+                        entityType="association"
+                        entityId={row.id}
+                        title="Certificates & clearances"
+                      />
+                    </td>
+                  </tr>
+                )}
+                </React.Fragment>
               ))}
             </tbody>
           </table>

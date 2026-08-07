@@ -28,6 +28,7 @@ import ReportsTab from "@/components/carehome/ReportsTab";
 import CareHomeDocumentsTab from "@/components/carehome/CareHomeDocumentsTab";
 import OperationsTab from "@/components/carehome/operations/OperationsTab";
 import FacilityLicensingChips from "@/components/carehome/operations/FacilityLicensingChips";
+import { operationsTabForEntityType } from "@/lib/facilityDocumentsData";
 
 const TABS = [
   { id: "overview",    label: "Overview" },
@@ -63,10 +64,26 @@ export default function CareHomeDetail() {
   const facilityId = params.get("facility_id");
   const [activeTab, setActiveTab] = useState("overview");
   const [operationsTab, setOperationsTab] = useState("utilities");
+  // The record a cross-tab link asked Operations to open, e.g. clicking
+  // "Insurance" on a Documents-tab row. Cleared once the target tab has used it.
+  const [operationsFocusId, setOperationsFocusId] = useState(null);
   const [creating, setCreating] = useState(false);
 
   // Header chips deep-link into Operations → Licensing.
   const openLicensing = () => { setActiveTab("operations"); setOperationsTab("licensing"); };
+
+  /**
+   * Documents tab → the Operations sub-tab that owns a document, with that
+   * record expanded. entity_type='general' has no owning record, so those rows
+   * do not render a link and never reach this.
+   */
+  const openOperationsRecord = (entityType, entityId) => {
+    const tab = operationsTabForEntityType(entityType);
+    if (!tab) return;
+    setActiveTab("operations");
+    setOperationsTab(tab);
+    setOperationsFocusId(entityId || null);
+  };
 
   // Load by direct care home ID
   const { data: careHome, isLoading: loadingCareHome } = useQuery({
@@ -277,10 +294,17 @@ export default function CareHomeDetail() {
           <OperationsTab
             facilityId={resolvedFacilityId}
             activeTab={operationsTab}
-            onTabChange={setOperationsTab}
+            onTabChange={(tab) => { setOperationsTab(tab); setOperationsFocusId(null); }}
+            focusId={operationsFocusId}
           />
         )}
-        {activeTab === "facility-info"       && <FacilityInformationTab careHome={resolved} />}
+        {activeTab === "facility-info"       && (
+          <FacilityInformationTab
+            careHome={resolved}
+            facilityId={resolvedFacilityId}
+            onOpenDocuments={() => setActiveTab("documents")}
+          />
+        )}
         {activeTab === "todo"                && <ToDoTab careHome={resolved} />}
         {activeTab === "maintenance"         && <MaintenanceTab careHome={resolved} />}
         {activeTab === "appointments"        && <AppointmentsTab careHome={resolved} />}
@@ -292,7 +316,13 @@ export default function CareHomeDetail() {
         {activeTab === "blank-forms"         && <BlankFormsTab careHome={resolved} />}
         {activeTab === "checklist"  && <ChecklistTab careHome={resolved} />}
         {activeTab === "reports"    && <ReportsTab careHome={resolved} />}
-        {activeTab === "documents"  && <CareHomeDocumentsTab careHome={resolved} />}
+        {activeTab === "documents"  && (
+          <CareHomeDocumentsTab
+            careHome={resolved}
+            facilityId={resolvedFacilityId}
+            onOpenRecord={openOperationsRecord}
+          />
+        )}
         {activeTab === "settings"   && (
           <div className="text-center py-16 text-muted-foreground">
             <p className="text-sm">Settings tab coming soon.</p>

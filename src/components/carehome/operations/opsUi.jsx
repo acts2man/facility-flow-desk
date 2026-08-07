@@ -74,6 +74,46 @@ export function text(value, fallback = "—") {
   return value === null || value === undefined || value === "" ? fallback : value;
 }
 
+// ── cross-tab focus ────────────────────────────────────────────────────────
+
+/** DOM id a tab puts on a record so a cross-tab link can scroll to it. */
+export function recordAnchorId(id) {
+  return `ops-record-${id}`;
+}
+
+/**
+ * Expand and scroll to the record a cross-tab link asked for — e.g. clicking
+ * "Insurance" on a Documents-tab row lands on the Insurance tab with that
+ * policy already open.
+ *
+ * Pass the `setExpanded` from a `useState(() => new Set())`; a tab whose
+ * records are cards instead of expandable rows uses recordAnchorId() directly
+ * and skips this.
+ *
+ * @param {string|null} focusId
+ * @param {Function} setExpanded React setter holding a Set of expanded ids
+ */
+export function useFocusedRecord(focusId, setExpanded) {
+  React.useEffect(() => {
+    if (focusId) setExpanded?.(prev => new Set(prev).add(focusId));
+  }, [focusId, setExpanded]);
+  useScrollToRecord(focusId);
+}
+
+/** Scroll to a focused record without expanding anything — for card layouts. */
+export function useScrollToRecord(focusId) {
+  React.useEffect(() => {
+    if (!focusId) return undefined;
+    // One frame is not always enough — the row has to render before it exists
+    // to scroll to.
+    const timer = setTimeout(() => {
+      document.getElementById(recordAnchorId(focusId))
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [focusId]);
+}
+
 // ── states ─────────────────────────────────────────────────────────────────
 
 export function ListSkeleton({ rows = 4 }) {
