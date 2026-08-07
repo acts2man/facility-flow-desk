@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
 import { format, parseISO } from "date-fns";
-import { Wallet, ArrowDownCircle, ArrowUpCircle, ExternalLink, Loader2, FileText, AlertCircle, Ban, Pencil, Trash2 } from "lucide-react";
+import { Wallet, ArrowDownCircle, ArrowUpCircle, ExternalLink, Loader2, FileText, AlertCircle, Ban, Pencil, Trash2, Landmark, Clock } from "lucide-react";
 import { isPrivatePay, aliasForProfile } from "@/lib/payerCanonical";
 import { computeOwedCycle, buildPniStatementPdf, buildPniLedgerPdf, uploadPniStatementPdf } from "@/lib/pniStatement";
 import PniTransactionDialog from "./PniTransactionDialog";
@@ -70,6 +70,35 @@ export default function PniTab({ residentId, resident }) {
     queryFn: () => base44.entities.PniTransaction.filter({ resident_id: residentId }, "-transaction_date"),
     enabled: !!residentId,
   });
+
+  // Bank-side state of the deposits on this ledger. A PNI deposit is RECORDED
+  // when it is entered here, but it has only CLEARED THE BANK once a bank
+  // deposit has been reconciled to it (pni_transaction.bank_transaction_id).
+  // Those are two different facts and the ledger showed only the first — a
+  // recorded repayment that never actually hit the bank looked identical to one
+  // that did. Fetch the linked bank_transaction rows to show which, and when.
+  const linkedBankTxIds = useMemo(() => {
+    const ids = new Set();
+    for (const t of transactions) if (t.bank_transaction_id) ids.add(t.bank_transaction_id);
+    return [...ids];
+  }, [transactions]);
+
+  const { data: bankTxns = [] } = useQuery({
+    queryKey: ["pni-bank-transactions", residentId, [...linkedBankTxIds].sort().join(",")],
+    queryFn: () => base44.entities.BankTransaction.filter(
+      { id: { $in: linkedBankTxIds } },
+      "-transaction_date",
+      500,
+    ),
+    enabled: linkedBankTxIds.length > 0,
+    staleTime: 30000,
+  });
+
+  const bankTxById = useMemo(() => {
+    const map = {};
+    for (const b of bankTxns) map[b.id] = b;
+    return map;
+  }, [bankTxns]);
 
   const { data: statements = [] } = useQuery({
     queryKey: ["pni-statements", residentId],
@@ -465,6 +494,7 @@ export default function PniTab({ residentId, resident }) {
                     <th className="py-2 pr-3 font-medium">Source / Reference</th>
                     <th className="py-2 pr-3 font-medium text-right">Amount</th>
                     <th className="py-2 pr-3 font-medium text-right">Balance</th>
+                    <th className="py-2 pr-3 font-medium">Bank</th>
                     <th className="py-2 pr-3 font-medium">Receipt</th>
                     <th className="py-2 font-medium text-right">Actions</th>
                   </tr>
@@ -529,6 +559,34 @@ export default function PniTab({ residentId, resident }) {
                         </td>
                         <td className="py-2 pr-3 text-right whitespace-nowrap">
                           {t.runningBalance == null ? <span className="text-muted-foreground">—</span> : USD.format(t.runningBalance)}
+                        </td>
+                        {/* Bank state — deposits only. A purchase is money out of
+                            the PNI account and never reconciles to a bank credit. */}
+                        <td className="py-2 pr-3">
+                          {!isDeposit || voided ? (
+                            <span className="text-muted-foreground text-xs">—</span>
+                          ) : t.bank_transaction_id ? (
+                            <Badge
+                              variant="outline"
+                              className="text-xs bg-emerald-50 text-emerald-700 border-emerald-200 whitespace-nowrap"
+                              title="Reconciled to a bank deposit"
+                            >
+                              <Landmark className="w-3 h-3 mr-1" />
+                              Deposited
+                              {bankTxById[t.bank_transaction_id]?.transaction_date
+                                ? ` ${fmtDate(bankTxById[t.bank_transaction_id].transaction_date)}`
+                                : ""}
+                            </Badge>
+                          ) : (
+                            <Badge
+                              variant="outline"
+                              className="text-xs bg-slate-50 text-slate-600 border-slate-200 whitespace-nowrap"
+                              title="Recorded on the ledger, but no bank deposit has been reconciled to it yet"
+                            >
+                              <Clock className="w-3 h-3 mr-1" />
+                              Not yet deposited
+                            </Badge>
+                          )}
                         </td>
                         <td className="py-2 pr-3">
                           {t.receipt_url ? (

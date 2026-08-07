@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { uploadPaymentProofs } from "@/lib/supabaseStorageClient";
 import { useMutation, useQueryClient, useQuery } from "@tanstack/react-query";
@@ -21,10 +21,10 @@ import {
   needsCheckGroupId,
   genCheckGroupId,
 } from "@/lib/checkGroupPosting";
-import { Loader2, DollarSign, AlertTriangle, CheckCircle2, Building2, Paperclip, Camera, X, FileImage, AlertCircle, Wallet, UserPlus, User, Trash2, Search } from "lucide-react";
+import { Loader2, DollarSign, AlertTriangle, CheckCircle2, Building2, X, FileImage, AlertCircle, Wallet, UserPlus, User, Trash2, Search } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
-import CameraCapture from "./CameraCapture";
+import AttachImageButtons from "./AttachImageButtons";
 import { format } from "date-fns";
 
 const METHOD_OPTIONS = [
@@ -177,10 +177,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState("");
 
-  // Attachments (shared proof of payment for the whole check)
-  const fileInputRef = useRef(null);
+  // Attachments (shared proof of payment for the whole check). The picker (and
+  // its camera input) lives in AttachImageButtons — no local refs needed here.
   const [attachments, setAttachments] = useState([]);
-  const [cameraOpen, setCameraOpen] = useState(false);
 
   // Reset on open. Seed the first section from the resident this dialog was
   // opened for; pre-allocate every invoice in `prefillList` at its balance and
@@ -1531,15 +1530,15 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
               {/* Proof of Payment Attachments */}
               <div className="col-span-2">
                 <Label>Proof of Payment</Label>
-                <div className="flex gap-2 mt-1.5">
-                  <Button type="button" variant="outline" size="sm" onClick={() => fileInputRef.current?.click()} className="flex-1 text-xs">
-                    <Paperclip className="w-3.5 h-3.5 mr-1.5" />Attach File
-                  </Button>
-                  <Button type="button" variant="outline" size="sm" onClick={() => setCameraOpen(true)} className="flex-1 text-xs">
-                    <Camera className="w-3.5 h-3.5 mr-1.5" />Take Photo
-                  </Button>
-                  <input ref={fileInputRef} type="file" accept="image/*,.pdf" multiple className="hidden" onChange={e => addFiles(e.target.files)} />
-                </div>
+                {/* Same control as the Add PNI Deposit dialog — Take Photo goes
+                    straight to the rear camera on mobile via capture="environment". */}
+                <AttachImageButtons
+                  className="mt-1.5"
+                  multiple
+                  onFiles={addFiles}
+                  takePhotoLabel="Take Photo"
+                  chooseFileLabel="Choose File"
+                />
                 {attachments.length > 0 && (
                   <div className="mt-2 space-y-1.5">
                     {attachments.map((item, idx) => (
@@ -1985,8 +1984,6 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                 ✗ The check total must equal the sum of every resident's subtotal. Adjust the subtotals or the total.
               </p>
             )}
-
-            <CameraCapture open={cameraOpen} onOpenChange={setCameraOpen} onCapture={(file) => addFiles([file])} />
 
             <DialogFooter>
               <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>

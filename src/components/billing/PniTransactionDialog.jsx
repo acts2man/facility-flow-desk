@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -10,7 +10,13 @@ import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { format } from "date-fns";
-import { Loader2, Paperclip, X, FileText, Lock } from "lucide-react";
+import { Loader2, X, FileText, Lock } from "lucide-react";
+import AttachImageButtons from "./AttachImageButtons";
+
+// Does this URL point at something the browser can render as a thumbnail? PDFs
+// and unknown extensions fall back to a file icon. Query strings (Supabase
+// signed/public URLs carry them) must not defeat the match.
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|heic|heif)(\?|$)/i;
 
 /**
  * Add or edit a PNI (personal-needs / trust) transaction — deposit or purchase.
@@ -55,8 +61,11 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
   const [reimbursable, setReimbursable] = useState(true);
   const [receiptUrl, setReceiptUrl] = useState("");
   const [receiptName, setReceiptName] = useState("");
+  // Whether the attachment can be shown as a thumbnail. Taken from the picked
+  // File's MIME type when we have one — some Android camera intents hand back a
+  // file with no extension at all — and from the URL otherwise (edit prefill).
+  const [receiptIsImage, setReceiptIsImage] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const fileInputRef = useRef(null);
 
   useEffect(() => {
     if (!open) return;
@@ -72,6 +81,7 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
       setReimbursable(editEntry.reimbursable !== false);
       setReceiptUrl(editEntry.receipt_url || "");
       setReceiptName("");
+      setReceiptIsImage(IMAGE_EXT.test(editEntry.receipt_url || ""));
       setUploading(false);
     } else {
       // ADD: clean slate.
@@ -85,19 +95,24 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
       setReimbursable(true);
       setReceiptUrl("");
       setReceiptName("");
+      setReceiptIsImage(false);
       setUploading(false);
     }
   }, [open, mode, editEntry]);
 
-  const handleReceipt = async (e) => {
-    const file = e.target.files?.[0];
+  // One image/PDF per PNI row (deposit check image or purchase receipt), so only
+  // the first file of a pick is used. Upload target and the column the URL lands
+  // in (pni_transaction.receipt_url) are unchanged.
+  const handleFiles = async (files) => {
+    const file = files?.[0];
     if (!file) return;
     setUploading(true);
     try {
       const res = await uploadFileToSupabase(file, "uploadResidentDocument", { resident_id: residentId });
       if (res.success && res.publicUrl) {
         setReceiptUrl(res.publicUrl);
-        setReceiptName(file.name);
+        setReceiptName(file.name || "Attachment");
+        setReceiptIsImage((file.type || "").startsWith("image/") || IMAGE_EXT.test(res.publicUrl));
       } else {
         throw new Error(res.error || "Upload failed");
       }
@@ -105,9 +120,32 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
       toast({ title: "Receipt upload failed", description: err.message, variant: "destructive" });
     } finally {
       setUploading(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
+
+  // Attached-file card: thumbnail for an image, file icon otherwise, plus Remove.
+  const attachedPreview = (fallbackLabel) => (
+    <div className="flex items-center gap-2 p-2 mt-1.5 bg-muted/40 rounded-md border text-xs">
+      {receiptIsImage ? (
+        <a href={receiptUrl} target="_blank" rel="noopener noreferrer" className="shrink-0">
+          <img src={receiptUrl} alt="Attached" className="w-12 h-12 object-cover rounded border" />
+        </a>
+      ) : (
+        <FileText className="w-4 h-4 text-muted-foreground shrink-0" />
+      )}
+      <span className="flex-1 truncate">{receiptName || fallbackLabel}</span>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        className="h-6 w-6"
+        title="Remove"
+        onClick={() => { setReceiptUrl(""); setReceiptName(""); setReceiptIsImage(false); }}
+      >
+        <X className="w-3 h-3" />
+      </Button>
+    </div>
+  );
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -285,35 +323,18 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
               {!isEdit && (
                 <div>
                   <Label>Check image</Label>
-                  {receiptUrl ? (
-                    <div className="flex items-center gap-2 p-2 mt-1.5 bg-muted/40 rounded-md border text-xs">
-                      <FileText className="w-4 h-4 text-muted-foreground" />
-                      <span className="flex-1 truncate">{receiptName || "Image attached"}</span>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="h-6 w-6"
-                        onClick={() => { setReceiptUrl(""); setReceiptName(""); }}
-                      >
-                        <X className="w-3 h-3" />
-                      </Button>
-                    </div>
-                  ) : (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="mt-1.5 w-full text-xs"
-                      disabled={uploading}
-                      onClick={() => fileInputRef.current?.click()}
-                    >
-                      {uploading
-                        ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Uploading...</>
-                        : <><Paperclip className="w-3.5 h-3.5 mr-1.5" />Attach Check Image</>}
-                    </Button>
+                  {receiptUrl ? attachedPreview("Image attached") : (
+                    <AttachImageButtons
+                      className="mt-1.5"
+                      busy={uploading}
+                      onFiles={handleFiles}
+                      takePhotoLabel="Take Photo"
+                      chooseFileLabel="Choose File"
+                    />
                   )}
-                  <p className="text-xs text-muted-foreground mt-1">Optional — photo or scan of the PNI check.</p>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Optional — photo or scan of the PNI check. Take Photo opens the camera on a phone.
+                  </p>
                 </div>
               )}
             </>
@@ -342,49 +363,20 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
           {isPurchase && !isEdit && (
             <div>
               <Label>Receipt *</Label>
-              {receiptUrl ? (
-                <div className="flex items-center gap-2 p-2 mt-1.5 bg-muted/40 rounded-md border text-xs">
-                  <FileText className="w-4 h-4 text-muted-foreground" />
-                  <span className="flex-1 truncate">{receiptName || "Receipt attached"}</span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="h-6 w-6"
-                    onClick={() => { setReceiptUrl(""); setReceiptName(""); }}
-                  >
-                    <X className="w-3 h-3" />
-                  </Button>
-                </div>
-              ) : (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="mt-1.5 w-full text-xs"
-                  disabled={uploading}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  {uploading
-                    ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Uploading...</>
-                    : <><Paperclip className="w-3.5 h-3.5 mr-1.5" />Attach Receipt</>}
-                </Button>
+              {receiptUrl ? attachedPreview("Receipt attached") : (
+                <AttachImageButtons
+                  className="mt-1.5"
+                  busy={uploading}
+                  onFiles={handleFiles}
+                  takePhotoLabel="Take Photo"
+                  chooseFileLabel="Choose File"
+                />
               )}
               {!receiptUrl && (
                 <p className="text-xs text-amber-600 mt-1">A receipt is required to record a purchase.</p>
               )}
             </div>
           )}
-
-          {/* Shared hidden file input — used by both the deposit check image
-              and the purchase receipt upload buttons. */}
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*,.pdf"
-            className="hidden"
-            onChange={handleReceipt}
-          />
 
           {/* Notes */}
           <div>

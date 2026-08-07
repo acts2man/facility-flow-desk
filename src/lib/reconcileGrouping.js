@@ -107,6 +107,53 @@ export function groupReconcileCandidates(candidates) {
 }
 
 /**
+ * Is this pni_transaction row something reconcile_deposit_to_payments will
+ * actually accept? Mirrors the RPC's per-row guards exactly, so the picker never
+ * offers a row that would come back as a server-side rejection:
+ *
+ *   bank_transaction_id is null   — not already linked to another deposit
+ *   written_off_at      is null
+ *   voided_at           is null
+ *   deleted_at          is null
+ *   txn_type = 'deposit'          — a PURCHASE is money OUT; it can never be the
+ *                                   thing a bank credit is made of
+ */
+export function isLivePniDeposit(row) {
+  if (!row) return false;
+  return (
+    row.txn_type === "deposit" &&
+    !row.bank_transaction_id &&
+    !row.written_off_at &&
+    !row.voided_at &&
+    !row.deleted_at
+  );
+}
+
+/**
+ * LLC scope for a PNI candidate, matching the scope the payment candidates
+ * already use (deposit.llc_id, cleared by the "All LLCs" toggle).
+ *
+ * pni_transaction.llc_id is the same `LLC-NNNN` text code as
+ * bank_transaction.llc_id — but it is NULLABLE and, on the live data, mostly
+ * null: rows written by the Add PNI Deposit dialog and by the deposit-match
+ * posting path store no LLC at all. A strict equality filter would therefore
+ * hide the overwhelming majority of real candidates and leave the picker empty.
+ *
+ * So the rule is: a row belonging to a DIFFERENT LLC is excluded; a row with no
+ * LLC is unattributed, not foreign, and stays visible (badged "no LLC" in the
+ * picker) because there is no evidence on which to exclude it. Turning on
+ * "All LLCs" drops the scope entirely, exactly as it does for payments.
+ *
+ * @param {object} row          Raw pni_transaction row.
+ * @param {string|undefined} scopedLlcId  undefined => no scoping (All LLCs).
+ */
+export function pniMatchesLlcScope(row, scopedLlcId) {
+  if (!scopedLlcId) return true;
+  const rowLlc = row?.llc_id || null;
+  return rowLlc === null || rowLlc === scopedLlcId;
+}
+
+/**
  * Build selectable cards straight from the two raw candidate lists.
  *
  * @param {object} args
@@ -135,6 +182,38 @@ export function sumSelectedCards(cards, selectedKeys) {
     if (set.has(card.key)) sum += card.total;
   }
   return round2(sum);
+}
+
+/**
+ * Split the selected total into its invoice-payment and PNI halves.
+ *
+ * The two are NOT the same kind of money: an invoice payment is revenue against
+ * an AR invoice, while a PNI deposit is a resident reimbursing personal-needs
+ * purchases — it creates no allocation and never reaches the P&L. A reconcile
+ * that is entirely PNI must therefore not look like an ordinary invoice
+ * reconcile, so the running-total strip breaks both out.
+ *
+ * @param {Array} cards
+ * @param {Set<string>|Array<string>} selectedKeys
+ * @returns {{ payments: number, pni: number, total: number,
+ *             paymentRows: number, pniRows: number }}
+ */
+export function sumSelectedByKind(cards, selectedKeys) {
+  const set = selectedKeys instanceof Set ? selectedKeys : new Set(selectedKeys || []);
+  let payments = 0;
+  let pni = 0;
+  let paymentRows = 0;
+  let pniRows = 0;
+  for (const card of cards || []) {
+    if (!set.has(card.key)) continue;
+    for (const m of card.members || []) {
+      if (m.kind === "payment") { payments += m.amount; paymentRows += 1; }
+      else { pni += m.amount; pniRows += 1; }
+    }
+  }
+  payments = round2(payments);
+  pni = round2(pni);
+  return { payments, pni, total: round2(payments + pni), paymentRows, pniRows };
 }
 
 /**

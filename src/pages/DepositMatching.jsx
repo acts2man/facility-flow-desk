@@ -24,8 +24,11 @@ import { llcDisplayName } from "@/lib/llcDisplayNames";
 import {
   buildReconcileCards,
   sumSelectedCards,
+  sumSelectedByKind,
   collectSelectedIds,
   isExactSum,
+  isLivePniDeposit,
+  pniMatchesLlcScope,
 } from "@/lib/reconcileGrouping";
 
 function fmt(n) {
@@ -385,16 +388,28 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
     enabled: !!deposit,
   });
 
-  // Live PNI deposits are the other half. PNI rows have no reliable llc_id, so
-  // they are NOT LLC-scoped — the shared check_group_id is what ties a PNI row to
-  // its sibling payment rows on the same physical check. Liveness = not written
-  // off AND not removed: written_off_at / voided_at / deleted_at all NULL, so a
-  // voided or soft-deleted deposit is never offered as a reconciliation
-  // candidate (matching the PNI ledger/statement exclusion). Nulls -> `.is(col, null)`.
+  // Live PNI deposits are the other half, and they obey the SAME LLC scope +
+  // All-LLCs toggle the payments above do. pni_transaction.llc_id is the same
+  // `LLC-NNNN` text code as bank_transaction.llc_id, but it is nullable and
+  // mostly null in practice, so the scope is applied client-side by
+  // pniMatchesLlcScope (different LLC = excluded, no LLC = unattributed and kept,
+  // badged in the row). Filtering llc_id server-side here would drop every
+  // unattributed row and empty the picker.
+  //
+  // The server-side guards mirror the RPC's per-row rejections so the dialog can
+  // never offer a row that fails on submit: not already linked, not written off,
+  // not voided, not soft-deleted, and txn_type = 'deposit' (a PURCHASE is money
+  // OUT and can never be part of a bank credit). Nulls -> `.is(col, null)`.
   const { data: pniRows = [], isLoading: loadingPni } = useQuery({
     queryKey: ["reconcile-pni-candidates", deposit?.id],
     queryFn: () => base44.entities.PniTransaction.filter(
-      { bank_transaction_id: null, written_off_at: null, voided_at: null, deleted_at: null },
+      {
+        bank_transaction_id: null,
+        written_off_at: null,
+        voided_at: null,
+        deleted_at: null,
+        txn_type: "deposit",
+      },
       "-transaction_date",
       1000,
     ),
@@ -418,14 +433,17 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
   // Assemble both candidate lists into selectable CARDS: rows sharing a
   // check_group_id collapse into one group card totalling every member (payments
   // + PNI); ungrouped rows render individually. Defensive re-filter mirrors the
-  // query guards (payment not soft-deleted and not cash-not-deposited; PNI not
-  // written off). `!p.cash_not_deposited` also catches any legacy NULL rows the
-  // equality filter would miss.
+  // query guards (payment not soft-deleted and not cash-not-deposited; PNI live
+  // and a deposit per isLivePniDeposit). `!p.cash_not_deposited` also catches any
+  // legacy NULL rows the equality filter would miss. The PNI LLC scope is applied
+  // HERE rather than in the query — see pniMatchesLlcScope.
   const cards = useMemo(() => {
     const visiblePayments = (payments || []).filter(p => !p.is_soft_deleted && !p.cash_not_deposited);
-    const livePni = (pniRows || []).filter(t => !t.written_off_at);
+    const livePni = (pniRows || []).filter(
+      t => isLivePniDeposit(t) && pniMatchesLlcScope(t, scopedLlcId),
+    );
     return buildReconcileCards({ payments: visiblePayments, pniTransactions: livePni });
-  }, [payments, pniRows]);
+  }, [payments, pniRows, scopedLlcId]);
 
   // Newest member date on a card — payments carry payment_date, PNI transaction_date.
   const memberDate = (m) => (m.kind === "payment" ? m.row.payment_date : m.row.transaction_date) || "";
@@ -457,10 +475,12 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
   // Running total counts EVERY selected card (over the full, unfiltered set) so
   // the search box hiding a card never drops it from the sum.
   const selectedTotal = useMemo(() => sumSelectedCards(cards, selectedKeys), [cards, selectedKeys]);
-  const selectedRowCount = useMemo(() => {
-    const { paymentIds, pniIds } = collectSelectedIds(cards, selectedKeys);
-    return paymentIds.length + pniIds.length;
-  }, [cards, selectedKeys]);
+  // Invoice-payment vs PNI split of that total. PNI money is a reimbursement of
+  // resident purchases, NOT revenue — it creates no allocation and never reaches
+  // the P&L — so it is broken out rather than folded into one anonymous number.
+  const selectedSplit = useMemo(() => sumSelectedByKind(cards, selectedKeys), [cards, selectedKeys]);
+  const selectedRowCount = selectedSplit.paymentRows + selectedSplit.pniRows;
+  const isMixed = selectedSplit.paymentRows > 0 && selectedSplit.pniRows > 0;
 
   // Positive difference => still SHORT; negative => OVER. Match within a penny.
   const difference = depAmount - selectedTotal;
@@ -510,9 +530,12 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
         ?? ((data?.payments_linked ?? 0) + (data?.pni_linked ?? 0))
         ?? selectedRowCount;
       const amount = typeof data?.total === "number" ? data.total : selectedTotal;
+      const pniTotal = typeof data?.pni_total === "number" ? data.pni_total : selectedSplit.pni;
       toast({
         title: "Deposit reconciled",
-        description: `${linked} row${linked === 1 ? "" : "s"} linked — ${fmt(amount)}. No new payment created.`,
+        description:
+          `${linked} row${linked === 1 ? "" : "s"} linked — ${fmt(amount)}. No new payment created.` +
+          (pniTotal > 0 ? ` Includes ${fmt(pniTotal)} PNI reimbursement (no allocation, not income).` : ""),
       });
       onSuccess();
     },
@@ -567,14 +590,23 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-sm font-medium truncate">{residentName(t.resident_id)}</span>
-          <Badge className="bg-violet-100 text-violet-700 text-[10px] shrink-0">PNI</Badge>
+          <Badge className="bg-violet-100 text-violet-700 text-[10px] shrink-0">PNI reimbursement</Badge>
         </div>
-        <span className="text-sm font-semibold shrink-0 text-foreground">{fmt(t.amount)}</span>
+        <span className="text-sm font-semibold shrink-0 text-violet-700">{fmt(t.amount)}</span>
       </div>
       <div className="flex items-center gap-2 mt-1 flex-wrap text-xs text-muted-foreground">
         <span>{t.transaction_date ? format(parseISO(t.transaction_date), "MMM d, yyyy") : "—"}</span>
         {(t.reference_number || t.source_name) && <span>· {t.reference_number || t.source_name}</span>}
         {t.payment_method && <span>· {t.payment_method}</span>}
+        {t.llc_id
+          ? <span>· {llcLabel(t.llc_id)}</span>
+          : (
+            // Kept in scope because it can't be attributed, not because it
+            // belongs here — say so rather than implying it's this deposit's LLC.
+            <Badge className="bg-slate-100 text-slate-600 text-[10px]" title="This PNI row has no LLC recorded, so it can't be scoped out. Confirm the resident before linking.">
+              no LLC
+            </Badge>
+          )}
       </div>
     </div>
   );
@@ -650,14 +682,20 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
   // A single (ungrouped) card: a lone payment or a lone PNI row, click-to-select.
   const renderSingleCard = (card) => {
     const checked = selectedKeys.has(card.key);
+    const isPni = card.kind === "pni";
     return (
       <label
         key={card.key}
         className={`flex items-start gap-3 border rounded-md p-3 cursor-pointer transition-colors ${
-          checked ? "border-emerald-500 bg-emerald-50/60 ring-1 ring-emerald-500" : "hover:bg-muted/40"
+          checked
+            ? "border-emerald-500 bg-emerald-50/60 ring-1 ring-emerald-500"
+            : isPni ? "border-l-4 border-l-violet-400 hover:bg-violet-50/40" : "hover:bg-muted/40"
         }`}
       >
         <input type="checkbox" className="mt-1 shrink-0" checked={checked} onChange={() => toggle(card.key)} />
+        {/* Same wallet marker the expanded group members carry, so a lone PNI row
+            reads as PNI at a glance and not as another invoice payment. */}
+        {isPni && <Wallet className="w-3.5 h-3.5 text-violet-600 mt-0.5 shrink-0" />}
         {memberBody(card.member)}
       </label>
     );
@@ -740,8 +778,29 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
             isMatch ? "border-emerald-500 bg-emerald-50" : "bg-muted/30"
           }`}>
             <span className="text-muted-foreground">
-              Selected: <strong className="text-foreground">{fmt(selectedTotal)}</strong> of{" "}
-              <strong className="text-foreground">{fmt(depAmount)}</strong>
+              {/* Composition first: "Invoices $1,402.61 + PNI $41.46 = $1,444.07"
+                  when the selection mixes the two, so a PNI reconcile can never
+                  be mistaken for an ordinary invoice reconcile. */}
+              {isMixed ? (
+                <>
+                  Invoices <strong className="text-foreground">{fmt(selectedSplit.payments)}</strong>
+                  {" + "}
+                  <span className="text-violet-700 font-semibold">PNI {fmt(selectedSplit.pni)}</span>
+                  {" = "}
+                  <strong className="text-foreground">{fmt(selectedTotal)}</strong>
+                </>
+              ) : selectedSplit.pniRows > 0 ? (
+                <>
+                  <span className="text-violet-700 font-semibold">PNI {fmt(selectedSplit.pni)}</span>
+                  {" of "}
+                  <strong className="text-foreground">{fmt(depAmount)}</strong>
+                </>
+              ) : (
+                <>
+                  Selected: <strong className="text-foreground">{fmt(selectedTotal)}</strong> of{" "}
+                  <strong className="text-foreground">{fmt(depAmount)}</strong>
+                </>
+              )}
               {selectedRowCount > 0 && (
                 <span className="text-muted-foreground"> · {selectedRowCount} row{selectedRowCount === 1 ? "" : "s"}</span>
               )}
@@ -758,6 +817,20 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
               <span className="text-red-700 font-medium">Over by {fmt(difference)}</span>
             )}
           </div>
+
+          {/* Say out loud what the PNI half of the money IS — a reimbursement of
+              resident purchases, not revenue. No allocation is written, so it
+              never lands on the P&L. */}
+          {selectedSplit.pniRows > 0 && (
+            <p className="flex items-start gap-1.5 text-xs text-violet-700 bg-violet-50 border border-violet-200 rounded px-3 py-2">
+              <Wallet className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+              <span>
+                {fmt(selectedSplit.pni)} of this deposit is a <strong>PNI reimbursement</strong>{" "}
+                ({selectedSplit.pniRows} row{selectedSplit.pniRows === 1 ? "" : "s"}) — resident personal-needs
+                money paid back, not income. It posts no allocation and never reaches the P&amp;L.
+              </span>
+            </p>
+          )}
 
           {/* Inline error — dialog stays open on an RPC rejection / transport error. */}
           {inlineError && (
