@@ -37,6 +37,10 @@ import {
   masterCareXLSXFilename,
   paymentBadge,
   paymentSummaryLine,
+  remitBadge,
+  remitSummaryLine,
+  remitConfLabel,
+  projectionSummaryLine,
 } from "@/lib/mastercareExportModel";
 
 const MASTERCARE_DEFAULT_RECIPIENT = "billing@mastercareplan.com";
@@ -171,6 +175,59 @@ function PaymentStatusRow({ inv, external, colSpan = 9 }) {
         )}
       </TableCell>
     </TableRow>
+  );
+}
+
+// MasterCare remittance sub-row. Rendered UNDER an invoice row (both internal +
+// external views) in ADDITION to the status pill and any payment row, and only
+// when MasterCare actually reported a remittance for that invoice. Presentation
+// only — the invoice stays in its group and in that group's subtotal. `inv`
+// accepts the raw RPC row OR the masked model invoice (identical field names).
+function RemittanceStatusRow({ inv, colSpan = 9 }) {
+  const badge = remitBadge(inv);
+  if (!badge) return null;
+  const summary = remitSummaryLine(inv);
+  const conf = remitConfLabel(inv);
+  return (
+    <TableRow className="border-0 hover:bg-transparent">
+      <TableCell colSpan={colSpan} className="py-1.5">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <Badge variant="outline" className={badge.className}>{badge.label}</Badge>
+          {summary && <span className="text-muted-foreground">{summary}</span>}
+          {conf && <span className="text-muted-foreground/60">{conf}</span>}
+        </div>
+      </TableCell>
+    </TableRow>
+  );
+}
+
+// "If all reported MasterCare payments land" block — sits directly under the KPI
+// strip. Purely derived from the returned rows; the KPI numbers above are the
+// real figures and are never adjusted by this.
+function RemittanceProjection({ model }) {
+  const r = model?.remittance;
+  if (!r?.hasAny) return null;
+  return (
+    <Card className="border-blue-200 bg-blue-50/60">
+      <CardContent className="p-4 flex flex-wrap items-center justify-between gap-x-8 gap-y-3">
+        <div>
+          <p className="text-xs text-blue-900/70">If all reported MasterCare payments land:</p>
+          <p className="text-base font-semibold text-blue-900 mt-0.5">
+            {projectionSummaryLine(model)}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-8 gap-y-2 text-sm">
+          <span className="text-muted-foreground">
+            MasterCare Processed (in route){" "}
+            <span className="font-semibold text-blue-800">{formatCurrency(r.processedBalance)}</span>
+          </span>
+          <span className="text-muted-foreground">
+            MasterCare Scheduled{" "}
+            <span className="font-semibold text-amber-700">{formatCurrency(r.scheduledBalance)}</span>
+          </span>
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 
@@ -461,6 +518,15 @@ export default function MastercareOutstandingReport() {
     const collectedRow = latestDispatch?.collected_this_week != null
       ? `<li>Collected this week: <b>${formatCurrency(collectedThisWeek)}</b></li>`
       : "";
+    // "If all reported payments land" figures — mirrors the on-screen block and
+    // the PDF/Excel summary so the email tells the same story.
+    const remit = exportModel.remittance;
+    const remitRows = remit?.hasAny
+      ? `<li>If all reported payments land — Owing: <b>${formatCurrency(remit.projectedOwing)}</b> · ` +
+        `Past Due: <b>${formatCurrency(remit.projectedPastDue)}</b></li>` +
+        `<li>MasterCare Processed (in route): <b>${formatCurrency(remit.processedBalance)}</b></li>` +
+        `<li>MasterCare Scheduled: <b>${formatCurrency(remit.scheduledBalance)}</b></li>`
+      : "";
     return (
       `<p>Hello,</p>` +
       `<p>Attached is the MasterCare Outstanding Report (PDF + Excel).</p>` +
@@ -468,6 +534,7 @@ export default function MastercareOutstandingReport() {
       `<li>Report date: <b>${formatDateOnly(exportModel.reportDate)}</b></li>` +
       `<li>Total Owing: <b>${formatCurrency(totalOwing)}</b></li>` +
       `<li>Total Past Due: <b>${formatCurrency(totalPastDue)}</b></li>` +
+      remitRows +
       `<li>YTD Billed: <b>${formatCurrency(exportModel.ytd.billed)}</b></li>` +
       `<li>YTD Collected: <b>${formatCurrency(exportModel.ytd.collected)}</b></li>` +
       `<li>YTD Net: <b>${formatCurrency(exportModel.ytd.net)}</b></li>` +
@@ -574,6 +641,7 @@ export default function MastercareOutstandingReport() {
                   <TableCell><StatusPill label={s.label} /></TableCell>
                 </TableRow>
                 <PaymentStatusRow inv={r} external={false} />
+                <RemittanceStatusRow inv={r} />
               </React.Fragment>
             );
           })}
@@ -714,6 +782,9 @@ export default function MastercareOutstandingReport() {
         ))}
       </div>
 
+      {/* "If all reported MasterCare payments land" projection (KPIs above are unchanged) */}
+      <RemittanceProjection model={exportModel} />
+
       {/* Detail */}
       <Card>
         <CardHeader>
@@ -787,6 +858,7 @@ export default function MastercareOutstandingReport() {
                                         <TableCell><StatusPill label={inv.status} /></TableCell>
                                       </TableRow>
                                       <PaymentStatusRow inv={inv} external />
+                                      <RemittanceStatusRow inv={inv} />
                                     </React.Fragment>
                                   );
                                 })}

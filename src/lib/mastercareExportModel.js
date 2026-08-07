@@ -127,6 +127,92 @@ export function paymentSummaryLine(inv) {
   return `${formatCurrency(paid)} received (${count} ${plural}${lastPart}) · ${formatCurrency(num(inv.balance))} remaining`;
 }
 
+// ── Per-invoice MasterCare remittance status (display-only) ──────────────────
+// The RPC returns five remittance fields per invoice row (remit_state,
+// remit_status, remit_process_date, remit_amount, remit_conf). These helpers are
+// the single source of truth for how those fields render on screen AND in every
+// export. Purely presentational: the invoice stays in its home/resident group
+// and stays counted in that group's subtotal.
+//
+//   remit_state = null                   -> no remittance reported (no badge)
+//   remit_state = 'scheduled'            -> MasterCare has scheduled a payment
+//   remit_state = 'processed'            -> processed/in route to us
+//   remit_state = 'processed_not_received' -> processed >30d ago, never landed
+
+// Badge descriptor for the on-screen row, or null when no remittance was
+// reported. Amber = scheduled, blue = processed/in route, red = not received.
+export function remitBadge(inv) {
+  switch (String(inv?.remit_state || "")) {
+    case "scheduled":
+      return { label: "MC SCHEDULED", className: "bg-amber-100 text-amber-800 border-amber-200" };
+    case "processed":
+      return { label: "MC PROCESSED", className: "bg-blue-100 text-blue-800 border-blue-200" };
+    case "processed_not_received":
+      return { label: "MC PROCESSED — NOT RECEIVED", className: "bg-red-100 text-red-800 border-red-200" };
+    default:
+      return null;
+  }
+}
+
+// Human label for the remittance state — used in the CSV/Excel "Remittance
+// Status" column. "" when no remittance was reported.
+export function remitStatusLabel(state) {
+  switch (String(state || "")) {
+    case "scheduled": return "Scheduled";
+    case "processed": return "Processed (in route)";
+    case "processed_not_received": return "Processed — Not Received";
+    default: return "";
+  }
+}
+
+// Subline shown next to the remittance badge. Each part is omitted individually
+// when the RPC returned a null for it, so a partially-populated remittance still
+// renders a sensible sentence instead of "$0.00" / "01/01/1970".
+export function remitSummaryLine(inv) {
+  const state = String(inv?.remit_state || "");
+  if (!state) return "";
+  const amt = inv?.remit_amount == null ? "" : formatCurrency(num(inv.remit_amount));
+  const date = fmtMDY(inv?.remit_process_date);
+
+  if (state === "scheduled") {
+    const tail = [amt, date ? `(${date})` : ""].filter(Boolean).join(" ");
+    return tail ? `MasterCare scheduled payment — ${tail}` : "MasterCare scheduled payment";
+  }
+  if (state === "processed") {
+    const parts = [amt, date ? `on ${date}` : ""].filter(Boolean).join(" ");
+    return parts
+      ? `MasterCare processed payment — ${parts} — in route`
+      : "MasterCare processed payment — in route";
+  }
+  if (state === "processed_not_received") {
+    return date
+      ? `MasterCare marked processed ${date} but not received after 30 days`
+      : "MasterCare marked processed but not received after 30 days";
+  }
+  return "";
+}
+
+// MasterCare confirmation number, rendered muted next to the subline. "" when
+// there is none.
+export function remitConfLabel(inv) {
+  const conf = String(inv?.remit_conf || "").trim();
+  return conf ? `conf# ${conf}` : "";
+}
+
+// Single-string subline (summary + confirmation number) for the flat exports
+// (PDF sub-row, CSV/Excel-adjacent text). "" when no remittance was reported.
+export function remitFullLine(inv) {
+  return [remitSummaryLine(inv), remitConfLabel(inv)].filter(Boolean).join(" · ");
+}
+
+// The "if all reported payments land" headline shared by the screen, the PDF
+// summary block and the email body.
+export function projectionSummaryLine(model) {
+  const r = model?.remittance;
+  if (!r) return "";
+  return `If all reported payments land — Owing: ${formatCurrency(r.projectedOwing)} · Past Due: ${formatCurrency(r.projectedPastDue)}`;
+}
+
 /**
  * Build the masked MasterCare export model. Grouped by HOME (facility_id),
  * then resident, then invoices in incoming (chronological) order.
@@ -143,6 +229,13 @@ export function buildMasterCareExportModel(rows = [], ytd = null, monthly = [], 
 
   let totalOwing = 0;
   let totalPastDue = 0;
+
+  // Remittance roll-up (display-only projection — never changes the real totals).
+  let remitProcessedBalance = 0;
+  let remitScheduledBalance = 0;
+  let remitNotReceivedBalance = 0;
+  let remitPastDueCovered = 0;   // past-due balance covered by processed OR scheduled
+  let remitReportedCount = 0;
 
   for (const r of rows) {
     const bedLease = !!r.is_bed_lease;
@@ -206,6 +299,12 @@ export function buildMasterCareExportModel(rows = [], ytd = null, monthly = [], 
       payment_count: num(r.payment_count),
       last_payment_date: r.last_payment_date || null,
       payment_detail: r.payment_detail || "",
+      // MasterCare remittance fields (display-only; masking-safe).
+      remit_state: r.remit_state || null,
+      remit_status: r.remit_status || null,
+      remit_process_date: r.remit_process_date || null,
+      remit_amount: r.remit_amount == null ? null : num(r.remit_amount),
+      remit_conf: r.remit_conf || null,
     };
     res.invoices.push(invoice);
 
@@ -216,6 +315,18 @@ export function buildMasterCareExportModel(rows = [], ytd = null, monthly = [], 
       res.pastDue += bal;
       home.pastDue += bal;
       totalPastDue += bal;
+    }
+
+    // Remittance roll-up. The invoice stays in its group and its subtotal above;
+    // this only feeds the separate "if all reported payments land" projection.
+    const state = String(r.remit_state || "");
+    if (state) remitReportedCount += 1;
+    if (state === "processed") remitProcessedBalance += bal;
+    else if (state === "scheduled") remitScheduledBalance += bal;
+    else if (state === "processed_not_received") remitNotReceivedBalance += bal;
+    // 'processed_not_received' is deliberately NOT projected as landing.
+    if (r.is_past_due && (state === "processed" || state === "scheduled")) {
+      remitPastDueCovered += bal;
     }
   }
 
@@ -252,6 +363,18 @@ export function buildMasterCareExportModel(rows = [], ytd = null, monthly = [], 
     homes,
     totalOwing,
     totalPastDue,
+    // Display-only remittance projection. The KPI figures above (totalOwing /
+    // totalPastDue) are untouched — this is the "if everything MasterCare
+    // reported actually lands" view of the same rows.
+    remittance: {
+      processedBalance: remitProcessedBalance,
+      scheduledBalance: remitScheduledBalance,
+      notReceivedBalance: remitNotReceivedBalance,
+      reportedCount: remitReportedCount,
+      hasAny: remitReportedCount > 0,
+      projectedOwing: totalOwing - remitProcessedBalance - remitScheduledBalance,
+      projectedPastDue: totalPastDue - remitPastDueCovered,
+    },
     ytd: {
       billed: num(ytd?.ytd_billed_total),
       collected: num(ytd?.ytd_collected_total),
@@ -270,6 +393,8 @@ const CSV_HEADERS = [
   "Total", "Paid", "Balance", "Due Date", "Days Past Due", "Status",
   "Payment Status", "Amount Received", "Payments Applied", "Last Payment Date",
   "Payment Detail", "Balance Remaining",
+  "Remittance Status", "Remittance Amount", "Remittance Date", "Confirmation #",
+  "Remittance Note",
 ];
 
 function csvRows(model) {
@@ -295,6 +420,11 @@ function csvRows(model) {
           inv.last_payment_date ? safeFormat(inv.last_payment_date) : "",
           inv.payment_detail,
           inv.balance.toFixed(2),
+          remitStatusLabel(inv.remit_state),
+          inv.remit_amount == null ? "" : num(inv.remit_amount).toFixed(2),
+          inv.remit_process_date ? safeFormat(inv.remit_process_date) : "",
+          inv.remit_conf || "",
+          remitSummaryLine(inv),
         ]);
       }
     }
@@ -323,6 +453,18 @@ export function buildMasterCareWorkbook(model) {
     [],
     ["Grand Total Owing", model.totalOwing],
     ["Grand Total Past Due", model.totalPastDue],
+    // "If all reported MasterCare payments land" projection — display only; the
+    // grand totals above are the real figures and are unchanged.
+    ...(model.remittance?.hasAny
+      ? [
+          [],
+          ["If all reported MasterCare payments land:"],
+          ["Projected Owing", model.remittance.projectedOwing],
+          ["Projected Past Due", model.remittance.projectedPastDue],
+          ["MasterCare Processed (in route)", model.remittance.processedBalance],
+          ["MasterCare Scheduled", model.remittance.scheduledBalance],
+        ]
+      : []),
     [],
     ["YTD Billed", model.ytd.billed],
     ["YTD Collected", model.ytd.collected],
@@ -343,6 +485,8 @@ export function buildMasterCareWorkbook(model) {
     "Total", "Paid", "Balance", "Due Date", "Days Past Due", "Status",
     "Payment Status", "Amount Received", "Payments Applied", "Last Payment Date",
     "Payment Detail", "Balance Remaining",
+    "Remittance Status", "Remittance Amount", "Remittance Date", "Confirmation #",
+    "Remittance Note",
   ];
   const aoa = [header];
   const boldRowIdx = [];
@@ -375,6 +519,11 @@ export function buildMasterCareWorkbook(model) {
           inv.last_payment_date ? safeFormat(inv.last_payment_date) : "",
           inv.payment_detail,
           inv.balance,
+          remitStatusLabel(inv.remit_state),
+          inv.remit_amount == null ? "" : num(inv.remit_amount),
+          inv.remit_process_date ? safeFormat(inv.remit_process_date) : "",
+          inv.remit_conf || "",
+          remitSummaryLine(inv),
         ]);
       }
     }
@@ -390,6 +539,7 @@ export function buildMasterCareWorkbook(model) {
     { wch: 26 }, { wch: 22 }, { wch: 18 }, { wch: 12 }, { wch: 30 },
     { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 16 }, { wch: 12 },
     { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 42 }, { wch: 16 },
+    { wch: 24 }, { wch: 16 }, { wch: 16 }, { wch: 18 }, { wch: 56 },
   ];
 
   const range = XLSX.utils.decode_range(ws["!ref"]);
@@ -429,6 +579,14 @@ export function masterCareXLSXBase64(model) {
 // ── PDF — header, KPI line, per-home sections, grand total, monthly table ───
 const PAST_DUE_FILL = [255, 241, 240]; // matches the on-screen / xlsx tint
 
+// Remittance sub-line colors — mirror the on-screen badge palette
+// (amber = scheduled, blue = processed/in route, red = processed-not-received).
+const REMIT_PDF_STYLE = {
+  scheduled: { text: [146, 64, 14], fill: [255, 251, 235] },
+  processed: { text: [30, 64, 175], fill: [239, 246, 255] },
+  processed_not_received: { text: [153, 27, 27], fill: [254, 242, 242] },
+};
+
 // Builds the jsPDF document (shared by the download path and the email/base64
 // path) so the masked content is identical no matter how the file is delivered.
 export function buildMasterCarePDFDoc(model) {
@@ -453,6 +611,20 @@ export function buildMasterCarePDFDoc(model) {
     14,
     y + 10
   );
+  // "If all reported payments land" projection block — sits directly under the
+  // KPI line and never alters the real Total Owing / Past Due figures above.
+  if (model.remittance?.hasAny) {
+    doc.setTextColor(30, 64, 175);
+    doc.text(projectionSummaryLine(model), 14, y + 15);
+    doc.setTextColor(90);
+    doc.text(
+      `MasterCare Processed (in route): ${formatCurrency(model.remittance.processedBalance)}    ` +
+        `MasterCare Scheduled: ${formatCurrency(model.remittance.scheduledBalance)}`,
+      14,
+      y + 20
+    );
+    y += 10;
+  }
   doc.setTextColor(0);
   y += 16;
 
@@ -495,6 +667,24 @@ export function buildMasterCarePDFDoc(model) {
                 fontSize: 6.5,
                 textColor: [120, 80, 0],
                 fillColor: [255, 249, 235],
+              },
+            },
+          ]);
+        }
+        // MasterCare remittance sub-line — what MasterCare itself reported for
+        // this invoice (scheduled / processed-in-route / processed-not-received).
+        const remit = remitBadge(inv);
+        if (remit) {
+          const style = REMIT_PDF_STYLE[inv.remit_state] || REMIT_PDF_STYLE.scheduled;
+          body.push([
+            {
+              content: `${remit.label}: ${remitFullLine(inv)}`,
+              colSpan: 10,
+              styles: {
+                fontStyle: "italic",
+                fontSize: 6.5,
+                textColor: style.text,
+                fillColor: style.fill,
               },
             },
           ]);
