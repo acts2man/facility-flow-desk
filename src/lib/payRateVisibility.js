@@ -78,6 +78,11 @@ export const PAY_RATE_STRIP_COLUMNS = {
     "pay_one_time_date",
     "payment_method",
     "payout_llc_override",
+    // Worker classification (1099 vs owner_draw). Not a wage figure, but it sits
+    // with payment_method and payout_llc_override — payroll attributes that are
+    // not amounts yet still belong to the pay-rate tier. Nothing outside the
+    // page-gated payout summary reads it, so stripping it costs nothing.
+    "default_payout_type",
   ],
   staff_role_assignment: [
     "pay_rate",
