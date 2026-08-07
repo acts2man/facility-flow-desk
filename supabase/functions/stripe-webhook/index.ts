@@ -19,10 +19,21 @@
  * param proves nothing and is rejected (400).
  *
  * ── WHAT WE ACT ON (ACH-safe) ────────────────────────────────────────────────
- * ONLY true settlement events create a payment:
+ * EXACTLY ONE event type creates a payment:
  *   • payment_intent.succeeded   (card + settled ACH)
- *   • charge.succeeded (paid)    (belt-and-suspenders; deduped by PI id)
- * We deliberately do NOT act on checkout.session.completed: for ACH
+ *
+ * `charge.succeeded` is DELIBERATELY IGNORED (it falls through to the
+ * unhandled_type 200 no-op). It used to be handled as a belt-and-suspenders
+ * second lane, but one card payment fires BOTH events ~50ms apart as two
+ * DISTINCT event ids — so the event-id claim table below cannot dedupe them, and
+ * the two invocations raced each other's read-then-write duplicate check and
+ * double-posted. That is not hypothetical: the $1.00 LLC-0013 card test on
+ * 2026-07-22 wrote two payment rows 3ms apart for PI
+ * pi_3Tw4XxBlX6g81zOf1RyeOb4r. Acting on the PaymentIntent alone removes the
+ * race at the source, and makes the handler's behaviour identical whether a
+ * given standalone account is subscribed to one event type or both.
+ *
+ * We also deliberately do NOT act on checkout.session.completed: for ACH
  * (us_bank_account) the money is only "processing" at that point, not settled. A
  * bounced/failed ACH therefore never produces a payment.
  *
@@ -31,12 +42,21 @@
  * through the SAME recomputeInvoiceBalance the frontend uses. Overpay leaves a
  * negative balance (credit); underpay leaves the invoice open.
  *
- * ── IDEMPOTENCY (two surfaces) ───────────────────────────────────────────────
+ * ── IDEMPOTENCY (three surfaces) ─────────────────────────────────────────────
  *   1. stripe_webhook_event.event_id (PK): a Stripe event is claimed once. A
  *      retry of an already-PROCESSED event is a 200 no-op.
- *   2. accounting_payment.transaction_id = payment_intent id: since both
- *      payment_intent.succeeded and charge.succeeded can fire for one payment,
- *      we also skip if a payment already exists for this PI.
+ *   2. accounting_payment.transaction_id = payment_intent id: an advisory
+ *      read-then-write check. It catches the ordinary sequential case cheaply,
+ *      but it is NOT a guarantee — two concurrent invocations can both read
+ *      "no payment" and both proceed to insert.
+ *   3. THE GUARANTEE — the partial unique index
+ *      ux_accounting_payment_transaction_id_active on
+ *      accounting_payment(transaction_id) WHERE transaction_id IS NOT NULL AND
+ *      COALESCE(is_soft_deleted,false) = false (see
+ *      supabase/migrations/20260807000300_accounting_payment_transaction_id_unique.sql).
+ *      The loser of any race gets Postgres error 23505, which this function
+ *      catches and treats as "already recorded" → 200, not 500. Dedup therefore
+ *      holds at the storage layer even if surface 2 is raced past.
  *
  * ── GUARDS ───────────────────────────────────────────────────────────────────
  * Never touch a void / write_off / already-paid invoice.
@@ -71,9 +91,11 @@ import { recomputeInvoiceBalance } from "../_shared/recomputeInvoiceBalance.ts";
 // with a fresh timestamp, so this never rejects legitimate retries.
 const SIGNATURE_TOLERANCE_SECONDS = 300;
 
+// EXACTLY ONE settlement event type. Adding `charge.succeeded` back here
+// re-opens the double-post race documented in the header — one card payment
+// fires both, as two distinct event ids, ~50ms apart. Don't.
 const SETTLEMENT_EVENT_TYPES = new Set([
   "payment_intent.succeeded",
-  "charge.succeeded",
 ]);
 
 function json(body: Record<string, unknown>, status = 200): Response {
@@ -165,40 +187,58 @@ interface ExtractedSettlement {
   paymentLinkId: string | null;
 }
 
-function extractSettlement(eventType: string, obj: Record<string, any>): ExtractedSettlement {
+// The charge.succeeded branch that used to live here is GONE along with the
+// event itself — see SETTLEMENT_EVENT_TYPES. This now reads a PaymentIntent and
+// nothing else.
+function extractSettlement(obj: Record<string, any>): ExtractedSettlement {
   const metadata = (obj?.metadata ?? {}) as Record<string, string>;
   const metadataInvoiceId = metadata?.invoice_id || null;
-  // payment_link may appear on a session-shaped object; PI/charge usually lack it
-  // (handled by the API fallback below).
+  // payment_link may appear on a session-shaped object; the PI usually lacks it
+  // (handled by the API fallback in resolveInvoice).
   const paymentLinkId = typeof obj?.payment_link === "string" ? obj.payment_link : null;
 
-  if (eventType === "payment_intent.succeeded") {
-    const charge = obj?.charges?.data?.[0] ?? null;
-    const pmType = charge?.payment_method_details?.type
-      ?? (Array.isArray(obj?.payment_method_types) && obj.payment_method_types.includes("us_bank_account")
-        ? "us_bank_account"
-        : null);
-    // amount_received is the net settled amount on the PI.
-    const cents = Number(obj?.amount_received ?? obj?.amount ?? NaN);
-    return {
-      paymentIntentId: typeof obj?.id === "string" ? obj.id : null,
-      amountDollars: Number.isFinite(cents) ? round2(cents / 100) : null,
-      method: pmType === "us_bank_account" ? "ach" : "credit_card",
-      metadataInvoiceId,
-      paymentLinkId,
-    };
-  }
+  // amount_received is the net settled amount on the PI.
+  const cents = Number(obj?.amount_received ?? obj?.amount ?? NaN);
 
-  // charge.succeeded
-  const pmType = obj?.payment_method_details?.type ?? null;
-  const cents = Number(obj?.amount_captured ?? obj?.amount ?? NaN);
   return {
-    paymentIntentId: typeof obj?.payment_intent === "string" ? obj.payment_intent : null,
+    paymentIntentId: typeof obj?.id === "string" ? obj.id : null,
     amountDollars: Number.isFinite(cents) ? round2(cents / 100) : null,
-    method: pmType === "us_bank_account" ? "ach" : "credit_card",
+    method: paymentMethodTypeOf(obj) === "us_bank_account" ? "ach" : "credit_card",
     metadataInvoiceId,
     paymentLinkId,
   };
+}
+
+// Which payment method actually settled, read off the PaymentIntent alone.
+//
+// The charge object carries the authoritative `payment_method_details.type`, and
+// how it hangs off the PI depends on the account's pinned API version: older
+// versions expand `charges.data[]`, newer ones expose `latest_charge` (a bare id
+// string unless expanded). We try both, then fall back.
+//
+// The FALLBACK IS NARROW ON PURPOSE. `payment_method_types` is the list of
+// methods the PI was CREATED with, not the one used — our links are created with
+// ["card","us_bank_account"], so a plain `.includes("us_bank_account")` would
+// stamp every card settlement as ACH. It is only trustworthy when it holds
+// exactly one entry. Anything else falls through to credit_card, which is also
+// the safer default: `method` feeds the payment row and the audit note, and ACH
+// is the value that carries "this can still bounce" connotations downstream.
+function paymentMethodTypeOf(obj: Record<string, any>): string | null {
+  const fromCharges = obj?.charges?.data?.[0]?.payment_method_details?.type;
+  if (typeof fromCharges === "string") return fromCharges;
+
+  // latest_charge is a string id when unexpanded — only an object is useful here.
+  const latest = obj?.latest_charge;
+  const fromLatest = (latest && typeof latest === "object")
+    ? latest?.payment_method_details?.type
+    : null;
+  if (typeof fromLatest === "string") return fromLatest;
+
+  const types = obj?.payment_method_types;
+  if (Array.isArray(types) && types.length === 1 && typeof types[0] === "string") {
+    return types[0];
+  }
+  return null;
 }
 
 Deno.serve(async (req) => {
@@ -251,7 +291,7 @@ Deno.serve(async (req) => {
   const supabase = createClient(supabaseUrl, serviceKey);
 
   const obj = (event?.data?.object ?? {}) as Record<string, any>;
-  const settlement = extractSettlement(eventType, obj);
+  const settlement = extractSettlement(obj);
 
   // ── Idempotency surface 1: claim the event id ───────────────────────────────
   const { error: claimErr } = await supabase.from("stripe_webhook_event").insert({
@@ -295,6 +335,8 @@ Deno.serve(async (req) => {
     }
 
     // ── Idempotency surface 2: one payment per payment_intent ─────────────────
+    // Advisory only — the unique index (surface 3) is what guarantees it. This
+    // read just avoids doing the work when the answer is already obvious.
     if (settlement.paymentIntentId) {
       const { data: dupePayment } = await supabase
         .from("accounting_payment")
@@ -335,6 +377,23 @@ Deno.serve(async (req) => {
       })
       .select("id")
       .single();
+
+    // ── Idempotency surface 3: the DB had the last word ───────────────────────
+    // 23505 = unique_violation on ux_accounting_payment_transaction_id_active,
+    // i.e. a concurrent invocation inserted the payment for this PI between our
+    // duplicate read above and this insert. The money IS recorded — by the
+    // winner — so this is a successful no-op, NOT an error. Returning 200 (never
+    // 500) matters: a 500 makes Stripe retry an event that can only ever lose
+    // the same race again.
+    if (payErr?.code === "23505") {
+      await markEvent(supabase, eventId, "skipped", "duplicate_payment_intent", invoice.id);
+      return json({
+        received: true,
+        skipped: "duplicate_payment_intent",
+        detail: "unique index rejected a concurrent duplicate insert",
+        invoice_id: invoice.id,
+      });
+    }
     if (payErr) throw new Error(`payment insert failed: ${payErr.message}`);
 
     // ── Bump amount_paid and recompute the balance canonically ────────────────
