@@ -26,6 +26,8 @@ import ToDoTab from "@/components/carehome/ToDoTab";
 import MaintenanceTab from "@/components/carehome/MaintenanceTab";
 import ReportsTab from "@/components/carehome/ReportsTab";
 import CareHomeDocumentsTab from "@/components/carehome/CareHomeDocumentsTab";
+import OperationsTab from "@/components/carehome/operations/OperationsTab";
+import FacilityLicensingChips from "@/components/carehome/operations/FacilityLicensingChips";
 
 const TABS = [
   { id: "overview",    label: "Overview" },
@@ -36,6 +38,7 @@ const TABS = [
   { id: "incidents",   label: "Incidents" },
   { id: "photos",      label: "Photos & Activities" },
   { id: "timecards",   label: "Time Cards" },
+  { id: "operations",          label: "Operations" },
   { id: "facility-info",       label: "Facility Information" },
   { id: "todo",                label: "To-Do" },
   { id: "maintenance",         label: "Maintenance" },
@@ -59,7 +62,11 @@ export default function CareHomeDetail() {
   const careHomeId = params.get("id");
   const facilityId = params.get("facility_id");
   const [activeTab, setActiveTab] = useState("overview");
+  const [operationsTab, setOperationsTab] = useState("utilities");
   const [creating, setCreating] = useState(false);
+
+  // Header chips deep-link into Operations → Licensing.
+  const openLicensing = () => { setActiveTab("operations"); setOperationsTab("licensing"); };
 
   // Load by direct care home ID
   const { data: careHome, isLoading: loadingCareHome } = useQuery({
@@ -233,6 +240,10 @@ export default function CareHomeDetail() {
             <span className={`text-sm font-semibold ${occupancyColor}`}>{occupied}/{total} beds · {occupancyPct}%</span>
           </div>
         </div>
+
+        {resolvedFacilityId && (
+          <FacilityLicensingChips facilityId={resolvedFacilityId} onOpenLicensing={openLicensing} />
+        )}
       </div>
 
       {/* Tab Nav */}
@@ -262,6 +273,13 @@ export default function CareHomeDetail() {
         {activeTab === "incidents"  && <IncidentsTab careHome={resolved} />}
         {activeTab === "photos"     && <PhotosTab careHome={resolved} />}
         {activeTab === "timecards"  && <TimeCardsTab careHome={resolved} />}
+        {activeTab === "operations"          && (
+          <OperationsTab
+            facilityId={resolvedFacilityId}
+            activeTab={operationsTab}
+            onTabChange={setOperationsTab}
+          />
+        )}
         {activeTab === "facility-info"       && <FacilityInformationTab careHome={resolved} />}
         {activeTab === "todo"                && <ToDoTab careHome={resolved} />}
         {activeTab === "maintenance"         && <MaintenanceTab careHome={resolved} />}
