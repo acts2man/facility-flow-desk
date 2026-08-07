@@ -44,7 +44,7 @@ const TERMS_LABELS = {
   net_30: "Net 30", net_45: "Net 45", net_60: "Net 60", net_90: "Net 90",
 };
 
-function getAgingBadge(dueDateStr, status, gracePeriodDays = 0, balance = null, invoiceType = null) {
+function getAgingBadge(dueDateStr, status, balance = null, invoiceType = null) {
   // Overdue is derived only for invoices that actually still owe money. Exclude
   // settled / non-collectible states — paid, void, write-off, credit memo — and
   // any invoice with a zero-or-negative balance. Without this, a written-off or
@@ -54,16 +54,14 @@ function getAgingBadge(dueDateStr, status, gracePeriodDays = 0, balance = null, 
   if (invoiceType === "write_off" || invoiceType === "credit_memo") return null;
   if (balance !== null && (balance || 0) <= 0) return null;
 
-  // The invoice's own due_date is the only due date — it already encodes the
-  // payer's payment terms (net_15 / net_45 / …) as written at invoice time.
-  // Never re-derive it from invoice.date + terms. Grace is the payer alias's
-  // grace_period_days ONLY, added on top: overdue when today > due_date + grace.
-  const dueDate = parseISO(dueDateStr);
-  if (isNaN(dueDate.getTime())) return null;
-  const effectiveDue = new Date(dueDate);
-  effectiveDue.setDate(effectiveDue.getDate() + (gracePeriodDays || 0));
-
-  const days = differenceInDays(new Date(), effectiveDue);
+  // Overdue counts from the invoice's own due_date, with NO grace period — day 1
+  // past due is 1d overdue. due_date already encodes the payer's payment terms
+  // (net_15 / net_45 / …) as written at invoice time, so it is never re-derived
+  // from invoice.date + terms. grace_period_days is a LATE-FEE concept only —
+  // applyLateFees is the sole place it applies. Adding it here would disagree
+  // with AR aging, the dunning schedule, the Overdue Invoices report, and
+  // useFinanceAlerts, all of which count from day 1 past due_date.
+  const days = differenceInDays(new Date(), parseISO(dueDateStr));
   if (days <= 0) return null;
   if (days <= 30) return { label: `${days}d overdue`, cls: "bg-yellow-50 text-yellow-700 border-yellow-200" };
   if (days <= 60) return { label: `${days}d overdue`, cls: "bg-orange-50 text-orange-700 border-orange-200" };
@@ -548,10 +546,8 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
 
 // ── Extracted invoice row for reuse in grouped + chronological views ──────────
 function InvoiceRow({ inv, facilityMap, pdfLoading, onViewPDF, availableCredit, residentId, onEdit, onApplyCredit, onAdjust, onLogActivity, onAddPTP, onPostPayment, onWriteOff, onCreditMemo, onVoid, onDelete, onDiscardDraft, qc, payerAliases = [] }) {
-  // Grace days only — the payment terms are already baked into inv.due_date.
-  const payerAlias = payerAliases.find(a => a.id === inv.payer_alias_id);
-  const gracePeriodDays = payerAlias?.grace_period_days ?? 5;
-  const aging = getAgingBadge(inv.due_date, inv.status, gracePeriodDays, inv.balance, inv.invoice_type);
+  // No payer-alias lookup needed: aging counts from inv.due_date with no grace.
+  const aging = getAgingBadge(inv.due_date, inv.status, inv.balance, inv.invoice_type);
   const isCreditMemoItself = inv.invoice_type === "credit_memo" || inv.status === "credit_memo";
   const isWriteOffItself = inv.invoice_type === "write_off" || inv.status === "write_off";
   // Voided invoices are dead: struck through + muted so they read as inert at a

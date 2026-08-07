@@ -7,7 +7,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import PageHeader from "@/components/PageHeader";
 import { safeFormat } from "@/lib/financeUtils";
-import { useFinanceAlerts, calculateDueDate } from "@/hooks/useFinanceAlerts";
+import { useFinanceAlerts } from "@/hooks/useFinanceAlerts";
+import { calculateDueDate } from "@/lib/invoiceDueDate";
 
 const fmt = (n) => "$" + (n || 0).toLocaleString("en-US", { minimumFractionDigits: 2 });
 

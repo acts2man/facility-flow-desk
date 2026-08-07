@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import {
-  format, parseISO, differenceInDays, addDays,
+  format, parseISO, differenceInDays,
   startOfMonth, endOfMonth, isPast,
 } from "date-fns";
 import {
@@ -15,6 +15,7 @@ import {
 } from "@/lib/reportLogic";
 import InvoiceDrawer from "@/components/finance/InvoiceDrawer";
 import { isCollectibleInvoice } from "@/lib/collectionsPredicate";
+import { calculateDueDate } from "@/lib/invoiceDueDate";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -52,31 +53,9 @@ const AGING_BUCKETS = ["current", "0-30", "31-60", "61-90", "91-120", "120+"];
 
 // ─── helper functions ─────────────────────────────────────────────────────────
 
-function calculateDueDate(invoice, payerAlias) {
-  // Prefer the invoice's explicit due_date when present. Otherwise compute from
-  // invoice.date (the real invoice date, NOT created_date — created_date is the
-  // system insertion timestamp and would mis-age backdated legacy imports).
-  if (invoice.due_date) {
-    try { return parseISO(invoice.due_date); } catch { /* fall through */ }
-  }
-  if (!invoice.date) return null;
-  let termsDays = 30;
-  let graceDays = 5;
-
-  if (payerAlias?.canonical?.toLowerCase().includes("mastercare") && payerAlias.canonical.toLowerCase().includes("recuperative")) {
-    termsDays = 45;
-  } else if (payerAlias?.canonical?.toLowerCase().includes("private")) {
-    termsDays = 30;
-  } else if (payerAlias?.payment_terms_days) {
-    termsDays = payerAlias.payment_terms_days;
-  }
-
-  if (payerAlias?.grace_period_days) {
-    graceDays = payerAlias.grace_period_days;
-  }
-
-  return addDays(parseISO(invoice.date), termsDays + graceDays);
-}
+// calculateDueDate was previously duplicated verbatim here; it now lives in
+// @/lib/invoiceDueDate so this page, the FinanceAlerts page, and the Billing Hub
+// cannot drift apart.
 
 function isOverdue(invoice, payerAlias, asOf) {
   const dueDate = calculateDueDate(invoice, payerAlias);
