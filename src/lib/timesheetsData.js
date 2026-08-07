@@ -149,6 +149,14 @@ export function wallSpanMinutes(startTs, endTs) {
   if (a == null || b == null) return null;
   return (b <= a ? b + 1440 : b) - a;
 }
+// "Jul 31, 7:47 AM" (Pacific) — day + clock time, no year. The Link column's
+// currency: a Team Lead spots a link that went out three days late by reading
+// the actual send time against the shift date, which a relative string
+// ("5 days ago") destroys.
+export function fmtDayTime(ts) {
+  const d = toDate(ts);
+  return d ? d.toLocaleString('en-US', { timeZone: LA_TZ, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true }) : '';
+}
 // "Jul 25, 2026, 7:15 AM" (Pacific).
 export function fmtDateTime(ts) {
   const d = toDate(ts);
@@ -410,6 +418,85 @@ export function reminderCount(link) {
   return [link.reminder1_sent_at, link.reminder2_sent_at, link.reminder3_sent_at].filter(Boolean).length;
 }
 
+// ── which timesheet_link represents an assignment ───────────────────────────
+// An assignment can carry MORE than one link row (27 do in production: 18 with
+// two, one with three, eight with fifteen). Most are revoked stubs that were
+// never sent — 121 revoked rows have a NULL sent_at.
+//
+// Picking "the first row of a `-sent_at` ordering" is WRONG for exactly those:
+// Postgres sorts DESC as NULLS FIRST, so a revoked never-sent stub outranks the
+// real link. Assignment e46d5c45… pairs one of those stubs with a `used` link —
+// first-wins reads "Not sent" for a shift the caregiver demonstrably opened and
+// submitted, which is the precise wrong answer the Link column exists to stop.
+//
+// So the pick happens HERE, on the rows the batched query already returned (no
+// extra query), ranked by how much the row proves: opened beats sent, sent beats
+// never-sent, and the latest timestamp wins within a tier.
+function linkTier(l) {
+  if (l?.used_at) return 3;
+  if (l?.sent_at) return 2;
+  return 1;
+}
+function linkStamp(l) {
+  const d = toDate(l?.used_at || l?.sent_at || l?.valid_from || l?.created_date || l?.created_at);
+  return d ? d.getTime() : 0;
+}
+export function pickLink(links) {
+  return (links || []).reduce((best, l) => {
+    if (!l) return best;
+    if (!best) return l;
+    const tl = linkTier(l), tb = linkTier(best);
+    if (tl !== tb) return tl > tb ? l : best;
+    return linkStamp(l) > linkStamp(best) ? l : best;
+  }, null);
+}
+
+// The one-line answer to "did she get it?", derived from the row's timesheet_link.
+//
+//   not_sent  no link row, or sent_at is null — nothing reached her inbox
+//   opened    used_at set — she reached the portal (strongest proof of receipt,
+//             so it outranks a later revoke)
+//   revoked   status 'revoked' on a link that WAS sent
+//   expired   valid_until has passed and it was never used
+//   sent      in flight, still valid
+//
+// `at` is the timestamp the label is about — the moment worth reading, never a
+// relative string. `tone` drives colour: not_sent / expired are the two that
+// must catch the eye; sent and opened are normal states, not warnings.
+//
+// NOTE the deliberate split on a revoked link that was never sent: it reports
+// `not_sent` (with revokedBeforeSend set for the tooltip), because the question
+// this column answers is what the caregiver received, and she received nothing.
+// This function NEVER touches the token or the portal URL.
+export function linkState(link) {
+  const base = {
+    reminders: reminderCount(link),
+    reissued: !!link?.reissue_of,
+    revoked: link?.status === 'revoked',
+    revokedBeforeSend: false,
+    sentAt: link?.sent_at || null,
+    validUntil: link?.valid_until || null,
+    expiresPassed: false,
+  };
+  const until = toDate(link?.valid_until);
+  base.expiresPassed = !!(until && until.getTime() < Date.now());
+
+  if (!link || !link.sent_at) {
+    return { ...base, key: 'not_sent', label: 'Not sent', at: null, tone: 'danger', revokedBeforeSend: base.revoked };
+  }
+  if (link.used_at) return { ...base, key: 'opened', label: 'Opened', at: link.used_at, tone: 'ok' };
+  if (base.revoked) return { ...base, key: 'revoked', label: 'Revoked', at: null, tone: 'muted' };
+  if (base.expiresPassed) return { ...base, key: 'expired', label: 'Expired', at: link.valid_until, tone: 'warn' };
+  return { ...base, key: 'sent', label: 'Sent', at: link.sent_at, tone: 'muted' };
+}
+
+// "Sent Jul 31, 7:47 AM" / "Not sent" — the rendered cell text, also the CSV value.
+export function linkStateText(state) {
+  if (!state) return '';
+  const when = state.at ? fmtDayTime(state.at) : '';
+  return when ? `${state.label} ${when}` : state.label;
+}
+
 // ── loaders ─────────────────────────────────────────────────────────────────
 export async function getPayPeriods() {
   const rows = await base44.entities.PayPeriod.list('period_start', 500);
@@ -454,6 +541,22 @@ function docNounMap(llcSenders) {
   return byId;
 }
 
+// llc_id -> that LLC's caregiver-facing FROM address. Same already-fetched
+// llc_sender list as docNounMap, so it costs no extra query. This is what a
+// multi-home caregiver actually sees in her inbox: Samantha works two LLCs and
+// gets contractoractivity@vitabellaelderlycare.com ("Contractor Activity") from
+// one and taskcompletion@loveandserenityllc.com ("Task Completion") from the
+// other — neither of which says "timesheet". The Home and LLC columns cannot
+// tell a Team Lead that, which is why she could not be answered.
+function senderAddressMap(llcSenders) {
+  const byId = {};
+  (llcSenders || []).forEach(l => {
+    const addr = typeof l.from_address === 'string' ? l.from_address.trim() : '';
+    if (l.llc_id && addr) byId[l.llc_id] = addr;
+  });
+  return byId;
+}
+
 // Loads one pay period into a flat list of expected-shift rows (left join
 // schedule_assignment -> timecard) plus the derived labels, status, attention
 // flags, link state, and a summary. Returns { rows, summary }.
@@ -479,14 +582,21 @@ export async function loadPeriod(periodStart, periodEnd) {
   const llcNameById = {};
   (llcSenders || []).forEach(l => { if (l.llc_id && l.display_name) llcNameById[l.llc_id] = l.display_name; });
   const docNounById = docNounMap(llcSenders);
+  const senderAddressById = senderAddressMap(llcSenders);
 
   const tcByKey = {};
   (timecards || []).forEach(tc => { tcByKey[`${tc.staff_id}|${tc.facility_id}|${tc.work_date}`] = tc; });
 
   const shiftIds = (shifts || []).map(s => s.id).filter(Boolean);
   const links = await fetchLinksFor(shiftIds);
-  const linkByAssignment = {};
-  links.forEach(lk => { if (lk.schedule_assignment_id && !linkByAssignment[lk.schedule_assignment_id]) linkByAssignment[lk.schedule_assignment_id] = lk; });
+  // Group every link per assignment, then let pickLink choose the one that
+  // represents it. NOT first-wins on the query's ordering — see pickLink for why
+  // that silently reports "Not sent" on shifts the caregiver actually opened.
+  const linksByAssignment = {};
+  links.forEach(lk => {
+    if (!lk.schedule_assignment_id) return;
+    (linksByAssignment[lk.schedule_assignment_id] ||= []).push(lk);
+  });
 
   const rows = (shifts || []).map(shift => {
     const fac = facById[shift.facility_id] || {};
@@ -494,6 +604,7 @@ export async function loadPeriod(periodStart, periodEnd) {
     const tc = tcByKey[`${shift.staff_id}|${shift.facility_id}|${shift.service_date}`] || null;
     const status = deriveStatus(tc);
     const breakCount = fac.break_count || 0;
+    const link = pickLink(linksByAssignment[shift.id]);
     return {
       assignmentId: shift.id,
       staffId: shift.staff_id || null,
@@ -505,11 +616,13 @@ export async function loadPeriod(periodStart, periodEnd) {
       llcName,
       llcId: fac.llc_id || null,
       docNoun: docNounById[fac.llc_id] || null,
+      senderAddress: senderAddressById[fac.llc_id] || null,
       breakCount,
       scheduledStart: shift.shift_start,
       scheduledEnd: shift.shift_end,
       tc,
-      link: linkByAssignment[shift.id] || null,
+      link,
+      linkState: linkState(link),
       statusKey: status.key,
       statusLabel: status.label,
       attention: computeAttention(tc, shift),
@@ -562,6 +675,7 @@ export async function loadStaffTimecards(staffId, limit = 100) {
   const llcNameById = {};
   (llcSenders || []).forEach(l => { if (l.llc_id && l.display_name) llcNameById[l.llc_id] = l.display_name; });
   const docNounById = docNounMap(llcSenders);
+  const senderAddressById = senderAddressMap(llcSenders);
   const caregiverName =
     `${staffRow?.first_name || ''} ${staffRow?.last_name || ''}`.trim() || staffRow?.email || '(unknown)';
 
@@ -590,11 +704,16 @@ export async function loadStaffTimecards(staffId, limit = 100) {
       llcName,
       llcId: fac.llc_id || null,
       docNoun: docNounById[fac.llc_id] || null,
+      senderAddress: senderAddressById[fac.llc_id] || null,
       breakCount,
       scheduledStart: asg?.shift_start || null,
       scheduledEnd: asg?.shift_end || null,
       tc,
+      // This loader starts from timecards and never queries timesheet_link, so
+      // the link state is UNKNOWN here — deliberately null, never linkState(null),
+      // which would assert a false "Not sent".
       link: null,
+      linkState: null,
       statusKey: status.key,
       statusLabel: status.label,
       attention: computeAttention(tc, asg),
@@ -666,6 +785,7 @@ export async function loadPendingApprovals({ facilityIds = null } = {}) {
   const llcNameById = {};
   (llcSenders || []).forEach(l => { if (l.llc_id && l.display_name) llcNameById[l.llc_id] = l.display_name; });
   const docNounById = docNounMap(llcSenders);
+  const senderAddressById = senderAddressMap(llcSenders);
 
   // Scheduled span + attention need each card's schedule_assignment. Fetch the
   // assignments covering the pending set's date range, keyed exactly as
@@ -710,11 +830,14 @@ export async function loadPendingApprovals({ facilityIds = null } = {}) {
       llcName: llcNameById[fac.llc_id] || null,
       llcId: fac.llc_id || null,
       docNoun: docNounById[fac.llc_id] || null,
+      senderAddress: senderAddressById[fac.llc_id] || null,
       breakCount: fac.break_count || 0,
       scheduledStart: asg?.shift_start || tc.scheduled_start || null,
       scheduledEnd: asg?.shift_end || tc.scheduled_end || null,
       tc,
+      // Not queried by this loader — unknown, not "Not sent". See loadStaffTimecards.
       link: null,
+      linkState: null,
       statusKey: status.key,
       statusLabel: status.label,
       attention: computeAttention(tc, asg),
@@ -978,21 +1101,41 @@ function csvCell(v) {
   const s = v == null ? '' : String(v);
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
+// The Link columns carry the SAME facts as the on-screen Link cell so the
+// "did she get it?" question can be answered off a spreadsheet. The token and
+// the /t/{token} portal URL are NEVER exported — that token is the caregiver's
+// entire authentication, and a spreadsheet travels further than a screen does.
 export function rowsToCsv(rows) {
   const header = [
     'Caregiver', 'Home', 'LLC', 'Date',
     'Scheduled start', 'Scheduled end', 'Actual start', 'Actual end',
     'Break 1 out', 'Break 1 in', 'Break 2 out', 'Break 2 in', 'Break 3 out', 'Break 3 in',
-    'Status', 'Signature name', 'Signed at', 'Source', 'Pay days', 'Double shift', 'Double shift reason',
+    'Status',
+    'Link', 'Link sent', 'Link opened', 'Link expires', 'Reminders sent', 'Link reissued',
+    'Sent from', 'Called (as caregiver sees it)',
+    'Signature name', 'Signed at', 'Source', 'Pay days', 'Double shift', 'Double shift reason',
   ];
   const lines = [header.map(csvCell).join(',')];
   rows.forEach(r => {
     const tc = r.tc || {};
+    // Fall back to deriving from r.link so a row shaped by any loader exports
+    // consistently; a row with no link data at all exports blank Link cells
+    // rather than a false "Not sent".
+    const ls = r.linkState !== undefined ? r.linkState : linkState(r.link);
     lines.push([
       r.caregiverName, r.homeName, r.llcName || '', fmtDate(r.workDate),
       fmtTime(r.scheduledStart), fmtTime(r.scheduledEnd), fmtTime(tc.clock_in), fmtTime(tc.clock_out),
       fmtTime(tc.break1_out), fmtTime(tc.break1_in), fmtTime(tc.break2_out), fmtTime(tc.break2_in), fmtTime(tc.break3_out), fmtTime(tc.break3_in),
-      r.statusLabel, r.signatureName || '', fmtDateTime(r.signedAt),
+      r.statusLabel,
+      ls ? ls.label : '',
+      ls ? fmtDayTime(ls.sentAt) : '',
+      ls && ls.key === 'opened' ? fmtDayTime(ls.at) : '',
+      ls ? fmtDayTime(ls.validUntil) : '',
+      ls ? String(ls.reminders) : '',
+      ls && ls.reissued ? 'YES' : '',
+      r.senderAddress || '',
+      r.docNoun || '',
+      r.signatureName || '', fmtDateTime(r.signedAt),
       r.source === 'admin_manual' ? 'Entered by office' : (r.source === 'caregiver_self' ? 'Caregiver' : ''),
       tc.double_shift ? '2.0' : (tc.id ? '1.0' : ''),
       tc.double_shift ? 'YES' : '',

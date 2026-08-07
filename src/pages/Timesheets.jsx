@@ -13,6 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import {
   AlertTriangle, Download, Clock, CheckCircle2, XCircle, PenLine,
   Moon, UserPlus, Send, ClipboardCheck, Lock, ShieldAlert, FileWarning,
@@ -878,18 +879,33 @@ export default function Timesheets() {
   const llcOptions = useMemo(() => Array.from(new Set(rows.map(r => r.llcName).filter(Boolean))).sort(), [rows]);
   const homeOptions = useMemo(() => Array.from(new Set(rows.map(r => r.homeName).filter(Boolean))).sort(), [rows]);
 
-  const filtered = useMemo(() => {
+  // Every shift in the current caregiver / home / LLC / date SCOPE, with the
+  // Status filter deliberately NOT applied. This is what "All shifts (N)" counts.
+  //
+  // It used to count the status-filtered set, so a caregiver with 10 shifts read
+  // "All shifts (3)" whenever Status was set to "Not submitted" — and a reader
+  // reasonably concluded seven shifts were missing from the schedule entirely.
+  // The tab answers "how many shifts does this person have here", which the
+  // Status filter has no business changing.
+  const scoped = useMemo(() => {
     const q = fCaregiver.trim().toLowerCase();
     return rows.filter(r => {
       if (fLlc !== 'all' && r.llcName !== fLlc) return false;
       if (fHome !== 'all' && r.homeName !== fHome) return false;
-      if (fStatus !== 'all' && r.statusKey !== fStatus) return false;
       if (q && !r.caregiverName.toLowerCase().includes(q)) return false;
       if (fFrom && r.workDate < fFrom) return false;
       if (fTo && r.workDate > fTo) return false;
       return true;
     });
-  }, [rows, fLlc, fHome, fStatus, fCaregiver, fFrom, fTo]);
+  }, [rows, fLlc, fHome, fCaregiver, fFrom, fTo]);
+
+  // The Status filter still narrows what the grid, the CSV export and the other
+  // two tabs work from — only the "All shifts" COUNT stops following it.
+  const filtered = useMemo(
+    () => (fStatus === 'all' ? scoped : scoped.filter(r => r.statusKey === fStatus)),
+    [scoped, fStatus],
+  );
+  const statusFilterLabel = STATUS_FILTERS.find(s => s.value === fStatus)?.label || fStatus;
 
   // Click-to-sort accessors for the "All shifts" grid. String compare with
   // numeric awareness; ISO date/timestamp strings sort correctly as text.
@@ -1142,7 +1158,7 @@ export default function Timesheets() {
       <Tabs value={tab} onValueChange={setTab}>
         <div className="flex items-center justify-between flex-wrap gap-2">
           <TabsList>
-            <TabsTrigger value="all">All shifts ({filtered.length})</TabsTrigger>
+            <TabsTrigger value="all">All shifts ({scoped.length})</TabsTrigger>
             <TabsTrigger value="attention">Needs attention ({attentionRows.length})</TabsTrigger>
             <TabsTrigger value="missing">Not submitted ({missingRows.length})</TabsTrigger>
           </TabsList>
@@ -1168,6 +1184,19 @@ export default function Timesheets() {
 
         {/* ALL SHIFTS */}
         <TabsContent value="all" className="mt-3">
+          {/* The tab count is the SCOPE count and no longer moves with the
+              Status filter, so say plainly why the grid below is shorter —
+              otherwise the two numbers look like a contradiction. */}
+          {fStatus !== 'all' && (
+            <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span>
+                Showing <b className="text-foreground">{filtered.length}</b> of {scoped.length} shift{scoped.length === 1 ? '' : 's'} in this view — Status filter: <b className="text-foreground">{statusFilterLabel}</b>.
+              </span>
+              <Button size="sm" variant="ghost" className="h-6 px-2" onClick={() => setFStatus('all')}>
+                <RotateCcw className="w-3 h-3 mr-1" />Show all statuses
+              </Button>
+            </div>
+          )}
           <GridTable
             rows={sortedFiltered} isLoading={isLoading || isFetching}
             selectable selected={selected} onToggleRow={toggleRow} onToggleAll={toggleAll}
@@ -1236,8 +1265,6 @@ export default function Timesheets() {
                 </TableHeader>
                 <TableBody>
                   {missingRows.map(r => {
-                    const expired = api.linkExpired(r.link);
-                    const reminders = api.reminderCount(r.link);
                     return (
                       <TableRow key={r.assignmentId}>
                         <TableCell className="font-medium">
@@ -1249,11 +1276,9 @@ export default function Timesheets() {
                         <TableCell>{r.llcName || '—'}</TableCell>
                         <TableCell>{api.fmtDate(r.workDate)}</TableCell>
                         <TableCell className="whitespace-nowrap">{api.fmtSpan(r.scheduledStart, r.scheduledEnd)}</TableCell>
-                        <TableCell className="text-xs">
-                          {r.link
-                            ? <span>{r.link.sent_at ? `Sent ${api.fmtDateTime(r.link.sent_at)}` : 'Not sent'}{reminders ? ` · ${reminders} reminder${reminders === 1 ? '' : 's'}` : ''}{expired ? ' · ' : ''}{expired ? <span className="text-red-600 dark:text-red-400 font-semibold">expired</span> : ''}</span>
-                            : <span className="text-muted-foreground">No link on file</span>}
-                        </TableCell>
+                        {/* Same LinkCell as the All shifts grid, so the two tabs
+                            never tell a Team Lead two different stories. */}
+                        <TableCell><LinkCell row={r} /></TableCell>
                         <TableCell className="text-right whitespace-nowrap">
                           <Button size="sm" variant="outline" className="mr-1" onClick={() => setEnterRow(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter for caregiver</Button>
                           <Button size="sm" variant="ghost" onClick={() => toast({ title: 'Resend link', description: 'Surfaced only — resend is not wired yet.' })}><Send className="w-3.5 h-3.5 mr-1" />Resend link</Button>
@@ -1312,6 +1337,81 @@ function BreaksCell({ tc }) {
   return s ? <span className="text-xs">{s}</span> : <span className="text-muted-foreground">—</span>;
 }
 
+// ── Link column ─────────────────────────────────────────────────────────────
+// Answers the question the Status column cannot: "did she get it?"
+//
+// Status reads "Not submitted" identically whether the link went out last night,
+// went out three days late, or never went out at all — three completely
+// different conversations. This cell separates them, and shows the exact send
+// time (never "5 days ago") because that is how a Team Lead spots a link that
+// was issued three days after the shift.
+//
+// The tooltip carries what the row has no width for — expiry, reminders,
+// reissue — plus the SENDER, which the Home and LLC columns cannot convey. A
+// multi-home caregiver gets a different from-address and a different word for
+// the document at each LLC ("Contractor Activity" vs "Task Completion", neither
+// of them "timesheet"), which is exactly why one caregiver could not tell which
+// email mattered. Quoting the caregiver's own document noun lets a Team Lead
+// say "check the email from Love and Serenity, it says Task Completion."
+//
+// The token and the /t/{token} portal URL are NEVER rendered here. That token
+// IS the caregiver's identity — it is the whole authentication model — so
+// putting it in an office-facing table would let anyone with screen access
+// submit as her.
+const LINK_TONE = {
+  danger: 'text-red-700 dark:text-red-400 font-semibold',
+  warn: 'text-amber-700 dark:text-amber-400 font-semibold',
+  ok: 'text-foreground',
+  muted: 'text-muted-foreground',
+};
+
+function LinkCell({ row }) {
+  const s = row.linkState;
+  // null = this loader never queried timesheet_link. Unknown is not "Not sent".
+  if (!s) return <span className="text-muted-foreground">—</span>;
+
+  const detail = [];
+  detail.push(
+    s.expiresPassed
+      ? `Expired ${api.fmtDayTime(s.validUntil)}`
+      : s.validUntil ? `Expires ${api.fmtDayTime(s.validUntil)}` : 'No expiry on file',
+  );
+  // The headline already shows the send time on a "Sent" row; on every other
+  // state surface it here, because a late send is the signal being hunted.
+  if (s.sentAt && s.key !== 'sent') detail.push(`Sent ${api.fmtDayTime(s.sentAt)}`);
+  detail.push(s.reminders === 0 ? 'No reminders sent' : `${s.reminders} reminder${s.reminders === 1 ? '' : 's'} sent`);
+  if (s.reissued) detail.push('Reissued');
+  if (s.revokedBeforeSend) detail.push('Revoked before it was ever sent');
+
+  const sender = row.senderAddress
+    ? (row.docNoun
+      ? `Arrives from ${row.senderAddress} as a “${row.docNoun}”`
+      : `Arrives from ${row.senderAddress}`)
+    : null;
+
+  const cell = (
+    <span className={`text-xs whitespace-nowrap ${LINK_TONE[s.tone] || LINK_TONE.muted}`}>
+      {api.linkStateText(s)}
+    </span>
+  );
+
+  return (
+    <TooltipProvider delayDuration={150}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span className="inline-flex cursor-help">{cell}</span>
+        </TooltipTrigger>
+        <TooltipContent className="max-w-xs">
+          <div className="text-xs space-y-0.5">
+            {detail.map((d, i) => <div key={i}>{d}</div>)}
+            {sender && <div className="pt-1 border-t border-border/50 mt-1">{sender}</div>}
+          </div>
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
+
 function SortHead({ label, sortKey, sort, onSort, className }) {
   const active = sort?.key === sortKey;
   const Icon = active ? (sort.dir === 'asc' ? ChevronUp : ChevronDown) : ChevronsUpDown;
@@ -1349,6 +1449,7 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
             <SortHead label="Date" sortKey="date" sort={sort} onSort={onSort} />
             <TableHead>Scheduled</TableHead><TableHead>Submitted</TableHead><TableHead>Breaks</TableHead>
             <SortHead label="Status" sortKey="status" sort={sort} onSort={onSort} />
+            <TableHead>Link</TableHead>
             <TableHead>Recap</TableHead>
             <SortHead label="Signed at" sortKey="signed" sort={sort} onSort={onSort} />
             <TableHead>Source</TableHead><TableHead className="text-right">Actions</TableHead>
@@ -1382,6 +1483,7 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
                 <TableCell><StatusBadge statusKey={r.statusKey} label={r.statusLabel} />
                   {r.signatureName && <div className="text-[10px] text-muted-foreground mt-0.5 flex items-center gap-0.5"><PenLine className="w-2.5 h-2.5" />{r.signatureName}</div>}
                 </TableCell>
+                <TableCell><LinkCell row={r} /></TableCell>
                 <TableCell>
                   <div className="flex items-center gap-1.5">
                     <RecapBadge recap={recapByKey[api.recapKey(r.staffId, r.llcId)]} />
