@@ -57,6 +57,7 @@ export const SEARCHABLE_PAGES = [
   { label: "Invoice Automation", path: "/invoice-automation", section: "Billing", keywords: ["invoices", "automation"] },
   { label: "Collections", path: "/finance-collections", section: "Billing", keywords: ["collections", "overdue", "ar", "worklist"] },
   { label: "Collector Performance", path: "/finance-collections?tab=performance", section: "Billing", keywords: ["collector", "performance", "collector performance"] },
+  { label: "MasterCare Remittance Import", path: "/finance-collections?tab=remittance", section: "Billing", keywords: ["remittance", "mastercare remittance", "remittance import", "payment file", "weekly import"] },
   { label: "Billing Profiles", path: "/billing-profiles", section: "Billing", keywords: ["billing profiles", "payer"] },
   { label: "Billing Contacts", path: "/billing-contacts", section: "Billing", keywords: ["billing contacts", "responsible party"] },
   { label: "Rates & Fees", path: "/rates-and-fees", section: "Billing", keywords: ["rates", "fees", "pricing"] },

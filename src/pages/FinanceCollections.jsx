@@ -10,6 +10,7 @@ import { ClipboardList, DollarSign, AlertTriangle, Clock } from "lucide-react";
 import CollectionCaseList from "@/components/collections/CollectionCaseList";
 import CollectionCaseDetail from "@/components/collections/CollectionCaseDetail";
 import CollectorPerformance from "@/pages/CollectorPerformance";
+import MastercareRemittanceImport from "@/components/collections/MastercareRemittanceImport";
 import { splitCasesByDueness } from "@/lib/collectionsAging";
 
 /**
@@ -29,9 +30,12 @@ export default function FinanceCollections() {
   const today = format(new Date(), "yyyy-MM-dd");
 
   // Tab state synced to the ?tab= query param so search can deep-link straight
-  // to the merged Collector Performance view (/finance-collections?tab=performance).
+  // to the merged Collector Performance view (/finance-collections?tab=performance)
+  // or to the weekly MasterCare remittance import
+  // (/finance-collections?tab=remittance).
   const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab = searchParams.get("tab") === "performance" ? "performance" : "worklist";
+  const TABS = ["performance", "remittance"];
+  const activeTab = TABS.includes(searchParams.get("tab")) ? searchParams.get("tab") : "worklist";
   const setActiveTab = (val) => {
     const next = new URLSearchParams(searchParams);
     if (val === "worklist") next.delete("tab");
@@ -133,6 +137,7 @@ export default function FinanceCollections() {
           <TabsList>
             <TabsTrigger value="worklist">Worklist</TabsTrigger>
             <TabsTrigger value="performance">Performance</TabsTrigger>
+            <TabsTrigger value="remittance">Remittance</TabsTrigger>
           </TabsList>
         </Tabs>
       </div>
@@ -140,6 +145,10 @@ export default function FinanceCollections() {
       {activeTab === "performance" ? (
         <div className="flex-1 min-h-0 overflow-auto px-4 pb-6">
           <CollectorPerformance />
+        </div>
+      ) : activeTab === "remittance" ? (
+        <div className="flex-1 min-h-0 overflow-auto px-4 pb-6">
+          <MastercareRemittanceImport />
         </div>
       ) : (
       <>
