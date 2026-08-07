@@ -12,6 +12,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { syncCollectionBalanceFromInvoices } from "@/lib/syncCollectionBalanceFromInvoices";
 import { uploadPaymentProofs } from "@/lib/supabaseStorageClient";
+import { paymentAttachmentLabel } from "@/lib/paymentAttachmentLabel";
 import { formatFacilityDisplayName } from "@/lib/facilityNames";
 import { CASHED_BY_OPTIONS, cashDispositionLabel, deriveCashedByChoice } from "@/lib/cashNotDeposited";
 import PaymentAllocationEditor from "@/components/billing/PaymentAllocationEditor";
@@ -624,7 +625,7 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
                       {IMAGE_EXT.test(url)
                         ? <img src={url} alt="attachment" className="w-8 h-8 object-cover rounded border" />
                         : <FileText className="w-6 h-6 text-muted-foreground shrink-0" />}
-                      <span className="truncate">{idx === 0 ? "Check Image" : idx === 1 ? "Receipt" : `File ${idx + 1}`}</span>
+                      <span className="truncate">{paymentAttachmentLabel(idx, existingUrls.length)}</span>
                     </a>
                     <Button type="button" variant="ghost" size="icon" className="h-5 w-5" onClick={() => removeExistingUrl(idx)} title="Remove attachment">
                       <X className="w-2.5 h-2.5" />

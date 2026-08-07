@@ -21,6 +21,7 @@ import {
   buildPosterNameMap,
   resolvePosterName,
 } from "@/lib/paymentDisplay";
+import { paymentAttachmentLabel } from "@/lib/paymentAttachmentLabel";
 import PostPaymentSplitDialog from "./PostPaymentSplitDialog";
 import EditPaymentDialog from "./EditPaymentDialog";
 import VoidPaymentDialog from "./VoidPaymentDialog";
@@ -364,7 +365,7 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                                   className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 hover:underline bg-blue-50 border border-blue-200 rounded px-2 py-0.5"
                                 >
                                   <Paperclip className="w-3 h-3" />
-                                  {i === 0 ? "Check Image" : i === 1 ? "Receipt" : `File ${i + 1}`}
+                                  {paymentAttachmentLabel(i, p.attachment_urls.length)}
                                 </a>
                               ))}
                             </div>
