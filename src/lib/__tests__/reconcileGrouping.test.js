@@ -9,6 +9,16 @@ import {
   isExactSum,
   isLivePniDeposit,
   pniMatchesLlcScope,
+  scoreReconcileRow,
+  scoreReconcileCard,
+  reconcileCardDate,
+  rankReconcileCards,
+  bestReconcileCard,
+  isNearDepositDate,
+  isAtMostDeposit,
+  RECONCILE_WEIGHTS,
+  BEST_MATCH_MARGIN,
+  NEAR_DATE_DAYS,
 } from "@/lib/reconcileGrouping";
 
 describe("normalizeCandidate", () => {
@@ -256,5 +266,206 @@ describe("pniMatchesLlcScope", () => {
   it("keeps everything when the scope is cleared (All LLCs)", () => {
     expect(pniMatchesLlcScope({ llc_id: "LLC-0007" }, undefined)).toBe(true);
     expect(pniMatchesLlcScope({ llc_id: "LLC-0007" }, null)).toBe(true);
+  });
+});
+
+// ── Relevance scoring / ranking ─────────────────────────────────────────────
+// The live failure this replaces: Reconcile on a $270.43 deposit dated
+// 2026-03-16 (Golden Heritage) showed 156 candidate rows led by 2026-07
+// payments, while the one correct row — a $270.43 PNI reimbursement for William
+// Echols dated 2026-03-16 — sat far down the list. Pool: 137 unlinked payments
+// + 19 unlinked PNI rows.
+const GH_DEPOSIT = { amount: 270.43, transaction_date: "2026-03-16", check_number: null };
+
+const pni = (over = {}) => ({
+  id: "t-echols", amount: 270.43, transaction_date: "2026-03-16",
+  resident_id: "r-echols", txn_type: "deposit", ...over,
+});
+const pay = (over = {}) => ({
+  id: "p1", amount: 500, payment_date: "2026-07-15", resident_id: "r2", ...over,
+});
+
+describe("scoreReconcileRow", () => {
+  it("scores the exact same-day row highest (exact amount + in-window, no distance penalty)", () => {
+    const s = scoreReconcileRow({ amount: 270.43, ref: null, date: "2026-03-16" }, GH_DEPOSIT);
+    expect(s.exactAmount).toBe(true);
+    expect(s.dayGap).toBe(0);
+    expect(s.datedWindow).toBe(true);
+    expect(s.score).toBe(RECONCILE_WEIGHTS.exactAmount + RECONCILE_WEIGHTS.datedWindow);
+  });
+
+  it("keeps the original three terms intact — exact + check# + same-day", () => {
+    const s = scoreReconcileRow(
+      { amount: 270.43, ref: "8842", date: "2026-03-16" },
+      { ...GH_DEPOSIT, check_number: "8842" },
+    );
+    expect(s.checkMatch).toBe(true);
+    expect(s.score).toBe(
+      RECONCILE_WEIGHTS.exactAmount + RECONCILE_WEIGHTS.checkMatch + RECONCILE_WEIGHTS.datedWindow,
+    );
+  });
+
+  it("penalises distance uncapped, one point per day", () => {
+    const near = scoreReconcileRow({ amount: 999, ref: null, date: "2026-03-15" }, GH_DEPOSIT);
+    const far = scoreReconcileRow({ amount: 999, ref: null, date: "2026-07-15" }, GH_DEPOSIT);
+    expect(far.dayGap).toBe(-121);
+    expect(far.score).toBe(-121);       // no positives: over-amount, outside the window
+    expect(near.score).toBeGreaterThan(far.score);
+  });
+
+  it("credits a row smaller than the deposit as a possible part of a sum", () => {
+    const s = scoreReconcileRow({ amount: 150, ref: null, date: "2026-03-16" }, GH_DEPOSIT);
+    expect(s.subAmount).toBe(true);
+    expect(s.exactAmount).toBe(false);
+  });
+
+  it("does not credit a row larger than the deposit — it can never be part of an exact sum", () => {
+    expect(scoreReconcileRow({ amount: 500, ref: null, date: "2026-03-16" }, GH_DEPOSIT).subAmount).toBe(false);
+  });
+
+  it("does not double-count an exact row as a sub-amount", () => {
+    expect(scoreReconcileRow({ amount: 270.43, ref: null, date: "2026-03-16" }, GH_DEPOSIT).subAmount).toBe(false);
+  });
+
+  it("ranks a same-week non-exact row above a four-month-old one", () => {
+    const sameWeek = scoreReconcileRow({ amount: 150, ref: null, date: "2026-03-18" }, GH_DEPOSIT);
+    const monthsOld = scoreReconcileRow({ amount: 150, ref: null, date: "2026-07-15" }, GH_DEPOSIT);
+    expect(sameWeek.score).toBeGreaterThan(monthsOld.score);
+  });
+
+  it("survives a missing or unparseable date", () => {
+    const s = scoreReconcileRow({ amount: 270.43, ref: null, date: null }, GH_DEPOSIT);
+    expect(s.dayGap).toBeNull();
+    expect(s.score).toBe(RECONCILE_WEIGHTS.exactAmount);
+  });
+});
+
+describe("reconcileCardDate / scoreReconcileCard", () => {
+  it("uses the NEWEST member date on a group card", () => {
+    const [card] = buildReconcileCards({
+      payments: [
+        pay({ id: "a", amount: 100, payment_date: "2026-03-10", check_group_id: "g1" }),
+        pay({ id: "b", amount: 170.43, payment_date: "2026-03-16", check_group_id: "g1" }),
+      ],
+    });
+    expect(reconcileCardDate(card)).toBe("2026-03-16");
+  });
+
+  it("scores a GROUP off its total, so it competes with a single row on equal footing", () => {
+    const [group] = buildReconcileCards({
+      payments: [
+        pay({ id: "a", amount: 100, payment_date: "2026-03-16", check_group_id: "g1" }),
+        pay({ id: "b", amount: 170.43, payment_date: "2026-03-16", check_group_id: "g1" }),
+      ],
+    });
+    const s = scoreReconcileCard(group, GH_DEPOSIT);
+    expect(group.total).toBe(270.43);
+    expect(s.exactAmount).toBe(true);   // neither member alone is exact; the group is
+    expect(s.score).toBe(RECONCILE_WEIGHTS.exactAmount + RECONCILE_WEIGHTS.datedWindow);
+  });
+});
+
+describe("rankReconcileCards", () => {
+  it("puts the Echols PNI row first, ahead of newer July payments", () => {
+    const cards = buildReconcileCards({
+      payments: [
+        pay({ id: "p-jul-1", amount: 500, payment_date: "2026-07-15" }),
+        pay({ id: "p-jul-2", amount: 1200, payment_date: "2026-07-28" }),
+      ],
+      pniTransactions: [pni()],
+    });
+    const ranked = rankReconcileCards(cards, GH_DEPOSIT);
+    expect(ranked[0].card.key).toBe("pni:t-echols");
+    expect(ranked[0].exactAmount).toBe(true);
+  });
+
+  it("breaks a score tie with the smaller absolute date gap", () => {
+    const cards = buildReconcileCards({
+      payments: [
+        pay({ id: "p-far", amount: 270.43, payment_date: "2026-03-06" }),   // 10 days before
+        pay({ id: "p-near", amount: 270.43, payment_date: "2026-03-14" }),  // 2 days before
+      ],
+    });
+    const ranked = rankReconcileCards(cards, GH_DEPOSIT);
+    expect(ranked[0].card.key).toBe("payment:p-near");
+  });
+
+  it("returns [] for an empty pool", () => {
+    expect(rankReconcileCards([], GH_DEPOSIT)).toEqual([]);
+    expect(rankReconcileCards(undefined, GH_DEPOSIT)).toEqual([]);
+  });
+});
+
+describe("bestReconcileCard", () => {
+  it("surfaces the Echols row as the single best match", () => {
+    const cards = buildReconcileCards({
+      payments: [pay({ id: "p-jul", amount: 500, payment_date: "2026-07-15" })],
+      pniTransactions: [pni()],
+    });
+    const best = bestReconcileCard(rankReconcileCards(cards, GH_DEPOSIT));
+    expect(best?.card.key).toBe("pni:t-echols");
+  });
+
+  it("shows NO best match when two cards are the same amount on the same day", () => {
+    const cards = buildReconcileCards({
+      payments: [
+        pay({ id: "p-a", amount: 270.43, payment_date: "2026-03-16" }),
+        pay({ id: "p-b", amount: 270.43, payment_date: "2026-03-16" }),
+      ],
+    });
+    expect(bestReconcileCard(rankReconcileCards(cards, GH_DEPOSIT))).toBeNull();
+  });
+
+  it("shows no best match when the runner-up is within the margin", () => {
+    const ranked = [
+      { card: { key: "a" }, score: 120 },
+      { card: { key: "b" }, score: 120 - BEST_MATCH_MARGIN },  // exactly the margin => not clear enough
+    ];
+    expect(bestReconcileCard(ranked)).toBeNull();
+  });
+
+  it("surfaces a best match once the runner-up is beyond the margin", () => {
+    const ranked = [
+      { card: { key: "a" }, score: 120 },
+      { card: { key: "b" }, score: 120 - BEST_MATCH_MARGIN - 1 },
+    ];
+    expect(bestReconcileCard(ranked)?.card.key).toBe("a");
+  });
+
+  it("shows no best match when nothing reaches the threshold", () => {
+    const cards = buildReconcileCards({ payments: [pay({ id: "p", amount: 12, payment_date: "2026-03-16" })] });
+    expect(bestReconcileCard(rankReconcileCards(cards, GH_DEPOSIT))).toBeNull();
+  });
+});
+
+describe("narrowing predicates", () => {
+  const [nearCard] = buildReconcileCards({ payments: [pay({ id: "n", amount: 10, payment_date: "2026-03-16" })] });
+  const [farCard] = buildReconcileCards({ payments: [pay({ id: "f", amount: 10, payment_date: "2026-07-15" })] });
+
+  it("isNearDepositDate keeps rows inside the window and drops rows outside it", () => {
+    expect(isNearDepositDate(nearCard, GH_DEPOSIT)).toBe(true);
+    expect(isNearDepositDate(farCard, GH_DEPOSIT)).toBe(false);
+  });
+
+  it("isNearDepositDate holds the boundary exactly", () => {
+    const [edge] = buildReconcileCards({ payments: [pay({ id: "e", amount: 10, payment_date: "2026-01-30" })] });
+    expect(reconcileCardDate(edge)).toBe("2026-01-30");
+    expect(isNearDepositDate(edge, GH_DEPOSIT, NEAR_DATE_DAYS)).toBe(true);   // 45 days
+    expect(isNearDepositDate(edge, GH_DEPOSIT, 44)).toBe(false);
+  });
+
+  it("isNearDepositDate keeps an undated row — no evidence on which to narrow it away", () => {
+    const [undated] = buildReconcileCards({ payments: [pay({ id: "u", amount: 10, payment_date: null })] });
+    expect(isNearDepositDate(undated, GH_DEPOSIT)).toBe(true);
+  });
+
+  it("isAtMostDeposit drops only cards LARGER than the deposit", () => {
+    expect(isAtMostDeposit({ total: 270.43 }, GH_DEPOSIT)).toBe(true);   // exact stays
+    expect(isAtMostDeposit({ total: 100 }, GH_DEPOSIT)).toBe(true);
+    // A fraction over still satisfies the penny-tolerant reconcile gate, so it
+    // must stay visible rather than be narrowed out of reach.
+    expect(isAtMostDeposit({ total: 270.44 }, GH_DEPOSIT)).toBe(true);
+    expect(isAtMostDeposit({ total: 270.5 }, GH_DEPOSIT)).toBe(false);
+    expect(isAtMostDeposit({ total: 500 }, GH_DEPOSIT)).toBe(false);
   });
 });
