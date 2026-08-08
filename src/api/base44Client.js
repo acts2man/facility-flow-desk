@@ -233,9 +233,22 @@ const FUNCTION_ROUTES = {
     }),
   },
 
-  // run_recurring_billing(p_run_date date, p_budget_seconds int default 240).
-  // NOTE: no dry-run parameter — the UI dry_run / ignore_billing_date flags are
-  // dropped, so a routed call always runs LIVE. See PR caveats.
+  // run_recurring_billing(p_run_date date DEFAULT NULL,
+  //                       p_budget_seconds integer DEFAULT 240) RETURNS jsonb
+  //
+  // ⚠️ EVERY ROUTED CALL IS LIVE AND WRITES INVOICES. ⚠️
+  // The RPC has exactly two parameters. There is NO p_dry_run parameter and NO
+  // scope-filter parameter (no resident_ids / facility_ids / billing_profile_ids
+  // / ignore_billing_date). Any such key in a caller's payload is silently
+  // DROPPED by the args mapper below while the run still commits — so a call
+  // site must never present a "dry run", "preview", or "scope" control for these
+  // two routes. There is no non-writing code path to honor them with.
+  //
+  // Returns jsonb with these top-level keys (no nesting):
+  //   run_date, candidates, processed, invoices_created, skipped_no_new_invoice,
+  //   errors, partial_completion, remaining_unprocessed, elapsed_seconds,
+  //   results  -- array of { profile_id, result } or { profile_id, error }
+  // There is no `summary` object and no `scope_filters` / `dry_run` key.
   manualRecurringBillingRun: {
     rpc: 'run_recurring_billing',
     args: (p = {}) => ({
@@ -243,6 +256,8 @@ const FUNCTION_ROUTES = {
       p_budget_seconds: p.budget_seconds ?? 240,
     }),
   },
+  // Same RPC, same contract as manualRecurringBillingRun above: two parameters
+  // only, no dry-run and no scope parameters, and every routed call runs LIVE.
   recurringBillingRun: {
     rpc: 'run_recurring_billing',
     args: (p = {}) => ({
