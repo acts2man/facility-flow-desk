@@ -220,10 +220,15 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
 
       // A discharge transition is handed WHOLE to discharge_resident: it owns
       // resident.status, the discharge fields, the bed/room pointers, the stay,
-      // the assignment, the bed release, the recurring-billing disarm and the
-      // resident_status_history row — in one transaction. This dialog must not
-      // half-do any of that itself, which is exactly how residents ended up
-      // discharged with no discharge_date and an open stay.
+      // the assignment, the bed release, the recurring-billing deactivation,
+      // the final invoices and the resident_status_history row — in one
+      // transaction. This dialog must not half-do any of that itself, which is
+      // exactly how residents ended up discharged with no discharge_date and an
+      // open stay.
+      //
+      // Billing is NOT a separate step and cannot be skipped: the RPC always
+      // generates final invoices through the discharge date, and the bed is
+      // released unconditionally. Results arrive as `invoices` and `skipped`.
       //
       // Validation failures RAISE server-side, so `invoke` throws with the real
       // message and nothing was written.
@@ -233,7 +238,7 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
           resident_id: resident.id,
           discharge_date: dischargeDate,
           discharge_type: dischargeType,
-          notes: null,
+          reason: null,
         });
         if (!dischargeRes.data?.success) {
           throw new Error(dischargeRes.data?.reason || dischargeRes.data?.error || "Discharge failed. Resident status was NOT changed.");
@@ -325,12 +330,26 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
         }
       }
 
-      return { result, bedLeaseStop };
+      return { result, bedLeaseStop, dischargeResult };
     },
     onSuccess: (data) => {
       qc.invalidateQueries({ queryKey: ["residents"] });
       qc.invalidateQueries({ queryKey: ["bed-lease-active-rate", resident.id] });
       toast({ title: "Resident updated" });
+
+      // Billing always runs inside discharge_resident, so a discharge here has
+      // already minted (or deliberately skipped) invoices. Surface both — staff
+      // discharging from this dialog otherwise never see what billed.
+      if (data?.dischargeResult) {
+        const invoices = data.dischargeResult.invoices || [];
+        const skipped = data.dischargeResult.skipped || [];
+        toast({
+          title: invoices.length
+            ? `Final invoice: ${invoices.length} generated`
+            : "Final invoice: nothing to bill",
+          description: skipped.map(s => `${s.payer}: ${s.reason}`).join(" · ") || undefined,
+        });
+      }
       // If a discharge left an active bed-lease payout rate, hand off to the
       // linked stop-payouts prompt (rendered as a sibling dialog) instead of
       // closing outright. Otherwise close as usual.
@@ -454,8 +473,9 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
                   This discharges {resident?.first_name} {resident?.last_name}
                 </p>
                 <p className="text-xs text-orange-900">
-                  Saving closes their stay and active assignment, releases the bed (unless another live resident is on it),
-                  and disarms recurring billing. The final invoice is a separate step and is NOT generated here.
+                  Saving closes their stay and active assignment, releases the bed, deactivates recurring billing,
+                  and generates final invoice(s) through the discharge date. The final invoicing runs as part of
+                  this save and cannot be skipped.
                 </p>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
