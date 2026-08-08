@@ -51,7 +51,7 @@ import { canReactivateResident } from "@/lib/permissions";
 // Blank on purpose — discharge_date and discharge_type are REQUIRED. No
 // silently-defaulted "today", no defaulted type: a wrong discharge date
 // misprices the final invoice and a wrong type mislabels the record.
-const EMPTY_DISCHARGE_FORM = { date: "", type: "", reason: "", finalInvoice: false };
+const EMPTY_DISCHARGE_FORM = { date: "", type: "", reason: "" };
 
 export default function ResidentDetail() {
   const { id } = useParams();
@@ -177,16 +177,19 @@ export default function ResidentDetail() {
 
   // Discharge resident — ONE atomic Supabase RPC. discharge_resident sets the
   // status and discharge fields, nulls the bed/room pointers, closes the stay
-  // and the active assignment, releases the bed (only when no other live
-  // resident is on it), disarms recurring billing, and writes the
+  // and the active assignment, releases the bed, deactivates recurring billing
+  // profiles, closes open holds, resolves alerts, and writes the
   // resident_status_history row — all in a single transaction, all or nothing.
   // The UI does NONE of that itself.
   //
-  // Billing is deliberately NOT part of it: the final-invoice sweep is a
-  // SECOND, separate RPC, run only when the user explicitly opts in below.
+  // Billing IS part of it and is NOT optional: the function always runs the
+  // final-invoice loop (calling generate_discharge_final_invoice per billing
+  // profile), billing through p_bill_through, which coalesces to the discharge
+  // date. The bed is released unconditionally. There is no way to discharge
+  // without generating final invoices.
   const dischargeMutation = useMutation({
     mutationFn: async () => {
-      const { date, type, reason, finalInvoice } = dischargeForm;
+      const { date, type, reason } = dischargeForm;
       // Belt-and-braces — the confirm button is already disabled without these,
       // and the RPC raises on them too.
       if (!date) throw new Error("Discharge date is required.");
@@ -196,7 +199,8 @@ export default function ResidentDetail() {
         p_resident_id: id,
         p_discharge_date: date,
         p_discharge_type: type,
-        p_notes: reason || null,
+        p_bill_through: date,
+        p_reason: reason || null,
       });
 
       // Validation failures RAISE inside the function, so they arrive here as
@@ -205,21 +209,7 @@ export default function ResidentDetail() {
       if (error) throw new Error(error.message);
       if (!data?.success) throw new Error(data?.reason || "Discharge failed.");
 
-      // Explicit, opted-in second step. A failure here must NOT read as a
-      // failed discharge — the discharge is already committed.
-      let finalInvoiceResult = null;
-      let finalInvoiceError = null;
-      if (finalInvoice) {
-        const { data: invData, error: invErr } = await supabase.rpc('generate_discharge_final_invoices', {
-          p_resident_id: id,
-          p_bill_through: date,
-          p_discharge_type: type,
-          p_discharge_date: date,
-        });
-        if (invErr) finalInvoiceError = invErr.message;
-        else finalInvoiceResult = invData;
-      }
-      return { ...data, finalInvoiceResult, finalInvoiceError };
+      return data;
     },
     onSuccess: (data) => {
       qc.invalidateQueries({ queryKey: ["residents"] });
@@ -232,26 +222,22 @@ export default function ResidentDetail() {
       setDischargeForm(EMPTY_DISCHARGE_FORM);
 
       const bits = [`status: ${data.status_set}`];
-      if (data.stays_closed) bits.push(`${data.stays_closed} stay closed`);
-      bits.push(data.bed_released
-        ? "bed released"
-        : (data.beds_kept_occupied ? "bed kept (another live resident on it)" : "no bed to release"));
-      if (data.profiles_disarmed) bits.push(`${data.profiles_disarmed} recurring profile(s) disarmed`);
+      if (data.assignments_closed) bits.push(`${data.assignments_closed} assignment(s) closed`);
+      if (data.beds_freed) bits.push(`${data.beds_freed} bed(s) freed`);
+      if (data.profiles_deactivated) bits.push(`${data.profiles_deactivated} recurring profile(s) deactivated`);
+      if (data.holds_closed) bits.push(`${data.holds_closed} hold(s) closed`);
+      if (data.alerts_resolved) bits.push(`${data.alerts_resolved} alert(s) resolved`);
       toast({ title: "Resident discharged", description: bits.join(" · ") });
 
-      if (data.finalInvoiceError) {
-        toast({
-          title: "Discharge saved — final invoice FAILED",
-          description: `${data.finalInvoiceError}. Re-run the final invoice separately.`,
-          variant: "destructive",
-        });
-      } else if (data.finalInvoiceResult) {
-        const n = (data.finalInvoiceResult.invoices || []).length;
-        toast({
-          title: n ? `Final invoice: ${n} generated` : "Final invoice: nothing to bill",
-          description: (data.finalInvoiceResult.skipped || []).map(s => `${s.payer}: ${s.reason}`).join(" · ") || undefined,
-        });
-      }
+      // Billing always runs inside the RPC — report what it produced.
+      const invoices = data.invoices || [];
+      const skipped = data.skipped || [];
+      toast({
+        title: invoices.length
+          ? `Final invoice: ${invoices.length} generated`
+          : "Final invoice: nothing to bill",
+        description: skipped.map(s => `${s.payer}: ${s.reason}`).join(" · ") || undefined,
+      });
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
@@ -642,7 +628,9 @@ export default function ResidentDetail() {
           </DialogHeader>
           <div className="space-y-4">
             <p className="text-sm text-muted-foreground">
-              Closes their stay and active assignment, releases the bed, and disarms recurring billing — in one step, all or nothing. This action is difficult to undo.
+              Closes their stay and active assignment, releases the bed, deactivates recurring billing,
+              and generates final invoice(s) through the discharge date — in one step, all or nothing.
+              Final invoicing always runs; it cannot be skipped. This action is difficult to undo.
             </p>
             <div>
               <Label>Discharge Date *</Label>
@@ -678,23 +666,6 @@ export default function ResidentDetail() {
                 onChange={e => setDischargeForm(f => ({ ...f, reason: e.target.value }))}
               />
             </div>
-            {/* Billing is NOT part of the discharge transaction. Unchecked by
-                default so no discharge ever mints revenue by accident; ticking
-                it runs the final-invoice sweep as a separate call afterwards. */}
-            <label className="flex items-start gap-2 rounded-md border p-3 text-sm">
-              <input
-                type="checkbox"
-                className="mt-0.5"
-                checked={dischargeForm.finalInvoice}
-                onChange={e => setDischargeForm(f => ({ ...f, finalInvoice: e.target.checked }))}
-              />
-              <span>
-                Also generate final invoice(s) through the discharge date
-                <span className="block text-xs text-muted-foreground">
-                  Separate billing step. Leave unchecked to discharge only.
-                </span>
-              </span>
-            </label>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDischargeOpen(false)}>Cancel</Button>
