@@ -1,54 +1,95 @@
 /**
  * ManualRecurringBillingTrigger
- * UI control to manually trigger recurring billing
- * Shows generated invoices and detailed logging
+ * UI control to manually trigger recurring billing.
+ *
+ * IMPORTANT — this control is ALWAYS LIVE.
+ * The routed backend is the Postgres RPC:
+ *   run_recurring_billing(p_run_date date DEFAULT NULL,
+ *                         p_budget_seconds integer DEFAULT 240) RETURNS jsonb
+ * There is NO p_dry_run parameter and NO scope-filter parameter. The function
+ * always writes. Any "preview"/"dry run"/"scope" control rendered here would be
+ * a lie — the flags are dropped by the base44Client route while the run commits.
+ * Hence: a confirmation dialog instead of checkboxes.
+ *
+ * Confirmed jsonb response keys (top level, no nesting):
+ *   run_date, candidates, processed, invoices_created, skipped_no_new_invoice,
+ *   errors, partial_completion, remaining_unprocessed, elapsed_seconds,
+ *   results  -- array of { profile_id, result } or { profile_id, error }
  */
 import React, { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { useToast } from "@/components/ui/use-toast";
-import { Play, AlertCircle, CheckCircle2, Clock } from "lucide-react";
-import { formatCurrency } from "@/lib/financeUtils";
+import { Play, AlertCircle, AlertTriangle, CheckCircle2 } from "lucide-react";
 
 export default function ManualRecurringBillingTrigger() {
   const qc = useQueryClient();
   const { toast } = useToast();
-  const [ignoreBillingDate, setIgnoreBillingDate] = useState(false);
-  const [dryRun, setDryRun] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [result, setResult] = useState(null);
 
   const mutation = useMutation({
     mutationFn: async () => {
-      const res = await base44.functions.invoke("manualRecurringBillingRun", {
-        ignore_billing_date: ignoreBillingDate,
-        dry_run: dryRun,
-        // Scope filters can be added when needed for targeted testing
-        // resident_ids: ["res_123"],
-        // facility_ids: ["fac_456"],
-        // billing_profile_ids: ["bp_789"],
-      });
+      // No dry_run / ignore_billing_date / scope args — the RPC accepts none of
+      // them. Sending them would only be dropped silently.
+      const res = await base44.functions.invoke("manualRecurringBillingRun", {});
       return res.data;
     },
     onSuccess: (data) => {
-      setResult(data);
+      // Defensive: this runs AFTER the billing run has already committed. A
+      // shape mismatch must never throw here, or the user gets no feedback and
+      // re-runs the (live) job — double-billing. Everything below is optional-
+      // chained with numeric fallbacks.
+      setResult(data ?? null);
       qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
       qc.invalidateQueries({ queryKey: ["billing-profiles"] });
+
+      const created = data?.invoices_created;
+      if (created === undefined || created === null) {
+        toast({
+          title: "Run completed — response could not be read",
+          description:
+            "The billing run executed and may have created invoices, but the response was not in the expected format. Check the invoice list before running again.",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      const errorCount = Number(data?.errors ?? 0);
       toast({
-        title: dryRun ? "Dry run completed" : "Recurring billing triggered",
-        description: `${data.summary.generated} invoices ${dryRun ? "would be" : "were"} generated`,
+        title: "Recurring billing run completed",
+        description: `${created} invoice(s) created · ${Number(
+          data?.processed ?? 0
+        )} profile(s) processed${errorCount > 0 ? ` · ${errorCount} error(s)` : ""}`,
+        variant: errorCount > 0 ? "destructive" : undefined,
       });
     },
     onError: (err) => {
       toast({
         title: "Error",
-        description: err.message,
+        description: err?.message || "Recurring billing run failed",
         variant: "destructive",
       });
     },
   });
+
+  const results = Array.isArray(result?.results) ? result.results : [];
+  const errorEntries = results.filter((r) => r && r.error !== undefined && r.error !== null);
+  const okEntries = results.filter((r) => r && (r.error === undefined || r.error === null));
+
+  const num = (v) => (v === undefined || v === null ? "—" : String(v));
 
   return (
     <div className="space-y-4">
@@ -57,49 +98,63 @@ export default function ManualRecurringBillingTrigger() {
           <CardTitle className="text-base">Manual Recurring Billing Trigger</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          {/* Controls */}
-          <div className="space-y-3">
-            <div className="flex items-center gap-2 p-2 bg-muted/50 rounded">
-              <Checkbox
-                id="ignore-date"
-                checked={ignoreBillingDate}
-                onCheckedChange={setIgnoreBillingDate}
-              />
-              <label htmlFor="ignore-date" className="text-sm font-medium cursor-pointer flex-1">
-                Ignore billing date (run now)
-              </label>
-              <span className="text-xs text-muted-foreground">
-                {ignoreBillingDate ? "Will generate all eligible invoices regardless of schedule" : "Respects next_invoice_date"}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-2 p-2 bg-amber-50 border border-amber-200 rounded">
-              <Checkbox
-                id="dry-run"
-                checked={dryRun}
-                onCheckedChange={setDryRun}
-              />
-              <label htmlFor="dry-run" className="text-sm font-medium cursor-pointer flex-1">
-                Dry run (preview only)
-              </label>
-              <span className="text-xs text-amber-700">
-                {dryRun ? "No invoices will be saved" : "Invoices will be created"}
-              </span>
-            </div>
+          <div className="text-sm bg-amber-50 border border-amber-200 rounded p-3 space-y-1">
+            <p className="font-semibold text-amber-900 flex items-center gap-1">
+              <AlertTriangle className="w-4 h-4" />
+              This runs live
+            </p>
+            <p className="text-amber-800">
+              Running this immediately creates real invoices for every billing profile whose
+              next invoice date is today or earlier. There is no preview mode.
+            </p>
           </div>
 
-          {/* Action button */}
           <Button
-            onClick={() => mutation.mutate()}
+            onClick={() => setConfirmOpen(true)}
             disabled={mutation.isPending}
             className="w-full gap-2"
-            variant={dryRun ? "outline" : "default"}
           >
             <Play className="w-4 h-4" />
-            {mutation.isPending ? "Running..." : `${dryRun ? "Preview" : "Run"} Recurring Billing`}
+            {mutation.isPending ? "Running..." : "Run Recurring Billing Now"}
           </Button>
         </CardContent>
       </Card>
+
+      <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Run recurring billing now?</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2 text-sm">
+                <p>
+                  This immediately generates <strong>real invoices</strong> for every billing
+                  profile whose next invoice date is today or earlier.
+                </p>
+                <p>
+                  <strong>It cannot be previewed.</strong> There is no dry-run mode — the
+                  backend has no non-writing code path.
+                </p>
+                <p>
+                  <strong>It cannot be undone</strong> except by voiding the resulting invoices
+                  individually.
+                </p>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={mutation.isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setConfirmOpen(false);
+                mutation.mutate();
+              }}
+              disabled={mutation.isPending}
+            >
+              Yes, generate invoices now
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Results */}
       {result && (
@@ -107,118 +162,120 @@ export default function ManualRecurringBillingTrigger() {
           <CardHeader className="pb-3">
             <div className="flex items-center justify-between">
               <CardTitle className="text-base">Results</CardTitle>
-              <span className="text-xs text-muted-foreground">{result.run_date}</span>
+              <span className="text-xs text-muted-foreground">
+                Run date: {num(result.run_date)}
+                {result.elapsed_seconds !== undefined && result.elapsed_seconds !== null
+                  ? ` · ${result.elapsed_seconds}s`
+                  : ""}
+              </span>
             </div>
-            {result.dry_run && (
-              <p className="text-xs text-amber-700 font-medium mt-1">DRY RUN — No invoices saved</p>
-            )}
           </CardHeader>
           <CardContent className="space-y-4">
-            {/* Scope summary */}
-            {(result.scope_filters?.billing_profile_ids !== "all" ||
-              result.scope_filters?.resident_ids !== "all" ||
-              result.scope_filters?.facility_ids !== "all") && (
-              <div className="text-xs bg-blue-50 border border-blue-200 rounded p-2">
-                <p className="font-semibold text-blue-900 mb-1">Active Scope Filters:</p>
-                {result.scope_filters?.billing_profile_ids !== "all" && (
-                  <p className="text-blue-800">Billing Profiles: {JSON.stringify(result.scope_filters.billing_profile_ids)}</p>
-                )}
-                {result.scope_filters?.resident_ids !== "all" && (
-                  <p className="text-blue-800">Residents: {JSON.stringify(result.scope_filters.resident_ids)}</p>
-                )}
-                {result.scope_filters?.facility_ids !== "all" && (
-                  <p className="text-blue-800">Facilities: {JSON.stringify(result.scope_filters.facility_ids)}</p>
-                )}
+            {/* Partial completion warning */}
+            {result.partial_completion === true && (
+              <div className="text-sm bg-amber-50 border border-amber-300 rounded-lg p-3">
+                <p className="font-semibold text-amber-900 flex items-center gap-1 mb-1">
+                  <AlertTriangle className="w-4 h-4" />
+                  Partial run — time budget reached
+                </p>
+                <p className="text-amber-800">
+                  {num(result.remaining_unprocessed)} billing profile(s) were not processed.
+                  Those profiles kept their existing next invoice date and will be picked up on
+                  the next run.
+                </p>
               </div>
             )}
 
-          {/* Summary stats */}
-            <div className="grid grid-cols-4 gap-2">
+            {/* Summary stats — real RPC keys */}
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
               <div className="border rounded-lg p-3 bg-blue-50">
-                <p className="text-xs text-muted-foreground">Evaluated</p>
-                <p className="text-2xl font-bold text-blue-700">{result.summary.profiles_evaluated}</p>
+                <p className="text-xs text-muted-foreground">Candidates</p>
+                <p className="text-2xl font-bold text-blue-700">{num(result.candidates)}</p>
+              </div>
+              <div className="border rounded-lg p-3 bg-blue-50">
+                <p className="text-xs text-muted-foreground">Processed</p>
+                <p className="text-2xl font-bold text-blue-700">{num(result.processed)}</p>
               </div>
               <div className="border rounded-lg p-3 bg-emerald-50">
-                <p className="text-xs text-muted-foreground">Generated</p>
-                <p className="text-2xl font-bold text-emerald-700">{result.summary.generated}</p>
+                <p className="text-xs text-muted-foreground">Invoices Created</p>
+                <p className="text-2xl font-bold text-emerald-700">
+                  {num(result.invoices_created)}
+                </p>
               </div>
               <div className="border rounded-lg p-3 bg-gray-50">
-                <p className="text-xs text-muted-foreground">Skipped</p>
-                <p className="text-2xl font-bold text-gray-700">{result.summary.skipped}</p>
+                <p className="text-xs text-muted-foreground">Skipped (no new invoice)</p>
+                <p className="text-2xl font-bold text-gray-700">
+                  {num(result.skipped_no_new_invoice)}
+                </p>
               </div>
-              <div className={`border rounded-lg p-3 ${result.summary.errors > 0 ? 'bg-red-50' : 'bg-emerald-50'}`}>
+              <div
+                className={`border rounded-lg p-3 ${
+                  Number(result.errors ?? 0) > 0 ? "bg-red-50" : "bg-emerald-50"
+                }`}
+              >
                 <p className="text-xs text-muted-foreground">Errors</p>
-                <p className={`text-2xl font-bold ${result.summary.errors > 0 ? 'text-red-700' : 'text-emerald-700'}`}>{result.summary.errors}</p>
+                <p
+                  className={`text-2xl font-bold ${
+                    Number(result.errors ?? 0) > 0 ? "text-red-700" : "text-emerald-700"
+                  }`}
+                >
+                  {num(result.errors)}
+                </p>
               </div>
             </div>
 
-            {/* Generated invoices */}
-            {result.results.generated.length > 0 && (
-              <div>
-                <p className="text-sm font-semibold mb-2 flex items-center gap-1">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  Generated ({result.results.generated.length})
-                </p>
-                <div className="space-y-2 bg-emerald-50 border border-emerald-200 rounded-lg p-3 max-h-64 overflow-y-auto">
-                  {result.results.generated.map((inv, i) => (
-                    <div key={i} className="text-xs p-2 bg-white rounded border border-emerald-100">
-                      <div className="flex justify-between items-start mb-1">
-                        <p className="font-medium">{inv.resident_name}</p>
-                        <span className={`font-mono text-xs ${inv.status === "dry_run" ? "text-amber-600" : "text-emerald-700"}`}>
-                          {inv.status === "dry_run" ? "DRY_RUN" : `INV-${inv.invoice_id?.slice(0, 8)}`}
-                        </span>
-                      </div>
-                      <p className="text-muted-foreground">Period: {inv.billing_period_start} to {inv.billing_period_end}</p>
-                      <p className="text-muted-foreground">{inv.rate_type} rate: {formatCurrency(inv.rate_amount)}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Skipped profiles */}
-            {result.results.skipped.length > 0 && (
-              <div>
-                <p className="text-sm font-semibold mb-2 flex items-center gap-1">
-                  <Clock className="w-4 h-4 text-gray-600" />
-                  Skipped ({result.results.skipped.length})
-                </p>
-                <div className="space-y-2 bg-gray-50 border border-gray-200 rounded-lg p-3 max-h-64 overflow-y-auto">
-                  {result.results.skipped.map((skip, i) => (
-                    <div key={i} className="text-xs p-2 bg-white rounded border border-gray-100">
-                      <p className="font-medium">{skip.resident_name || skip.resident_id}</p>
-                      <p className="text-gray-600 mb-1">Profile: {skip.profile_id}</p>
-                      <p className="text-gray-700 font-mono bg-gray-100 px-1 py-0.5 rounded inline-block">
-                        {skip.reason_skipped}
-                      </p>
-                      {skip.billing_period_start && (
-                        <p className="text-gray-600 mt-1">Period: {skip.billing_period_start} to {skip.billing_period_end}</p>
-                      )}
-                      {skip.next_invoice_date && (
-                        <p className="text-gray-600">Next scheduled: {skip.next_invoice_date}</p>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Errors */}
-            {result.results.errors.length > 0 && (
+            {/* Per-profile errors */}
+            {errorEntries.length > 0 && (
               <div>
                 <p className="text-sm font-semibold mb-2 flex items-center gap-1">
                   <AlertCircle className="w-4 h-4 text-red-600" />
-                  Errors ({result.results.errors.length})
+                  Profile Errors ({errorEntries.length})
                 </p>
                 <div className="space-y-2 bg-red-50 border border-red-200 rounded-lg p-3 max-h-64 overflow-y-auto">
-                  {result.results.errors.map((err, i) => (
+                  {errorEntries.map((entry, i) => (
                     <div key={i} className="text-xs p-2 bg-white rounded border border-red-100">
-                      <p className="font-medium text-red-700">{err.profile_id}</p>
-                      <p className="text-red-600">{err.error}</p>
+                      <p className="font-mono font-medium text-red-700">
+                        {entry.profile_id ?? "(no profile_id)"}
+                      </p>
+                      <p className="text-red-600 break-words">
+                        {typeof entry.error === "string"
+                          ? entry.error
+                          : JSON.stringify(entry.error)}
+                      </p>
                     </div>
                   ))}
                 </div>
               </div>
+            )}
+
+            {/* Per-profile results */}
+            {okEntries.length > 0 && (
+              <div>
+                <p className="text-sm font-semibold mb-2 flex items-center gap-1">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  Profile Results ({okEntries.length})
+                </p>
+                <div className="space-y-2 bg-gray-50 border border-gray-200 rounded-lg p-3 max-h-64 overflow-y-auto">
+                  {okEntries.map((entry, i) => (
+                    <div key={i} className="text-xs p-2 bg-white rounded border border-gray-100">
+                      <p className="font-mono font-medium">
+                        {entry.profile_id ?? "(no profile_id)"}
+                      </p>
+                      <pre className="text-gray-700 whitespace-pre-wrap break-words mt-1">
+                        {typeof entry.result === "string"
+                          ? entry.result
+                          : JSON.stringify(entry.result, null, 2)}
+                      </pre>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {results.length === 0 && (
+              <p className="text-xs text-muted-foreground">
+                No per-profile detail was returned for this run.
+              </p>
             )}
           </CardContent>
         </Card>
