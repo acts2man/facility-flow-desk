@@ -1,5 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { renderLinkEmail } from "../_shared/caregiverEmails.ts";
+import { decideIssue, MAX_LINKS_PER_SHIFT } from "../_shared/timesheetLinkGuards.ts";
 
 const CRON_TOKEN = "tsk_9f3c1a7e42b84d6ea05c8bd371fe2946";
 const LEAD_HOURS = 15;
@@ -139,14 +140,24 @@ Deno.serve(async (req) => {
   const sendViaResend = async (body: string) => {
     let status = 0, detail = "";
     for (let attempt = 1; attempt <= RESEND_MAX_ATTEMPTS; attempt++) {
-      const resp = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${RESEND_KEY}`, "Content-Type": "application/json" },
-        body,
-      });
+      // A THROWN fetch (DNS, socket, TLS) used to escape this helper, the
+      // per-shift loop AND the handler, killing the run for every remaining
+      // caregiver and leaving the row it had just inserted stuck at 'issued'.
+      // It is now an ordinary terminal failure, handled like any other non-2xx.
+      let resp: Response;
+      try {
+        resp = await fetch("https://api.resend.com/emails", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${RESEND_KEY}`, "Content-Type": "application/json" },
+          body,
+        });
+      } catch (e) {
+        return { ok: false as const, status: 0, attempts: attempt,
+          detail: `fetch_threw: ${String((e as any)?.message ?? e)}` };
+      }
       if (resp.ok) return { ok: true as const, resp, attempts: attempt };
       status = resp.status;
-      detail = await resp.text();
+      detail = await resp.text().catch(() => "");
       if (status !== 429) return { ok: false as const, status, detail, attempts: attempt };
       if (attempt < RESEND_MAX_ATTEMPTS) await sleep(RESEND_BACKOFF_MS[attempt - 1]);
     }
@@ -164,11 +175,86 @@ Deno.serve(async (req) => {
   const overrideTo: string | null = isCron && typeof opts?.override_to === "string" ? opts.override_to : null;
   const windowHours = Number(opts?.lead_hours ?? LEAD_HOURS);
 
+  // THE UNATTENDED SWEEP — the hourly cron with no named shifts. This is the
+  // only caller that can loop, so it is the only caller the ceiling and the
+  // failed-send guard fence in (see decideIssue in ../_shared/timesheetLinkGuards.ts).
+  // A human naming a shift — targeted { assignment_id } or only_shift_ids — is
+  // the recovery path and stays exactly as permissive as it has always been.
+  const isAutomatic = isCron && !onlyShifts;
+
   const now = new Date();
   const nowIso = now.toISOString();
   const target = new Date(now.getTime() + windowHours * 3600_000);
   const lo = new Date(target.getTime() - 30 * 60_000).toISOString();
   const hi = new Date(target.getTime() + 30 * 60_000).toISOString();
+
+  // ── FAILED SENDS MUST BE VISIBLE WITHOUT A SQL PROMPT ───────────────────────
+  // Until now a failed send existed only as the word "send_failed" in this
+  // function's HTTP response body. The hourly caller is pg_cron via
+  // net.http_post, which drops that body into net._http_response — a table
+  // pg_net prunes on a rolling window of a few hours. So nothing durable ever
+  // recorded that four caregivers got no link on 08/06–08/07; it was found days
+  // later by counting rows by hand.
+  //
+  // These two helpers give a failure a life outside the timesheet_link table:
+  // raise on failure, resolve automatically the moment a link for that shift
+  // does go out — including via the targeted path, which is how the 08/10
+  // recovery actually happened.
+  const alertKey = (assignmentId: string) => `link_send_failed:${assignmentId}`;
+
+  const raiseSendFailureAlert = async (a: {
+    assignmentId: string; serviceDate: string; worker: string;
+    home: string; facilityId: string | null; llcId: string | null;
+    to: string; detail: string; attempts: number; rateLimited: boolean;
+  }) => {
+    const title = `Timesheet link failed to send — ${a.worker}, ${shortDate(a.serviceDate)}`;
+    const description =
+      `${a.worker} has no timesheet link for their ${shortDate(a.serviceDate)} shift at ${a.home}. ` +
+      `The email to ${a.to} failed after ${a.attempts} attempt${a.attempts === 1 ? "" : "s"}` +
+      `${a.rateLimited ? " (Resend rate limit)" : ""}: ${a.detail || "no detail returned"}. ` +
+      `The hourly run will NOT try again for this shift — re-send it from the scheduling board ` +
+      `("Send link now") once the cause is cleared, and this alert closes itself.`;
+
+    try {
+      const { data: existing } = await supabase.from("system_alert")
+        .select("id").eq("context_key", alertKey(a.assignmentId)).is("resolved_at", null).limit(1);
+      // Refresh in place rather than stacking a row per hour — the same mistake
+      // in the alert table that this whole change exists to end in the link table.
+      if (Array.isArray(existing) && existing.length > 0) {
+        await supabase.from("system_alert")
+          .update({ title, description, triggered_at: nowIso, severity: "critical" })
+          .eq("id", existing[0].id);
+        return;
+      }
+      await supabase.from("system_alert").insert({
+        alert_type: "link_send_failed",
+        alert_domain: "workforce",
+        severity: "critical",
+        notify_roles: ["executive_director"],
+        context_key: alertKey(a.assignmentId),
+        title,
+        description,
+        action_url: "/timesheets",
+        facility_id: a.facilityId,
+        llc_id: a.llcId,
+        source_entity_type: "schedule_assignment",
+        source_entity_id: a.assignmentId,
+        triggered_at: nowIso,
+        triggered_by_action: "issue_timesheet_links",
+        escalation_status: "none",
+      });
+    } catch (_) { /* an alert must never be the reason a run dies */ }
+  };
+
+  const resolveSendFailureAlert = async (assignmentId: string) => {
+    try {
+      await supabase.from("system_alert").update({
+        resolved_at: nowIso,
+        resolved_by: "issue-timesheet-links",
+        resolved_notes: "A timesheet link for this shift was sent successfully.",
+      }).eq("context_key", alertKey(assignmentId)).is("resolved_at", null);
+    } catch (_) { /* never block a successful send */ }
+  };
 
   // ── PASS 1 — the normal ±30-min window (UNCHANGED) ──────────────────────────
   // Shifts whose start is ~`windowHours` out. This path is untouched: same query,
@@ -227,7 +313,7 @@ Deno.serve(async (req) => {
   const allShifts = [...windowShifts, ...catchUpShifts];
 
   const results: any[] = [];
-  let sent = 0, skipped = 0;
+  let sent = 0, skipped = 0, ceilingHits = 0, sendFailures = 0;
 
   for (const s of allShifts) {
     const isCatchUp = s._catch_up === true;
@@ -236,6 +322,12 @@ Deno.serve(async (req) => {
     const skip = (reason: string, extra: Record<string, unknown> = {}) => {
       skipped++; results.push({ shift: s.id, date: s.service_date, skipped: reason, ...tag, ...extra });
     };
+
+    // ONE SHIFT MUST NEVER TAKE DOWN THE RUN. Every await below can throw, and
+    // an escaping throw used to abort the loop for every caregiver still queued
+    // behind this one. A shift that blows up is now a skip with a reason, and
+    // the run carries on.
+    try {
 
     // Catch-up and targeted sends only issue inside an OPEN pay period — a
     // locked/finalized period must never be re-opened by a late link. The windowed
@@ -301,9 +393,23 @@ Deno.serve(async (req) => {
       // link_exists / already_submitted are deliberately NOT applied — both are
       // true by definition after a rejection.
     } else {
-      const { data: already } = await supabase.from("timesheet_link")
-        .select("id").eq("schedule_assignment_id", s.id).in("status", ["issued", "used"]).maybeSingle();
-      if (already) { skip("link_exists"); continue; }
+      // Read EVERY link row for this shift — not a filtered subset. The old
+      // check asked only for status IN ('issued','used') and used maybeSingle(),
+      // so a shift already carrying sixteen revoked rows answered "no link here"
+      // sixteen times in a row. One query now feeds all three guards; see
+      // decideIssue in ../_shared/timesheetLinkGuards.ts for what each decides.
+      const { data: priorLinks, error: priorErr } = await supabase.from("timesheet_link")
+        .select("id, status, sent_at").eq("schedule_assignment_id", s.id);
+      // A failed lookup must never be read as "no links exist" — that is the
+      // exact misreading that produced the run-away. Skip and say so.
+      if (priorErr) { skip("link_lookup_failed", { detail: priorErr.message }); continue; }
+
+      const decision = decideIssue(priorLinks, { automatic: isAutomatic });
+      if (!decision.ok) {
+        if (decision.reason === "link_ceiling_reached") ceilingHits++;
+        skip(decision.reason, decision.extra);
+        continue;
+      }
       if (card) { skip("already_submitted"); continue; }
     }
 
@@ -368,12 +474,37 @@ Deno.serve(async (req) => {
     const send = await sendViaResend(emailBody);
 
     if (!send.ok) {
-      // On a 429 sendViaResend has already retried up to the limit. Whether it was
-      // a rate-limit exhaustion or a plain non-429 failure, the terminal outcome is
-      // the SAME as before: revoke the just-issued link and record send_failed so a
-      // later run re-issues. (429 exhaustion additionally flags rate_limited.)
-      await supabase.from("timesheet_link").update({ status: "revoked" }).eq("id", created.id);
-      skip("send_failed", { detail: (send.detail ?? "").slice(0, 200), ...(send.status === 429 ? { rate_limited: true } : {}) });
+      // On a 429 sendViaResend has already retried up to the limit. Whether it
+      // was rate-limit exhaustion, a plain non-429, or a thrown fetch, the row
+      // is marked 'revoked' with sent_at left NULL — the shape the whole
+      // codebase already reads as "this reached nobody".
+      //
+      // WHAT CHANGED: that row is now the END of it for the unattended sweep.
+      // It used to mean "a later run re-issues", and a later run did — thirty
+      // times, silently. The guard in decideIssue now sees this row, and the
+      // alert below is what actually gets the shift fixed.
+      sendFailures++;
+      const { error: markErr } = await supabase.from("timesheet_link")
+        .update({ status: "revoked" }).eq("id", created.id);
+
+      const worker = `${staff.first_name ?? ""} ${staff.last_name ?? ""}`.trim() || String(s.staff_id);
+      await raiseSendFailureAlert({
+        assignmentId: s.id, serviceDate: s.service_date, worker,
+        home: fac.display_name, facilityId: fac.id, llcId: fac.llc_id,
+        to: recipient, detail: (send.detail ?? "").slice(0, 200),
+        attempts: send.attempts ?? 1, rateLimited: send.status === 429,
+      });
+
+      skip("send_failed", {
+        detail: (send.detail ?? "").slice(0, 200),
+        attempts: send.attempts ?? 1,
+        alerted: true,
+        ...(send.status === 429 ? { rate_limited: true } : {}),
+        // If the revoke itself failed the row is stranded at 'issued'. That is
+        // safe (a live row blocks re-insert) but the operator must know the row
+        // says "issued" for an email that never went.
+        ...(markErr ? { mark_failed_error: markErr.message } : {}),
+      });
       continue;
     }
     const r = send.resp;
@@ -384,6 +515,12 @@ Deno.serve(async (req) => {
     // can be skipped entirely — so a bounce could not be traced back to a shift.
     await supabase.from("timesheet_link")
       .update({ sent_at: nowIso, resend_email_id: rj?.id ?? null }).eq("id", created.id);
+
+    // A link for this shift went out, so any open "link failed to send" alert
+    // for it is answered. This fires on EVERY successful path — including the
+    // targeted { assignment_id } send, which is how the 08/06–08/07 shifts were
+    // actually recovered — so the operator never closes these by hand.
+    await resolveSendFailureAlert(s.id);
 
     try {
       const { data: period } = await supabase.from("pay_period")
@@ -430,6 +567,10 @@ Deno.serve(async (req) => {
 
     sent++;
     results.push({ shift: s.id, date: s.service_date, to: recipient, from: sender.from_address, resend_id: rj?.id ?? null, ...tag });
+
+    } catch (err) {
+      skip("unexpected_error", { detail: String((err as any)?.message ?? err).slice(0, 200) });
+    }
   }
 
   // A targeted send additionally reports a single top-level `reason` — the one
@@ -439,7 +580,17 @@ Deno.serve(async (req) => {
     ? { reason: sent > 0 ? null : (results[0]?.skipped ?? "not_sent") }
     : {};
 
+  // Loud, top-level counters. `ceiling_hits` and `send_failures` are the two
+  // numbers that should never be non-zero quietly: the first means a shift is
+  // accumulating rows the guards had to stop, the second means a caregiver has
+  // no link right now. Both also exist as system_alert rows / per-shift skip
+  // reasons, so this summary is a convenience, not the only record.
+  const ceilingShifts = results.filter((r) => r.skipped === "link_ceiling_reached")
+    .map((r) => ({ shift: r.shift, date: r.date, existing_rows: r.existing_rows }));
+
   return json({ ok: true, dry_run: dryRun, sent_by: actorEmail ?? "cron",
-    considered: allShifts.length, catch_up_considered: catchUpShifts.length, sent, skipped, results,
-    ...targetedReason });
+    considered: allShifts.length, catch_up_considered: catchUpShifts.length, sent, skipped,
+    send_failures: sendFailures, ceiling_hits: ceilingHits, link_ceiling: MAX_LINKS_PER_SHIFT,
+    ...(ceilingShifts.length ? { ceiling_shifts: ceilingShifts } : {}),
+    results, ...targetedReason });
 });
