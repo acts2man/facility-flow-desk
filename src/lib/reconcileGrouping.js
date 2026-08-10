@@ -9,9 +9,11 @@
  *
  * Kept framework-free (no React, no base44) so the grouping + running-total math
  * is unit-testable in isolation, mirroring checkGroupPosting.js. The dialog owns
- * the queries and the RPC call; this module only normalizes rows into cards and
- * sums/splits the operator's selection.
+ * the queries and the RPC call; this module normalizes rows into cards, scores
+ * and ranks them against the deposit, and sums/splits the operator's selection.
  */
+
+import { differenceInCalendarDays, parseISO } from "date-fns";
 
 const CENTS = 0.005; // half-cent tolerance, matching checkGroupPosting.js
 
@@ -246,4 +248,181 @@ export function collectSelectedIds(cards, selectedKeys) {
  */
 export function isExactSum(depositAmount, selectedTotal, tolerance = 0.01) {
   return Math.abs((Number(depositAmount) || 0) - (Number(selectedTotal) || 0)) < tolerance;
+}
+
+// ── Relevance scoring ───────────────────────────────────────────────────────
+//
+// The reconcile picker used to compute a score and then throw it away: the card
+// list sorted newest-first, so opening Reconcile on a $270.43 deposit dated
+// 2026-03-16 (Golden Heritage) presented 156 candidate rows led by 2026-07
+// payments, with the one correct row — a $270.43 PNI reimbursement for William
+// Echols dated 2026-03-16, the only row in that LLC at that amount — far down
+// the list. That is the same defect that was fixed for invoice candidates in
+// #625; here the number finally drives the order.
+//
+// The terms below keep the ORIGINAL three (exact amount, check#/ref match, and
+// the 0–14 day deposited-after window) untouched — the dialog still renders its
+// badges off exactly those booleans — and add two that separate a 156-row pool:
+//
+//   −1/day  proximity  uncapped penalty on |deposit date − row date|, so a
+//                      four-month-old row falls below a same-week row even when
+//                      neither amount is exact
+//   +15     subAmount  the row is SMALLER than the deposit, so it could be one
+//                      part of a multi-row sum (no subset-sum here — separate build)
+
+/** Weight table, exported so the dialog and the tests read one source. */
+export const RECONCILE_WEIGHTS = Object.freeze({
+  exactAmount: 100,
+  checkMatch: 50,
+  datedWindow: 20,   // minus one per day of gap inside the window
+  nearWindow: 8,     // partial credit just outside it, minus one per day
+  subAmount: 15,
+  perDay: 1,         // uncapped proximity penalty
+});
+
+/** Score at (and above) which a card may be offered as the single best match. */
+export const BEST_MATCH_MIN_SCORE = 100;
+
+/** A best match must beat every other card by MORE than this many points. */
+export const BEST_MATCH_MARGIN = 40;
+
+/** Default "near this date" narrowing window, in days either side of the deposit. */
+export const NEAR_DATE_DAYS = 45;
+
+function dayGapBetween(depositDate, rowDate) {
+  if (!depositDate || !rowDate) return null;
+  try {
+    const a = parseISO(String(depositDate));
+    const b = parseISO(String(rowDate));
+    if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime())) return null;
+    return differenceInCalendarDays(a, b);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Score ONE candidate — a lone payment/PNI row OR a whole check group — against
+ * the deposit. Callers pass the row's money-facing fields so a group can be
+ * scored off its TOTAL rather than off an arbitrary member, letting a grouped
+ * card compete with a single row on the same footing.
+ *
+ * dayGap is positive when the bank deposit lands AFTER the row's date, which is
+ * the expected check workflow (post on arrival, deposit a few days later).
+ *
+ * @param {{amount: number, ref: (string|null), date: (string|null)}} row
+ * @param {object} deposit  bank_transaction row (amount, check_number, transaction_date).
+ */
+export function scoreReconcileRow({ amount, ref, date } = {}, deposit) {
+  const depAmt = Math.abs(Number(deposit?.amount) || 0);
+  const rowAmt = Math.abs(Number(amount) || 0);
+  const exactAmount = Math.abs(rowAmt - depAmt) < CENTS;
+
+  const depRef = (deposit?.check_number || "").trim();
+  const rowRef = (ref || "").trim();
+  const checkMatch = !!depRef && !!rowRef && depRef.toLowerCase() === rowRef.toLowerCase();
+
+  const dayGap = dayGapBetween(deposit?.transaction_date, date);
+  const datedWindow = dayGap !== null && dayGap >= 0 && dayGap <= 14;
+
+  // Smaller than the deposit => it could be one part of an exact sum. A row
+  // LARGER than the deposit can never be, on its own or with anything added.
+  const subAmount = !exactAmount && depAmt > 0 && rowAmt < depAmt - CENTS;
+
+  let score = 0;
+  if (exactAmount) score += RECONCILE_WEIGHTS.exactAmount;
+  if (checkMatch) score += RECONCILE_WEIGHTS.checkMatch;
+  if (datedWindow) {
+    score += RECONCILE_WEIGHTS.datedWindow - Math.min(RECONCILE_WEIGHTS.datedWindow, Math.abs(dayGap));
+  } else if (dayGap !== null) {
+    score += Math.max(0, RECONCILE_WEIGHTS.nearWindow - Math.min(RECONCILE_WEIGHTS.nearWindow, Math.abs(dayGap)));
+  }
+  if (subAmount) score += RECONCILE_WEIGHTS.subAmount;
+  // Uncapped, applied last: distance in time is the strongest single signal
+  // across a pool this size, and nothing above it may mask a four-month gap.
+  if (dayGap !== null) score -= RECONCILE_WEIGHTS.perDay * Math.abs(dayGap);
+
+  return { score, exactAmount, checkMatch, dayGap, datedWindow, subAmount };
+}
+
+/**
+ * The date a CARD competes on: its newest member date (payments carry
+ * payment_date, PNI rows transaction_date). Empty string when unknown, matching
+ * the dialog's original cardDate helper.
+ */
+export function reconcileCardDate(card) {
+  return (card?.members || []).reduce((acc, m) => {
+    const d = (m.kind === "payment" ? m.row?.payment_date : m.row?.transaction_date) || "";
+    return d > acc ? d : acc;
+  }, "");
+}
+
+/** Score a whole card off its TOTAL and its newest member date. */
+export function scoreReconcileCard(card, deposit) {
+  return scoreReconcileRow(
+    { amount: card?.total, ref: card?.ref, date: reconcileCardDate(card) || null },
+    deposit,
+  );
+}
+
+/**
+ * Rank cards for display: score DESC, then the smallest absolute date gap, then
+ * the newest date as a final tiebreak.
+ *
+ * @returns {Array<{ card: object, score: number, dayGap: (number|null), exactAmount: boolean,
+ *                   checkMatch: boolean, datedWindow: boolean, subAmount: boolean, date: string }>}
+ */
+export function rankReconcileCards(cards = [], deposit) {
+  return (cards || [])
+    .map(card => ({ card, date: reconcileCardDate(card), ...scoreReconcileCard(card, deposit) }))
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      const ga = a.dayGap === null ? Infinity : Math.abs(a.dayGap);
+      const gb = b.dayGap === null ? Infinity : Math.abs(b.dayGap);
+      if (ga !== gb) return ga - gb;              // closest in time first
+      if (a.date !== b.date) return a.date < b.date ? 1 : -1;  // then newest
+      return b.card.total - a.card.total;
+    });
+}
+
+/**
+ * The ONE card confident enough to surface as "Best match", or null.
+ *
+ * Requires exactly one card at or above BEST_MATCH_MIN_SCORE, AND a clear gap of
+ * more than BEST_MATCH_MARGIN points to every other card. Two plausible
+ * candidates produce NO callout: ambiguity is safe, a confident wrong answer is
+ * not. The callout is a pre-check, never a submit.
+ *
+ * @param {Array} ranked  Output of rankReconcileCards.
+ */
+export function bestReconcileCard(ranked = []) {
+  const rows = ranked || [];
+  const strong = rows.filter(r => r.score >= BEST_MATCH_MIN_SCORE);
+  if (strong.length !== 1) return null;
+  const best = strong[0];
+  const beatsField = rows.every(r => r === best || best.score - r.score > BEST_MATCH_MARGIN);
+  return beatsField ? best : null;
+}
+
+/**
+ * Is a card within `days` of the deposit date? A card with no usable date is
+ * kept — there is no evidence on which to narrow it away.
+ */
+export function isNearDepositDate(card, deposit, days = NEAR_DATE_DAYS) {
+  const gap = dayGapBetween(deposit?.transaction_date, reconcileCardDate(card) || null);
+  return gap === null || Math.abs(gap) <= days;
+}
+
+/**
+ * Is a card's total no larger than the deposit? A larger card can never be part
+ * of an exact sum, so it is narrowed away by default (never removed).
+ *
+ * The tolerance is isExactSum's PENNY, not the half-cent used for badge-grade
+ * "exact amount" comparisons: a card a fraction over the deposit still satisfies
+ * the reconcile gate, so narrowing it out of sight would hide a row the operator
+ * could legitimately submit.
+ */
+export function isAtMostDeposit(card, deposit, tolerance = 0.01) {
+  const depAmt = Math.abs(Number(deposit?.amount) || 0);
+  return (Number(card?.total) || 0) <= depAmt + tolerance;
 }

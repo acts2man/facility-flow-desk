@@ -1,9 +1,9 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { format, parseISO, differenceInCalendarDays } from "date-fns";
-import { Search, ArrowDownToLine, Building2, Loader2, Plus, X, Tag, Link2, Unlink, CheckCircle2, Layers, ChevronRight, ChevronDown, Wallet, AlertTriangle } from "lucide-react";
+import { Search, ArrowDownToLine, Building2, Loader2, Plus, X, Tag, Link2, Unlink, CheckCircle2, Layers, ChevronRight, ChevronDown, Wallet, AlertTriangle, Sparkles } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -29,6 +29,12 @@ import {
   isExactSum,
   isLivePniDeposit,
   pniMatchesLlcScope,
+  scoreReconcileRow,
+  rankReconcileCards,
+  bestReconcileCard,
+  isNearDepositDate,
+  isAtMostDeposit,
+  NEAR_DATE_DAYS,
 } from "@/lib/reconcileGrouping";
 
 function fmt(n) {
@@ -323,35 +329,22 @@ function CodeDepositDialog({ deposit, facilities, categories, onClose, onSuccess
 // The operator multi-selects cards; a live running total (payments + PNI) must
 // equal the deposit (within $0.01) before the Reconcile button enables —
 // mirroring the RPC's exact-sum guard so the rule is obvious before the click.
-// scoreCandidate (below) drives per-row HINT badges only, for a PAYMENT row:
+// scoreCandidate drives the per-row HINT badges for a PAYMENT row:
 //   (1) exact amount  — |payment.amount| === |deposit.amount| within $0.005
 //   (2) check#/ref match — deposit.check_number === payment.reference_number
 //   (3) date proximity — deposit deposited 0–14 days AFTER payment_date
+//
+// It is now a thin adapter over scoreReconcileRow in reconcileGrouping.js — the
+// SAME primitive the card ranking uses. Previously this computed a score that
+// displayCards then threw away (it sorted newest-first instead), so a $270.43
+// deposit dated 2026-03-16 opened on 156 rows led by July payments while the one
+// correct row sat far down the list. The number now drives the order, and
+// sharing one primitive means a badge can never disagree with the ranking.
 function scoreCandidate(payment, deposit) {
-  const depAmt = Math.abs(Number(deposit?.amount) || 0);
-  const payAmt = Math.abs(Number(payment?.amount) || 0);
-  const exactAmount = Math.abs(payAmt - depAmt) < 0.005;
-
-  const depRef = (deposit?.check_number || "").trim();
-  const payRef = (payment?.reference_number || "").trim();
-  const checkMatch = !!depRef && !!payRef && depRef.toLowerCase() === payRef.toLowerCase();
-
-  // Days between the posted payment and the bank deposit. Positive = deposit is
-  // AFTER the payment (the expected check workflow); 0–14d is the sweet spot.
-  let dayGap = null;
-  if (deposit?.transaction_date && payment?.payment_date) {
-    try { dayGap = differenceInCalendarDays(parseISO(deposit.transaction_date), parseISO(payment.payment_date)); }
-    catch { dayGap = null; }
-  }
-  const datedWindow = dayGap !== null && dayGap >= 0 && dayGap <= 14;
-
-  let score = 0;
-  if (exactAmount) score += 100;
-  if (checkMatch) score += 50;
-  if (datedWindow) score += 20 - Math.min(20, Math.abs(dayGap)); // closer = higher
-  else if (dayGap !== null) score += Math.max(0, 8 - Math.min(8, Math.abs(dayGap))); // partial credit near the window
-
-  return { score, exactAmount, checkMatch, dayGap, datedWindow };
+  return scoreReconcileRow(
+    { amount: payment?.amount, ref: payment?.reference_number, date: payment?.payment_date },
+    deposit,
+  );
 }
 
 function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, onClose, onSuccess }) {
@@ -364,6 +357,11 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
   const [selectedKeys, setSelectedKeys] = useState(() => new Set());
   // Which group cards are expanded to reveal their members (display only).
   const [expandedGroups, setExpandedGroups] = useState(() => new Set());
+  // Default NARROWING, not hiding. Both start ON because the unfiltered pool is
+  // ~156 rows for a single LLC; unticking restores everything instantly, and a
+  // selected card is never narrowed out from under the operator.
+  const [nearDateOnly, setNearDateOnly] = useState(true);
+  const [atMostDepositOnly, setAtMostDepositOnly] = useState(true);
   // Inline RPC-rejection / transport error, shown in the dialog (kept open).
   const [inlineError, setInlineError] = useState(null);
 
@@ -445,12 +443,25 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
     return buildReconcileCards({ payments: visiblePayments, pniTransactions: livePni });
   }, [payments, pniRows, scopedLlcId]);
 
-  // Newest member date on a card — payments carry payment_date, PNI transaction_date.
-  const memberDate = (m) => (m.kind === "payment" ? m.row.payment_date : m.row.transaction_date) || "";
-  const cardDate = (card) => card.members.reduce((acc, m) => {
-    const d = memberDate(m);
-    return d > acc ? d : acc;
-  }, "");
+  // RANKED by relevance: score DESC, then smallest absolute date gap, then
+  // newest. A group card is scored off its TOTAL, so it competes with a single
+  // row on the same footing. See rankReconcileCards.
+  const rankedCards = useMemo(() => rankReconcileCards(cards, deposit), [cards, deposit]);
+
+  // The one card confident enough to surface on its own — a clear winner by more
+  // than 40 points. Two plausible candidates produce NO callout.
+  const bestMatch = useMemo(() => bestReconcileCard(rankedCards), [rankedCards]);
+
+  // Pre-check the best match once per deposit + LLC scope. Never auto-submits,
+  // and a deliberate deselect sticks (the ref is not re-armed on re-render).
+  const autoCheckedFor = useRef(null);
+  useEffect(() => {
+    if (!deposit || isLoading) return;
+    const key = `${deposit.id}:${includeAllLLCs ? "all" : "scoped"}`;
+    if (autoCheckedFor.current === key) return;
+    autoCheckedFor.current = key;
+    setSelectedKeys(bestMatch ? new Set([bestMatch.card.key]) : new Set());
+  }, [deposit, isLoading, includeAllLLCs, bestMatch]);
 
   const q = search.trim().toLowerCase();
   const cardHaystack = (card) => card.members.map(m => [
@@ -460,17 +471,38 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
     m.kind === "payment" ? (m.row.method || "") : "pni",
   ].join(" ")).join(" ").toLowerCase();
 
-  // Card list: filtered by the search box, sorted by newest member date first.
-  // Selection is free-form multi-select; scoreCandidate badges are hints only.
-  const displayCards = useMemo(() => {
-    const filtered = q ? cards.filter(c => cardHaystack(c).includes(q)) : cards;
-    return [...filtered].sort((a, b) => {
-      const da = cardDate(a), db = cardDate(b);
-      if (da !== db) return da < db ? 1 : -1;   // newest first
-      return b.total - a.total;                  // tiebreak: larger card first
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cards, q]);
+  // Narrowing predicates. A SELECTED card always passes both — hiding a row that
+  // is contributing to the running total would leave the operator staring at a
+  // number they can't account for.
+  const passesNear = (r) =>
+    selectedKeys.has(r.card.key) || !nearDateOnly || isNearDepositDate(r.card, deposit, NEAR_DATE_DAYS);
+  const passesAmount = (r) =>
+    selectedKeys.has(r.card.key) || !atMostDepositOnly || isAtMostDeposit(r.card, deposit);
+
+  // Searched set — the base every count below is measured against.
+  const searched = useMemo(
+    () => (q ? rankedCards.filter(r => cardHaystack(r.card).includes(q)) : rankedCards),
+    [rankedCards, q],
+  );
+
+  // Marginal suppression counts: how many rows THIS toggle alone is removing
+  // from what would otherwise be on screen. Measured against the other toggle's
+  // result so the two numbers never double-count the same row.
+  const nearHiddenCount = useMemo(
+    () => searched.filter(r => passesAmount(r) && !passesNear(r)).length,
+    [searched, nearDateOnly, atMostDepositOnly, selectedKeys, deposit],
+  );
+  const amountHiddenCount = useMemo(
+    () => searched.filter(r => passesNear(r) && !passesAmount(r)).length,
+    [searched, nearDateOnly, atMostDepositOnly, selectedKeys, deposit],
+  );
+
+  // The list: search + narrowing, minus the best match (rendered above it, so it
+  // isn't shown twice).
+  const displayCards = useMemo(
+    () => searched.filter(r => passesNear(r) && passesAmount(r) && r.card.key !== bestMatch?.card.key),
+    [searched, nearDateOnly, atMostDepositOnly, selectedKeys, bestMatch, deposit],
+  );
 
   // Running total counts EVERY selected card (over the full, unfiltered set) so
   // the search box hiding a card never drops it from the sum.
@@ -553,6 +585,30 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
     },
   });
 
+  // Signed distance from the deposit date, shown muted on every row so the
+  // operator can see at a glance that a candidate is four months off. Signed
+  // row-minus-deposit (+ = after the deposit), with the direction spelled out in
+  // the title so the sign can't be read backwards.
+  const gapNote = (rowDate) => {
+    if (!deposit?.transaction_date || !rowDate) return null;
+    let g;
+    try { g = differenceInCalendarDays(parseISO(rowDate), parseISO(deposit.transaction_date)); }
+    catch { return null; }
+    if (g === null || Number.isNaN(g)) return null;
+    if (g === 0) return { label: "same day", title: "Same day as the deposit" };
+    const n = Math.abs(g);
+    return {
+      label: `${g > 0 ? "+" : "−"}${n} day${n === 1 ? "" : "s"}`,
+      title: `${n} day${n === 1 ? "" : "s"} ${g > 0 ? "after" : "before"} the deposit date`,
+    };
+  };
+
+  const renderGapNote = (rowDate) => {
+    const note = gapNote(rowDate);
+    if (!note) return null;
+    return <span className="text-muted-foreground/70" title={note.title}>· {note.label}</span>;
+  };
+
   // A payment member's hint badges + context, shared by single cards and the
   // expanded rows of a group card.
   const paymentMemberBody = (p) => {
@@ -570,6 +626,7 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
         </div>
         <div className="flex items-center gap-2 mt-1 flex-wrap text-xs text-muted-foreground">
           <span>{p.payment_date ? format(parseISO(p.payment_date), "MMM d, yyyy") : "—"}</span>
+          {renderGapNote(p.payment_date)}
           {p.reference_number && <span>· Ref: {p.reference_number}</span>}
           {p.method && <span>· {p.method}</span>}
           {exactAmount && <Badge className="bg-emerald-100 text-emerald-700 text-[10px]">exact amount</Badge>}
@@ -596,6 +653,7 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
       </div>
       <div className="flex items-center gap-2 mt-1 flex-wrap text-xs text-muted-foreground">
         <span>{t.transaction_date ? format(parseISO(t.transaction_date), "MMM d, yyyy") : "—"}</span>
+        {renderGapNote(t.transaction_date)}
         {(t.reference_number || t.source_name) && <span>· {t.reference_number || t.source_name}</span>}
         {t.payment_method && <span>· {t.payment_method}</span>}
         {t.llc_id
@@ -735,7 +793,9 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
             <div className="relative flex-1">
               <Search className="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-muted-foreground" />
               <Input
-                placeholder="Search by resident, amount, or reference..."
+                /* Typing the amount is the fastest path through a 156-row pool
+                   and nothing used to say so. */
+                placeholder="Search by resident, amount (e.g. 270.43), or check #"
                 value={search}
                 onChange={e => setSearch(e.target.value)}
                 className="pl-8 h-8 text-xs"
@@ -751,23 +811,71 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
             </label>
           </div>
 
+          {/* Default NARROWING, not hiding. Each toggle states what it is
+              suppressing; unticking restores those rows instantly. Nothing is
+              ever permanently excluded. */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={nearDateOnly}
+                onChange={e => setNearDateOnly(e.target.checked)}
+              />
+              Near this date (±{NEAR_DATE_DAYS} days)
+              {nearDateOnly && nearHiddenCount > 0 && (
+                <span className="text-muted-foreground/70">· {nearHiddenCount} hidden</span>
+              )}
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={atMostDepositOnly}
+                onChange={e => setAtMostDepositOnly(e.target.checked)}
+              />
+              This amount or smaller
+              {atMostDepositOnly && amountHiddenCount > 0 && (
+                <span className="text-muted-foreground/70">· {amountHiddenCount} hidden</span>
+              )}
+            </label>
+          </div>
+
           {isLoading ? (
             <div className="flex justify-center py-8">
               <Loader2 className="w-5 h-5 animate-spin text-muted-foreground" />
             </div>
           ) : (
             <div>
+              {/* Best match — one card, a clear winner by more than 40 points.
+                  Pre-checked, NEVER auto-submitted. Two plausible candidates
+                  show nothing here: ambiguity is safe, a confident wrong answer
+                  is not. It is omitted from the list below so it appears once. */}
+              {bestMatch && (
+                <div className="mb-3">
+                  <Label className="text-xs text-emerald-700 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Best match — check it before you reconcile
+                  </Label>
+                  <div className="mt-1.5 rounded-md ring-1 ring-emerald-300 bg-emerald-50/40 p-1">
+                    {renderCard(bestMatch.card)}
+                  </div>
+                </div>
+              )}
+
               <Label className="text-xs text-muted-foreground">
-                Select rows totaling {fmt(depAmount)}
+                {bestMatch ? "Other candidates" : `Select rows totaling ${fmt(depAmount)}`}
               </Label>
               <div className="space-y-2 mt-2">
                 {displayCards.length === 0 ? (
                   <p className="text-xs text-muted-foreground text-center py-4 border rounded-md bg-muted/20">
-                    No unlinked payments or PNI{q ? " for this search" : ""}.
+                    {bestMatch
+                      ? "No other candidates in view."
+                      : <>No unlinked payments or PNI{q ? " for this search" : ""}.</>}
+                    {(nearHiddenCount > 0 || amountHiddenCount > 0) &&
+                      " Untick a narrowing option above to see more."}
                     {!includeAllLLCs && " Try enabling “All LLCs” or searching."}
                   </p>
                 ) : (
-                  displayCards.map(renderCard)
+                  displayCards.map(r => renderCard(r.card))
                 )}
               </div>
             </div>
