@@ -48,6 +48,61 @@ const json = (b: unknown, status = 200) =>
 const BOOKKEEPING = ["ninaj1984@gmail.com", "reputationanalysts@gmail.com"];
 const FROM_ADDRESS = "billing@sacseniorcarecrm.com";
 
+// ── Hosted checkout (PR1 pilot) ──────────────────────────────────────────────
+// Where the family-facing pay page lives. Only ever used for an LLC whose
+// llc.hosted_checkout_enabled is true; every other LLC keeps the Stripe Payment
+// Link rail below, byte-for-byte unchanged.
+const PAY_PORTAL_BASE = (Deno.env.get("PAY_PORTAL_BASE_URL") ?? "https://sacseniorcarecrm.com").replace(/\/+$/, "");
+
+// Same 40-hex-char shape as the caregiver timesheet links (see
+// issue-timesheet-links) — two randomUUIDs, hyphens stripped, truncated to 40.
+const mintPayToken = (): string =>
+  crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "").slice(0, 8);
+
+/**
+ * Get this invoice's pay-link token, minting one only if it has none.
+ *
+ * REUSE IS THE DEFAULT, and it is safe in a way the Stripe Payment Link it
+ * replaces is not: a Payment Link bakes in an amount, so a resend after a
+ * partial payment needs a NEW link, which is why the legacy path below
+ * re-creates one whenever stripe_link_amount drifts from the balance. A pay
+ * token carries no amount at all — pay-portal reads the live balance on every
+ * request — so the same token stays correct for the life of the debt, and a
+ * family who kept the first email is never sent to a dead page.
+ *
+ * Returns null on any failure, which the caller treats as "no button on this
+ * email" rather than a failed send.
+ */
+async function issuePayLinkToken(supa: any, inv: any): Promise<string | null> {
+  const nowIso = new Date().toISOString();
+
+  const { data: existing } = await supa.from("invoice_pay_link")
+    .select("token")
+    .eq("invoice_id", inv.id)
+    .eq("status", "issued")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (existing?.token) {
+    await supa.from("invoice_pay_link").update({ sent_at: nowIso }).eq("token", existing.token);
+    return existing.token;
+  }
+
+  const token = mintPayToken();
+  const { error } = await supa.from("invoice_pay_link").insert({
+    token,
+    invoice_id: inv.id,
+    llc_id: inv.llc_id,
+    status: "issued",
+    sent_at: nowIso,
+  });
+  if (error) {
+    console.warn(`[send-invoices] pay-link mint failed (non-blocking) for ${inv.number}: ${error.message}`);
+    return null;
+  }
+  return token;
+}
+
 function toBase64(bytes: Uint8Array): string {
   let bin = "";
   const chunk = 0x8000;
@@ -302,6 +357,36 @@ Deno.serve(async (req) => {
         // email from sending. llc_id is the TEXT code (e.g. 'LLC-0001') on
         // accounting_invoice — the same code the per-LLC secret name derives from.
         let payUrl: string | null = null;
+
+        // ── Hosted checkout gate (PR1 pilot) ─────────────────────────────────
+        // THE ONLY DIVERGENCE from the existing pay rail, and it is gated on one
+        // per-LLC flag that defaults to false. An LLC without
+        // hosted_checkout_enabled falls straight through to the Stripe Payment
+        // Link block below with nothing changed — which is every LLC on deploy,
+        // so all 114 live buy.stripe.com links keep behaving exactly as they do
+        // today. Isolated in its own try/catch for the same reason the Stripe
+        // block is: a pay-link failure must never block an invoice email.
+        let hostedCheckout = false;
+        try {
+          const { data: llcRow } = await supa.from("llc")
+            .select("hosted_checkout_enabled")
+            .eq("llc_id", inv.llc_id)
+            .maybeSingle();
+          if (llcRow?.hosted_checkout_enabled === true) {
+            const payToken = await issuePayLinkToken(supa, inv);
+            if (payToken) {
+              payUrl = `${PAY_PORTAL_BASE}/pay/${payToken}`;
+              hostedCheckout = true;
+            }
+          }
+        } catch (hostedErr) {
+          console.warn(`[send-invoices] hosted checkout skipped (non-blocking) for ${inv.number}: ${hostedErr}`);
+        }
+
+        // The legacy block below is deliberately NOT re-indented into this
+        // guard: keeping it byte-identical is what lets a reviewer confirm at a
+        // glance that the existing rail was wrapped, not edited.
+        if (!hostedCheckout) {
         try {
           const STRIPE = resolveStripeKey(inv.llc_id);
           if (STRIPE) {
@@ -355,6 +440,7 @@ Deno.serve(async (req) => {
           // No per-LLC Stripe key → payUrl stays null: deliver with no button.
         } catch (stripeErr) {
           console.warn(`[send-invoices] Stripe link skipped (non-blocking) for ${inv.number}: ${stripeErr}`);
+        }
         }
         // ── end Stripe Pay Online link ───────────────────────────────────────────
 

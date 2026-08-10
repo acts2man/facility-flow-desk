@@ -1,0 +1,544 @@
+// ============================================================================
+// PayPage — the family-facing hosted checkout at /pay/<token>.
+//
+// ISOLATION IS THE POINT. This page is reached by a module-scope branch in
+// App.jsx and lazy-loaded, so it never mounts the CRM provider tree: no auth
+// context, no React Query, no router, no shadcn kit, not even the Supabase JS
+// client (it talks to one anonymous edge function over plain fetch). A family
+// paying a bill should not be downloading a care-operations CRM, and nothing on
+// this page should be able to reach CRM data if it did.
+//
+// PRIVACY. The page shows the invoice number, the clean facility name, the
+// resident's FIRST INITIAL + LAST NAME, and an amount. No full first name, no
+// DOB, no clinical or placement data — this URL is a bearer token that may be
+// forwarded, printed, or left open on a shared screen.
+//
+// ── WHY THIS IS A TWO-STEP FLOW ─────────────────────────────────────────────
+// The fee depends on whether the card is CREDIT, and that is unknowable until a
+// payment method has actually been entered. So:
+//
+//   Screen 1  amount + payment method + the fee POLICY (no number yet)
+//   Screen 2  the exact fee for THIS method, with an explicit confirm and a way
+//             back to change method
+//   Screen 3  success, with a receipt whose surcharge is its own line
+//
+// The browser never computes the fee and never sends one. It sends a
+// ConfirmationToken id; the server retrieves that token from Stripe, reads the
+// funding type off Stripe's response, and computes the fee itself — twice, once
+// for screen 2 and again at charge time. See supabase/functions/pay-portal.
+// ============================================================================
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { loadStripe } from '@stripe/stripe-js';
+import { Elements, PaymentElement, useElements, useStripe } from '@stripe/react-stripe-js';
+import { SUPABASE_FUNCTIONS_URL } from '@/lib/supabaseConfig';
+
+const PAY_PORTAL_URL = `${SUPABASE_FUNCTIONS_URL}/pay-portal`;
+
+/** The token is the whole identity: /pay/<40 hex chars>. */
+function tokenFromPath() {
+  const match = /^\/pay\/([0-9a-f]{40})\/?$/.exec(window.location.pathname);
+  return match ? match[1] : null;
+}
+
+async function callPortal(action, payload) {
+  const res = await fetch(PAY_PORTAL_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, ...payload }),
+  });
+  // pay-portal always answers JSON, success or failure, so the caller reads the
+  // body's ok flag rather than guessing from the status code.
+  const body = await res.json().catch(() => ({ ok: false, error: 'unreadable_response' }));
+  return body;
+}
+
+const money = (cents) =>
+  `$${(Number(cents || 0) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+// ── Small presentational pieces (no UI kit — see the isolation note above) ───
+
+function Shell({ children }) {
+  return (
+    <div className="min-h-screen bg-slate-50 py-8 px-4">
+      <div className="mx-auto w-full max-w-lg">
+        <div className="rounded-2xl bg-white shadow-sm ring-1 ring-slate-200 overflow-hidden">
+          <div className="bg-[#2D6C4D] px-6 py-5">
+            <h1 className="text-white text-lg font-semibold">Sacramento Senior Care</h1>
+            <p className="text-white/80 text-sm">Secure invoice payment</p>
+          </div>
+          <div className="px-6 py-6">{children}</div>
+        </div>
+        <p className="mt-4 text-center text-xs text-slate-500">
+          Payments are processed by Stripe. We never see or store your full card number.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function Spinner({ label }) {
+  return (
+    <div className="flex flex-col items-center justify-center py-12 gap-3">
+      <div className="h-8 w-8 rounded-full border-4 border-slate-200 border-t-slate-700 animate-spin" />
+      {label ? <p className="text-sm text-slate-500">{label}</p> : null}
+    </div>
+  );
+}
+
+function Notice({ tone = 'error', title, children }) {
+  const tones = {
+    error: 'bg-red-50 text-red-800 ring-red-200',
+    info: 'bg-slate-50 text-slate-700 ring-slate-200',
+  };
+  return (
+    <div className={`rounded-lg px-4 py-3 text-sm ring-1 ${tones[tone]}`}>
+      {title ? <p className="font-semibold mb-1">{title}</p> : null}
+      <div>{children}</div>
+    </div>
+  );
+}
+
+function InvoiceSummary({ quote }) {
+  return (
+    <dl className="rounded-lg bg-slate-50 ring-1 ring-slate-200 px-4 py-3 text-sm">
+      <div className="flex justify-between py-1">
+        <dt className="text-slate-500">Invoice</dt>
+        <dd className="font-medium text-slate-900">{quote.invoice_number || '—'}</dd>
+      </div>
+      <div className="flex justify-between py-1">
+        <dt className="text-slate-500">Facility</dt>
+        <dd className="font-medium text-slate-900 text-right">{quote.facility_clean_name || '—'}</dd>
+      </div>
+      <div className="flex justify-between py-1">
+        <dt className="text-slate-500">Resident</dt>
+        <dd className="font-medium text-slate-900">{quote.resident_initial_lastname}</dd>
+      </div>
+      <div className="flex justify-between py-1 border-t border-slate-200 mt-1 pt-2">
+        <dt className="text-slate-500">Balance due</dt>
+        <dd className="font-semibold text-slate-900">{money(quote.balance_cents)}</dd>
+      </div>
+    </dl>
+  );
+}
+
+// ── Step 1 + 2: the payment form ─────────────────────────────────────────────
+
+function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
+  const stripe = useStripe();
+  const elements = useElements();
+
+  // 'entry'  — choosing an amount and a payment method
+  // 'review' — the fee is known and must be explicitly confirmed
+  const [step, setStep] = useState('entry');
+  const [prepared, setPrepared] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  // Free-text amount, kept as a string so the field can be empty mid-typing.
+  const [amountInput, setAmountInput] = useState(() => (quote.balance_cents / 100).toFixed(2));
+  const [payingFull, setPayingFull] = useState(true);
+
+  // Elements is mounted in deferred mode, so it has to be told the amount for
+  // payment-method eligibility. This is DISPLAY ONLY — the amount that is
+  // actually charged is recomputed server-side from the live invoice balance.
+  useEffect(() => {
+    if (elements && amountCents >= quote.min_payment_cents) {
+      elements.update({ amount: amountCents });
+    }
+  }, [elements, amountCents, quote.min_payment_cents]);
+
+  const applyAmount = useCallback((raw, isFull) => {
+    setPayingFull(isFull);
+    setAmountInput(raw);
+    const parsed = Math.round(parseFloat(raw) * 100);
+    if (Number.isFinite(parsed)) setAmountCents(parsed);
+  }, [setAmountCents]);
+
+  const amountError = useMemo(() => {
+    if (!Number.isFinite(amountCents)) return 'Enter an amount.';
+    if (amountCents < quote.min_payment_cents) return `The smallest payment we can take is ${money(quote.min_payment_cents)}.`;
+    if (amountCents > quote.balance_cents) return `That's more than the ${money(quote.balance_cents)} due on this invoice.`;
+    return null;
+  }, [amountCents, quote.min_payment_cents, quote.balance_cents]);
+
+  // ── Entry → review ────────────────────────────────────────────────────────
+  // elements.submit() validates and tokenises what the family typed;
+  // createConfirmationToken then produces the id the SERVER uses to look up the
+  // real funding type. Note we send no fee and no card details of any kind.
+  const handleContinue = async (e) => {
+    e.preventDefault();
+    if (!stripe || !elements || amountError) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const submitResult = await elements.submit();
+      if (submitResult.error) {
+        setError(submitResult.error.message || 'Please check your payment details.');
+        return;
+      }
+      const { confirmationToken, error: ctError } = await stripe.createConfirmationToken({ elements });
+      if (ctError || !confirmationToken?.id) {
+        setError(ctError?.message || 'We could not read your payment details. Please try again.');
+        return;
+      }
+      const result = await callPortal('prepare', {
+        token,
+        confirmation_token_id: confirmationToken.id,
+        amount_to_pay_cents: amountCents,
+      });
+      if (!result.ok) {
+        setError(result.message || 'We could not work out the fee for that payment method. Please try another.');
+        return;
+      }
+      setPrepared({ ...result, confirmation_token_id: confirmationToken.id });
+      setStep('review');
+    } catch (err) {
+      setError(err?.message || 'Something went wrong. Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ── Review → charge ───────────────────────────────────────────────────────
+  const handleConfirm = async () => {
+    if (!prepared || !stripe) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await callPortal('pay', {
+        token,
+        confirmation_token_id: prepared.confirmation_token_id,
+        amount_to_pay_cents: amountCents,
+      });
+
+      if (!result.ok) {
+        setError(result.message || 'That payment did not go through. Please try again.');
+        // A declined card is fixable in place — go back so they can edit or
+        // switch method rather than reloading the page.
+        setStep('entry');
+        setPrepared(null);
+        return;
+      }
+
+      // 3DS / bank verification. The server released its in-flight claim before
+      // returning this, so the family can complete the challenge at their pace.
+      if (result.requires_action && result.client_secret) {
+        const { paymentIntent, error: actionError } = await stripe.handleNextAction({
+          clientSecret: result.client_secret,
+        });
+        if (actionError) {
+          setError(actionError.message || 'Your bank did not approve that payment. Please try again or use another method.');
+          setStep('entry');
+          setPrepared(null);
+          return;
+        }
+        if (paymentIntent && ['succeeded', 'processing'].includes(paymentIntent.status)) {
+          onPaid({ ...result, ...prepared, status: paymentIntent.status, payment_intent_id: paymentIntent.id, requires_action: false });
+          return;
+        }
+        setError('That payment did not complete. Please try again.');
+        setStep('entry');
+        setPrepared(null);
+        return;
+      }
+
+      onPaid(result);
+    } catch (err) {
+      setError(err?.message || 'Something went wrong. Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ── Review screen ─────────────────────────────────────────────────────────
+  if (step === 'review' && prepared) {
+    const hasFee = Number(prepared.fee_cents) > 0;
+    return (
+      <div className="space-y-5">
+        <InvoiceSummary quote={quote} />
+
+        <div className="rounded-lg ring-1 ring-slate-200 divide-y divide-slate-200">
+          <div className="flex justify-between px-4 py-3 text-sm">
+            <span className="text-slate-600">Care payment</span>
+            <span className="font-medium text-slate-900">{money(prepared.care_amount_cents)}</span>
+          </div>
+          {/* The fee is ALWAYS its own line — a surcharge folded into the total
+              is not a disclosed surcharge. When there is no fee we say so
+              rather than hiding the row. */}
+          {hasFee ? (
+            <div className="flex justify-between px-4 py-3 text-sm">
+              <span className="text-slate-600">{prepared.fee_label}</span>
+              <span className="font-medium text-slate-900">{money(prepared.fee_cents)}</span>
+            </div>
+          ) : (
+            <div className="flex justify-between px-4 py-3 text-sm">
+              <span className="text-emerald-700">{prepared.no_fee_reason || 'No fee'}</span>
+              <span className="font-medium text-emerald-700">{money(0)}</span>
+            </div>
+          )}
+          <div className="flex justify-between px-4 py-3">
+            <span className="font-semibold text-slate-900">Total charged today</span>
+            <span className="font-semibold text-slate-900">{money(prepared.total_cents)}</span>
+          </div>
+        </div>
+
+        <p className="text-xs text-slate-500">
+          Paying with {prepared.method_label}.
+          {hasFee && prepared.fee_kind === 'card_surcharge'
+            ? ' This surcharge applies to credit cards only and is not greater than our cost of accepting the card. Debit and prepaid cards are never surcharged.'
+            : ''}
+        </p>
+
+        {error ? <Notice>{error}</Notice> : null}
+
+        <button
+          type="button"
+          onClick={handleConfirm}
+          disabled={busy}
+          className="w-full rounded-lg bg-[#2D6C4D] px-4 py-3 text-white font-semibold disabled:opacity-60"
+        >
+          {busy ? 'Processing…' : `Confirm and pay ${money(prepared.total_cents)}`}
+        </button>
+        <button
+          type="button"
+          onClick={() => { setStep('entry'); setPrepared(null); setError(null); }}
+          disabled={busy}
+          className="w-full rounded-lg bg-white px-4 py-2.5 text-slate-700 font-medium ring-1 ring-slate-300 disabled:opacity-60"
+        >
+          Use a different payment method
+        </button>
+      </div>
+    );
+  }
+
+  // ── Entry screen ──────────────────────────────────────────────────────────
+  return (
+    <form onSubmit={handleContinue} className="space-y-5">
+      <InvoiceSummary quote={quote} />
+
+      <div>
+        <span className="block text-sm font-medium text-slate-700 mb-2">How much would you like to pay?</span>
+        <div className="flex gap-2 mb-3">
+          <button
+            type="button"
+            onClick={() => applyAmount((quote.balance_cents / 100).toFixed(2), true)}
+            className={`flex-1 rounded-lg px-3 py-2 text-sm font-medium ring-1 ${payingFull ? 'bg-[#2D6C4D] text-white ring-[#2D6C4D]' : 'bg-white text-slate-700 ring-slate-300'}`}
+          >
+            Pay in full ({money(quote.balance_cents)})
+          </button>
+          <button
+            type="button"
+            onClick={() => applyAmount(amountInput, false)}
+            className={`flex-1 rounded-lg px-3 py-2 text-sm font-medium ring-1 ${payingFull ? 'bg-white text-slate-700 ring-slate-300' : 'bg-[#2D6C4D] text-white ring-[#2D6C4D]'}`}
+          >
+            Pay another amount
+          </button>
+        </div>
+        {!payingFull ? (
+          <div>
+            <label htmlFor="pay-amount" className="sr-only">Amount to pay</label>
+            <div className="relative">
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500">$</span>
+              <input
+                id="pay-amount"
+                type="text"
+                inputMode="decimal"
+                value={amountInput}
+                onChange={(e) => applyAmount(e.target.value, false)}
+                className="w-full rounded-lg border border-slate-300 py-2.5 pl-7 pr-3 text-slate-900"
+              />
+            </div>
+            {amountError ? <p className="mt-1 text-xs text-red-600">{amountError}</p> : null}
+          </div>
+        ) : null}
+      </div>
+
+      <div>
+        <span className="block text-sm font-medium text-slate-700 mb-2">Payment method</span>
+        <PaymentElement options={{ layout: 'tabs' }} />
+      </div>
+
+      {/* Disclosure BEFORE payment, naming the card brands — required reading,
+          not fine print tucked behind a link. */}
+      <div className="rounded-lg bg-amber-50 ring-1 ring-amber-200 px-4 py-3">
+        <p className="text-xs text-amber-900">{quote.fee_policy_text}</p>
+      </div>
+
+      {error ? <Notice>{error}</Notice> : null}
+
+      <button
+        type="submit"
+        disabled={busy || !stripe || !!amountError}
+        className="w-full rounded-lg bg-[#2D6C4D] px-4 py-3 text-white font-semibold disabled:opacity-60"
+      >
+        {busy ? 'Checking…' : 'Continue — see your total'}
+      </button>
+      <p className="text-center text-xs text-slate-500">
+        You will see the exact fee, if any, before anything is charged.
+      </p>
+    </form>
+  );
+}
+
+// ── Step 3: success ──────────────────────────────────────────────────────────
+
+function SuccessPanel({ token, quote, receipt }) {
+  const [downloading, setDownloading] = useState(false);
+  const [error, setError] = useState(null);
+
+  const downloadReceipt = async () => {
+    setDownloading(true);
+    setError(null);
+    try {
+      const result = await callPortal('receipt', {
+        token,
+        payment_intent_id: receipt.payment_intent_id,
+      });
+      if (!result.ok || !result.pdf_base64) {
+        setError('We could not build your receipt. Please contact the billing office.');
+        return;
+      }
+      const bytes = Uint8Array.from(atob(result.pdf_base64), (c) => c.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = result.filename || 'receipt.pdf';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err?.message || 'We could not build your receipt.');
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const hasFee = Number(receipt.fee_cents) > 0;
+
+  return (
+    <div className="space-y-5">
+      <div className="text-center py-2">
+        <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100">
+          <svg viewBox="0 0 24 24" className="h-6 w-6 text-emerald-700" fill="none" stroke="currentColor" strokeWidth="2.5">
+            <path d="M5 13l4 4L19 7" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </div>
+        <h2 className="text-lg font-semibold text-slate-900">
+          {receipt.status === 'processing' ? 'Payment submitted' : 'Thank you — payment received'}
+        </h2>
+        <p className="text-sm text-slate-500">
+          Invoice {receipt.invoice_number || quote.invoice_number} · {receipt.facility_clean_name || quote.facility_clean_name}
+        </p>
+      </div>
+
+      <div className="rounded-lg ring-1 ring-slate-200 divide-y divide-slate-200">
+        <div className="flex justify-between px-4 py-3 text-sm">
+          <span className="text-slate-600">Care payment</span>
+          <span className="font-medium text-slate-900">{money(receipt.care_amount_cents)}</span>
+        </div>
+        <div className="flex justify-between px-4 py-3 text-sm">
+          <span className="text-slate-600">{hasFee ? receipt.fee_label : 'Fee'}</span>
+          <span className="font-medium text-slate-900">{money(receipt.fee_cents)}</span>
+        </div>
+        <div className="flex justify-between px-4 py-3">
+          <span className="font-semibold text-slate-900">Total charged</span>
+          <span className="font-semibold text-slate-900">{money(receipt.total_cents)}</span>
+        </div>
+      </div>
+
+      {receipt.settlement_note ? <Notice tone="info">{receipt.settlement_note}</Notice> : null}
+      {error ? <Notice>{error}</Notice> : null}
+
+      <button
+        type="button"
+        onClick={downloadReceipt}
+        disabled={downloading || !receipt.payment_intent_id}
+        className="w-full rounded-lg bg-white px-4 py-3 text-slate-800 font-semibold ring-1 ring-slate-300 disabled:opacity-60"
+      >
+        {downloading ? 'Preparing…' : 'Download receipt (PDF)'}
+      </button>
+
+      <p className="text-center text-xs text-slate-500">
+        Only the care payment is applied to the invoice balance.
+      </p>
+    </div>
+  );
+}
+
+// ── Page ─────────────────────────────────────────────────────────────────────
+
+export default function PayPage() {
+  const token = useMemo(tokenFromPath, []);
+  const [quote, setQuote] = useState(null);
+  const [failure, setFailure] = useState(null);
+  const [amountCents, setAmountCents] = useState(0);
+  const [receipt, setReceipt] = useState(null);
+  const stripePromiseRef = useRef(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!token) {
+      setFailure({ title: 'This link is not valid', message: 'Please use the payment link in your invoice email.' });
+      return undefined;
+    }
+    (async () => {
+      const result = await callPortal('quote', { token });
+      if (cancelled) return;
+      if (!result.ok) {
+        setFailure({
+          title: result.error === 'invoice_paid' || result.error === 'invoice_closed' ? 'Nothing is due' : 'We could not open this payment link',
+          message: result.message || 'Please contact the billing office.',
+        });
+        return;
+      }
+      // One Stripe instance, created with THIS LLC's publishable key. Each LLC
+      // is a separate standalone Stripe account, so the key must come from the
+      // quote — there is no single platform key to fall back on.
+      stripePromiseRef.current = loadStripe(result.publishable_key);
+      setAmountCents(result.balance_cents);
+      setQuote(result);
+    })();
+    return () => { cancelled = true; };
+  }, [token]);
+
+  if (failure) {
+    return (
+      <Shell>
+        <Notice title={failure.title}>{failure.message}</Notice>
+      </Shell>
+    );
+  }
+
+  if (!quote) return <Shell><Spinner label="Loading your invoice…" /></Shell>;
+
+  if (receipt) {
+    return <Shell><SuccessPanel token={token} quote={quote} receipt={receipt} /></Shell>;
+  }
+
+  return (
+    <Shell>
+      <Elements
+        stripe={stripePromiseRef.current}
+        options={{
+          mode: 'payment',
+          currency: 'usd',
+          amount: Math.max(quote.min_payment_cents, quote.balance_cents),
+          // Explicit rather than automatic: these are the only two methods the
+          // fee rules cover, and pay-portal refuses anything else outright.
+          paymentMethodTypes: ['card', 'us_bank_account'],
+          appearance: { theme: 'stripe', variables: { colorPrimary: '#2D6C4D' } },
+        }}
+      >
+        <PaymentForm
+          token={token}
+          quote={quote}
+          amountCents={amountCents}
+          setAmountCents={setAmountCents}
+          onPaid={setReceipt}
+        />
+      </Elements>
+    </Shell>
+  );
+}
