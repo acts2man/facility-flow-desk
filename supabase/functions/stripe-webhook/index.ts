@@ -38,9 +38,19 @@
  * bounced/failed ACH therefore never produces a payment.
  *
  * ── AMOUNT ───────────────────────────────────────────────────────────────────
- * Always the ACTUAL settled amount from Stripe (cents → dollars, round2), run
- * through the SAME recomputeInvoiceBalance the frontend uses. Overpay leaves a
- * negative balance (credit); underpay leaves the invoice open.
+ * The ACTUAL settled amount from Stripe (cents → dollars, round2), run through
+ * the SAME recomputeInvoiceBalance the frontend uses. Overpay leaves a negative
+ * balance (credit); underpay leaves the invoice open.
+ *
+ * ONE EXCEPTION, added with the hosted checkout page (PR1): when the
+ * PaymentIntent carries metadata.care_amount_cents, the settled amount is
+ * care + fee, and only the CARE portion is posted to the invoice. The fee is
+ * revenue for accepting the card, not money the resident owes, and posting the
+ * gross would drive balances negative on every surcharged payment. This handler
+ * READS that split from metadata and never re-derives it — pay-portal already
+ * computed it from Stripe's own card-funding data at charge time, and a second
+ * implementation here could only disagree with the first. Splitting the fee out
+ * to its own GL account (550) is PR2.
  *
  * ── IDEMPOTENCY (three surfaces) ─────────────────────────────────────────────
  *   1. stripe_webhook_event.event_id (PK): a Stripe event is claimed once. A
@@ -350,7 +360,28 @@ Deno.serve(async (req) => {
       }
     }
 
-    const amount = settlement.amountDollars;
+    // ── CARE vs FEE (hosted checkout, PR1) ────────────────────────────────────
+    // A payment made through the custom checkout page (/pay/<token>) settles for
+    // care + fee, and the fee is OUR revenue for accepting the card — it is not
+    // money the resident owes and must never reduce their invoice balance. The
+    // split is carried in the PaymentIntent's metadata by pay-portal, which
+    // computed it from Stripe's own card-funding data at charge time.
+    //
+    // THIS HANDLER DOES NOT RE-DERIVE THE SPLIT. It reads care_amount_cents and
+    // posts THAT as the payment amount. Recomputing here would mean two
+    // independent fee implementations that can disagree, and the one that
+    // decides what a family was charged already ran.
+    //
+    // No metadata (every legacy buy.stripe.com Payment Link, i.e. all 114 live
+    // ones) → settled amount, exactly as before. The full fee-to-550 posting is
+    // PR2; PR1 only needs the balance to stay honest during the pilot.
+    const careCentsRaw = Number(obj?.metadata?.care_amount_cents);
+    const settledCents = Math.round((settlement.amountDollars ?? 0) * 100);
+    const hasCareSplit =
+      Number.isInteger(careCentsRaw) && careCentsRaw > 0 && careCentsRaw <= settledCents;
+    const amount = hasCareSplit ? round2(careCentsRaw / 100) : settlement.amountDollars;
+    const feeAmount = hasCareSplit ? round2((settledCents - careCentsRaw) / 100) : 0;
+
     if (!(amount && amount > 0)) {
       await markEvent(supabase, eventId, "skipped", "no_settled_amount", invoice.id);
       return json({ received: true, skipped: "no_settled_amount", invoice_id: invoice.id });
@@ -373,7 +404,10 @@ Deno.serve(async (req) => {
         status: "completed",
         transaction_id: settlement.paymentIntentId,
         posted_by_email: "stripe-webhook@system",
-        notes: `Stripe ${settlement.method === "ach" ? "ACH" : "card"} settlement (${eventType}) for PI ${settlement.paymentIntentId ?? "?"}.`,
+        notes: `Stripe ${settlement.method === "ach" ? "ACH" : "card"} settlement (${eventType}) for PI ${settlement.paymentIntentId ?? "?"}.`
+          + (hasCareSplit
+            ? ` Hosted checkout: charged $${(settledCents / 100).toFixed(2)} = $${amount.toFixed(2)} care + $${feeAmount.toFixed(2)} ${obj?.metadata?.fee_kind === "ach_processing" ? "processing fee" : "surcharge"}. Only the care portion is posted here; the fee is handled separately.`
+            : ""),
       })
       .select("id")
       .single();
@@ -419,7 +453,8 @@ Deno.serve(async (req) => {
       entity_type: "Payment",
       entity_id: payment?.id ? String(payment.id) : null,
       action: "payment_posted",
-      notes: `Stripe settlement: $${amount.toFixed(2)} via ${settlement.method} applied to invoice #${invoice.number || invoice.id}. PI ${settlement.paymentIntentId ?? "?"}. New balance: $${newBalance.toFixed(2)}.`,
+      notes: `Stripe settlement: $${amount.toFixed(2)} via ${settlement.method} applied to invoice #${invoice.number || invoice.id}. PI ${settlement.paymentIntentId ?? "?"}. New balance: $${newBalance.toFixed(2)}.`
+        + (hasCareSplit ? ` Fee of $${feeAmount.toFixed(2)} was collected on top and is NOT applied to this invoice.` : ""),
       performed_by: "stripe-webhook@system",
       performed_at: new Date().toISOString(),
     });
@@ -430,6 +465,8 @@ Deno.serve(async (req) => {
       invoice_id: invoice.id,
       payment_id: payment?.id,
       amount,
+      fee_amount: feeAmount,
+      care_split_from_metadata: hasCareSplit,
       new_balance: newBalance,
       new_status: newStatus,
     });
