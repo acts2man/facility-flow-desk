@@ -1,0 +1,113 @@
+// Per-shift guards for the timesheet-link issuer, kept pure and dependency-free
+// so the repo's vitest suite can exercise them without a Deno runtime, a
+// Supabase client or a live Resend key. See
+// src/lib/__tests__/timesheetLinkGuards.test.js.
+//
+// ── WHY THIS FILE EXISTS ────────────────────────────────────────────────────
+// Between 2026-08-05 16:00 and 2026-08-10 08:24 the hourly issuer minted 16–17
+// timesheet_link rows for each of eight shifts — 122 rows in total, every one
+// with sent_at NULL, so four caregivers had no usable link for their 08/06 and
+// 08/07 shifts during payout week.
+//
+// The loop was: the send fails -> the just-created row is set to 'revoked' ->
+// the existence check only looked for status IN ('issued','used') -> the next
+// hourly run sees no link and inserts another. Nothing capped it and nothing
+// said a word. These three guards close that loop.
+
+// No shift legitimately needs more than a couple of link rows. Three is the
+// backstop for whatever the two guards below fail to anticipate: past it the
+// issuer stops inserting and says so out loud rather than grinding all night.
+export const MAX_LINKS_PER_SHIFT = 3;
+
+export type LinkRow = {
+  id?: string;
+  status?: string | null;
+  sent_at?: string | null;
+};
+
+// A row that was successfully minted and has not been explicitly taken away.
+// 'expired' counts as live: it WAS live once, and the remedy for an expired
+// link is a deliberate re-issue, never a silent hourly re-mint.
+//
+// Note what is NOT tested here: sent_at. A row sitting at 'issued' with a NULL
+// sent_at is a link this job created and is on the hook for; treating it as
+// absent is precisely how the run-away began.
+export const isLiveLink = (l: LinkRow): boolean =>
+  l?.status === "issued" || l?.status === "used" || l?.status === "expired";
+
+// The signature of a FAILED SEND, in the shape production already stores it:
+// status 'revoked' with sent_at still NULL — 122 such rows exist. There is
+// deliberately no new status value: 'failed' is not permitted by
+// timesheet_link_status_chk, and every consumer in the codebase already reads
+// revoked-and-never-sent as "the caregiver received nothing" (see
+// schedulingIssues.linkIsLive, timesheetsData.pickLink / linkState,
+// timecardReject, timesheet-portal).
+export const isFailedSend = (l: LinkRow): boolean =>
+  l?.status === "revoked" && !l?.sent_at;
+
+// The OTHER kind of revoke — a link that reached the caregiver and was then
+// taken away on purpose (the timecard-rejection flow does this; 20 such rows
+// exist). It must keep behaving as it always has: it does not block a fresh
+// attempt, because a fresh link is exactly what the reject flow wants next.
+export const isDeliberateRevoke = (l: LinkRow): boolean =>
+  l?.status === "revoked" && !!l?.sent_at;
+
+export type IssueDecision =
+  | { ok: true }
+  | { ok: false; reason: string; extra: Record<string, unknown> };
+
+// Decide whether the issuer may insert a new timesheet_link row for one shift.
+//
+// `automatic` is true only for the unattended hourly sweep (the ±30-min window
+// pass and the catch-up pass). It is false for every human-named send — the
+// targeted { assignment_id } call and the explicit only_shift_ids call.
+//
+// That split is deliberate and load-bearing. The eight run-away shifts each
+// carried SIXTEEN rows by the time they were noticed; a ceiling or a
+// failed-send block applied to the targeted path would have blocked the one
+// call that actually delivered them. A human naming a single shift is the
+// recovery mechanism, so it is never fenced off by guards that exist to stop an
+// unattended loop.
+export function decideIssue(
+  rows: LinkRow[] | null | undefined,
+  opts: { automatic: boolean },
+): IssueDecision {
+  const all = (rows ?? []).filter(Boolean) as LinkRow[];
+
+  // 1. A live row means this shift already has its link. Applies to EVERY path,
+  //    unattended or human — this is the original guard, now honest about
+  //    sent_at and about 'expired'.
+  const live = all.find(isLiveLink);
+  if (live) {
+    return {
+      ok: false,
+      reason: "link_exists",
+      extra: { link_status: live.status, sent: !!live.sent_at },
+    };
+  }
+
+  // 2. The hard ceiling, checked before the failed-send guard so a shift that
+  //    is already deep in a loop reports the loop rather than its last symptom.
+  if (opts.automatic && all.length >= MAX_LINKS_PER_SHIFT) {
+    return {
+      ok: false,
+      reason: "link_ceiling_reached",
+      extra: { existing_rows: all.length, ceiling: MAX_LINKS_PER_SHIFT },
+    };
+  }
+
+  // 3. A previous send for this shift failed. The row is the record of that
+  //    attempt; minting a second one buys nothing and is how 122 rows happened.
+  //    The system_alert raised alongside it is what gets this shift fixed, via
+  //    the targeted path — which this guard does not touch.
+  const failed = all.filter(isFailedSend);
+  if (opts.automatic && failed.length > 0) {
+    return {
+      ok: false,
+      reason: "send_previously_failed",
+      extra: { failed_attempts: failed.length },
+    };
+  }
+
+  return { ok: true };
+}
