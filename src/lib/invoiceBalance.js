@@ -26,6 +26,31 @@
  * which derive it from amount_paid > 0 && balance > 0. Storing a distinct
  * 'partial' status would drop such invoices out of AR aging and collections, so
  * we deliberately do not.
+ *
+ * ── FEE ROWS ARE EXCLUDED BY DESIGN (PR2) ────────────────────────────────────
+ * Since PR2, a surcharged Stripe payment writes TWO accounting_payment rows
+ * sharing one invoice_id: the care row (money applied to the invoice) and a fee
+ * row — accounting_payment.payment_kind in ('card_surcharge','ach_processing') —
+ * which is money collected on top, coded to expense category 550 as cost
+ * recovery. A fee row is NOT money the resident owes and must NEVER reduce the
+ * invoice balance.
+ *
+ * This function is structurally immune to that: it never reads payment rows at
+ * all. It takes the invoice's own post-write fields and computes
+ *   balance = total - amount_paid - credits_applied - write_offs_applied
+ * so a fee row can only affect the balance if some CALLER adds it to
+ * amount_paid. The exclusion therefore lives at the callers:
+ *
+ *   • stripe-webhook bumps amount_paid by the CARE amount only, and inserts the
+ *     fee row without touching amount_paid / balance / status.
+ *   • edit_payment_amount (the one place that derives amount_paid by SUMming
+ *     payment rows) filters payment_kind = 'care'.
+ *   • anything else summing accounting_payment.amount toward a balance, AR
+ *     figure, or statement must call filterCarePayments() / sumCarePayments()
+ *     from src/lib/paymentKind.js rather than summing raw rows.
+ *
+ * If you ever change this function to read payment rows directly, it MUST apply
+ * that same filter.
  */
 
 const toNum = (v) => {

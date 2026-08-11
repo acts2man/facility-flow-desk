@@ -46,6 +46,7 @@ import ReportSmartFilter from "@/components/finance/ReportSmartFilter";
 import ReportDateFilter, { getReportDateMode } from "@/components/finance/ReportDateFilter";
 import DeliveryStatusBadge from "@/components/invoice/DeliveryStatusBadge";
 import InvoiceDeliveryActions from "@/components/invoice/InvoiceDeliveryActions";
+import { isCarePayment } from "@/lib/paymentKind";
 
 // ─── constants ────────────────────────────────────────────────────────────────
 
@@ -642,7 +643,15 @@ function FinanceReportsInner() {
   // Exclude soft-deleted (voided) payments — a voided payment is not money
   // received and must not count toward revenue / P&L / payment-summary totals or
   // the broken-PTP computation below.
-  const { data: payments = [] }        = useQuery({ queryKey: ["accounting-payments", "report"], queryFn: () => base44.entities.AccountingPayment.list("-payment_date", 2000).then(rows => (rows || []).filter(p => !p.is_soft_deleted)), enabled: canSeeFinance });
+  //
+  // PR2: fee rows (card surcharge / ACH processing) are excluded on the SAME
+  // grounds and at the same gate. They are cost recovery coded to expense
+  // category 550, not care revenue — folding them into "Collected" would inflate
+  // the P&L with money that exists only to offset a Stripe fee, and list them as
+  // resident payments in the payment summary and its CSV export. Filtering here
+  // covers every consumer downstream (periodPayments, collected,
+  // PaymentSummaryReport) from one place.
+  const { data: payments = [] }        = useQuery({ queryKey: ["accounting-payments", "report"], queryFn: () => base44.entities.AccountingPayment.list("-payment_date", 2000).then(rows => (rows || []).filter(p => !p.is_soft_deleted && isCarePayment(p))), enabled: canSeeFinance });
   const { data: collectionCases = [] } = useQuery({ queryKey: ["collection-cases", "all"], queryFn: () => base44.entities.CollectionCase.list("-created_date", 500),     enabled: canSeeFinance });
   const { data: efforts = [] }         = useQuery({ queryKey: ["report-efforts"],           queryFn: () => base44.entities.CollectionEffort.list("-contact_date", 2000),  enabled: canSeeFinance });
   const { data: ptps = [] }            = useQuery({ queryKey: ["report-ptps"],             queryFn: () => base44.entities.PromiseToPay.list("-created_date", 500),        enabled: canSeeFinance });

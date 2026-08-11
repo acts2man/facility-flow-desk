@@ -45,12 +45,30 @@
  * ONE EXCEPTION, added with the hosted checkout page (PR1): when the
  * PaymentIntent carries metadata.care_amount_cents, the settled amount is
  * care + fee, and only the CARE portion is posted to the invoice. The fee is
- * revenue for accepting the card, not money the resident owes, and posting the
- * gross would drive balances negative on every surcharged payment. This handler
- * READS that split from metadata and never re-derives it — pay-portal already
- * computed it from Stripe's own card-funding data at charge time, and a second
- * implementation here could only disagree with the first. Splitting the fee out
- * to its own GL account (550) is PR2.
+ * not money the resident owes, and posting the gross would drive balances
+ * negative on every surcharged payment. This handler READS that split from
+ * metadata and never re-derives it — pay-portal already computed it from
+ * Stripe's own card-funding data at charge time, and a second implementation
+ * here could only disagree with the first.
+ *
+ * ── THE FEE (PR2) ────────────────────────────────────────────────────────────
+ * The fee is no longer dropped. After the care payment is recorded, bookFeeRow()
+ * writes it as its OWN accounting_payment row — payment_kind = the fee kind,
+ * coded to expense category 550 "Bank & Merchant Fees". Per Troy's locked
+ * decision it is COST RECOVERY, not new income: it offsets the Stripe cost coded
+ * to that same account when the payout lands. Both card_surcharge and
+ * ach_processing are treated identically.
+ *
+ * Three properties make that safe, and all three are load-bearing:
+ *   • payment_kind keeps the fee row out of every balance / AR / statement
+ *     calculation. Nothing about the invoice changes because of it.
+ *   • transaction_id is SUFFIXED (`<pi>:surcharge`) so it neither collides with
+ *     the care row on ux_accounting_payment_transaction_id_active nor escapes
+ *     that index's dedup guarantee.
+ *   • a fee-booking failure NEVER fails the request. Care beats fee: the care
+ *     payment is already committed, so we record the reason on the event row and
+ *     still 200. Netting the fee against the actual Stripe cost at payout time
+ *     is PR3 (payout auto-reconciliation) and is NOT done here.
  *
  * ── IDEMPOTENCY (three surfaces) ─────────────────────────────────────────────
  *   1. stripe_webhook_event.event_id (PK): a Stripe event is claimed once. A
@@ -459,7 +477,26 @@ Deno.serve(async (req) => {
       performed_at: new Date().toISOString(),
     });
 
-    await markEvent(supabase, eventId, "processed", null, invoice.id);
+    // ── Book the FEE as its own row (PR2) ─────────────────────────────────────
+    // STRICTLY AFTER the care payment is recorded and the invoice is settled.
+    // See bookFeeRow's header for why that ordering is load-bearing and why a
+    // failure here is a note, not a 500.
+    const feeResult = await bookFeeRow(supabase, {
+      invoice,
+      metadata: (obj?.metadata ?? {}) as Record<string, string>,
+      paymentIntentId: settlement.paymentIntentId,
+      careCents: hasCareSplit ? careCentsRaw : 0,
+      settledCents,
+      hasCareSplit,
+    });
+
+    await markEvent(
+      supabase,
+      eventId,
+      "processed",
+      feeResult.ok ? null : `fee_booking: ${feeResult.reason}`,
+      invoice.id,
+    );
     return json({
       ok: true,
       invoice_id: invoice.id,
@@ -467,6 +504,7 @@ Deno.serve(async (req) => {
       amount,
       fee_amount: feeAmount,
       care_split_from_metadata: hasCareSplit,
+      fee_booking: feeResult,
       new_balance: newBalance,
       new_status: newStatus,
     });
@@ -478,6 +516,184 @@ Deno.serve(async (req) => {
     return json({ error: "processing_error", detail: message }, 500);
   }
 });
+
+// ── Fee booking (PR2) ─────────────────────────────────────────────────────────
+// PR1 charged care + fee as ONE PaymentIntent and posted only the care portion,
+// leaving the fee collected-but-unrecorded. This books it as a SECOND
+// accounting_payment row.
+//
+// ── WHAT THE ROW IS ──────────────────────────────────────────────────────────
+// Per Troy's locked decision the fee is COST RECOVERY, not new income: a CONTRA
+// to expense category 550 "Bank & Merchant Fees", the same account the Stripe
+// processing cost is coded to when the payout lands. That holds for BOTH
+// card_surcharge and ach_processing. This function records the fee against 550;
+// it does not net it against anything — the offset happens at payout coding,
+// which is PR3 (payout auto-reconciliation) and out of scope here.
+//
+// ── WHY IT CANNOT REDUCE THE INVOICE BALANCE ─────────────────────────────────
+// The row carries the care row's invoice_id / resident_id / llc_id / facility_id
+// (all true of it) but payment_kind marks it as NOT money owed. Two things keep
+// it out of the balance, and both are needed:
+//   1. This function never touches invoice.amount_paid / balance / status. The
+//      care path above already settled the invoice and is complete without us.
+//   2. edit_payment_amount — the one place that re-derives amount_paid by
+//      SUMming payment rows — filters payment_kind = 'care'.
+// See src/lib/paymentKind.js / _shared/paymentKind.ts for the shared predicate.
+//
+// ── WHY THE `:surcharge` SUFFIX ──────────────────────────────────────────────
+// ux_accounting_payment_transaction_id_active is UNIQUE on transaction_id, so
+// the fee row cannot reuse the bare pi_xxx — the insert would be rejected by the
+// care row that already holds it. `${pi}:surcharge` sidesteps that collision AND
+// gives the fee row its own dedupe key under the same index: a webhook retry
+// re-derives the identical suffixed id and loses to the index, which we catch as
+// "already booked". The bare pi_xxx is preserved in parent_payment_intent_id so
+// the pair stays joinable without slicing the suffix off.
+//
+// ── WHY FAILURE HERE IS NOT AN ERROR ─────────────────────────────────────────
+// Care-payment correctness outranks fee booking. The care row is already
+// committed by the time we run (there is no enclosing transaction — this is the
+// supabase-js REST client, so throwing would NOT roll it back, it would only
+// make Stripe retry an event whose care payment is now a duplicate). A missing
+// fee row is reconcilable after the fact from Stripe's own data; a lost or
+// double-posted care payment is not. So every failure path returns a reason,
+// gets recorded on the stripe_webhook_event row, and still 200s.
+interface FeeBookingResult {
+  ok: boolean;
+  reason: string;
+  fee_payment_id?: string;
+  amount?: number;
+  payment_kind?: string;
+}
+
+async function bookFeeRow(
+  supabase: ReturnType<typeof createClient>,
+  args: {
+    invoice: Record<string, any>;
+    metadata: Record<string, string>;
+    paymentIntentId: string | null;
+    careCents: number;
+    settledCents: number;
+    hasCareSplit: boolean;
+  },
+): Promise<FeeBookingResult> {
+  const { invoice, metadata, paymentIntentId, careCents, settledCents, hasCareSplit } = args;
+
+  try {
+    // Only hosted-checkout payments carry a fee. Every legacy buy.stripe.com
+    // Payment Link has no metadata at all and takes this exit.
+    if (!hasCareSplit) return { ok: true, reason: "no_care_split_metadata" };
+    if (!paymentIntentId) return { ok: true, reason: "no_payment_intent_id" };
+
+    const feeKind = String(metadata?.fee_kind ?? "none").trim();
+    const feeCents = Number(metadata?.fee_cents);
+
+    if (feeKind === "none" || !Number.isInteger(feeCents) || feeCents <= 0) {
+      return { ok: true, reason: "no_fee_on_this_payment" };
+    }
+    if (feeKind !== "card_surcharge" && feeKind !== "ach_processing") {
+      // Unknown kind — the CHECK constraint would reject it anyway, and guessing
+      // a GL treatment for a fee rule we don't recognise is worse than not
+      // booking it. Surfaces on the event row for a human to look at.
+      return { ok: false, reason: `unknown_fee_kind:${feeKind}` };
+    }
+
+    // The fee must reconcile to what actually settled: care + fee == charged.
+    // If metadata disagrees with Stripe's own amount (partial capture, a
+    // hand-edited PI, a pay-portal bug), booking the metadata number would put
+    // an unreconciled figure into the GL. Skip and flag instead — PR3's payout
+    // reconciliation is the right place to catch what that leaves behind.
+    if (careCents + feeCents !== settledCents) {
+      return {
+        ok: false,
+        reason: `fee_metadata_mismatch:care=${careCents}+fee=${feeCents}!=settled=${settledCents}`,
+      };
+    }
+
+    // Resolve 550 by CODE, never by a hardcoded uuid — the id differs per
+    // environment and a stale literal would code fees to whatever now owns it.
+    const { data: category, error: catErr } = await supabase
+      .from("expense_category")
+      .select("id")
+      .eq("code", "550")
+      .eq("account_type", "expense")
+      .limit(1)
+      .maybeSingle();
+    if (catErr) return { ok: false, reason: `category_lookup_failed:${catErr.message}` };
+    if (!category?.id) return { ok: false, reason: "expense_category_550_not_found" };
+
+    const amount = round2(feeCents / 100);
+    const cardFunding = String(metadata?.card_funding ?? "").trim();
+    const method = cardFunding === "credit"
+      ? "credit_card"
+      : (feeKind === "ach_processing" ? "ach" : "credit_card");
+    const feeLabel = feeKind === "ach_processing" ? "ACH processing fee" : "Credit card surcharge";
+
+    const { data: feePayment, error: feeErr } = await supabase
+      .from("accounting_payment")
+      .insert({
+        // Same attribution as the care row — this money was collected in respect
+        // of this invoice, for this resident, under this LLC.
+        llc_id: invoice.llc_id,
+        facility_id: invoice.facility_id,
+        invoice_id: invoice.id,
+        resident_id: invoice.resident_id,
+        customer_id: invoice.customer_id,
+        payer_alias_id: invoice.payer_alias_id,
+        amount,
+        payment_date: todayLA(),
+        method,
+        reference_number: invoice.number || null,
+        status: "completed",
+        // What makes this row NOT a payment on the invoice.
+        payment_kind: feeKind,
+        expense_category_id: category.id,
+        // Suffixed so it survives the unique index the care row already occupies.
+        transaction_id: `${paymentIntentId}:surcharge`,
+        parent_payment_intent_id: paymentIntentId,
+        posted_by_email: "stripe-webhook@system",
+        notes: `${feeLabel} of $${amount.toFixed(2)} collected with PI ${paymentIntentId} `
+          + `(charged $${(settledCents / 100).toFixed(2)} = $${(careCents / 100).toFixed(2)} care + $${amount.toFixed(2)} fee). `
+          + `Cost recovery — coded to expense category 550 (Bank & Merchant Fees), NOT applied to invoice `
+          + `#${invoice.number || invoice.id} and excluded from its balance by payment_kind.`,
+      })
+      .select("id")
+      .single();
+
+    // Same 23505 stance as the care row: the unique index rejecting our suffixed
+    // id means a concurrent invocation (or a Stripe retry) already booked this
+    // exact fee. The money IS recorded. Not an error — do not double-book.
+    if (feeErr?.code === "23505") {
+      return { ok: true, reason: "already_booked", amount, payment_kind: feeKind };
+    }
+    if (feeErr) return { ok: false, reason: `fee_insert_failed:${feeErr.message}` };
+
+    await supabase.from("billing_audit_log").insert({
+      resident_id: invoice.resident_id ? String(invoice.resident_id) : null,
+      entity_type: "Payment",
+      entity_id: feePayment?.id ? String(feePayment.id) : null,
+      action: "fee_posted",
+      notes: `${feeLabel}: $${amount.toFixed(2)} collected with PI ${paymentIntentId} and booked to `
+        + `expense category 550 (Bank & Merchant Fees) as cost recovery. NOT applied to invoice `
+        + `#${invoice.number || invoice.id}; the invoice balance is unchanged by this row.`,
+      performed_by: "stripe-webhook@system",
+      performed_at: new Date().toISOString(),
+    });
+
+    return {
+      ok: true,
+      reason: "booked",
+      fee_payment_id: feePayment?.id,
+      amount,
+      payment_kind: feeKind,
+    };
+  } catch (e) {
+    // Never let a fee problem propagate into the care path's catch — that would
+    // 500 an event whose care payment already succeeded.
+    const message = (e as Error)?.message || String(e);
+    console.error("[stripe-webhook] fee booking error:", message);
+    return { ok: false, reason: `fee_booking_exception:${message}` };
+  }
+}
 
 // ── Invoice mapping ────────────────────────────────────────────────────────────
 // Order: (1) metadata.invoice_id on the event object, (2) payment_link id on the

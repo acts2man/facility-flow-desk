@@ -4,6 +4,7 @@
  * Used by FinanceReports, InvoiceTableRow, CollectionTableRow.
  */
 import { differenceInDays, parseISO } from "date-fns";
+import { isCarePayment } from "@/lib/paymentKind";
 
 // ─── Aging ────────────────────────────────────────────────────────────────────
 
@@ -81,6 +82,11 @@ export function computePTPStatus(ptp, paymentsForResident, asOf) {
 
   // kept = a completed payment >= promised amount was posted on or before the promise date
   const qualifyingPayments = (paymentsForResident || []).filter(p => {
+    // PR2: a card surcharge / ACH processing fee is not the resident paying down
+    // what they promised — it is the cost of the payment rail, coded to 550.
+    // Counting it could push a resident over the promised amount and flip a
+    // BROKEN promise to "kept", silently suppressing collections follow-up.
+    if (!isCarePayment(p)) return false;
     if (p.status !== "completed") return false;
     try {
       const pd = parseISO(p.payment_date);
@@ -106,9 +112,12 @@ export function computePTPStatus(ptp, paymentsForResident, asOf) {
 export function getLastActivity(invoice, paymentsForResident, effortsForCase) {
   const candidates = [];
 
-  // 1. Most recent payment
-  if (paymentsForResident?.length > 0) {
-    const latest = paymentsForResident.reduce((a, b) => (a.payment_date || "") > (b.payment_date || "") ? a : b);
+  // 1. Most recent payment. PR2: fee rows excluded — a surcharge is not resident
+  // activity, and letting one reset the collections clock would hide a stalled
+  // account behind a payment the resident did not choose to make.
+  const carePayments = (paymentsForResident || []).filter(isCarePayment);
+  if (carePayments.length > 0) {
+    const latest = carePayments.reduce((a, b) => (a.payment_date || "") > (b.payment_date || "") ? a : b);
     if (latest.payment_date) candidates.push({ date: latest.payment_date, source: "payment" });
   }
 
