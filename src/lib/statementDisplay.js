@@ -1,6 +1,7 @@
 import { format, parseISO } from "date-fns";
 import { formatFacilityDisplayName, cleanNameForPayable } from "@/lib/facilityNames";
 import { payerBrandLabel } from "@/lib/payerCanonical";
+import { isCarePayment } from "@/lib/paymentKind";
 
 // ---------------------------------------------------------------------------
 // Customer-facing statement display helpers (pure, no I/O, no DB writes).
@@ -331,6 +332,14 @@ export function buildAccountStatement(invoices = [], payments = [], opts = {}) {
   for (const inv of scopedInvoices) if (inv?.id != null) invMap[inv.id] = inv;
 
   const scopedPayments = payments.filter((pmt) => {
+    // PR2: a card surcharge / ACH processing fee is its own accounting_payment
+    // row carrying the care row's invoice_id, but it is NOT money applied to the
+    // invoice — it is cost recovery coded to expense category 550. It must never
+    // print as a payment line, never reduce a section subtotal, and never reduce
+    // the Balance Due on a resident's statement. Excluding it HERE is deliberate:
+    // this is the single gate every downstream statement consumer (applied
+    // payments, totals, the PDF) draws from, so one filter covers all of them.
+    if (!isCarePayment(pmt)) return false;
     if (pmt?.invoice_id != null) return !!invMap[pmt.invoice_id];
     return year == null || String(pmt?.payment_date || "").startsWith(year);
   });

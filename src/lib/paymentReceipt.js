@@ -14,6 +14,7 @@
  */
 import { base44 } from "@/api/base44Client";
 import { isMeaningfulReference, normalizeReference } from "@/lib/paymentDisplay";
+import { isCarePayment } from "@/lib/paymentKind";
 
 /**
  * True when `payment` is part of a split check — i.e. another live payment in
@@ -29,6 +30,12 @@ export function isSplitCheckPayment(payment, allPayments = []) {
       p &&
       p.id !== payment.id &&
       !p.is_soft_deleted &&
+      // PR2: a Stripe surcharge / processing-fee row shares the care row's
+      // reference_number (the invoice number) and payment_date, so without this
+      // it would read as a split check and silently auto-enable the GROUPED
+      // receipt — printing the fee as part of the amount received. A fee is not
+      // a second slice of one physical check.
+      isCarePayment(p) &&
       normalizeReference(p.reference_number) === ref &&
       p.payment_date === payment.payment_date,
   );

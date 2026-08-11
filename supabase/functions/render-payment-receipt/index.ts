@@ -41,6 +41,7 @@
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { PDFDocument, StandardFonts, rgb } from "https://esm.sh/pdf-lib@1.17.1";
+import { isCarePayment } from "../_shared/paymentKind.ts";
 
 // Branding mirrors render-invoice-pdf verbatim so a receipt reads as the same
 // document family as the invoice.
@@ -140,7 +141,15 @@ Deno.serve(async (req) => {
         .eq("reference_number", anchor.reference_number)
         .eq("payment_date", anchor.payment_date);
       if (sErr) throw sErr;
-      const live = (siblings ?? []).filter((r) => !r.is_soft_deleted);
+      // PR2: a surcharge / processing-fee row is a SIBLING by every field this
+      // query matches on — same resident, same reference_number (the invoice
+      // number), same payment_date — because stripe-webhook writes it that way.
+      // It is NOT part of the payment the family made, and the receipt total is
+      // a plain sum of these rows, so leaving it in would print an "Amount
+      // received" that overstates what was applied to care. Fee rows are
+      // excluded here by design; the fee is disclosed at checkout, not on the
+      // care receipt.
+      const live = (siblings ?? []).filter((r) => !r.is_soft_deleted && isCarePayment(r));
       if (live.length) {
         // Anchor first, then the remaining siblings (stable, deterministic order).
         const rest = live.filter((r) => r.id !== anchor.id);

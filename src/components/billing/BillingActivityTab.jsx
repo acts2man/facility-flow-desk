@@ -28,6 +28,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { FileText, DollarSign, AlertTriangle, TrendingUp, Paperclip, Building2 } from "lucide-react";
 import BillingFiltersBar from "./BillingFiltersBar";
+import { isCarePayment } from "@/lib/paymentKind";
 
 const TYPE_COLORS = {
   invoice:    "bg-blue-50 text-blue-700 border-blue-200",
@@ -139,6 +140,12 @@ export default function BillingActivityTab({ residentId, payerFilter = "all", pa
     }
 
     for (const pmt of payments) {
+      // PR2: skip surcharge / processing-fee rows. This ledger is a running
+      // balance of what the resident was CHARGED against what they PAID — every
+      // payment entry below is pushed as a negative that draws the balance down.
+      // A fee row is neither: it is cost recovery coded to 550, and admitting it
+      // would understate the running balance and overstate Total Paid.
+      if (!isCarePayment(pmt)) continue;
       const aliasRecord = aliasMap[pmt.payer_alias_id];
       const payerLabel = aliasRecord?.alias || null;
       const payerType = aliasRecord?.category || null;

@@ -25,6 +25,7 @@ import { paymentAttachmentLabel } from "@/lib/paymentAttachmentLabel";
 import PostPaymentSplitDialog from "./PostPaymentSplitDialog";
 import EditPaymentDialog from "./EditPaymentDialog";
 import VoidPaymentDialog from "./VoidPaymentDialog";
+import { isCarePayment } from "@/lib/paymentKind";
 
 const METHOD_LABELS = {
   check: "Check", ach: "ACH", wire: "Wire", credit_card: "Credit Card", cash: "Cash", other: "Other",
@@ -127,7 +128,14 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
 
       // Reverse the balance on the invoice if linked (UNCHANGED from the
       // hard-delete path — do not alter this math).
-      if (payment.invoice_id) {
+      //
+      // PR2: a surcharge / processing-fee row carries an invoice_id but was
+      // NEVER subtracted from that invoice's balance (stripe-webhook applies
+      // only the care amount). Running the reversal for it would ADD the fee to
+      // the balance and invent a debt out of nothing — the mirror image of the
+      // exclusion everywhere else. Voiding a fee row must leave the invoice
+      // completely alone; only the 550 coding goes away.
+      if (payment.invoice_id && isCarePayment(payment)) {
         const inv = await base44.entities.AccountingInvoice.filter({ id: payment.invoice_id });
         if (inv && inv.length > 0) {
           const invoice = inv[0];
@@ -211,7 +219,12 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
     ? visiblePayments
     : visiblePayments.filter(p => p.payer_alias_id === payerFilter);
 
-  const totalPaid = filteredPayments.filter(p => p.status === "completed").reduce((s, p) => s + (p.amount || 0), 0);
+  // PR2: fee rows are shown in the list (they ARE money that moved on this
+  // account) but excluded from the total — a surcharge is not care the resident
+  // paid for, and rolling it in would overstate what they have paid.
+  const totalPaid = filteredPayments
+    .filter(p => p.status === "completed" && isCarePayment(p))
+    .reduce((s, p) => s + (p.amount || 0), 0);
 
   // Split-check grouping (display only): rows sharing a meaningful
   // reference_number + payment_date + resident collapse into one visual group;

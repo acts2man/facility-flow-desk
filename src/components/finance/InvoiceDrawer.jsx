@@ -19,6 +19,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { generatePaymentReceipt } from "@/lib/paymentReceipt";
 import EmailReceiptDialog from "@/components/billing/EmailReceiptDialog";
 import { displayReference } from "@/lib/paymentDisplay";
+import { isCarePayment } from "@/lib/paymentKind";
 
 const METHOD_LABELS = {
   phone: "Phone", text: "Text", email: "Email",
@@ -79,7 +80,11 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
     queryKey: ["accounting-payments", "by-resident-drawer", residentId],
     queryFn: () => base44.entities.AccountingPayment
       .filter({ resident_id: residentId }, "-payment_date", 20)
-      .then(rows => (rows || []).filter(p => !p.is_soft_deleted)),
+      // PR2: fee rows excluded too. This drawer presents its list as payments
+      // made against the invoice being collected on; a surcharge is not one, and
+      // showing it here would read as the resident having paid more than they
+      // did — in the one screen where that judgement drives collections action.
+      .then(rows => (rows || []).filter(p => !p.is_soft_deleted && isCarePayment(p))),
     enabled: !!residentId,
   });
 
