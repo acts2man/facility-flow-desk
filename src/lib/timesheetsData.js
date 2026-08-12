@@ -819,6 +819,51 @@ export async function loadStaffTimecards(staffId, limit = 100) {
 // cards read as "0 Pending"). 'submitted' is kept defensively for any legacy row.
 export const PENDING_APPROVAL_STATUSES = ['pending', 'submitted'];
 
+// A card the reviewer sent back. Written by lib/timecardReject (status='rejected'
+// + rejection_note / rejected_by / rejected_at) and cleared back to 'pending' by
+// the caregiver portal's compare-and-swap when they resubmit a correction.
+export const REJECTED_APPROVAL_STATUSES = ['rejected'];
+
+// Every status the approval queue can load. Used when the reviewer asks for
+// "All" — never the default, which stays the pending set alone.
+export const ALL_APPROVAL_STATUSES = [...PENDING_APPROVAL_STATUSES, ...REJECTED_APPROVAL_STATUSES];
+
+// The rejection carried by ONE timecard, and whether it is still outstanding.
+//
+// status IS NOT the whole story. supabase/functions/timesheet-portal deliberately
+// leaves rejection_note / rejected_by / rejected_at on the row when a caregiver
+// resubmits ("so the rejection survives on the row as history"), and a card can
+// also be put back to 'pending' by the office without the caregiver ever acting.
+// Production today holds ZERO rows at status='rejected' while four cards
+// (Timoci/Sera Nakalevu, Manoa Namusudroko, work dates Jul 26–28) sit at
+// 'pending' carrying a rejection nobody answered — reading status alone hides
+// exactly the cards a reviewer is hunting for.
+//
+// So `outstanding` is the real question — "was this sent back and NOT corrected
+// since?" — answered by comparing the caregiver's signature to the rejection:
+//   • status='rejected'                → outstanding, full stop.
+//   • rejected_at, signed_at not later → outstanding (never resubmitted).
+//   • rejected_at, signed_at IS later  → history only (corrected and resubmitted).
+export function rejectionInfo(tc) {
+  const at = tc?.rejected_at || null;
+  const isRejectedStatus = tc?.status === 'rejected';
+  if (!at && !isRejectedStatus) {
+    return { wasRejected: false, outstanding: false, at: null, note: null, by: null };
+  }
+  // toDate handles the Postgres text form and the ±HH offset these columns come
+  // back with — comparing the raw strings would misorder them.
+  const signed = toDate(tc?.signed_at);
+  const rejected = toDate(at);
+  const resubmitted = !!(signed && rejected && signed.getTime() > rejected.getTime());
+  return {
+    wasRejected: true,
+    outstanding: isRejectedStatus || !resubmitted,
+    at,
+    note: tc?.rejection_note || null,
+    by: tc?.rejected_by || null,
+  };
+}
+
 // The note fields a reviewer must read before approving. Free-text COMMENTS
 // (caregiver_note / dispute_note / self_report_reason) drive the amber "Note"
 // badge. sleep_disclosure_reason is a COMPLIANCE disclosure, surfaced on its own
@@ -844,11 +889,20 @@ export function noteFlags(tc) {
 // QUERY, so another home's card never reaches the browser at all; pass null (the
 // default) for the all-homes tier. An EMPTY array means "no homes assigned" and
 // short-circuits to no rows — never to every row.
-export async function loadPendingApprovals({ facilityIds = null } = {}) {
+//
+// `statuses` widens WHICH cards load. It defaults to the pending set, so every
+// existing caller keeps issuing the exact query it always did; the approval
+// page's Status filter passes ALL_APPROVAL_STATUSES to also pull rows the
+// reviewer sent back (there is no other screen from which a rejected card can be
+// re-rejected to re-issue a correction link). Note that a rejection is visible
+// on a PENDING row too — see rejectionInfo() — so the reviewer's "Rejected" view
+// is a filter over the loaded rows, not this status list alone.
+export async function loadPendingApprovals({ facilityIds = null, statuses = PENDING_APPROVAL_STATUSES } = {}) {
   const scoped = Array.isArray(facilityIds);
   if (scoped && facilityIds.length === 0) return [];
 
-  const timecardQuery = { status: { $in: PENDING_APPROVAL_STATUSES } };
+  const wanted = Array.isArray(statuses) && statuses.length ? statuses : PENDING_APPROVAL_STATUSES;
+  const timecardQuery = { status: { $in: wanted } };
   if (scoped) timecardQuery.facility_id = { $in: facilityIds };
 
   const [timecards, facilities, staff, llcSenders, payPeriods] = await Promise.all([
@@ -900,6 +954,24 @@ export async function loadPendingApprovals({ facilityIds = null } = {}) {
   const periodFor = (workDate) => periods.find(p => p.period_start <= workDate && p.period_end >= workDate) || null;
   const today = todayLA();
 
+  // Who rejected each sent-back card. `rejected_by` is a user_profile id, and a
+  // bare uuid on a card tells a reviewer nothing. Fetched ONLY when some loaded
+  // card actually carries one, so the ordinary all-pending load issues not a
+  // single extra query, and best-effort — a lookup failure falls back to the id.
+  const reviewerNameById = {};
+  const reviewerIds = Array.from(new Set(list.map(t => t.rejected_by).filter(Boolean)));
+  if (reviewerIds.length) {
+    try {
+      const profiles = await base44.entities.User.filter({ id: { $in: reviewerIds } }, 'last_name', 500) || [];
+      profiles.forEach(p => {
+        const name = (p.display_name || `${p.first_name || ''} ${p.last_name || ''}`.trim() || p.email || '').trim();
+        if (p.id && name) reviewerNameById[p.id] = name;
+      });
+    } catch (e) {
+      console.warn('[loadPendingApprovals] reviewer name lookup failed', e);
+    }
+  }
+
   const rows = list.map(tc => {
     const fac = facById[tc.facility_id] || {};
     const asg = assignmentForTimecard(tc, { byId: asgById, byKey: asgByKey });
@@ -908,6 +980,7 @@ export async function loadPendingApprovals({ facilityIds = null } = {}) {
     const period = periodFor(tc.work_date);
     const periodKind = period ? classifyPeriod(period) : (tc.work_date && tc.work_date < today ? 'previous' : null);
     const flags = noteFlags(tc);
+    const rej = rejectionInfo(tc);
     return {
       // `id` is the TIMECARD id — the approve/reject/PDF actions all key off it.
       id: tc.id,
@@ -940,6 +1013,15 @@ export async function loadPendingApprovals({ facilityIds = null } = {}) {
       periodKind,
       hasNote: flags.hasNote,
       hasSleep: flags.hasSleep,
+      // Rejection history, carried on the row so the card can render it without
+      // reaching back into tc. `rejectionOutstanding` — NOT statusKey — is what
+      // the page's Rejected view filters on; see rejectionInfo().
+      wasRejected: rej.wasRejected,
+      rejectionOutstanding: rej.outstanding,
+      rejectedAt: rej.at,
+      rejectionNote: rej.note,
+      rejectedBy: rej.by,
+      rejectedByName: rej.by ? (reviewerNameById[rej.by] || null) : null,
     };
   });
 
