@@ -287,10 +287,15 @@ function compactBreakPairs(pairs) {
 // break_N_start/end); when absent (e.g. an unmatched staff-history card) the
 // assignment-relative "changed" checks are skipped, but intrinsic implausibility
 // is still detected.
-export function computeAttention(tc, assignment) {
+// `opts.noShift` is set by the callers that know it: the card has no
+// schedule_assignment_id AND nothing matches its (staff, facility, work_date).
+// Someone worked a day that was never scheduled — a real situation the office is
+// allowed to record, but one a reviewer must see rather than discover in payroll.
+export function computeAttention(tc, assignment, opts = {}) {
   if (!tc) return null;
   const asg = assignment || {};
   const haveAsg = !!assignment;
+  const noShift = opts.noShift === true;
 
   // ── breaks: submitted vs assigned, position for position ──
   const assignedBreaks = compactBreakPairs([
@@ -381,6 +386,7 @@ export function computeAttention(tc, assignment) {
   if (selfReport) flags.push('self_report');
   if (note) flags.push('note');
   if (adminManual) flags.push('admin_manual');
+  if (noShift) flags.push('no_shift');
   if (!flags.length) return null;
 
   return {
@@ -401,7 +407,76 @@ export function computeAttention(tc, assignment) {
     adminManual,
     dispute,
     note,
+    noShift,
   };
+}
+
+// ── shift ⇄ timecard pairing ────────────────────────────────────────────────
+// A timecard is keyed (staff_id, facility_id, work_date) in the database, but
+// the thing a screen row IS is a schedule_assignment. Two kinds of link exist:
+//
+//   1. schedule_assignment_id on the card — written by the caregiver portal and
+//      by office manual entry. Authoritative: the card names its own shift, even
+//      when someone COVERED that shift and the card's staff_id is therefore a
+//      different caregiver than the one the shift was scheduled for.
+//   2. the (staff, facility, work_date) triple — the only thing available for a
+//      card whose schedule_assignment_id is NULL.
+//
+// Historically only (2) was used, which meant a covered shift silently read
+// "Not submitted" while the covering caregiver's card sat on someone else's row.
+// Match on (1) first, then fall back to (2) for cards that carry NO link — a
+// linked card is never re-matched by triple, so it can only ever claim its own
+// shift.
+//
+// THIS IS DISPLAY ONLY. Nothing here writes schedule_assignment_id; the fallback
+// exists so an unlinked-but-real timecard stops being invisible, not so the
+// render path can repair data behind the reviewer's back.
+export function timecardKey(staffId, facilityId, workDate) {
+  return `${staffId}|${facilityId}|${workDate}`;
+}
+
+// shiftId -> { tc, matchedBy: 'assignment' | 'work_date' | null }.
+// An unlinked card may pair with more than one shift on the same day: the
+// database allows only ONE timecard per (staff, facility, date), so a legitimate
+// double shift is two schedule_assignments behind a single card. Consuming the
+// card on the first shift would invent a phantom missing timesheet for the second.
+export function pairTimecardsToShifts(shifts, timecards) {
+  const byAssignment = {};
+  const unlinkedByKey = {};
+  (timecards || []).forEach((tc) => {
+    if (!tc) return;
+    if (tc.schedule_assignment_id) {
+      if (!byAssignment[tc.schedule_assignment_id]) byAssignment[tc.schedule_assignment_id] = tc;
+      return;
+    }
+    const k = timecardKey(tc.staff_id, tc.facility_id, tc.work_date);
+    if (!unlinkedByKey[k]) unlinkedByKey[k] = tc;
+  });
+
+  const paired = new Map();
+  (shifts || []).forEach((sa) => {
+    if (!sa?.id) return;
+    const linked = byAssignment[sa.id];
+    if (linked) { paired.set(sa.id, { tc: linked, matchedBy: 'assignment' }); return; }
+    const unlinked = unlinkedByKey[timecardKey(sa.staff_id, sa.facility_id, sa.service_date)];
+    paired.set(sa.id, unlinked ? { tc: unlinked, matchedBy: 'work_date' } : { tc: null, matchedBy: null });
+  });
+  return paired;
+}
+
+// The reverse direction: one timecard -> the schedule_assignment behind it.
+// Same precedence (explicit link, then triple). Returns null when the card
+// records a day that was never scheduled.
+export function assignmentForTimecard(tc, { byId = {}, byKey = {} } = {}) {
+  if (!tc) return null;
+  if (tc.schedule_assignment_id && byId[tc.schedule_assignment_id]) return byId[tc.schedule_assignment_id];
+  return byKey[timecardKey(tc.staff_id, tc.facility_id, tc.work_date)] || null;
+}
+
+// True when the card names no shift and no shift matches its triple — i.e. it is
+// genuinely unscheduled work, not merely an assignment this loader did not fetch.
+export function timecardHasNoShift(tc, asg) {
+  return !!tc && !asg && !tc.schedule_assignment_id;
 }
 
 // Whether the link for a not-submitted shift has expired (valid_until passed
@@ -584,8 +659,9 @@ export async function loadPeriod(periodStart, periodEnd) {
   const docNounById = docNounMap(llcSenders);
   const senderAddressById = senderAddressMap(llcSenders);
 
-  const tcByKey = {};
-  (timecards || []).forEach(tc => { tcByKey[`${tc.staff_id}|${tc.facility_id}|${tc.work_date}`] = tc; });
+  // Explicit link first, (staff, facility, work_date) as the fallback — see
+  // pairTimecardsToShifts. Display only: no schedule_assignment_id is written here.
+  const pairs = pairTimecardsToShifts(shifts, timecards);
 
   const shiftIds = (shifts || []).map(s => s.id).filter(Boolean);
   const links = await fetchLinksFor(shiftIds);
@@ -601,7 +677,7 @@ export async function loadPeriod(periodStart, periodEnd) {
   const rows = (shifts || []).map(shift => {
     const fac = facById[shift.facility_id] || {};
     const llcName = llcNameById[fac.llc_id] || null; // never fall back to a raw id / legal name
-    const tc = tcByKey[`${shift.staff_id}|${shift.facility_id}|${shift.service_date}`] || null;
+    const { tc, matchedBy } = pairs.get(shift.id) || { tc: null, matchedBy: null };
     const status = deriveStatus(tc);
     const breakCount = fac.break_count || 0;
     const link = pickLink(linksByAssignment[shift.id]);
@@ -629,6 +705,10 @@ export async function loadPeriod(periodStart, periodEnd) {
       signatureName: tc?.signature_name || null,
       signedAt: tc?.signed_at || null,
       source: tc ? tc.entry_source : null,
+      // 'assignment' = the card names this shift; 'work_date' = paired by
+      // (staff, facility, date) because the card carries no link. Drives the
+      // "unlinked" marker in the Source column — never a write.
+      tcMatch: matchedBy,
     };
   });
 
@@ -679,10 +759,15 @@ export async function loadStaffTimecards(staffId, limit = 100) {
   const caregiverName =
     `${staffRow?.first_name || ''} ${staffRow?.last_name || ''}`.trim() || staffRow?.email || '(unknown)';
 
-  // Scheduled span lookup: first assignment per (facility_id, service_date).
+  // Scheduled span lookup. Both directions are needed: a card that names its
+  // shift resolves by id (correct even when the shift was covered for someone
+  // else), everything else falls back to the triple. Assignments here are
+  // already filtered to this caregiver, so the triple reduces to facility|date.
+  const asgById = {};
   const asgByKey = {};
   (assignments || []).forEach(a => {
-    const k = `${a.facility_id}|${a.service_date}`;
+    if (a.id) asgById[a.id] = a;
+    const k = timecardKey(a.staff_id, a.facility_id, a.service_date);
     if (!asgByKey[k]) asgByKey[k] = a;
   });
 
@@ -692,7 +777,8 @@ export async function loadStaffTimecards(staffId, limit = 100) {
     const llcName = llcNameById[fac.llc_id] || null;
     const status = deriveStatus(tc);
     const breakCount = fac.break_count || 0;
-    const asg = asgByKey[`${tc.facility_id}|${tc.work_date}`] || null;
+    const asg = assignmentForTimecard(tc, { byId: asgById, byKey: asgByKey });
+    const noShift = timecardHasNoShift(tc, asg);
     return {
       assignmentId: asg?.id || tc.id,
       staffId,
@@ -716,10 +802,11 @@ export async function loadStaffTimecards(staffId, limit = 100) {
       linkState: null,
       statusKey: status.key,
       statusLabel: status.label,
-      attention: computeAttention(tc, asg),
+      attention: computeAttention(tc, asg, { noShift }),
       signatureName: tc?.signature_name || null,
       signedAt: tc?.signed_at || null,
       source: tc ? tc.entry_source : null,
+      tcMatch: tc.schedule_assignment_id ? 'assignment' : (asg ? 'work_date' : null),
     };
   });
 
@@ -788,9 +875,11 @@ export async function loadPendingApprovals({ facilityIds = null } = {}) {
   const senderAddressById = senderAddressMap(llcSenders);
 
   // Scheduled span + attention need each card's schedule_assignment. Fetch the
-  // assignments covering the pending set's date range, keyed exactly as
-  // loadPeriod keys them: staff_id | facility_id | service_date.
+  // assignments covering the pending set's date range and resolve exactly as
+  // loadPeriod does: the card's own schedule_assignment_id first, then the
+  // staff_id | facility_id | service_date triple.
   const dates = list.map(t => t.work_date).filter(Boolean);
+  const asgById = {};
   const asgByKey = {};
   if (dates.length) {
     const minDate = dates.reduce((a, b) => (a < b ? a : b), dates[0]);
@@ -801,7 +890,8 @@ export async function loadPendingApprovals({ facilityIds = null } = {}) {
       assignmentQuery, 'service_date', 5000,
     ) || [];
     assignments.forEach(a => {
-      const k = `${a.staff_id}|${a.facility_id}|${a.service_date}`;
+      if (a.id) asgById[a.id] = a;
+      const k = timecardKey(a.staff_id, a.facility_id, a.service_date);
       if (!asgByKey[k]) asgByKey[k] = a;
     });
   }
@@ -812,7 +902,8 @@ export async function loadPendingApprovals({ facilityIds = null } = {}) {
 
   const rows = list.map(tc => {
     const fac = facById[tc.facility_id] || {};
-    const asg = asgByKey[`${tc.staff_id}|${tc.facility_id}|${tc.work_date}`] || null;
+    const asg = assignmentForTimecard(tc, { byId: asgById, byKey: asgByKey });
+    const noShift = timecardHasNoShift(tc, asg);
     const status = deriveStatus(tc);
     const period = periodFor(tc.work_date);
     const periodKind = period ? classifyPeriod(period) : (tc.work_date && tc.work_date < today ? 'previous' : null);
@@ -840,10 +931,11 @@ export async function loadPendingApprovals({ facilityIds = null } = {}) {
       linkState: null,
       statusKey: status.key,
       statusLabel: status.label,
-      attention: computeAttention(tc, asg),
+      attention: computeAttention(tc, asg, { noShift }),
       signatureName: tc.signature_name || null,
       signedAt: tc.signed_at || null,
       source: tc ? tc.entry_source : null,
+      tcMatch: tc.schedule_assignment_id ? 'assignment' : (asg ? 'work_date' : null),
       period,
       periodKind,
       hasNote: flags.hasNote,
@@ -975,6 +1067,14 @@ export function userDisplayName(user) {
 // Office enters a timecard on a caregiver's behalf. Pre-filled from the shift;
 // times are Pacific wall-clock "HH:MM" strings. Leaves signature_name/signed_at
 // NULL — the office did not sign it.
+//
+// schedule_assignment_id is PASSED THROUGH from the shift row the office clicked
+// "Enter" on — never re-derived from (staff, facility, date), which cannot tell
+// two shifts on one day apart. A card saved without it is an orphan: real, paid,
+// and invisible to every screen that starts from the schedule. When the row
+// genuinely has no shift behind it the column stays NULL and the save still goes
+// through — someone worked a day nobody scheduled, which is a real situation and
+// must not be blocked. The card is flagged "No scheduled shift" instead.
 export async function createManualTimecard({ row, reasonCode, reasonNote, times, breaks, user }) {
   const startHHMM = laHHMM(row.scheduledStart);
   const admin_entry_reason = reasonNote ? `${reasonCode}: ${reasonNote}` : reasonCode;
@@ -982,7 +1082,7 @@ export async function createManualTimecard({ row, reasonCode, reasonNote, times,
     work_date: row.workDate,
     staff_id: row.staffId,
     facility_id: row.facilityId,
-    schedule_assignment_id: row.assignmentId,
+    schedule_assignment_id: row.assignmentId || null,
     scheduled_start: row.scheduledStart,
     scheduled_end: row.scheduledEnd,
     clock_in: anchorWall(row.workDate, times.clock_in, null),
@@ -1007,7 +1107,29 @@ export async function createManualTimecard({ row, reasonCode, reasonNote, times,
       payload[inCol] = anchorWall(row.workDate, back, null);
     }
   });
-  return base44.entities.Timecard.create(payload);
+  try {
+    return await base44.entities.Timecard.create(payload);
+  } catch (err) {
+    // UNIQUE (staff_id, facility_id, work_date) — one card per caregiver, per
+    // home, per day. The office hits this when a card already exists for the day
+    // (often the caregiver submitted one in the meantime). Say that, rather than
+    // surfacing the raw constraint name in a toast.
+    if (isDuplicateTimecardError(err)) {
+      throw new Error(
+        'A timecard already exists for this caregiver at this home on this date. Open the existing card and edit it instead of entering a second one.',
+      );
+    }
+    throw err;
+  }
+}
+
+// Postgres 23505 on the (staff_id, facility_id, work_date) unique index, however
+// PostgREST/supabase-js happens to surface it.
+export function isDuplicateTimecardError(err) {
+  if (!err) return false;
+  if (err.code === '23505') return true;
+  const text = `${err.message || ''} ${err.details || ''}`;
+  return /duplicate key value/i.test(text) || /timecard_staff_id_facility_id_work_date_key/i.test(text);
 }
 
 // Approve / reject a submitted card. Stamps approved_by + approved_at.

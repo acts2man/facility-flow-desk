@@ -62,7 +62,39 @@ export const ATTENTION_FLAGS = [
   { key: 'self_report', label: 'Self-report', tone: 'slate', sev: 1, get: (a) => !!a.selfReport },
   { key: 'note', label: 'Note', tone: 'amber', sev: 1, get: (a) => a.note },
   { key: 'admin_manual', label: 'Office entry', tone: 'amber', sev: 1, get: (a) => a.adminManual },
+  { key: 'no_shift', label: 'No scheduled shift', tone: 'amber', sev: 1, get: (a) => a.noShift },
 ];
+
+// The Source column, in one place. Says who produced the card — and, when the
+// card carries no schedule_assignment_id and was paired to the shift by
+// (staff, home, date) alone, says that too. "Unlinked" is the visible symptom of
+// an orphan: the row still reads submitted, but a Team Lead can see the link is
+// missing instead of the shift silently reading "Not submitted".
+export function sourceLabel(row) {
+  const src = row?.source ?? row?.tc?.entry_source ?? null;
+  if (!src) return '—';
+  return src === 'admin_manual' ? 'Office' : src === 'caregiver_self' ? 'Caregiver' : '—';
+}
+export function isUnlinkedMatch(row) {
+  return !!row?.tc && row?.tcMatch === 'work_date';
+}
+export function SourceCell({ row }) {
+  const label = sourceLabel(row);
+  if (label === '—') return <span>—</span>;
+  return (
+    <span className="inline-flex items-center gap-1">
+      {label}
+      {isUnlinkedMatch(row) && (
+        <span
+          title="Matched to this shift by caregiver, home and date — the timecard carries no link to the scheduled shift."
+          className={`inline-block px-1 py-0.5 rounded text-[10px] font-semibold ${CHIP_TONE.slate}`}
+        >
+          unlinked
+        </span>
+      )}
+    </span>
+  );
+}
 
 // The flags present on one row's attention object, most-severe first.
 export function attentionFlagsFor(a) {
@@ -137,7 +169,7 @@ export function TimesheetDrawer({ row, onClose, onApprove, onReject, onDownloadD
       if (tc[o] || tc[i]) breaks.push({ n: idx + 1, out: tc[o], in: tc[i], std: api.STANDARD_BREAKS[idx] });
     });
   }
-  const sourceLabel = tc ? (tc.entry_source === 'admin_manual' ? 'Entered by office' : (tc.entry_source === 'caregiver_self' ? 'Caregiver' : '—')) : null;
+  const sourceText = tc ? (tc.entry_source === 'admin_manual' ? 'Entered by office' : (tc.entry_source === 'caregiver_self' ? 'Caregiver' : '—')) : null;
 
   return (
     <Sheet open={!!r} onOpenChange={(o) => { if (!o) onClose(); }}>
@@ -267,7 +299,19 @@ export function TimesheetDrawer({ row, onClose, onApprove, onReject, onDownloadD
                         ? <span className="inline-flex items-center gap-1 font-mono text-xs"><Fingerprint className="w-3.5 h-3.5 text-muted-foreground" />{tc.submit_ip}</span>
                         : <span className="text-muted-foreground">—</span>}
                     </DrawerRow>
-                    <DrawerRow label="Source">{sourceLabel}</DrawerRow>
+                    <DrawerRow label="Source">
+                      {sourceText}
+                      {isUnlinkedMatch(r) && (
+                        <span className="block text-xs text-muted-foreground mt-0.5">
+                          Not linked to the scheduled shift — matched by caregiver, home and date.
+                        </span>
+                      )}
+                      {r.attention?.noShift && (
+                        <span className="block text-xs text-amber-700 dark:text-amber-400 mt-0.5">
+                          No scheduled shift behind this timecard.
+                        </span>
+                      )}
+                    </DrawerRow>
                     <DrawerRow label="Status"><StatusBadge statusKey={r.statusKey} label={r.statusLabel} /></DrawerRow>
                   </div>
                 </div>

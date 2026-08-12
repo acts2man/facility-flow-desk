@@ -27,7 +27,7 @@ import RejectTimecardDialog from '@/components/timesheets/RejectTimecardDialog';
 import TimecardDetailModal from '@/components/timesheets/TimecardDetailModal';
 import {
   StatusBadge, CHIP_TONE, ATTENTION_FLAGS, attentionFlagsFor, attentionSeverity,
-  nameToneClass, AttentionChips, fmtDuration, TimesheetDrawer,
+  nameToneClass, AttentionChips, fmtDuration, TimesheetDrawer, SourceCell,
 } from '@/components/timesheets/timesheetView';
 import { canApproveDoubleShift } from '@/lib/permissions';
 import { useAdjustmentScope } from '@/lib/useAdjustmentScope';
@@ -1504,7 +1504,7 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
                   </div>
                 </TableCell>
                 <TableCell className="whitespace-nowrap text-xs">{r.signedAt ? api.fmtDateTime(r.signedAt) : <span className="text-muted-foreground">—</span>}</TableCell>
-                <TableCell className="whitespace-nowrap text-xs">{r.source === 'admin_manual' ? 'Office' : r.source === 'caregiver_self' ? 'Caregiver' : '—'}</TableCell>
+                <TableCell className="whitespace-nowrap text-xs"><SourceCell row={r} /></TableCell>
                 <TableCell className="text-right whitespace-nowrap">
                   <Button
                     size="sm" variant="ghost"
@@ -1656,6 +1656,7 @@ function AttentionCard({ row, onApprove, onReject, onOpenPreview, onEdit, onDown
           {a.sleep && <div className="md:col-span-2 flex items-start gap-1 text-purple-700 dark:text-purple-300"><Moon className="w-3.5 h-3.5 mt-0.5 shrink-0" /><span>Sleep disclosure not OK{tc.sleep_disclosure_reason ? ` — ${tc.sleep_disclosure_reason}` : ''}{tc.sleep_reported_to ? ` (reported to ${tc.sleep_reported_to})` : ''}</span></div>}
           {a.selfReport && <div className="md:col-span-2 flex items-start gap-1"><ShieldAlert className="w-3.5 h-3.5 mt-0.5 shrink-0" /><span className="text-muted-foreground">Internal note — caregiver self-reported: {tc.self_report_type}{tc.expected_arrival ? ` · expected ${api.fmtTime(tc.expected_arrival)}` : ''}{tc.self_report_reason ? ` · ${tc.self_report_reason}` : ''}</span></div>}
           {a.adminManual && <div className="md:col-span-2">Entered by office: <b>{tc.entered_by_llc_name || '—'}</b>{tc.admin_entry_reason ? ` — ${tc.admin_entry_reason}` : ''}</div>}
+          {a.noShift && <div className="md:col-span-2 flex items-start gap-1 text-amber-800 dark:text-amber-300"><AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" /><span>No scheduled shift behind this timecard — nothing on the schedule matches this caregiver, home and date.</span></div>}
           {a.dispute && <div className="md:col-span-2 text-red-700 dark:text-red-300">Dispute: {tc.dispute_note}</div>}
           {tc.caregiver_note && <div className="md:col-span-2 flex items-start gap-1 text-amber-800 dark:text-amber-300"><FileText className="w-3.5 h-3.5 mt-0.5 shrink-0" /><span>Caregiver note: {tc.caregiver_note}</span></div>}
           {row.signatureName && <div className="md:col-span-2 flex items-center gap-1 text-muted-foreground"><PenLine className="w-3 h-3" />Signed by {row.signatureName}{row.signedAt ? ` · ${api.fmtDateTime(row.signedAt)} PT` : ''}</div>}
