@@ -366,7 +366,20 @@ export default function Unavailability() {
   const conflictRows = useMemo(() => scope(conflictQ.data || []), [conflictQ.data, scope]);
   const shortNoticeCount = submittedRows.filter((r) => r.shortNotice).length;
 
-  const refreshAll = () => qc.invalidateQueries({ queryKey: ["unavailability-queue"] });
+  // Refresh the queue AND the attendance alerts.
+  //
+  // trg_alert_on_unavailability_notice resolves the notice's system_alert row
+  // the moment the status leaves 'requested' — acknowledging or flagging a
+  // conflict clears it server-side, with no application code involved and none
+  // wanted (see CLAUDE.md: do not recreate a trigger in app code). But React
+  // Query does not know that: without this second invalidation the alert stayed
+  // on /attendance-alerts and in the sidebar badge until a manual reload, so a
+  // notice the office had just handled still read as outstanding. The row is
+  // already resolved in Postgres; this only makes the UI go and look.
+  const refreshAll = () => {
+    qc.invalidateQueries({ queryKey: ["unavailability-queue"] });
+    qc.invalidateQueries({ queryKey: ["attendance-alerts"] });
+  };
   const canDecide = isReviewer && !isReadOnly;
 
   if (!isReviewer) {
