@@ -20,7 +20,10 @@
 // ============================================================================
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
 import { useAuth } from "@/lib/AuthContext";
+import { laDateOf } from "@/lib/dateLA";
+import { noticeDays, isShortNotice } from "@/lib/unavailability";
 
 // Domains that hold attendance alerts. The live trigger writes 'workforce';
 // 'attendance' is accepted defensively so a future writer using that domain is
@@ -161,6 +164,62 @@ export async function fetchAttendanceAlerts({ includeResolved = false } = {}) {
   if (!includeResolved) query.resolved_at = null;
   const rows = await base44.entities.SystemAlert.filter(query, "-triggered_at", 1000);
   return Array.isArray(rows) ? rows : [];
+}
+
+// ── Notice dates (read-only) ─────────────────────────────────────────────────
+// An unavailability_notice alert carries the caregiver's dates ONLY inside its
+// prose description ("... is unavailable Aug 14 - Aug 16 (3 days, 8 days
+// notice)"). system_alert has no date column to sort on, and parsing that
+// sentence back out would be a second, silently-drifting source of truth.
+//
+// So the dates are read from the row the alert points AT: source_entity_type =
+// 'time_off', source_entity_id = the time_off id. That is the same table
+// /unavailability reads, so the two pages can never disagree about when a
+// caregiver is out.
+//
+// Returns { [alert.id]: { startsOn, endsOn, noticeDays, shortNotice } }.
+// Best-effort: on any failure it returns {} and the page falls back to
+// triggered_at ordering with no date shown — a lookup problem must not blank
+// the section.
+export async function fetchNoticeDetails(alerts) {
+  const byTimeOffId = new Map();
+  (alerts || []).forEach((a) => {
+    if (a?.source_entity_type === "time_off" && a?.source_entity_id) {
+      byTimeOffId.set(String(a.source_entity_id), a.id);
+    }
+  });
+  if (byTimeOffId.size === 0) return {};
+
+  try {
+    const { data, error } = await supabase
+      .from("time_off")
+      .select("id,starts_on,ends_on,requested_at,created_at")
+      .in("id", [...byTimeOffId.keys()]);
+    if (error) throw error;
+
+    const out = {};
+    (data || []).forEach((row) => {
+      const alertId = byTimeOffId.get(String(row.id));
+      if (!alertId) return;
+      // Notice period is measured from the Pacific calendar day the caregiver
+      // told us (requested_at, falling back to created_at for office-authored
+      // rows) — never a UTC slice. Identical to decorateNotice() in
+      // unavailabilityQueue.js, which is why both pages report the same
+      // "N days notice".
+      const submittedOn = laDateOf(row.requested_at || row.created_at);
+      const days = noticeDays(row.starts_on, submittedOn);
+      out[alertId] = {
+        startsOn: row.starts_on || null,
+        endsOn: row.ends_on || row.starts_on || null,
+        noticeDays: days,
+        shortNotice: isShortNotice(days),
+      };
+    });
+    return out;
+  } catch (e) {
+    console.warn("[attendanceAlertsData] notice date lookup failed", e);
+    return {};
+  }
 }
 
 // ── Resolve (the only write) ─────────────────────────────────────────────────
