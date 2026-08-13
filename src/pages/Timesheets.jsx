@@ -876,6 +876,14 @@ export default function Timesheets() {
     prev.key === key ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' }
   ));
 
+  // Column sort for the "Not submitted" tab, kept SEPARATE from the All-shifts
+  // sort above so picking a column on one tab never silently reorders the other.
+  const [missingSort, setMissingSort] = useState({ key: null, dir: 'asc' });
+  const resetMissingSort = () => setMissingSort({ key: null, dir: 'asc' });
+  const toggleMissingSort = (key) => setMissingSort(prev => (
+    prev.key === key ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' }
+  ));
+
   const llcOptions = useMemo(() => Array.from(new Set(rows.map(r => r.llcName).filter(Boolean))).sort(), [rows]);
   const homeOptions = useMemo(() => Array.from(new Set(rows.map(r => r.homeName).filter(Boolean))).sort(), [rows]);
 
@@ -917,6 +925,25 @@ export default function Timesheets() {
     status: r => r.statusLabel || '',
     signed: r => r.signedAt || '',
   };
+
+  // Click-to-sort accessors for the "Not submitted" tab. Same string-compare
+  // rules as above; these rows never have a timecard, so the sortable columns
+  // are the schedule facts plus the link.
+  const MISSING_SORT_ACCESSORS = {
+    caregiver: r => r.caregiverName || '',
+    home: r => r.homeName || '',
+    llc: r => r.llcName || '',
+    date: r => r.workDate || '',            // ISO, sorts correctly as text
+    scheduled: r => r.scheduledStart || '', // ISO timestamp, not the display span
+    // Link sorts by urgency, then by send time, so "Not sent" rows group together
+    // and the office can pull the never-issued links to the top in one click.
+    link: (r) => {
+      const s = r.linkState;
+      if (!s) return '9|';                   // unknown state — always last
+      const toneRank = { danger: '0', warn: '1', ok: '2', muted: '3' }[s.tone] || '4';
+      return `${toneRank}|${s.sentAt || ''}`;
+    },
+  };
   const sortedFiltered = useMemo(() => {
     // No explicit column sort → the default "most actionable first" priority
     // order, newest work_date first within each tier (see priorityRank).
@@ -942,9 +969,28 @@ export default function Timesheets() {
   const attentionRows = useMemo(() => filtered.filter(r => r.attention), [filtered]);
   const missingRows = useMemo(() => filtered.filter(r => !r.tc), [filtered]);
 
+  const missingSorted = useMemo(() => {
+    const acc = missingSort.key && MISSING_SORT_ACCESSORS[missingSort.key];
+    if (!acc) {
+      // Default when no column is picked: newest work date first, then name.
+      return [...missingRows].sort((a, b) => {
+        if (a.workDate !== b.workDate) return a.workDate < b.workDate ? 1 : -1;
+        return (a.caregiverName || '').localeCompare(b.caregiverName || '');
+      });
+    }
+    const dir = missingSort.dir === 'desc' ? -1 : 1;
+    return [...missingRows].sort((a, b) => {
+      const av = acc(a), bv = acc(b);
+      if (av === '' && bv === '') return 0;
+      if (av === '') return 1;   // blanks always last, regardless of direction
+      if (bv === '') return -1;
+      return String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: 'base' }) * dir;
+    });
+  }, [missingRows, missingSort]);
+
   // Needs-attention flag filter (chip bar) + red-above-amber ordering.
   const [attnFilters, setAttnFilters] = useState(() => new Set());
-  useEffect(() => { setAttnFilters(new Set()); }, [periodId]);
+  useEffect(() => { setAttnFilters(new Set()); setMissingSort({ key: null, dir: 'asc' }); }, [periodId]);
   const toggleAttnFilter = (key) => setAttnFilters(prev => {
     const n = new Set(prev); if (n.has(key)) n.delete(key); else n.add(key); return n;
   });
@@ -1255,40 +1301,54 @@ export default function Timesheets() {
           {missingRows.length === 0 ? (
             <EmptyState text="Every expected shift has a timecard in this view." />
           ) : (
-            <div className="rounded-md border border-border overflow-x-auto">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Caregiver</TableHead><TableHead>Home</TableHead><TableHead>LLC</TableHead>
-                    <TableHead>Date</TableHead><TableHead>Scheduled</TableHead><TableHead>Link</TableHead><TableHead className="text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {missingRows.map(r => {
-                    return (
-                      <TableRow key={r.assignmentId}>
-                        <TableCell className="font-medium">
-                          <button type="button" onClick={() => setPreviewRow(r)} className="text-left hover:underline focus:underline focus:outline-none" title="Open timesheet preview">
-                            {r.caregiverName}
-                          </button>
-                        </TableCell>
-                        <TableCell>{r.homeName}</TableCell>
-                        <TableCell>{r.llcName || '—'}</TableCell>
-                        <TableCell>{api.fmtDate(r.workDate)}</TableCell>
-                        <TableCell className="whitespace-nowrap">{api.fmtSpan(r.scheduledStart, r.scheduledEnd)}</TableCell>
-                        {/* Same LinkCell as the All shifts grid, so the two tabs
-                            never tell a Team Lead two different stories. */}
-                        <TableCell><LinkCell row={r} /></TableCell>
-                        <TableCell className="text-right whitespace-nowrap">
-                          <Button size="sm" variant="outline" className="mr-1" onClick={() => setEnterRow(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter for caregiver</Button>
-                          <Button size="sm" variant="ghost" onClick={() => toast({ title: 'Resend link', description: 'Surfaced only — resend is not wired yet.' })}><Send className="w-3.5 h-3.5 mr-1" />Resend link</Button>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </div>
+            <>
+              {missingSort.key && (
+                <div className="mb-2 flex justify-end">
+                  <Button size="sm" variant="ghost" onClick={resetMissingSort} title="Return to the default newest-first order">
+                    <RotateCcw className="w-4 h-4 mr-1" />Reset to default
+                  </Button>
+                </div>
+              )}
+              <div className="rounded-md border border-border overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <SortHead label="Caregiver" sortKey="caregiver" sort={missingSort} onSort={toggleMissingSort} />
+                      <SortHead label="Home" sortKey="home" sort={missingSort} onSort={toggleMissingSort} />
+                      <SortHead label="LLC" sortKey="llc" sort={missingSort} onSort={toggleMissingSort} />
+                      <SortHead label="Date" sortKey="date" sort={missingSort} onSort={toggleMissingSort} />
+                      <SortHead label="Scheduled" sortKey="scheduled" sort={missingSort} onSort={toggleMissingSort} />
+                      <SortHead label="Link" sortKey="link" sort={missingSort} onSort={toggleMissingSort} />
+                      <TableHead className="text-right">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {missingSorted.map(r => {
+                      return (
+                        <TableRow key={r.assignmentId}>
+                          <TableCell className="font-medium">
+                            <button type="button" onClick={() => setPreviewRow(r)} className="text-left hover:underline focus:underline focus:outline-none" title="Open timesheet preview">
+                              {r.caregiverName}
+                            </button>
+                          </TableCell>
+                          <TableCell>{r.homeName}</TableCell>
+                          <TableCell>{r.llcName || '—'}</TableCell>
+                          <TableCell>{api.fmtDate(r.workDate)}</TableCell>
+                          <TableCell className="whitespace-nowrap">{api.fmtSpan(r.scheduledStart, r.scheduledEnd)}</TableCell>
+                          {/* Same LinkCell as the All shifts grid, so the two tabs
+                              never tell a Team Lead two different stories. */}
+                          <TableCell><LinkCell row={r} /></TableCell>
+                          <TableCell className="text-right whitespace-nowrap">
+                            <Button size="sm" variant="outline" className="mr-1" onClick={() => setEnterRow(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter for caregiver</Button>
+                            <Button size="sm" variant="ghost" onClick={() => toast({ title: 'Resend link', description: 'Surfaced only — resend is not wired yet.' })}><Send className="w-3.5 h-3.5 mr-1" />Resend link</Button>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+            </>
           )}
         </TabsContent>
       </Tabs>
