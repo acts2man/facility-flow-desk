@@ -1,7 +1,8 @@
-// Per-shift guards for the timesheet-link issuer, kept pure and dependency-free
-// so the repo's vitest suite can exercise them without a Deno runtime, a
-// Supabase client or a live Resend key. See
-// src/lib/__tests__/timesheetLinkGuards.test.js.
+// Per-shift guards and sweep-window arithmetic for the timesheet-link issuer,
+// kept pure and dependency-free so the repo's vitest suite can exercise them
+// without a Deno runtime, a Supabase client or a live Resend key. See
+// src/lib/__tests__/timesheetLinkGuards.test.js and
+// src/lib/__tests__/timesheetCatchUpFloor.test.js.
 //
 // ── WHY THIS FILE EXISTS ────────────────────────────────────────────────────
 // Between 2026-08-05 16:00 and 2026-08-10 08:24 the hourly issuer minted 16–17
@@ -110,4 +111,84 @@ export function decideIssue(
   }
 
   return { ok: true };
+}
+
+// ── THE CATCH-UP SWEEP FLOOR ────────────────────────────────────────────────
+// Deno and Postgres both run in UTC. pay_period.period_start / period_end and
+// schedule_assignment.service_date are PACIFIC calendar dates; shift_start is a
+// timestamptz. Comparing the two needs a real Pacific-to-UTC conversion, never a
+// `.toISOString().slice(0, 10)` — see rule 10 in CLAUDE.md.
+
+export const PT_TZ = "America/Los_Angeles";
+
+// Today's Pacific calendar date, YYYY-MM-DD.
+export const todayPT = (at: Date = new Date()): string =>
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: PT_TZ,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(at);
+
+// The UTC instant of 00:00 Pacific on a YYYY-MM-DD Pacific calendar date.
+//
+// The offset is read off the zone itself — probe noon UTC on that date and see
+// what hour Pacific calls it (PDT → 05, so offset 7; PST → 04, so offset 8) —
+// rather than hardcoding -07:00 or -08:00, either of which is wrong for half the
+// year.
+//
+// One extra hour is then subtracted. On the two DST switch days the noon-UTC
+// probe can sit on the far side of the change from midnight, so the computed
+// offset can be off by an hour either way. An hour EARLY is harmless: this is
+// only ever a query floor, and every shift it sweeps is re-gated by its own
+// service_date against pay_period before a link is issued. An hour LATE would
+// silently drop a shift, which is the entire class of bug this exists to end.
+export function ptMidnightUtcIso(ymd: string): string {
+  const probe = new Date(`${ymd}T12:00:00Z`);
+  const hour = new Intl.DateTimeFormat("en-US", { timeZone: PT_TZ, hour: "2-digit", hour12: false })
+    .formatToParts(probe).find((p) => p.type === "hour")?.value;
+  const offsetHours = 12 - Number(hour ?? "5"); // 7 during PDT, 8 during PST
+  return new Date(Date.parse(`${ymd}T00:00:00Z`) + (offsetHours - 1) * 3600_000).toISOString();
+}
+
+export type PayPeriodRow = {
+  period_start?: string | null;
+  period_end?: string | null;
+  status?: string | null;
+};
+
+export type CatchUpFloor = {
+  floorIso: string;
+  source: "open_period_start" | "now";
+  period: { period_start: string; period_end: string } | null;
+};
+
+// Where the catch-up sweep starts looking.
+//
+// The floor used to be `now`, which is why a shift added to the board after its
+// start time had already passed was invisible forever — the caregiver got no link
+// and showed up as a permanent phantom "missing timesheet". It is now the START of
+// the OPEN pay period containing today, read from pay_period rather than
+// hardcoded as "14 days": the period length is the database's to decide, and a
+// link is worthless outside the period it belongs to anyway.
+//
+// NO OPEN PERIOD → THE FLOOR STAYS AT `now`. A widened floor with nothing bounding
+// it below would reach back into locked periods; the per-shift open-period gate
+// would then reject every row it swept, which is a great deal of work to skip. A
+// period row whose status is anything but 'open' is treated the same as no period.
+export function catchUpFloor(
+  period: PayPeriodRow | null | undefined,
+  nowIso: string,
+): CatchUpFloor {
+  const start = period?.period_start;
+  const end = period?.period_end;
+  const open = (period?.status ?? "open") === "open";
+  if (!period || !start || !end || !open) {
+    return { floorIso: nowIso, source: "now", period: null };
+  }
+  return {
+    floorIso: ptMidnightUtcIso(start),
+    source: "open_period_start",
+    period: { period_start: start, period_end: end },
+  };
 }
