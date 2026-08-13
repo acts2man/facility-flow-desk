@@ -14,7 +14,7 @@
 import React from 'react';
 import {
   CheckCircle2, XCircle, Moon, PenLine, Fingerprint,
-  FileWarning, FileText, Loader2,
+  FileWarning, FileText, Loader2, Ban,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -34,6 +34,31 @@ export function StatusBadge({ statusKey, label }) {
     <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold ${cls}`}>
       {statusKey === 'approved' && <CheckCircle2 className="w-3 h-3" aria-hidden="true" />}
       {label}
+    </span>
+  );
+}
+
+// The shift was CANCELLED (schedule_assignment.status) — a fact about the shift,
+// not about the timecard, so it renders alongside the status badge rather than
+// replacing it. It is never inferred: a row shows this only when the recorded
+// status says so.
+//
+// A cancelled shift is not outstanding work and is not counted or chased, but it
+// is deliberately still VISIBLE. If a caregiver did submit against a shift that
+// was later cancelled, that timecard is real and still has to pay — hiding the
+// row outright would lose it.
+//
+// `note` is schedule_assignment.note, which records who closed the shift and
+// why. That note is the whole answer to "why is this off my list", so it renders
+// on the row instead of living somewhere the office has to go dig for it.
+export function CancelledBadge({ note }) {
+  return (
+    <span className="inline-flex flex-col items-start gap-0.5">
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200">
+        <Ban className="w-3 h-3" aria-hidden="true" />
+        Cancelled
+      </span>
+      {note && <span className="text-[10px] text-muted-foreground max-w-[240px]">{note}</span>}
     </span>
   );
 }
@@ -179,7 +204,15 @@ export function TimesheetDrawer({ row, onClose, onApprove, onReject, onDownloadD
             <SheetHeader className="pr-8">
               <SheetTitle className="flex items-center gap-2 flex-wrap">
                 <span>{r.caregiverName}</span>
-                <StatusBadge statusKey={r.statusKey} label={r.statusLabel} />
+                {/* Same rule as the grid: on a cancelled shift with no card the
+                    Cancelled badge replaces "Not submitted", which would be a
+                    claim about work nobody owes. */}
+                {r.cancelled && !tc
+                  ? <CancelledBadge />
+                  : <>
+                    <StatusBadge statusKey={r.statusKey} label={r.statusLabel} />
+                    {r.cancelled && <CancelledBadge />}
+                  </>}
               </SheetTitle>
               <SheetDescription>
                 {r.homeName}{r.llcName ? ` · ${r.llcName}` : ''} · {api.fmtDate(r.workDate)}
@@ -191,10 +224,25 @@ export function TimesheetDrawer({ row, onClose, onApprove, onReject, onDownloadD
             <div className="mt-4">
               {!tc ? (
                 <div className="space-y-3">
-                  <div className="rounded-md border border-dashed border-border bg-muted/40 px-3 py-4 text-sm text-muted-foreground flex items-start gap-2">
-                    <FileWarning className="w-4 h-4 mt-0.5 shrink-0" />
-                    <span>Nothing has been submitted yet for this shift. The scheduled shift is shown below.</span>
-                  </div>
+                  {/* "Nothing has been submitted YET" is a statement that
+                      something is still coming. On a cancelled shift that is
+                      false and it is what sent the office chasing days nobody
+                      owed — so a cancelled shift says what actually happened,
+                      and quotes the note recording who closed it and why. */}
+                  {r.cancelled ? (
+                    <div className="rounded-md border border-border bg-muted/40 px-3 py-4 text-sm text-muted-foreground flex items-start gap-2">
+                      <Ban className="w-4 h-4 mt-0.5 shrink-0" />
+                      <span>
+                        This shift was cancelled, so no timesheet is owed for it and no link will be sent.
+                        {r.cancelledNote ? <span className="block mt-1 text-foreground">{r.cancelledNote}</span> : null}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="rounded-md border border-dashed border-border bg-muted/40 px-3 py-4 text-sm text-muted-foreground flex items-start gap-2">
+                      <FileWarning className="w-4 h-4 mt-0.5 shrink-0" />
+                      <span>Nothing has been submitted yet for this shift. The scheduled shift is shown below.</span>
+                    </div>
+                  )}
                   <div className="rounded-md border border-border">
                     <div className="px-3">
                       <DrawerRow label="Caregiver">{r.caregiverName}</DrawerRow>
@@ -207,7 +255,7 @@ export function TimesheetDrawer({ row, onClose, onApprove, onReject, onDownloadD
                           ? <span>{r.link.sent_at ? `Sent ${api.fmtDateTime(r.link.sent_at)}` : 'Not sent'}{api.linkExpired(r.link) ? ' · ' : ''}{api.linkExpired(r.link) ? <span className="text-red-600 dark:text-red-400 font-semibold">expired</span> : ''}</span>
                           : <span className="text-muted-foreground">No link on file</span>}
                       </DrawerRow>
-                      <DrawerRow label="Status">{r.statusLabel}</DrawerRow>
+                      <DrawerRow label="Status">{r.cancelled ? 'Cancelled — no timesheet owed' : r.statusLabel}</DrawerRow>
                     </div>
                   </div>
                 </div>

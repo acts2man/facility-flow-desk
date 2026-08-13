@@ -26,7 +26,7 @@ import { rejectTimecard } from '@/lib/timecardReject';
 import RejectTimecardDialog from '@/components/timesheets/RejectTimecardDialog';
 import TimecardDetailModal from '@/components/timesheets/TimecardDetailModal';
 import {
-  StatusBadge, CHIP_TONE, ATTENTION_FLAGS, attentionFlagsFor, attentionSeverity,
+  StatusBadge, CancelledBadge, CHIP_TONE, ATTENTION_FLAGS, attentionFlagsFor, attentionSeverity,
   nameToneClass, AttentionChips, fmtDuration, TimesheetDrawer, SourceCell,
 } from '@/components/timesheets/timesheetView';
 // The SAME targeted-send wrapper both scheduling boards use. Not a second call
@@ -38,6 +38,13 @@ import { useAdjustmentScope } from '@/lib/useAdjustmentScope';
 import DoubleShiftBadge from '@/components/workforce/DoubleShiftBadge';
 import PayrollAdjustmentDialog from '@/components/workforce/PayrollAdjustmentDialog';
 
+// `cancelled` is deliberately NOT a timecard status — it is the SHIFT's recorded
+// state (schedule_assignment.status), so it is matched off r.cancelled rather
+// than r.statusKey (see `filtered`). It earns a place in this list because the
+// office needs to reach these rows on purpose: "why is this off my list" is
+// answered by the shift's cancellation note, and there is otherwise no way to
+// find a shift that has correctly stopped being counted.
+const CANCELLED_FILTER = 'cancelled';
 const STATUS_FILTERS = [
   { value: 'all', label: 'All statuses' },
   { value: 'not_submitted', label: 'Not submitted' },
@@ -45,6 +52,7 @@ const STATUS_FILTERS = [
   { value: 'approved', label: 'Approved' },
   { value: 'rejected', label: 'Rejected' },
   { value: 'admin_manual', label: 'Entered by office' },
+  { value: CANCELLED_FILTER, label: 'Cancelled' },
 ];
 
 function Tile({ icon: Icon, label, value, tone }) {
@@ -715,6 +723,10 @@ function BulkDownloadModal({ period, rows, onClose }) {
 // carry a signature (it is required at submit), so the only present-but-unsigned
 // cards are office manual entries — a real, distinct pending state.
 export function priorityRank(r) {
+  // A cancelled shift with no timecard is terminal, not a chase: it belongs with
+  // the nothing-to-do rows at the bottom, never mixed in among the genuinely
+  // missing timesheets at rank 4 that the office works down.
+  if (api.isPhantomOutstanding(r)) return 5;
   if (!r.tc) return 4;
   if (r.statusKey === 'approved' || r.statusKey === 'rejected') return 5;
   if (!r.signatureName) return 2;
@@ -913,10 +925,13 @@ export default function Timesheets() {
 
   // The Status filter still narrows what the grid, the CSV export and the other
   // two tabs work from — only the "All shifts" COUNT stops following it.
-  const filtered = useMemo(
-    () => (fStatus === 'all' ? scoped : scoped.filter(r => r.statusKey === fStatus)),
-    [scoped, fStatus],
-  );
+  const filtered = useMemo(() => {
+    if (fStatus === 'all') return scoped;
+    // "Cancelled" reads the SHIFT's recorded status, not the timecard's derived
+    // one — a cancelled shift's statusKey is still 'not_submitted'.
+    if (fStatus === CANCELLED_FILTER) return scoped.filter(r => r.cancelled);
+    return scoped.filter(r => r.statusKey === fStatus);
+  }, [scoped, fStatus]);
   const statusFilterLabel = STATUS_FILTERS.find(s => s.value === fStatus)?.label || fStatus;
 
   // Click-to-sort accessors for the "All shifts" grid. String compare with
@@ -971,7 +986,15 @@ export default function Timesheets() {
   }, [filtered, sort]);
 
   const attentionRows = useMemo(() => filtered.filter(r => r.attention), [filtered]);
-  const missingRows = useMemo(() => filtered.filter(r => !r.tc), [filtered]);
+  // "Not submitted" is the office's chase list, so it must hold only shifts that
+  // are genuinely outstanding. A cancelled shift with no timecard is not owed —
+  // listing it is what put a caregiver on the phone about four days she had
+  // already been told nothing about. It is still reachable on purpose via
+  // Status = Cancelled, with its cancellation note.
+  const missingRows = useMemo(() => filtered.filter(r => !r.tc && !r.cancelled), [filtered]);
+  // How many rows the current view is deliberately not chasing, so a shorter
+  // list can be explained rather than just being shorter.
+  const phantomInView = useMemo(() => scoped.filter(r => api.isPhantomOutstanding(r)).length, [scoped]);
 
   const missingSorted = useMemo(() => {
     const acc = missingSort.key && MISSING_SORT_ACCESSORS[missingSort.key];
@@ -1095,6 +1118,23 @@ export default function Timesheets() {
   const doResendLink = async (row) => {
     const id = row?.assignmentId;
     if (!id || resending.has(id) || resentOk.has(id)) return;
+    // Never issue a link for a cancelled shift. The Not-submitted tab no longer
+    // lists them, so this should be unreachable — it is enforced HERE anyway
+    // because the failure mode is money: these rows are closed duplicates of days
+    // the caregiver was double-scheduled and has already been paid for once, and
+    // a link invites a second submission for the same day. A guard at the send
+    // call site cannot be bypassed by any future change to which rows render a
+    // button.
+    if (row.cancelled) {
+      toast({
+        title: 'This shift was cancelled',
+        description: row.cancelledNote
+          ? `No timesheet is owed for it, so no link will be sent. ${row.cancelledNote}`
+          : 'No timesheet is owed for it, so no link will be sent.',
+        variant: 'destructive',
+      });
+      return;
+    }
     const docNoun = (row.docNoun && String(row.docNoun).trim()) || 'Timesheet';
     setResending(prev => new Set(prev).add(id));
     try {
@@ -1230,6 +1270,21 @@ export default function Timesheets() {
         <Tile icon={AlertTriangle} label="Needs attention" value={summary.needsAttention} tone={summary.needsAttention ? 'warn' : 'default'} />
       </div>
 
+      {/* A count that quietly drops by eight reads as data loss. Say what was
+          left out and give a one-click way to go look at it, so "the Missing
+          number changed" is an answer rather than a new question. */}
+      {summary.cancelledPhantom > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+          <Ban className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            <b className="text-foreground">{summary.cancelledPhantom}</b> cancelled shift{summary.cancelledPhantom === 1 ? '' : 's'} in this period {summary.cancelledPhantom === 1 ? 'is' : 'are'} not counted above and {summary.cancelledPhantom === 1 ? 'is' : 'are'} not on the chase list — no timesheet is owed for {summary.cancelledPhantom === 1 ? 'it' : 'them'}.
+          </span>
+          <Button size="sm" variant="ghost" className="h-6 px-2" onClick={() => setFStatus(CANCELLED_FILTER)}>
+            Show cancelled
+          </Button>
+        </div>
+      )}
+
       {/* Filters */}
       <Card>
         <CardContent className="p-3 flex flex-wrap items-end gap-2">
@@ -1353,6 +1408,20 @@ export default function Timesheets() {
 
         {/* NOT SUBMITTED */}
         <TabsContent value="missing" className="mt-3">
+          {/* Scope-aware, unlike the period-wide tiles: filter to one caregiver
+              and this says how many of HER shifts are off the chase list. That
+              is the question the office was actually asking her about. */}
+          {phantomInView > 0 && (
+            <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <Ban className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                <b className="text-foreground">{phantomInView}</b> cancelled shift{phantomInView === 1 ? '' : 's'} in this view {phantomInView === 1 ? 'is' : 'are'} not listed here — no timesheet is owed and no link will be sent.
+              </span>
+              <Button size="sm" variant="ghost" className="h-6 px-2" onClick={() => { setFStatus(CANCELLED_FILTER); setTab('all'); }}>
+                Show cancelled
+              </Button>
+            </div>
+          )}
           {missingRows.length === 0 ? (
             <EmptyState text="Every expected shift has a timecard in this view." />
           ) : (
@@ -1381,6 +1450,11 @@ export default function Timesheets() {
                     {missingSorted.map(r => {
                       const sending = resending.has(r.assignmentId);
                       const alreadySent = resentOk.has(r.assignmentId);
+                      // missingRows already excludes cancelled shifts, so this is
+                      // belt and braces — but the failure it prevents is paying a
+                      // caregiver twice for one day, so the button is gated on the
+                      // recorded status here as well as in doResendLink.
+                      const blocked = r.cancelled;
                       return (
                         <TableRow key={r.assignmentId}>
                           <TableCell className="font-medium">
@@ -1396,16 +1470,16 @@ export default function Timesheets() {
                               never tell a Team Lead two different stories. */}
                           <TableCell><LinkCell row={r} /></TableCell>
                           <TableCell className="text-right whitespace-nowrap">
-                            <Button size="sm" variant="outline" className="mr-1" onClick={() => setEnterRow(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter for caregiver</Button>
+                            {!blocked && <Button size="sm" variant="outline" className="mr-1" onClick={() => setEnterRow(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter for caregiver</Button>}
                             {/* Latched OFF after a successful send: a second
                                 link revokes the first token, so the caregiver
                                 clicking the earlier email would hit an error. */}
                             <Button
                               size="sm"
                               variant="ghost"
-                              disabled={sending || alreadySent}
+                              disabled={sending || alreadySent || blocked}
                               onClick={() => doResendLink(r)}
-                              title={alreadySent ? 'Link sent — sending again would revoke the one they just received' : 'Send this caregiver their link for this shift'}
+                              title={blocked ? 'This shift was cancelled — no timesheet is owed, so no link will be sent' : alreadySent ? 'Link sent — sending again would revoke the one they just received' : 'Send this caregiver their link for this shift'}
                             >
                               {sending
                                 ? <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
@@ -1613,7 +1687,18 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
                 <TableCell className="whitespace-nowrap text-xs">{api.schedSpan(r)}</TableCell>
                 <TableCell className="whitespace-nowrap text-xs">{r.tc ? api.submittedSpan(r) : <span className="text-muted-foreground">—</span>}</TableCell>
                 <TableCell><BreaksCell tc={r.tc} /></TableCell>
-                <TableCell><StatusBadge statusKey={r.statusKey} label={r.statusLabel} />
+                <TableCell>
+                  {/* A cancelled shift with no timecard has nothing to say about
+                      submission, so the Cancelled badge REPLACES the misleading
+                      "Not submitted". A cancelled shift that DOES carry a card
+                      keeps its real status and shows Cancelled beside it — that
+                      card is still reviewed and still pays. */}
+                  {r.cancelled && !r.tc
+                    ? <CancelledBadge note={r.cancelledNote} />
+                    : <>
+                      <StatusBadge statusKey={r.statusKey} label={r.statusLabel} />
+                      {r.cancelled && <div className="mt-1"><CancelledBadge note={r.cancelledNote} /></div>}
+                    </>}
                   {r.signatureName && <div className="text-[10px] text-muted-foreground mt-0.5 flex items-center gap-0.5"><PenLine className="w-2.5 h-2.5" />{r.signatureName}</div>}
                 </TableCell>
                 <TableCell><LinkCell row={r} /></TableCell>
@@ -1647,7 +1732,11 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
                   >
                     <Eye className="w-4 h-4" />
                   </Button>
-                  {!r.tc && <Button size="sm" variant="outline" onClick={() => onEnter(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter</Button>}
+                  {/* No "Enter for caregiver" on a cancelled shift with no card.
+                      These rows are closed duplicates of days already paid once,
+                      so entering a timecard against one is the same double-pay
+                      mistake as reissuing its link. */}
+                  {!r.tc && !r.cancelled && <Button size="sm" variant="outline" onClick={() => onEnter(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter</Button>}
                   {tcId && <>
                     <Button size="sm" variant="ghost" className="text-green-700 dark:text-green-400" onClick={() => onApprove(tcId)}><CheckCircle2 className="w-4 h-4" /></Button>
                     <Button size="sm" variant="ghost" className="text-red-700 dark:text-red-400" onClick={() => onReject(tcId)}><XCircle className="w-4 h-4" /></Button>
