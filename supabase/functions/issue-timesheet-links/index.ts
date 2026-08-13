@@ -1,17 +1,60 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { renderLinkEmail } from "../_shared/caregiverEmails.ts";
-import { decideIssue, MAX_LINKS_PER_SHIFT } from "../_shared/timesheetLinkGuards.ts";
+import {
+  catchUpFloor,
+  decideIssue,
+  isLiveLink,
+  MAX_LINKS_PER_SHIFT,
+  todayPT,
+} from "../_shared/timesheetLinkGuards.ts";
 
 const CRON_TOKEN = "tsk_9f3c1a7e42b84d6ea05c8bd371fe2946";
 const LEAD_HOURS = 15;
-// How long a timesheet link stays valid AFTER the shift ends. Caregivers routinely
-// submit their hours after a 24-hour live-in shift ends — real submissions have
-// landed 68 minutes and 7 hours late, and the old 15-minute window locked 17 people
-// out entirely. 24 hours covers a full extra day of late submission.
-// MUST agree with public.enforce_timesheet_link_grace() — a BEFORE INSERT trigger on
-// timesheet_link, already live in production, which is the AUTHORITATIVE grace rule.
-// If either the trigger's grace or this constant changes, the other must change too.
+// The BASELINE grace this function REQUESTS on the insert: how long a link stays
+// valid after the shift ends. Caregivers routinely submit their hours after a
+// 24-hour live-in shift ends — real submissions have landed 68 minutes and 7 hours
+// late, and the old 15-minute window locked 17 people out entirely.
+//
+// ⚠️ THIS VALUE IS NOT AUTHORITATIVE, AND NEVER SURVIVES THE INSERT UNCHANGED.
+// public.enforce_timesheet_link_grace() — a BEFORE INSERT trigger on timesheet_link,
+// live in production — OVERWRITES valid_until on every insert. It is the only rule
+// that decides when a link dies. Since 2026-08-13 it stores whichever is LATER:
+//
+//     • shift_end + 24 h  (this constant), or
+//     • the lock_at of the OPEN pay period the shift's service_date falls in.
+//
+// A closed period, a missing period, or a NULL lock_at falls back to shift_end + 24 h
+// exactly as before.
+//
+// WHY THAT MATTERS HERE: it is what makes the back-dated catch-up sweep in PASS 2
+// worth running at all. Under the old unconditional shift_end + 24 h rule, a link
+// minted today for a shift that ended five days ago was ISSUED ALREADY EXPIRED, so
+// sweeping past shifts would only have minted dead links. Now such a link is valid
+// until the period locks and the caregiver can actually submit with it.
+//
+// Do NOT "fix" this constant to match the trigger — there is nothing to match. The
+// trigger reads it as the floor and raises it; changing it here would only change
+// the floor. valid_until is read back from the stored row wherever the caller needs
+// the real answer.
 const GRACE_MINUTES_AFTER_SHIFT_END = 24 * 60; // 1440 min = 24 h
+
+// ── CATCH-UP SWEEP SIZING (see PASS 2) ──────────────────────────────────────
+// The catch-up floor is the start of the OPEN pay period, so late in a 14-day
+// period the sweep can return the whole period — ~537 rows on 2026-08-13, against
+// the ~40 the old `now` floor returned. Two things keep that safe:
+//
+//   • CATCH_UP_LINK_CHUNK — one bulk timesheet_link read per chunk of candidate
+//     shifts prunes everything that already holds a live link BEFORE the per-shift
+//     loop runs. On 2026-08-13 that is 240 of 242 rows, pruned in 3 queries instead
+//     of 240 × 6 sequential round trips. Chunked because PostgREST puts `in.(...)`
+//     in the URL and a few hundred UUIDs would overflow it.
+//   • CATCH_UP_SEND_CAP — a hard ceiling on catch-up EMAILS per run, so a bad day
+//     (a bulk schedule import, a restored backup) can never turn one cron tick into
+//     hundreds of sends. At SEND_SPACING_MS pacing the cap costs ~9 s of run time
+//     and stays far under Resend's 10 req/s. The cron runs hourly, so a backlog
+//     larger than the cap drains over the next few ticks instead of bursting.
+const CATCH_UP_SEND_CAP = 25;
+const CATCH_UP_LINK_CHUNK = 100;
 
 // Resend caps at 10 requests/second and returns HTTP 429 ("rate_limit_exceeded")
 // when a burst exceeds it. On a 429 we retry the SAME send — never revoke, never
@@ -283,44 +326,142 @@ Deno.serve(async (req) => {
       considered: 0, catch_up_considered: 0, results: [{ shift: targetedId, skipped: reason }] });
   }
 
-  // ── PASS 2 — catch-up (NEW) ─────────────────────────────────────────────────
+  // ── PASS 2 — catch-up ───────────────────────────────────────────────────────
   // A shift added to the schedule AFTER its ±30-min window already passed is never
-  // looked at again by Pass 1, so the caregiver never gets a link and cannot submit
-  // (live misses: Jone Tunidau Jul 28/29, Misivono Qadroka Jul 29, Filipe Naikaso
-  // Jul 25). This second, clearly separated pass sweeps every shift starting within
-  // the next `windowHours` hours and lets the shared per-shift loop below re-issue
-  // any that still lack an issued/used link, have no timecard, sit in an OPEN pay
-  // period and have a staff email. The main window bounds are NOT widened; catch-up
-  // rows are tagged `reason: "catch_up"` in the results array so they are auditable.
-  // Only the windowed (cron) path runs catch-up — explicit only_shift_ids sends are
-  // already exhaustive by definition.
+  // looked at again by Pass 1, so the caregiver never gets a link and cannot submit.
+  // This second, clearly separated pass sweeps shifts the window missed and lets the
+  // shared per-shift loop below issue any that still lack a live link, have no
+  // timecard, sit in an OPEN pay period and have a staff email. The Pass 1 window
+  // bounds are NOT widened; catch-up rows are tagged `reason: "catch_up"` in the
+  // results array so they are auditable. Only the windowed (cron) path runs catch-up
+  // — explicit only_shift_ids sends are already exhaustive by definition.
+  //
+  // ── THE FLOOR, AND WHY IT MOVED ─────────────────────────────────────────────
+  // This pass used to run `.gte("shift_start", nowIso)` — it swept only shifts
+  // starting between NOW and now + windowHours. A shift added late but still in the
+  // FUTURE was caught; a shift whose start had ALREADY PASSED was invisible, forever.
+  // Those caregivers got no link ever and became permanent phantom "missing
+  // timesheets" on /timesheets (live misses in the 08/08–08/21 period, every one
+  // found by hand: Hellen Conteh 08/08 added 08/10, John Conteh 08/08 added 08/10,
+  // Apimeleki Niumataiwalu 08/08 and 08/09 added 08/11, Rupeni Nakauciri 08/12
+  // added 08/13).
+  //
+  // The floor was `now` for a real reason: enforce_timesheet_link_grace() used to set
+  // valid_until to shift_end + 24 h unconditionally, so a link for a shift that ended
+  // days ago was issued already dead and sweeping the past would have minted useless
+  // rows. That trigger now takes the LATER of shift_end + 24 h and the open period's
+  // lock_at (see GRACE_MINUTES_AFTER_SHIFT_END above), so a back-dated link is
+  // genuinely usable and the floor can move back.
+  //
+  // It moves to the START of the OPEN pay period containing today. The arithmetic —
+  // including "no open period → stay at `now`" — lives in catchUpFloor() in
+  // ../_shared/timesheetLinkGuards.ts so vitest can exercise it without a Deno
+  // runtime. The upper bound is unchanged: now + windowHours.
   let catchUpShifts: any[] = [];
+  let catchUpCandidates = 0;
+  let catchUpPrunedLive = 0;
+  let catchUpFloorIso = nowIso;
+  let catchUpFloorSource = "now";
+  let catchUpPeriod: { period_start: string; period_end: string } | null = null;
+  let catchUpPruneFailed: string | null = null;
+
   if (!onlyShifts) {
     const seen = new Set(windowShifts.map((s: any) => s.id));
-    const catchUpHi = target.toISOString(); // now + windowHours — "the next 15 hours"
+    const catchUpHi = target.toISOString(); // now + windowHours — unchanged
+
+    const today = todayPT(now);
+    const { data: openPeriod } = await supabase.from("pay_period")
+      .select("period_start, period_end, status")
+      .lte("period_start", today).gte("period_end", today).maybeSingle();
+    const floor = catchUpFloor(openPeriod, nowIso);
+    catchUpFloorIso = floor.floorIso;
+    catchUpFloorSource = floor.source;
+    catchUpPeriod = floor.period;
+
     let cq = supabase.from("schedule_assignment")
       .select("id, staff_id, facility_id, service_date, shift_start, shift_end")
       .not("staff_id", "is", null)
-      .gte("shift_start", nowIso).lte("shift_start", catchUpHi);
+      .gte("shift_start", catchUpFloorIso).lte("shift_start", catchUpHi);
+    // schedule_assignment has no index on shift_start but does have one on
+    // service_date (ix_assign_date). When the floor came from a period, bound
+    // service_date too: it is index-backed, and it drops the one hour of the prior
+    // period the DST-safe floor deliberately overshoots into.
+    if (catchUpPeriod) cq = cq.gte("service_date", catchUpPeriod.period_start);
     if (onlyStaff) cq = cq.in("staff_id", onlyStaff);
     const { data: cData, error: cErr } = await cq;
     if (cErr) return json({ ok: false, error: cErr.message }, 500);
-    catchUpShifts = (cData ?? [])
-      .filter((s: any) => !seen.has(s.id)) // Pass 1 already covers these
-      .map((s: any) => ({ ...s, _catch_up: true }));
+
+    const candidates = (cData ?? []).filter((s: any) => !seen.has(s.id)); // Pass 1 covers these
+    catchUpCandidates = candidates.length;
+
+    // ── BULK PRUNE BEFORE THE PER-SHIFT LOOP ──────────────────────────────────
+    // The loop's own guards are correct but not cheap: the link check is the LAST
+    // of five sequential lookups per shift (facility, llc_sender, staff, timecard,
+    // then timesheet_link), so a shift that already has a link still costs six round
+    // trips to reject. At the old `now` floor that was ~40 shifts; at the period
+    // floor it is up to a full period — 537 shifts on 2026-08-13, of which 240 of
+    // the 242 then in range already held a live link. Six round trips each would
+    // have been ~3,200 sequential queries in a single cron tick.
+    //
+    // One bulk read per chunk answers "does this shift already have a live link?"
+    // for every candidate at once. Pruned shifts are counted, not enumerated —
+    // they are the normal case, not an incident, and 500 skip rows would bury the
+    // handful that matter. Everything the prune does NOT remove falls through to
+    // the unchanged per-shift loop, so link_ceiling_reached and
+    // send_previously_failed still report per shift exactly as before.
+    const live = new Set<string>();
+    for (let i = 0; i < candidates.length; i += CATCH_UP_LINK_CHUNK) {
+      const ids = candidates.slice(i, i + CATCH_UP_LINK_CHUNK).map((s: any) => s.id);
+      const { data: rows, error: pErr } = await supabase.from("timesheet_link")
+        .select("schedule_assignment_id, status, sent_at").in("schedule_assignment_id", ids);
+      // A failed lookup must NEVER be read as "no links exist" — that misreading is
+      // what minted 122 duplicate rows in August. If the prune cannot answer, fall
+      // back to the OLD floor for this run: keep only candidates starting at or
+      // after `now`, which is the exact set the previous code swept, and say so.
+      if (pErr) { catchUpPruneFailed = pErr.message; break; }
+      for (const r of rows ?? []) {
+        if (isLiveLink(r as any)) live.add((r as any).schedule_assignment_id);
+      }
+    }
+
+    const kept = catchUpPruneFailed
+      ? candidates.filter((s: any) => new Date(s.shift_start).getTime() >= now.getTime())
+      : candidates.filter((s: any) => !live.has(s.id));
+    // Only a SUCCESSFUL prune is reported as a prune. When it failed, the rows that
+    // fell away were dropped by the `now` fallback, not because they had a link, and
+    // catch_up_prune_failed in the response says so.
+    catchUpPrunedLive = catchUpPruneFailed ? 0 : catchUpCandidates - kept.length;
+    catchUpShifts = kept.map((s: any) => ({
+      ...s,
+      _catch_up: true,
+      // Back-dated = the shift start has ALREADY passed. These are precisely the
+      // rows the old floor could not see, so they are counted separately: a sudden
+      // spike means shifts are being added to the board long after the fact.
+      _back_dated: new Date(s.shift_start).getTime() < now.getTime(),
+    }));
   }
+
+  const catchUpBackDated = catchUpShifts.filter((s: any) => s._back_dated).length;
 
   const allShifts = [...windowShifts, ...catchUpShifts];
 
   const results: any[] = [];
   let sent = 0, skipped = 0, ceilingHits = 0, sendFailures = 0;
+  let catchUpSent = 0, catchUpBackDatedSent = 0, catchUpCapHits = 0;
 
   for (const s of allShifts) {
     const isCatchUp = s._catch_up === true;
+    const isBackDated = s._back_dated === true;
     const isTargeted = targetedId === s.id;
-    const tag = isCatchUp ? { reason: "catch_up" } : {};
+    const tag = isCatchUp ? { reason: "catch_up", ...(isBackDated ? { back_dated: true } : {}) } : {};
     const skip = (reason: string, extra: Record<string, unknown> = {}) => {
       skipped++; results.push({ shift: s.id, date: s.service_date, skipped: reason, ...tag, ...extra });
+    };
+    // Counted at every point a catch-up row is treated as delivered, dry run
+    // included, so the cap below models the real run.
+    const countSend = () => {
+      sent++;
+      if (isCatchUp) { catchUpSent++; if (isBackDated) catchUpBackDatedSent++; }
     };
 
     // ONE SHIFT MUST NEVER TAKE DOWN THE RUN. Every await below can throw, and
@@ -328,6 +469,15 @@ Deno.serve(async (req) => {
     // behind this one. A shift that blows up is now a skip with a reason, and
     // the run carries on.
     try {
+
+    // The per-run catch-up ceiling. Applies ONLY to catch-up rows: Pass 1, the
+    // targeted send and only_shift_ids are never throttled. Nothing is lost when
+    // it bites — the cron runs hourly and the remaining shifts are swept next tick.
+    if (isCatchUp && catchUpSent >= CATCH_UP_SEND_CAP) {
+      catchUpCapHits++;
+      skip("catch_up_cap_reached", { cap: CATCH_UP_SEND_CAP });
+      continue;
+    }
 
     // Catch-up and targeted sends only issue inside an OPEN pay period — a
     // locked/finalized period must never be re-opened by a late link. The windowed
@@ -418,8 +568,11 @@ Deno.serve(async (req) => {
 
     const token = crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "").slice(0, 8);
     const url = `${base}/t/${token}`;
-    // Valid until 24 h after shift end so late submissions (routinely 1–7 h after a
-    // 24-hour live-in shift) still go through; must match enforce_timesheet_link_grace().
+    // The REQUESTED grace — 24 h after shift end, so late submissions (routinely
+    // 1–7 h after a 24-hour live-in shift) still go through. enforce_timesheet_link_grace()
+    // overwrites this on insert with the later of this value and the open period's
+    // lock_at, so a back-dated catch-up link lands on the period lock rather than in
+    // the past. Anywhere the real answer matters it is read back from the row.
     const validUntil = new Date(new Date(s.shift_end).getTime() + GRACE_MINUTES_AFTER_SHIFT_END * 60_000).toISOString();
 
     const dateLabel = laDate(s.shift_start);
@@ -433,7 +586,7 @@ Deno.serve(async (req) => {
     });
 
     if (dryRun) {
-      sent++;
+      countSend();
       results.push({ shift: s.id, date: s.service_date, would_send_to: recipient,
         from: `${sender.display_name} <${sender.from_address}>`, facility: fac.display_name,
         shift_label: shiftLabel, url, valid_until: validUntil, ...tag });
@@ -451,8 +604,11 @@ Deno.serve(async (req) => {
       // link email, no thread entry. The rejection email does the delivering.
       // `valid_until` is read back from the row so the caller sees what the
       // enforce_timesheet_link_grace trigger actually stored, not what we asked
-      // for: the trigger unconditionally sets shift_end + 24h, so a link minted
-      // for a shift that ended more than 24h ago is issued ALREADY EXPIRED.
+      // for: the trigger sets the LATER of shift_end + 24h and the open pay
+      // period's lock_at. A correction link for a shift inside the open period is
+      // therefore usable until the period locks. A shift in a CLOSED or unknown
+      // period still falls back to shift_end + 24h and can be issued already
+      // expired — which is exactly why the reject flow shows this value.
       const { data: stored } = await supabase.from("timesheet_link")
         .select("valid_until").eq("id", created.id).maybeSingle();
       sent++;
@@ -565,7 +721,7 @@ Deno.serve(async (req) => {
       }
     } catch (_) { /* logging must never block the send */ }
 
-    sent++;
+    countSend();
     results.push({ shift: s.id, date: s.service_date, to: recipient, from: sender.from_address, resend_id: rj?.id ?? null, ...tag });
 
     } catch (err) {
@@ -592,5 +748,23 @@ Deno.serve(async (req) => {
     considered: allShifts.length, catch_up_considered: catchUpShifts.length, sent, skipped,
     send_failures: sendFailures, ceiling_hits: ceilingHits, link_ceiling: MAX_LINKS_PER_SHIFT,
     ...(ceilingShifts.length ? { ceiling_shifts: ceilingShifts } : {}),
+    // ── CATCH-UP VISIBILITY ───────────────────────────────────────────────────
+    // catch_up_back_dated_sent is the number that should be watched: a link went to
+    // a caregiver whose shift had ALREADY STARTED. A handful is the backlog this
+    // change exists to clear. A sudden spike means shifts are landing on the board
+    // long after the fact, or a period was re-opened — and that is a scheduling
+    // problem, not a mail problem. catch_up_candidates vs catch_up_considered shows
+    // how much of the period the floor swept and how much the bulk prune removed.
+    catch_up_floor: catchUpFloorIso,
+    catch_up_floor_source: catchUpFloorSource,
+    catch_up_period: catchUpPeriod,
+    catch_up_candidates: catchUpCandidates,
+    catch_up_pruned_existing_link: catchUpPrunedLive,
+    catch_up_back_dated_considered: catchUpBackDated,
+    catch_up_back_dated_sent: catchUpBackDatedSent,
+    catch_up_sent: catchUpSent,
+    catch_up_cap: CATCH_UP_SEND_CAP,
+    ...(catchUpCapHits ? { catch_up_cap_reached: catchUpCapHits } : {}),
+    ...(catchUpPruneFailed ? { catch_up_prune_failed: catchUpPruneFailed } : {}),
     results, ...targetedReason });
 });
