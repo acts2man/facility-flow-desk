@@ -131,6 +131,12 @@ export function linkSkipMessage(reason, docNoun = 'Timesheet') {
     case 'link_exists': return `A ${lower} link was already issued for this shift.`;
     case 'already_submitted': return `A ${lower} has already been submitted for this shift.`;
     case 'no_email': return 'No email on file for this caregiver — nothing could be sent.';
+    // The address is on file but suppressed: staff.email_bounced_at was set by a
+    // hard bounce or spam complaint, and the issuer refuses to burn a send on it.
+    // Editing contact_email clears the flag (DB trigger), so say what to fix.
+    case 'email_bouncing': return 'This caregiver’s email address is bouncing — correct it on their staff record, then try again.';
+    // The issuer caps how many links one signed-in user can mint in a burst.
+    case 'link_ceiling_reached': return 'Too many links have been issued for this shift already. Wait a moment, then try again.';
     case 'no_caregiver_linked': return 'This shift has no caregiver linked, so there is nobody to send to.';
     case 'assignment_not_found': return 'That shift could not be found. Refresh the board and try again.';
     case 'period_closed': return 'That pay period is locked, so no new link can be issued for it.';
@@ -141,5 +147,40 @@ export function linkSkipMessage(reason, docNoun = 'Timesheet') {
     case 'no_resend_key': return 'Email sending isn’t configured — nothing could be sent.';
     case 'send_failed': return 'The email provider rejected the send. Try again shortly.';
     default: return reason ? `The ${lower} link was not sent (${reason}).` : `The ${lower} link was not sent.`;
+  }
+}
+
+// Office-facing variant of the same vocabulary, for the "Resend link" action on
+// /timesheets. Same reason codes, same dispatcher — but a different reader with
+// a different next step in front of her.
+//
+// linkSkipMessage above answers a scheduler mid-flow, who has just placed a
+// shift and only needs to know the link did not go. This answers the office
+// working the Not-submitted list at close, whose entire job is to clear the row,
+// so two codes have to name the screen that CAN clear it:
+//
+//   no_email          — the send can never succeed until the directory record is
+//                       fixed. The other way out is entering the hours for her,
+//                       which is a control on this very row.
+//   already_submitted — the trap that cost hours during the Jul 25–Aug 7 close.
+//                       The issuer skips a shift whose timecard exists at ANY
+//                       status, INCLUDING 'rejected', so this button can never
+//                       help a rejected caregiver no matter how often it is
+//                       pressed. Only Reject Again on /timecard-approval issues
+//                       a correction link (it goes through the same dispatcher
+//                       with reissue_rejected, which relaxes exactly this
+//                       guard). Saying so is the difference between a dead
+//                       button and a signpost.
+//
+// Everything else defers to linkSkipMessage — one vocabulary, not two.
+export function resendSkipMessage(reason, docNoun = 'Timesheet') {
+  const noun = (typeof docNoun === 'string' && docNoun.trim()) || 'Timesheet';
+  switch (reason) {
+    case 'no_email':
+      return `No email address on file. Add one on their staff record, or enter the ${noun.toLowerCase()} for them.`;
+    case 'already_submitted':
+      return 'This shift has a rejected timecard. Use Reject Again on Timecard Approval to send a correction link.';
+    default:
+      return linkSkipMessage(reason, noun);
   }
 }
