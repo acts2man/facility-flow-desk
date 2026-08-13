@@ -29,6 +29,10 @@ import {
   StatusBadge, CHIP_TONE, ATTENTION_FLAGS, attentionFlagsFor, attentionSeverity,
   nameToneClass, AttentionChips, fmtDuration, TimesheetDrawer, SourceCell,
 } from '@/components/timesheets/timesheetView';
+// The SAME targeted-send wrapper both scheduling boards use. Not a second call
+// path: one module owns the invoke, the auth (the signed-in user's bearer token,
+// never the cron token) and the skip vocabulary.
+import { sendLinkNow, resendSkipMessage } from '@/lib/timesheetLinkSend';
 import { canApproveDoubleShift } from '@/lib/permissions';
 import { useAdjustmentScope } from '@/lib/useAdjustmentScope';
 import DoubleShiftBadge from '@/components/workforce/DoubleShiftBadge';
@@ -1075,6 +1079,57 @@ export default function Timesheets() {
       setRejecting(false);
     }
   };
+  // ── Resend link (Not-submitted rows) ──────────────────────────────────────
+  // ONE row, ONE call, always. There is deliberately no "resend all" control:
+  // the targeted endpoint caps a signed-in user at 10 named shifts, and a mass
+  // reissue must stay a cron-only path.
+  //
+  // Two Sets, not one busy flag, because the office works down this list row by
+  // row: `resending` is in-flight, `resentOk` is "this row already went". Both
+  // disable the button, so a double-click cannot mint a second link — and every
+  // extra link REVOKES the previous token, which turns the caregiver's older
+  // email into an error page. That is the whole reason for the latch.
+  const [resending, setResending] = useState(() => new Set());
+  const [resentOk, setResentOk] = useState(() => new Set());
+
+  const doResendLink = async (row) => {
+    const id = row?.assignmentId;
+    if (!id || resending.has(id) || resentOk.has(id)) return;
+    const docNoun = (row.docNoun && String(row.docNoun).trim()) || 'Timesheet';
+    setResending(prev => new Set(prev).add(id));
+    try {
+      const res = await sendLinkNow(id);
+      if ((res?.sent ?? 0) >= 1) {
+        // Name the address. "I never got it" is most often a wrong address on
+        // file, and the office cannot spot that unless the confirmation says
+        // where it actually went. The issuer echoes the recipient on the result
+        // row; fall back to what the directory had if it ever omits it.
+        const to = res?.results?.[0]?.to || row.caregiverEmail || null;
+        setResentOk(prev => new Set(prev).add(id));
+        toast({
+          title: `${docNoun} link sent`,
+          description: to
+            ? `Sent to ${row.caregiverName} at ${to}.`
+            : `Sent to ${row.caregiverName}.`,
+        });
+        // The Link cell reads sent_at / used_at / valid_until out of this same
+        // query, so invalidating it flips the row to "Sent {time}" in place.
+        refetch();
+      } else {
+        const reason = res?.reason ?? res?.results?.[0]?.skipped;
+        toast({
+          title: `${docNoun} link not sent`,
+          description: resendSkipMessage(reason, docNoun),
+          variant: 'destructive',
+        });
+      }
+    } catch (e) {
+      toast({ title: `Couldn’t send the ${docNoun} link`, description: String(e?.message || e), variant: 'destructive' });
+    } finally {
+      setResending(prev => { const n = new Set(prev); n.delete(id); return n; });
+    }
+  };
+
   const bulkApprove = async () => {
     const ids = Array.from(selected);
     if (!ids.length) return;
@@ -1324,6 +1379,8 @@ export default function Timesheets() {
                   </TableHeader>
                   <TableBody>
                     {missingSorted.map(r => {
+                      const sending = resending.has(r.assignmentId);
+                      const alreadySent = resentOk.has(r.assignmentId);
                       return (
                         <TableRow key={r.assignmentId}>
                           <TableCell className="font-medium">
@@ -1340,7 +1397,23 @@ export default function Timesheets() {
                           <TableCell><LinkCell row={r} /></TableCell>
                           <TableCell className="text-right whitespace-nowrap">
                             <Button size="sm" variant="outline" className="mr-1" onClick={() => setEnterRow(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter for caregiver</Button>
-                            <Button size="sm" variant="ghost" onClick={() => toast({ title: 'Resend link', description: 'Surfaced only — resend is not wired yet.' })}><Send className="w-3.5 h-3.5 mr-1" />Resend link</Button>
+                            {/* Latched OFF after a successful send: a second
+                                link revokes the first token, so the caregiver
+                                clicking the earlier email would hit an error. */}
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              disabled={sending || alreadySent}
+                              onClick={() => doResendLink(r)}
+                              title={alreadySent ? 'Link sent — sending again would revoke the one they just received' : 'Send this caregiver their link for this shift'}
+                            >
+                              {sending
+                                ? <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+                                : alreadySent
+                                  ? <MailCheck className="w-3.5 h-3.5 mr-1" />
+                                  : <Send className="w-3.5 h-3.5 mr-1" />}
+                              {alreadySent ? 'Link sent' : sending ? 'Sending…' : 'Resend link'}
+                            </Button>
                           </TableCell>
                         </TableRow>
                       );
