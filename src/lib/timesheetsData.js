@@ -247,6 +247,58 @@ export function anchorWall(workDate, hhmm, startHHMM) {
   return laWallToISO(date, hhmm);
 }
 
+// ── cancelled shifts ────────────────────────────────────────────────────────
+// schedule_assignment.status records whether a shift is still real. A shift the
+// office CLOSED is not outstanding work: no timesheet is owed, nobody is late,
+// and nobody should be chased for one.
+//
+// This screen used to infer "missing" from the ABSENCE of a timecard and never
+// read the status that was sitting right there on the row. That is the recurring
+// bug class in this codebase — a screen inferring a state from missing data
+// instead of reading the recorded one (see PR #610, and the phantom "215 no-call
+// no-shows"). The recorded answer always wins over the inferred one.
+//
+// The cost was real: a caregiver was texted and told she was missing four days at
+// #15 Abounding Peace Elderly Care. All four were cancelled — closed duplicates
+// from a day she was double-scheduled and submitted from the other home. She owed
+// nothing, and resending links for those days could have paid her twice for days
+// already paid.
+//
+// Production holds exactly one cancelled spelling ('cancelled', 8 rows against
+// 15,103 'scheduled'). Both spellings are accepted anyway: the cost of the extra
+// string is nil, and the cost of silently mis-reading one is a caregiver being
+// chased for a day she does not owe.
+//
+// READ ONLY. Nothing here writes status, and nothing here changes how a shift
+// comes to be cancelled.
+const CANCELLED_SHIFT_STATUSES = new Set(['cancelled', 'canceled']);
+
+// True when a schedule_assignment row is cancelled. Accepts the row or the bare
+// status string; null/undefined (e.g. a loader that never fetched the shift) is
+// NOT cancelled — unknown must never be asserted as closed.
+export function isCancelledShift(shiftOrStatus) {
+  if (!shiftOrStatus) return false;
+  const raw = typeof shiftOrStatus === 'string' ? shiftOrStatus : shiftOrStatus.status;
+  if (typeof raw !== 'string') return false;
+  return CANCELLED_SHIFT_STATUSES.has(raw.trim().toLowerCase());
+}
+
+// The one predicate every outstanding-work count filters on.
+//
+// A cancelled shift with NO timecard is the phantom: it is the only thing this
+// fix removes from Expected shifts, Missing, the Not-submitted tab and the CSV's
+// outstanding rows.
+//
+// A cancelled shift WITH a timecard is deliberately NOT removed. If a caregiver
+// submitted against a shift that was later cancelled, that timecard is real, it
+// still has to be reviewed, and it still has to pay — so it keeps its place in
+// Submitted and in Needs attention and simply renders with a Cancelled badge.
+// (Needs attention is unaffected either way: computeAttention returns null
+// without a timecard, so a cancelled shift with no card never carried a flag.)
+export function isPhantomOutstanding(row) {
+  return !!row && !!row.cancelled && !row.tc;
+}
+
 // ── status + attention ──────────────────────────────────────────────────────
 export function deriveStatus(tc) {
   if (!tc) return { key: 'not_submitted', label: 'Not submitted' };
@@ -696,6 +748,14 @@ export async function loadPeriod(periodStart, periodEnd) {
       breakCount,
       scheduledStart: shift.shift_start,
       scheduledEnd: shift.shift_end,
+      // The RECORDED shift state, read straight off schedule_assignment — never
+      // inferred. `cancelledNote` is schedule_assignment.note, which records who
+      // closed the shift and why; it is the entire answer to a caregiver asking
+      // "why is this off my list", so the row carries it rather than making
+      // someone open the schedule to find out.
+      shiftStatus: shift.status || null,
+      cancelled: isCancelledShift(shift),
+      cancelledNote: isCancelledShift(shift) ? (shift.note || null) : null,
       tc,
       link,
       linkState: linkState(link),
@@ -712,13 +772,24 @@ export async function loadPeriod(periodStart, periodEnd) {
     };
   });
 
-  const submitted = rows.filter(r => r.tc).length;
-  const needsAttention = rows.filter(r => r.attention).length;
+  // Outstanding-work counts exclude the phantom — a cancelled shift with no
+  // timecard, which is not work anyone owes. Everything else is untouched, so
+  // the arithmetic still closes exactly: expected = submitted + missing.
+  //
+  // `cancelledPhantom` is surfaced so the screen can SAY why the tiles moved.
+  // A count that silently drops by eight reads as data loss; a count that drops
+  // by eight and says "8 cancelled shifts are not counted here" reads as an
+  // answer.
+  const outstanding = rows.filter(r => !isPhantomOutstanding(r));
+  const submitted = outstanding.filter(r => r.tc).length;
+  const needsAttention = outstanding.filter(r => r.attention).length;
   const summary = {
-    expected: rows.length,
+    expected: outstanding.length,
     submitted,
-    missing: rows.length - submitted,
+    missing: outstanding.length - submitted,
     needsAttention,
+    cancelled: rows.filter(r => r.cancelled).length,
+    cancelledPhantom: rows.filter(r => isPhantomOutstanding(r)).length,
   };
   return { rows, summary };
 }
@@ -1314,7 +1385,7 @@ export function rowsToCsv(rows) {
     'Caregiver', 'Home', 'LLC', 'Date',
     'Scheduled start', 'Scheduled end', 'Actual start', 'Actual end',
     'Break 1 out', 'Break 1 in', 'Break 2 out', 'Break 2 in', 'Break 3 out', 'Break 3 in',
-    'Status',
+    'Status', 'Shift cancelled', 'Cancellation note',
     'Link', 'Link sent', 'Link opened', 'Link expires', 'Reminders sent', 'Link reissued',
     'Sent from', 'Called (as caregiver sees it)',
     'Signature name', 'Signed at', 'Source', 'Pay days', 'Double shift', 'Double shift reason',
@@ -1322,6 +1393,12 @@ export function rowsToCsv(rows) {
   const lines = [header.map(csvCell).join(',')];
   rows.forEach(r => {
     const tc = r.tc || {};
+    // Cancelled shifts stay IN the export — the office needs to find them — but a
+    // cancelled shift with no timecard must never export as "Not submitted".
+    // Anyone tallying that column off the spreadsheet has to land on the same
+    // Missing figure the screen shows, or the CSV re-creates the exact phantom
+    // the screen just stopped reporting.
+    const statusLabel = isPhantomOutstanding(r) ? 'Cancelled — no timesheet owed' : r.statusLabel;
     // Fall back to deriving from r.link so a row shaped by any loader exports
     // consistently; a row with no link data at all exports blank Link cells
     // rather than a false "Not sent".
@@ -1330,7 +1407,9 @@ export function rowsToCsv(rows) {
       r.caregiverName, r.homeName, r.llcName || '', fmtDate(r.workDate),
       fmtTime(r.scheduledStart), fmtTime(r.scheduledEnd), fmtTime(tc.clock_in), fmtTime(tc.clock_out),
       fmtTime(tc.break1_out), fmtTime(tc.break1_in), fmtTime(tc.break2_out), fmtTime(tc.break2_in), fmtTime(tc.break3_out), fmtTime(tc.break3_in),
-      r.statusLabel,
+      statusLabel,
+      r.cancelled ? 'YES' : '',
+      r.cancelledNote || '',
       ls ? ls.label : '',
       ls ? fmtDayTime(ls.sentAt) : '',
       ls && ls.key === 'opened' ? fmtDayTime(ls.at) : '',
