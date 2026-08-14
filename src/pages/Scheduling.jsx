@@ -35,7 +35,7 @@ import {
 } from "@/lib/unavailabilityOverride";
 import { exportCSV } from "@/lib/reportExporters";
 import { computeDoublePayWarnings } from "@/lib/schedulingValidation";
-import { detectIssues, ISSUE_TYPES } from "@/lib/schedulingIssues";
+import { detectIssues, indexOrphanTimecards, ISSUE_TYPES } from "@/lib/schedulingIssues";
 import { isInsideLinkWindow } from "@/lib/timesheetLinkSend";
 import { MAX_SLOTS } from "@/lib/schedulingConstants";
 import {
@@ -48,7 +48,8 @@ import {
   removeAssignmentGuarded,
   getPeriodSplitMeta,
   getPeriodTimesheetLinks,
-  getPeriodTimecardKeys,
+  getPeriodTimecards,
+  timecardKeySet,
   getUserDisplayNames,
 } from "@/lib/schedulingData";
 
@@ -229,14 +230,22 @@ export default function Scheduling() {
     placeholderData: keepPreviousData,
   });
 
-  // Shifts whose hours were already captured. Pairs with tsLinksQ so the NO LINK
-  // ISSUED detector never flags a shift that has a timecard by some other route.
+  // Every timecard in the visible range. Two jobs: it pairs with tsLinksQ so the
+  // NO LINK ISSUED detector never flags a shift whose hours arrived by some other
+  // route, AND it is what puts an ORPHAN card on the board — a timecard whose
+  // caregiver has no schedule row at that home that day belongs to no assignment,
+  // so before this it rendered nowhere at all (see the 7/31 Abundant Peace case
+  // in schedulingIssues.js).
   const timecardsQ = useQuery({
     queryKey: ["sched-timecards", rangeStart, rangeEnd],
-    queryFn: () => getPeriodTimecardKeys(rangeStart, rangeEnd),
+    queryFn: () => getPeriodTimecards(rangeStart, rangeEnd),
     enabled: !!rangeStart && !!rangeEnd,
     placeholderData: keepPreviousData,
   });
+  const timecardKeys = useMemo(
+    () => (timecardsQ.data ? timecardKeySet(timecardsQ.data) : null),
+    [timecardsQ.data],
+  );
 
   // Assignment rows enriched with split metadata (split_group_id, is_pay_home).
   const assignments = useMemo(() => {
@@ -398,11 +407,23 @@ export default function Scheduling() {
         // NO LINK ISSUED is opt-in: only run it once the link map has actually
         // loaded, so a slow/failed read can never flag every shift on the board.
         timesheetLinks: tsLinksQ.data || null,
-        timecardKeys: timecardsQ.data || null,
+        timecardKeys,
+        // Opt-in exactly like the link map: null until the cards have actually
+        // loaded, so a slow or failed read never invents (or silences) a flag.
+        timecards: timecardsQ.data || null,
       }),
-    [assignments, staffById, facById, homes, days, payRateQ.data, staffList, tsLinksQ.data, timecardsQ.data],
+    [assignments, staffById, facById, homes, days, payRateQ.data, staffList, tsLinksQ.data, timecardKeys, timecardsQ.data],
   );
   const cellIssues = detection.cellIssues;
+
+  // Timecards with NO schedule row for their caregiver at that home-day, indexed
+  // by cell so the grid can render them beside the assignments. Same helper the
+  // issue detector uses, so a chip on the board and the flag in the panel can
+  // never disagree about which cards are orphans.
+  const orphanIndex = useMemo(
+    () => indexOrphanTimecards({ assignments, timecards: timecardsQ.data || [], days }).orphansByCell,
+    [assignments, timecardsQ.data, days],
+  );
   const availableSet = useMemo(() => new Set(detection.availableStaffIds), [detection.availableStaffIds]);
 
   // Per-issue-type counts for the colour-coded banner (one pill per type).
@@ -424,14 +445,18 @@ export default function Scheduling() {
     return out;
   }, [assignments]);
 
-  // Which staff occupy each home (for the caregiver search filter).
+  // Which staff occupy each home (for the caregiver search filter). Orphan
+  // timecards count: someone whose only trace at a home is a timecard is exactly
+  // the person a search for their name has to find — that is the whole bug.
   const staffByHome = useMemo(() => {
     const m = {};
-    assignments.forEach((a) => {
-      if (a.staff_id) (m[a.facility_id] || (m[a.facility_id] = new Set())).add(a.staff_id);
-    });
+    const add = (facilityId, staffId) => {
+      if (staffId) (m[facilityId] || (m[facilityId] = new Set())).add(staffId);
+    };
+    assignments.forEach((a) => add(a.facility_id, a.staff_id));
+    orphanIndex.forEach((cards) => cards.forEach((t) => add(t.facility_id, t.staff_id)));
     return m;
-  }, [assignments]);
+  }, [assignments, orphanIndex]);
 
   // Staff ids whose name/aka matches the search (highlighted across the board).
   const matchedStaffIds = useMemo(() => {
@@ -531,6 +556,12 @@ export default function Scheduling() {
     if (row.staff_id && staffById[row.staff_id]) setCaregiver(staffById[row.staff_id]);
     else setCaregiver({ id: null, name: row.source_name || "Unassigned", role: "", aka: [] });
   };
+
+  // An orphan chip is a TIMECARD, not an assignment — there is nothing to move,
+  // remove or confirm on it. Clicking it opens the same caregiver panel a chip
+  // does, which is the one useful thing: "who is this person, and where else are
+  // they this period?"
+  const onOrphanClick = (tc) => onChipClick({ staff_id: tc.staff_id, source_name: null });
 
   // Removing a shift is destructive and has no undo here, so it always goes
   // through a confirmation naming the caregiver, home, and date. requestRemove
@@ -1067,6 +1098,7 @@ export default function Scheduling() {
               days={days}
               homes={filteredHomes}
               cellIndex={cellIndex}
+              orphanIndex={orphanIndex}
               staffById={staffById}
               cellIssues={cellIssues}
               loading={assignmentsQ.isLoading}
@@ -1085,6 +1117,7 @@ export default function Scheduling() {
               overriderNames={overriderNamesQ.data}
               onCellClick={(home, day) => setSelectedCell({ home, day })}
               onChipClick={onChipClick}
+              onOrphanClick={onOrphanClick}
               onChipRemove={requestRemove}
               onCellDrop={onCellDrop}
               emptyMessage={

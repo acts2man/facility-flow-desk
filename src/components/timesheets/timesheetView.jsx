@@ -249,7 +249,7 @@ export function TimesheetDrawer({ row, onClose, onApprove, onReject, onDownloadD
                       <DrawerRow label="Home">{r.homeName}</DrawerRow>
                       <DrawerRow label="LLC">{r.llcName || '—'}</DrawerRow>
                       <DrawerRow label="Work date">{api.fmtDate(r.workDate)}</DrawerRow>
-                      <DrawerRow label="Scheduled shift">{api.schedSpan(r)}</DrawerRow>
+                      <DrawerRow label="Scheduled shift">{r.noShift ? <span className="text-amber-700 dark:text-amber-400">Not scheduled</span> : api.schedSpan(r)}</DrawerRow>
                       <DrawerRow label="Link">
                         {r.link
                           ? <span>{r.link.sent_at ? `Sent ${api.fmtDateTime(r.link.sent_at)}` : 'Not sent'}{api.linkExpired(r.link) ? ' · ' : ''}{api.linkExpired(r.link) ? <span className="text-red-600 dark:text-red-400 font-semibold">expired</span> : ''}</span>
@@ -266,7 +266,15 @@ export function TimesheetDrawer({ row, onClose, onApprove, onReject, onDownloadD
                     <DrawerRow label="Home">{r.homeName}</DrawerRow>
                     <DrawerRow label="LLC">{r.llcName || '—'}</DrawerRow>
                     <DrawerRow label="Work date">{api.fmtDate(r.workDate)}</DrawerRow>
-                    <DrawerRow label="Scheduled">{api.schedSpan(r)}</DrawerRow>
+                    <DrawerRow label="Scheduled">
+                      {/* Timecard-first rows can have no schedule row behind them
+                          at all, or one belonging to another caregiver. Both are
+                          said plainly — a span alone would read as a planned shift. */}
+                      {r.noShift ? <span className="text-amber-700 dark:text-amber-400">Not scheduled</span> : api.schedSpan(r)}
+                      {r.scheduledForName && (
+                        <span className="block text-[11px] text-amber-700 dark:text-amber-400">Shift scheduled to {r.scheduledForName}</span>
+                      )}
+                    </DrawerRow>
                     <DrawerRow label="Actual clock in/out">
                       {api.submittedSpan(r)}
                       {r.attention?.edited && <span className="ml-2 text-[11px] text-amber-700 dark:text-amber-400">(edited vs scheduled)</span>}

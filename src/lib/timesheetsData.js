@@ -684,9 +684,33 @@ function senderAddressMap(llcSenders) {
   return byId;
 }
 
-// Loads one pay period into a flat list of expected-shift rows (left join
-// schedule_assignment -> timecard) plus the derived labels, status, attention
-// flags, link state, and a summary. Returns { rows, summary }.
+// Loads one pay period into a flat row list, TIMECARD-FIRST, plus the derived
+// labels, status, attention flags, link state, and a summary. Returns
+// { rows, summary }.
+//
+// WHY TIMECARD-FIRST. This loader used to be `shifts.map(...)` — one row per
+// schedule_assignment, with a timecard hung off it. Anything the schedule did not
+// account for therefore rendered NOWHERE. Filipe Naikaso worked 7/31/26 at
+// #31 Abundant Peace, signed at 08:01 the next morning and was PAID; the 7/31
+// schedule row at that home belongs to Atelaite Peti, so his card was paired to
+// HER row and displayed under HER name. Searching "Filipe" returned 10 of his 11
+// days, the schedule board agreed on 10, and a 12th day was nearly paid to cover
+// the "gap". Atelaite's own paid card for that day — unlinked, and beaten to the
+// only shift row by his — rendered nowhere at all. Two paid days, both invisible,
+// hiding a double payment between them.
+//
+// So this list is now built the way a timesheets list has to be built:
+//   PASS 1 — one row per TIMECARD. The schedule is JOINED ON for context (its
+//            span, its link, whether the shift was cancelled) and may be absent,
+//            in which case the row says "Not scheduled". Caregiver, home and date
+//            all come from the CARD, so a name search returns every timecard that
+//            person signed regardless of who holds the schedule row.
+//   PASS 2 — one row per shift that no timecard covers: the chase list, exactly
+//            as before (pairTimecardsToShifts decides "covered", so a card that
+//            legitimately answers two shifts still never invents a phantom).
+//
+// Nothing here writes: no schedule_assignment_id is repaired, no card is
+// re-pointed. This changes only what the screen SHOWS.
 export async function loadPeriod(periodStart, periodEnd) {
   const [shifts, timecards, facilities, staff, llcSenders] = await Promise.all([
     base44.entities.ScheduleAssignment.filter({ service_date: { $gte: periodStart, $lte: periodEnd } }, 'service_date', 5000),
@@ -713,7 +737,17 @@ export async function loadPeriod(periodStart, periodEnd) {
 
   // Explicit link first, (staff, facility, work_date) as the fallback — see
   // pairTimecardsToShifts. Display only: no schedule_assignment_id is written here.
+  // Used ONLY to decide which shifts are already answered (pass 2 below).
   const pairs = pairTimecardsToShifts(shifts, timecards);
+
+  // The reverse lookup for pass 1: card -> its shift, same precedence.
+  const asgById = {};
+  const asgByKey = {};
+  (shifts || []).forEach(a => {
+    if (a.id) asgById[a.id] = a;
+    const k = timecardKey(a.staff_id, a.facility_id, a.service_date);
+    if (!asgByKey[k]) asgByKey[k] = a;
+  });
 
   const shiftIds = (shifts || []).map(s => s.id).filter(Boolean);
   const links = await fetchLinksFor(shiftIds);
@@ -726,50 +760,98 @@ export async function loadPeriod(periodStart, periodEnd) {
     (linksByAssignment[lk.schedule_assignment_id] ||= []).push(lk);
   });
 
-  const rows = (shifts || []).map(shift => {
-    const fac = facById[shift.facility_id] || {};
+  // ONE row, from a timecard and/or the shift behind it. Every identity field
+  // (who, where, when) is read from the CARD when there is one — that is the
+  // whole point: the card is the record of work, the shift is only context.
+  const buildRow = (tc, shift) => {
+    const facilityId = (tc ? tc.facility_id : shift?.facility_id) || null;
+    const fac = facById[facilityId] || {};
     const llcName = llcNameById[fac.llc_id] || null; // never fall back to a raw id / legal name
-    const { tc, matchedBy } = pairs.get(shift.id) || { tc: null, matchedBy: null };
+    const staffId = (tc ? tc.staff_id : shift?.staff_id) || null;
     const status = deriveStatus(tc);
-    const breakCount = fac.break_count || 0;
-    const link = pickLink(linksByAssignment[shift.id]);
+    const link = shift ? pickLink(linksByAssignment[shift.id]) : null;
+    // DISPLAY: nothing on the schedule accounts for this row, so the Scheduled
+    // column says "Not scheduled" instead of showing a blank span — or, worse,
+    // the caregiver's own certified window, which reads like a planned shift.
+    // Every shift in the window was loaded, so "no shift resolved" is the
+    // complete answer here, including a card naming an assignment since deleted.
+    const noShift = !!tc && !shift;
+    // ATTENTION keeps the STRICTER test (timecardHasNoShift): it only asserts
+    // genuinely unscheduled work — a card that names no shift AND matches none —
+    // so the reviewer's amber flag never fires on a row this loader simply could
+    // not resolve. Deliberately not merged with the display flag above.
+    const attentionNoShift = tc ? timecardHasNoShift(tc, shift) : false;
+    // The card's shift belongs to somebody ELSE. Exactly the 7/31 case: the row
+    // must still read as this caregiver's day, and must SAY whose shift it was.
+    const scheduledForId = (tc && shift && shift.staff_id && shift.staff_id !== tc.staff_id) ? shift.staff_id : null;
     return {
-      assignmentId: shift.id,
-      staffId: shift.staff_id || null,
-      facilityId: shift.facility_id || null,
-      workDate: shift.service_date,
-      caregiverName: shift.staff_id ? (staffById[shift.staff_id]?.name || '(unknown)') : '(unassigned)',
-      caregiverEmail: shift.staff_id ? (staffById[shift.staff_id]?.email || null) : null,
+      // Stable React key. A card row and a shift row can never collide, and an
+      // orphan card (no shift at all) still gets one.
+      rowKey: tc ? `tc:${tc.id}` : `sa:${shift.id}`,
+      // The SCHEDULE row's id, or null when there is none. Never a timecard id:
+      // this is what timecardReject issues a correction link against, so putting
+      // anything else here would aim a link at a shift that does not exist.
+      assignmentId: shift?.id || null,
+      staffId,
+      facilityId,
+      workDate: (tc ? tc.work_date : shift?.service_date) || null,
+      caregiverName: staffId ? (staffById[staffId]?.name || '(unknown)') : '(unassigned)',
+      caregiverEmail: staffId ? (staffById[staffId]?.email || null) : null,
       homeName: fac.display_name || '(home)',
       llcName,
       llcId: fac.llc_id || null,
       docNoun: docNounById[fac.llc_id] || null,
       senderAddress: senderAddressById[fac.llc_id] || null,
-      breakCount,
-      scheduledStart: shift.shift_start,
-      scheduledEnd: shift.shift_end,
+      breakCount: fac.break_count || 0,
+      scheduledStart: shift?.shift_start || null,
+      scheduledEnd: shift?.shift_end || null,
+      // No schedule row behind this card — the Scheduled column says so instead
+      // of rendering a blank span nobody can interpret.
+      noShift,
+      // Present ONLY when the shift is held by a different caregiver; the name is
+      // resolved here so the screen never has to print a uuid.
+      scheduledForName: scheduledForId ? (staffById[scheduledForId]?.name || '(unknown)') : null,
       // The RECORDED shift state, read straight off schedule_assignment — never
       // inferred. `cancelledNote` is schedule_assignment.note, which records who
       // closed the shift and why; it is the entire answer to a caregiver asking
       // "why is this off my list", so the row carries it rather than making
       // someone open the schedule to find out.
-      shiftStatus: shift.status || null,
+      shiftStatus: shift?.status || null,
       cancelled: isCancelledShift(shift),
       cancelledNote: isCancelledShift(shift) ? (shift.note || null) : null,
-      tc,
+      tc: tc || null,
       link,
-      linkState: linkState(link),
+      // Unknown, not "Not sent": a card with no shift never had a link row to
+      // look up, and linkState(null) would assert a send that was never due.
+      linkState: shift ? linkState(link) : null,
       statusKey: status.key,
       statusLabel: status.label,
-      attention: computeAttention(tc, shift),
+      attention: computeAttention(tc, shift, { noShift: attentionNoShift }),
       signatureName: tc?.signature_name || null,
       signedAt: tc?.signed_at || null,
       source: tc ? tc.entry_source : null,
-      // 'assignment' = the card names this shift; 'work_date' = paired by
-      // (staff, facility, date) because the card carries no link. Drives the
-      // "unlinked" marker in the Source column — never a write.
-      tcMatch: matchedBy,
+      // 'assignment' = the card names this shift; 'work_date' = matched by
+      // (staff, facility, date) because the card carries no link; null = no shift
+      // at all. Drives the "unlinked" marker in the Source column — never a write.
+      tcMatch: tc ? (tc.schedule_assignment_id && shift && shift.id === tc.schedule_assignment_id ? 'assignment' : (shift ? 'work_date' : null)) : null,
     };
+  };
+
+  // PASS 1 — the timecards themselves. Every card in the window gets a row under
+  // its OWN caregiver, whether or not the schedule agrees it should exist.
+  const cardRows = (timecards || []).map(tc => buildRow(tc, assignmentForTimecard(tc, { byId: asgById, byKey: asgByKey })));
+
+  // PASS 2 — expected shifts nobody has submitted against: the chase list.
+  const missingRows = (shifts || [])
+    .filter(s => !(pairs.get(s.id) || {}).tc)
+    .map(shift => buildRow(null, shift));
+
+  // Date order, then name. The page applies its own sort (priority order by
+  // default, or the column the user picked), so this only has to be stable and
+  // sensible — it stops row order from depending on which pass produced a row.
+  const rows = [...cardRows, ...missingRows].sort((a, b) => {
+    if (a.workDate !== b.workDate) return String(a.workDate) < String(b.workDate) ? -1 : 1;
+    return String(a.caregiverName).localeCompare(String(b.caregiverName));
   });
 
   // Outstanding-work counts exclude the phantom — a cancelled shift with no
@@ -780,6 +862,12 @@ export async function loadPeriod(periodStart, periodEnd) {
   // A count that silently drops by eight reads as data loss; a count that drops
   // by eight and says "8 cancelled shifts are not counted here" reads as an
   // answer.
+  //
+  // The arithmetic still closes exactly — expected = submitted + missing — but
+  // note what "expected" now counts: every day accounted for, which INCLUDES a
+  // timecard for a day nobody scheduled. That is the honest number. A worked day
+  // that no shift predicted is still a day someone has to pay for, and leaving it
+  // out of the total is precisely how it stayed invisible.
   const outstanding = rows.filter(r => !isPhantomOutstanding(r));
   const submitted = outstanding.filter(r => r.tc).length;
   const needsAttention = outstanding.filter(r => r.attention).length;
@@ -790,6 +878,10 @@ export async function loadPeriod(periodStart, periodEnd) {
     needsAttention,
     cancelled: rows.filter(r => r.cancelled).length,
     cancelledPhantom: rows.filter(r => isPhantomOutstanding(r)).length,
+    // Timecards with no schedule row behind them at all. Surfaced so the screen
+    // can SAY that days it is showing were never scheduled, rather than leaving
+    // the reader to notice.
+    unscheduledCards: rows.filter(r => r.tc && r.noShift).length,
   };
   return { rows, summary };
 }
@@ -865,6 +957,9 @@ export async function loadStaffTimecards(staffId, limit = 100) {
       breakCount,
       scheduledStart: asg?.shift_start || null,
       scheduledEnd: asg?.shift_end || null,
+      // Same meaning as on a loadPeriod row: the schedule has nothing behind this
+      // card, so the viewer says "Not scheduled" rather than showing a bare span.
+      noShift,
       tc,
       // This loader starts from timecards and never queries timesheet_link, so
       // the link state is UNKNOWN here — deliberately null, never linkState(null),
@@ -1069,6 +1164,7 @@ export async function loadPendingApprovals({ facilityIds = null, statuses = PEND
       breakCount: fac.break_count || 0,
       scheduledStart: asg?.shift_start || tc.scheduled_start || null,
       scheduledEnd: asg?.shift_end || tc.scheduled_end || null,
+      noShift,
       tc,
       // Not queried by this loader — unknown, not "Not sent". See loadStaffTimecards.
       link: null,
@@ -1383,7 +1479,7 @@ function csvCell(v) {
 export function rowsToCsv(rows) {
   const header = [
     'Caregiver', 'Home', 'LLC', 'Date',
-    'Scheduled start', 'Scheduled end', 'Actual start', 'Actual end',
+    'Scheduled start', 'Scheduled end', 'Schedule', 'Actual start', 'Actual end',
     'Break 1 out', 'Break 1 in', 'Break 2 out', 'Break 2 in', 'Break 3 out', 'Break 3 in',
     'Status', 'Shift cancelled', 'Cancellation note',
     'Link', 'Link sent', 'Link opened', 'Link expires', 'Reminders sent', 'Link reissued',
@@ -1405,7 +1501,12 @@ export function rowsToCsv(rows) {
     const ls = r.linkState !== undefined ? r.linkState : linkState(r.link);
     lines.push([
       r.caregiverName, r.homeName, r.llcName || '', fmtDate(r.workDate),
-      fmtTime(r.scheduledStart), fmtTime(r.scheduledEnd), fmtTime(tc.clock_in), fmtTime(tc.clock_out),
+      fmtTime(r.scheduledStart), fmtTime(r.scheduledEnd),
+      // Whether the schedule accounts for this row at all. Blank on an ordinary
+      // row; anyone tallying the spreadsheet has to be able to see the days that
+      // were worked without a shift, and whose shift a card was submitted against.
+      r.noShift ? 'Not scheduled' : (r.scheduledForName ? `Shift scheduled to ${r.scheduledForName}` : ''),
+      fmtTime(tc.clock_in), fmtTime(tc.clock_out),
       fmtTime(tc.break1_out), fmtTime(tc.break1_in), fmtTime(tc.break2_out), fmtTime(tc.break2_in), fmtTime(tc.break3_out), fmtTime(tc.break3_in),
       statusLabel,
       r.cancelled ? 'YES' : '',

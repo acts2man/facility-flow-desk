@@ -1215,31 +1215,50 @@ export async function getPeriodTimesheetLinks(startISO, endISO) {
   }
 }
 
-// Which (staff, facility, date) triples already have a submitted timecard in the
-// visible range. Feeds the NO LINK ISSUED detector: a shift that was never sent a
-// link but whose hours were nonetheless captured (an admin_manual card, say) is
-// NOT a payroll gap and must not be flagged. Keyed the way timecard itself is
-// keyed — (staff_id, facility_id, work_date). Best-effort: any failure degrades to
-// an empty set, which only ever makes the detector more conservative.
-export async function getPeriodTimecardKeys(startISO, endISO) {
+// Every timecard in the visible range, as ROWS.
+//
+// This used to return only the (staff, facility, date) key set, which was all the
+// NO LINK ISSUED detector needed. The board now needs the cards themselves: a
+// timecard whose caregiver has NO schedule row at that home that day renders as
+// its own "unscheduled" chip in the cell (it belongs to nobody's assignment, so
+// there was previously nothing to hang it on and it rendered NOWHERE), and the
+// two timecard-vs-schedule issue rules key off `status` to tell a day that is
+// merely recorded from a day that has already been PAID.
+//
+// Paged through fetchAll: a month view spans ~30 homes × 31 days, which is close
+// enough to PostgREST's 1000-row default that a silent truncation would quietly
+// re-hide exactly the cards this exists to surface.
+//
+// Best-effort: any failure degrades to an empty list, which turns both new rules
+// off (they are opt-in on a non-null value) rather than flagging anything wrongly.
+export async function getPeriodTimecards(startISO, endISO) {
   try {
-    const { data, error } = await supabase
-      .from('timecard')
-      .select('staff_id,facility_id,work_date')
-      .gte('work_date', startISO)
-      .lte('work_date', endISO);
-    if (error) throw error;
-    const keys = new Set();
-    (data || []).forEach((t) => {
-      if (t.staff_id && t.facility_id && t.work_date) {
-        keys.add(`${t.staff_id}|${t.facility_id}|${t.work_date}`);
-      }
-    });
-    return keys;
+    return await fetchAll(() =>
+      supabase
+        .from('timecard')
+        .select('id,staff_id,facility_id,work_date,status,entry_source,signature_name,signed_at,schedule_assignment_id')
+        .gte('work_date', startISO)
+        .lte('work_date', endISO)
+        .order('work_date', { ascending: true })
+    );
   } catch (err) {
     console.error('[Scheduling] timecard read failed:', err);
-    return new Set();
+    return [];
   }
+}
+
+// The (staff, facility, date) triples that already have a timecard. Feeds the NO
+// LINK ISSUED detector: a shift that was never sent a link but whose hours were
+// nonetheless captured (an admin_manual card, say) is NOT a payroll gap and must
+// not be flagged. Keyed the way timecard itself is keyed.
+export function timecardKeySet(timecards) {
+  const keys = new Set();
+  (timecards || []).forEach((t) => {
+    if (t.staff_id && t.facility_id && t.work_date) {
+      keys.add(`${t.staff_id}|${t.facility_id}|${t.work_date}`);
+    }
+  });
+  return keys;
 }
 
 // ── SSN context for a caregiver (BUILD 2) ───────────────────────────────────
