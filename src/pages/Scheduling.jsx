@@ -49,6 +49,7 @@ import {
   getPeriodSplitMeta,
   getPeriodTimesheetLinks,
   getPeriodTimecardKeys,
+  getUserDisplayNames,
 } from "@/lib/schedulingData";
 
 // The board is scoped to the selected pay period (period_start → period_end, 14
@@ -249,9 +250,26 @@ export default function Scheduling() {
       : a));
   }, [assignmentsQ.data, splitMetaQ.data]);
 
+  // Who overrode an approved notice, for the OVERRIDE badge's tooltip. Keyed off
+  // the ids actually present in the window, so a board with no overrides makes
+  // no query at all. Enhancement-only — the badge renders either way.
+  const overriderIds = useMemo(() => {
+    const ids = new Set();
+    (assignmentsQ.data || []).forEach((a) => {
+      if (a.unavailability_override && a.unavailability_override_by) ids.add(a.unavailability_override_by);
+    });
+    return [...ids].sort();
+  }, [assignmentsQ.data]);
+  const overriderNamesQ = useQuery({
+    queryKey: ["sched-overriders", overriderIds],
+    queryFn: () => getUserDisplayNames(overriderIds),
+    enabled: overriderIds.length > 0,
+    staleTime: 5 * 60 * 1000,
+  });
+
   // Acknowledged unavailability overlapping the visible window — drives the
-  // calendar marker AND the warn-and-override guard on every
-  // create/move/paste/copy.
+  // calendar marker on the grid. NOT a guard: the database trigger decides what
+  // may be scheduled (see the block-and-override plumbing below).
   const unavailabilityQ = useQuery({
     queryKey: ["sched-acknowledged-unavailability", rangeStart, rangeEnd],
     queryFn: () => fetchAcknowledgedUnavailability(rangeStart, rangeEnd),
@@ -1064,6 +1082,7 @@ export default function Scheduling() {
               conflictCellKeys={conflictCells}
               noTimesheetIds={noTimesheetIds}
               unavailStaffDates={unavailDayKeys}
+              overriderNames={overriderNamesQ.data}
               onCellClick={(home, day) => setSelectedCell({ home, day })}
               onChipClick={onChipClick}
               onChipRemove={requestRemove}

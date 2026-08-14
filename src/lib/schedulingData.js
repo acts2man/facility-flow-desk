@@ -353,6 +353,34 @@ export async function getPeriodAssignments(startISO, endISO) {
   );
 }
 
+// ── Display names for CRM users (not caregivers) ────────────────────────────
+// unavailability_override_by is an auth user id, stamped by the trigger from
+// auth.uid(). It resolves against user_profile — the OFFICE staff table — not
+// `staff`, which holds caregivers. Used to name who overrode an approved notice
+// on the board chip and on the override report.
+//
+// Enhancement-only: on any error, or for an id with no profile row, the caller
+// simply omits the "by" clause. A uuid must never be shown to a user.
+export async function getUserDisplayNames(ids) {
+  const wanted = [...new Set((ids || []).filter(Boolean))];
+  if (!wanted.length) return {};
+  const { data, error } = await supabase
+    .from('user_profile')
+    .select('id,display_name,first_name,last_name,email')
+    .in('id', wanted);
+  if (error) {
+    console.error('[Scheduling] override-by name lookup failed:', error);
+    return {};
+  }
+  const out = {};
+  (data || []).forEach((u) => {
+    const full = [u.first_name, u.last_name].filter(Boolean).join(' ').trim();
+    const name = (u.display_name || '').trim() || full || u.email || null;
+    if (name) out[u.id] = name;
+  });
+  return out;
+}
+
 // ── Writes (all allowlisted) ────────────────────────────────────────────────
 
 // Create a new assignment in `slot` (caller computes the next free slot).

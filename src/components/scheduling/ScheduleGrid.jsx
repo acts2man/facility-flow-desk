@@ -20,6 +20,36 @@ function fmtWhenShort(ts) {
   const d = new Date(s);
   return isNaN(d) ? "" : d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
+// "Jul 25, 3:12 PM" Pacific, for an audit stamp that names a moment somebody is
+// accountable for. Unlike fmtWhenShort above (a bare date on a break pin) this
+// one carries the time and pins the zone: an override is a decision on a
+// timeline, and the office reads every timestamp in this app in Pacific.
+function fmtWhenLong(ts) {
+  if (!ts) return "";
+  const s = String(ts).endsWith("Z") || String(ts).includes("+") ? ts : ts + "Z";
+  const d = new Date(s);
+  if (isNaN(d)) return "";
+  return d.toLocaleString("en-US", {
+    timeZone: "America/Los_Angeles",
+    month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+  });
+}
+
+// Tooltip for the OVERRIDE badge: what happened, why, and who is accountable.
+// `overriderNames` maps unavailability_override_by (a user_profile id) to a
+// display name; an id with no match degrades to the reason and the timestamp
+// rather than printing a raw uuid at somebody.
+function overrideTitle(row, overriderNames) {
+  const reason = row.unavailability_override_reason || "no reason recorded";
+  const parts = [`Scheduled on approved time off — ${reason}`];
+  const who = row.unavailability_override_by ? overriderNames?.[row.unavailability_override_by] : null;
+  const when = fmtWhenLong(row.unavailability_override_at);
+  if (who && when) parts.push(`Overridden by ${who} · ${when}`);
+  else if (who) parts.push(`Overridden by ${who}`);
+  else if (when) parts.push(`Overridden ${when}`);
+  return parts.join("\n");
+}
+
 // A stored `time` value ("HH:MM:SS" | "HH:MM" | null) as compact "H:MM".
 function fmtBrk(t) {
   if (!t) return null;
@@ -77,6 +107,9 @@ function chipTitle(row, staffById, chipEntries, dayCount) {
   const wins = breakWindows(row);
   if (wins.length) parts.push(`${row.breaks_manual ? "Breaks (manual): " : "Breaks: "}${wins.join(", ")}`);
   if (row.breaks_manual) parts.push(`Manual break — ${row.breaks_manual_reason || "no reason recorded"}${row.breaks_manual_at ? ` · set ${fmtWhenShort(row.breaks_manual_at)}` : ""}`);
+  if (row.unavailability_override) {
+    parts.push(`Scheduled on approved time off — ${row.unavailability_override_reason || "no reason recorded"}`);
+  }
   if (row.note) parts.push(`Note: ${row.note}`);
   if (row.lead_note) parts.push(`Lead note: ${row.lead_note}`);
   if (row.locked) parts.push("Locked");
@@ -153,7 +186,7 @@ function BreakBadge({ brkWins, manual, manualReason, manualAt }) {
   );
 }
 
-function SlotChip({ row, cellRows, staffById, chipEntries, dayCount, highlighted, draggable, noTimesheet, onUnavailableDay, onChipClick, onChipRemove, onDragStartRow }) {
+function SlotChip({ row, cellRows, staffById, chipEntries, dayCount, highlighted, draggable, noTimesheet, onUnavailableDay, overriderNames, onChipClick, onChipRemove, onDragStartRow }) {
   const confirmed = !!row.confirmed_at;
   const staff = row.staff_id ? staffById[row.staff_id] : null;
   // DO NOT REHIRE — an EXISTING shift for a flagged staff member is never
@@ -258,6 +291,19 @@ function SlotChip({ row, cellRows, staffById, chipEntries, dayCount, highlighted
           inactive
         </span>
       )}
+      {/* An APPROVED notice was overridden to place this shift. Distinct from the
+          UNAVAIL marker below, which only says the day is marked — this one says
+          a person decided, and names them. Both can show: the day IS marked, and
+          it WAS overridden. */}
+      {row.unavailability_override && (
+        <span
+          title={overrideTitle(row, overriderNames)}
+          aria-label={overrideTitle(row, overriderNames)}
+          className="shrink-0 rounded bg-amber-500 px-1 py-0.5 text-[9px] font-bold uppercase leading-none text-white dark:bg-amber-500/90"
+        >
+          Override
+        </span>
+      )}
       {onUnavailableDay && (
         <span
           title="Scheduled on a day marked unavailable"
@@ -347,6 +393,10 @@ export default function ScheduleGrid({
   conflictCellKeys,
   noTimesheetIds,
   unavailStaffDates,
+  // user_profile id → display name, for the OVERRIDE badge's audit line. Absent
+  // or incomplete is fine: the tooltip drops the "by" clause rather than
+  // printing a uuid.
+  overriderNames,
   emptyMessage = "No homes match the current filter.",
 }) {
   const [dropKey, setDropKey] = useState(null); // "facilityId|iso" being hovered
@@ -484,6 +534,7 @@ export default function ScheduleGrid({
                               highlighted={highlighted}
                               noTimesheet={noTimesheet}
                               onUnavailableDay={onUnavailableDay}
+                              overriderNames={overriderNames}
                               draggable={canManage && !row.locked}
                               onChipClick={onChipClick}
                               onChipRemove={canManage ? onChipRemove : undefined}
