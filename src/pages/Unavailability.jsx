@@ -30,9 +30,10 @@ import {
 } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
 import {
-  Calendar, Home, Clock, CheckCircle2, AlertTriangle, AlertCircle, ShieldAlert, Loader2, User,
+  Calendar, CalendarOff, Home, Clock, CheckCircle2, AlertTriangle, AlertCircle, ShieldAlert, Loader2, User,
   MailWarning,
 } from "lucide-react";
+import { getOverrideDatesByNotice } from "@/lib/scheduleOverridesData";
 
 // ── Date/time formatting (UTC-safe for DATE columns; Pacific for timestamps) ─
 // starts_on / ends_on are DATE columns — formatNoticeDate / formatNoticeDates format them in
@@ -196,7 +197,7 @@ function DecisionDialog({ row, mode, onClose, onDecided }) {
 // One row of the queue: who, which home, which dates, why, when and how they
 // told us — plus the notice they gave, on EVERY row, so a pattern is visible
 // over time without anyone building a report.
-function NoticeCard({ row, canDecide, onAcknowledge, onFlag }) {
+function NoticeCard({ row, canDecide, onAcknowledge, onFlag, overrideDates }) {
   const meta = STATUS_META[row.status] || STATUS_META[STATUS.SUBMITTED];
   const short = row.shortNotice;
   return (
@@ -223,6 +224,32 @@ function NoticeCard({ row, canDecide, onAcknowledge, onFlag }) {
           <Calendar className="w-4 h-4 text-muted-foreground" />
           {fmtRange(row.starts_on, row.ends_on)}
         </div>
+
+        {/* Days inside this notice that were worked anyway, because a Team Lead,
+            Home Director or executive overrode it on the scheduling board.
+            One badge per date — a three-day override is three separate decisions
+            and reads as three, not as "overridden".
+
+            THE STATUS BADGE ABOVE IS UNTOUCHED AND STILL READS ACKNOWLEDGED.
+            The office DID acknowledge this notice; a shift being worked later
+            does not retract that, and this screen never writes to time_off. A
+            reviewer needs both facts side by side, not one overwriting the
+            other. */}
+        {overrideDates?.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 mb-2">
+            {overrideDates.map((d) => (
+              <Badge
+                key={d}
+                variant="outline"
+                className="text-xs bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800 flex items-center gap-1"
+                title="A shift was scheduled on this day using an override on the scheduling board. The notice itself is still acknowledged."
+              >
+                <CalendarOff className="w-3 h-3" />
+                Worked {fmtDate(d)} — override
+              </Badge>
+            ))}
+          </div>
+        )}
 
         {/* Notice given — shown on every row, flagged amber under 14 days. It
             never blocks anything; it only says which ones put coverage at risk. */}
@@ -278,7 +305,7 @@ function NoticeCard({ row, canDecide, onAcknowledge, onFlag }) {
   );
 }
 
-function QueueGrid({ rows, isLoading, emptyText, canDecide, onAcknowledge, onFlag }) {
+function QueueGrid({ rows, isLoading, emptyText, canDecide, onAcknowledge, onFlag, overrideDatesByNotice }) {
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-48">
@@ -297,7 +324,14 @@ function QueueGrid({ rows, isLoading, emptyText, canDecide, onAcknowledge, onFla
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
       {rows.map((row) => (
-        <NoticeCard key={row.id} row={row} canDecide={canDecide} onAcknowledge={onAcknowledge} onFlag={onFlag} />
+        <NoticeCard
+          key={row.id}
+          row={row}
+          canDecide={canDecide}
+          onAcknowledge={onAcknowledge}
+          onFlag={onFlag}
+          overrideDates={overrideDatesByNotice?.[row.id]}
+        />
       ))}
     </div>
   );
@@ -365,6 +399,24 @@ export default function Unavailability() {
   const acknowledgedRows = useMemo(() => scope(acknowledgedQ.data || []), [acknowledgedQ.data, scope]);
   const conflictRows = useMemo(() => scope(conflictQ.data || []), [conflictQ.data, scope]);
   const shortNoticeCount = submittedRows.filter((r) => r.shortNotice).length;
+
+  // Which of the notices on screen were overridden on the scheduling board, and
+  // on which dates. Queried for ALL three tabs, not just Acknowledged: the
+  // trigger only ever matches an approved notice, but a notice that was
+  // acknowledged, overridden, and later flagged as a conflict still carries the
+  // override — and that history is exactly what a reviewer looking at the
+  // Conflict tab needs to see.
+  const visibleNoticeIds = useMemo(
+    () => [...new Set([...submittedRows, ...acknowledgedRows, ...conflictRows].map((r) => r.id).filter(Boolean))].sort(),
+    [submittedRows, acknowledgedRows, conflictRows],
+  );
+  const overridesQ = useQuery({
+    queryKey: ["unavailability-overrides", visibleNoticeIds],
+    queryFn: () => getOverrideDatesByNotice(visibleNoticeIds),
+    enabled: visibleNoticeIds.length > 0,
+    staleTime: 60 * 1000,
+  });
+  const overrideDatesByNotice = overridesQ.data || {};
 
   // Refresh the queue AND the attendance alerts.
   //
@@ -438,13 +490,14 @@ export default function Unavailability() {
             canDecide={canDecide}
             onAcknowledge={(row) => setDecision({ row, mode: "acknowledge" })}
             onFlag={(row) => setDecision({ row, mode: "conflict" })}
+            overrideDatesByNotice={overrideDatesByNotice}
           />
         </TabsContent>
         <TabsContent value="acknowledged" className="mt-4">
-          <QueueGrid rows={acknowledgedRows} isLoading={acknowledgedQ.isLoading || homeScopePending} emptyText="Nothing acknowledged yet." canDecide={false} />
+          <QueueGrid rows={acknowledgedRows} isLoading={acknowledgedQ.isLoading || homeScopePending} emptyText="Nothing acknowledged yet." canDecide={false} overrideDatesByNotice={overrideDatesByNotice} />
         </TabsContent>
         <TabsContent value="conflict" className="mt-4">
-          <QueueGrid rows={conflictRows} isLoading={conflictQ.isLoading || homeScopePending} emptyText="No coverage conflicts flagged." canDecide={false} />
+          <QueueGrid rows={conflictRows} isLoading={conflictQ.isLoading || homeScopePending} emptyText="No coverage conflicts flagged." canDecide={false} overrideDatesByNotice={overrideDatesByNotice} />
         </TabsContent>
       </Tabs>
 

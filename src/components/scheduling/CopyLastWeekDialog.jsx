@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
 import { copyWeekScoped } from "@/lib/schedulingData";
+import { isValidOverrideReason, MIN_REASON_LEN } from "@/lib/unavailabilityOverride";
 import { format, parseISO } from "date-fns";
 
 // Shift a YYYY-MM-DD by N days in UTC calendar arithmetic (no DST slip).
@@ -128,7 +129,13 @@ export default function CopyLastWeekDialog({
         `${r.copied} shift${r.copied === 1 ? "" : "s"} copied, ` +
         `${r.skipped} skipped (already scheduled), ` +
         `${found} source shift${found === 1 ? "" : "s"} found — ${scopeLabel}` +
-        (overrodeCount ? ` · ${overrodeCount} scheduled over acknowledged unavailable days.` : "."),
+        (overrodeCount ? ` · ${overrodeCount} scheduled over acknowledged unavailable days.` : ".") +
+        // A notice approved between the conflict scan and the insert. Named, not
+        // folded into "skipped": those shifts are genuinely unplaced and someone
+        // has to decide about them on the board.
+        (r.blocked
+          ? ` ${r.blocked} shift${r.blocked === 1 ? " was" : "s were"} left off — approved time off. Place them from the board if they are still needed.`
+          : ""),
     });
     if (onDone) await onDone();
   };
@@ -159,8 +166,14 @@ export default function CopyLastWeekDialog({
   // conflicting rows.
   const runWithOverride = async () => {
     if (busy || !windows) return;
-    if (!overrideReason.trim()) {
-      toast({ variant: "destructive", title: "Reason required", description: "A reason is required to schedule over an acknowledged unavailable day." });
+    // chk_unavailability_override_reason on schedule_assignment requires >= 10
+    // trimmed characters, so the floor is the table's, not this dialog's.
+    if (!isValidOverrideReason(overrideReason)) {
+      toast({
+        variant: "destructive",
+        title: "Reason required",
+        description: `A reason of at least ${MIN_REASON_LEN} characters is required to schedule over an acknowledged unavailable day.`,
+      });
       return;
     }
     setBusy(true);
@@ -275,7 +288,12 @@ export default function CopyLastWeekDialog({
               placeholder="e.g. Coverage emergency — no other caregiver available"
               disabled={busy}
             />
-            <p className="text-[11px] text-muted-foreground mt-1">Saved as “UNAVAILABLE OVERRIDE: …” on each conflicting shift.</p>
+            <div className="mt-1 flex items-center justify-between text-[11px]">
+              <span className="text-muted-foreground">Recorded on each conflicting shift and on the override report.</span>
+              <span className={overrideReason.trim().length < MIN_REASON_LEN ? "text-muted-foreground" : "text-emerald-600"}>
+                {overrideReason.trim().length}/{MIN_REASON_LEN}
+              </span>
+            </div>
           </div>
         )}
 
@@ -314,7 +332,7 @@ export default function CopyLastWeekDialog({
             <Button
               className="bg-amber-600 hover:bg-amber-700 text-white"
               onClick={runWithOverride}
-              disabled={!caps.canManage || busy || !overrideReason.trim()}
+              disabled={!caps.canManage || busy || !isValidOverrideReason(overrideReason)}
             >
               {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Copy anyway (override unavailability)

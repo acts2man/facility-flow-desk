@@ -23,6 +23,7 @@ import { getPayRateVisibility } from '@/lib/payRateVisibility';
 // PR #485's time-faithful "Copy last week" and are reused verbatim here.
 import { laTimestamp, defaultShiftEnd, shiftTimestampDays, shiftDateDays } from '@/lib/schedulerV7Data';
 import { fetchAcknowledgedUnavailability, buildUnavailabilityIndex, findUnavailabilityConflict, unavailabilityOverrideNote } from '@/lib/unavailabilityConflicts';
+import { isUnavailabilityBlock, isOverrideDenied, isValidOverrideReason, MIN_REASON_LEN } from '@/lib/unavailabilityOverride';
 import { MAX_SLOTS } from '@/lib/schedulingConstants';
 // Partial day / handover arithmetic — pure, no Supabase, unit-tested separately.
 import {
@@ -43,6 +44,13 @@ const ASSIGNMENT_INSERT_COLS = [
   // shift over a caregiver's ACKNOWLEDGED unavailable day (warn-and-override). It's a real
   // column; the allowlist keeps every other stray field out.
   'note',
+  // Approved-unavailability override. Only these TWO of the five override
+  // columns are ever written from a client: block_schedule_for_unavailability()
+  // stamps unavailability_override_by / _at / _time_off_id itself, from auth.uid()
+  // and the notice it matched. Sending those from here would let a caller
+  // mis-attribute an override, so they are deliberately absent from every
+  // allowlist in this file.
+  'unavailability_override', 'unavailability_override_reason',
 ];
 const ASSIGNMENT_UPDATE_COLS = [
   'staff_id', 'source_name', 'lead_note',
@@ -56,6 +64,10 @@ const ASSIGNMENT_UPDATE_COLS = [
   // Per-shift trainee marker (boolean NOT NULL DEFAULT false). Visual/operational
   // only — never touches pay, rates, or coverage math.
   'is_trainee',
+  // Reassigning an existing cell to a caregiver who is on approved time off trips
+  // the same trigger an insert does (it fires on UPDATE OF staff_id), so the
+  // override pair has to be writable on this path too.
+  'unavailability_override', 'unavailability_override_reason',
 ];
 // Attendance ack fields. Caregivers write these from their emailed shift link;
 // the office writes the SAME fields from the Scheduling cell menu when a
@@ -81,6 +93,9 @@ const ASSIGNMENT_MOVE_COLS = [
   'facility_id', 'service_date', 'slot', 'shift_start', 'shift_end',
   // Moving a shift onto an acknowledged unavailable date records the override reason too.
   'note',
+  // A move rewrites service_date, which the trigger watches — dragging a shift
+  // onto an approved-time-off day is blocked exactly like creating one there.
+  'unavailability_override', 'unavailability_override_reason',
 ];
 // Split-shift columns (BUILD 1). These are NOT yet on schedule_assignment — the
 // PR reports the one-time additive migration and this UI degrades gracefully
@@ -330,12 +345,40 @@ export async function getPeriodAssignments(startISO, endISO) {
   return fetchAll(() =>
     supabase
       .from('schedule_assignment')
-      .select('id,facility_id,service_date,slot,staff_id,source_name,note,lead_note,status,shift_start,shift_end,break_1_start,break_1_end,break_2_start,break_2_end,break_3_start,break_3_end,breaks_manual,breaks_manual_reason,breaks_manual_by,breaks_manual_at,confirmed_at,confirmed_by,locked,is_trainee,exception_type,exception_reason,ack_status,ack_at,expected_arrival,absence_reason')
+      .select('id,facility_id,service_date,slot,staff_id,source_name,note,lead_note,status,shift_start,shift_end,break_1_start,break_1_end,break_2_start,break_2_end,break_3_start,break_3_end,breaks_manual,breaks_manual_reason,breaks_manual_by,breaks_manual_at,confirmed_at,confirmed_by,locked,is_trainee,exception_type,exception_reason,ack_status,ack_at,expected_arrival,absence_reason,unavailability_override,unavailability_override_reason,unavailability_override_by,unavailability_override_at,unavailability_override_time_off_id')
       .gte('service_date', startISO)
       .lte('service_date', endISO)
       .order('service_date', { ascending: true })
       .order('slot', { ascending: true })
   );
+}
+
+// ── Display names for CRM users (not caregivers) ────────────────────────────
+// unavailability_override_by is an auth user id, stamped by the trigger from
+// auth.uid(). It resolves against user_profile — the OFFICE staff table — not
+// `staff`, which holds caregivers. Used to name who overrode an approved notice
+// on the board chip and on the override report.
+//
+// Enhancement-only: on any error, or for an id with no profile row, the caller
+// simply omits the "by" clause. A uuid must never be shown to a user.
+export async function getUserDisplayNames(ids) {
+  const wanted = [...new Set((ids || []).filter(Boolean))];
+  if (!wanted.length) return {};
+  const { data, error } = await supabase
+    .from('user_profile')
+    .select('id,display_name,first_name,last_name,email')
+    .in('id', wanted);
+  if (error) {
+    console.error('[Scheduling] override-by name lookup failed:', error);
+    return {};
+  }
+  const out = {};
+  (data || []).forEach((u) => {
+    const full = [u.first_name, u.last_name].filter(Boolean).join(' ').trim();
+    const name = (u.display_name || '').trim() || full || u.email || null;
+    if (name) out[u.id] = name;
+  });
+  return out;
 }
 
 // ── Writes (all allowlisted) ────────────────────────────────────────────────
@@ -345,7 +388,10 @@ export async function getPeriodAssignments(startISO, endISO) {
 // unless the caller passes explicit times (a hand-set custom shift is honored).
 // The end is derived from the service_date via defaultShiftEnd — never start+12h
 // — and satisfies the NOT NULL + shift_end > shift_start constraints.
-export async function createAssignment({ facility_id, service_date, slot, staff_id, source_name, shift_start, shift_end, note }) {
+export async function createAssignment({
+  facility_id, service_date, slot, staff_id, source_name, shift_start, shift_end, note,
+  unavailability_override, unavailability_override_reason,
+}) {
   const payload = pick({
     facility_id,
     service_date,
@@ -357,6 +403,10 @@ export async function createAssignment({ facility_id, service_date, slot, staff_
     shift_start: shift_start || laTimestamp(service_date, 7),
     shift_end: shift_end || defaultShiftEnd(service_date),
     note: note?.trim() ? note.trim() : undefined,
+    // Sent only on an override retry; omitted entirely on a normal create so the
+    // column keeps its `false` default.
+    unavailability_override: unavailability_override ? true : undefined,
+    unavailability_override_reason: unavailability_override ? unavailability_override_reason : undefined,
   }, ASSIGNMENT_INSERT_COLS);
   const { data, error } = await supabase.from('schedule_assignment').insert(payload).select().single();
   if (error) throw error;
@@ -365,8 +415,13 @@ export async function createAssignment({ facility_id, service_date, slot, staff_
 
 // Reassign the staff on an EXISTING cell (keeps its slot). Pass staff_id=null
 // to clear the linkage; source_name carries the display fallback.
-export async function reassignCellStaff(id, { staff_id, source_name }) {
-  const payload = pick({ staff_id: staff_id || null, source_name: source_name ?? undefined }, ASSIGNMENT_UPDATE_COLS);
+export async function reassignCellStaff(id, { staff_id, source_name, unavailability_override, unavailability_override_reason }) {
+  const payload = pick({
+    staff_id: staff_id || null,
+    source_name: source_name ?? undefined,
+    unavailability_override: unavailability_override ? true : undefined,
+    unavailability_override_reason: unavailability_override ? unavailability_override_reason : undefined,
+  }, ASSIGNMENT_UPDATE_COLS);
   const { data, error } = await supabase.from('schedule_assignment').update(payload).eq('id', id).select().single();
   if (error) throw error;
   return data;
@@ -586,6 +641,12 @@ export async function clearCellBreaksManual(id) {
 // it writes everything and stamps "UNAVAILABLE OVERRIDE: <reason>" on the note of each
 // conflicting row (a warn-and-override, never a silent skip).
 export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartISO, targetEndISO, facilityIds = null, { overrideReason = null } = {}) {
+  // chk_unavailability_override_reason requires >= 10 trimmed characters. Fail
+  // here with a sentence a scheduler can act on rather than letting every
+  // conflicting insert come back as an opaque 23514 further down.
+  if (overrideReason != null && overrideReason.trim() && !isValidOverrideReason(overrideReason)) {
+    throw new Error(`The override reason must be at least ${MIN_REASON_LEN} characters.`);
+  }
   const scope = Array.isArray(facilityIds) && facilityIds.length ? new Set(facilityIds) : null;
   // Whole-day offset between the two windows' starts = the period length. Every
   // source row (date + times) is shifted forward by this, so the copy lands in
@@ -681,20 +742,43 @@ export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartIS
     return { needsOverride: true, conflicts, copied: 0, skipped: 0, found: srcRows.length };
   }
 
-  const note = overrideReason?.trim() ? unavailabilityOverrideNote(overrideReason) : null;
+  const reason = overrideReason?.trim() || null;
+  const note = reason ? unavailabilityOverrideNote(reason) : null;
   let copied = 0;
+  // Rows the DATABASE refused (trg_block_schedule_unavailability) rather than
+  // rows we chose to skip. They are counted apart from `skipped` because a
+  // silent "3 skipped" for a shift the DB actively rejected reads as "the cell
+  // was full", which is a different fact entirely. See the caller's summary.
+  let blocked = 0;
   for (const row of toInsert) {
     const hadConflict = !!row.__unavailBlock;
     delete row.__unavailBlock;
-    // Stamp the override marker only on the rows that actually conflict.
-    const finalRow = hadConflict && note ? pick({ ...row, note }, ASSIGNMENT_INSERT_COLS) : row;
+    // Stamp the override marker only on the rows that actually conflict. The
+    // note is the legacy human marker; unavailability_override + _reason are what
+    // the trigger reads and what the board and the override report render.
+    // _by / _at / _time_off_id are left for the trigger to stamp.
+    const finalRow = hadConflict && reason
+      ? pick({
+        ...row,
+        note,
+        unavailability_override: true,
+        unavailability_override_reason: reason,
+      }, ASSIGNMENT_INSERT_COLS)
+      : row;
     // UNIQUE(facility_id, service_date, slot) is the final backstop: a
     // duplicate/racing insert that trips it is counted skipped, never retried.
     const { error } = await supabase.from('schedule_assignment').insert(finalRow);
-    if (error) { skipped++; continue; }
+    if (error) {
+      // A notice approved between the conflict scan above and this insert lands
+      // here. Nothing to retry with — the caller reports it and the scheduler
+      // places that one shift from the board, where the override dialog lives.
+      if (isUnavailabilityBlock(error) || isOverrideDenied(error)) blocked++;
+      else skipped++;
+      continue;
+    }
     copied++;
   }
-  return { needsOverride: false, copied, skipped, found: srcRows.length, conflicts };
+  return { needsOverride: false, copied, skipped, blocked, found: srcRows.length, conflicts };
 }
 
 // ── Move an assignment cell → cell (BUILD 3) ────────────────────────────────
@@ -704,7 +788,10 @@ export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartIS
 // the target cell + a pre-computed free slot; UNIQUE(facility_id, service_date,
 // slot) is respected by the caller (free-slot lookup) and enforced by the DB —
 // a conflict throws (Postgres 23505) and is surfaced, never slot-hopped.
-export async function moveAssignment(row, { facility_id, service_date, slot, note }) {
+export async function moveAssignment(row, {
+  facility_id, service_date, slot, note,
+  unavailability_override, unavailability_override_reason,
+}) {
   const [Y1, M1, D1] = String(row.service_date).split('-').map(Number);
   const [Y2, M2, D2] = String(service_date).split('-').map(Number);
   const dayDelta = Math.round(
@@ -717,6 +804,8 @@ export async function moveAssignment(row, { facility_id, service_date, slot, not
   const payload = pick({
     facility_id, service_date, slot, shift_start, shift_end,
     note: note?.trim() ? note.trim() : undefined,
+    unavailability_override: unavailability_override ? true : undefined,
+    unavailability_override_reason: unavailability_override ? unavailability_override_reason : undefined,
   }, ASSIGNMENT_MOVE_COLS);
   const { data, error } = await supabase
     .from('schedule_assignment')

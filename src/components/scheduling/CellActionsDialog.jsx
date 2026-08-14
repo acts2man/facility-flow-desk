@@ -27,9 +27,13 @@ import {
   setTraineeForRemainingShifts,
 } from "@/lib/schedulingData";
 import { breakCollisions } from "@/lib/breakStagger";
-import { findUnavailabilityConflict, unavailabilityOverrideNote } from "@/lib/unavailabilityConflicts";
 import { evaluateShiftHours, siblingCoverage } from "@/lib/schedulingIssues";
 import { MAX_SLOTS } from "@/lib/schedulingConstants";
+
+// Returned by a writer that deliberately wrote nothing — today, one whose
+// approved-unavailability override the user declined. onWrite treats it as "no
+// change, already explained": no success toast, no refetch, no error.
+const SKIPPED = Symbol("write-skipped");
 
 // Postgres `time` comes back "HH:MM:SS"; <input type=time> wants "HH:MM".
 const toTimeInput = (v) => (v ? String(v).slice(0, 5) : "");
@@ -150,7 +154,7 @@ function nextFreeSlot(rows) {
   return 0;
 }
 
-function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, siblings = [], warned, onWrite, busy, onMarkSplit, onMarkHandover, home, day, periodEnd, onChanged }) {
+function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, siblings = [], warned, onWrite, busy, onMarkSplit, onMarkHandover, home, day, periodEnd, onChanged, withUnavailabilityOverride }) {
   // Removing a shift is destructive with no undo here, so the trash button arms
   // an inline confirmation (naming caregiver, home, and date) instead of
   // deleting on the first click.
@@ -486,7 +490,10 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, sib
         </div>
       )}
 
-      {/* Reassign */}
+      {/* Reassign. trg_block_schedule_unavailability fires on UPDATE OF staff_id,
+          so pointing an existing shift at someone who is on approved time off is
+          refused exactly like creating one — this path was previously the only
+          way onto the board that never asked. */}
       <div className="mb-2">
         <Label className="text-xs text-muted-foreground">Staff</Label>
         {editable ? (
@@ -495,7 +502,20 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, sib
             value={row.staff_id}
             onSelect={(s) =>
               onWrite(
-                () => reassignCellStaff(row.id, { staff_id: s?.id || null, source_name: s?.name || row.source_name }),
+                async () => {
+                  const run = (override) => reassignCellStaff(row.id, {
+                    staff_id: s?.id || null,
+                    source_name: s?.name || row.source_name,
+                    ...override,
+                  });
+                  // Unassigning (s == null) can never trip the guard — there is
+                  // nobody to be unavailable — so it goes straight through.
+                  if (!s || !withUnavailabilityOverride) return run({});
+                  const r = await withUnavailabilityOverride(s.id, s.name, row.service_date, run);
+                  // Backing out of the override is a decision, not a failure:
+                  // signal onWrite to stay quiet rather than toast a success.
+                  return r.ok ? r.data : SKIPPED;
+                },
                 s ? `Reassigned to ${s.name}` : "Unassigned",
               )
             }
@@ -660,8 +680,10 @@ export default function CellActionsDialog({
   userEmail,
   userId,
   warnedStaffIds,
-  unavailIndex,
-  requestUnavailabilityOverride,
+  // (staffId, staffName, serviceDateISO, run) => Promise<{ok, data}>. Supplied by
+  // the page, which owns the override dialog. Wraps any write that the
+  // approved-unavailability trigger can refuse.
+  withUnavailabilityOverride,
   onChanged,
   onMarkSplit,
   onMarkHandover,
@@ -673,7 +695,11 @@ export default function CellActionsDialog({
   const onWrite = async (fn, successMsg) => {
     setBusy(true);
     try {
-      await fn();
+      const result = await fn();
+      // A writer that returns SKIPPED chose not to write (the user backed out of
+      // an override) and has already explained itself. Nothing changed, so there
+      // is nothing to announce and nothing to refetch.
+      if (result === SKIPPED) return;
       if (successMsg) toast({ title: successMsg });
       if (onChanged) await onChanged();
     } catch (err) {
@@ -698,23 +724,23 @@ export default function CellActionsDialog({
   // same-day timesheet prompt (BUILD 5) when the shift starts inside 15 hours.
   const handleAdd = async (s) => {
     if (!s || !freeSlot) return;
-    // Unavailability guard: if this caregiver has this day marked unavailable,
-    // require a typed override reason before booking (warn-and-override).
-    let overrideNote;
-    const block = unavailIndex && requestUnavailabilityOverride ? findUnavailabilityConflict(unavailIndex, s.id, day.iso) : null;
-    if (block) {
-      const reason = await requestUnavailabilityOverride({ mode: "single", name: s.name, block });
-      if (!reason) return; // backed out of overriding
-      overrideNote = unavailabilityOverrideNote(reason);
-    }
     setBusy(true);
     try {
-      const created = await createAssignment({
-        facility_id: home.id, service_date: day.iso, slot: freeSlot, staff_id: s.id, source_name: s.name, note: overrideNote,
+      // The database decides whether this caregiver may be rostered on this day.
+      // withUnavailabilityOverride attempts the insert, and on a block opens the
+      // override dialog owned by the page and retries. When the page hasn't
+      // supplied it, the plain insert still runs and any block surfaces as a
+      // normal error — the guard is never silently skipped.
+      const run = (override) => createAssignment({
+        facility_id: home.id, service_date: day.iso, slot: freeSlot, staff_id: s.id, source_name: s.name, ...override,
       });
+      const created = withUnavailabilityOverride
+        ? (await withUnavailabilityOverride(s.id, s.name, day.iso, run)).data
+        : await run({});
+      if (!created) return; // blocked and not overridden — already explained
       toast({ title: `Assigned ${s.name} to slot ${freeSlot}` });
       if (onChanged) await onChanged();
-      if (onCreated && created) onCreated(created);
+      if (onCreated) onCreated(created);
     } catch (err) {
       console.error("[Scheduling] assign failed:", err);
       toast({ variant: "destructive", title: "Save failed", description: err?.message || err?.details || String(err) });
@@ -772,6 +798,7 @@ export default function CellActionsDialog({
               day={day}
               periodEnd={periodEnd}
               onChanged={onChanged}
+              withUnavailabilityOverride={withUnavailabilityOverride}
             />
           ))}
 

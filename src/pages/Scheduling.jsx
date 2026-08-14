@@ -21,15 +21,18 @@ import AvailableStaffPanel from "@/components/scheduling/AvailableStaffPanel";
 import SplitShiftDialog from "@/components/scheduling/SplitShiftDialog";
 import PartialDayHandoverDialog from "@/components/scheduling/PartialDayHandoverDialog";
 import SameDayTimesheetPrompt from "@/components/scheduling/SameDayTimesheetPrompt";
-import UnavailabilityOverrideDialog from "@/components/scheduling/UnavailabilityOverrideDialog";
+import UnavailabilityBlockDialog from "@/components/scheduling/UnavailabilityBlockDialog";
 import RemoveShiftConfirmDialog from "@/components/scheduling/RemoveShiftConfirmDialog";
 import {
   fetchAcknowledgedUnavailability,
-  buildUnavailabilityIndex,
   buildUnavailableDayKeySet,
-  findUnavailabilityConflict,
-  unavailabilityOverrideNote,
 } from "@/lib/unavailabilityConflicts";
+import {
+  attemptWithOverride,
+  canOverrideUnavailability,
+  fetchBlockingNotice,
+  NO_PERMISSION_MESSAGE,
+} from "@/lib/unavailabilityOverride";
 import { exportCSV } from "@/lib/reportExporters";
 import { computeDoublePayWarnings } from "@/lib/schedulingValidation";
 import { detectIssues, ISSUE_TYPES } from "@/lib/schedulingIssues";
@@ -46,6 +49,7 @@ import {
   getPeriodSplitMeta,
   getPeriodTimesheetLinks,
   getPeriodTimecardKeys,
+  getUserDisplayNames,
 } from "@/lib/schedulingData";
 
 // The board is scoped to the selected pay period (period_start → period_end, 14
@@ -128,8 +132,16 @@ function buildDays(startISO, endISO) {
 export default function Scheduling() {
   const qc = useQueryClient();
   const { toast } = useToast();
-  const { user, functionalRole } = useAuth();
+  const { user, functionalRole, additionalRoles } = useAuth();
   const caps = useMemo(() => schedulingCaps({ functionalRole, user }), [functionalRole, user]);
+  // Mirrors public.can_override_unavailability(). Used ONLY to decide whether to
+  // offer the override at all — the database is what actually enforces it. Note
+  // this is a DIFFERENT gate from caps.canManage: a Home Admin runs the board
+  // day to day but may not override an approved notice.
+  const canOverrideUnavail = useMemo(
+    () => canOverrideUnavailability({ functionalRole, additionalRoles, user }),
+    [functionalRole, additionalRoles, user],
+  );
 
   // View horizon (BUILD 8): 'day' (one date, every home — the single-day fix
   // view), 'period' (the 14-day pay period, default), or 'month'.
@@ -238,9 +250,26 @@ export default function Scheduling() {
       : a));
   }, [assignmentsQ.data, splitMetaQ.data]);
 
+  // Who overrode an approved notice, for the OVERRIDE badge's tooltip. Keyed off
+  // the ids actually present in the window, so a board with no overrides makes
+  // no query at all. Enhancement-only — the badge renders either way.
+  const overriderIds = useMemo(() => {
+    const ids = new Set();
+    (assignmentsQ.data || []).forEach((a) => {
+      if (a.unavailability_override && a.unavailability_override_by) ids.add(a.unavailability_override_by);
+    });
+    return [...ids].sort();
+  }, [assignmentsQ.data]);
+  const overriderNamesQ = useQuery({
+    queryKey: ["sched-overriders", overriderIds],
+    queryFn: () => getUserDisplayNames(overriderIds),
+    enabled: overriderIds.length > 0,
+    staleTime: 5 * 60 * 1000,
+  });
+
   // Acknowledged unavailability overlapping the visible window — drives the
-  // calendar marker AND the warn-and-override guard on every
-  // create/move/paste/copy.
+  // calendar marker on the grid. NOT a guard: the database trigger decides what
+  // may be scheduled (see the block-and-override plumbing below).
   const unavailabilityQ = useQuery({
     queryKey: ["sched-acknowledged-unavailability", rangeStart, rangeEnd],
     queryFn: () => fetchAcknowledgedUnavailability(rangeStart, rangeEnd),
@@ -251,17 +280,21 @@ export default function Scheduling() {
   const days = useMemo(() => buildDays(rangeStart, rangeEnd), [rangeStart, rangeEnd]);
 
   const unavailRows = unavailabilityQ.data || [];
-  const unavailIndex = useMemo(() => buildUnavailabilityIndex(unavailRows), [unavailRows]);
+  // Still used for the calendar marker on the grid ("UNAVAIL" chip badge). It is
+  // NO LONGER a guard: the database trigger decides what may be scheduled, so a
+  // stale or partially-loaded window can never let a shift through by accident.
   const unavailDayKeys = useMemo(() => buildUnavailableDayKeySet(unavailRows, days), [unavailRows, days]);
 
-  // ── Warn-and-override plumbing ──────────────────────────────────────────────
-  // A promise-based confirmation: guards await requestUnavailabilityOverride(...) which
-  // opens UnavailabilityOverrideDialog and resolves with the typed reason (or null on
-  // cancel). One dialog instance serves single (drag/click) and bulk (paste)
-  // conflicts.
+  // ── Block-and-override plumbing ─────────────────────────────────────────────
+  // The write is ATTEMPTED first. If trg_block_schedule_unavailability refuses it
+  // (23514, "… is unavailable …"), we re-read the covering notice, open
+  // UnavailabilityBlockDialog with the real facts, and — if the scheduler types a
+  // reason and confirms — retry the SAME write with the override columns set.
+  // A promise bridges the async write to the modal: requestOverride resolves with
+  // the typed reason, or null when the user backs out.
   const [overrideRequest, setOverrideRequest] = useState(null);
   const overrideResolverRef = useRef(null);
-  const requestUnavailabilityOverride = (request) => new Promise((resolve) => {
+  const openOverrideDialog = (request) => new Promise((resolve) => {
     overrideResolverRef.current = resolve;
     setOverrideRequest(request);
   });
@@ -271,16 +304,25 @@ export default function Scheduling() {
     setOverrideRequest(null);
     if (r) r(value);
   };
-  // Guard a single (staff, date) placement. Returns { proceed, note }: note
-  // carries the "UNAVAILABLE OVERRIDE: …" marker when the scheduler chooses to override.
-  const guardSingleUnavailability = async (staffId, staffName, serviceDateISO) => {
-    if (!staffId) return { proceed: true, note: null };
-    const block = findUnavailabilityConflict(unavailIndex, staffId, serviceDateISO);
-    if (!block) return { proceed: true, note: null };
-    const reason = await requestUnavailabilityOverride({ mode: "single", name: staffName, block });
-    if (!reason) return { proceed: false, note: null };
-    return { proceed: true, note: unavailabilityOverrideNote(reason) };
+  const toastNoPermission = () => toast({
+    variant: "destructive",
+    title: "Can’t schedule over approved time off",
+    description: NO_PERMISSION_MESSAGE,
+  });
+  // Build the (err) => Promise<reason|null> callback attemptWithOverride wants.
+  // The notice is re-read from time_off at this point rather than taken from the
+  // loaded window, so the dialog states the notice the TRIGGER matched.
+  const requestOverrideFor = (staffId, staffName, serviceDateISO) => async () => {
+    const notice = await fetchBlockingNotice(staffId, serviceDateISO);
+    return openOverrideDialog({ name: staffName, serviceDate: serviceDateISO, notice });
   };
+  // One call site for "do this write, and offer the override if the DB says no".
+  const withOverride = (staffId, staffName, serviceDateISO, run) => attemptWithOverride({
+    run,
+    canOverride: canOverrideUnavail,
+    requestOverride: requestOverrideFor(staffId, staffName, serviceDateISO),
+    onDenied: toastNoPermission,
+  });
 
   const { staffById = {}, homes = [], facById = {}, llcOptions = [] } = bootstrapQ.data || {};
   // The LLC's own name for the caregiver document. Before the bootstrap resolves
@@ -567,12 +609,13 @@ export default function Scheduling() {
           toast({ variant: "destructive", title: "Cell is full", description: `All ${MAX_SLOTS} slots are filled — free one first.` });
           return;
         }
-        const g = await guardSingleUnavailability(staff.id, staff.name, day.iso);
-        if (!g.proceed) return; // scheduler backed out of overriding an acknowledged unavailable day
-        const created = await createAssignment({ facility_id: home.id, service_date: day.iso, slot, staff_id: staff.id, source_name: staff.name, note: g.note });
+        const r = await withOverride(staff.id, staff.name, day.iso, (override) => createAssignment({
+          facility_id: home.id, service_date: day.iso, slot, staff_id: staff.id, source_name: staff.name, ...override,
+        }));
+        if (!r.ok) return; // blocked and not overridden — the user has been told why
         toast({ title: `Assigned ${staff.name}` });
         await refreshAssignments();
-        maybePromptTimesheet(created, home, day);
+        maybePromptTimesheet(r.data, home, day);
         return;
       } else if (payload.type === "move") {
         const row = assignmentsById[payload.id];
@@ -584,9 +627,10 @@ export default function Scheduling() {
           return;
         }
         const moveName = row.staff_id ? (staffById[row.staff_id]?.name || row.source_name || "Caregiver") : null;
-        const g = await guardSingleUnavailability(row.staff_id, moveName, day.iso);
-        if (!g.proceed) return; // scheduler backed out of overriding an acknowledged unavailable day
-        await moveAssignment(row, { facility_id: home.id, service_date: day.iso, slot, note: g.note });
+        const r = await withOverride(row.staff_id, moveName, day.iso, (override) => moveAssignment(row, {
+          facility_id: home.id, service_date: day.iso, slot, ...override,
+        }));
+        if (!r.ok) return; // blocked and not overridden — the user has been told why
         toast({ title: "Assignment moved" });
       } else {
         return;
@@ -673,37 +717,26 @@ export default function Scheduling() {
 
   const pasteInto = async (home, day) => {
     if (!clipboard?.rows?.length) return;
-    // Bulk unavailability guard: surface every caregiver in the paste set who is on
-    // an acknowledged unavailable day THAT day BEFORE committing, and collect one override
-    // reason for all of them (never a silent skip).
-    const dateLabel = day.label ? `${day.dow} ${day.label}` : day.iso;
-    const conflictStaffIds = new Set();
-    const conflicts = [];
-    clipboard.rows.forEach((src) => {
-      if (!src.staff_id || conflictStaffIds.has(src.staff_id)) return;
-      const block = findUnavailabilityConflict(unavailIndex, src.staff_id, day.iso);
-      if (block) {
-        conflictStaffIds.add(src.staff_id);
-        conflicts.push({ name: staffById[src.staff_id]?.name || src.source_name || "Caregiver", dateLabel, reason: block.reason });
-      }
-    });
-    let overrideNote = null;
-    if (conflicts.length) {
-      const reason = await requestUnavailabilityOverride({ mode: "bulk", conflicts });
-      if (!reason) return; // scheduler cancelled the whole paste
-      overrideNote = unavailabilityOverrideNote(reason);
-    }
-
+    // Each pasted caregiver is attempted on its own and, if the trigger blocks
+    // it, gets its OWN override decision. A paste targets one cell, so this is at
+    // most MAX_SLOTS prompts — and a single reason covering several different
+    // caregivers' approved notices is not a decision anybody should be making in
+    // one keystroke anyway.
     const used = new Set((cellIndex[`${home.id}|${day.iso}`] || []).map((r) => r.slot));
     let created = 0;
     let skipped = 0;
+    let blocked = 0;
     for (const src of clipboard.rows) {
       let slot = 0;
       for (let s = 1; s <= MAX_SLOTS; s++) if (!used.has(s)) { slot = s; break; }
       if (!slot) { skipped++; continue; }
-      const isConflict = src.staff_id && conflictStaffIds.has(src.staff_id);
+      const name = src.staff_id ? (staffById[src.staff_id]?.name || src.source_name || "Caregiver") : null;
       try {
-        await createAssignment({ facility_id: home.id, service_date: day.iso, slot, staff_id: src.staff_id || null, source_name: src.source_name || null, note: isConflict ? overrideNote : undefined });
+        const r = await withOverride(src.staff_id, name, day.iso, (override) => createAssignment({
+          facility_id: home.id, service_date: day.iso, slot,
+          staff_id: src.staff_id || null, source_name: src.source_name || null, ...override,
+        }));
+        if (!r.ok) { blocked++; continue; }
         used.add(slot);
         created++;
       } catch {
@@ -711,7 +744,11 @@ export default function Scheduling() {
       }
     }
     if (created) await refreshAssignments();
-    toast({ title: `Pasted ${created} assignment${created === 1 ? "" : "s"}${skipped ? `, ${skipped} skipped` : ""}` });
+    const tail = [
+      skipped ? `${skipped} skipped` : null,
+      blocked ? `${blocked} left off (approved time off)` : null,
+    ].filter(Boolean).join(", ");
+    toast({ title: `Pasted ${created} assignment${created === 1 ? "" : "s"}${tail ? `, ${tail}` : ""}` });
   };
 
   const onGridKeyDown = async (e) => {
@@ -1045,6 +1082,7 @@ export default function Scheduling() {
               conflictCellKeys={conflictCells}
               noTimesheetIds={noTimesheetIds}
               unavailStaffDates={unavailDayKeys}
+              overriderNames={overriderNamesQ.data}
               onCellClick={(home, day) => setSelectedCell({ home, day })}
               onChipClick={onChipClick}
               onChipRemove={requestRemove}
@@ -1091,8 +1129,7 @@ export default function Scheduling() {
         userEmail={user?.email}
         userId={user?.id}
         warnedStaffIds={selectedCell ? warnByDate[selectedCell.day.iso] : undefined}
-        unavailIndex={unavailIndex}
-        requestUnavailabilityOverride={requestUnavailabilityOverride}
+        withUnavailabilityOverride={withOverride}
         onChanged={refreshAssignments}
         onMarkSplit={openSplitForRow}
         onMarkHandover={openHandoverForRow}
@@ -1154,8 +1191,9 @@ export default function Scheduling() {
         onDone={refreshAssignments}
       />
 
-      {/* Unavailability warn-and-override (single + bulk) */}
-      <UnavailabilityOverrideDialog
+      {/* Approved-unavailability block → override. Opened only AFTER the database
+          has refused a write, and only for users who may actually override. */}
+      <UnavailabilityBlockDialog
         request={overrideRequest}
         onConfirm={(reason) => resolveOverride(reason)}
         onCancel={() => resolveOverride(null)}
