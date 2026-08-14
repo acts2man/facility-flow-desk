@@ -58,13 +58,19 @@ const money = (cents) =>
 
 // ── Small presentational pieces (no UI kit — see the isolation note above) ───
 
-function Shell({ children }) {
+// The header names the BILLER, and the biller is the invoice's LLC — not one
+// fixed org. Each LLC bills under its own name and its own Stripe account, so a
+// hardcoded name here would tell a Legacy Lane family they were paying someone
+// else. biller_name comes from the quote; when there is no quote yet (loading,
+// or a dead link) we say something neutral rather than naming any entity.
+function Shell({ billerName, children }) {
+  const heading = String(billerName || '').trim() || 'Invoice payment';
   return (
     <div className="min-h-screen bg-slate-50 py-8 px-4">
       <div className="mx-auto w-full max-w-lg">
         <div className="rounded-2xl bg-white shadow-sm ring-1 ring-slate-200 overflow-hidden">
           <div className="bg-[#2D6C4D] px-6 py-5">
-            <h1 className="text-white text-lg font-semibold">Sacramento Senior Care</h1>
+            <h1 className="text-white text-lg font-semibold">{heading}</h1>
             <p className="text-white/80 text-sm">Secure invoice payment</p>
           </div>
           <div className="px-6 py-6">{children}</div>
@@ -514,11 +520,11 @@ export default function PayPage() {
   if (!quote) return <Shell><Spinner label="Loading your invoice…" /></Shell>;
 
   if (receipt) {
-    return <Shell><SuccessPanel token={token} quote={quote} receipt={receipt} /></Shell>;
+    return <Shell billerName={quote.biller_name}><SuccessPanel token={token} quote={quote} receipt={receipt} /></Shell>;
   }
 
   return (
-    <Shell>
+    <Shell billerName={quote.biller_name}>
       <Elements
         stripe={stripePromiseRef.current}
         options={{
