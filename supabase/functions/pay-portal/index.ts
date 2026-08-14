@@ -162,6 +162,12 @@ interface PayContext {
   stripeKey: string;
   publishableKey: string;
   facilityName: string;
+  /**
+   * Who the family is actually paying — the BILLING LLC, resolved from the
+   * invoice's llc_id. Trading name first, entity name otherwise. No "#NN"
+   * stripping here: that rule is for facility names, not LLC names.
+   */
+  billerName: string;
   residentName: string;
   balanceCents: number;
 }
@@ -250,6 +256,7 @@ async function loadContext(
       // source-of-truth map), and the "#NN " prefix is stripped for this
       // external-facing surface.
       facilityName: cleanFacilityName(facility?.name ?? facility?.display_name),
+      billerName: String(llc.dba_name ?? "").trim() || String(llc.name ?? "").trim(),
       residentName: residentLabel(resident?.first_name, resident?.last_name),
       balanceCents,
     },
@@ -432,6 +439,10 @@ Deno.serve(async (req) => {
       ok: true,
       invoice_number: ctx.invoice.number ?? "",
       facility_clean_name: ctx.facilityName,
+      // The header on the hosted page names the LLC that is actually billing —
+      // each LLC is its own biller and its own Stripe account, so a single
+      // hardcoded org name would misattribute the charge on every other LLC.
+      biller_name: ctx.billerName,
       resident_initial_lastname: ctx.residentName,
       care_amount_cents: ctx.balanceCents,   // default: pay it all
       balance_cents: ctx.balanceCents,
