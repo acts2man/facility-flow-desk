@@ -11,6 +11,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import ScheduleOverridesReport from "@/components/scheduling/ScheduleOverridesReport";
 import { getPayPeriod, getSchedulingBootstrap } from "@/lib/schedulingData";
 import {
   getAttendanceExceptions,
@@ -86,6 +88,11 @@ const staffKeyOf = (ex) => ex.staff_id || `name:${ex.source_name || "unassigned"
 // canViewPayRates — do not re-gate the whole page.
 
 export default function AttendanceExceptions() {
+  // Two reports on one screen. Schedule Overrides lives here rather than on a new
+  // top-level page because it answers the same question this one does — what
+  // happened to the roster that was not the plan — and because the office
+  // already comes here for that. Its filters and data are entirely its own.
+  const [tab, setTab] = useState("exceptions");
   const [range, setRange] = useState({ start: "", end: "" });
   const [llcFilter, setLlcFilter] = useState("all");
   const [homeFilter, setHomeFilter] = useState("all");
@@ -252,12 +259,32 @@ export default function AttendanceExceptions() {
         title="Attendance Exceptions"
         description="Caregiver pre-shift responses and no-shows. All times Pacific."
       >
-        <Button variant="outline" className="gap-2" onClick={onExport} disabled={!filtered.length}>
-          <Download className="h-4 w-4" />
-          Export CSV
-        </Button>
+        {/* Scoped to the Exceptions tab: the Overrides tab exports its own,
+            differently-shaped rows from its own card header. */}
+        {tab === "exceptions" && (
+          <Button variant="outline" className="gap-2" onClick={onExport} disabled={!filtered.length}>
+            <Download className="h-4 w-4" />
+            Export CSV
+          </Button>
+        )}
       </PageHeader>
 
+      <Tabs value={tab} onValueChange={setTab}>
+        <TabsList className="mb-4">
+          <TabsTrigger value="exceptions">Attendance Exceptions</TabsTrigger>
+          <TabsTrigger value="overrides">Schedule Overrides</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overrides">
+          <ScheduleOverridesReport
+            staffById={staffById}
+            facById={facById}
+            homes={homes}
+            llcOptions={llcOptions}
+          />
+        </TabsContent>
+
+        <TabsContent value="exceptions">
       {/* How each category is evidenced — the distinction this page turns on. */}
       <div className="mb-4 flex items-start gap-2 rounded-md border border-blue-200 bg-blue-50 p-3 text-xs text-blue-800">
         <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -493,6 +520,8 @@ export default function AttendanceExceptions() {
           )}
         </div>
       )}
+        </TabsContent>
+      </Tabs>
     </>
   );
 }
