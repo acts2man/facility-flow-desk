@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { mcInvoiceFilter, liveMcInvoices, sumMc, mcByMonth, mcByResidentMonth, matchedMargin } from "@/lib/bedLeaseMastercare";
 import { ledgerToCsv, ledgerFilename, ledgerPrintHtml } from "@/lib/bedLeaseLedger";
+import { DEPARTED_RESIDENT_STATUSES, departedResidentsStillOwed } from "@/lib/bedLeaseDepartedResidents";
 import RecordPayoutModal from "@/components/bedlease/RecordPayoutModal";
 import WrapResidentModal from "@/components/bedlease/WrapResidentModal";
 import PlacementModal from "@/components/bedlease/PlacementModal";
@@ -31,9 +32,10 @@ const STATUS_COLORS = {
 
 const titleCase = (s) => (s ? s.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase()) : "");
 
-// Resident statuses that mean "no longer a current resident" — excluded from the
-// home's Residents list.
-const EXCLUDED_RESIDENT_STATUSES = ["discharged", "deceased", "voluntary_left", "evicted", "archived"];
+// DEPARTED_RESIDENT_STATUSES ("no longer a current resident") is excluded from
+// the home's ACTIVE Residents list — but never from the page: anyone still
+// carrying an unpaid payout obligation resurfaces under "Discharged — still
+// owed" (see departedResidentRows below).
 
 // USD formatter for payout amounts (negatives render with a leading minus).
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
@@ -114,9 +116,10 @@ export default function BedLeaseDetail() {
     queryFn: () => base44.entities.Resident.filter({ assigned_facility_id: residentFacilityId }),
     enabled: !!residentFacilityId,
   });
-  // Current residents only — discharged/deceased/etc. are not shown.
+  // Current residents only — discharged/deceased/etc. move to the
+  // "Discharged — still owed" subsection when they have unpaid obligations.
   const residents = useMemo(
-    () => residentsRaw.filter(r => !EXCLUDED_RESIDENT_STATUSES.includes(r.status)),
+    () => residentsRaw.filter(r => !DEPARTED_RESIDENT_STATUSES.includes(r.status)),
     [residentsRaw],
   );
   const residentIds = useMemo(() => residents.map(r => r.id), [residents]);
@@ -267,8 +270,6 @@ export default function BedLeaseDetail() {
       paid: summarize(byStatus.paid),
     };
   }, [obligations]);
-  const residentNameFor = (rid) =>
-    residentsById[rid] || (rid ? `Resident ${String(rid).slice(0, 8)}` : "—");
   const [paidOpen, setPaidOpen] = useState(false);
 
   // Real bed-lease MasterCare invoices for THIS home (read-only): the LLC-0013 +
@@ -330,6 +331,38 @@ export default function BedLeaseDetail() {
   const residentDisplayName = useCallback(
     (rid) => ledgerResidentsById[rid] || residentsById[rid] || (rid ? `Resident ${String(rid).slice(0, 8)}` : "—"),
     [ledgerResidentsById, residentsById],
+  );
+
+  // ── Discharged / unplaced residents we still owe this home for ────────────
+  // A resident who moved out still earns the home the months they occupied the
+  // bed. They fall out of the active Residents list two ways: their status is
+  // discharged/deceased/etc., or their assigned_facility_id now points somewhere
+  // else. Either way the obligation rows are still unpaid and still real money,
+  // so they get their own subsection instead of silently disappearing.
+  const departedResidentRows = useMemo(() => {
+    // Full rows for every resident this home has an obligation against —
+    // residentsRaw covers the still-assigned-but-discharged case, ledgerResidents
+    // the moved-out case.
+    const byId = new Map();
+    for (const r of residentsRaw) byId.set(r.id, r);
+    for (const r of ledgerResidents) if (!byId.has(r.id)) byId.set(r.id, r);
+    return departedResidentsStillOwed({
+      obligations,
+      currentResidentIds: residentIds,
+      residentsById: byId,
+      monthIndexOf: (o) => monthIndex(o.service_month),
+      nameFor: residentDisplayName,
+    });
+  }, [obligations, residentsRaw, ledgerResidents, residentIds, residentDisplayName]);
+
+  // Ids the Record Payout dropdown should tag as departed.
+  const departedResidentIds = useMemo(
+    () => departedResidentRows.map(r => r.id),
+    [departedResidentRows],
+  );
+  const departedTotal = useMemo(
+    () => departedResidentRows.reduce((s, r) => s + r.total, 0),
+    [departedResidentRows],
   );
 
   const [recordOpen, setRecordOpen] = useState(false);
@@ -561,7 +594,8 @@ export default function BedLeaseDetail() {
             </div>
           ) : residents.length === 0 ? (
             <p className="text-sm text-muted-foreground">No current residents placed at this home.</p>
-          ) : (
+          ) : null}
+          {!loadingResidents && residents.length > 0 && (
             <div className="divide-y">
               {residents.map(r => {
                 const p = primaryByResident[r.id];
@@ -635,6 +669,53 @@ export default function BedLeaseDetail() {
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {/* Discharged / unplaced residents this home is still owed for. Kept
+              visually separate from the active roster, but never hidden — the
+              money is real until the obligation is paid. */}
+          {!loadingResidents && departedResidentRows.length > 0 && (
+            <div className="mt-5 pt-4 border-t">
+              <div className="flex items-center justify-between gap-3 mb-2">
+                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+                  Discharged — still owed ({departedResidentRows.length})
+                </p>
+                <span className="text-sm font-semibold text-amber-700">{usd.format(departedTotal)}</span>
+              </div>
+              <div className="divide-y">
+                {departedResidentRows.map(r => (
+                  <div key={r.id} className="flex items-start justify-between gap-4 py-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <Link to={`/residents/${r.id}`} className="text-sm font-medium text-primary hover:underline">
+                          {r.name}
+                        </Link>
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-gray-200 text-gray-700">
+                          {r.label}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+                        {r.months.map(m => (
+                          <span key={m.id} className="text-xs text-muted-foreground">
+                            {formatMonth(m.monthIdx)} · <span className="font-medium text-foreground">{usd.format(m.amount)}</span>
+                            {m.status === "pending_mc" && <span className="ml-1 text-muted-foreground/70">(pending MC)</span>}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-4 shrink-0">
+                      <span className="text-sm font-medium">{usd.format(r.total)}</span>
+                      <Link
+                        to={`/residents/${r.id}`}
+                        className="text-xs text-primary hover:underline flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <Receipt className="w-3.5 h-3.5" /> View billing profile
+                      </Link>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </CardContent>
@@ -719,7 +800,7 @@ export default function BedLeaseDetail() {
                 <div className="divide-y divide-amber-200/60 mt-2">
                   {obligationGroups.payable.rows.map(o => (
                     <div key={o.id} className="flex items-center justify-between gap-3 py-1.5 text-sm">
-                      <span className="min-w-0 truncate">{residentNameFor(o.resident_id)}</span>
+                      <span className="min-w-0 truncate">{residentDisplayName(o.resident_id)}</span>
                       <span className="text-xs text-muted-foreground shrink-0">{formatMonth(monthIndex(o.service_month))}</span>
                       <span className="font-medium shrink-0">{usd.format(Number(o.amount_owed) || 0)}</span>
                     </div>
@@ -738,7 +819,7 @@ export default function BedLeaseDetail() {
                 <div className="divide-y mt-2">
                   {obligationGroups.pending_mc.rows.map(o => (
                     <div key={o.id} className="flex items-center justify-between gap-3 py-1.5 text-sm">
-                      <span className="min-w-0 truncate">{residentNameFor(o.resident_id)}</span>
+                      <span className="min-w-0 truncate">{residentDisplayName(o.resident_id)}</span>
                       <span className="text-xs text-muted-foreground shrink-0">{formatMonth(monthIndex(o.service_month))}</span>
                       <span className="font-medium shrink-0">{usd.format(Number(o.amount_owed) || 0)}</span>
                     </div>
@@ -763,7 +844,7 @@ export default function BedLeaseDetail() {
                 <div className="divide-y divide-emerald-200/60 mt-2">
                   {obligationGroups.paid.rows.map(o => (
                     <div key={o.id} className="flex items-center justify-between gap-3 py-1.5 text-sm">
-                      <span className="min-w-0 truncate">{residentNameFor(o.resident_id)}</span>
+                      <span className="min-w-0 truncate">{residentDisplayName(o.resident_id)}</span>
                       <span className="text-xs text-muted-foreground shrink-0">{formatMonth(monthIndex(o.service_month))}</span>
                       <span className="font-medium shrink-0">{usd.format(Number(o.amount_owed) || 0)}</span>
                     </div>
@@ -889,6 +970,7 @@ export default function BedLeaseDetail() {
           homeName={cleanHomeName}
           obligations={obligations}
           residentNameFor={residentDisplayName}
+          departedResidentIds={departedResidentIds}
           onClose={() => setRecordOpen(false)}
         />
       )}

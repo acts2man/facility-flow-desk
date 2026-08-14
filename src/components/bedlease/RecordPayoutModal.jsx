@@ -42,6 +42,7 @@ export default function RecordPayoutModal({
   homeName,
   obligations,
   residentNameFor,
+  departedResidentIds = [],
   initialResidentId = "",
   initialSelectedIds = [],
   onRecorded,
@@ -62,7 +63,13 @@ export default function RecordPayoutModal({
   const currentMonthIdx = new Date().getFullYear() * 12 + new Date().getMonth();
 
   // Residents with at least one unpaid obligation at this home, named (covers
-  // moved-out residents via the passed resolver), sorted by name.
+  // moved-out residents via the passed resolver), sorted by name. Discharged and
+  // unplaced residents stay in the list — we still owe the home for the months
+  // they occupied the bed — and are tagged so staff know who they're paying for.
+  const departedIds = useMemo(
+    () => new Set(departedResidentIds || []),
+    [departedResidentIds],
+  );
   const residentOptions = useMemo(() => {
     const byId = new Map();
     for (const o of obligations || []) {
@@ -72,9 +79,9 @@ export default function RecordPayoutModal({
       byId.set(o.resident_id, cur);
     }
     return [...byId.values()]
-      .map(r => ({ ...r, name: residentNameFor(r.id) }))
+      .map(r => ({ ...r, name: residentNameFor(r.id), departed: departedIds.has(r.id) }))
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [obligations, residentNameFor]);
+  }, [obligations, residentNameFor, departedIds]);
 
   // Unpaid months for the selected resident, oldest first.
   const monthOptions = useMemo(() => {
@@ -179,7 +186,14 @@ export default function RecordPayoutModal({
                 <SelectContent>
                   {residentOptions.map(r => (
                     <SelectItem key={r.id} value={r.id}>
-                      {r.name} ({r.count} unpaid)
+                      <span className="flex items-center gap-1.5">
+                        <span>{r.name} ({r.count} unpaid)</span>
+                        {r.departed && (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-gray-200 text-gray-700">
+                            Discharged
+                          </span>
+                        )}
+                      </span>
                     </SelectItem>
                   ))}
                 </SelectContent>

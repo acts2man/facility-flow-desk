@@ -7,6 +7,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import PageHeader from "@/components/PageHeader";
 import { mcInvoiceFilter, liveMcInvoices, sumMc, matchedMargin, readyToPay } from "@/lib/bedLeaseMastercare";
+import { isDepartedStatus } from "@/lib/bedLeaseDepartedResidents";
 import RecordPayoutModal from "@/components/bedlease/RecordPayoutModal";
 import PayoutsDuePanel from "@/components/bedlease/PayoutsDuePanel";
 
@@ -171,6 +172,22 @@ export default function BedLeasePayoutDashboard() {
     (rid) => residentNameById[rid] || (rid ? `Resident ${String(rid).slice(0, 8)}` : "—"),
     [residentNameById],
   );
+  const residentRowById = useMemo(() => {
+    const m = new Map();
+    for (const r of obligationResidents) m.set(r.id, r);
+    return m;
+  }, [obligationResidents]);
+  // Residents no longer at a given home — discharged/deceased, or reassigned
+  // elsewhere. They keep their unpaid obligations (and their place in the Record
+  // Payout dropdown); the tag just tells staff who they're paying out for.
+  const departedResidentIdsAt = useCallback(
+    (facilityId, residentIds) => residentIds.filter(rid => {
+      const r = residentRowById.get(rid);
+      if (!r) return false;
+      return isDepartedStatus(r.status) || (!!facilityId && r.assigned_facility_id !== facilityId);
+    }),
+    [residentRowById],
+  );
 
   const [expandedHomes, setExpandedHomes] = useState({});
   const toggleHome = (fid) => setExpandedHomes(prev => ({ ...prev, [fid]: !prev[fid] }));
@@ -180,10 +197,17 @@ export default function BedLeasePayoutDashboard() {
   const openRecordPayout = (home) => {
     const residentIds = [...new Set(home.residentMonths.map(rm => rm.resident_id))];
     const single = residentIds.length === 1;
+    const homeObligations = obligations.filter(o => o.facility_id === home.facility_id);
     setPayoutCtx({
       facilityId: home.facility_id,
       homeName: home.home,
-      obligations: obligations.filter(o => o.facility_id === home.facility_id),
+      obligations: homeObligations,
+      // Tag every unpaid-obligation resident at this home who has left, not just
+      // the ones in the Ready-to-Pay rows that opened the modal.
+      departedResidentIds: departedResidentIdsAt(
+        home.facility_id,
+        [...new Set(homeObligations.filter(o => o.status !== "paid").map(o => o.resident_id).filter(Boolean))],
+      ),
       initialResidentId: single ? residentIds[0] : "",
       initialSelectedIds: single ? home.residentMonths.map(rm => rm.obligation_id) : [],
     });
@@ -433,6 +457,7 @@ export default function BedLeasePayoutDashboard() {
           homeName={payoutCtx.homeName}
           obligations={payoutCtx.obligations}
           residentNameFor={residentNameFor}
+          departedResidentIds={payoutCtx.departedResidentIds}
           initialResidentId={payoutCtx.initialResidentId}
           initialSelectedIds={payoutCtx.initialSelectedIds}
           onClose={() => setPayoutCtx(null)}
