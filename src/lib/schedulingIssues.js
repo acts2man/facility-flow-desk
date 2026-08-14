@@ -89,30 +89,41 @@ export const SEVERITY = {
 // used by the Needs-attention panel.
 export const ISSUE_TYPES = {
   double_booked: { type: 'double_booked', severity: 'blocking', label: 'Double-booked', order: 0 },
-  inactive_scheduled: { type: 'inactive_scheduled', severity: 'blocking', label: 'Inactive staff scheduled', order: 1 },
-  no_pay_rate: { type: 'no_pay_rate', severity: 'payroll', label: 'No pay rate', order: 2 },
-  no_email: { type: 'no_email', severity: 'payroll', label: 'No email', order: 3 },
+  // TWO people paid for ONE shift: the caregiver on the schedule AND somebody
+  // else both hold an approved/paid timecard for the same home-day. That is money
+  // already out the door twice, so it outranks every other flag on the board.
+  double_paid_shift: { type: 'double_paid_shift', severity: 'blocking', label: 'Two people paid for one shift', order: 1 },
+  inactive_scheduled: { type: 'inactive_scheduled', severity: 'blocking', label: 'Inactive staff scheduled', order: 2 },
+  no_pay_rate: { type: 'no_pay_rate', severity: 'payroll', label: 'No pay rate', order: 3 },
+  no_email: { type: 'no_email', severity: 'payroll', label: 'No email', order: 4 },
   // A shift the automatic link run can no longer reach and that nobody sent
   // manually — the caregiver has no way to submit their hours. Same payroll tier
   // as No pay rate / No email: all three end in someone not getting paid.
   no_link_issued: { type: 'no_link_issued', severity: 'payroll', label: 'No link issued', order: 4 },
+  // A timecard for a home-day where that caregiver has NO schedule row. The day
+  // was worked and (usually) paid, but every screen that builds its rows from
+  // schedule_assignment renders it nowhere — see detectIssues for the incident.
+  // Payroll tier: like the other three, it ends in someone's pay being wrong.
+  unscheduled_timecard: { type: 'unscheduled_timecard', severity: 'payroll', label: 'Unscheduled timecard', order: 5 },
   // A shift whose start ≠ 07:00 local OR whose end ≠ 06:59 the next day. Distinct
   // from — and never folded into — a short/uncovered shift: an 11:00 start and a
   // 07:00–09:00 two-hour cover are BOTH non-standard and both must surface. Red,
   // coverage-weight; ordered right before the plain uncovered gap.
-  non_standard_hours: { type: 'non_standard_hours', severity: 'nonstandard', label: 'Non-standard hours', order: 5 },
-  uncovered: { type: 'uncovered', severity: 'coverage', label: 'Uncovered shift', order: 6 },
-  long_stretch: { type: 'long_stretch', severity: 'advisory', label: 'Long stretch', order: 7 },
+  non_standard_hours: { type: 'non_standard_hours', severity: 'nonstandard', label: 'Non-standard hours', order: 6 },
+  uncovered: { type: 'uncovered', severity: 'coverage', label: 'Uncovered shift', order: 7 },
+  long_stretch: { type: 'long_stretch', severity: 'advisory', label: 'Long stretch', order: 8 },
   // Intentional split day (BUILD 2). Same person, two homes, one date, explicitly
   // marked as a split — it does NOT count as a double-booking and carries its own
   // purple badge so the board shows it is deliberate.
-  split_shift: { type: 'split_shift', severity: 'info', label: 'Split shift', order: 8 },
+  split_shift: { type: 'split_shift', severity: 'info', label: 'Split shift', order: 9 },
 };
 
 // A tooltip/explanation string per issue type (BUILD 6). Shown on hover so the
 // board explains what a flag means without the scheduler guessing.
 export const ISSUE_EXPLAIN = {
   double_booked: 'Same caregiver scheduled at two different homes on the same day at OVERLAPPING times — they cannot be at both. A caregiver is paid one day rate per day, so the shift nobody works still produces a timesheet nobody submits. Someone has to decide which home they are actually at; a wrong guess leaves a home uncovered.',
+  unscheduled_timecard: 'A timecard exists for this home and day from a caregiver who has no schedule row here that day. The day was worked — and usually already paid — but nothing on the schedule accounts for it. Check who actually covered the home before paying anyone else for it.',
+  double_paid_shift: 'The caregiver on the schedule AND a different caregiver both hold an approved or paid timecard for this one home-day. Two people have been paid for the same shift.',
   inactive_scheduled: 'A caregiver whose directory record is inactive is still on the schedule.',
   no_pay_rate: 'No pay rate on file for this caregiver — they would be paid nothing.',
   no_email: 'This caregiver can’t be sent a timesheet link — either no email is on file, or the address on file is bouncing (the mail provider is rejecting it, so nothing we send arrives). The cell message says which. Fix it by putting a working address on their staff profile; that also clears the bouncing flag automatically.',
@@ -226,6 +237,60 @@ function hoursUntilInstant(ts, nowMs) {
 // treating it as issued would hide exactly the gap this rule exists to surface.
 export const linkIsLive = (link) => !!(link && (link.sent_at
   || link.status === 'issued' || link.status === 'used' || link.status === 'sent'));
+
+// ── Timecard-vs-schedule support (BUILD 1 + 3) ──────────────────────────────
+// A timecard is keyed (staff_id, facility_id, work_date) — the same triple a
+// schedule_assignment is identified by (staff_id, facility_id, service_date).
+// EVERYTHING below compares the two on that triple and NOTHING reads
+// timecard.schedule_assignment_id, deliberately: the incident this exists for is
+// a card whose schedule_assignment_id points at a row held by SOMEBODY ELSE
+// (Filipe Naikaso's 7/31 card names the assignment scheduled to Atelaite Peti).
+// Following the link would call that card "scheduled" and hide it all over again.
+const staffDayKey = (staffId, facilityId, dateISO) => `${staffId}|${facilityId}|${dateISO}`;
+
+// A timecard's pay is already committed at these statuses. Production carries
+// exactly three (paid 1631, approved 126, pending 18); a card still pending is
+// NOT money out the door, so it never triggers the double-pay flag.
+const PAID_CARD_STATUSES = new Set(['approved', 'paid']);
+export const isPaidCard = (tc) => !!tc && PAID_CARD_STATUSES.has(String(tc.status || '').trim().toLowerCase());
+
+// Every (staff, home, day) a caregiver is actually ON the schedule for. Only
+// staff-LINKED rows count: an unlinked spreadsheet name has no staff_id to match
+// a timecard against, so it can never vouch for one.
+export function scheduledStaffDayKeys(assignments = []) {
+  const keys = new Set();
+  for (const a of assignments) {
+    if (a?.staff_id && a.facility_id && a.service_date) keys.add(staffDayKey(a.staff_id, a.facility_id, a.service_date));
+  }
+  return keys;
+}
+
+/**
+ * The ORPHAN timecards in the visible range — cards whose caregiver has no
+ * schedule row at that home on that day. THE single source of truth for both the
+ * board's grey "unscheduled" chips and the UNSCHEDULED TIMECARD issue, so the
+ * cell and the panel can never disagree about which cards are orphans.
+ *
+ * @returns {{ orphans: Array, orphansByCell: Map }} orphansByCell is
+ *          cellKey(facility_id, work_date) → [timecard], ready for the grid.
+ */
+export function indexOrphanTimecards({ assignments = [], timecards = [], days = [] } = {}) {
+  const inRange = new Set(days.map((d) => d.iso));
+  const scheduled = scheduledStaffDayKeys(assignments);
+  const orphans = [];
+  const orphansByCell = new Map();
+  for (const t of timecards || []) {
+    if (!t || !t.staff_id || !t.facility_id || !t.work_date) continue;
+    if (inRange.size && !inRange.has(t.work_date)) continue;
+    if (scheduled.has(staffDayKey(t.staff_id, t.facility_id, t.work_date))) continue;
+    orphans.push(t);
+    const ck = cellKey(t.facility_id, t.work_date);
+    const arr = orphansByCell.get(ck);
+    if (arr) arr.push(t);
+    else orphansByCell.set(ck, [t]);
+  }
+  return { orphans, orphansByCell };
+}
 
 // ── Non-standard-hours support ──────────────────────────────────────────────
 // shift_start / shift_end are stored as instants (UTC ISO). The STANDARD live-in
@@ -397,6 +462,10 @@ export function evaluateShiftHours(row, coverage = null) {
  *                                      null to skip NO-LINK-ISSUED detection.
  * @param {Set|null} p.timecardKeys     'staffId|facilityId|workDate' triples that
  *                                      already have a submitted timecard.
+ * @param {Array|null} p.timecards      the timecard ROWS for the range
+ *                                      ({ id, staff_id, facility_id, work_date,
+ *                                      status }), or null to skip both
+ *                                      timecard-vs-schedule rules entirely.
  * @param {number}   p.nowMs            clock for the link window (injectable).
  * @returns {{
  *   issues: Array, cellIssues: Map, summary: object,
@@ -413,6 +482,7 @@ export function detectIssues({
   activeStaff = [],
   timesheetLinks = null,
   timecardKeys = null,
+  timecards = null,
   nowMs = Date.now(),
 } = {}) {
   const dayISOs = days.map((d) => d.iso);
@@ -735,6 +805,103 @@ export function detectIssues({
         jumpCell: ck,
         title: staffName(a.staff_id),
         detail: `${fmtDate(a.service_date)} · ${facName(a.facility_id)} · no link issued`,
+      });
+    }
+  }
+
+  // ── UNSCHEDULED TIMECARD + TWO PEOPLE PAID FOR ONE SHIFT (BUILD 3) ────────
+  // THE incident these two rules exist for. Filipe Naikaso worked 7/31/26 at
+  // #31 Abundant Peace, signed his timecard at 08:01 the next morning, and was
+  // PAID — but the 7/31 schedule row at that home is Atelaite Peti's. Both the
+  // board and the Timesheets list built their rows from schedule_assignment, so
+  // his day rendered nowhere: two screens agreed he had 10 days when he had 11,
+  // and a 12th day was nearly paid to cover the "gap". The same silence hid the
+  // real problem — Atelaite ALSO holds a paid card for that shift, so two people
+  // were paid for one day and nothing said so.
+  //
+  // Opt-in like the rules above: with `timecards` null neither rule runs, so a
+  // board whose timecard read failed stays silent rather than flagging nothing.
+  if (timecards) {
+    const scheduledKeys = scheduledStaffDayKeys(inRangeRows);
+    const cardStatus = (t) => String(t.status || '').trim().toLowerCase();
+
+    // (a) UNSCHEDULED TIMECARD — a card with no schedule row for its caregiver
+    // at that home that day. One issue per card; the cell entry is what paints
+    // the grey "unscheduled" chip's severity dot on the board.
+    const { orphans } = indexOrphanTimecards({ assignments: inRangeRows, timecards, days });
+    for (const t of orphans) {
+      const ck = cellKey(t.facility_id, t.work_date);
+      const status = cardStatus(t);
+      const paidNote = status ? ` (${status})` : '';
+      addCell(ck, {
+        type: 'unscheduled_timecard',
+        severity: 'payroll',
+        staffId: t.staff_id,
+        timecardId: t.id,
+        message: `Timecard${paidNote} with no schedule row — ${staffName(t.staff_id)} was never scheduled at this home on this day`,
+      });
+      markStaff(t.staff_id, 'unscheduled_timecard');
+      issues.push({
+        key: `unscheduled_timecard|${t.id}`,
+        type: 'unscheduled_timecard',
+        severity: 'payroll',
+        staffId: t.staff_id,
+        facilityId: t.facility_id,
+        serviceDate: t.work_date,
+        timecardId: t.id,
+        cells: [ck],
+        jumpCell: ck,
+        title: staffName(t.staff_id),
+        detail: `${fmtDate(t.work_date)} · ${facName(t.facility_id)} · timecard${paidNote}, never scheduled`,
+      });
+    }
+
+    // (b) TWO PEOPLE PAID FOR ONE SHIFT — on one home-day, the caregiver who IS
+    // on the schedule and a caregiver who is NOT both hold an approved/paid card.
+    // Deliberately keyed on "scheduled vs not" rather than "more than one card":
+    // several homes legitimately run two scheduled caregivers a day, and flagging
+    // those would bury the real thing in noise.
+    const paidByCell = new Map(); // cellKey → { scheduled: [tc], unscheduled: [tc] }
+    for (const t of timecards) {
+      if (!t?.staff_id || !t.facility_id || !t.work_date) continue;
+      if (!inRange.has(t.work_date)) continue;
+      if (!isPaidCard(t)) continue;
+      const ck = cellKey(t.facility_id, t.work_date);
+      let bucket = paidByCell.get(ck);
+      if (!bucket) { bucket = { scheduled: [], unscheduled: [] }; paidByCell.set(ck, bucket); }
+      const onSchedule = scheduledKeys.has(`${t.staff_id}|${t.facility_id}|${t.work_date}`);
+      (onSchedule ? bucket.scheduled : bucket.unscheduled).push(t);
+    }
+    for (const [ck, bucket] of paidByCell) {
+      if (!bucket.scheduled.length || !bucket.unscheduled.length) continue;
+      const all = [...bucket.scheduled, ...bucket.unscheduled];
+      const sep = ck.lastIndexOf('|');
+      const facilityId = ck.slice(0, sep);
+      const serviceDate = ck.slice(sep + 1);
+      // BOTH sides are always named, on the cell and in the panel — the whole
+      // point is that neither screen could tell you who else was paid.
+      const scheduledNames = uniq(bucket.scheduled.map((t) => staffName(t.staff_id)));
+      const otherNames = uniq(bucket.unscheduled.map((t) => staffName(t.staff_id)));
+      const bothNames = uniq([...scheduledNames, ...otherNames]);
+      all.forEach((t) => addCell(ck, {
+        type: 'double_paid_shift',
+        severity: 'blocking',
+        staffId: t.staff_id,
+        timecardId: t.id,
+        message: `Two people paid for this one shift — ${bothNames.join(' AND ')}`,
+      }));
+      all.forEach((t) => markStaff(t.staff_id, 'double_paid_shift'));
+      issues.push({
+        key: `double_paid_shift|${ck}`,
+        type: 'double_paid_shift',
+        severity: 'blocking',
+        facilityId,
+        serviceDate,
+        staffIds: all.map((t) => t.staff_id),
+        cells: [ck],
+        jumpCell: ck,
+        title: bothNames.join(' AND '),
+        detail: `${fmtDate(serviceDate)} · ${facName(facilityId)} · ${scheduledNames.join(', ')} (scheduled) and ${otherNames.join(', ')} (not scheduled) both paid`,
       });
     }
   }

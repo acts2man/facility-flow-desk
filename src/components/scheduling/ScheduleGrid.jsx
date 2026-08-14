@@ -381,6 +381,60 @@ function SlotChip({ row, cellRows, staffById, chipEntries, dayCount, highlighted
 }
 
 /**
+ * An ORPHAN TIMECARD chip: somebody has a timecard for this home on this day and
+ * NO schedule row here that day.
+ *
+ * Every cell on this board is built from schedule_assignment, so a card like this
+ * had nothing to hang off and rendered NOWHERE — Filipe Naikaso's paid 7/31 shift
+ * at #31 Abundant Peace was invisible on this board and on the Timesheets list at
+ * the same time, because the 7/31 row at that home belongs to Atelaite Peti.
+ *
+ * It is deliberately styled as NOT an assignment: dashed grey border, muted text,
+ * a grey "unscheduled" pill and no drag handle, no ×, no confirm tick. It reads
+ * "this person has a timecard here but was never scheduled" — never as a shift
+ * somebody placed. `chipEntries` are that caregiver's issues on this cell, so an
+ * orphan carries the same severity dot the assignment chips do.
+ */
+function OrphanChip({ tc, name, chipEntries, highlighted, onClick }) {
+  const sev = topSeverity(chipEntries);
+  const status = String(tc.status || '').trim().toLowerCase();
+  const dotTitle = (chipEntries || []).map((e) => e.message).join("\n");
+  const title = [
+    `${name} has a timecard for this home on this day but no schedule row here.`,
+    status ? `Timecard status: ${status}.` : null,
+    tc.signature_name ? `Signed by ${tc.signature_name}${tc.signed_at ? ` · ${fmtWhenLong(tc.signed_at)}` : ""}` : null,
+    dotTitle || null,
+  ].filter(Boolean).join("\n");
+  return (
+    <div
+      title={title}
+      onClick={onClick ? (e) => { e.stopPropagation(); onClick(tc); } : undefined}
+      className={[
+        "flex items-center gap-1 rounded border border-dashed border-slate-400 bg-slate-100 px-1.5 py-1 text-[11px] leading-tight text-slate-700",
+        "dark:border-slate-500 dark:bg-slate-500/15 dark:text-slate-300",
+        highlighted ? "ring-2 ring-primary ring-offset-1" : "",
+        onClick ? "cursor-pointer" : "",
+      ].join(" ")}
+    >
+      {sev && (
+        <span
+          className={["h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white", SEV_DOT[sev]].join(" ")}
+          title={dotTitle || undefined}
+          aria-label={dotTitle ? `Scheduling issue: ${dotTitle}` : "Has a scheduling issue"}
+        />
+      )}
+      <span className="truncate">{name}</span>
+      <span
+        className="ml-auto shrink-0 rounded bg-slate-500 px-1 py-0.5 text-[9px] font-bold uppercase leading-none text-white dark:bg-slate-400 dark:text-slate-900"
+        aria-label={`Unscheduled timecard for ${name}`}
+      >
+        unscheduled
+      </span>
+    </div>
+  );
+}
+
+/**
  * Schedule grid. Rows = homes, columns = the visible days, cells = slots
  * 1..MAX_SLOTS (each cell renders its populated slots plus one trailing "+
  * assign" row when it still has room).
@@ -397,9 +451,15 @@ export default function ScheduleGrid({
   days = [],
   homes = [],
   cellIndex = {},
+  // cellKey → [timecard] for cards whose caregiver has NO schedule row in that
+  // cell. Rendered beside the assignment chips so a worked-and-paid day can no
+  // longer be invisible just because nobody scheduled it. A Map (from
+  // indexOrphanTimecards) or absent.
+  orphanIndex,
   staffById = {},
   onCellClick,
   onChipClick,
+  onOrphanClick,
   onChipRemove,
   onCellDrop,
   canManage = false,
@@ -489,6 +549,7 @@ export default function ScheduleGrid({
               {days.map((d, c) => {
                 const k = cellKey(home.id, d.iso);
                 const rows = cellIndex[k] || [];
+                const orphans = (orphanIndex ? orphanIndex.get(k) : null) || [];
                 const entries = entriesFor(k);
                 // UNCOVERED is now whatever detection says, NOT "the cell looks
                 // empty". A cell holding nothing but cancelled shifts has rows on
@@ -546,7 +607,7 @@ export default function ScheduleGrid({
                           uncovered — no live caregiver
                         </div>
                       )}
-                      {rows.length === 0 ? (
+                      {rows.length === 0 && orphans.length === 0 ? (
                         <div
                           title={uncovered ? "No caregiver scheduled" : undefined}
                           className={[
@@ -598,6 +659,24 @@ export default function ScheduleGrid({
                           );
                         })
                       )}
+                      {/* Orphan timecards — ALWAYS rendered, after the real
+                          assignments, whether or not this cell has any. They are
+                          not shifts and never take a slot; they are evidence that
+                          somebody worked (and was usually paid for) this home-day
+                          without being on the schedule. */}
+                      {orphans.map((tc) => {
+                        const oEntries = entries ? entries.filter((e) => e.staffId && e.staffId === tc.staff_id) : null;
+                        return (
+                          <OrphanChip
+                            key={`tc-${tc.id}`}
+                            tc={tc}
+                            name={staffById[tc.staff_id]?.name || "Caregiver"}
+                            chipEntries={oEntries}
+                            highlighted={highlightStaffIds && tc.staff_id ? highlightStaffIds.has(tc.staff_id) : false}
+                            onClick={onOrphanClick}
+                          />
+                        );
+                      })}
                       {/* Trailing "add the next person" row. Exactly ONE empty
                           row is rendered — only when the cell has room (fewer
                           than MAX_SLOTS assignments) and the viewer can manage —
@@ -605,7 +684,7 @@ export default function ScheduleGrid({
                           every home. The lowest free slot is allocated on assign
                           (see nextFreeSlot), so this stays correct even when a
                           middle delete left a gap. */}
-                      {canManage && onCellClick && rows.length > 0 && rows.length < MAX_SLOTS && (
+                      {canManage && onCellClick && (rows.length > 0 || orphans.length > 0) && rows.length < MAX_SLOTS && (
                         <button
                           type="button"
                           aria-label="Assign the next caregiver to this cell"
