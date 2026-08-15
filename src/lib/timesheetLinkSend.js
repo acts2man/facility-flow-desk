@@ -80,6 +80,42 @@ export async function sendLinkNow(scheduleAssignmentId) {
   return data || { ok: true, sent: 0, skipped: 0, reason: 'not_sent', results: [] };
 }
 
+// Ask the dispatcher what a targeted send WOULD do, without writing anything.
+//
+// `dry_run` walks the identical per-shift loop — pay-period gate, facility,
+// llc_sender (domain_verified), staff email, bounce flag, timecard, then the link
+// guards — and returns at the point of send instead of inserting a row or mailing
+// anyone. That makes it the only honest way to ask "is anything OTHER than the
+// existing link in the way?" before /timesheets revokes that link to replace it.
+// See resendTimesheetLink in lib/timesheetLinkResend.js, which is its only caller
+// and which will not revoke anything until this comes back clean.
+//
+// Returns { wouldSend, reason, to }. `reason` is null when it would have sent,
+// otherwise the machine-readable skip code — `link_exists` being the one code the
+// resend flow is allowed to act through. Throws on transport/auth failure only.
+export async function probeLinkSend(scheduleAssignmentId) {
+  if (!scheduleAssignmentId) throw new Error('Missing shift id.');
+  const { data, error } = await supabase.functions.invoke('issue-timesheet-links', {
+    body: { assignment_id: scheduleAssignmentId, dry_run: true },
+  });
+  if (error) {
+    const e = new Error(error.message || 'Could not check this shift.');
+    e.code = 'SEND_PROBE_FAILED';
+    throw e;
+  }
+  if (data && data.ok === false) {
+    const e = new Error(data.error || 'Could not check this shift.');
+    e.code = 'SEND_PROBE_FAILED';
+    throw e;
+  }
+  const wouldSend = (data?.sent ?? 0) >= 1;
+  return {
+    wouldSend,
+    reason: wouldSend ? null : (data?.reason ?? data?.results?.[0]?.skipped ?? 'not_sent'),
+    to: data?.results?.[0]?.would_send_to || null,
+  };
+}
+
 // Issue a REPLACEMENT link for one shift whose timecard was just rejected, and
 // return the new token so the caller can put it in the rejection email.
 //
