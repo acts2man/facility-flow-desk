@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/lib/AuthContext';
@@ -32,7 +32,13 @@ import {
 // The SAME targeted-send wrapper both scheduling boards use. Not a second call
 // path: one module owns the invoke, the auth (the signed-in user's bearer token,
 // never the cron token) and the skip vocabulary.
-import { sendLinkNow, resendSkipMessage } from '@/lib/timesheetLinkSend';
+import { resendSkipMessage } from '@/lib/timesheetLinkSend';
+// Revoke-then-resend for a row that already holds a live link — the only case
+// the office ever presses this button for. It calls the same targeted send
+// underneath; see lib/timesheetLinkResend.js for what it will and will not
+// bypass.
+import { resendTimesheetLink } from '@/lib/timesheetLinkResend';
+import ResendLinkDialog from '@/components/timesheets/ResendLinkDialog';
 import { canApproveDoubleShift } from '@/lib/permissions';
 import { useAdjustmentScope } from '@/lib/useAdjustmentScope';
 import DoubleShiftBadge from '@/components/workforce/DoubleShiftBadge';
@@ -1107,24 +1113,40 @@ export default function Timesheets() {
   // the targeted endpoint caps a signed-in user at 10 named shifts, and a mass
   // reissue must stay a cron-only path.
   //
+  // A row that ALREADY HAS a live link is the normal case here, not the
+  // exception — a caregiver who says "I can't find the email" has one by
+  // definition. resendTimesheetLink revokes it and sends a replacement through
+  // the same targeted endpoint; every other refusal (no_email,
+  // already_submitted, period_closed, domain_not_verified) still stands and is
+  // checked BEFORE anything is revoked. See lib/timesheetLinkResend.js.
+  //
   // Two Sets, not one busy flag, because the office works down this list row by
   // row: `resending` is in-flight, `resentOk` is "this row already went". Both
   // disable the button, so a double-click cannot mint a second link — and every
   // extra link REVOKES the previous token, which turns the caregiver's older
-  // email into an error page. That is the whole reason for the latch.
+  // email into an expired page. That is the whole reason for the latch.
   const [resending, setResending] = useState(() => new Set());
   const [resentOk, setResentOk] = useState(() => new Set());
+  // The confirmation gate. Replacing a link the caregiver is holding is a real
+  // consequence, and the address it goes to is the thing most often wrong, so
+  // both are put in front of the office before the send — never on a bare click.
+  const [resendRow, setResendRow] = useState(null);
+  // The `resending` Set is React state, so two clicks landing in the SAME tick
+  // both read it as empty and both send — which is precisely the double-link the
+  // latch exists to prevent. This ref is checked and set synchronously, so the
+  // second click is refused before it can reach the dispatcher.
+  const resendInFlight = useRef(new Set());
 
-  const doResendLink = async (row) => {
+  const doResendLink = (row) => {
     const id = row?.assignmentId;
     if (!id || resending.has(id) || resentOk.has(id)) return;
     // Never issue a link for a cancelled shift. The Not-submitted tab no longer
     // lists them, so this should be unreachable — it is enforced HERE anyway
-    // because the failure mode is money: these rows are closed duplicates of days
-    // the caregiver was double-scheduled and has already been paid for once, and
-    // a link invites a second submission for the same day. A guard at the send
-    // call site cannot be bypassed by any future change to which rows render a
-    // button.
+    // (and again in resendTimesheetLink) because the failure mode is money:
+    // these rows are closed duplicates of days the caregiver was double-scheduled
+    // and has already been paid for once, and a link invites a second submission
+    // for the same day. A guard at the send call site cannot be bypassed by any
+    // future change to which rows render a button.
     if (row.cancelled) {
       toast({
         title: 'This shift was cancelled',
@@ -1135,37 +1157,55 @@ export default function Timesheets() {
       });
       return;
     }
+    setResendRow(row);
+  };
+
+  const confirmResendLink = async () => {
+    const row = resendRow;
+    const id = row?.assignmentId;
+    if (!id || resending.has(id) || resentOk.has(id)) return;
+    if (resendInFlight.current.has(id)) return;
+    resendInFlight.current.add(id);
     const docNoun = (row.docNoun && String(row.docNoun).trim()) || 'Timesheet';
     setResending(prev => new Set(prev).add(id));
     try {
-      const res = await sendLinkNow(id);
-      if ((res?.sent ?? 0) >= 1) {
+      const res = await resendTimesheetLink(row);
+      if (res.sent) {
         // Name the address. "I never got it" is most often a wrong address on
         // file, and the office cannot spot that unless the confirmation says
         // where it actually went. The issuer echoes the recipient on the result
         // row; fall back to what the directory had if it ever omits it.
-        const to = res?.results?.[0]?.to || row.caregiverEmail || null;
+        const to = res.to;
         setResentOk(prev => new Set(prev).add(id));
         toast({
           title: `${docNoun} link sent`,
-          description: to
-            ? `Sent to ${row.caregiverName} at ${to}.`
-            : `Sent to ${row.caregiverName}.`,
+          description: [
+            to ? `Sent to ${row.caregiverName} at ${to}.` : `Sent to ${row.caregiverName}.`,
+            res.replacedSent ? 'The earlier link no longer works.' : null,
+          ].filter(Boolean).join(' '),
         });
+        setResendRow(null);
         // The Link cell reads sent_at / used_at / valid_until out of this same
         // query, so invalidating it flips the row to "Sent {time}" in place.
         refetch();
       } else {
-        const reason = res?.reason ?? res?.results?.[0]?.skipped;
         toast({
           title: `${docNoun} link not sent`,
-          description: resendSkipMessage(reason, docNoun),
+          description: resendSkipMessage(res.reason, docNoun),
           variant: 'destructive',
         });
+        setResendRow(null);
+        // A refused send can still have changed what the row should say (the
+        // caregiver submitted, the period closed), so re-read rather than leaving
+        // a stale list in front of someone about to press it again.
+        refetch();
       }
     } catch (e) {
       toast({ title: `Couldn’t send the ${docNoun} link`, description: String(e?.message || e), variant: 'destructive' });
+      setResendRow(null);
+      refetch();
     } finally {
+      resendInFlight.current.delete(id);
       setResending(prev => { const n = new Set(prev); n.delete(id); return n; });
     }
   };
@@ -1530,6 +1570,13 @@ export default function Timesheets() {
         submitting={rejecting}
         onClose={() => { if (!rejecting) setRejectRow(null); }}
         onConfirm={submitReject}
+      />
+      <ResendLinkDialog
+        row={resendRow}
+        open={!!resendRow}
+        busy={!!resendRow && resending.has(resendRow.assignmentId)}
+        onClose={() => setResendRow(null)}
+        onConfirm={confirmResendLink}
       />
     </div>
   );
