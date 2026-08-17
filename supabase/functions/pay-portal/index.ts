@@ -533,7 +533,16 @@ Deno.serve(async (req) => {
     form.set("currency", "usd");
     form.set("confirm", "true");
     form.set("confirmation_token", method.id);
-    form.set("payment_method_types[0]", method.methodType);
+    // OFFER both methods, don't narrow to the chosen one. Stripe requires the
+    // PaymentIntent's payment_method_types to MATCH the set the Payment Element
+    // was created with (PayPage.jsx: paymentMethodTypes: ['card',
+    // 'us_bank_account']) — narrowing to method.methodType made every ACH
+    // confirm fail with "The provided payment_method_types (["us_bank_account"])
+    // does not match the expected payment_method_types". The confirmation_token
+    // still pins which of the two is actually charged, so the fee read in
+    // readConfirmationToken is unaffected.
+    form.set("payment_method_types[0]", "card");
+    form.set("payment_method_types[1]", "us_bank_account");
     form.set("return_url", `${PORTAL_BASE}/pay/${ctx.link.token}`);
     form.set("description", `Invoice ${ctx.invoice.number ?? ctx.invoice.id} — ${ctx.residentName}`);
     if (customerId) form.set("customer", customerId);
