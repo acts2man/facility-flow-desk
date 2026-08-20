@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { mcInvoiceFilter, liveMcInvoices, sumMc, mcByMonth, mcByResidentMonth, matchedMargin } from "@/lib/bedLeaseMastercare";
 import { ledgerToCsv, ledgerFilename, ledgerPrintHtml } from "@/lib/bedLeaseLedger";
+import { buildPayoutPaymentRows } from "@/lib/bedLeasePayoutPaymentRows";
 import RecordPayoutModal from "@/components/bedlease/RecordPayoutModal";
 import WrapResidentModal from "@/components/bedlease/WrapResidentModal";
 import PlacementModal from "@/components/bedlease/PlacementModal";
@@ -217,15 +218,6 @@ export default function BedLeaseDetail() {
     for (const r of residents) m[r.id] = `${r.first_name || ""} ${r.last_name || ""}`.trim();
     return m;
   }, [residents]);
-  // send_date descending; null/blank dates sort to the end.
-  const sortedPayments = useMemo(() => {
-    return [...payoutPayments].sort((a, b) => {
-      if (!a.send_date && !b.send_date) return 0;
-      if (!a.send_date) return 1;
-      if (!b.send_date) return -1;
-      return b.send_date.localeCompare(a.send_date);
-    });
-  }, [payoutPayments]);
 
   // Read-only per-month owed view. Guarded on residentFacilityId like the others.
   const { data: monthlyOwedRows = [] } = useQuery({
@@ -330,6 +322,16 @@ export default function BedLeaseDetail() {
   const residentDisplayName = useCallback(
     (rid) => ledgerResidentsById[rid] || residentsById[rid] || (rid ? `Resident ${String(rid).slice(0, 8)}` : "—"),
     [ledgerResidentsById, residentsById],
+  );
+
+  // Payment history rows: Date | Resident | Month(s) | Amount | Status. Resident
+  // and Month(s) come from the obligations the payment settled
+  // (obligation.payout_payment_id === payment.id); the memo is only a fallback
+  // for rows with nothing linked. residentDisplayName is used so a payout to a
+  // since-moved-out resident still shows their name.
+  const paymentRows = useMemo(
+    () => buildPayoutPaymentRows(payoutPayments, obligations, { residentNameFor: residentDisplayName }),
+    [payoutPayments, obligations, residentDisplayName],
   );
 
   const [recordOpen, setRecordOpen] = useState(false);
@@ -776,28 +778,53 @@ export default function BedLeaseDetail() {
           {/* Payment history */}
           <div>
             <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Payment history</p>
-            {sortedPayments.length === 0 ? (
+            {paymentRows.length === 0 ? (
               <p className="text-sm text-muted-foreground">No payments recorded.</p>
             ) : (
-              <div className="divide-y">
-                {sortedPayments.map(p => {
-                  const muted = p.counts === false;
-                  return (
-                    <div key={p.id} className={`flex items-start justify-between gap-4 py-2 ${muted ? "opacity-50" : ""}`}>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-xs text-muted-foreground font-mono">{p.send_date || "—"}</span>
-                          <span className="text-sm">{p.memo || "—"}</span>
-                          <Badge variant="outline" className={`text-[10px] ${PAYMENT_STATUS_BADGE[p.status] || ""}`}>
-                            {p.status || "—"}
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b text-xs text-muted-foreground">
+                      <th className="text-left font-medium py-1.5 pr-3">Date</th>
+                      <th className="text-left font-medium py-1.5 pr-3 w-full">Resident</th>
+                      <th className="text-left font-medium py-1.5 pr-3">Month(s)</th>
+                      <th className="text-right font-medium py-1.5 pr-3">Amount</th>
+                      <th className="text-right font-medium py-1.5">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {paymentRows.map(row => (
+                      <tr key={row.id} className={row.counts === false ? "opacity-50" : ""}>
+                        <td className="py-1.5 pr-3 align-top text-xs text-muted-foreground font-mono whitespace-nowrap">
+                          {row.sendDate || "—"}
+                        </td>
+                        {row.hasObligations ? (
+                          <>
+                            <td className="py-1.5 pr-3 align-top" title={row.residentTitle || undefined}>
+                              {row.residentLabel}
+                              {row.notes && <p className="text-xs text-muted-foreground mt-0.5">{row.notes}</p>}
+                            </td>
+                            <td className="py-1.5 pr-3 align-top whitespace-nowrap">{row.monthsLabel}</td>
+                          </>
+                        ) : (
+                          /* Nothing linked (legacy or error row) — fall back to the memo. */
+                          <td className="py-1.5 pr-3 align-top text-muted-foreground" colSpan={2}>
+                            {row.memo || "—"}
+                            {row.notes && <p className="text-xs text-muted-foreground mt-0.5">{row.notes}</p>}
+                          </td>
+                        )}
+                        <td className="py-1.5 pr-3 align-top text-right font-medium whitespace-nowrap">
+                          {usd.format(row.amount)}
+                        </td>
+                        <td className="py-1.5 align-top text-right">
+                          <Badge variant="outline" className={`text-[10px] ${PAYMENT_STATUS_BADGE[row.status] || ""}`}>
+                            {row.status || "—"}
                           </Badge>
-                        </div>
-                        {p.notes && <p className="text-xs text-muted-foreground mt-0.5">{p.notes}</p>}
-                      </div>
-                      <span className="text-sm font-medium shrink-0">{usd.format(Number(p.amount) || 0)}</span>
-                    </div>
-                  );
-                })}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
           </div>
