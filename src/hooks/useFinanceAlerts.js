@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
-import { differenceInDays } from "date-fns";
+import { differenceInDays, parseISO } from "date-fns";
 import { calculateDueDate } from "@/lib/invoiceDueDate";
 
 // calculateDueDate now lives in @/lib/invoiceDueDate so it stays pure and
