@@ -996,8 +996,10 @@ export default function Scheduling() {
             </Button>
             {caps.canManage && (
               <>
+                {/* Honest label: the dialog chooses the span (7 days or the whole
+                    pay period), so the button must not name one of them. */}
                 <Button variant="outline" size="sm" onClick={() => setCopyOpen(true)} disabled={!period}>
-                  <CopyPlus className="mr-2 h-4 w-4" /> Copy last week
+                  <CopyPlus className="mr-2 h-4 w-4" /> Copy forward
                 </Button>
                 <Button variant={showStaffRail ? "secondary" : "outline"} size="sm" onClick={() => setShowStaffRail((v) => !v)}>
                   <Users className="mr-2 h-4 w-4" /> Staff

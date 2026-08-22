@@ -606,15 +606,18 @@ export async function clearCellBreaksManual(id) {
   return data;
 }
 
-// ── Copy last period (scoped) ───────────────────────────────────────────────
+// ── Copy forward (scoped) ───────────────────────────────────────────────────
 // Reuses the vetted copyWeek algorithm from schedulerV7Data.js (the PR #485
 // behaviour) and adds a scope filter. Source rows are copied forward into the
 // target window, shifted by EXACTLY the gap between the two windows' start dates
-// (the pay-period length — 14 days for a normal period, derived here, never
-// hardcoded). This is the whole point of "Copy last week": the previous period
-// becomes the starting scaffold for the one being built.
+// (the copied span — 14 days for a whole pay period, 7 for a single week, always
+// derived here, never hardcoded). This is the whole point of copy forward: what
+// was worked becomes the starting scaffold for what is being built.
 //   • The offset is computed from sourceStart → targetStart, so a source date of
-//     7/11 lands on 7/25 when the period length is 14. Never a fixed +7.
+//     7/11 lands on 7/25 when the span is 14, and 8/15 lands on 8/22 when it is
+//     7. Never a fixed +7 and never a fixed +14 — the CALLER chooses the windows
+//     (see copyForwardWindows in src/lib/copyForwardRange.js) and this function
+//     honours whatever gap they describe.
 //   • shift_start/shift_end are carried FROM THE SOURCE ROW and shifted by that
 //     same offset in Pacific wall-clock (shiftTimestampDays), preserving the
 //     time-of-day and any overnight day-offset (07:00 → next-day 06:59). Times
@@ -623,24 +626,41 @@ export async function clearCellBreaksManual(id) {
 //     (facility_id, staff_id, service_date) — unlinked rows dedupe on
 //     (facility_id, source_name, service_date). The dedupe set is built ONLY
 //     from target rows, so an empty target (the normal "building next period"
-//     case) skips nothing. A repeat click / refresh is a no-op (server-side
-//     idempotency), never a double-insert.
+//     case) skips nothing, and shifts already scheduled in the target are kept:
+//     re-running only fills gaps. A repeat click / refresh is a no-op
+//     (server-side idempotency), never a double-insert.
 //   • slot is the lowest free value 1..MAX_SLOTS per (facility, date); a full
 //     cell is skipped, never slot-hopped, so UNIQUE(facility_id, service_date, slot)
 //     is respected. The DB constraint is the final backstop (tripped inserts
 //     count as skipped).
 // `facilityIds` (array | null): null = entire board; otherwise only source rows
 // in those facilities are copied (one LLC's homes, or a single home).
-// Returns { copied, skipped, found } — `found` is the number of source shifts in
-// scope, so the caller can always report an outcome even when nothing was written.
-// Unavailability guard (BUILD — schedule guard): before committing, every planned insert is
-// checked against ACKNOWLEDGED unavailability in the target window. If any land on a
-// caregiver's acknowledged unavailable days the copy does NOT write — it returns
-// { needsOverride:true, conflicts } so the caller can surface a conflict summary
-// and collect a single typed override reason. Re-called with `overrideReason`,
-// it writes everything and stamps "UNAVAILABLE OVERRIDE: <reason>" on the note of each
-// conflicting row (a warn-and-override, never a silent skip).
-export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartISO, targetEndISO, facilityIds = null, { overrideReason = null } = {}) {
+//
+// ACKNOWLEDGED-UNAVAILABILITY GUARD — three outcomes, never two
+// ----------------------------------------------------------------------------
+// Before committing, every planned insert is checked against ACKNOWLEDGED
+// unavailability in the target window (a SUBMITTED notice nobody has ruled on
+// yet is not consulted and never blocks — same view the DB trigger takes).
+//   1. Conflicts, and the caller has decided nothing yet (no `overrideReason`,
+//      no `skipConflicts`) → NOTHING is written; returns
+//      { needsOverride: true, conflicts } so the caller can put the choice to
+//      the scheduler.
+//   2. `skipConflicts: true` → the conflicting rows are dropped from the plan
+//      before any slot is claimed and before any insert is attempted, and every
+//      OTHER shift copies. One caregiver's acknowledged day off can no longer
+//      hold up a whole board copy, and nothing is rostered over a day the
+//      office itself acknowledged. Returns them in `skippedConflicts` so the
+//      caller can name who was left off and why.
+//   3. `overrideReason` (unchanged) → everything writes, and the conflicting
+//      rows carry unavailability_override + _reason and the
+//      "UNAVAILABLE OVERRIDE: <reason>" note.
+// Returns { copied, skipped, blocked, found, conflicts, skippedConflicts } —
+// `found` is the number of source shifts in scope, so the caller can always
+// report an outcome even when nothing was written.
+export async function copyWeekScoped(
+  sourceStartISO, sourceEndISO, targetStartISO, targetEndISO, facilityIds = null,
+  { overrideReason = null, skipConflicts = false } = {},
+) {
   // chk_unavailability_override_reason requires >= 10 trimmed characters. Fail
   // here with a sentence a scheduler can act on rather than letting every
   // conflicting insert come back as an opaque 23514 further down.
@@ -648,9 +668,9 @@ export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartIS
     throw new Error(`The override reason must be at least ${MIN_REASON_LEN} characters.`);
   }
   const scope = Array.isArray(facilityIds) && facilityIds.length ? new Set(facilityIds) : null;
-  // Whole-day offset between the two windows' starts = the period length. Every
+  // Whole-day offset between the two windows' starts = the copied span. Every
   // source row (date + times) is shifted forward by this, so the copy lands in
-  // the target window regardless of how long a period is.
+  // the target window whether the caller asked for 7 days or the whole period.
   const dayGap = (aISO, bISO) => {
     const [Y1, M1, D1] = String(aISO).split('-').map(Number);
     const [Y2, M2, D2] = String(bISO).split('-').map(Number);
@@ -685,45 +705,44 @@ export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartIS
     noteSlot(r.facility_id, r.service_date, r.slot || 1);
   });
 
-  const toInsert = [];
+  // ── Pass 1: plan the rows ──────────────────────────────────────────────────
+  // Slots are NOT assigned yet. A row that is about to be skipped for an
+  // acknowledged notice must not burn a slot in its cell on the way out.
+  const planned = [];
   let skipped = 0;
   for (const r of srcRows) {
     const service_date = shiftDateDays(r.service_date, offsetDays);
     const key = idKey(r.facility_id, r.staff_id, r.source_name, service_date);
     if (existing.has(key)) { skipped++; continue; }
-    const slot = freeSlot(r.facility_id, service_date);
-    if (!slot) { skipped++; continue; } // cell full — never force-fit
-    const shift_start = r.shift_start ? shiftTimestampDays(r.shift_start, offsetDays) : laTimestamp(service_date, 7);
-    const shift_end = r.shift_end ? shiftTimestampDays(r.shift_end, offsetDays) : defaultShiftEnd(service_date);
-    toInsert.push(pick({
+    planned.push({
       facility_id: r.facility_id,
       service_date,
-      slot,
       staff_id: r.staff_id || null,
       source_name: r.source_name || null,
       source: 'manual',
       status: 'scheduled',
-      shift_start,
-      shift_end,
-    }, ASSIGNMENT_INSERT_COLS));
+      shift_start: r.shift_start ? shiftTimestampDays(r.shift_start, offsetDays) : laTimestamp(service_date, 7),
+      shift_end: r.shift_end ? shiftTimestampDays(r.shift_end, offsetDays) : defaultShiftEnd(service_date),
+    });
     existing.add(key);
-    noteSlot(r.facility_id, service_date, slot);
   }
 
-  // ── Acknowledged-unavailability conflict check ─────────────────────────────────────────────
-  // Detect which planned inserts land on a caregiver's ACKNOWLEDGED unavailable days in the
+  // ── Pass 2: acknowledged-unavailability conflict check ─────────────────────
+  // Which planned rows land on a caregiver's ACKNOWLEDGED unavailable days in the
   // target window. Only linked rows (staff_id) can conflict, so skip the fetch
-  // entirely when nothing planned is linked to a staff member.
-  const anyLinked = toInsert.some((r) => r.staff_id);
+  // entirely when nothing planned is linked to a staff member. A SUBMITTED
+  // (not-yet-acknowledged) or CONFLICT notice is not read here and never blocks:
+  // nobody has ruled on it, and the database trigger takes the same view.
+  const anyLinked = planned.some((r) => r.staff_id);
   const unavailIndex = anyLinked
     ? buildUnavailabilityIndex(await fetchAcknowledgedUnavailability(targetStartISO, targetEndISO))
     : new Map();
   const conflicts = [];
-  toInsert.forEach((row) => {
+  planned.forEach((row) => {
     if (!row.staff_id) return;
     const block = findUnavailabilityConflict(unavailIndex, row.staff_id, row.service_date);
     if (block) {
-      row.__unavailBlock = block; // transient marker, stripped before insert
+      row.__unavailBlock = block; // transient marker; not in ASSIGNMENT_INSERT_COLS, so never inserted
       conflicts.push({
         staff_id: row.staff_id,
         source_name: row.source_name || null,
@@ -736,13 +755,40 @@ export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartIS
     }
   });
 
-  // Conflicts present and no override reason yet → commit NOTHING and hand the
-  // conflict summary back so the caller can confirm before anything is written.
-  if (conflicts.length && !overrideReason?.trim()) {
-    return { needsOverride: true, conflicts, copied: 0, skipped: 0, found: srcRows.length };
+  const reason = overrideReason?.trim() || null;
+
+  // Conflicts present and the caller has not chosen yet → commit NOTHING and
+  // hand the conflict summary back so the scheduler can decide (skip / override).
+  if (conflicts.length && !reason && !skipConflicts) {
+    return {
+      needsOverride: true, conflicts, skippedConflicts: [],
+      copied: 0, skipped: 0, blocked: 0, found: srcRows.length,
+    };
   }
 
-  const reason = overrideReason?.trim() || null;
+  // SKIP: the conflicting rows are dropped from the plan here, before any slot
+  // is claimed and before any insert is attempted. trg_block_schedule_unavailability
+  // is therefore never given the chance to reject them — the copy does not rely
+  // on catching a check_violation, and no rejected row can hurt the rest of the
+  // batch. A skipped shift leaves NO trace: no cancelled row, no placeholder,
+  // nothing that could later surface as a missing document. It simply is not
+  // created, and the cell reads uncovered on the board — which is the signal
+  // that somebody still has to staff it.
+  const skipping = !reason && skipConflicts && conflicts.length > 0;
+  const keep = skipping ? planned.filter((r) => !r.__unavailBlock) : planned;
+  const skippedConflicts = skipping ? conflicts : [];
+
+  // ── Pass 3: slots ──────────────────────────────────────────────────────────
+  // Lowest free value 1..MAX_SLOTS per (facility, date); a full cell is skipped,
+  // never slot-hopped, so UNIQUE(facility_id, service_date, slot) is respected.
+  const toInsert = [];
+  for (const row of keep) {
+    const slot = freeSlot(row.facility_id, row.service_date);
+    if (!slot) { skipped++; continue; } // cell full — never force-fit
+    noteSlot(row.facility_id, row.service_date, slot);
+    toInsert.push({ ...row, slot });
+  }
+
   const note = reason ? unavailabilityOverrideNote(reason) : null;
   let copied = 0;
   // Rows the DATABASE refused (trg_block_schedule_unavailability) rather than
@@ -752,33 +798,36 @@ export async function copyWeekScoped(sourceStartISO, sourceEndISO, targetStartIS
   let blocked = 0;
   for (const row of toInsert) {
     const hadConflict = !!row.__unavailBlock;
-    delete row.__unavailBlock;
     // Stamp the override marker only on the rows that actually conflict. The
     // note is the legacy human marker; unavailability_override + _reason are what
     // the trigger reads and what the board and the override report render.
     // _by / _at / _time_off_id are left for the trigger to stamp.
-    const finalRow = hadConflict && reason
-      ? pick({
-        ...row,
-        note,
-        unavailability_override: true,
-        unavailability_override_reason: reason,
-      }, ASSIGNMENT_INSERT_COLS)
-      : row;
+    const finalRow = pick(
+      hadConflict && reason
+        ? { ...row, note, unavailability_override: true, unavailability_override_reason: reason }
+        : row,
+      ASSIGNMENT_INSERT_COLS,
+    );
     // UNIQUE(facility_id, service_date, slot) is the final backstop: a
     // duplicate/racing insert that trips it is counted skipped, never retried.
+    // One rejected row never aborts the batch — the loop continues, so a partial
+    // copy can't silently lose everything after the first refusal.
     const { error } = await supabase.from('schedule_assignment').insert(finalRow);
     if (error) {
-      // A notice approved between the conflict scan above and this insert lands
-      // here. Nothing to retry with — the caller reports it and the scheduler
-      // places that one shift from the board, where the override dialog lives.
+      // A notice acknowledged between the conflict scan above and this insert
+      // lands here. Nothing to retry with — the caller reports it and the
+      // scheduler places that one shift from the board, where the override
+      // dialog lives.
       if (isUnavailabilityBlock(error) || isOverrideDenied(error)) blocked++;
       else skipped++;
       continue;
     }
     copied++;
   }
-  return { needsOverride: false, copied, skipped, blocked, found: srcRows.length, conflicts };
+  return {
+    needsOverride: false, copied, skipped, blocked, found: srcRows.length,
+    conflicts, skippedConflicts,
+  };
 }
 
 // ── Move an assignment cell → cell (BUILD 3) ────────────────────────────────

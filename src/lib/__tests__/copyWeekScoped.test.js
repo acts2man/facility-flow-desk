@@ -174,6 +174,143 @@ describe("copyWeekScoped — copy last period into the (empty) next period", () 
     expect(s2Row.note).toBeUndefined();
   });
 
+  it("SKIP leaves the conflicting shifts uncreated and copies everyone else", async () => {
+    // Six conflicting shifts (two caregivers x three days) inside a larger copy —
+    // the live Aug 22-24 case. Everything else must still land.
+    store.rows = [
+      src("2026-07-11", "s1", 7, 1, 6), // → 7/25, s1 acknowledged unavailable
+      src("2026-07-12", "s1", 7, 1, 6), // → 7/26, s1 acknowledged unavailable
+      src("2026-07-13", "s1", 7, 1, 6), // → 7/27, s1 acknowledged unavailable
+      src("2026-07-11", "s2", 7, 1, 6), // → 7/25, s2 acknowledged unavailable
+      src("2026-07-12", "s2", 7, 1, 6), // → 7/26, s2 acknowledged unavailable
+      src("2026-07-13", "s2", 7, 1, 6), // → 7/27, s2 acknowledged unavailable
+      src("2026-07-14", "s3", 7, 1, 6), // → 7/28, clean
+      src("2026-07-18", "s4", 7, 1, 6), // → 8/1, clean
+    ];
+    store.timeOff = [
+      { id: "t1", staff_id: "s1", starts_on: "2026-07-25", ends_on: "2026-07-27", reason: "not_available" },
+      { id: "t2", staff_id: "s2", starts_on: "2026-07-25", ends_on: "2026-07-27", reason: "personal" },
+    ];
+
+    const r = await copyWeekScoped(
+      SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, [LS2], { skipConflicts: true },
+    );
+
+    expect(r.needsOverride).toBe(false);
+    expect(r.copied).toBe(2);              // only the two clean shifts
+    expect(r.found).toBe(8);
+    expect(r.skippedConflicts).toHaveLength(6);
+
+    // A skipped shift leaves NO trace — it is never even attempted, so the
+    // database trigger is never given the chance to raise check_violation.
+    expect(store.inserts).toHaveLength(2);
+    expect(store.inserts.map((i) => i.service_date).sort()).toEqual(["2026-07-28", "2026-08-01"]);
+    expect(store.inserts.some((i) => i.staff_id === "s1" || i.staff_id === "s2")).toBe(false);
+    // No cancelled / placeholder row of any kind, and no override stamped.
+    store.inserts.forEach((i) => {
+      expect(i.status).toBe("scheduled");
+      expect(i.note).toBeUndefined();
+      expect(i.unavailability_override).toBeUndefined();
+    });
+
+    // The report names who was left off, on which days, and why.
+    const named = r.skippedConflicts.map((c) => `${c.staff_id}|${c.service_date}|${c.reason}`).sort();
+    expect(named).toEqual([
+      "s1|2026-07-25|not_available", "s1|2026-07-26|not_available", "s1|2026-07-27|not_available",
+      "s2|2026-07-25|personal", "s2|2026-07-26|personal", "s2|2026-07-27|personal",
+    ]);
+  });
+
+  it("a skipped row does not burn a slot — the next caregiver in that cell still gets slot 1", async () => {
+    store.rows = [
+      src("2026-07-11", "s1", 7, 1, 6), // conflicts on 7/25
+      src("2026-07-11", "s2", 7, 1, 6), // clean, same home + same target date
+    ];
+    store.timeOff = [
+      { id: "t1", staff_id: "s1", starts_on: "2026-07-25", ends_on: "2026-07-25", reason: "personal" },
+    ];
+
+    const r = await copyWeekScoped(
+      SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, [LS2], { skipConflicts: true },
+    );
+
+    expect(r.copied).toBe(1);
+    expect(store.inserts).toHaveLength(1);
+    expect(store.inserts[0].staff_id).toBe("s2");
+    expect(store.inserts[0].slot).toBe(1);
+  });
+
+  it("SKIP still fills only the gaps — target rows already scheduled are kept", async () => {
+    store.rows = [
+      src("2026-07-11", "s1", 7, 1, 6), // conflicts on 7/25
+      src("2026-07-12", "s2", 7, 1, 6), // → 7/26, already in the target
+      src("2026-07-13", "s3", 7, 1, 6), // → 7/27, genuinely new
+      src("2026-07-26", "s2", 7, 1, 6), // the existing target row
+    ];
+    store.timeOff = [
+      { id: "t1", staff_id: "s1", starts_on: "2026-07-25", ends_on: "2026-07-25", reason: "personal" },
+    ];
+
+    const r = await copyWeekScoped(
+      SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, [LS2], { skipConflicts: true },
+    );
+
+    expect(r.copied).toBe(1);            // only s3
+    expect(r.skipped).toBe(1);           // s2 — already scheduled
+    expect(r.skippedConflicts).toHaveLength(1);
+    expect(store.inserts).toHaveLength(1);
+    expect(store.inserts[0].service_date).toBe("2026-07-27");
+  });
+
+  it("without a decision the copy still asks first — skip is never assumed", async () => {
+    store.rows = [src("2026-07-11", "s1", 7, 1, 6), src("2026-07-18", "s2", 7, 1, 6)];
+    store.timeOff = [
+      { id: "t1", staff_id: "s1", starts_on: "2026-07-25", ends_on: "2026-07-25", reason: "personal" },
+    ];
+    const r = await copyWeekScoped(SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, [LS2]);
+    expect(r.needsOverride).toBe(true);
+    expect(store.inserts).toHaveLength(0);
+  });
+
+  it("override still wins over skip — the reason is written to the conflicting row", async () => {
+    store.rows = [src("2026-07-11", "s1", 7, 1, 6), src("2026-07-18", "s2", 7, 1, 6)];
+    store.timeOff = [
+      { id: "t1", staff_id: "s1", starts_on: "2026-07-25", ends_on: "2026-07-25", reason: "personal" },
+    ];
+
+    const r = await copyWeekScoped(
+      SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, [LS2],
+      { skipConflicts: true, overrideReason: "Coverage emergency" },
+    );
+
+    expect(r.copied).toBe(2);
+    expect(r.skippedConflicts).toHaveLength(0);
+    const s1Row = store.inserts.find((i) => i.service_date === "2026-07-25");
+    expect(s1Row.note).toBe("UNAVAILABLE OVERRIDE: Coverage emergency");
+    expect(s1Row.unavailability_override).toBe(true);
+    expect(s1Row.unavailability_override_reason).toBe("Coverage emergency");
+  });
+
+  it("a 7-day window copies exactly 7 days, offset by 7", async () => {
+    // The "Last week" option: source = the most recent 7 days of the previous
+    // period, target = the first 7 days of the period on the board.
+    store.rows = [
+      src("2026-07-14", "s0", 7, 1, 6), // BEFORE the 7-day source window — not copied
+      src("2026-07-18", "s1", 7, 1, 6), // → 7/25
+      src("2026-07-24", "s2", 7, 1, 6), // → 7/31 (last day of the 7-day target)
+    ];
+
+    const r = await copyWeekScoped("2026-07-18", "2026-07-24", "2026-07-25", "2026-07-31", [LS2]);
+
+    expect(r.found).toBe(2);
+    expect(r.copied).toBe(2);
+    expect(store.inserts.map((i) => i.service_date).sort()).toEqual(["2026-07-25", "2026-07-31"]);
+    // Times carried from the source row and shifted +7, not +14.
+    const first = store.inserts.find((i) => i.service_date === "2026-07-25");
+    expect(first.shift_start).toBe(laTimestamp("2026-07-25", 7));
+    expect(first.shift_end).toBe(laTimestamp("2026-07-26", 6));
+  });
+
   it("scope filter limits the copy to the chosen home", async () => {
     store.rows = [
       src("2026-07-11", "s1", 7, 1, 6), // LS2
