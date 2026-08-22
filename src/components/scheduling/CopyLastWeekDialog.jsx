@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { CopyPlus, Loader2, ArrowRight, SkipForward, AlertTriangle } from "lucide-react";
+import { CopyPlus, Loader2, ArrowRight, SkipForward, AlertTriangle, Users } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -29,6 +29,7 @@ import {
   formatDayISO,
   describeSkippedConflicts,
 } from "@/lib/copyForwardRange";
+import { describeSkippedDoubleBookings, describeSplitDays } from "@/lib/doubleBooking";
 
 /**
  * Copy forward. Copies work already scheduled BEFORE the period on the board
@@ -52,6 +53,21 @@ import {
  *    unavailability the scheduler gets three outcomes, not two: SKIP those
  *    shifts (the default) and copy everyone else, override them with a recorded
  *    reason, or cancel.
+ * 3. It must not silently reproduce a double-booking. The copy does not create
+ *    them — it faithfully carries forward whatever is on the source board, and
+ *    that is how 60 double-booked shifts across 15 caregivers arrived in
+ *    8/22–9/4 from a source period that held exactly the same 60. A caregiver is
+ *    paid ONE DAY RATE PER DAY, so each duplicate has already cost real money:
+ *    phantom missing timesheets, shifts cancelled by hand, and one caregiver
+ *    with two paid timecards for the same day.
+ *
+ *    So the same three outcomes are offered for double-bookings, on the same
+ *    terms — and the two cases are told APART BY TIME, never by counting rows:
+ *      OVERLAPPING  identical or intersecting times at two homes. Physically
+ *                   impossible. Default: do not copy the duplicate.
+ *      SPLIT DAY    non-overlapping times — a caregiver handing over mid-day.
+ *                   Legitimate. Copied, mentioned, never blocked.
+ *    Two rows on one date is not itself an error and never triggers a warning.
  */
 export default function CopyLastWeekDialog({
   open,
@@ -75,6 +91,14 @@ export default function CopyLastWeekDialog({
   const [conflicts, setConflicts] = useState(null); // array | null
   const [decision, setDecision] = useState("skip"); // 'skip' (default) | 'override'
   const [overrideReason, setOverrideReason] = useState("");
+  // Double-bookings surfaced before commit — the SECOND, independent decision.
+  // Kept in its own state (never folded into `conflicts`) because it is a
+  // different fact with a different remedy: an unavailability conflict means the
+  // caregiver is off, this means the caregiver is in two places at once.
+  const [doubleBookings, setDoubleBookings] = useState(null); // array | null
+  const [splitDays, setSplitDays] = useState([]); // legitimate; informational only
+  const [dbDecision, setDbDecision] = useState("skip"); // 'skip' (default) | 'copy'
+  const [dbReason, setDbReason] = useState("");
 
   // Source and target windows for the chosen span. period_end is inclusive, so a
   // 8/22–9/4 period is 14 days: 'period' copies 8/8–8/21 → 8/22–9/4, and 'week'
@@ -96,21 +120,27 @@ export default function CopyLastWeekDialog({
     (scope === "llc" && !!llcId) ||
     (scope === "home" && !!homeId);
 
-  const reset = () => {
-    setResult(null);
-    setBusy(false);
+  const clearDecisions = () => {
     setConflicts(null);
     setDecision("skip");
     setOverrideReason("");
+    setDoubleBookings(null);
+    setSplitDays([]);
+    setDbDecision("skip");
+    setDbReason("");
+  };
+
+  const reset = () => {
+    setResult(null);
+    setBusy(false);
+    clearDecisions();
   };
 
   // Any change to WHAT gets copied invalidates a conflict list built from the
   // previous plan — never let a stale list drive a write.
   const replan = () => {
     setResult(null);
-    setConflicts(null);
-    setDecision("skip");
-    setOverrideReason("");
+    clearDecisions();
   };
 
   const scopeLabel =
@@ -129,13 +159,24 @@ export default function CopyLastWeekDialog({
   // "Siteri Senitirau — Aug 22, 23, 24 — acknowledged unavailable (Not available)"
   const linesFor = (list) => describeSkippedConflicts(list, staffName, reasonLabel);
 
+  // Homes are named the way the board names them (the stored name already
+  // carries its "#NN" label). Never an llc_id, never a legal entity.
+  const homeName = (id) => homes.find((h) => h.id === id)?.name || "another home";
+  // "Jone Tunidau — Aug 22 — #10 Golden Residence Senior Care II skipped,
+  //  already at #11 Loving Legacy Senior Care II"
+  const dbLinesFor = (list) => describeSkippedDoubleBookings(list, staffName, homeName);
+  const splitLinesFor = (list) => describeSplitDays(list, staffName, homeName);
+
   // Finish a copy that actually wrote rows: toast, refresh, clear conflicts.
   const finish = async (r, overrodeCount) => {
     const skippedLines = linesFor(r.skippedConflicts || []);
-    setResult({ ...r, skippedLines });
-    setConflicts(null);
+    const skippedDoubleLines = dbLinesFor(r.skippedDoubleBookings || []);
+    const splitLines = splitLinesFor(r.splitDays || []);
+    setResult({ ...r, skippedLines, skippedDoubleLines, splitLines });
+    clearDecisions();
     const found = r.found ?? r.copied + r.skipped;
     const skippedCount = (r.skippedConflicts || []).length;
+    const skippedDoubleCount = (r.skippedDoubleBookings || []).length;
     toast({
       title: found === 0 ? "Nothing to copy" : "Copy complete",
       description:
@@ -147,6 +188,11 @@ export default function CopyLastWeekDialog({
         // and somebody has to staff those days.
         (skippedCount
           ? ` ${skippedCount} shift${skippedCount === 1 ? "" : "s"} left off for acknowledged unavailability — ${skippedLines.join("; ")}.`
+          : "") +
+        // Named for the same reason: a skipped duplicate may leave one of the two
+        // homes short, and a human has to decide which one they are actually at.
+        (skippedDoubleCount
+          ? ` ${skippedDoubleCount} duplicate${skippedDoubleCount === 1 ? "" : "s"} left off — ${skippedDoubleLines.join("; ")}.`
           : "") +
         // A notice acknowledged between the conflict scan and the insert.
         (r.blocked
@@ -161,9 +207,10 @@ export default function CopyLastWeekDialog({
     if (onDone) await onDone();
   };
 
-  // Run the copy. `opts` carries the decision: {} on the first pass (which asks
-  // rather than writes if anything conflicts), { skipConflicts: true } to leave
-  // the conflicting shifts uncreated, { overrideReason } to write them anyway.
+  // Run the copy. `opts` carries the decisions: {} on the first pass (which asks
+  // rather than writes if anything conflicts), { skipConflicts: true } /
+  // { overrideReason } for acknowledged unavailability, and the parallel
+  // { skipDoubleBookings: true } / { doubleBookingReason } for double-bookings.
   const runCopy = async (opts, overrodeCount) => {
     if (!windows || !scopeReady || busy) return;
     setBusy(true);
@@ -173,7 +220,15 @@ export default function CopyLastWeekDialog({
         windows.sourceStart, windows.sourceEnd, windows.targetStart, windows.targetEnd,
         facilityIds, opts,
       );
-      if (r.needsOverride) { setConflicts(r.conflicts || []); setDecision("skip"); return; }
+      // Either guard still undecided → the engine wrote nothing. Show BOTH
+      // panels at once (they can co-occur) so the scheduler answers everything
+      // before a single row is created, rather than being asked twice.
+      if (r.needsOverride || r.needsDoubleBookingDecision) {
+        if (r.needsOverride) { setConflicts(r.conflicts || []); setDecision("skip"); }
+        if (r.needsDoubleBookingDecision) { setDoubleBookings(r.doubleBookings || []); setDbDecision("skip"); }
+        setSplitDays(r.splitDays || []);
+        return;
+      }
       await finish(r, overrodeCount);
     } catch (err) {
       console.error("[Scheduling] copy forward failed:", err);
@@ -183,17 +238,15 @@ export default function CopyLastWeekDialog({
     }
   };
 
-  // First pass: no decision. If any planned shift lands on an acknowledged unavailable day,
-  // copyWeekScoped writes NOTHING and returns the conflict list to choose from.
-  const run = () => { setConflicts(null); return runCopy({}, 0); };
+  // First pass: no decision. If any planned shift lands on an acknowledged
+  // unavailable day, or would put a caregiver at two homes at overlapping times,
+  // copyWeekScoped writes NOTHING and hands back the lists to choose from.
+  const run = () => { clearDecisions(); return runCopy({}, 0); };
 
-  // "Skip the conflicts" — every non-conflicting shift copies; the conflicting
-  // ones are never attempted, so they leave no row of any kind behind.
-  const runSkippingConflicts = () => runCopy({ skipConflicts: true }, 0);
-
-  // "Copy anyway" — commits everything, stamping the override + reason on the
-  // conflicting rows. Unchanged: the reason is still required and still recorded.
-  const runWithOverride = () => {
+  // The unavailability half of the decision, exactly as before.
+  const unavailOpts = () => {
+    if (!conflicts?.length) return {};
+    if (decision !== "override") return { skipConflicts: true };
     // chk_unavailability_override_reason on schedule_assignment requires >= 10
     // trimmed characters, so the floor is the table's, not this dialog's.
     if (!isValidOverrideReason(overrideReason)) {
@@ -202,10 +255,60 @@ export default function CopyLastWeekDialog({
         title: "Reason required",
         description: `A reason of at least ${MIN_REASON_LEN} characters is required to schedule over an acknowledged unavailable day.`,
       });
-      return;
+      return null;
     }
-    return runCopy({ overrideReason: overrideReason.trim() }, (conflicts || []).length);
+    return { overrideReason: overrideReason.trim() };
   };
+
+  // The double-booking half. Skip is the default: 57 of the 59 conflicting days
+  // are the same caregiver on two homes with IDENTICAL live-in hours, which
+  // cannot happen, and the duplicate is the thing that should never have been
+  // written. Copying anyway is available and costs a recorded reason.
+  const doubleOpts = () => {
+    if (!doubleBookings?.length) return {};
+    if (dbDecision !== "copy") return { skipDoubleBookings: true };
+    if (!isValidOverrideReason(dbReason)) {
+      toast({
+        variant: "destructive",
+        title: "Reason required",
+        description: `A reason of at least ${MIN_REASON_LEN} characters is required to copy a double-booking forward.`,
+      });
+      return null;
+    }
+    return { doubleBookingReason: dbReason.trim() };
+  };
+
+  // Commit with whatever was chosen for each guard. A missing/short required
+  // reason aborts before anything is written.
+  const runWithDecisions = () => {
+    const a = unavailOpts();
+    if (a === null) return;
+    const b = doubleOpts();
+    if (b === null) return;
+    const overrodeCount = a.overrideReason ? (conflicts || []).length : 0;
+    return runCopy({ ...a, ...b }, overrodeCount);
+  };
+
+  // ── Footer state ────────────────────────────────────────────────────────────
+  // One commit button covers BOTH guards, because both panels can be on screen
+  // at once and asking twice would let half a decision be written. Its wording
+  // states exactly what the click will do, and it turns amber the moment either
+  // decision is "copy it anyway".
+  const unavailCount = conflicts?.length || 0;
+  const doubleCount = doubleBookings?.length || 0;
+  const pendingDecision = unavailCount > 0 || doubleCount > 0;
+  const overridingUnavail = unavailCount > 0 && decision === "override";
+  const overridingDouble = doubleCount > 0 && dbDecision === "copy";
+  const overriding = overridingUnavail || overridingDouble;
+  const overrideReasonsOk =
+    (!overridingUnavail || isValidOverrideReason(overrideReason)) &&
+    (!overridingDouble || isValidOverrideReason(dbReason));
+  const skipTotal =
+    (unavailCount > 0 && decision === "skip" ? unavailCount : 0) +
+    (doubleCount > 0 && dbDecision === "skip" ? doubleCount : 0);
+  const commitLabel = overriding
+    ? (skipTotal ? `Copy anyway — skip ${skipTotal}` : "Copy anyway")
+    : `Skip ${skipTotal} — copy the rest`;
 
   return (
     <Dialog
@@ -373,10 +476,115 @@ export default function CopyLastWeekDialog({
           </div>
         )}
 
+        {doubleBookings && !result && (
+          <div className="rounded-md border border-red-300 bg-red-50 dark:bg-red-950/40 dark:border-red-800 p-3 text-sm">
+            <div className="font-semibold text-red-900 dark:text-red-200 mb-1">
+              {doubleBookings.length} shift{doubleBookings.length === 1 ? "" : "s"} would double-book a caregiver
+            </div>
+            <p className="text-xs text-red-800 dark:text-red-300 mb-2">
+              These put the same caregiver at two homes at OVERLAPPING times — they
+              cannot be in both. Nothing has been copied yet. A caregiver is paid
+              one day rate per day, so a duplicate becomes a phantom missing
+              timesheet or a second paid timecard for the same day.
+            </p>
+            <div className="max-h-40 overflow-y-auto rounded border border-red-200 dark:border-red-900 divide-y divide-red-100 dark:divide-red-950 bg-white/60 dark:bg-transparent mb-3">
+              {doubleBookings.map((c, i) => (
+                <div key={i} className="px-2 py-1 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium">{staffName(c)}</span>
+                    <span className="text-muted-foreground">{formatDayISO(c.service_date)}</span>
+                  </div>
+                  {/* Both homes, always named — the whole decision is WHICH one
+                      they are actually at, and it cannot be made from one name. */}
+                  <div className="text-muted-foreground">
+                    {homeName(c.facility_id)} · already at {(c.againstFacilityIds || []).map(homeName).join(", ")}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <Label className="text-xs">What should happen to these?</Label>
+            <div className="mt-1 space-y-2">
+              <label className="flex items-start gap-2 rounded border border-red-200 dark:border-red-900 bg-white/60 dark:bg-transparent p-2 cursor-pointer">
+                <input
+                  type="radio"
+                  name="copy-forward-double-booking-decision"
+                  className="mt-1"
+                  checked={dbDecision === "skip"}
+                  onChange={() => setDbDecision("skip")}
+                  disabled={busy}
+                />
+                <span className="text-xs">
+                  <span className="font-medium">Skip the duplicates — copy everything else</span>
+                  <span className="block text-muted-foreground">
+                    The duplicate is never created, so nothing is left behind and it
+                    can never become a missing timesheet. The caregiver keeps the
+                    shift they already hold that day.
+                  </span>
+                </span>
+              </label>
+              <label className="flex items-start gap-2 rounded border border-red-200 dark:border-red-900 bg-white/60 dark:bg-transparent p-2 cursor-pointer">
+                <input
+                  type="radio"
+                  name="copy-forward-double-booking-decision"
+                  className="mt-1"
+                  checked={dbDecision === "copy"}
+                  onChange={() => setDbDecision("copy")}
+                  disabled={busy}
+                />
+                <span className="text-xs">
+                  <span className="font-medium">Copy anyway — keep both shifts</span>
+                  <span className="block text-muted-foreground">
+                    Requires a reason, recorded on each duplicated shift.
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            {dbDecision === "copy" && (
+              <div className="mt-2">
+                <Label className="text-xs">Reason (required)</Label>
+                <Textarea
+                  rows={2}
+                  value={dbReason}
+                  onChange={(e) => setDbReason(e.target.value)}
+                  placeholder="e.g. Confirmed with both homes — the second is a relief shift, hours to be corrected"
+                  disabled={busy}
+                />
+                <div className="mt-1 flex items-center justify-between text-[11px]">
+                  <span className="text-muted-foreground">Recorded on each duplicated shift.</span>
+                  <span className={dbReason.trim().length < MIN_REASON_LEN ? "text-muted-foreground" : "text-emerald-600"}>
+                    {dbReason.trim().length}/{MIN_REASON_LEN}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Split days are NOT a conflict and never block. They are stated so the
+            scheduler can see the copy understood the difference — a caregiver
+            handing over mid-day (e.g. 7:00–13:00 at one home, 13:33–06:59 at the
+            next) is ordinary operations and copies untouched. */}
+        {splitDays.length > 0 && !result && (
+          <div className="rounded-md border border-border bg-muted/50 p-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <Users className="h-3.5 w-3.5" />
+              {splitDays.length} split day{splitDays.length === 1 ? "" : "s"} will be copied as-is
+            </span>
+            <span className="mt-0.5 block text-muted-foreground">
+              Two homes, non-overlapping times — a legitimate mid-day handover, not
+              a double-booking.
+            </span>
+          </div>
+        )}
+
         {result && (() => {
           const found = result.found ?? result.copied + result.skipped;
           const nothing = found === 0;
           const skippedLines = result.skippedLines || [];
+          const skippedDoubleLines = result.skippedDoubleLines || [];
+          const splitLines = result.splitLines || [];
           return (
             <div className="space-y-2">
               <div
@@ -430,6 +638,37 @@ export default function CopyLastWeekDialog({
                 </div>
               )}
 
+              {/* Named, one line per duplicate, both homes stated. A bare count
+                  would leave the office guessing which home is now short. */}
+              {skippedDoubleLines.length > 0 && (
+                <div className="rounded-md border border-red-300 bg-red-50 dark:bg-red-950/40 dark:border-red-800 p-3 text-sm">
+                  <div className="flex items-center gap-2 font-semibold text-red-900 dark:text-red-200">
+                    <SkipForward className="h-4 w-4" />
+                    Left off — would have double-booked
+                  </div>
+                  <ul className="mt-1 space-y-0.5 text-xs text-red-900 dark:text-red-200">
+                    {skippedDoubleLines.map((line, i) => (<li key={i}>{line}</li>))}
+                  </ul>
+                  <p className="mt-1 text-[11px] text-red-800 dark:text-red-300">
+                    Those shifts were not created — nothing was left behind, so none
+                    of them can become a missing timesheet. Check which home each
+                    caregiver is actually at before either day is worked.
+                  </p>
+                </div>
+              )}
+
+              {splitLines.length > 0 && (
+                <div className="rounded-md border border-border bg-muted/50 p-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <Users className="h-3.5 w-3.5" />
+                    {splitLines.length} split day{splitLines.length === 1 ? "" : "s"} copied as-is
+                  </span>
+                  <ul className="mt-1 space-y-0.5 text-muted-foreground">
+                    {splitLines.map((line, i) => (<li key={i}>{line}</li>))}
+                  </ul>
+                </div>
+              )}
+
               {result.blocked > 0 && (
                 <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 p-3 text-xs text-amber-900 dark:text-amber-200">
                   <span className="inline-flex items-center gap-1.5 font-semibold">
@@ -450,20 +689,20 @@ export default function CopyLastWeekDialog({
           <Button variant="outline" onClick={() => { onOpenChange(false); reset(); }} disabled={busy}>
             {result ? "Close" : "Cancel"}
           </Button>
-          {conflicts && !result ? (
-            decision === "override" ? (
+          {pendingDecision && !result ? (
+            overriding ? (
               <Button
                 className="bg-amber-600 hover:bg-amber-700 text-white"
-                onClick={runWithOverride}
-                disabled={!caps.canManage || busy || !isValidOverrideReason(overrideReason)}
+                onClick={runWithDecisions}
+                disabled={!caps.canManage || busy || !overrideReasonsOk}
               >
                 {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                Copy anyway (override unavailability)
+                {commitLabel}
               </Button>
             ) : (
-              <Button onClick={runSkippingConflicts} disabled={!caps.canManage || busy}>
+              <Button onClick={runWithDecisions} disabled={!caps.canManage || busy}>
                 {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                Skip {conflicts.length} — copy the rest
+                {commitLabel}
               </Button>
             )
           ) : (

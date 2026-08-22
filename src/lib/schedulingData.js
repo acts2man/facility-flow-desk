@@ -23,6 +23,10 @@ import { getPayRateVisibility } from '@/lib/payRateVisibility';
 // PR #485's time-faithful "Copy last week" and are reused verbatim here.
 import { laTimestamp, defaultShiftEnd, shiftTimestampDays, shiftDateDays } from '@/lib/schedulerV7Data';
 import { fetchAcknowledgedUnavailability, buildUnavailabilityIndex, findUnavailabilityConflict, unavailabilityOverrideNote } from '@/lib/unavailabilityConflicts';
+// Double-booking (same caregiver, two homes, OVERLAPPING times) — the pure
+// classifier. Times decide, never a row count: a caregiver handing over mid-day
+// is ordinary operations and must copy without a word.
+import { conflictingRowsFor, doubleBookedOverrideNote } from '@/lib/doubleBooking';
 import { isUnavailabilityBlock, isOverrideDenied, isValidOverrideReason, MIN_REASON_LEN } from '@/lib/unavailabilityOverride';
 import { MAX_SLOTS } from '@/lib/schedulingConstants';
 import { isCancelledShift } from '@/lib/shiftStatus';
@@ -384,6 +388,39 @@ export async function getUserDisplayNames(ids) {
 
 // ── Writes (all allowlisted) ────────────────────────────────────────────────
 
+// ── Planned shift windows (shared with the double-booking check) ────────────
+// The board has to know WHEN a shift it is about to write will run, before it
+// writes it — that is the only way to tell an impossible overlap from a
+// legitimate mid-day handover. These two helpers are the single source of truth
+// for those instants, used BOTH by the writers below and by the caller's
+// pre-write check, so the times the check compares are byte-for-byte the times
+// that will be stored. A second copy of this arithmetic in the page is exactly
+// how a check drifts out of step with the write it is guarding.
+
+// The window createAssignment will store for these arguments.
+export function plannedShiftWindow({ service_date, shift_start, shift_end }) {
+  return {
+    shift_start: shift_start || laTimestamp(service_date, 7),
+    shift_end: shift_end || defaultShiftEnd(service_date),
+  };
+}
+
+// The window moveAssignment will store when `row` lands on `service_date`: the
+// same instants shifted by the whole-day delta, so 07:00 → next-day 06:59 stays
+// intact across the move (and across a DST boundary).
+export function plannedMoveWindow(row, service_date) {
+  const [Y1, M1, D1] = String(row.service_date).split('-').map(Number);
+  const [Y2, M2, D2] = String(service_date).split('-').map(Number);
+  const dayDelta = Math.round(
+    (Date.UTC(Y2, M2 - 1, D2) - Date.UTC(Y1, M1 - 1, D1)) / 86400000,
+  );
+  return {
+    dayDelta,
+    shift_start: dayDelta && row.shift_start ? shiftTimestampDays(row.shift_start, dayDelta) : row.shift_start,
+    shift_end: dayDelta && row.shift_end ? shiftTimestampDays(row.shift_end, dayDelta) : row.shift_end,
+  };
+}
+
 // Create a new assignment in `slot` (caller computes the next free slot).
 // Default shift is a 24-hour live-in day: 07:00 → 06:59 the NEXT day, Pacific,
 // unless the caller passes explicit times (a hand-set custom shift is honored).
@@ -401,8 +438,7 @@ export async function createAssignment({
     source_name: source_name || null,
     source: 'manual',
     status: 'scheduled',
-    shift_start: shift_start || laTimestamp(service_date, 7),
-    shift_end: shift_end || defaultShiftEnd(service_date),
+    ...plannedShiftWindow({ service_date, shift_start, shift_end }),
     note: note?.trim() ? note.trim() : undefined,
     // Sent only on an override retry; omitted entirely on a normal create so the
     // column keeps its `false` default.
@@ -655,19 +691,63 @@ export async function clearCellBreaksManual(id) {
 //   3. `overrideReason` (unchanged) → everything writes, and the conflicting
 //      rows carry unavailability_override + _reason and the
 //      "UNAVAILABLE OVERRIDE: <reason>" note.
+//
+// DOUBLE-BOOKING GUARD — the copy must not propagate the impossible
+// ----------------------------------------------------------------------------
+// The copy does not CREATE double-bookings; it faithfully reproduces the ones
+// already on the source board. That faithfulness is the bug: 60 double-booked
+// shifts across 15 caregivers were carried from 8/8–8/21 into 8/22–9/4, and a
+// caregiver is paid ONE DAY RATE PER DAY, so each duplicate becomes a phantom
+// missing timesheet, a shift cancelled by hand, or a second paid timecard.
+//
+// Every planned row is therefore also checked against the caregiver's OTHER
+// shifts that day — the ones already in the target window AND the ones this same
+// copy is about to plan — and classified BY TIME:
+//   OVERLAPPING  the intervals intersect. Physically impossible. Offered for
+//                skipping, and skipping is the default.
+//   SPLIT DAY    the intervals don't intersect (a mid-day handover). Legitimate:
+//                copied, reported, never blocked and never counted as a conflict.
+// Same home, same day, second slot is NOT a double-booking and is untouched.
+//   1. Overlaps, and the caller has decided nothing yet →
+//      { needsDoubleBookingDecision: true, doubleBookings, splitDays }, nothing written.
+//   2. `skipDoubleBookings: true` → the duplicate rows are dropped from the plan
+//      before any slot is claimed and before any insert, exactly like the
+//      unavailability skip: no cancelled row, no placeholder, nothing that can
+//      later surface as a missing timesheet. Returned in `skippedDoubleBookings`
+//      so the caller can name each one and the home it was already at.
+//   3. `doubleBookingReason` → everything writes; the duplicate rows carry the
+//      "DOUBLE-BOOKED OVERRIDE: <reason>" note. This never touches the
+//      unavailability_override_* columns or the unavailability override report.
+// The two guards are independent and compose: a row can be flagged by both, and
+// each decision is taken on its own terms.
+//
+// CANCELLED SOURCE SHIFTS are never copied at all — they are dropped before
+// either guard runs. A cancelled row is a CLOSED shift; copying it would
+// resurrect it as live, scheduled work at the target dates. (The 249 shifts
+// cancelled on 2026-08-21 were themselves created by a Copy Forward onto the
+// wrong pay period; without this, undoing that by cancelling would be silently
+// re-done by the next copy.) Reported as `skippedCancelled`.
+//
 // Returns { copied, skipped, blocked, found, conflicts, skippedConflicts,
-// skippedCancelled } — `found` is the number of LIVE source shifts in scope
-// (cancelled source rows are never copied; see below), so the caller can always
-// report an outcome even when nothing was written.
+// doubleBookings, skippedDoubleBookings, splitDays, skippedCancelled } —
+// `found` is the number of LIVE source shifts in scope, so the caller can
+// always report an outcome even when nothing was written.
 export async function copyWeekScoped(
   sourceStartISO, sourceEndISO, targetStartISO, targetEndISO, facilityIds = null,
-  { overrideReason = null, skipConflicts = false } = {},
+  { overrideReason = null, skipConflicts = false, skipDoubleBookings = false, doubleBookingReason = null } = {},
 ) {
   // chk_unavailability_override_reason requires >= 10 trimmed characters. Fail
   // here with a sentence a scheduler can act on rather than letting every
   // conflicting insert come back as an opaque 23514 further down.
   if (overrideReason != null && overrideReason.trim() && !isValidOverrideReason(overrideReason)) {
     throw new Error(`The override reason must be at least ${MIN_REASON_LEN} characters.`);
+  }
+  // Copying a known-impossible double-booking forward anyway is a decision
+  // somebody has to own, so it carries the same reason floor as the
+  // unavailability override. It is stored in the note only — the unavailability
+  // override columns and its report are a different fact and stay untouched.
+  if (doubleBookingReason != null && doubleBookingReason.trim() && !isValidOverrideReason(doubleBookingReason)) {
+    throw new Error(`The double-booking reason must be at least ${MIN_REASON_LEN} characters.`);
   }
   const scope = Array.isArray(facilityIds) && facilityIds.length ? new Set(facilityIds) : null;
   // Whole-day offset between the two windows' starts = the copied span. Every
@@ -766,13 +846,68 @@ export async function copyWeekScoped(
     }
   });
 
-  const reason = overrideReason?.trim() || null;
+  // ── Pass 2b: double-booking scan (BY TIME, never by row count) ─────────────
+  // For each caregiver+date, walk the rows in board order and keep a running
+  // list of the shifts they are already HOLDING that day: the ones already in the
+  // target window, then each planned row as it is accepted. A planned row that
+  // overlaps something in that list AT ANOTHER HOME is the duplicate — it is the
+  // one flagged, and it does NOT join the list, so the shift that was already
+  // there (or planned first) is the one that survives. That makes the outcome
+  // deterministic and always leaves the caregiver holding exactly one of the two.
+  // A row that shares the day WITHOUT overlapping is a split day: it joins the
+  // list like any other shift and is reported, never flagged.
+  // A CANCELLED target row is not a shift the caregiver is holding — nobody will
+  // work it — so it can never be the other half of a double-booking. Seeding it
+  // here would block a legitimate copy against a phantom conflict, which is the
+  // very bug class this guard exists to catch (see isCancelledShift).
+  const heldByStaffDate = new Map();
+  const heldKey = (staffId, date) => staffId + '|' + date;
+  tgtAll.forEach((r) => {
+    if (!r.staff_id || isCancelledShift(r)) return;
+    const k = heldKey(r.staff_id, r.service_date);
+    (heldByStaffDate.get(k) || heldByStaffDate.set(k, []).get(k)).push(r);
+  });
+  const doubleBookings = [];
+  const splitDays = [];
+  planned.forEach((row) => {
+    if (!row.staff_id) return; // an unlinked spreadsheet name is not a person we can track
+    const k = heldKey(row.staff_id, row.service_date);
+    const held = heldByStaffDate.get(k) || heldByStaffDate.set(k, []).get(k);
+    const clashes = conflictingRowsFor(row, held);
+    const record = {
+      staff_id: row.staff_id,
+      source_name: row.source_name || null,
+      service_date: row.service_date,
+      facility_id: row.facility_id,
+      againstFacilityIds: [...new Set(
+        (clashes.length ? clashes : held.filter((h) => h.facility_id !== row.facility_id))
+          .map((h) => h.facility_id),
+      )],
+    };
+    if (clashes.length) {
+      row.__doubleBooking = record; // transient marker; not in ASSIGNMENT_INSERT_COLS
+      doubleBookings.push(record);
+      return; // the duplicate never joins `held` — the shift already there wins
+    }
+    if (record.againstFacilityIds.length) splitDays.push(record);
+    held.push(row);
+  });
 
-  // Conflicts present and the caller has not chosen yet → commit NOTHING and
-  // hand the conflict summary back so the scheduler can decide (skip / override).
-  if (conflicts.length && !reason && !skipConflicts) {
+  const reason = overrideReason?.trim() || null;
+  const dbReason = doubleBookingReason?.trim() || null;
+
+  // Either guard with an undecided conflict commits NOTHING and hands the whole
+  // picture back, so the scheduler decides both questions before a single row is
+  // written. The two flags are separate: the caller renders one panel per guard
+  // and can answer them independently.
+  const unavailUndecided = conflicts.length > 0 && !reason && !skipConflicts;
+  const doubleUndecided = doubleBookings.length > 0 && !dbReason && !skipDoubleBookings;
+  if (unavailUndecided || doubleUndecided) {
     return {
-      needsOverride: true, conflicts, skippedConflicts: [],
+      needsOverride: unavailUndecided,
+      needsDoubleBookingDecision: doubleUndecided,
+      conflicts, skippedConflicts: [],
+      doubleBookings, skippedDoubleBookings: [], splitDays,
       copied: 0, skipped: 0, blocked: 0, found: srcRows.length, skippedCancelled,
     };
   }
@@ -786,8 +921,17 @@ export async function copyWeekScoped(
   // created, and the cell reads uncovered on the board — which is the signal
   // that somebody still has to staff it.
   const skipping = !reason && skipConflicts && conflicts.length > 0;
-  const keep = skipping ? planned.filter((r) => !r.__unavailBlock) : planned;
+  // Same treatment for a duplicate the scheduler chose to skip, and for the same
+  // reason: a shift that is never created can never become a missing timesheet,
+  // a hand-cancelled shift, or a second paid timecard. The cell simply reads as
+  // it did before the copy, which is the honest signal that a human still has to
+  // decide which home this caregiver is actually at.
+  const skippingDouble = !dbReason && doubleBookings.length > 0;
+  const keep = planned.filter(
+    (r) => !(skipping && r.__unavailBlock) && !(skippingDouble && r.__doubleBooking),
+  );
   const skippedConflicts = skipping ? conflicts : [];
+  const skippedDoubleBookings = skippingDouble ? doubleBookings : [];
 
   // ── Pass 3: slots ──────────────────────────────────────────────────────────
   // Lowest free value 1..MAX_SLOTS per (facility, date); a full cell is skipped,
@@ -801,6 +945,7 @@ export async function copyWeekScoped(
   }
 
   const note = reason ? unavailabilityOverrideNote(reason) : null;
+  const doubleNote = dbReason ? doubleBookedOverrideNote(dbReason) : null;
   let copied = 0;
   // Rows the DATABASE refused (trg_block_schedule_unavailability) rather than
   // rows we chose to skip. They are counted apart from `skipped` because a
@@ -813,12 +958,20 @@ export async function copyWeekScoped(
     // note is the legacy human marker; unavailability_override + _reason are what
     // the trigger reads and what the board and the override report render.
     // _by / _at / _time_off_id are left for the trigger to stamp.
-    const finalRow = pick(
-      hadConflict && reason
-        ? { ...row, note, unavailability_override: true, unavailability_override_reason: reason }
-        : row,
-      ASSIGNMENT_INSERT_COLS,
-    );
+    //
+    // A row copied over a KNOWN double-booking carries its own note prefix and
+    // NOTHING else — no override column, no time_off linkage. The unavailability
+    // override is a different decision about a different fact and its report must
+    // keep meaning exactly what it meant before. When a row is both (rare, and it
+    // is one row in two kinds of trouble), the unavailability note wins the field
+    // because that one is the DB trigger's own marker.
+    let overridden = row;
+    if (hadConflict && reason) {
+      overridden = { ...row, note, unavailability_override: true, unavailability_override_reason: reason };
+    } else if (row.__doubleBooking && doubleNote) {
+      overridden = { ...row, note: doubleNote };
+    }
+    const finalRow = pick(overridden, ASSIGNMENT_INSERT_COLS);
     // UNIQUE(facility_id, service_date, slot) is the final backstop: a
     // duplicate/racing insert that trips it is counted skipped, never retried.
     // One rejected row never aborts the batch — the loop continues, so a partial
@@ -836,8 +989,10 @@ export async function copyWeekScoped(
     copied++;
   }
   return {
-    needsOverride: false, copied, skipped, blocked, found: srcRows.length,
+    needsOverride: false, needsDoubleBookingDecision: false,
+    copied, skipped, blocked, found: srcRows.length,
     conflicts, skippedConflicts, skippedCancelled,
+    doubleBookings, skippedDoubleBookings, splitDays,
   };
 }
 
@@ -852,13 +1007,7 @@ export async function moveAssignment(row, {
   facility_id, service_date, slot, note,
   unavailability_override, unavailability_override_reason,
 }) {
-  const [Y1, M1, D1] = String(row.service_date).split('-').map(Number);
-  const [Y2, M2, D2] = String(service_date).split('-').map(Number);
-  const dayDelta = Math.round(
-    (Date.UTC(Y2, M2 - 1, D2) - Date.UTC(Y1, M1 - 1, D1)) / 86400000,
-  );
-  const shift_start = dayDelta && row.shift_start ? shiftTimestampDays(row.shift_start, dayDelta) : row.shift_start;
-  const shift_end = dayDelta && row.shift_end ? shiftTimestampDays(row.shift_end, dayDelta) : row.shift_end;
+  const { shift_start, shift_end } = plannedMoveWindow(row, service_date);
   // Only rewrite note when an override reason is supplied — a normal move never
   // clobbers an existing note.
   const payload = pick({
