@@ -13,8 +13,14 @@
 // the counts always describe exactly what is on screen. Rules and their live
 // counts (verified against the production data for 7/11–8/7 on 2026-07-23):
 //
-//   DOUBLE-BOOKED (5)      same staff_id at 2+ distinct facilities on one
-//                          service_date — every involved cell is flagged.
+//   DOUBLE-BOOKED          same staff_id at 2+ distinct facilities on one
+//                          service_date WHOSE SHIFT TIMES OVERLAP — every
+//                          involved cell is flagged. The times are the test, not
+//                          the row count: a caregiver who hands over mid-day
+//                          (7:00–13:00 at one home, 13:33–06:59 at the next)
+//                          genuinely works two homes and is NOT flagged. As of
+//                          8/22–9/4 this rule finds 59 impossible days across 15
+//                          caregivers and correctly passes 1 real split day.
 //   INACTIVE SCHEDULED (4) staff.status <> 'active' but still assigned (per cell).
 //   NO PAY RATE (6)        staff has no pay_rate anywhere (staff or
 //                          staff_role_assignment) — they would be paid $0.
@@ -44,6 +50,11 @@
 // the amount never leaves the database. Messages say a rate is MISSING, never
 // what it is.
 // ============================================================================
+
+// Double-booking is decided BY TIME (see src/lib/doubleBooking.js), never by
+// counting how many homes a caregiver appears at. Two rows on one date is not
+// itself an error: a caregiver handing over mid-day genuinely works two homes.
+import { classifyDay, isLinkedSplit, timesKnown, DOUBLE_BOOKING_KIND, formatShiftWindow } from '@/lib/doubleBooking';
 
 // Severity tiers, most→least urgent. `rank` sorts the Needs-attention panel and
 // picks the winning colour when a cell carries more than one problem.
@@ -93,7 +104,7 @@ export const ISSUE_TYPES = {
 // A tooltip/explanation string per issue type (BUILD 6). Shown on hover so the
 // board explains what a flag means without the scheduler guessing.
 export const ISSUE_EXPLAIN = {
-  double_booked: 'Same caregiver scheduled at two different homes on the same day, not marked as a split.',
+  double_booked: 'Same caregiver scheduled at two different homes on the same day at OVERLAPPING times — they cannot be at both. A caregiver is paid one day rate per day, so the shift nobody works still produces a timesheet nobody submits. Someone has to decide which home they are actually at; a wrong guess leaves a home uncovered.',
   inactive_scheduled: 'A caregiver whose directory record is inactive is still on the schedule.',
   no_pay_rate: 'No pay rate on file for this caregiver — they would be paid nothing.',
   no_email: 'This caregiver can’t be sent a timesheet link — either no email is on file, or the address on file is bouncing (the mail provider is rejecting it, so nothing we send arrives). The cell message says which. Fix it by putting a working address on their staff profile; that also clears the bouncing flag automatically.',
@@ -101,7 +112,7 @@ export const ISSUE_EXPLAIN = {
   non_standard_hours: 'Shift starts after 7:00 AM or ends before 6:59 AM the next day — the home is partly unstaffed. Live-in shifts run 7:00 AM to 6:59 AM the following day.',
   uncovered: 'A care home has no caregiver scheduled on this day. A trainee alone does not count — trainees are shadowing, not covering.',
   long_stretch: 'Scheduled 14 or more days in a row without a day off.',
-  split_shift: 'Intentional split day — the caregiver starts at their pay home, then covers a second home. Paid one daily rate by the home where their day started.',
+  split_shift: 'Split day — the caregiver starts at one home, then covers a second one, and the two sets of hours do not overlap. Ordinary operations, never an error. Marking it as a split (split_group_id) names which home pays the day; an unmarked one is still recognised from its hours and is paid one daily rate by the home where the day started.',
 };
 
 export const cellKey = (facilityId, serviceDate) => `${facilityId}|${serviceDate}`;
@@ -422,17 +433,36 @@ export function detectIssues({
     const cells = rows.map((r) => cellKey(r.facility_id, r.service_date));
 
     // ── Split shift (BUILD 2) ───────────────────────────────────────────────
-    // An intentional split is same-person/two-homes/one-day where BOTH rows are
-    // explicitly linked into ONE split group (split_group_id). When that holds we
-    // treat it as normal operations: it drops out of the DOUBLE-BOOKED count and
-    // gets its own purple, informational badge instead. The pay home (the row
-    // flagged is_pay_home — the home where the day started) is stated explicitly,
-    // never inferred from ordering.
-    const groupIds = uniq(rows.map((r) => r.split_group_id || null));
-    const isLinkedSplit = rows.every((r) => r.split_group_id) && groupIds.length === 1 && !!groupIds[0];
-    if (isLinkedSplit) {
+    // Same person, two homes, one day is normal operations when the two sets of
+    // hours DO NOT OVERLAP — the caregiver hands over mid-day and drives to the
+    // second home. It drops out of the DOUBLE-BOOKED count and gets its own
+    // purple, informational badge instead.
+    //
+    // TWO WAYS a day qualifies, and the times are the authoritative one:
+    //   • explicitly linked (split_group_id on both rows + is_pay_home) — the
+    //     marking also names which home pays the day, so it is stated;
+    //   • unmarked but non-overlapping — recognised from the hours alone.
+    // The marking is optional and mostly absent (in 8/22–9/4 not one two-home
+    // pair carries a split_group_id, including the pair whose times genuinely do
+    // not overlap), so keying off it alone would flag a real split day as an
+    // error.
+    //
+    // A PROVEN overlap is never excused by a marking — two homes at the same time
+    // is impossible however it was annotated. A marking counts only where the
+    // times cannot answer the question at all (a row missing an instant, which
+    // shift_start/shift_end being NOT NULL makes a non-case in production): an
+    // unproven overlap defers to a human's deliberate marking, an unproven one
+    // with no marking still warns.
+    const linked = isLinkedSplit(rows);
+    const kind = classifyDay(rows);
+    const provenOverlap = kind === DOUBLE_BOOKING_KIND.OVERLAPPING && timesKnown(rows);
+    if (kind !== DOUBLE_BOOKING_KIND.OVERLAPPING || (linked && !provenOverlap)) {
       const payRow = rows.find((r) => r.is_pay_home) || null;
       const payName = payRow ? facName(payRow.facility_id) : null;
+      // An unmarked split still reads as deliberate on the board — the hours say
+      // so — but it says it is unmarked, because marking it is what records which
+      // home pays the day.
+      const unmarked = linked ? '' : ' (not marked as a split)';
       rows.forEach((r) => {
         const isPay = !!r.is_pay_home;
         addCell(cellKey(r.facility_id, r.service_date), {
@@ -441,7 +471,7 @@ export function detectIssues({
           staffId,
           message: isPay
             ? 'Split shift — starts here (pay home for the day)'
-            : `Split shift — moves here later${payName ? ` from ${payName}` : ''}`,
+            : `Split shift — hours don’t overlap${payName ? `, moves here from ${payName}` : ''}${unmarked}`,
         });
       });
       markStaff(staffId, 'split_shift');
@@ -469,11 +499,15 @@ export function detectIssues({
     const homeNames = uniq(rows.map((r) => facName(r.facility_id)));
     rows.forEach((r) => {
       const others = uniq(rows.filter((o) => o.facility_id !== r.facility_id).map((o) => facName(o.facility_id)));
+      // The HOURS are the proof, so the cell states them: "7:00 AM – 6:59 AM
+      // (next day)" at two homes is what makes it self-evidently impossible
+      // rather than something the scheduler has to go and check.
+      const when = formatShiftWindow(r.shift_start, r.shift_end);
       addCell(cellKey(r.facility_id, r.service_date), {
         type: 'double_booked',
         severity: 'blocking',
         staffId,
-        message: `Also scheduled at ${others.join(', ')} today`,
+        message: `Also scheduled at ${others.join(', ')} today — overlapping hours${when ? ` (${when} here)` : ''}`,
       });
     });
     markStaff(staffId, 'double_booked');
@@ -487,8 +521,10 @@ export function detectIssues({
       jumpCell: cells[0],
       title: staffName(staffId),
       // State the whole conflict on the row so it reads without clicking:
-      // "<date> — <home A> AND <home B>". Both sides are always named.
-      detail: `${fmtDate(date)} — ${homeNames.join(' AND ')}`,
+      // "<date> — <home A> AND <home B> · overlapping hours". Both sides are
+      // always named — the decision is WHICH home they are actually at, and it
+      // cannot be made from one name.
+      detail: `${fmtDate(date)} — ${homeNames.join(' AND ')} · overlapping hours`,
     });
   }
 
@@ -760,6 +796,11 @@ export function detectIssues({
   // their own tile) and split shifts (which are intentional, not problems).
   const issuesCount = issues.filter((i) => i.type !== 'uncovered' && i.type !== 'split_shift').length;
   const splitCount = issues.filter((i) => i.type === 'split_shift').length;
+  // Its own count, alongside Uncovered shifts, because it is its own kind of
+  // exposure: an uncovered day is a home with nobody in it, a double-booked day
+  // is a home that BELIEVES it is covered and is not. Folded into the general
+  // "Issues" total, 60 of them read as a number nobody acts on.
+  const doubleBookedCount = issues.filter((i) => i.type === 'double_booked').length;
 
   const scheduledIds = new Set(datesByStaff.keys());
   const availableStaff = activeStaff.filter((s) => !scheduledIds.has(s.id));
@@ -775,6 +816,7 @@ export function detectIssues({
       totalHomeDays,
       uncoveredCount,
       issuesCount,
+      doubleBookedCount,
       splitCount,
       availableCount: availableStaff.length,
     },

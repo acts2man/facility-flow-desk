@@ -323,3 +323,176 @@ describe("copyWeekScoped — copy last period into the (empty) next period", () 
     expect(store.inserts[0].facility_id).toBe(LS2);
   });
 });
+
+// ── Double-booking guard ────────────────────────────────────────────────────
+// The copy did not CREATE the 60 double-booked shifts in 8/22–9/4; it carried
+// forward the 60 that were already in 8/8–8/21. These cover that exact shape:
+// the duplicate must never be written, and the report must NAME it.
+describe("copyWeekScoped — double-booking guard", () => {
+  // A second home, so a caregiver can be in two places.
+  const OTHER = "fac-golden-residence-2";
+  const at = (facility_id, service_date, staff_id, startHour, endDayOffset, endHour) => ({
+    ...src(service_date, staff_id, startHour, endDayOffset, endHour),
+    facility_id,
+  });
+
+  it("asks before writing anything when a copy would double-book — and writes NOTHING", async () => {
+    // One caregiver, two homes, IDENTICAL live-in hours: 57 of the 59 conflicting
+    // days on the live board are exactly this.
+    store.rows = [
+      at(LS2, "2026-07-11", "s1", 7, 1, 6),
+      at(OTHER, "2026-07-11", "s1", 7, 1, 6),
+      at(LS2, "2026-07-12", "s2", 7, 1, 6), // clean
+    ];
+
+    const r = await copyWeekScoped(SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, null);
+
+    expect(r.needsDoubleBookingDecision).toBe(true);
+    expect(r.needsOverride).toBe(false); // a DIFFERENT guard, not tripped here
+    expect(r.copied).toBe(0);
+    expect(store.inserts).toHaveLength(0); // nothing written, not even the clean row
+    expect(r.doubleBookings).toHaveLength(1);
+    expect(r.doubleBookings[0]).toMatchObject({ staff_id: "s1", service_date: "2026-07-25" });
+    // Both homes are carried back, because the decision is WHICH one they are at.
+    expect(r.doubleBookings[0].againstFacilityIds).toEqual([LS2]);
+    expect(r.doubleBookings[0].facility_id).toBe(OTHER);
+  });
+
+  it("SKIP leaves NO row behind for the duplicate and copies everything else", async () => {
+    store.rows = [
+      at(LS2, "2026-07-11", "s1", 7, 1, 6),
+      at(OTHER, "2026-07-11", "s1", 7, 1, 6), // the duplicate
+      at(LS2, "2026-07-12", "s2", 7, 1, 6),
+      at(OTHER, "2026-07-13", "s3", 7, 1, 6),
+    ];
+
+    const r = await copyWeekScoped(
+      SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, null, { skipDoubleBookings: true },
+    );
+
+    expect(r.copied).toBe(3);
+    expect(r.skippedDoubleBookings).toHaveLength(1);
+    expect(store.inserts).toHaveLength(3);
+    // Not a cancelled row, not a placeholder — simply never created, so it can
+    // never surface later as a missing timesheet.
+    expect(store.inserts.some((i) => i.facility_id === OTHER && i.service_date === "2026-07-25")).toBe(false);
+    expect(store.inserts.every((i) => i.status === "scheduled")).toBe(true);
+    // The shift the caregiver already held that day IS copied — a skip never
+    // leaves them with neither.
+    expect(store.inserts.some((i) => i.facility_id === LS2 && i.service_date === "2026-07-25")).toBe(true);
+  });
+
+  it("a legitimate SPLIT DAY copies without a warning (Corletta Hudson's Aug 4)", async () => {
+    // #8 07:00–13:00, then #10 13:33 → 06:59 next day. Non-overlapping: real.
+    store.rows = [
+      { ...at(LS2, "2026-07-11", "s1", 7, 0, 13), shift_end: laTimestamp("2026-07-11", 13) },
+      { ...at(OTHER, "2026-07-11", "s1", 13, 1, 6), shift_start: laTimestamp("2026-07-11", 13) },
+    ];
+
+    const r = await copyWeekScoped(SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, null);
+
+    expect(r.needsDoubleBookingDecision).toBe(false);
+    expect(r.doubleBookings).toHaveLength(0);
+    expect(r.copied).toBe(2);           // BOTH halves of the day copy
+    expect(store.inserts).toHaveLength(2);
+    // It is mentioned, not blocked.
+    expect(r.splitDays).toHaveLength(1);
+    expect(r.splitDays[0]).toMatchObject({ staff_id: "s1", service_date: "2026-07-25" });
+  });
+
+  it("a duplicate against a shift ALREADY in the target is skipped too", async () => {
+    // The gap-filling re-run: the caregiver is already on the board at one home
+    // that day, and the copy would add an overlapping second one.
+    store.rows = [
+      at(OTHER, "2026-07-11", "s1", 7, 1, 6), // source → 7/25 at OTHER
+      at(LS2, "2026-07-25", "s1", 7, 1, 6),   // already scheduled in the TARGET
+    ];
+
+    const r = await copyWeekScoped(
+      SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, null, { skipDoubleBookings: true },
+    );
+
+    expect(r.copied).toBe(0);
+    expect(store.inserts).toHaveLength(0);
+    expect(r.skippedDoubleBookings).toHaveLength(1);
+    expect(r.skippedDoubleBookings[0].againstFacilityIds).toEqual([LS2]);
+  });
+
+  it("two rows at the SAME home on one day is never a double-booking", async () => {
+    store.rows = [
+      { ...at(LS2, "2026-07-11", "s1", 7, 1, 6), slot: 1 },
+      { ...at(LS2, "2026-07-11", "s1", 7, 1, 6), slot: 2 },
+    ];
+    const r = await copyWeekScoped(SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, null);
+    expect(r.doubleBookings).toHaveLength(0);
+    expect(r.needsDoubleBookingDecision).toBe(false);
+  });
+
+  it("copy-anyway writes the duplicate with its OWN note, never the unavailability marker", async () => {
+    store.rows = [
+      at(LS2, "2026-07-11", "s1", 7, 1, 6),
+      at(OTHER, "2026-07-11", "s1", 7, 1, 6),
+    ];
+
+    const r = await copyWeekScoped(
+      SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, null,
+      { doubleBookingReason: "Confirmed with both homes by phone" },
+    );
+
+    expect(r.copied).toBe(2);
+    const dup = store.inserts.find((i) => i.facility_id === OTHER);
+    expect(dup.note).toBe("DOUBLE-BOOKED OVERRIDE: Confirmed with both homes by phone");
+    // The unavailability override report reads the COLUMNS. They stay untouched.
+    expect(dup.unavailability_override).toBeUndefined();
+    expect(dup.unavailability_override_reason).toBeUndefined();
+    // The row that was already fine carries no note at all.
+    expect(store.inserts.find((i) => i.facility_id === LS2).note).toBeUndefined();
+  });
+
+  it("rejects a copy-anyway reason shorter than the floor, before anything is written", async () => {
+    store.rows = [
+      at(LS2, "2026-07-11", "s1", 7, 1, 6),
+      at(OTHER, "2026-07-11", "s1", 7, 1, 6),
+    ];
+    await expect(
+      copyWeekScoped(SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, null, { doubleBookingReason: "too short" }),
+    ).rejects.toThrow(/at least 10 characters/);
+    expect(store.inserts).toHaveLength(0);
+  });
+
+  it("both guards compose — one decision each, and neither is written until both are made", async () => {
+    store.rows = [
+      at(LS2, "2026-07-11", "s1", 7, 1, 6),
+      at(OTHER, "2026-07-11", "s1", 7, 1, 6), // double-booking
+      at(LS2, "2026-07-12", "s2", 7, 1, 6),   // lands on s2's acknowledged day off
+      at(LS2, "2026-07-13", "s3", 7, 1, 6),   // clean
+    ];
+    store.timeOff = [
+      { id: "t1", staff_id: "s2", starts_on: "2026-07-26", ends_on: "2026-07-26", reason: "personal" },
+    ];
+
+    const asked = await copyWeekScoped(SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, null);
+    expect(asked.needsOverride).toBe(true);
+    expect(asked.needsDoubleBookingDecision).toBe(true);
+    expect(store.inserts).toHaveLength(0);
+
+    const done = await copyWeekScoped(
+      SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, null,
+      { skipConflicts: true, skipDoubleBookings: true },
+    );
+    expect(done.copied).toBe(2); // s1's kept home + s3
+    expect(done.skippedConflicts).toHaveLength(1);
+    expect(done.skippedDoubleBookings).toHaveLength(1);
+    expect(store.inserts).toHaveLength(2);
+  });
+
+  it("an unlinked spreadsheet name is never flagged — there is no identity to follow", async () => {
+    store.rows = [
+      { ...at(LS2, "2026-07-11", null, 7, 1, 6), source_name: "J. Doe" },
+      { ...at(OTHER, "2026-07-11", null, 7, 1, 6), source_name: "J. Doe" },
+    ];
+    const r = await copyWeekScoped(SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, null);
+    expect(r.doubleBookings).toHaveLength(0);
+    expect(r.copied).toBe(2);
+  });
+});

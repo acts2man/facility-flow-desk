@@ -25,6 +25,7 @@ import {
   clearCellBreaksManual,
   setCellTrainee,
   setTraineeForRemainingShifts,
+  plannedShiftWindow,
 } from "@/lib/schedulingData";
 import { breakCollisions } from "@/lib/breakStagger";
 import { evaluateShiftHours, siblingCoverage } from "@/lib/schedulingIssues";
@@ -154,7 +155,7 @@ function nextFreeSlot(rows) {
   return 0;
 }
 
-function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, siblings = [], warned, onWrite, busy, onMarkSplit, onMarkHandover, home, day, periodEnd, onChanged, withUnavailabilityOverride }) {
+function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, siblings = [], warned, onWrite, busy, onMarkSplit, onMarkHandover, home, day, periodEnd, onChanged, withUnavailabilityOverride, confirmNotDoubleBooked }) {
   // Removing a shift is destructive with no undo here, so the trash button arms
   // an inline confirmation (naming caregiver, home, and date) instead of
   // deleting on the first click.
@@ -508,6 +509,20 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, sib
                     source_name: s?.name || row.source_name,
                     ...override,
                   });
+                  // Putting a DIFFERENT caregiver on an existing shift is a
+                  // creation as far as double-booking goes: the hours are this
+                  // row's own, and the question is whether the incoming person is
+                  // already working them somewhere else. The row itself is
+                  // excluded — it is the one being rewritten.
+                  if (s && confirmNotDoubleBooked) {
+                    const ok = await confirmNotDoubleBooked({
+                      staffId: s.id, staffName: s.name, serviceDate: row.service_date,
+                      facilityId: row.facility_id,
+                      shift_start: row.shift_start, shift_end: row.shift_end,
+                      excludeId: row.id,
+                    });
+                    if (!ok) return SKIPPED;
+                  }
                   // Unassigning (s == null) can never trip the guard — there is
                   // nobody to be unavailable — so it goes straight through.
                   if (!s || !withUnavailabilityOverride) return run({});
@@ -684,6 +699,11 @@ export default function CellActionsDialog({
   // the page, which owns the override dialog. Wraps any write that the
   // approved-unavailability trigger can refuse.
   withUnavailabilityOverride,
+  // ({ staffId, staffName, serviceDate, facilityId, shift_start, shift_end,
+  //    excludeId }) => Promise<boolean>. Supplied by the page, which owns the
+  // warning dialog. Resolves false when the scheduler backs out; a split day
+  // (non-overlapping hours at a second home) resolves true without asking.
+  confirmNotDoubleBooked,
   onChanged,
   onMarkSplit,
   onMarkHandover,
@@ -726,6 +746,16 @@ export default function CellActionsDialog({
     if (!s || !freeSlot) return;
     setBusy(true);
     try {
+      // Warn before the write when this caregiver already holds an OVERLAPPING
+      // shift at another home that day. The times are the ones createAssignment
+      // will store (plannedShiftWindow), so the check and the write agree.
+      if (confirmNotDoubleBooked) {
+        const ok = await confirmNotDoubleBooked({
+          staffId: s.id, staffName: s.name, serviceDate: day.iso, facilityId: home.id,
+          ...plannedShiftWindow({ service_date: day.iso }),
+        });
+        if (!ok) return; // backed out — nothing written, nothing announced
+      }
       // The database decides whether this caregiver may be rostered on this day.
       // withUnavailabilityOverride attempts the insert, and on a block opens the
       // override dialog owned by the page and retries. When the page hasn't
@@ -799,6 +829,7 @@ export default function CellActionsDialog({
               periodEnd={periodEnd}
               onChanged={onChanged}
               withUnavailabilityOverride={withUnavailabilityOverride}
+              confirmNotDoubleBooked={confirmNotDoubleBooked}
             />
           ))}
 
