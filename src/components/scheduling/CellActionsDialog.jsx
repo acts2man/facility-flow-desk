@@ -28,7 +28,7 @@ import {
   plannedShiftWindow,
 } from "@/lib/schedulingData";
 import { breakCollisions } from "@/lib/breakStagger";
-import { evaluateShiftHours, siblingCoverage } from "@/lib/schedulingIssues";
+import { evaluateShiftHours, siblingCoverage, isCancelledShift } from "@/lib/schedulingIssues";
 import { MAX_SLOTS } from "@/lib/schedulingConstants";
 
 // Returned by a writer that deliberately wrote nothing — today, one whose
@@ -215,8 +215,14 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, sib
     .map(([s, e]) => (s && e ? `${fmtBreak(s)}–${fmtBreak(e)}` : null))
     .filter(Boolean);
 
+  // A CANCELLED shift is read-only here, for everyone. It is not work: there is
+  // nothing to confirm, lock, reassign, mark as a trainee, split, hand over,
+  // break-plan or send a link for. The row stays in the dialog so its note — who
+  // cancelled it and why — is readable. Status itself is never written from this
+  // screen; nothing about how a shift comes to be cancelled changes.
+  const cancelled = isCancelledShift(row);
   const lockedOut = row.locked && !caps.isAdmin; // locked & not admin → read-only
-  const editable = caps.canManage && !lockedOut;
+  const editable = caps.canManage && !lockedOut && !cancelled;
 
   // ── Manual break override editor ──────────────────────────────────────────
   const [editBreaks, setEditBreaks] = useState(false);
@@ -268,15 +274,38 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, sib
   // the detail view shows what the board chip flagged. null for standard shifts.
   // Judged WITH the cell's other rows, so a partial-day handover reads as a
   // divided day (indigo) rather than as a hole in the roster (red).
-  const hrs = evaluateShiftHours(row, siblingCoverage(row, siblings));
+  // Non-standard hours is a detector output and a cancelled shift is excluded
+  // from the detectors, so the badge is suppressed here too.
+  const hrs = cancelled ? null : evaluateShiftHours(row, siblingCoverage(row, siblings));
 
   return (
     <div
-      className={`rounded-md border p-3 ${warned ? "border-red-300 bg-red-50" : "border-border"}`}
+      className={`rounded-md border p-3 ${
+        cancelled
+          ? "border-dashed border-slate-300 bg-muted/40 dark:border-slate-600"
+          : warned ? "border-red-300 bg-red-50" : "border-border"
+      }`}
     >
+      {cancelled && (
+        <div className="mb-2 rounded-md border-l-4 border-slate-400 bg-muted px-3 py-2">
+          <p className="text-sm font-semibold">Cancelled — this shift is closed</p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            It is not counted in any issue, coverage figure or total, and no
+            timesheet link will be issued for it. Nothing can be changed here.
+          </p>
+          {row.note && (
+            <p className="mt-1.5 whitespace-pre-wrap text-xs text-foreground">{row.note}</p>
+          )}
+        </div>
+      )}
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-sm font-medium">
           <span className="rounded bg-muted px-1.5 py-0.5 text-xs">Slot {row.slot}</span>
+          {cancelled && (
+            <span className="rounded bg-slate-500 px-1.5 py-0.5 text-[10px] font-bold uppercase leading-none text-white dark:bg-slate-600">
+              Cancelled
+            </span>
+          )}
           {confirmed && (
             <span className="flex items-center gap-1 text-xs text-emerald-700">
               <Check className="h-3 w-3" /> Confirmed
@@ -542,12 +571,13 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, sib
 
       {/* Attendance (office-recorded ack — BUILD 2). Only meaningful for an
           assigned caregiver; an empty slot has nobody to hold accountable. */}
-      {row.staff_id && (
+      {row.staff_id && !cancelled && (
         <AttendancePanel row={row} editable={editable} busy={busy} onWrite={onWrite} />
       )}
 
-      {/* Existing spreadsheet/import note (read-only display) */}
-      {row.note && (
+      {/* Existing spreadsheet/import note (read-only display). A cancelled row's
+          note is already shown, in full, in the banner at the top. */}
+      {row.note && !cancelled && (
         <div className="mb-2 rounded bg-muted/60 px-2 py-1 text-xs text-muted-foreground">
           Note: {row.note}
         </div>
@@ -688,6 +718,10 @@ export default function CellActionsDialog({
   home,
   day,
   rows = [],
+  // Ids (of `rows`) that represent real work — supplied by the page from the same
+  // shiftIsWork rule detectIssues uses. Omitted → every row counts, exactly as
+  // before. READ ONLY: nothing here writes schedule_assignment.status.
+  liveRowIds = null,
   staffList = [],
   staffById = {},
   caps = { canManage: false, isAdmin: false },
@@ -818,7 +852,9 @@ export default function CellActionsDialog({
               caps={caps}
               userEmail={userEmail}
               userId={userId}
-              siblings={rows.filter((r) => r.id !== row.id)}
+              // LIVE siblings only: a cancelled shift covers no part of the
+              // day, so it can neither justify a handover nor collide on breaks.
+              siblings={rows.filter((r) => r.id !== row.id && (!liveRowIds || liveRowIds.has(r.id)))}
               warned={isWarned(row.staff_id)}
               onWrite={onWrite}
               busy={busy}
@@ -853,6 +889,9 @@ export default function CellActionsDialog({
             ) : (
               <div className="rounded-md border border-dashed border-border p-3 text-center text-xs text-muted-foreground">
                 All {MAX_SLOTS} slots are filled for this cell.
+                {rows.some((r) => isCancelledShift(r)) && (
+                  <> A cancelled shift still holds its slot — delete one to free it up.</>
+                )}
               </div>
             )
           )}

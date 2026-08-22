@@ -17,6 +17,7 @@
 import { base44 } from '@/api/base44Client';
 import { classifyPeriod } from '@/lib/payPeriodClassify';
 import { todayLA } from '@/lib/dateLA';
+import { isCancelledShift } from '@/lib/shiftStatus';
 
 export const LA_TZ = 'America/Los_Angeles';
 
@@ -271,17 +272,15 @@ export function anchorWall(workDate, hhmm, startHHMM) {
 //
 // READ ONLY. Nothing here writes status, and nothing here changes how a shift
 // comes to be cancelled.
-const CANCELLED_SHIFT_STATUSES = new Set(['cancelled', 'canceled']);
-
-// True when a schedule_assignment row is cancelled. Accepts the row or the bare
-// status string; null/undefined (e.g. a loader that never fetched the shift) is
-// NOT cancelled — unknown must never be asserted as closed.
-export function isCancelledShift(shiftOrStatus) {
-  if (!shiftOrStatus) return false;
-  const raw = typeof shiftOrStatus === 'string' ? shiftOrStatus : shiftOrStatus.status;
-  if (typeof raw !== 'string') return false;
-  return CANCELLED_SHIFT_STATUSES.has(raw.trim().toLowerCase());
-}
+// The predicate itself now lives in @/lib/shiftStatus so /scheduling reads the
+// SAME rule from the SAME place (a pure module both a data layer and the pure
+// detection layer can import). Re-exported here unchanged so every existing
+// caller and test of `isCancelledShift` from this module keeps working —
+// behaviour on /timesheets is untouched.
+// (Imported as well as re-exported: a bare `export ... from` does not bind the
+// name locally, and isPhantomOutstanding below calls it.)
+export { CANCELLED_SHIFT_STATUSES } from './shiftStatus';
+export { isCancelledShift };
 
 // The one predicate every outstanding-work count filters on.
 //

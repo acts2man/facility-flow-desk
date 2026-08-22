@@ -197,6 +197,11 @@ export default function CopyLastWeekDialog({
         // A notice acknowledged between the conflict scan and the insert.
         (r.blocked
           ? ` ${r.blocked} shift${r.blocked === 1 ? " was" : "s were"} left off — acknowledged time off. Place them from the board if they are still needed.`
+          : "") +
+        // Cancelled source shifts are closed work and are never resurrected by a
+        // copy. Said out loud so the count is never a mystery.
+        (r.skippedCancelled
+          ? ` ${r.skippedCancelled} cancelled shift${r.skippedCancelled === 1 ? " was" : "s were"} not copied — a cancelled shift is closed.`
           : ""),
     });
     if (onDone) await onDone();
@@ -604,6 +609,14 @@ export default function CopyLastWeekDialog({
                   <span className="mt-1 block text-xs">
                     Nothing was scheduled in that range for this scope, so there
                     was nothing to copy.
+                  </span>
+                )}
+                {result.skippedCancelled > 0 && (
+                  <span className="mt-1 block text-xs">
+                    {result.skippedCancelled} cancelled shift
+                    {result.skippedCancelled === 1 ? " was" : "s were"} not copied
+                    — a cancelled shift is closed work and is never carried
+                    forward as live.
                   </span>
                 )}
               </div>

@@ -324,6 +324,36 @@ describe("copyWeekScoped — copy last period into the (empty) next period", () 
   });
 });
 
+// ── Cancelled source shifts are never carried forward ───────────────────────
+// A cancelled row is a CLOSED shift. Copying it would resurrect it as live,
+// scheduled work at the target dates — which is exactly the failure that put
+// 249 phantom shifts on the board on 2026-08-21 (an accidental Copy Forward
+// onto the wrong pay period, then reversed by cancelling every row). Without
+// this guard the next copy would silently re-do the mistake.
+describe("copyWeekScoped — cancelled source shifts", () => {
+  it("never copies a cancelled shift, and says how many it left behind", async () => {
+    store.rows = [
+      { ...src("2026-07-11", "s1", 7, 1, 6), status: "scheduled" },
+      { ...src("2026-07-12", "s2", 7, 1, 6), status: "cancelled" },
+      { ...src("2026-07-13", "s3", 7, 1, 6), status: "cancelled" },
+    ];
+
+    const r = await copyWeekScoped(SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, [LS2]);
+
+    expect(r).toMatchObject({ copied: 1, found: 1, skippedCancelled: 2 });
+    expect(store.inserts).toHaveLength(1);
+    expect(store.inserts[0].service_date).toBe("2026-07-25");
+    // And nothing cancelled leaked into the target as a live row.
+    expect(store.inserts.every((i) => i.status === "scheduled")).toBe(true);
+  });
+
+  it("reports skippedCancelled 0 when no source shift is cancelled", async () => {
+    store.rows = [src("2026-07-11", "s1", 7, 1, 6)];
+    const r = await copyWeekScoped(SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, [LS2]);
+    expect(r).toMatchObject({ copied: 1, found: 1, skippedCancelled: 0 });
+  });
+});
+
 // ── Double-booking guard ────────────────────────────────────────────────────
 // The copy did not CREATE the 60 double-booked shifts in 8/22–9/4; it carried
 // forward the 60 that were already in 8/8–8/21. These cover that exact shape:
@@ -484,6 +514,34 @@ describe("copyWeekScoped — double-booking guard", () => {
     expect(done.skippedConflicts).toHaveLength(1);
     expect(done.skippedDoubleBookings).toHaveLength(1);
     expect(store.inserts).toHaveLength(2);
+  });
+
+  // The two guards meet. A cancelled row in the TARGET is not a shift anybody is
+  // holding, so it can never be the other half of a double-booking — blocking a
+  // legitimate copy against one would be the same infer-from-stale-state bug the
+  // cancelled fix exists to remove.
+  it("a CANCELLED shift already in the target never blocks the copy", async () => {
+    store.rows = [
+      // Source: one live shift for s1 on 7/11 → lands on 7/25.
+      at(LS2, "2026-07-11", "s1", 7, 1, 6),
+      // Target: s1 already has a CANCELLED shift at the other home on 7/25.
+      { ...at(OTHER, "2026-07-25", "s1", 7, 1, 6), status: "cancelled" },
+    ];
+    const r = await copyWeekScoped(SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, null);
+    expect(r.doubleBookings).toHaveLength(0);
+    expect(r.needsDoubleBookingDecision).toBeFalsy();
+    expect(r.copied).toBe(1);
+  });
+
+  // ...and a LIVE one still does.
+  it("a LIVE shift already in the target still blocks it", async () => {
+    store.rows = [
+      at(LS2, "2026-07-11", "s1", 7, 1, 6),
+      at(OTHER, "2026-07-25", "s1", 7, 1, 6),
+    ];
+    const r = await copyWeekScoped(SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, null);
+    expect(r.doubleBookings).toHaveLength(1);
+    expect(r.copied).toBe(0);
   });
 
   it("an unlinked spreadsheet name is never flagged — there is no identity to follow", async () => {

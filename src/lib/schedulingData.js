@@ -29,6 +29,7 @@ import { fetchAcknowledgedUnavailability, buildUnavailabilityIndex, findUnavaila
 import { conflictingRowsFor, doubleBookedOverrideNote } from '@/lib/doubleBooking';
 import { isUnavailabilityBlock, isOverrideDenied, isValidOverrideReason, MIN_REASON_LEN } from '@/lib/unavailabilityOverride';
 import { MAX_SLOTS } from '@/lib/schedulingConstants';
+import { isCancelledShift } from '@/lib/shiftStatus';
 // Partial day / handover arithmetic — pure, no Supabase, unit-tested separately.
 import {
   hmToMinutes, minutesToHm, handoverPlan, handoverNoteLine, applyHandoverNote,
@@ -720,10 +721,17 @@ export async function clearCellBreaksManual(id) {
 // The two guards are independent and compose: a row can be flagged by both, and
 // each decision is taken on its own terms.
 //
+// CANCELLED SOURCE SHIFTS are never copied at all — they are dropped before
+// either guard runs. A cancelled row is a CLOSED shift; copying it would
+// resurrect it as live, scheduled work at the target dates. (The 249 shifts
+// cancelled on 2026-08-21 were themselves created by a Copy Forward onto the
+// wrong pay period; without this, undoing that by cancelling would be silently
+// re-done by the next copy.) Reported as `skippedCancelled`.
+//
 // Returns { copied, skipped, blocked, found, conflicts, skippedConflicts,
-// doubleBookings, skippedDoubleBookings, splitDays } — `found` is the number of
-// source shifts in scope, so the caller can always report an outcome even when
-// nothing was written.
+// doubleBookings, skippedDoubleBookings, splitDays, skippedCancelled } —
+// `found` is the number of LIVE source shifts in scope, so the caller can
+// always report an outcome even when nothing was written.
 export async function copyWeekScoped(
   sourceStartISO, sourceEndISO, targetStartISO, targetEndISO, facilityIds = null,
   { overrideReason = null, skipConflicts = false, skipDoubleBookings = false, doubleBookingReason = null } = {},
@@ -755,7 +763,16 @@ export async function copyWeekScoped(
     getPeriodAssignments(sourceStartISO, sourceEndISO),
     getPeriodAssignments(targetStartISO, targetEndISO),
   ]);
-  const srcRows = scope ? srcAll.filter((r) => scope.has(r.facility_id)) : srcAll;
+  // CANCELLED source shifts are never copied forward. A cancelled row is a
+  // CLOSED shift — copying it would resurrect it as live, scheduled work at the
+  // target dates, which is exactly the failure this guard exists to stop. (The
+  // 249 shifts cancelled on 2026-08-21 were themselves created by a Copy Forward
+  // onto the wrong pay period; without this, undoing that by cancelling would be
+  // silently re-done by the next copy.) They are counted in `found` and reported
+  // as `skippedCancelled` so the caller can say what was left behind and why.
+  const scoped = scope ? srcAll.filter((r) => scope.has(r.facility_id)) : srcAll;
+  const srcRows = scoped.filter((r) => !isCancelledShift(r));
+  const skippedCancelled = scoped.length - srcRows.length;
 
   const idKey = (facility_id, staff_id, source_name, service_date) =>
     facility_id + '|' + (staff_id ? 's:' + staff_id : 'n:' + (source_name || '')) + '|' + service_date;
@@ -839,10 +856,14 @@ export async function copyWeekScoped(
   // deterministic and always leaves the caregiver holding exactly one of the two.
   // A row that shares the day WITHOUT overlapping is a split day: it joins the
   // list like any other shift and is reported, never flagged.
+  // A CANCELLED target row is not a shift the caregiver is holding — nobody will
+  // work it — so it can never be the other half of a double-booking. Seeding it
+  // here would block a legitimate copy against a phantom conflict, which is the
+  // very bug class this guard exists to catch (see isCancelledShift).
   const heldByStaffDate = new Map();
   const heldKey = (staffId, date) => staffId + '|' + date;
   tgtAll.forEach((r) => {
-    if (!r.staff_id) return;
+    if (!r.staff_id || isCancelledShift(r)) return;
     const k = heldKey(r.staff_id, r.service_date);
     (heldByStaffDate.get(k) || heldByStaffDate.set(k, []).get(k)).push(r);
   });
@@ -887,7 +908,7 @@ export async function copyWeekScoped(
       needsDoubleBookingDecision: doubleUndecided,
       conflicts, skippedConflicts: [],
       doubleBookings, skippedDoubleBookings: [], splitDays,
-      copied: 0, skipped: 0, blocked: 0, found: srcRows.length,
+      copied: 0, skipped: 0, blocked: 0, found: srcRows.length, skippedCancelled,
     };
   }
 
@@ -970,7 +991,7 @@ export async function copyWeekScoped(
   return {
     needsOverride: false, needsDoubleBookingDecision: false,
     copied, skipped, blocked, found: srcRows.length,
-    conflicts, skippedConflicts,
+    conflicts, skippedConflicts, skippedCancelled,
     doubleBookings, skippedDoubleBookings, splitDays,
   };
 }

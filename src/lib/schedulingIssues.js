@@ -39,10 +39,17 @@
 //                          caregiver with no email (a link can never be sent —
 //                          NO EMAIL owns those shifts) are both excluded, so
 //                          every row here is one a human can actually clear.
-//   UNCOVERED SHIFT        active 'main' facility with no NON-TRAINEE assignment
-//                          on a day (a trainee-only day is shadowing, not
-//                          coverage, so it reads uncovered).
+//   UNCOVERED SHIFT        active 'main' facility with no LIVE, NON-TRAINEE
+//                          assignment on a day (a trainee-only day is shadowing,
+//                          not coverage, and a cancelled-only day is nobody at
+//                          all — both read uncovered).
 //   LONG STRETCH (19)      14+ consecutive scheduled days without a day off.
+//
+// CANCELLED SHIFTS ARE NOT WORK and are excluded from every rule above, from the
+// Issues total, from Needs attention and from Coverage %. They are NOT hidden
+// from the grid — the board still renders them with a Cancelled treatment and
+// their note. See shiftIsWork() below for the rule and the one exception (a
+// cancelled shift that carries a timecard).
 //
 // Pay-rate discipline (CLAUDE.md / task constraint): this module NEVER receives
 // or emits a pay amount. NO PAY RATE is detected from a Set of staff ids that
@@ -51,6 +58,7 @@
 // what it is.
 // ============================================================================
 
+import { isCancelledShift } from './shiftStatus';
 // Double-booking is decided BY TIME (see src/lib/doubleBooking.js), never by
 // counting how many homes a caregiver appears at. Two rows on one date is not
 // itself an error: a caregiver handing over mid-day genuinely works two homes.
@@ -110,10 +118,54 @@ export const ISSUE_EXPLAIN = {
   no_email: 'This caregiver can’t be sent a timesheet link — either no email is on file, or the address on file is bouncing (the mail provider is rejecting it, so nothing we send arrives). The cell message says which. Fix it by putting a working address on their staff profile; that also clears the bouncing flag automatically.',
   no_link_issued: 'This shift starts within 15 hours (or has already started) and no link was ever issued for it — the automatic run had already passed when it was added. The caregiver cannot submit their hours until a link is sent. Only shifts a link would actually fix are counted: a shift whose hours are already in on a timecard is not listed, and a caregiver with no email on file appears under No email instead.',
   non_standard_hours: 'Shift starts after 7:00 AM or ends before 6:59 AM the next day — the home is partly unstaffed. Live-in shifts run 7:00 AM to 6:59 AM the following day.',
-  uncovered: 'A care home has no caregiver scheduled on this day. A trainee alone does not count — trainees are shadowing, not covering.',
+  uncovered: 'A care home has no LIVE caregiver scheduled on this day. A trainee alone does not count — trainees are shadowing, not covering. Neither does a cancelled shift: if a home\u2019s only caregiver for the day was cancelled, that day is uncovered and says so.',
   long_stretch: 'Scheduled 14 or more days in a row without a day off.',
   split_shift: 'Split day — the caregiver starts at one home, then covers a second one, and the two sets of hours do not overlap. Ordinary operations, never an error. Marking it as a split (split_group_id) names which home pays the day; an unmarked one is still recognised from its hours and is paid one daily rate by the home where the day started.',
 };
+
+export { isCancelledShift };
+
+// ── Cancelled shifts ────────────────────────────────────────────────────────
+// A CANCELLED shift is not work. It needs no caregiver, no timesheet link, no
+// pay rate and no coverage; it cannot conflict with anything, and nobody should
+// be chased about it. Every rule in this module therefore judges the LIVE roster
+// only.
+//
+// This board used to read the whole row set and never look at
+// schedule_assignment.status — the same inference-over-recorded-state bug as
+// PR #610 (the phantom "215 no-call no-shows") and PR #656 (/timesheets). The
+// cost here was measured against production on 2026-08-22: 249 shifts cancelled
+// after an accidental Copy Forward onto the wrong pay period (reversed at owner
+// direction, each row carrying a note that says so) left Aug 8–21 reporting
+// 60 double-bookings against a TRUE figure of 1, Aug 22–Sep 4 reporting 23–31
+// against a TRUE figure of 0, and "No link issued (119)" made almost entirely of
+// cancelled rows that correctly have no link and never will.
+//
+// THE ONE EXCEPTION — a cancelled shift that carries a TIMECARD. The work
+// happened and it still has to be reviewed and paid, so it stays in every rule
+// where a timecard matters: it still covers its home, it can still genuinely
+// conflict with another live shift, and its caregiver still needs a pay rate and
+// a reachable email. This mirrors isPhantomOutstanding on /timesheets exactly.
+//
+// READ ONLY. Nothing here writes status.
+
+/**
+ * Does this row represent real work on the board?
+ *
+ * @param {object} row        schedule_assignment row.
+ * @param {Set|null} timecardKeys 'staffId|facilityId|workDate' triples that have
+ *        a timecard, or null when the timecard read has not landed. With null we
+ *        honour the RECORDED cancellation: 'cancelled' is a fact on the row,
+ *        while the timecard is the exception that reinstates it, and an
+ *        exception we cannot yet see must not be assumed. The board recomputes
+ *        the moment the read lands.
+ */
+export function shiftIsWork(row, timecardKeys = null) {
+  if (!row) return false;
+  if (!isCancelledShift(row)) return true;
+  if (!timecardKeys || !row.staff_id) return false;
+  return timecardKeys.has(`${row.staff_id}|${row.facility_id}|${row.service_date}`);
+}
 
 export const cellKey = (facilityId, serviceDate) => `${facilityId}|${serviceDate}`;
 
@@ -382,14 +434,30 @@ export function detectIssues({
   const facName = (id) => facById[id]?.name || 'another home';
   const staffName = (id) => staffById[id]?.name || 'Staff';
 
-  // All assignments that fall on a visible day.
-  const inRangeRows = assignments.filter((a) => inRange.has(a.service_date));
+  // All assignments that fall on a visible day — INCLUDING cancelled ones. The
+  // grid still renders those (see the board: a cancelled shift keeps its cell and
+  // shows its note, which is the whole answer to "where did that shift go").
+  const allInRangeRows = assignments.filter((a) => inRange.has(a.service_date));
+
+  // The LIVE roster: every row that represents real work. This is the ONLY row
+  // set any rule below judges. A cancelled shift with no timecard is not work —
+  // it needs no link, no coverage, no pay rate, and it cannot conflict with
+  // anything. See shiftIsWork() above for the one exception (a timecard).
+  const inRangeRows = allInRangeRows.filter((a) => shiftIsWork(a, timecardKeys));
+  // How many rows the cancellation rule removed from detection, so the board can
+  // SAY why its numbers moved. A tile that silently drops from 60 to 1 with no
+  // explanation reads as a bug; one that says "136 cancelled shifts are not
+  // counted here" reads as an answer.
+  const cancelledExcluded = allInRangeRows.length - inRangeRows.length;
+
   // Linked rows only (issue rules that key off a staff record).
   const staffed = inRangeRows.filter((a) => a.staff_id);
 
   // Which (facility|day) cells are COVERED. A cell is covered only when it holds
-  // at least one NON-TRAINEE assignment (linked OR unlinked — an off-directory
-  // spreadsheet name still counts). A trainee is shadowing, not staffing the
+  // at least one LIVE, NON-TRAINEE assignment (linked OR unlinked — an
+  // off-directory spreadsheet name still counts; a CANCELLED shift is nobody, so
+  // a home whose only caregiver for the day was cancelled is UNCOVERED and says
+  // so — inRangeRows has already dropped those). A trainee is shadowing, not staffing the
   // home, so a home-day whose ONLY assignment(s) are trainee-flagged is a
   // genuinely empty shift and must read UNCOVERED. This is the ONLY place
   // is_trainee affects coverage; every other rule (double-booked, long stretch,
@@ -777,6 +845,11 @@ export function detectIssues({
   // ── Summary tiles ─────────────────────────────────────────────────────────
   const totalHomeDays = homes.length * dayISOs.length;
   const coveredHomeDays = totalHomeDays - uncoveredCount;
+  // totalHomeDays is homes × days, so cancelled shifts never touched the
+  // DENOMINATOR — they only ever inflated the covered side. Excluding them from
+  // coveredCells is therefore the whole fix: Aug 22–Sep 4 goes 400/406 → 385/406,
+  // revealing 15 home-days that were reading as staffed with nobody live on them.
+  //
   // Coverage % must never round UP into 100 — this metric exists to surface
   // gaps, so 404/406 (99.5%) has to read 99%, not a falsely-reassuring 100%.
   // 100% only when every home-day is covered; 0% only when none are. Between
@@ -819,6 +892,8 @@ export function detectIssues({
       doubleBookedCount,
       splitCount,
       availableCount: availableStaff.length,
+      // Cancelled shifts on visible days that are NOT counted in anything above.
+      cancelledExcluded,
     },
   };
 }
