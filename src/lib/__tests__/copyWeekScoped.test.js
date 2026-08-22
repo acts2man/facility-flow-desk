@@ -323,3 +323,33 @@ describe("copyWeekScoped — copy last period into the (empty) next period", () 
     expect(store.inserts[0].facility_id).toBe(LS2);
   });
 });
+
+// ── Cancelled source shifts are never carried forward ───────────────────────
+// A cancelled row is a CLOSED shift. Copying it would resurrect it as live,
+// scheduled work at the target dates — which is exactly the failure that put
+// 249 phantom shifts on the board on 2026-08-21 (an accidental Copy Forward
+// onto the wrong pay period, then reversed by cancelling every row). Without
+// this guard the next copy would silently re-do the mistake.
+describe("copyWeekScoped — cancelled source shifts", () => {
+  it("never copies a cancelled shift, and says how many it left behind", async () => {
+    store.rows = [
+      { ...src("2026-07-11", "s1", 7, 1, 6), status: "scheduled" },
+      { ...src("2026-07-12", "s2", 7, 1, 6), status: "cancelled" },
+      { ...src("2026-07-13", "s3", 7, 1, 6), status: "cancelled" },
+    ];
+
+    const r = await copyWeekScoped(SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, [LS2]);
+
+    expect(r).toMatchObject({ copied: 1, found: 1, skippedCancelled: 2 });
+    expect(store.inserts).toHaveLength(1);
+    expect(store.inserts[0].service_date).toBe("2026-07-25");
+    // And nothing cancelled leaked into the target as a live row.
+    expect(store.inserts.every((i) => i.status === "scheduled")).toBe(true);
+  });
+
+  it("reports skippedCancelled 0 when no source shift is cancelled", async () => {
+    store.rows = [src("2026-07-11", "s1", 7, 1, 6)];
+    const r = await copyWeekScoped(SOURCE_START, SOURCE_END, TARGET_START, TARGET_END, [LS2]);
+    expect(r).toMatchObject({ copied: 1, found: 1, skippedCancelled: 0 });
+  });
+});

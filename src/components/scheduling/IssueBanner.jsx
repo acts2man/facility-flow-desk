@@ -1,5 +1,5 @@
 import React from "react";
-import { GraduationCap } from "lucide-react";
+import { GraduationCap, Ban } from "lucide-react";
 import { SEVERITY, ISSUE_TYPES, ISSUE_EXPLAIN } from "@/lib/schedulingIssues";
 
 // Compact, colour-coded issue banner that sits between the toolbar and the grid.
@@ -45,7 +45,7 @@ const TONE_RING = {
 // (double-booked → inactive → no pay rate → no email → uncovered → long stretch).
 const ORDERED_TYPES = Object.values(ISSUE_TYPES).sort((a, b) => a.order - b.order);
 
-export default function IssueBanner({ counts = {}, activeType, onFilterType, trainee }) {
+export default function IssueBanner({ counts = {}, activeType, onFilterType, trainee, cancelledExcluded = 0 }) {
   const pills = ORDERED_TYPES
     .map((meta) => ({ meta, count: counts[meta.type] || 0 }))
     .filter((p) => p.count > 0);
@@ -55,9 +55,9 @@ export default function IssueBanner({ counts = {}, activeType, onFilterType, tra
   // trainee-flagged shifts in the visible window. Hidden at zero, like the others.
   const showTrainee = !!(trainee && trainee.count > 0);
 
-  // Clean period AND no trainees → clean banner: render nothing so the grid isn't
-  // pushed down.
-  if (pills.length === 0 && !showTrainee) return null;
+  // Clean period AND no trainees AND nothing excluded → clean banner: render
+  // nothing so the grid isn't pushed down.
+  if (pills.length === 0 && !showTrainee && !cancelledExcluded) return null;
 
   return (
     <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Issue summary">
@@ -85,6 +85,20 @@ export default function IssueBanner({ counts = {}, activeType, onFilterType, tra
           </button>
         );
       })}
+      {/* Say why the numbers are what they are. A tile that silently drops from
+          60 to 1 reads as a bug; one that says how many cancelled shifts are not
+          counted reads as an answer. Not a filter — a statement of fact. */}
+      {cancelledExcluded > 0 && (
+        <span
+          title="A cancelled shift is not work: it needs no caregiver, no timesheet link and no coverage, so it is excluded from every issue count, from Needs attention and from Coverage %. Cancelled shifts still show on the board, with their note."
+          className="inline-flex items-center gap-1.5 rounded-full bg-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 dark:bg-slate-500/25 dark:text-slate-200"
+        >
+          <Ban className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            {cancelledExcluded} cancelled shift{cancelledExcluded === 1 ? "" : "s"} not counted
+          </span>
+        </span>
+      )}
       {showTrainee && (
         <button
           type="button"

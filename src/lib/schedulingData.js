@@ -25,6 +25,7 @@ import { laTimestamp, defaultShiftEnd, shiftTimestampDays, shiftDateDays } from 
 import { fetchAcknowledgedUnavailability, buildUnavailabilityIndex, findUnavailabilityConflict, unavailabilityOverrideNote } from '@/lib/unavailabilityConflicts';
 import { isUnavailabilityBlock, isOverrideDenied, isValidOverrideReason, MIN_REASON_LEN } from '@/lib/unavailabilityOverride';
 import { MAX_SLOTS } from '@/lib/schedulingConstants';
+import { isCancelledShift } from '@/lib/shiftStatus';
 // Partial day / handover arithmetic — pure, no Supabase, unit-tested separately.
 import {
   hmToMinutes, minutesToHm, handoverPlan, handoverNoteLine, applyHandoverNote,
@@ -654,8 +655,9 @@ export async function clearCellBreaksManual(id) {
 //   3. `overrideReason` (unchanged) → everything writes, and the conflicting
 //      rows carry unavailability_override + _reason and the
 //      "UNAVAILABLE OVERRIDE: <reason>" note.
-// Returns { copied, skipped, blocked, found, conflicts, skippedConflicts } —
-// `found` is the number of source shifts in scope, so the caller can always
+// Returns { copied, skipped, blocked, found, conflicts, skippedConflicts,
+// skippedCancelled } — `found` is the number of LIVE source shifts in scope
+// (cancelled source rows are never copied; see below), so the caller can always
 // report an outcome even when nothing was written.
 export async function copyWeekScoped(
   sourceStartISO, sourceEndISO, targetStartISO, targetEndISO, facilityIds = null,
@@ -681,7 +683,16 @@ export async function copyWeekScoped(
     getPeriodAssignments(sourceStartISO, sourceEndISO),
     getPeriodAssignments(targetStartISO, targetEndISO),
   ]);
-  const srcRows = scope ? srcAll.filter((r) => scope.has(r.facility_id)) : srcAll;
+  // CANCELLED source shifts are never copied forward. A cancelled row is a
+  // CLOSED shift — copying it would resurrect it as live, scheduled work at the
+  // target dates, which is exactly the failure this guard exists to stop. (The
+  // 249 shifts cancelled on 2026-08-21 were themselves created by a Copy Forward
+  // onto the wrong pay period; without this, undoing that by cancelling would be
+  // silently re-done by the next copy.) They are counted in `found` and reported
+  // as `skippedCancelled` so the caller can say what was left behind and why.
+  const scoped = scope ? srcAll.filter((r) => scope.has(r.facility_id)) : srcAll;
+  const srcRows = scoped.filter((r) => !isCancelledShift(r));
+  const skippedCancelled = scoped.length - srcRows.length;
 
   const idKey = (facility_id, staff_id, source_name, service_date) =>
     facility_id + '|' + (staff_id ? 's:' + staff_id : 'n:' + (source_name || '')) + '|' + service_date;
@@ -762,7 +773,7 @@ export async function copyWeekScoped(
   if (conflicts.length && !reason && !skipConflicts) {
     return {
       needsOverride: true, conflicts, skippedConflicts: [],
-      copied: 0, skipped: 0, blocked: 0, found: srcRows.length,
+      copied: 0, skipped: 0, blocked: 0, found: srcRows.length, skippedCancelled,
     };
   }
 
@@ -826,7 +837,7 @@ export async function copyWeekScoped(
   }
   return {
     needsOverride: false, copied, skipped, blocked, found: srcRows.length,
-    conflicts, skippedConflicts,
+    conflicts, skippedConflicts, skippedCancelled,
   };
 }
 
