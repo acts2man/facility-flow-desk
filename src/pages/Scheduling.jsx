@@ -22,6 +22,7 @@ import SplitShiftDialog from "@/components/scheduling/SplitShiftDialog";
 import PartialDayHandoverDialog from "@/components/scheduling/PartialDayHandoverDialog";
 import SameDayTimesheetPrompt from "@/components/scheduling/SameDayTimesheetPrompt";
 import UnavailabilityBlockDialog from "@/components/scheduling/UnavailabilityBlockDialog";
+import DoubleBookedWarningDialog from "@/components/scheduling/DoubleBookedWarningDialog";
 import RemoveShiftConfirmDialog from "@/components/scheduling/RemoveShiftConfirmDialog";
 import {
   fetchAcknowledgedUnavailability,
@@ -35,6 +36,7 @@ import {
 } from "@/lib/unavailabilityOverride";
 import { exportCSV } from "@/lib/reportExporters";
 import { computeDoublePayWarnings } from "@/lib/schedulingValidation";
+import { conflictingRowsFor, formatShiftWindow } from "@/lib/doubleBooking";
 import { detectIssues, ISSUE_TYPES } from "@/lib/schedulingIssues";
 import { isInsideLinkWindow } from "@/lib/timesheetLinkSend";
 import { MAX_SLOTS } from "@/lib/schedulingConstants";
@@ -50,6 +52,8 @@ import {
   getPeriodTimesheetLinks,
   getPeriodTimecardKeys,
   getUserDisplayNames,
+  plannedShiftWindow,
+  plannedMoveWindow,
 } from "@/lib/schedulingData";
 
 // The board is scoped to the selected pay period (period_start → period_end, 14
@@ -294,6 +298,12 @@ export default function Scheduling() {
   // the typed reason, or null when the user backs out.
   const [overrideRequest, setOverrideRequest] = useState(null);
   const overrideResolverRef = useRef(null);
+  // Double-booking warning request, on the same promise-bridge pattern. A
+  // SEPARATE bridge from the unavailability one on purpose: they are different
+  // questions, they can both apply to one write, and each must be answered on its
+  // own terms rather than one silently standing in for the other.
+  const [doubleBookRequest, setDoubleBookRequest] = useState(null);
+  const doubleBookResolverRef = useRef(null);
   const openOverrideDialog = (request) => new Promise((resolve) => {
     overrideResolverRef.current = resolve;
     setOverrideRequest(request);
@@ -323,6 +333,68 @@ export default function Scheduling() {
     requestOverride: requestOverrideFor(staffId, staffName, serviceDateISO),
     onDenied: toastNoPermission,
   });
+
+  // ── Double-booking warning, at the POINT OF CREATION ────────────────────────
+  // Catching double-bookings only when the schedule is copied forward would let
+  // every hand-made one through — and hand-made is how the 60 already on the
+  // board came to exist; the copy only reproduced them. So the same rule runs
+  // the moment a caregiver is dropped onto a cell, pasted into one, moved, or
+  // picked in the shift drawer.
+  //
+  // It WARNS; it does not block. The database owns hard refusals (that is the
+  // unavailability trigger's job); this is a judgement the office is allowed to
+  // make, and the harm being prevented is it happening silently.
+  const askDoubleBooking = (request) => new Promise((resolve) => {
+    doubleBookResolverRef.current = resolve;
+    setDoubleBookRequest(request);
+  });
+  const resolveDoubleBooking = (value) => {
+    const r = doubleBookResolverRef.current;
+    doubleBookResolverRef.current = null;
+    setDoubleBookRequest(null);
+    if (r) r(value);
+  };
+
+  /**
+   * True when this shift may be written. Opens the warning ONLY when the
+   * caregiver already holds an OVERLAPPING shift at a different home that day —
+   * a non-overlapping second home is a split day (a mid-day handover) and passes
+   * silently, exactly as it should.
+   *
+   * `shift_start`/`shift_end` must be the instants that will actually be STORED,
+   * which is why they come from plannedShiftWindow / plannedMoveWindow rather
+   * than being re-derived here: a check that guesses different times from the
+   * write it guards is worse than no check.
+   */
+  const confirmNotDoubleBooked = async ({ staffId, staffName, serviceDate, facilityId, shift_start, shift_end, excludeId }) => {
+    // Unlinked spreadsheet names carry no identity we can follow across homes,
+    // so there is nothing to compare them against. Never a false warning.
+    if (!staffId || !serviceDate || !facilityId) return true;
+    const dayRows = assignments.filter(
+      (a) => a.staff_id === staffId && a.service_date === serviceDate,
+    );
+    const clashes = conflictingRowsFor(
+      { facility_id: facilityId, shift_start, shift_end },
+      dayRows,
+      excludeId,
+    );
+    if (!clashes.length) return true;
+    const homeName = (id) => {
+      const f = facById[id];
+      return f ? `H${f.home_number} ${f.name}` : "another home";
+    };
+    const ok = await askDoubleBooking({
+      name: staffName || staffById[staffId]?.name || "This caregiver",
+      serviceDate,
+      homeName: homeName(facilityId),
+      timeLabel: formatShiftWindow(shift_start, shift_end),
+      clashes: clashes.map((c) => ({
+        homeName: homeName(c.facility_id),
+        timeLabel: formatShiftWindow(c.shift_start, c.shift_end),
+      })),
+    });
+    return !!ok;
+  };
 
   const { staffById = {}, homes = [], facById = {}, llcOptions = [] } = bootstrapQ.data || {};
   // The LLC's own name for the caregiver document. Before the bootstrap resolves
@@ -609,6 +681,14 @@ export default function Scheduling() {
           toast({ variant: "destructive", title: "Cell is full", description: `All ${MAX_SLOTS} slots are filled — free one first.` });
           return;
         }
+        // Warn BEFORE the write when this would put them at two homes at
+        // overlapping times. A split day (non-overlapping) passes silently.
+        const win = plannedShiftWindow({ service_date: day.iso });
+        const okToBook = await confirmNotDoubleBooked({
+          staffId: staff.id, staffName: staff.name, serviceDate: day.iso,
+          facilityId: home.id, ...win,
+        });
+        if (!okToBook) return; // the scheduler backed out — nothing written
         const r = await withOverride(staff.id, staff.name, day.iso, (override) => createAssignment({
           facility_id: home.id, service_date: day.iso, slot, staff_id: staff.id, source_name: staff.name, ...override,
         }));
@@ -627,6 +707,16 @@ export default function Scheduling() {
           return;
         }
         const moveName = row.staff_id ? (staffById[row.staff_id]?.name || row.source_name || "Caregiver") : null;
+        // The moved row keeps its own hours, shifted by the whole-day delta, so
+        // the check uses the instants moveAssignment will actually store. The row
+        // itself is excluded — moving a shift can't clash with where it just was.
+        const moveWin = plannedMoveWindow(row, day.iso);
+        const okToMove = await confirmNotDoubleBooked({
+          staffId: row.staff_id, staffName: moveName, serviceDate: day.iso,
+          facilityId: home.id, shift_start: moveWin.shift_start, shift_end: moveWin.shift_end,
+          excludeId: row.id,
+        });
+        if (!okToMove) return; // the scheduler backed out — nothing written
         const r = await withOverride(row.staff_id, moveName, day.iso, (override) => moveAssignment(row, {
           facility_id: home.id, service_date: day.iso, slot, ...override,
         }));
@@ -726,12 +816,21 @@ export default function Scheduling() {
     let created = 0;
     let skipped = 0;
     let blocked = 0;
+    let declined = 0; // the scheduler backed out of a double-booking warning
     for (const src of clipboard.rows) {
       let slot = 0;
       for (let s = 1; s <= MAX_SLOTS; s++) if (!used.has(s)) { slot = s; break; }
       if (!slot) { skipped++; continue; }
       const name = src.staff_id ? (staffById[src.staff_id]?.name || src.source_name || "Caregiver") : null;
       try {
+        // Paste is a creation path like any other, so it asks the same question —
+        // per caregiver, because a single answer covering several people's
+        // different days is not a decision anybody should make in one keystroke.
+        const okToPaste = await confirmNotDoubleBooked({
+          staffId: src.staff_id, staffName: name, serviceDate: day.iso,
+          facilityId: home.id, ...plannedShiftWindow({ service_date: day.iso }),
+        });
+        if (!okToPaste) { declined++; continue; }
         const r = await withOverride(src.staff_id, name, day.iso, (override) => createAssignment({
           facility_id: home.id, service_date: day.iso, slot,
           staff_id: src.staff_id || null, source_name: src.source_name || null, ...override,
@@ -747,6 +846,7 @@ export default function Scheduling() {
     const tail = [
       skipped ? `${skipped} skipped` : null,
       blocked ? `${blocked} left off (approved time off)` : null,
+      declined ? `${declined} left off (would double-book)` : null,
     ].filter(Boolean).join(", ");
     toast({ title: `Pasted ${created} assignment${created === 1 ? "" : "s"}${tail ? `, ${tail}` : ""}` });
   };
@@ -1132,6 +1232,7 @@ export default function Scheduling() {
         userId={user?.id}
         warnedStaffIds={selectedCell ? warnByDate[selectedCell.day.iso] : undefined}
         withUnavailabilityOverride={withOverride}
+        confirmNotDoubleBooked={confirmNotDoubleBooked}
         onChanged={refreshAssignments}
         onMarkSplit={openSplitForRow}
         onMarkHandover={openHandoverForRow}
@@ -1195,6 +1296,14 @@ export default function Scheduling() {
 
       {/* Approved-unavailability block → override. Opened only AFTER the database
           has refused a write, and only for users who may actually override. */}
+      {/* Warns at the point of creation — assigning somebody who already holds an
+          OVERLAPPING shift elsewhere that day. A split day never opens it. */}
+      <DoubleBookedWarningDialog
+        request={doubleBookRequest}
+        onConfirm={() => resolveDoubleBooking(true)}
+        onCancel={() => resolveDoubleBooking(false)}
+      />
+
       <UnavailabilityBlockDialog
         request={overrideRequest}
         onConfirm={(reason) => resolveOverride(reason)}
