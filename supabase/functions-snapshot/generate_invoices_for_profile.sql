@@ -80,6 +80,9 @@ begin
     insert into invoice_line_item (invoice_id, resident_id, description, charge_type, quantity, unit_price, amount, period_start, period_end)
     values (v_inv_id, prof.resident_id, format('%s–%s | %s | Full period (%sd)', v_ps, v_pe, v_disp, v_total_days),
       'room_and_board', v_total_days, round(v_daily, 2), v_amount, v_ps, v_pe);
+    -- Auto-apply the resident's held cash on account so the invoice that gets
+    -- emailed shows the NET amount due. Idempotent; guards on same LLC + payer.
+    perform apply_held_cash_to_invoice(v_inv_id);
     v_next := advance_next_invoice_date(prof.next_invoice_date, v_freq, v_is_reverse);
     update billing_profile set next_invoice_date = v_next where id = p_profile_id;
     return jsonb_build_object('created', true, 'path', 'calendar_based', 'invoice_number', v_number, 'amount', v_amount,
@@ -155,6 +158,10 @@ begin
         format('%s–%s | %s | %s', v_seg_ps, v_seg_pe, v_disp,
                case when v_was then format('%s/%sd (hold-adj)', v_adjdays, v_seg_days) else format('%sd', v_seg_days) end),
         'room_and_board', case when v_was then v_adjdays else v_seg_days end, round(v_daily,2), v_amount, v_seg_ps, v_seg_pe);
+
+      -- Auto-apply the resident's held cash on account so the invoice that gets
+      -- emailed shows the NET amount due. Idempotent; guards on same LLC + payer.
+      perform apply_held_cash_to_invoice(v_inv_id);
 
       v_created := v_created + 1;
       v_out := v_out || jsonb_build_object('invoice_number', v_number, 'llc_id', v_seg_llc, 'facility', v_seg_facname,
