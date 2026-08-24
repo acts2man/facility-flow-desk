@@ -34,6 +34,32 @@
 //   receipt  { token, payment_intent_id }
 //              -> PDF receipt with the surcharge on its OWN line.
 //
+// ── AUTOPAY ACTIONS (enrollment ONLY — nothing here charges anything) ───────
+//   autopay_consent  { token, charge_day_of_month }
+//              -> the exact authorization sentence to DISPLAY for that day.
+//                 Composed here so the wording shown and the wording stored
+//                 cannot drift. Accepts either a pay token or an enroll token.
+//   enroll_quote     { token }            (enroll token)
+//              -> what the standalone /enroll/<token> page shows on load.
+//   enroll_only      { token, confirmation_token_id, charge_day_of_month,
+//                      consent_text }     (enroll token)
+//              -> a SetupIntent, NOT a PaymentIntent. Saves the method
+//                 off_session and records the enrollment. No invoice, no money.
+//   enroll_finalize  { token, setup_intent_id }     (enroll token)
+//   autopay_finalize { token, payment_intent_id }   (pay token)
+//              -> re-read the intent server-side after the browser finished a
+//                 next-action step (3DS, bank login, microdeposits) and settle
+//                 the enrollment row's status from Stripe's own answer.
+//
+// The `pay` action also takes optional { save_for_autopay, charge_day_of_month,
+// consent_text }: when set it adds setup_future_usage='off_session' to the
+// PaymentIntent so the method is saved to the Customer, then records the
+// enrollment after the confirm.
+//
+// WHAT NO AUTOPAY CODE PATH IN THIS FILE DOES: charge a saved method. There is
+// no scheduler here and no off-session confirm. PR2 owns the recurring charge;
+// PR3 owns decline handling. This file only SAVES methods and RECORDS consent.
+//
 // ── WHAT THIS FUNCTION DOES *NOT* DO ────────────────────────────────────────
 // It records NO payment. accounting_payment rows are written by stripe-webhook
 // when money actually settles — an ACH debit is only "processing" here, and a
@@ -67,6 +93,16 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 import { resolveStripeKey } from "../_shared/resolveStripeKey.ts";
 import { resolveStripePublishableKey } from "../_shared/resolveStripePublishableKey.ts";
 import { computeFee, FEE_POLICY_TEXT, FEE_LABELS } from "../_shared/paymentFees.ts";
+import {
+  ACH_PENDING_VERIFICATION_MESSAGE,
+  ACH_PENDING_VERIFICATION_NOTE,
+  autopayMethodLabel,
+  buildConsentText,
+  describeStripeMethod,
+  MAX_CHARGE_DAY,
+  MIN_CHARGE_DAY,
+  parseChargeDay,
+} from "../_shared/autopay.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -288,7 +324,20 @@ function resolveAmount(raw: unknown, balanceCents: number): { cents: number } | 
  * that decides the fee must be re-proven at charge time and not carried over
  * from a display-only round trip the browser sat in the middle of.
  */
-async function readConfirmationToken(stripeKey: string, confirmationTokenId: unknown) {
+interface ConfirmationTokenFacts {
+  /** The VALIDATED ConfirmationToken id — the only value callers may confirm with. */
+  id: string;
+  methodType: string;
+  cardFunding: string | null;
+  cardBrand: string | null;
+  last4: string | null;
+  bankName: string | null;
+}
+
+async function readConfirmationToken(
+  stripeKey: string,
+  confirmationTokenId: unknown,
+): Promise<{ error: Response } | ConfirmationTokenFacts> {
   if (!isStripeId(confirmationTokenId)) {
     return { error: json({ ok: false, error: "bad_confirmation_token", message: "We couldn't read your payment details. Please re-enter them." }, 400) };
   }
@@ -342,7 +391,7 @@ async function findOrCreateCustomer(
   stripeKey: string,
   llcCode: string,
   email: string | null,
-  ctx: PayContext,
+  payer: { residentName: string; residentId: string | null },
 ): Promise<string | null> {
   if (!email) return null;
   const normalized = email.trim().toLowerCase();
@@ -358,9 +407,9 @@ async function findOrCreateCustomer(
 
   const form = new URLSearchParams();
   form.set("email", normalized);
-  form.set("description", `Invoice payer — ${ctx.residentName}`);
+  form.set("description", `Invoice payer — ${payer.residentName}`);
   form.set("metadata[llc_id]", llcCode);
-  if (ctx.invoice.resident_id) form.set("metadata[resident_id]", String(ctx.invoice.resident_id));
+  if (payer.residentId) form.set("metadata[resident_id]", String(payer.residentId));
   // Idempotency-Key means a retried request reuses the same Customer instead of
   // creating a second one for the same family.
   const created = await stripePost(stripeKey, "customers", form, `cust:${llcCode}:${normalized}`);
@@ -412,6 +461,344 @@ async function resolvePayerEmail(
   return candidate ? String(candidate).trim() || null : null;
 }
 
+// ── Autopay: enrollment plumbing ─────────────────────────────────────────────
+// EVERYTHING BELOW SAVES A METHOD AND RECORDS A CONSENT. Nothing below charges.
+// If you are here to add an off-session confirm, you are in PR2's file, not
+// this one.
+
+/** The autopay actions, dispatched BEFORE loadContext — they resolve an enroll token, not a pay token. */
+const ENROLL_ACTIONS = new Set(["enroll_quote", "enroll_only", "enroll_finalize"]);
+
+/**
+ * What the payer asked for on the pay page. Absent or malformed => no
+ * enrollment, and the PAYMENT IS UNAFFECTED — see recordAutopayEnrollment for
+ * why enrollment never fails a payment.
+ */
+interface AutopayRequest {
+  day: number;
+  /** The wording the browser says it displayed. Never stored — see below. */
+  clientConsent: string;
+}
+
+function resolveAutopayRequest(body: any): AutopayRequest | null {
+  if (body?.save_for_autopay !== true) return null;
+  const day = parseChargeDay(body?.charge_day_of_month);
+  if (day === null) return null;
+  // A tick with no wording behind it is not consent. The string itself is
+  // discarded — buildConsentText composes what gets STORED — but its presence
+  // is the browser's assertion that an authorization line was on screen.
+  const clientConsent = typeof body?.consent_text === "string" ? body.consent_text.trim() : "";
+  if (!clientConsent) return null;
+  return { day, clientConsent };
+}
+
+/** Retrieve the saved PaymentMethod so the stored facts come from the method, not from a stale preview. */
+async function readPaymentMethod(stripeKey: string, paymentMethodId: unknown) {
+  if (!isStripeId(paymentMethodId)) return null;
+  const r = await stripeGet(stripeKey, `payment_methods/${encodeURIComponent(paymentMethodId)}`);
+  if (!r.ok || !(r.body as any)?.id) return null;
+  return r.body as Record<string, any>;
+}
+
+interface EnrollmentOutcome {
+  status: "active" | "paused";
+  note: string | null;
+  /** Payer-facing explanation when the enrollment is not yet live. */
+  message: string | null;
+}
+
+/**
+ * Is the method behind this PaymentIntent chargeable off-session yet?
+ *
+ * A PaymentIntent that reached `succeeded` or `processing` cleared whatever the
+ * method needed to clear — for ACH that specifically means the bank account was
+ * VERIFIED, because Stripe will not put an unverified account into `processing`,
+ * it puts it into `requires_action` with microdeposits. So the intent's own
+ * status is the verification answer, and we never have to ask separately.
+ */
+function autopayOutcomeFromPaymentIntent(intent: Record<string, any>): EnrollmentOutcome | null {
+  const status = String(intent?.status ?? "");
+  if (status === "succeeded" || status === "processing") {
+    return { status: "active", note: null, message: null };
+  }
+  if (status === "requires_action" || status === "requires_confirmation") {
+    return pendingOutcome(intent?.next_action?.type);
+  }
+  // requires_payment_method / canceled: nothing was saved worth enrolling.
+  return null;
+}
+
+/** Same question for a SetupIntent. `processing` is NOT yet usable here — a setup is only done when it says succeeded. */
+function autopayOutcomeFromSetupIntent(si: Record<string, any>): EnrollmentOutcome | null {
+  const status = String(si?.status ?? "");
+  if (status === "succeeded") return { status: "active", note: null, message: null };
+  if (status === "processing" || status === "requires_action" || status === "requires_confirmation") {
+    return pendingOutcome(si?.next_action?.type);
+  }
+  return null;
+}
+
+/**
+ * A 'paused' enrollment is a real enrollment: the authorization is recorded and
+ * the method is attached, but PR2 must not charge it. The note says what is
+ * outstanding so a human reading the row can act on it.
+ */
+function pendingOutcome(nextActionType: unknown): EnrollmentOutcome {
+  if (String(nextActionType ?? "") === "verify_with_microdeposits") {
+    return { status: "paused", note: ACH_PENDING_VERIFICATION_NOTE, message: ACH_PENDING_VERIFICATION_MESSAGE };
+  }
+  return {
+    status: "paused",
+    note: "Enrollment is awaiting a confirmation step the payer had not finished when the record was written.",
+    message: "We saved your payment method, but automatic payments won't start until the last verification step is complete.",
+  };
+}
+
+/** What the page is told about the enrollment. Deliberately separate from the payment result. */
+interface AutopayResult {
+  enrolled: boolean;
+  status: "active" | "paused" | null;
+  /** Why nothing was enrolled, or what is still outstanding. Always safe to show a payer. */
+  message: string | null;
+  charge_day_of_month: number | null;
+  method_label: string | null;
+}
+
+const noAutopay = (message: string | null = null): AutopayResult =>
+  ({ enrolled: false, status: null, message, charge_day_of_month: null, method_label: null });
+
+/**
+ * Write the enrollment row.
+ *
+ * ── ENROLLMENT NEVER FAILS A PAYMENT ────────────────────────────────────────
+ * Every failure here returns a soft AutopayResult, never an error response. The
+ * family's money has already moved by the time this runs on the pay path; a
+ * failure to record a FUTURE convenience must not turn a completed payment into
+ * an error screen, and must never be retried by re-charging. The worst case is
+ * a payer who thinks they enrolled and did not — which the returned message
+ * says out loud, rather than hiding.
+ *
+ * ── THE CONSENT STORED IS THE SERVER'S OWN ──────────────────────────────────
+ * consent_text is composed here from (biller, day). The browser's copy is not
+ * stored: a record of authorization that the authorized party can write is not
+ * a record of anything. Because the page displays the string this same function
+ * composes (via the autopay_consent action), the two are the same words.
+ */
+async function recordAutopayEnrollment(
+  supabase: ReturnType<typeof createClient>,
+  args: {
+    residentId: string | null;
+    llcCode: string;
+    billerName: string;
+    customerId: string | null;
+    paymentMethodId: unknown;
+    stripeKey: string;
+    day: number;
+    outcome: EnrollmentOutcome;
+  },
+): Promise<AutopayResult> {
+  if (!args.residentId) {
+    return noAutopay("We couldn't set up automatic payments for this invoice because it isn't linked to a resident. Please contact the billing office.");
+  }
+  if (!args.customerId) {
+    return noAutopay("We couldn't set up automatic payments because there's no billing email on file. Please contact the billing office.");
+  }
+
+  const pm = await readPaymentMethod(args.stripeKey, args.paymentMethodId);
+  if (!pm) {
+    return noAutopay("Your payment went through, but we couldn't save the method for automatic payments. Please contact the billing office to set that up.");
+  }
+  const facts = describeStripeMethod(pm);
+  if (!facts) {
+    return noAutopay("Automatic payments aren't available for that payment method. Please contact the billing office.");
+  }
+
+  const { data, error } = await supabase.rpc("upsert_resident_autopay", {
+    p_resident_id: args.residentId,
+    p_llc_id: args.llcCode,
+    p_stripe_customer_id: args.customerId,
+    p_stripe_payment_method_id: String(pm.id),
+    p_method_kind: facts.method_kind,
+    p_charge_day_of_month: args.day,
+    p_status: args.outcome.status,
+    p_card_funding: facts.card_funding,
+    p_method_last4: facts.method_last4,
+    p_method_brand: facts.method_brand,
+    p_status_note: args.outcome.note,
+    p_consent_text: buildConsentText(args.billerName, args.day),
+    // NULL on purpose. Both hosted pages are anonymous — the payer enrolled
+    // themselves and there is no CRM user to name. Stamping a staff id here
+    // because staff sent the link would falsify who gave the authorization.
+    p_enrolled_by: null,
+  });
+
+  if (error || (data as any)?.error) {
+    console.error(`[pay-portal] autopay enrollment write failed: ${error?.message ?? (data as any)?.error}`);
+    return noAutopay("Your payment went through, but we couldn't finish setting up automatic payments. Please contact the billing office.");
+  }
+
+  return {
+    enrolled: true,
+    status: args.outcome.status,
+    message: args.outcome.message,
+    charge_day_of_month: args.day,
+    method_label: autopayMethodLabel(facts),
+  };
+}
+
+// ── Enroll-token context ─────────────────────────────────────────────────────
+// The /enroll/<token> counterpart of loadContext. It cannot reuse loadContext:
+// that one resolves through an INVOICE and its whole notion of validity is
+// "money is still owed", which is precisely the condition an enrollment-only
+// page does not have. Everything else about the posture is identical — the
+// token is the only identity, the client names no resident, and the LLC, the
+// Stripe keys and the pilot flag are all proven server-side on every request.
+
+interface EnrollContext {
+  link: Record<string, any>;
+  residentId: string;
+  llcCode: string;
+  stripeKey: string;
+  publishableKey: string;
+  billerName: string;
+  residentName: string;
+}
+
+type EnrollCtx = { ok: true; ctx: EnrollContext } | { ok: false; response: Response };
+
+async function loadEnrollContext(
+  supabase: ReturnType<typeof createClient>,
+  token: unknown,
+): Promise<EnrollCtx> {
+  const fail = (error: string, message: string, status = 404) =>
+    ({ ok: false as const, response: json({ ok: false, error, message }, status) });
+
+  if (!isToken(token)) return fail("invalid_link", "This enrollment link isn't valid. Please use the link the facility sent you.");
+
+  const { data: link, error: linkErr } = await supabase
+    .from("autopay_enroll_link")
+    .select("id, token, resident_id, llc_id, status, expires_at")
+    .eq("token", token)
+    .maybeSingle();
+  if (linkErr) return fail("lookup_failed", "We couldn't open this enrollment link. Please try again.", 500);
+  if (!link) return fail("invalid_link", "This enrollment link isn't valid. Please use the link the facility sent you.");
+  if (link.status === "revoked") {
+    return fail("link_revoked", "This enrollment link has been cancelled. Please contact the billing office.", 410);
+  }
+  // Unlike a pay link there is no debt to bound the lifetime, so this one really
+  // does expire — an immortal link that attaches payment methods to a resident
+  // is a standing invitation.
+  if (link.expires_at && new Date(String(link.expires_at)).getTime() <= Date.now()) {
+    return fail("link_expired", "This enrollment link has expired. Please contact the billing office for a new one.", 410);
+  }
+
+  const llcCode = String(link.llc_id ?? "");
+  const { data: llc } = await supabase
+    .from("llc")
+    .select("llc_id, name, dba_name, hosted_checkout_enabled")
+    .eq("llc_id", llcCode)
+    .maybeSingle();
+  if (!llc?.hosted_checkout_enabled) {
+    // Same kill switch as the pay page, on purpose: an LLC that is not live on
+    // hosted checkout must not be collecting saved methods either.
+    return fail("hosted_checkout_disabled", "Automatic payments aren't available for this facility. Please contact the billing office.", 403);
+  }
+
+  const stripeKey = resolveStripeKey(llcCode);
+  const publishableKey = resolveStripePublishableKey(llcCode);
+  if (!stripeKey || !publishableKey) {
+    return fail("stripe_unavailable", "Automatic payments aren't available right now. Please contact the billing office.", 503);
+  }
+
+  const { data: resident } = await supabase
+    .from("resident")
+    .select("id, first_name, last_name")
+    .eq("id", link.resident_id)
+    .maybeSingle();
+  if (!resident?.id) return fail("invalid_link", "This enrollment link isn't valid. Please contact the billing office.");
+
+  return {
+    ok: true,
+    ctx: {
+      link,
+      residentId: String(resident.id),
+      llcCode,
+      stripeKey,
+      publishableKey,
+      billerName: String(llc.dba_name ?? "").trim() || String(llc.name ?? "").trim(),
+      // Same privacy rule as the pay page: first initial + last name, nothing more.
+      residentName: residentLabel(resident.first_name, resident.last_name),
+    },
+  };
+}
+
+/**
+ * The billing email for a resident with no invoice in hand — same precedence as
+ * resolvePayerEmail, minus the invoice-scoped sources it has and this doesn't.
+ */
+async function resolveResidentPayerEmail(
+  supabase: ReturnType<typeof createClient>,
+  residentId: string,
+): Promise<string | null> {
+  const [{ data: profiles }, { data: resident }] = await Promise.all([
+    supabase
+      .from("billing_profile")
+      .select("billing_contact_email, payer_email, created_at")
+      .eq("resident_id", residentId)
+      .eq("status", "active")
+      .order("created_at", { ascending: false }),
+    supabase.from("resident").select("responsible_party_email").eq("id", residentId).maybeSingle(),
+  ]);
+
+  for (const p of profiles ?? []) {
+    const candidate = String((p as any)?.billing_contact_email ?? (p as any)?.payer_email ?? "").trim();
+    if (candidate) return candidate;
+  }
+  const fallback = String((resident as any)?.responsible_party_email ?? "").trim();
+  return fallback || null;
+}
+
+/**
+ * The biller's name for a token of EITHER kind, for the consent action alone.
+ *
+ * This returns a display name and nothing else — no invoice, no amount, no
+ * Stripe key — so it is not a shortcut around loadContext, which stays the only
+ * path to anything that can move money.
+ */
+async function resolveBillerName(
+  supabase: ReturnType<typeof createClient>,
+  token: unknown,
+): Promise<string | null> {
+  if (!isToken(token)) return null;
+
+  const { data: payLink } = await supabase
+    .from("invoice_pay_link")
+    .select("invoice_id, status")
+    .eq("token", token)
+    .maybeSingle();
+
+  let llcCode: string | null = null;
+  if (payLink && payLink.status !== "revoked") {
+    const { data: invoice } = await supabase
+      .from("accounting_invoice").select("llc_id").eq("id", payLink.invoice_id).maybeSingle();
+    llcCode = invoice?.llc_id ? String(invoice.llc_id) : null;
+  }
+  if (!llcCode) {
+    const { data: enrollLink } = await supabase
+      .from("autopay_enroll_link")
+      .select("llc_id, status")
+      .eq("token", token)
+      .maybeSingle();
+    if (enrollLink && enrollLink.status !== "revoked") llcCode = String(enrollLink.llc_id ?? "") || null;
+  }
+  if (!llcCode) return null;
+
+  const { data: llc } = await supabase
+    .from("llc").select("name, dba_name, hosted_checkout_enabled").eq("llc_id", llcCode).maybeSingle();
+  if (!llc?.hosted_checkout_enabled) return null;
+  return String(llc.dba_name ?? "").trim() || String(llc.name ?? "").trim() || null;
+}
+
 // ── Handler ──────────────────────────────────────────────────────────────────
 
 Deno.serve(async (req) => {
@@ -426,6 +813,30 @@ Deno.serve(async (req) => {
   try { body = await req.json(); } catch { return json({ ok: false, error: "bad_json" }, 400); }
 
   const action = String(body?.action ?? "");
+
+  // ── autopay_consent ───────────────────────────────────────────────────────
+  // The authorization sentence for a given day, composed HERE so the words the
+  // payer reads and the words stored on the enrollment row are the same string
+  // from the same function. Works for a pay token or an enroll token; returns a
+  // display name and a sentence, and touches nothing that can move money.
+  if (action === "autopay_consent") {
+    const day = parseChargeDay(body?.charge_day_of_month);
+    if (day === null) {
+      return json({ ok: false, error: "invalid_charge_day", message: `Pick a day between ${MIN_CHARGE_DAY} and ${MAX_CHARGE_DAY}.` }, 400);
+    }
+    const billerName = await resolveBillerName(supabase, body?.token);
+    if (!billerName) return json({ ok: false, error: "invalid_link", message: "This link isn't valid." }, 404);
+    return json({ ok: true, charge_day_of_month: day, consent_text: buildConsentText(billerName, day) });
+  }
+
+  // ── Enroll-token actions ──────────────────────────────────────────────────
+  // Dispatched BEFORE loadContext: these tokens resolve through
+  // autopay_enroll_link, not through an invoice, and there is no balance to
+  // check because there is no invoice to owe one.
+  if (ENROLL_ACTIONS.has(action)) {
+    return await handleEnrollAction(supabase, action, body);
+  }
+
   const resolved = await loadContext(supabase, body?.token);
   if (!resolved.ok) return resolved.response;
   const ctx = resolved.ctx;
@@ -451,6 +862,13 @@ Deno.serve(async (req) => {
       currency: "usd",
       fee_policy_text: FEE_POLICY_TEXT,
       publishable_key: ctx.publishableKey,
+      // Autopay is offered only when the invoice actually names a resident:
+      // resident_autopay is keyed on the resident, so an invoice without one
+      // has nothing to enroll. The page hides the whole section rather than
+      // offering something that would fail after the money moved.
+      autopay_available: Boolean(ctx.invoice.resident_id),
+      autopay_min_day: MIN_CHARGE_DAY,
+      autopay_max_day: MAX_CHARGE_DAY,
     });
   }
 
@@ -520,8 +938,16 @@ Deno.serve(async (req) => {
 
     const fee = computeFee(amount.cents, method.methodType, method.cardFunding);
 
+    // Optional and strictly secondary to the payment. A malformed autopay
+    // request is silently no autopay — it never blocks the charge the family
+    // came here to make.
+    const autopayRequest = resolveAutopayRequest(body);
+
     const payerEmail = await resolvePayerEmail(supabase, ctx.invoice);
-    const customerId = await findOrCreateCustomer(supabase, ctx.stripeKey, ctx.llcCode, payerEmail, ctx);
+    const customerId = await findOrCreateCustomer(supabase, ctx.stripeKey, ctx.llcCode, payerEmail, {
+      residentName: ctx.residentName,
+      residentId: ctx.invoice.resident_id ? String(ctx.invoice.resident_id) : null,
+    });
 
     // ── PaymentIntent ─────────────────────────────────────────────────────
     // amount = care + fee. The SPLIT travels in metadata, and stripe-webhook
@@ -547,6 +973,22 @@ Deno.serve(async (req) => {
     form.set("description", `Invoice ${ctx.invoice.number ?? ctx.invoice.id} — ${ctx.residentName}`);
     if (customerId) form.set("customer", customerId);
 
+    // ── THE SAVE ──────────────────────────────────────────────────────────
+    // setup_future_usage='off_session' is what makes this method reusable
+    // WITHOUT the payer present — it attaches the method to the Customer and,
+    // for a bank debit, records the recurring mandate. Without it the method is
+    // charged once and gone, and PR2 would have nothing to charge.
+    //
+    // It requires a Customer. No billing email means no Customer (see
+    // findOrCreateCustomer), so there is nothing to attach the method TO — the
+    // payment proceeds exactly as it would have, and the page is told why the
+    // enrollment did not happen.
+    const savingForAutopay = Boolean(autopayRequest && customerId);
+    if (savingForAutopay) {
+      form.set("setup_future_usage", "off_session");
+      form.set("metadata[autopay_day]", String(autopayRequest!.day));
+    }
+
     form.set("metadata[invoice_id]", String(ctx.invoice.id));
     form.set("metadata[invoice_number]", String(ctx.invoice.number ?? ""));
     form.set("metadata[llc_id]", ctx.llcCode);
@@ -563,7 +1005,12 @@ Deno.serve(async (req) => {
     // confirmation token + amount, so a genuine second payment on the same link
     // — a family paying twice toward one balance — uses a different key and is
     // allowed through.
-    const idemKey = `pay:${ctx.link.token}:${method.id}:${fee.total_cents}`;
+    // The autopay flag is part of the key because it changes what the intent
+    // IS (a saved method vs a one-off charge). Without it, a second submission
+    // that added the tick would silently reuse the first intent and save
+    // nothing. It is deterministic per payload, so genuine retries still
+    // collapse onto one charge.
+    const idemKey = `pay:${ctx.link.token}:${method.id}:${fee.total_cents}${savingForAutopay ? ":ap" : ""}`;
     const pi = await stripePost(ctx.stripeKey, "payment_intents", form, idemKey);
     const intent = (pi.body as any) ?? {};
 
@@ -596,6 +1043,11 @@ Deno.serve(async (req) => {
         fee_cents: fee.fee_cents,
         fee_kind: fee.fee_kind,
         total_cents: fee.total_cents,
+        // The enrollment is NOT written here. Whether the saved method is
+        // usable depends on how the step the payer is about to take turns out,
+        // and Stripe is the only one who knows that. The page finishes the
+        // action and then calls autopay_finalize, which asks Stripe.
+        autopay_pending: savingForAutopay,
       });
     }
 
@@ -606,6 +1058,29 @@ Deno.serve(async (req) => {
       await release();
       return json({ ok: false, error: "payment_not_completed", status, message: "That payment didn't go through. Please try again or use another payment method." }, 402);
     }
+
+    // The enrollment, AFTER the payment is settled and never before it. Its
+    // failure modes are all soft (see recordAutopayEnrollment): a family whose
+    // card just cleared is not shown an error because a future convenience
+    // could not be recorded.
+    const autopay: AutopayResult = savingForAutopay
+      ? await (async () => {
+          const outcome = autopayOutcomeFromPaymentIntent(intent);
+          if (!outcome) return noAutopay("We couldn't save your payment method for automatic payments. Please contact the billing office.");
+          return await recordAutopayEnrollment(supabase, {
+            residentId: ctx.invoice.resident_id ? String(ctx.invoice.resident_id) : null,
+            llcCode: ctx.llcCode,
+            billerName: ctx.billerName,
+            customerId,
+            paymentMethodId: intent?.payment_method,
+            stripeKey: ctx.stripeKey,
+            day: autopayRequest!.day,
+            outcome,
+          });
+        })()
+      : autopayRequest
+        ? noAutopay("We couldn't set up automatic payments because there's no billing email on file. Please contact the billing office.")
+        : noAutopay();
 
     // Stamp the link. status stays 'issued' ON PURPOSE: partial payments are
     // allowed, so a link must keep working until the BALANCE is gone — which
@@ -636,7 +1111,57 @@ Deno.serve(async (req) => {
       settlement_note: method.methodType === "us_bank_account"
         ? "Bank payments take 3–5 business days to clear. We'll apply it to the invoice once it settles."
         : null,
+      autopay,
     });
+  }
+
+  // ── autopay_finalize ──────────────────────────────────────────────────────
+  // The pay page calls this after the browser finished a next-action step (3DS,
+  // bank login, microdeposit setup) on a payment that was ALSO saving a method.
+  // We re-read the PaymentIntent from Stripe rather than believing what the
+  // browser reports about it, for the same reason `pay` re-reads the
+  // ConfirmationToken: the browser sat in the middle of that round trip.
+  //
+  // This charges nothing and it cannot charge anything — it reads one intent
+  // and writes one enrollment row.
+  if (action === "autopay_finalize") {
+    const piId = body?.payment_intent_id;
+    if (!isStripeId(piId)) return json({ ok: false, error: "bad_payment_intent" }, 400);
+
+    const day = parseChargeDay(body?.charge_day_of_month);
+    const r = await stripeGet(ctx.stripeKey, `payment_intents/${encodeURIComponent(piId)}`);
+    const intent = (r.body as any) ?? {};
+    if (!r.ok || !intent?.id) return json({ ok: false, error: "payment_intent_unreadable" }, 404);
+
+    // Same ownership check the receipt action makes: the token presenting the
+    // intent must be the token that created it, or a live link on this LLC
+    // could enroll its own resident against somebody else's payment.
+    if (String(intent?.metadata?.pay_token_id ?? "") !== ctx.link.token) {
+      return json({ ok: false, error: "not_for_this_link" }, 403);
+    }
+    // The day comes from the intent's metadata, which the SERVER wrote at
+    // charge time. The request's copy is only a fallback for an intent created
+    // before that metadata existed.
+    const storedDay = parseChargeDay(Number(intent?.metadata?.autopay_day ?? NaN));
+    const chargeDay = storedDay ?? day;
+    if (chargeDay === null) return json({ ok: true, autopay: noAutopay() });
+
+    const outcome = autopayOutcomeFromPaymentIntent(intent);
+    if (!outcome) {
+      return json({ ok: true, autopay: noAutopay("We couldn't save your payment method for automatic payments. Please contact the billing office.") });
+    }
+
+    const autopay = await recordAutopayEnrollment(supabase, {
+      residentId: ctx.invoice.resident_id ? String(ctx.invoice.resident_id) : null,
+      llcCode: ctx.llcCode,
+      billerName: ctx.billerName,
+      customerId: String(intent?.customer ?? "") || null,
+      paymentMethodId: intent?.payment_method,
+      stripeKey: ctx.stripeKey,
+      day: chargeDay,
+      outcome,
+    });
+    return json({ ok: true, autopay });
   }
 
   // ── receipt ───────────────────────────────────────────────────────────────
@@ -690,6 +1215,205 @@ Deno.serve(async (req) => {
 
   return json({ ok: false, error: "unknown_action" }, 400);
 });
+
+// ── enroll_quote / enroll_only / enroll_finalize ─────────────────────────────
+// The standalone /enroll/<token> page: autopay sign-up for a resident who is
+// NOT paying an invoice today.
+//
+// A SetupIntent, not a PaymentIntent. The distinction is the entire point of
+// this path: a SetupIntent collects and verifies a payment method and creates
+// the recurring mandate WITHOUT an amount and without a charge. There is no
+// amount parameter anywhere below, and adding one would make this a payment
+// page with no invoice behind it.
+async function handleEnrollAction(
+  supabase: ReturnType<typeof createClient>,
+  action: string,
+  body: any,
+): Promise<Response> {
+  const resolved = await loadEnrollContext(supabase, body?.token);
+  if (!resolved.ok) return resolved.response;
+  const ctx = resolved.ctx;
+
+  // ── enroll_quote ──────────────────────────────────────────────────────────
+  if (action === "enroll_quote") {
+    // Show what is already on file, so a resident who enrolled last month sees
+    // "you're already set up" instead of silently replacing their own method.
+    const { data: existing } = await supabase
+      .from("resident_autopay")
+      .select("status, method_kind, method_last4, method_brand, charge_day_of_month")
+      .eq("resident_id", ctx.residentId)
+      .in("status", ["active", "paused"])
+      .order("updated_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    return json({
+      ok: true,
+      biller_name: ctx.billerName,
+      resident_initial_lastname: ctx.residentName,
+      publishable_key: ctx.publishableKey,
+      autopay_min_day: MIN_CHARGE_DAY,
+      autopay_max_day: MAX_CHARGE_DAY,
+      fee_policy_text: FEE_POLICY_TEXT,
+      existing_autopay: existing
+        ? {
+            status: existing.status,
+            charge_day_of_month: existing.charge_day_of_month,
+            method_label: autopayMethodLabel({
+              method_kind: existing.method_kind as "card" | "us_bank_account",
+              card_funding: null,
+              method_last4: existing.method_last4 ?? null,
+              method_brand: existing.method_brand ?? null,
+            }),
+          }
+        : null,
+    });
+  }
+
+  // ── enroll_only ───────────────────────────────────────────────────────────
+  if (action === "enroll_only") {
+    const request = resolveAutopayRequest({ ...body, save_for_autopay: true });
+    if (!request) {
+      return json({ ok: false, error: "invalid_enrollment", message: `Pick a day between ${MIN_CHARGE_DAY} and ${MAX_CHARGE_DAY} and agree to the authorization above.` }, 400);
+    }
+
+    const method = await readConfirmationToken(ctx.stripeKey, body?.confirmation_token_id);
+    if ("error" in method) return method.error;
+
+    // No Customer, no enrollment — a saved method has to be attached to
+    // somebody, and a Customer with no email is not an identity. This is a hard
+    // failure HERE (unlike on the pay page) because there is no payment to
+    // protect: enrolling is the only thing this request was for.
+    const email = await resolveResidentPayerEmail(supabase, ctx.residentId);
+    const customerId = await findOrCreateCustomer(supabase, ctx.stripeKey, ctx.llcCode, email, {
+      residentName: ctx.residentName,
+      residentId: ctx.residentId,
+    });
+    if (!customerId) {
+      return json({ ok: false, error: "no_billing_identity", message: "We couldn't set up automatic payments because there's no billing email on file for this resident. Please contact the billing office." }, 409);
+    }
+
+    const form = new URLSearchParams();
+    form.set("confirm", "true");
+    form.set("confirmation_token", method.id);
+    form.set("customer", customerId);
+    // off_session is the whole authorization: it tells Stripe this method will
+    // be charged when the payer is NOT present, and for a bank debit it is what
+    // records the recurring mandate.
+    form.set("usage", "off_session");
+    // Both types, matching the Elements instance on the page — same constraint
+    // as the pay path (Stripe rejects a mismatch), and the confirmation token
+    // still pins which one is actually being saved.
+    form.set("payment_method_types[0]", "card");
+    form.set("payment_method_types[1]", "us_bank_account");
+    form.set("return_url", `${PORTAL_BASE}/enroll/${ctx.link.token}`);
+    form.set("description", `Autopay enrollment — ${ctx.residentName}`);
+    form.set("metadata[llc_id]", ctx.llcCode);
+    form.set("metadata[resident_id]", ctx.residentId);
+    form.set("metadata[enroll_token_id]", ctx.link.token);
+    form.set("metadata[autopay_day]", String(request.day));
+
+    // A retried POST reuses the same SetupIntent instead of attaching a second
+    // copy of the method.
+    const si = await stripePost(ctx.stripeKey, "setup_intents", form, `enroll:${ctx.link.token}:${method.id}`);
+    const intent = (si.body as any) ?? {};
+    if (!si.ok) {
+      const err = intent?.error ?? {};
+      return json({
+        ok: false,
+        error: "setup_failed",
+        message: err?.message ?? "We couldn't save that payment method. Please check your details or try another one.",
+        stripe_code: err?.code ?? null,
+      }, 402);
+    }
+
+    const status = String(intent?.status ?? "");
+    const outcome = autopayOutcomeFromSetupIntent(intent);
+    if (!outcome) {
+      return json({ ok: false, error: "setup_not_completed", status, message: "We couldn't save that payment method. Please try again or use another one." }, 402);
+    }
+
+    // Write the row NOW, at whatever status Stripe's answer justifies, rather
+    // than waiting for the payer to finish. A payer who closes the tab
+    // mid-verification has still given the authorization, and the record of it
+    // must not depend on them coming back — enroll_finalize only ever upgrades
+    // 'paused' to 'active', it does not create the authorization.
+    const autopay = await recordAutopayEnrollment(supabase, {
+      residentId: ctx.residentId,
+      llcCode: ctx.llcCode,
+      billerName: ctx.billerName,
+      customerId,
+      paymentMethodId: intent?.payment_method,
+      stripeKey: ctx.stripeKey,
+      day: request.day,
+      outcome,
+    });
+
+    if (autopay.enrolled && autopay.status === "active") {
+      await supabase.from("autopay_enroll_link")
+        .update({ status: "used", used_at: new Date().toISOString() })
+        .eq("id", ctx.link.id);
+    }
+
+    return json({
+      ok: true,
+      status,
+      // requires_action covers all three of 3DS, bank login, and microdeposits.
+      // The page runs stripe.handleNextAction and then calls enroll_finalize.
+      requires_action: status === "requires_action" || status === "requires_confirmation",
+      client_secret: intent?.client_secret ?? null,
+      setup_intent_id: intent?.id ?? null,
+      autopay,
+    });
+  }
+
+  // ── enroll_finalize ───────────────────────────────────────────────────────
+  // After the browser's next-action step. Re-reads the SetupIntent from Stripe
+  // — Stripe's status is the answer, not the browser's report of it — and
+  // settles the enrollment row. This is how a bank account that finished
+  // verification moves from 'paused' to 'active' on the SAME row.
+  if (action === "enroll_finalize") {
+    const siId = body?.setup_intent_id;
+    if (!isStripeId(siId)) return json({ ok: false, error: "bad_setup_intent" }, 400);
+
+    const r = await stripeGet(ctx.stripeKey, `setup_intents/${encodeURIComponent(siId)}`);
+    const intent = (r.body as any) ?? {};
+    if (!r.ok || !intent?.id) return json({ ok: false, error: "setup_intent_unreadable" }, 404);
+
+    if (String(intent?.metadata?.enroll_token_id ?? "") !== ctx.link.token) {
+      return json({ ok: false, error: "not_for_this_link" }, 403);
+    }
+
+    const day = parseChargeDay(Number(intent?.metadata?.autopay_day ?? NaN));
+    if (day === null) return json({ ok: true, autopay: noAutopay() });
+
+    const outcome = autopayOutcomeFromSetupIntent(intent);
+    if (!outcome) {
+      return json({ ok: true, autopay: noAutopay("We couldn't save that payment method. Please try again or use another one.") });
+    }
+
+    const autopay = await recordAutopayEnrollment(supabase, {
+      residentId: ctx.residentId,
+      llcCode: ctx.llcCode,
+      billerName: ctx.billerName,
+      customerId: String(intent?.customer ?? "") || null,
+      paymentMethodId: intent?.payment_method,
+      stripeKey: ctx.stripeKey,
+      day,
+      outcome,
+    });
+
+    if (autopay.enrolled && autopay.status === "active") {
+      await supabase.from("autopay_enroll_link")
+        .update({ status: "used", used_at: new Date().toISOString() })
+        .eq("id", ctx.link.id);
+    }
+
+    return json({ ok: true, status: String(intent?.status ?? ""), autopay });
+  }
+
+  return json({ ok: false, error: "unknown_action" }, 400);
+}
 
 // ── Receipt PDF ──────────────────────────────────────────────────────────────
 // pdf-lib is imported DYNAMICALLY so the quote/prepare/pay path — which is every
