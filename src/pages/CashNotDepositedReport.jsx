@@ -157,12 +157,18 @@ export default function CashNotDepositedReport() {
     return Array.from(codes).sort((a, b) => llcName(a).localeCompare(llcName(b)));
   }, [rows, llcName]);
 
-  // payment_id -> its allocation rows, sorted for a stable "Allocated to" string.
-  const allocByPayment = useMemo(() => {
+  // source row id -> its allocation rows, sorted for a stable "Allocated to"
+  // string. payment_allocation carries exactly one parent — payment_id for a
+  // payment split, pni_transaction_id for a PNI one (enforced by
+  // payment_allocation_one_parent_check) — so keying on whichever is set indexes
+  // both sources into one map and both kinds of row show their split here.
+  const allocBySource = useMemo(() => {
     const m = new Map();
     for (const a of allocations) {
-      if (!m.has(a.payment_id)) m.set(a.payment_id, []);
-      m.get(a.payment_id).push(a);
+      const key = a.payment_id || a.pni_transaction_id;
+      if (!key) continue;
+      if (!m.has(key)) m.set(key, []);
+      m.get(key).push(a);
     }
     for (const rows of m.values()) {
       rows.sort((x, y) => String(x.recipient_name).localeCompare(String(y.recipient_name)));
@@ -187,11 +193,10 @@ export default function CashNotDepositedReport() {
         if (llcFilter !== "all" && r.llc_id !== llcFilter) return false;
         if (dispositionFilter !== "all" && (r.cash_disposition || "") !== dispositionFilter) return false;
         // Allocation filters match a row when ANY of its split rows match — "show
-        // me every payment Javier is on", not "payments only Javier is on".
-        // payment_allocation is keyed by payment_id, so a PNI row has no split
-        // and is filtered out whenever an allocation filter is active.
+        // me every row Javier is on", not "rows only Javier is on". Payment and
+        // PNI rows are both indexed, so both are reachable by these filters.
         if (recipientFilter !== "all" || payoutClassFilter !== "all") {
-          const allocRows = allocByPayment.get(r.id) || [];
+          const allocRows = allocBySource.get(r.id) || [];
           const hit = allocRows.some(a =>
             (recipientFilter === "all" || a.recipient_name === recipientFilter) &&
             (payoutClassFilter === "all" || a.payout_class === payoutClassFilter));
@@ -199,7 +204,7 @@ export default function CashNotDepositedReport() {
         }
         return true;
       });
-  }, [rows, dateFrom, dateTo, llcFilter, dispositionFilter, recipientFilter, payoutClassFilter, allocByPayment]);
+  }, [rows, dateFrom, dateTo, llcFilter, dispositionFilter, recipientFilter, payoutClassFilter, allocBySource]);
 
   // Totals + disposition split.
   const grandTotal = useMemo(() => filtered.reduce((s, r) => s + Number(r.amount || 0), 0), [filtered]);
@@ -252,7 +257,7 @@ export default function CashNotDepositedReport() {
             r.date || "",
             Number(r.amount || 0).toFixed(2),
             r.cash_taken_by || "",
-            summarizeAllocation(allocByPayment.get(r.id) || []),
+            summarizeAllocation(allocBySource.get(r.id) || []),
             cashDispositionLabel(r.cash_disposition),
             r.reference_number || "",
             r.notes || "",
@@ -426,7 +431,7 @@ export default function CashNotDepositedReport() {
                                 PNI row simply has none. */}
                             <TableCell className="text-xs">
                               {(() => {
-                                const allocRows = allocByPayment.get(r.id) || [];
+                                const allocRows = allocBySource.get(r.id) || [];
                                 if (allocRows.length === 0) return <span className="text-gray-400">—</span>;
                                 const isManual = allocRows.some(a => a.source === "manual");
                                 return (
