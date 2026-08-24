@@ -19,17 +19,24 @@ import PreAuthBoot from '@/PreAuthBoot';
 // which is exactly the cost this file was written to avoid. The else-branch
 // behaviour is therefore byte-for-byte what it was before, and PreAuthBoot.jsx
 // itself is untouched.
-const IS_PAY_ROUTE =
-  typeof window !== 'undefined' && window.location.pathname.startsWith('/pay/');
+//
+// ── /enroll/<token> — autopay sign-up with no invoice ───────────────────────
+// Same posture, same reasoning, its own lazy chunk: a resident enrolling in
+// automatic payments has no CRM login either, and the two pages are reached by
+// different people at different times, so they do not share a bundle.
+const path = typeof window !== 'undefined' ? window.location.pathname : '';
+const IS_PAY_ROUTE = path.startsWith('/pay/');
+const IS_ENROLL_ROUTE = path.startsWith('/enroll/');
 
 const PayPage = React.lazy(() => import('@/pages/PayPage'));
+const EnrollAutopayPage = React.lazy(() => import('@/pages/EnrollAutopayPage'));
 
 export default function App() {
-  if (!IS_PAY_ROUTE) return <PreAuthBoot />;
+  if (!IS_PAY_ROUTE && !IS_ENROLL_ROUTE) return <PreAuthBoot />;
 
   return (
     <Suspense fallback={<div style={{ minHeight: '100vh', background: '#f8fafc' }} />}>
-      <PayPage />
+      {IS_PAY_ROUTE ? <PayPage /> : <EnrollAutopayPage />}
     </Suspense>
   );
 }
