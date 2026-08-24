@@ -20,6 +20,7 @@ import {
   distinctPosterEmails,
   buildPosterNameMap,
   resolvePosterName,
+  groupAttachmentUrls,
 } from "@/lib/paymentDisplay";
 import { paymentAttachmentLabel } from "@/lib/paymentAttachmentLabel";
 import PostPaymentSplitDialog from "./PostPaymentSplitDialog";
@@ -315,6 +316,33 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                         {item.posted_by_email && <span>Posted by {resolvePosterName(item.posted_by_email, posterNameByEmail)}</span>}
                         <span>Split across {item.payments.length} invoices</span>
                       </div>
+                      {(() => {
+                        // One physical check, one set of images: the posting flow
+                        // stamps the same attachment on every child row, so dedupe
+                        // and show the check's proof of payment once, here.
+                        const attachmentUrls = groupAttachmentUrls(item.payments);
+                        return attachmentUrls.length > 0 && (
+                          <div className="mt-1.5">
+                            <p className="text-xs text-muted-foreground font-medium mb-1 flex items-center gap-1">
+                              <Paperclip className="w-3 h-3" /> Attachments:
+                            </p>
+                            <div className="flex flex-wrap gap-1.5">
+                              {attachmentUrls.map((url, i) => (
+                                <a
+                                  key={i}
+                                  href={url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 hover:underline bg-blue-50 border border-blue-200 rounded px-2 py-0.5"
+                                >
+                                  <Paperclip className="w-3 h-3" />
+                                  {paymentAttachmentLabel(i, attachmentUrls.length)}
+                                </a>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
                     <div className="shrink-0">
                       <ReceiptButton

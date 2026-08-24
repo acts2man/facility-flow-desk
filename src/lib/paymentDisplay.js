@@ -137,3 +137,24 @@ export function resolvePosterName(email, nameByEmail) {
   const name = nameByEmail?.get?.(e.toLowerCase());
   return name || e;
 }
+
+/**
+ * Distinct attachment URLs across the payments of a split-check group.
+ *
+ * A split check is ONE physical check applied to several invoices: the posting
+ * flow stamps the same uploaded image(s) onto every row of the split, so the raw
+ * union would repeat the same photo once per child row. Dedupe (first-seen order
+ * preserved) so the check's proof of payment renders once, at the check level.
+ *
+ * Display only — reads `attachment_urls` and nothing else.
+ */
+export function groupAttachmentUrls(payments = []) {
+  const set = new Set();
+  for (const p of payments) {
+    for (const url of p?.attachment_urls || []) {
+      const u = String(url ?? "").trim();
+      if (u) set.add(u);
+    }
+  }
+  return [...set];
+}
