@@ -1,15 +1,22 @@
--- Defense-in-depth: reject cash-not-deposited rows in the deposit-reconcile RPC,
--- for PNI transactions as well as payments.
+-- ── 5 of 5 — reject cash-not-deposited rows in the deposit-reconcile RPC ────
 --
--- The Deposit Matching UI already filters cash_not_deposited=true rows out of
+-- REPLACES 20260824130100_pni_cash_not_deposited_reconcile_guard.sql, which was
+-- never applied (verified 2026-08-24: pg_get_functiondef on the LIVE
+-- reconcile_deposit_to_payments contains no cash_not_deposited guard at all).
+-- It is re-issued here with a timestamp AFTER migration 1 of this set, because
+-- it references pni_transaction.cash_not_deposited and cannot run before that
+-- column exists — the old ordering was the reason it could not simply be
+-- applied on its own.
+--
+-- The Deposit Matching UI already filters cash_not_deposited = true rows out of
 -- both candidate lists (src/pages/DepositMatching.jsx + isLivePniDeposit in
--- src/lib/reconcileGrouping.js), so they can't be picked. This guard closes the
+-- src/lib/reconcileGrouping.js), so they cannot be picked. This guard closes the
 -- loop at the write layer: reconcile_deposit_to_payments() is SECURITY DEFINER
 -- and links payments AND pni_transaction rows to a bank deposit, so even a direct
 -- RPC call with an explicit id must refuse a row that will never hit the bank.
 --
 -- Body is reproduced VERBATIM from the LIVE definition (pg_get_functiondef on
--- project ntkmjjfjlipdqxkykrtw, read 2026-08-24) with TWO added guards and no
+-- project ntkmjjfjlipdqxkykrtw, re-read 2026-08-24) with TWO added guards and no
 -- other behavior change:
 --   1. accounting_payment.cash_not_deposited — this is the guard
 --      20260720130100_cash_not_deposited_reconcile_guard.sql was written to add.
@@ -22,7 +29,7 @@
 --
 -- Idempotent CREATE OR REPLACE; safe on a fresh build or against live.
 --
--- Requires 20260824130000_pni_cash_not_deposited_flag.sql (the
+-- Requires 20260824140000_pni_cash_not_deposited_flag.sql (the
 -- pni_transaction.cash_not_deposited column) to have run FIRST.
 --
 -- $fix$ dollar-quoting per repo convention ($function$ breaks the Supabase editor).
@@ -159,3 +166,5 @@ begin
   );
 end;
 $fix$;
+
+NOTIFY pgrst, 'reload schema';

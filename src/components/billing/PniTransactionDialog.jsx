@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -17,6 +17,7 @@ import { formatFacilityDisplayName } from "@/lib/facilityNames";
 import { format } from "date-fns";
 import { Loader2, X, FileText, Lock, Wallet } from "lucide-react";
 import AttachImageButtons from "./AttachImageButtons";
+import PaymentAllocationEditor from "@/components/billing/PaymentAllocationEditor";
 
 // Does this URL point at something the browser can render as a thumbnail? PDFs
 // and unknown extensions fall back to a file icon. Query strings (Supabase
@@ -79,6 +80,16 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
   const [cashedByChoice, setCashedByChoice] = useState(""); // "mark" | "javier" | "other"
   const [cashedByOther, setCashedByOther] = useState("");
 
+  // The recipient SPLIT (payment_allocation rows), which is a different question
+  // from custody. On ADD it is a read-only preview — the pni_transaction row does
+  // not exist yet, so there is nothing for the trigger to have run against. On
+  // EDIT of an already-flagged row it is the real thing and is editable; saving a
+  // hand-edited split writes source='manual' rows, which is what makes
+  // apply_cash_allocation_pni() stop recomputing this deposit. Identical to how
+  // Post Payment / Edit Payment treat a cash-not-deposited payment.
+  const [alloc, setAlloc] = useState({ rows: [], dirty: false, valid: true, manual: false });
+  const handleAllocChange = useCallback((next) => setAlloc(next), []);
+
   useEffect(() => {
     if (!open) return;
     if (editEntry) {
@@ -101,6 +112,7 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
       const derived = deriveCashedByChoice(editEntry);
       setCashedByChoice(derived.choice);
       setCashedByOther(derived.other);
+      setAlloc({ rows: [], dirty: false, valid: true, manual: false });
     } else {
       // ADD: clean slate.
       setTxnType(mode);
@@ -118,6 +130,7 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
       setCashNotDeposited(false);
       setCashedByChoice("");
       setCashedByOther("");
+      setAlloc({ rows: [], dirty: false, valid: true, manual: false });
     }
   }, [open, mode, editEntry]);
 
@@ -188,6 +201,11 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
       if (!date) throw new Error("Please enter a date");
 
       if (isEdit) {
+        // A hand-edited split must still reconstruct the deposit, exactly as
+        // Edit Payment requires of a payment's split.
+        if (editEntry.cash_not_deposited && alloc.dirty && !alloc.valid) {
+          throw new Error("The allocation must total the deposit amount, with each recipient listed once.");
+        }
         // EDIT: update only the correctable fields. resident_id, receipt,
         // reconciliation (bank_transaction_id / check_group_id) and write-off
         // columns are intentionally left untouched.
@@ -209,6 +227,34 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
           payload.reference_number = referenceNumber || null;
         }
         await base44.entities.PniTransaction.update(editEntry.id, payload);
+
+        // Allocation persistence, byte for byte the policy EditPaymentDialog
+        // uses. The DATABASE owns the automatic split (the pni_transaction
+        // trigger calls apply_cash_allocation_pni and writes source='auto'
+        // rows); we write only when the user hand-edited it, and then we replace
+        // the whole set with source='manual' rows — which is exactly what makes
+        // apply_cash_allocation_pni() stop recomputing this deposit.
+        if (editEntry.cash_not_deposited && alloc.dirty) {
+          const existing = await base44.entities.PaymentAllocation
+            .filter({ pni_transaction_id: editEntry.id }, "created_at", 200) || [];
+          for (const row of existing) {
+            await base44.entities.PaymentAllocation.delete(row.id);
+          }
+          const clean = (alloc.rows || [])
+            .filter(r => (r.recipient_name || "").trim())
+            .map(r => ({
+              pni_transaction_id: editEntry.id,
+              recipient_name: r.recipient_name.trim(),
+              recipient_staff_id: r.recipient_staff_id || null,
+              amount: Number(r.amount) || 0,
+              pct: r.pct == null || r.pct === "" ? null : Number(r.pct),
+              payout_type: r.payout_type,
+              payout_class: r.payout_class,
+              source: "manual",
+              rule_id: r.rule_id || null,
+            }));
+          if (clean.length) await base44.entities.PaymentAllocation.bulkCreate(clean);
+        }
         return;
       }
 
@@ -278,6 +324,10 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["pni-transactions", residentId] });
+      // The split lives in payment_allocation, which the report and the payout
+      // summary read; refresh them the same way the payment dialogs do.
+      qc.invalidateQueries({ queryKey: ["payment-allocations"] });
+      qc.invalidateQueries({ queryKey: ["cash-not-deposited-allocations"] });
       toast({ title: isEdit ? "Transaction updated" : isPurchase ? "Purchase recorded" : "Deposit recorded" });
       onOpenChange(false);
       // Fire PNI statement auto-detection (owed increase / reimbursement reset)
@@ -298,13 +348,17 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
     // Cash — not deposited needs a custodian before it can be recorded. ADD only:
     // edit never writes the cash columns, so a legacy row with a blank custodian
     // must still be editable.
-    (!isEdit && !cashSelectionValid);
+    (!isEdit && !cashSelectionValid) ||
+    // A hand-edited split that does not reconstruct the deposit can't be saved.
+    (isEdit && !!editEntry?.cash_not_deposited && alloc.dirty && !alloc.valid);
 
   const title = isEdit ? "Edit PNI Transaction" : isPurchase ? "Add PNI Purchase" : "Add PNI Deposit";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      {/* Widen when the allocation table is showing — it needs the columns.
+          Mirrors EditPaymentDialog. */}
+      <DialogContent className={(cashNotDeposited || editEntry?.cash_not_deposited) ? "max-w-2xl" : "max-w-md"}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
@@ -514,7 +568,7 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
                       </SelectContent>
                     </Select>
                     <p className="text-[11px] text-muted-foreground mt-1">
-                      Custody only — who physically took the cash.
+                      Custody only — who physically took the cash. Who it is split to is the Allocation below.
                     </p>
                   </div>
                   {cashedByChoice === "other" && (
@@ -539,6 +593,18 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
                       ✗ Choose who took the cash{cashedByChoice === "other" ? " and enter their name" : ""}.
                     </p>
                   )}
+
+                  {/* Allocation PREVIEW — the same component, the same
+                      previewAllocation() mirror of the SQL, and the same standing
+                      cash_allocation_rule set the payment flow previews against.
+                      Read-only here because the pni_transaction row does not
+                      exist yet: the split is written by the
+                      pni_transaction_cash_allocation_aiu trigger on insert, and
+                      is editable afterwards from Edit Transaction. */}
+                  <PaymentAllocationEditor amount={parsedAmount} paymentId={null} readOnly />
+                  <p className="text-[11px] text-muted-foreground">
+                    Written to the deposit when you record it — same split, same owner-draw / 1099 report as a cash-not-deposited payment.
+                  </p>
                 </div>
               )}
             </div>
@@ -558,6 +624,18 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
                 {" · "}Disposition <span className="font-medium">{cashDispositionLabel(editEntry.cash_disposition)}</span>
                 {" · "}Excluded from bank reconciliation. These fields are not editable here.
               </p>
+
+              {/* The SPLIT is editable, unlike the custody fields above — same
+                  as Edit Payment. Saving a changed split writes source='manual'
+                  rows, which switches off apply_cash_allocation_pni() for this
+                  deposit from then on. */}
+              <div className="mt-3">
+                <PaymentAllocationEditor
+                  amount={parsedAmount > 0 ? parsedAmount : Number(editEntry.amount || 0)}
+                  pniTransactionId={editEntry.id}
+                  onStateChange={handleAllocChange}
+                />
+              </div>
             </div>
           )}
         </div>
