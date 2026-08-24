@@ -119,6 +119,12 @@ export function groupReconcileCandidates(candidates) {
  *   deleted_at          is null
  *   txn_type = 'deposit'          — a PURCHASE is money OUT; it can never be the
  *                                   thing a bank credit is made of
+ *   cash_not_deposited = false    — the PNI check was cashed and the cash kept;
+ *                                   it posts to the resident's PNI ledger but
+ *                                   will NEVER appear as a bank deposit, so it
+ *                                   must never be offered as a match candidate
+ *                                   (same exclusion cash-not-deposited payments
+ *                                   already get). Also catches legacy NULLs.
  */
 export function isLivePniDeposit(row) {
   if (!row) return false;
@@ -127,7 +133,8 @@ export function isLivePniDeposit(row) {
     !row.bank_transaction_id &&
     !row.written_off_at &&
     !row.voided_at &&
-    !row.deleted_at
+    !row.deleted_at &&
+    !row.cash_not_deposited
   );
 }
 

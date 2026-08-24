@@ -14,6 +14,7 @@ import { syncCollectionBalanceFromInvoices } from "@/lib/syncCollectionBalanceFr
 import { applyDepositAcrossInvoices, markDepositReconciled } from "@/lib/applyDepositAcrossInvoices";
 import { formatFacilityDisplayName } from "@/lib/facilityNames";
 import { CASHED_BY_OPTIONS } from "@/lib/cashNotDeposited";
+import { resolveResidentLlc } from "@/lib/residentLlcChain";
 import PaymentAllocationEditor from "@/components/billing/PaymentAllocationEditor";
 import {
   computeSectionSplit,
@@ -58,47 +59,6 @@ const bankAccountLabel = (ba) => {
   const name = ba?.account_name || ba?.bank_name || "Account";
   return ba?.last_four ? `${name} ••${ba.last_four}` : name;
 };
-
-/**
- * Resolve a resident's LLC via the SOURCE-OF-TRUTH chain
- * Assignment → Bed → Room → Facility → llc_id (CLAUDE.md §3), falling back to the
- * denormalized assigned facility and finally the resident's own llc copy. Used to
- * enforce the single-LLC invariant across resident sections; the llc actually
- * STAMPED on each written row still comes from that row's invoice (via
- * applyDepositAcrossInvoices), never from this convenience lookup.
- */
-async function resolveResidentLlc(residentId, facilityMap = {}) {
-  if (!residentId) return { facilityId: null, llcId: null };
-  try {
-    const assignments = await base44.entities.Assignment.filter({ resident_id: residentId, status: "active" });
-    const bedId = assignments?.[0]?.bed_id;
-    if (bedId) {
-      const beds = await base44.entities.Bed.filter({ id: bedId });
-      const roomId = beds?.[0]?.room_id;
-      if (roomId) {
-        const rooms = await base44.entities.Room.filter({ id: roomId });
-        const facId = rooms?.[0]?.facility_id;
-        if (facId) {
-          const fromMap = facilityMap[facId]?.llc_id;
-          if (fromMap) return { facilityId: facId, llcId: fromMap };
-          const facs = await base44.entities.Facility.filter({ id: facId });
-          if (facs?.[0]?.llc_id) return { facilityId: facId, llcId: facs[0].llc_id };
-        }
-      }
-    }
-  } catch (e) {
-    console.warn("[PostPaymentSplitDialog] LLC resolve via assignment failed:", e?.message);
-  }
-  // Fallbacks — denormalized assigned facility, then the resident's llc copy.
-  try {
-    const res = await base44.entities.Resident.filter({ id: residentId }).then(r => r?.[0]);
-    const fac = res?.assigned_facility_id || null;
-    const llcFromFac = fac ? facilityMap[fac]?.llc_id : null;
-    return { facilityId: fac, llcId: llcFromFac || res?.llc_id || null };
-  } catch {
-    return { facilityId: null, llcId: null };
-  }
-}
 
 /**
  * PostPaymentSplitDialog — post ONE physical check across a resident's invoices.

@@ -396,8 +396,13 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
   //
   // The server-side guards mirror the RPC's per-row rejections so the dialog can
   // never offer a row that fails on submit: not already linked, not written off,
-  // not voided, not soft-deleted, and txn_type = 'deposit' (a PURCHASE is money
-  // OUT and can never be part of a bank credit). Nulls -> `.is(col, null)`.
+  // not voided, not soft-deleted, txn_type = 'deposit' (a PURCHASE is money OUT
+  // and can never be part of a bank credit), and not cash-not-deposited (the PNI
+  // check was cashed and the cash kept — it posts to the resident's PNI ledger
+  // but will never appear as a bank deposit, exactly like a cash-not-deposited
+  // payment). Nulls -> `.is(col, null)`. The column is NOT NULL DEFAULT false so
+  // the equality filter is safe; isLivePniDeposit re-checks it below for any
+  // legacy NULL rows.
   const { data: pniRows = [], isLoading: loadingPni } = useQuery({
     queryKey: ["reconcile-pni-candidates", deposit?.id],
     queryFn: () => base44.entities.PniTransaction.filter(
@@ -407,6 +412,7 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
         voided_at: null,
         deleted_at: null,
         txn_type: "deposit",
+        cash_not_deposited: false,
       },
       "-transaction_date",
       1000,

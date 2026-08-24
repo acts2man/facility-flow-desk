@@ -239,6 +239,7 @@ describe("isLivePniDeposit", () => {
     ["voided", { voided_at: "2026-01-01T00:00:00Z" }],
     ["soft-deleted", { deleted_at: "2026-01-01T00:00:00Z" }],
     ["a purchase, not a deposit", { txn_type: "purchase" }],
+    ["cash-not-deposited (never reaches the bank)", { cash_not_deposited: true }],
   ])("rejects a row that is %s", (_label, patch) => {
     expect(isLivePniDeposit({ ...live, ...patch })).toBe(false);
   });
