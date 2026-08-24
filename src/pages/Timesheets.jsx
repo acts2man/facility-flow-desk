@@ -46,15 +46,37 @@ import PayrollAdjustmentDialog from '@/components/workforce/PayrollAdjustmentDia
 // answered by the shift's cancellation note, and there is otherwise no way to
 // find a shift that has correctly stopped being counted.
 const CANCELLED_FILTER = 'cancelled';
+// "Not submitted" used to be ONE option covering every shift with no timecard —
+// the 56 that were genuinely late and the 432 that had simply not happened yet.
+// It is replaced by the three states it was conflating, each matched off the
+// SHIFT's recorded start/end rather than off the absence of a timecard. Nothing
+// becomes unreachable: every row that answered "Not submitted" still answers one
+// of these three.
+const DUE_FILTERS = [api.DUE_PAST, api.DUE_IN_PROGRESS, api.DUE_NOT_YET];
 const STATUS_FILTERS = [
   { value: 'all', label: 'All statuses' },
-  { value: 'not_submitted', label: 'Not submitted' },
+  { value: api.DUE_PAST, label: 'Past due (no timesheet)' },
+  { value: api.DUE_IN_PROGRESS, label: 'In progress' },
+  { value: api.DUE_NOT_YET, label: 'Not due yet' },
   { value: 'submitted', label: 'Submitted' },
   { value: 'approved', label: 'Approved' },
   { value: 'rejected', label: 'Rejected' },
   { value: 'admin_manual', label: 'Entered by office' },
   { value: CANCELLED_FILTER, label: 'Cancelled' },
 ];
+
+// The screen re-reads the clock rather than trusting the fetch. A shift becomes
+// past due the moment it ends (06:59 for the live-in), and the office leaves this
+// page open for hours — pinning the split to fetch time would leave the tiles and
+// the tabs describing a shift that ended an hour ago.
+function useNowTick(everyMs = 60000) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), everyMs);
+    return () => clearInterval(id);
+  }, [everyMs]);
+  return now;
+}
 
 // ── Grouping by home ────────────────────────────────────────────────────────
 // This page is photographed and pasted into a Teams chat, so vertical space is
@@ -139,7 +161,12 @@ function ViewHeading({ viewLabel, homes, allHomesCount, from, to, shown, total, 
   );
 }
 
-function Tile({ icon: Icon, label, value, tone }) {
+// `sub` is the small line under the label. It exists for one tile in particular:
+// Past due dropped from 488 to 56 the day this changed, and a number that falls
+// by 432 with no explanation reads as data loss. Saying "39 in progress · 393 not
+// due yet" on the face of the tile makes the drop an ANSWER, and it survives
+// being photographed and pasted into a chat with no other context.
+function Tile({ icon: Icon, label, value, tone, sub = null }) {
   const toneCls = {
     default: 'text-foreground',
     warn: 'text-amber-600 dark:text-amber-400',
@@ -152,6 +179,7 @@ function Tile({ icon: Icon, label, value, tone }) {
         <div>
           <div className={`text-2xl font-bold ${toneCls}`}>{value}</div>
           <div className="text-xs text-muted-foreground font-medium mt-0.5">{label}</div>
+          {sub && <div className="text-[11px] text-muted-foreground mt-0.5 leading-snug">{sub}</div>}
         </div>
         <Icon className={`w-6 h-6 ${toneCls} opacity-60`} />
       </CardContent>
@@ -807,17 +835,28 @@ function BulkDownloadModal({ period, rows, onClose }) {
 //   1  submitted & signed, awaiting approval  (clean caregiver submissions)
 //   2  submitted but unsigned                 (office manual entries, still pending)
 //   3  needs attention                        (signed, but edited / sleep / dispute / self-report)
-//   4  not submitted                          (expected shift, no timecard yet)
+//   4  PAST DUE                               (shift ended, no timecard — the chase list)
 //   5  approved / paid / rejected             (terminal — nothing to do)
+//   6  in progress                            (running; she cannot sign until it ends)
+//   7  not due yet                            (has not started — nothing to do for days)
+//   8  cancelled, no timecard                 (terminal — no timesheet is owed)
 // The "unsigned" test uses r.signatureName: caregiver-portal submissions always
 // carry a signature (it is required at submit), so the only present-but-unsigned
 // cards are office manual entries — a real, distinct pending state.
-export function priorityRank(r) {
+//
+// Ranks 6 and 7 are the fix: a shift with no timecard used to sit at rank 4
+// regardless of whether it had happened, so 393 shifts nobody had worked yet
+// sorted ABOVE every approved card as if they were outstanding work.
+export function priorityRank(r, now = Date.now()) {
   // A cancelled shift with no timecard is terminal, not a chase: it belongs with
   // the nothing-to-do rows at the bottom, never mixed in among the genuinely
-  // missing timesheets at rank 4 that the office works down.
-  if (api.isPhantomOutstanding(r)) return 5;
-  if (!r.tc) return 4;
+  // past-due timesheets at rank 4 that the office works down.
+  if (api.isPhantomOutstanding(r)) return 8;
+  if (!r.tc) {
+    const due = api.shiftDueState(r, now);
+    if (due === api.DUE_PAST) return 4;
+    return due === api.DUE_IN_PROGRESS ? 6 : 7;
+  }
   if (r.statusKey === 'approved' || r.statusKey === 'rejected') return 5;
   if (!r.signatureName) return 2;
   if (r.attention) return 3;
@@ -895,7 +934,15 @@ export default function Timesheets() {
   });
 
   const rows = data?.rows || [];
-  const summary = data?.summary || { expected: 0, submitted: 0, missing: 0, needsAttention: 0 };
+  const summary = data?.summary || { expected: 0, submitted: 0, owed: 0, needsAttention: 0 };
+  // Ticks each minute so a shift that ends while the page sits open moves from
+  // "In progress" to "Past due" on its own. Every due-state read on this page —
+  // tiles, tabs, badges, sort order, CSV — takes THIS instant, so they cannot
+  // disagree with each other.
+  const now = useNowTick();
+  // Period-wide split of the owed rows. pastDue + inProgress + notDueYet === owed,
+  // and submitted + owed === expected, so the tiles always close.
+  const due = useMemo(() => api.countDueStates(rows, now), [rows, now]);
 
   // Recap delivery ledger for the selected period. Polls while any recap is
   // still 'queued' so the per-caregiver indicator ticks queued → sent live.
@@ -1067,8 +1114,14 @@ export default function Timesheets() {
     // "Cancelled" reads the SHIFT's recorded status, not the timecard's derived
     // one — a cancelled shift's statusKey is still 'not_submitted'.
     if (fStatus === CANCELLED_FILTER) return scoped.filter(r => r.cancelled);
+    // The three due states are facts about the SHIFT, so they are matched off
+    // shift_start / shift_end and apply only to rows with no timecard — a shift
+    // that has been submitted is not "past due" whatever its clock says.
+    if (DUE_FILTERS.includes(fStatus)) {
+      return scoped.filter(r => !r.tc && !r.cancelled && api.shiftDueState(r, now) === fStatus);
+    }
     return scoped.filter(r => r.statusKey === fStatus);
-  }, [scoped, fStatus]);
+  }, [scoped, fStatus, now]);
   const statusFilterLabel = STATUS_FILTERS.find(s => s.value === fStatus)?.label || fStatus;
 
   // Click-to-sort accessors for the "All shifts" grid. String compare with
@@ -1105,7 +1158,7 @@ export default function Timesheets() {
     // order, newest work_date first within each tier (see priorityRank).
     if (!sort.key || !SORT_ACCESSORS[sort.key]) {
       return [...filtered].sort((a, b) => {
-        const ra = priorityRank(a), rb = priorityRank(b);
+        const ra = priorityRank(a, now), rb = priorityRank(b, now);
         if (ra !== rb) return ra - rb;
         if (a.workDate !== b.workDate) return a.workDate < b.workDate ? 1 : -1; // newest first
         return (a.caregiverName || '').localeCompare(b.caregiverName || '');
@@ -1120,18 +1173,28 @@ export default function Timesheets() {
       if (bv === '') return -1;
       return String(av).localeCompare(String(bv), undefined, { numeric: true, sensitivity: 'base' }) * dir;
     });
-  }, [filtered, sort]);
+  }, [filtered, sort, now]);
 
   const attentionRows = useMemo(() => filtered.filter(r => r.attention), [filtered]);
-  // "Not submitted" is the office's chase list, so it must hold only shifts that
-  // are genuinely outstanding. A cancelled shift with no timecard is not owed —
-  // listing it is what put a caregiver on the phone about four days she had
-  // already been told nothing about. It is still reachable on purpose via
-  // Status = Cancelled, with its cancellation note.
-  const missingRows = useMemo(() => filtered.filter(r => !r.tc && !r.cancelled), [filtered]);
+  // The office's chase list, so it must hold only shifts that are genuinely
+  // outstanding: ENDED, not cancelled, and no timecard. Two exclusions, both for
+  // the same reason — nobody owes a document for work they have not finished:
+  //
+  //   cancelled  listing these is what put a caregiver on the phone about four
+  //              days she had already been told nothing about (PR #656).
+  //   not ended  listing these is what made the tile read 488 when 56 shifts
+  //              were actually late. A caregiver cannot sign until her shift
+  //              ends, and a live-in ends 06:59 the NEXT morning.
+  //
+  // Neither is hidden from the page — both are reachable on the All shifts tab
+  // via the Status filter, and both are counted out loud below the list.
+  const missingRows = useMemo(() => filtered.filter(r => api.isChaseable(r, now)), [filtered, now]);
   // How many rows the current view is deliberately not chasing, so a shorter
-  // list can be explained rather than just being shorter.
+  // list can be explained rather than just being shorter. Scope-aware (`scoped`),
+  // unlike the period-wide tiles: filter to one home and these say how many of
+  // THAT home's shifts are off the chase list, which is the question being asked.
   const phantomInView = useMemo(() => scoped.filter(r => api.isPhantomOutstanding(r)).length, [scoped]);
+  const dueInView = useMemo(() => api.countDueStates(scoped, now), [scoped, now]);
 
   const missingSorted = useMemo(() => {
     const acc = missingSort.key && MISSING_SORT_ACCESSORS[missingSort.key];
@@ -1180,9 +1243,9 @@ export default function Timesheets() {
   // What the open tab is a list OF, and how many rows it holds — the two facts a
   // screenshot needs and the tab strip cannot supply once it has been cropped
   // out of the picture. On All shifts the Status filter names the list, because
-  // "Not submitted" IS the list the office sends out.
+  // "Past due" IS the list the office sends out.
   const headingLabel = tab === 'missing'
-    ? 'Not submitted'
+    ? 'Past due'
     : tab === 'attention'
       ? 'Needs attention'
       : (fStatus === 'all' ? 'All shifts' : statusFilterLabel);
@@ -1285,6 +1348,20 @@ export default function Timesheets() {
       });
       return;
     }
+    // Never hand-issue a link for a shift that has not started. Links go out
+    // automatically ~15 hours ahead, so a manual send here does not fill a gap —
+    // it REVOKES the token the scheduled send is about to issue (or already has),
+    // which is how a caregiver ends up clicking a dead link on the morning of her
+    // shift. The Past due tab cannot reach this, so this is the guard for the row
+    // rendered anywhere else on the page.
+    if (api.shiftDueState(row, Date.now()) === api.DUE_NOT_YET) {
+      toast({
+        title: 'This shift has not started yet',
+        description: `Her link is issued automatically about 15 hours before the shift begins${row.scheduledStart ? ` (starts ${api.fmtDayTime(row.scheduledStart)})` : ''}. Sending one now would revoke that link.`,
+        variant: 'destructive',
+      });
+      return;
+    }
     const docNoun = (row.docNoun && String(row.docNoun).trim()) || 'Timesheet';
     setResending(prev => new Set(prev).add(id));
     try {
@@ -1331,7 +1408,9 @@ export default function Timesheets() {
     } catch (e) { toast({ title: 'Bulk approve failed', description: String(e?.message || e), variant: 'destructive' }); }
   };
   const exportCsv = () => {
-    const csv = api.rowsToCsv(filtered);
+    // Same `now` the tiles and the tabs were counted at, so a spreadsheet pulled
+    // from this screen tallies to the numbers on it.
+    const csv = api.rowsToCsv(filtered, { now });
     const label = period ? `${period.period_start}_to_${period.period_end}` : 'all';
     api.downloadCsv(`timesheets_${label}.csv`, csv);
   };
@@ -1416,7 +1495,20 @@ export default function Timesheets() {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <Tile icon={Clock} label="Expected shifts" value={summary.expected} tone="default" />
         <Tile icon={CheckCircle2} label="Submitted" value={summary.submitted} tone="ok" />
-        <Tile icon={FileWarning} label="Missing" value={summary.missing} tone={summary.missing ? 'danger' : 'default'} />
+        {/* Was "Missing", which counted every shift with no timecard — including
+            the 393 nobody had worked yet. It now counts only shifts that have
+            ENDED, which is the number the office can actually chase. */}
+        <Tile
+          icon={FileWarning}
+          label="Past due"
+          value={due.pastDue}
+          tone={due.pastDue ? 'danger' : 'default'}
+          sub={
+            due.inProgress || due.notDueYet
+              ? `${due.inProgress} in progress · ${due.notDueYet} not due yet`
+              : 'Ended, with no timesheet'
+          }
+        />
         <Tile icon={AlertTriangle} label="Needs attention" value={summary.needsAttention} tone={summary.needsAttention ? 'warn' : 'default'} />
       </div>
 
@@ -1472,7 +1564,10 @@ export default function Timesheets() {
           <TabsList>
             <TabsTrigger value="all">All shifts ({scoped.length})</TabsTrigger>
             <TabsTrigger value="attention">Needs attention ({attentionRows.length})</TabsTrigger>
-            <TabsTrigger value="missing">Not submitted ({missingRows.length})</TabsTrigger>
+            {/* Named for what it holds. "Not submitted" was true of 488 rows and
+                chaseable for 56 of them; "Past due" is true of exactly the rows
+                on the tab, and matches the tile above it in a screenshot. */}
+            <TabsTrigger value="missing">Past due ({missingRows.length})</TabsTrigger>
           </TabsList>
           {tab === 'all' && (
             <div className="flex items-center gap-2">
@@ -1521,7 +1616,7 @@ export default function Timesheets() {
         {/* ALL SHIFTS */}
         <TabsContent value="all" className="mt-0">
           <GridTable
-            rows={sortedFiltered} isLoading={isLoading || isFetching}
+            rows={sortedFiltered} isLoading={isLoading || isFetching} now={now}
             selectable selected={selected} onToggleRow={toggleRow} onToggleAll={toggleAll}
             selectableRows={selectableRows}
             sort={sort} onSort={toggleSort} recapByKey={recapByKey}
@@ -1585,9 +1680,32 @@ export default function Timesheets() {
 
         {/* NOT SUBMITTED */}
         <TabsContent value="missing" className="mt-0">
-          {/* Scope-aware, unlike the period-wide tiles: filter to one caregiver
-              and this says how many of HER shifts are off the chase list. That
-              is the question the office was actually asking her about. */}
+          {/* Both banners are scope-aware, unlike the period-wide tiles: filter to
+              one caregiver and they say how many of HER shifts are off the chase
+              list, and why. That is the question the office was actually asking
+              her about — and answering it here is what stops a shorter list
+              reading as data loss. */}
+          {(dueInView.inProgress > 0 || dueInView.notDueYet > 0) && (
+            <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                {dueInView.inProgress > 0 && (
+                  <><b className="text-foreground">{dueInView.inProgress}</b> shift{dueInView.inProgress === 1 ? '' : 's'} in progress</>
+                )}
+                {dueInView.inProgress > 0 && dueInView.notDueYet > 0 && ' · '}
+                {dueInView.notDueYet > 0 && (
+                  <><b className="text-foreground">{dueInView.notDueYet}</b> not due yet</>
+                )}
+                {' '}in this view {dueInView.inProgress + dueInView.notDueYet === 1 ? 'is' : 'are'} not listed here — nothing is owed until the shift ends, and a live-in shift does not end until 6:59 the next morning.
+              </span>
+              <Button size="sm" variant="ghost" className="h-6 px-2" onClick={() => { setFStatus(api.DUE_IN_PROGRESS); setTab('all'); }}>
+                Show in progress
+              </Button>
+              <Button size="sm" variant="ghost" className="h-6 px-2" onClick={() => { setFStatus(api.DUE_NOT_YET); setTab('all'); }}>
+                Show not due yet
+              </Button>
+            </div>
+          )}
           {phantomInView > 0 && (
             <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <Ban className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -1600,7 +1718,7 @@ export default function Timesheets() {
             </div>
           )}
           {missingRows.length === 0 ? (
-            <EmptyState text="Every expected shift has a timecard in this view." />
+            <EmptyState text="Nothing is past due in this view — every shift that has ended has a timesheet." />
           ) : (
             <>
               {missingSort.key && (
@@ -1820,7 +1938,11 @@ function SortHead({ label, sortKey, sort, onSort, className }) {
   );
 }
 
-function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggleAll, selectableRows, sort, onSort, recapByKey = {}, onApprove, onReject, onOpenPreview, onEnter, onEdit, onDownloadDaily, dlDaily, onDownloadPeriod, dlPeriod, canDoubleShift, onDoubleShift, canAdjustRow, onAdjust }) {
+// `now` is the page's ticking instant, passed down rather than re-read here: the
+// tiles, the tab counts and these badges must all describe the same moment. A
+// row reading "Past due" under a tile that still says the shift is in progress is
+// the same class of contradiction this whole change exists to remove.
+function GridTable({ rows, isLoading, now = Date.now(), selectable, selected, onToggleRow, onToggleAll, selectableRows, sort, onSort, recapByKey = {}, onApprove, onReject, onOpenPreview, onEnter, onEdit, onDownloadDaily, dlDaily, onDownloadPeriod, dlPeriod, canDoubleShift, onDoubleShift, canAdjustRow, onAdjust }) {
   if (isLoading) return <div className="text-center text-sm text-muted-foreground py-12">Loading timesheets…</div>;
   if (!rows.length) return <EmptyState text="No shifts match the current filters." />;
   // Caregiver, LLC, Date, Scheduled, Submitted, Breaks, Status, Link, Recap,
@@ -1885,10 +2007,22 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
                           card is still reviewed and still pays. */}
                       {r.cancelled && !r.tc
                         ? <CancelledBadge note={r.cancelledNote} />
-                        : <>
-                          <StatusBadge statusKey={r.statusKey} label={r.statusLabel} />
-                          {r.cancelled && <div className="mt-1"><CancelledBadge note={r.cancelledNote} /></div>}
-                        </>}
+                        : (() => {
+                          // rowState, not r.statusLabel. On a shift with no
+                          // timecard the honest badge says whether the shift has
+                          // HAPPENED — Past due / In progress / Not due yet —
+                          // never a flat "Not submitted" that reads the same for
+                          // a day that is two days late and a day a week away.
+                          const st = api.rowState(r, now);
+                          const detail = r.tc ? '' : api.dueStateDetail(r, now);
+                          return (
+                            <>
+                              <StatusBadge statusKey={st.key} label={st.label} title={detail} />
+                              {detail && <div className="text-[10px] text-muted-foreground mt-0.5">{detail}</div>}
+                              {r.cancelled && <div className="mt-1"><CancelledBadge note={r.cancelledNote} /></div>}
+                            </>
+                          );
+                        })()}
                       {r.signatureName && <div className="text-[10px] text-muted-foreground mt-0.5 flex items-center gap-0.5"><PenLine className="w-2.5 h-2.5" />{r.signatureName}</div>}
                     </TableCell>
                     <TableCell><LinkCell row={r} /></TableCell>
@@ -1926,7 +2060,11 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
                           These rows are closed duplicates of days already paid once,
                           so entering a timecard against one is the same double-pay
                           mistake as reissuing its link. */}
-                      {!r.tc && !r.cancelled && <Button size="sm" variant="outline" onClick={() => onEnter(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter</Button>}
+                      {/* Nor on a shift that has not started: there are no hours
+                          to record yet, and a card entered ahead of the shift is
+                          a claim about work nobody has performed. */}
+                      {!r.tc && !r.cancelled && api.shiftDueState(r, now) !== api.DUE_NOT_YET
+                        && <Button size="sm" variant="outline" onClick={() => onEnter(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter</Button>}
                       {tcId && <>
                         <Button size="sm" variant="ghost" className="text-green-700 dark:text-green-400" onClick={() => onApprove(tcId)}><CheckCircle2 className="w-4 h-4" /></Button>
                         <Button size="sm" variant="ghost" className="text-red-700 dark:text-red-400" onClick={() => onReject(tcId)}><XCircle className="w-4 h-4" /></Button>
@@ -1986,6 +2124,11 @@ function AttentionCard({ row, onApprove, onReject, onOpenPreview, onEdit, onDown
   const a = row.attention;
   const tc = row.tc || {};
   const tcId = row.tc && (row.statusKey === 'submitted' || row.statusKey === 'admin_manual') ? row.tc.id : null;
+  // Routed through the same helper as the grid and the drawer, so all three name
+  // a row the same way. An attention row always carries a timecard, so in
+  // practice this returns the timecard status — the shared call is what keeps it
+  // that way if that ever stops being true.
+  const st = api.rowState(row);
   return (
     <Card>
       <CardContent className="p-3">
@@ -2000,7 +2143,7 @@ function AttentionCard({ row, onApprove, onReject, onOpenPreview, onEdit, onDown
             <div className="mt-1 flex flex-wrap items-center gap-1"><DoubleShiftBadge tc={row.tc} /><AttentionChips attention={a} /></div>
           </div>
           <div className="flex items-center gap-1">
-            <StatusBadge statusKey={row.statusKey} label={row.statusLabel} />
+            <StatusBadge statusKey={st.key} label={st.label} />
             {tcId && <>
               <Button size="sm" variant="outline" onClick={() => onApprove(tcId)}>Approve</Button>
               <Button size="sm" variant="outline" onClick={() => onReject(tcId)}>Reject</Button>
