@@ -248,6 +248,52 @@ export function anchorWall(workDate, hhmm, startHHMM) {
   return laWallToISO(date, hhmm);
 }
 
+// ── home labels ─────────────────────────────────────────────────────────────
+// Every conversation in the business names a home by its NUMBER — "home 2",
+// "home 12", "home 19" — so a label that carries only the name makes the reader
+// translate. These helpers put the number back in front of it:
+//
+//     #12 Golden Heritage Senior Care III
+//
+// The name stays facility.display_name, never facility.name: `name` already
+// carries its own "#NN " prefix in the database, so labelling off it would
+// double the number. The number is facility.home_number.
+//
+// Bed-lease and room-and-board facilities carry no home_number at all. They
+// label as the bare name and sort after every numbered home — never as "#null".
+
+// The home number as a trimmed string, or null when the facility has none.
+export function homeNumberOf(row) {
+  const raw = row?.homeNumber;
+  if (raw == null) return null;
+  const s = String(raw).trim();
+  return s === '' ? null : s;
+}
+
+// "#12 Golden Heritage Senior Care III", or the bare name for an unnumbered home.
+export function homeLabel(row) {
+  const name = row?.homeName || '(home)';
+  const n = homeNumberOf(row);
+  return n == null ? name : `#${n} ${name}`;
+}
+
+// Order two rows / options by home. home_number is TEXT in Postgres, so a plain
+// string sort puts #10 ahead of #2 — the whole reason this exists. Cast for the
+// comparison, keep unnumbered homes last, then break ties A–Z by name.
+export function compareHome(a, b) {
+  const ka = homeSortKey(a), kb = homeSortKey(b);
+  if (ka !== kb) return ka - kb;
+  return String(a?.homeName || '').localeCompare(String(b?.homeName || ''));
+}
+function homeSortKey(row) {
+  const raw = homeNumberOf(row);
+  // Guard the null BEFORE the cast: Number(null) is 0, not NaN, which would sort
+  // every unnumbered home ahead of #2 instead of after #31.
+  if (raw == null) return Number.POSITIVE_INFINITY;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : Number.POSITIVE_INFINITY;
+}
+
 // ── cancelled shifts ────────────────────────────────────────────────────────
 // schedule_assignment.status records whether a shift is still real. A shift the
 // office CLOSED is not outstanding work: no timesheet is owed, nobody is late,
@@ -740,6 +786,9 @@ export async function loadPeriod(periodStart, periodEnd) {
       caregiverName: shift.staff_id ? (staffById[shift.staff_id]?.name || '(unknown)') : '(unassigned)',
       caregiverEmail: shift.staff_id ? (staffById[shift.staff_id]?.email || null) : null,
       homeName: fac.display_name || '(home)',
+      // The office names homes by number. Carried on the row so the label,
+      // the grouping and the numeric sort all read the same fact — see homeLabel.
+      homeNumber: fac.home_number ?? null,
       llcName,
       llcId: fac.llc_id || null,
       docNoun: docNounById[fac.llc_id] || null,
@@ -857,6 +906,7 @@ export async function loadStaffTimecards(staffId, limit = 100) {
       caregiverName,
       caregiverEmail: (staffRow?.contact_email || '').trim() || null,
       homeName: fac.display_name || '(home)',
+      homeNumber: fac.home_number ?? null,  // see homeLabel — the office names homes by number
       llcName,
       llcId: fac.llc_id || null,
       docNoun: docNounById[fac.llc_id] || null,
@@ -1061,6 +1111,7 @@ export async function loadPendingApprovals({ facilityIds = null, statuses = PEND
       caregiverName: tc.staff_id ? (staffById[tc.staff_id]?.name || '(unknown)') : '(unassigned)',
       caregiverEmail: tc.staff_id ? (staffById[tc.staff_id]?.email || null) : null,
       homeName: fac.display_name || '(home)',
+      homeNumber: fac.home_number ?? null,  // see homeLabel — the office names homes by number
       llcName: llcNameById[fac.llc_id] || null,
       llcId: fac.llc_id || null,
       docNoun: docNounById[fac.llc_id] || null,
@@ -1381,7 +1432,7 @@ function csvCell(v) {
 // entire authentication, and a spreadsheet travels further than a screen does.
 export function rowsToCsv(rows) {
   const header = [
-    'Caregiver', 'Home', 'LLC', 'Date',
+    'Caregiver', 'Home #', 'Home', 'LLC', 'Date',
     'Scheduled start', 'Scheduled end', 'Actual start', 'Actual end',
     'Break 1 out', 'Break 1 in', 'Break 2 out', 'Break 2 in', 'Break 3 out', 'Break 3 in',
     'Status', 'Shift cancelled', 'Cancellation note',
@@ -1403,7 +1454,10 @@ export function rowsToCsv(rows) {
     // rather than a false "Not sent".
     const ls = r.linkState !== undefined ? r.linkState : linkState(r.link);
     lines.push([
-      r.caregiverName, r.homeName, r.llcName || '', fmtDate(r.workDate),
+      // Home carries the number the way the screen shows it ("#12 Golden
+      // Heritage Senior Care III"); Home # repeats it bare so a spreadsheet
+      // can sort and filter on it numerically.
+      r.caregiverName, homeNumberOf(r) || '', homeLabel(r), r.llcName || '', fmtDate(r.workDate),
       fmtTime(r.scheduledStart), fmtTime(r.scheduledEnd), fmtTime(tc.clock_in), fmtTime(tc.clock_out),
       fmtTime(tc.break1_out), fmtTime(tc.break1_in), fmtTime(tc.break2_out), fmtTime(tc.break2_in), fmtTime(tc.break3_out), fmtTime(tc.break3_in),
       statusLabel,
