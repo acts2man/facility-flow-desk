@@ -10,6 +10,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { MultiSelect } from '@/components/ui/multi-select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
@@ -54,6 +55,89 @@ const STATUS_FILTERS = [
   { value: 'admin_manual', label: 'Entered by office' },
   { value: CANCELLED_FILTER, label: 'Cancelled' },
 ];
+
+// ── Grouping by home ────────────────────────────────────────────────────────
+// This page is photographed and pasted into a Teams chat, so vertical space is
+// the scarce resource: repeating "#12 Golden Heritage Senior Care III" on every
+// one of a home's rows is the same fact fourteen times, and it pushes the next
+// home off the screen. Group the rows instead and say the home once, as a
+// heading.
+//
+// Order WITHIN a home is whatever the caller already sorted; only the GROUPS are
+// reordered, by home number (numerically — see api.compareHome).
+function groupRowsByHome(rows) {
+  const groups = new Map();
+  rows.forEach(r => {
+    // Keyed on facilityId, falling back to the name so a row that somehow
+    // carries no facility id still lands in a group rather than vanishing.
+    const key = r.facilityId || `name:${r.homeName || ''}`;
+    let g = groups.get(key);
+    if (!g) {
+      g = { key, homeName: r.homeName, homeNumber: r.homeNumber, rows: [] };
+      groups.set(key, g);
+    }
+    g.rows.push(r);
+  });
+  return Array.from(groups.values()).sort(api.compareHome);
+}
+
+// The heading that replaces a repeated Home column.
+function HomeHeadingRow({ group, colSpan }) {
+  const n = group.rows.length;
+  return (
+    <TableRow className="bg-muted/70 hover:bg-muted/70 border-t-2 border-border">
+      <TableCell colSpan={colSpan} className="py-1.5">
+        <span className="text-sm font-semibold">{api.homeLabel(group)}</span>
+        <span className="ml-2 text-xs text-muted-foreground font-normal">{n} shift{n === 1 ? '' : 's'}</span>
+      </TableCell>
+    </TableRow>
+  );
+}
+
+// "Aug 8 – Aug 21, 2026" — the year said once when both ends share it. A
+// screenshot with no date range on it is unreadable a week later.
+function fmtDateRange(from, to) {
+  if (!from && !to) return null;
+  if (from && to) {
+    const a = api.fmtDate(from), b = api.fmtDate(to);
+    const ya = a.slice(-4);
+    return ya === b.slice(-4) ? `${a.replace(`, ${ya}`, '')} – ${b}` : `${a} – ${b}`;
+  }
+  return from ? `From ${api.fmtDate(from)}` : `Through ${api.fmtDate(to)}`;
+}
+
+// ── Screenshot header ───────────────────────────────────────────────────────
+// The office photographs this view and sends it to an admin overseer who has no
+// other context: the picture itself has to say which list it is, which homes are
+// in it, over which dates, and how many rows. Without that, a screenshot of
+// three homes is indistinguishable from a screenshot of all of them.
+//
+// Deliberately NO parent-company name and no group branding anywhere in here.
+// Each overseer receives only their own homes, and the LLCs are presented to
+// caregivers as unrelated employers; listing homes side by side is fine for an
+// internal office view, but a common-owner label over them is not.
+function ViewHeading({ viewLabel, homes, allHomesCount, from, to, shown, total, extra }) {
+  const range = fmtDateRange(from, to);
+  const homesText = homes.length
+    ? homes.map(h => api.homeLabel(h)).join(', ')
+    : `All homes${allHomesCount ? ` (${allHomesCount})` : ''}`;
+  return (
+    <div className="mb-2 space-y-0.5">
+      <div className="flex flex-wrap items-baseline gap-x-1.5 text-sm">
+        <span className="font-semibold text-foreground">{viewLabel}</span>
+        <span className="text-muted-foreground">·</span>
+        <span className={homes.length ? 'font-medium text-foreground' : 'text-muted-foreground'}>{homesText}</span>
+        {range && <><span className="text-muted-foreground">·</span><span className="text-muted-foreground">{range}</span></>}
+      </div>
+      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <span>
+          Showing <b className="text-foreground">{shown}</b> of {total} shift{total === 1 ? '' : 's'} in this view.
+        </span>
+        {extra}
+      </div>
+    </div>
+  );
+}
 
 function Tile({ icon: Icon, label, value, tone }) {
   const toneCls = {
@@ -112,7 +196,7 @@ function EnterModal({ row, onClose, onSaved }) {
         <DialogHeader>
           <DialogTitle>Enter timecard for {row.caregiverName}</DialogTitle>
           <DialogDescription>
-            {row.homeName}{row.llcName ? ` · ${row.llcName}` : ''} · {api.fmtDate(row.workDate)} · scheduled {api.fmtSpan(row.scheduledStart, row.scheduledEnd)}
+            {api.homeLabel(row)}{row.llcName ? ` · ${row.llcName}` : ''} · {api.fmtDate(row.workDate)} · scheduled {api.fmtSpan(row.scheduledStart, row.scheduledEnd)}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
@@ -198,7 +282,7 @@ function DoubleShiftDialog({ row, period, onClose, onSaved }) {
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2"><Layers className="w-5 h-5" />Pay double shift — {row.caregiverName}</DialogTitle>
           <DialogDescription>
-            {row.homeName}{row.llcName ? ` · ${row.llcName}` : ''} · {api.fmtDate(row.workDate)}
+            {api.homeLabel(row)}{row.llcName ? ` · ${row.llcName}` : ''} · {api.fmtDate(row.workDate)}
           </DialogDescription>
         </DialogHeader>
 
@@ -290,10 +374,13 @@ function SendRecapsModal({ period, rows, onClose, onQueued }) {
     rows.forEach(r => { if (r.llcId && r.llcName && !m.has(r.llcId)) m.set(r.llcId, r.llcName); });
     return Array.from(m, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
   }, [rows]);
+  // Numbered and ordered by home number, the same as the page's Home filter —
+  // "#10" must never sort ahead of "#2".
   const homeOptions = useMemo(() => {
     const m = new Map();
-    rows.forEach(r => { if (r.facilityId && r.homeName && !m.has(r.facilityId)) m.set(r.facilityId, r.homeName); });
-    return Array.from(m, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+    rows.forEach(r => { if (r.facilityId && !m.has(r.facilityId)) m.set(r.facilityId, r); });
+    return Array.from(m, ([id, r]) => ({ id, name: api.homeLabel(r), homeName: r.homeName, homeNumber: r.homeNumber }))
+      .sort(api.compareHome);
   }, [rows]);
   const personOptions = useMemo(() => {
     const m = new Map();
@@ -526,10 +613,13 @@ function BulkDownloadModal({ period, rows, onClose }) {
     rows.forEach(r => { if (r.llcId && r.llcName && !m.has(r.llcId)) m.set(r.llcId, r.llcName); });
     return Array.from(m, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
   }, [rows]);
+  // Numbered and ordered by home number, the same as the page's Home filter —
+  // "#10" must never sort ahead of "#2".
   const homeOptions = useMemo(() => {
     const m = new Map();
-    rows.forEach(r => { if (r.facilityId && r.homeName && !m.has(r.facilityId)) m.set(r.facilityId, r.homeName); });
-    return Array.from(m, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
+    rows.forEach(r => { if (r.facilityId && !m.has(r.facilityId)) m.set(r.facilityId, r); });
+    return Array.from(m, ([id, r]) => ({ id, name: api.homeLabel(r), homeName: r.homeName, homeNumber: r.homeNumber }))
+      .sort(api.compareHome);
   }, [rows]);
   const personOptions = useMemo(() => {
     const m = new Map();
@@ -821,7 +911,12 @@ export default function Timesheets() {
   // Filters. The caregiver filter seeds from ?caregiver= so the staff profile's
   // "View all in Timesheets" link lands here pre-filtered to that person.
   const [fLlc, setFLlc] = useState('all');
-  const [fHome, setFHome] = useState('all');
+  // Home is a MULTI-select: an array of facility ids, empty meaning "all homes".
+  // The office screenshots this page and sends each admin overseer the list for
+  // THEIR homes — three homes used to mean three screenshots. Keyed on
+  // facilityId, not the display name, so two homes that ever share a name stay
+  // distinguishable.
+  const [fHomes, setFHomes] = useState([]);
   const [fCaregiver, setFCaregiver] = useState(() => searchParams.get('caregiver') || '');
   const [fStatus, setFStatus] = useState('all');
 
@@ -901,7 +996,46 @@ export default function Timesheets() {
   ));
 
   const llcOptions = useMemo(() => Array.from(new Set(rows.map(r => r.llcName).filter(Boolean))).sort(), [rows]);
-  const homeOptions = useMemo(() => Array.from(new Set(rows.map(r => r.homeName).filter(Boolean))).sort(), [rows]);
+
+  // One entry per home present in the loaded window, ordered by home NUMBER —
+  // numerically, so #10 never sorts ahead of #2 (home_number is TEXT in
+  // Postgres; api.compareHome casts it). Unnumbered homes (bed-lease / room and
+  // board) keep their bare name and sort last.
+  //
+  // The options are derived from the rows exactly as the single-select's were,
+  // so this page's home visibility is unchanged: it does NO auth-based home
+  // scoping and this dropdown remains a user-chosen filter (see the note on
+  // canAdjustRow above).
+  const homeOptions = useMemo(() => {
+    const byId = new Map();
+    rows.forEach(r => {
+      // facility_id is part of schedule_assignment's uniqueness key, so a row
+      // without one cannot exist in practice; skipping it keeps the option list
+      // free of an entry nothing could ever match.
+      if (!r.facilityId || byId.has(r.facilityId)) return;
+      byId.set(r.facilityId, { id: r.facilityId, homeName: r.homeName, homeNumber: r.homeNumber });
+    });
+    return Array.from(byId.values()).sort(api.compareHome);
+  }, [rows]);
+
+  const homeSelectOptions = useMemo(
+    () => homeOptions.map(o => ({ value: o.id, label: api.homeLabel(o) })),
+    [homeOptions],
+  );
+  const selectedHomes = useMemo(() => {
+    const chosen = new Set(fHomes);
+    return homeOptions.filter(o => chosen.has(o.id));
+  }, [homeOptions, fHomes]);
+
+  // Drop any selected home that has no shift in the newly-loaded window, so
+  // changing pay period cannot leave the grid silently empty against a stale
+  // selection. Guarded on rows.length so the first (still-loading) render never
+  // wipes a selection the user just made.
+  useEffect(() => {
+    if (!rows.length) return;
+    const live = new Set(homeOptions.map(o => o.id));
+    setFHomes(prev => (prev.every(id => live.has(id)) ? prev : prev.filter(id => live.has(id))));
+  }, [homeOptions, rows.length]);
 
   // Every shift in the current caregiver / home / LLC / date SCOPE, with the
   // Status filter deliberately NOT applied. This is what "All shifts (N)" counts.
@@ -911,17 +1045,20 @@ export default function Timesheets() {
   // reasonably concluded seven shifts were missing from the schedule entirely.
   // The tab answers "how many shifts does this person have here", which the
   // Status filter has no business changing.
+  const homeIds = useMemo(() => new Set(fHomes), [fHomes]);
+
   const scoped = useMemo(() => {
     const q = fCaregiver.trim().toLowerCase();
     return rows.filter(r => {
       if (fLlc !== 'all' && r.llcName !== fLlc) return false;
-      if (fHome !== 'all' && r.homeName !== fHome) return false;
+      // Empty selection = every home, exactly as "All homes" did.
+      if (homeIds.size && !homeIds.has(r.facilityId)) return false;
       if (q && !r.caregiverName.toLowerCase().includes(q)) return false;
       if (fFrom && r.workDate < fFrom) return false;
       if (fTo && r.workDate > fTo) return false;
       return true;
     });
-  }, [rows, fLlc, fHome, fCaregiver, fFrom, fTo]);
+  }, [rows, fLlc, homeIds, fCaregiver, fFrom, fTo]);
 
   // The Status filter still narrows what the grid, the CSV export and the other
   // two tabs work from — only the "All shifts" COUNT stops following it.
@@ -936,9 +1073,10 @@ export default function Timesheets() {
 
   // Click-to-sort accessors for the "All shifts" grid. String compare with
   // numeric awareness; ISO date/timestamp strings sort correctly as text.
+  // No `home` accessor: the grid has no Home column to click any more — rows are
+  // grouped under a home heading, and the groups are ordered by home number.
   const SORT_ACCESSORS = {
     caregiver: r => r.caregiverName || '',
-    home: r => r.homeName || '',
     llc: r => r.llcName || '',
     date: r => r.workDate || '',
     status: r => r.statusLabel || '',
@@ -950,7 +1088,6 @@ export default function Timesheets() {
   // are the schedule facts plus the link.
   const MISSING_SORT_ACCESSORS = {
     caregiver: r => r.caregiverName || '',
-    home: r => r.homeName || '',
     llc: r => r.llcName || '',
     date: r => r.workDate || '',            // ISO, sorts correctly as text
     scheduled: r => r.scheduledStart || '', // ISO timestamp, not the display span
@@ -1039,6 +1176,19 @@ export default function Timesheets() {
     attnFilters.size === 0 ? attentionSorted
       : attentionSorted.filter(r => attentionFlagsFor(r.attention).some(f => attnFilters.has(f.key)))
   ), [attentionSorted, attnFilters]);
+
+  // What the open tab is a list OF, and how many rows it holds — the two facts a
+  // screenshot needs and the tab strip cannot supply once it has been cropped
+  // out of the picture. On All shifts the Status filter names the list, because
+  // "Not submitted" IS the list the office sends out.
+  const headingLabel = tab === 'missing'
+    ? 'Not submitted'
+    : tab === 'attention'
+      ? 'Needs attention'
+      : (fStatus === 'all' ? 'All shifts' : statusFilterLabel);
+  const headingShown = tab === 'missing'
+    ? missingRows.length
+    : tab === 'attention' ? attentionShown.length : filtered.length;
 
   const refetch = () => qc.invalidateQueries({ queryKey: ['timesheets_period'] });
 
@@ -1293,10 +1443,16 @@ export default function Timesheets() {
               <SelectContent><SelectItem value="all">All LLCs</SelectItem>{llcOptions.map(o => <SelectItem key={o} value={o}>{o}</SelectItem>)}</SelectContent>
             </Select>
           </div>
-          <div className="min-w-[150px]"><Label className="text-xs">Home</Label>
-            <Select value={fHome} onValueChange={setFHome}><SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent><SelectItem value="all">All homes</SelectItem>{homeOptions.map(o => <SelectItem key={o} value={o}>{o}</SelectItem>)}</SelectContent>
-            </Select>
+          <div className="min-w-[220px]"><Label className="text-xs">Home</Label>
+            {/* Checkbox multi-select: pick #2, #12 and #19 and get one view —
+                and one screenshot — instead of three. Empty = all homes. */}
+            <MultiSelect
+              options={homeSelectOptions}
+              value={fHomes}
+              onChange={setFHomes}
+              allLabel="All homes"
+              className="w-full"
+            />
           </div>
           <div className="min-w-[160px]"><Label className="text-xs">Caregiver</Label>
             <Input value={fCaregiver} onChange={e => setFCaregiver(e.target.value)} placeholder="Search name…" />
@@ -1338,21 +1494,32 @@ export default function Timesheets() {
           )}
         </div>
 
+        {/* One heading over whichever tab is open, so a screenshot of it says
+            what it is: the list, the homes, the dates and the row count. The
+            tab count above is the SCOPE count and does not move with the Status
+            filter — the "Showing N of M" line here is what explains a shorter
+            grid, so the two numbers never look like a contradiction. */}
+        <div className="mt-3">
+          <ViewHeading
+            viewLabel={headingLabel}
+            homes={selectedHomes}
+            allHomesCount={homeOptions.length}
+            from={fFrom} to={fTo}
+            shown={headingShown}
+            total={scoped.length}
+            extra={fStatus !== 'all' && (
+              <>
+                <span>Status filter: <b className="text-foreground">{statusFilterLabel}</b>.</span>
+                <Button size="sm" variant="ghost" className="h-6 px-2" onClick={() => setFStatus('all')}>
+                  <RotateCcw className="w-3 h-3 mr-1" />Show all statuses
+                </Button>
+              </>
+            )}
+          />
+        </div>
+
         {/* ALL SHIFTS */}
-        <TabsContent value="all" className="mt-3">
-          {/* The tab count is the SCOPE count and no longer moves with the
-              Status filter, so say plainly why the grid below is shorter —
-              otherwise the two numbers look like a contradiction. */}
-          {fStatus !== 'all' && (
-            <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-              <span>
-                Showing <b className="text-foreground">{filtered.length}</b> of {scoped.length} shift{scoped.length === 1 ? '' : 's'} in this view — Status filter: <b className="text-foreground">{statusFilterLabel}</b>.
-              </span>
-              <Button size="sm" variant="ghost" className="h-6 px-2" onClick={() => setFStatus('all')}>
-                <RotateCcw className="w-3 h-3 mr-1" />Show all statuses
-              </Button>
-            </div>
-          )}
+        <TabsContent value="all" className="mt-0">
           <GridTable
             rows={sortedFiltered} isLoading={isLoading || isFetching}
             selectable selected={selected} onToggleRow={toggleRow} onToggleAll={toggleAll}
@@ -1369,7 +1536,7 @@ export default function Timesheets() {
         </TabsContent>
 
         {/* NEEDS ATTENTION */}
-        <TabsContent value="attention" className="mt-3">
+        <TabsContent value="attention" className="mt-0">
           {attentionRows.length === 0 ? (
             <EmptyState text="Nothing needs attention in this view." />
           ) : (
@@ -1398,8 +1565,18 @@ export default function Timesheets() {
               {attentionShown.length === 0 ? (
                 <EmptyState text="No rows match the selected flags." />
               ) : (
-                <div className="space-y-2">
-                  {attentionShown.map(r => <AttentionCard key={r.assignmentId} row={r} onApprove={id => doStatus(id, 'approved')} onReject={openRejectFor} onOpenPreview={setPreviewRow} onEdit={setEditRow} onDownloadDaily={downloadDaily} dlDaily={dlDaily} canDoubleShift={canDoubleShift} onDoubleShift={setDsRow} canAdjustRow={canAdjustRow} onAdjust={setAdjRow} />)}
+                <div className="space-y-4">
+                  {/* Same grouping as the two grids, so all three tabs read the
+                      same way in a screenshot. */}
+                  {groupRowsByHome(attentionShown).map(g => (
+                    <div key={g.key} className="space-y-2">
+                      <div className="flex items-baseline gap-2 border-b border-border pb-1">
+                        <span className="text-sm font-semibold">{api.homeLabel(g)}</span>
+                        <span className="text-xs text-muted-foreground">{g.rows.length} shift{g.rows.length === 1 ? '' : 's'}</span>
+                      </div>
+                      {g.rows.map(r => <AttentionCard key={r.assignmentId} row={r} onApprove={id => doStatus(id, 'approved')} onReject={openRejectFor} onOpenPreview={setPreviewRow} onEdit={setEditRow} onDownloadDaily={downloadDaily} dlDaily={dlDaily} canDoubleShift={canDoubleShift} onDoubleShift={setDsRow} canAdjustRow={canAdjustRow} onAdjust={setAdjRow} />)}
+                    </div>
+                  ))}
                 </div>
               )}
             </>
@@ -1407,7 +1584,7 @@ export default function Timesheets() {
         </TabsContent>
 
         {/* NOT SUBMITTED */}
-        <TabsContent value="missing" className="mt-3">
+        <TabsContent value="missing" className="mt-0">
           {/* Scope-aware, unlike the period-wide tiles: filter to one caregiver
               and this says how many of HER shifts are off the chase list. That
               is the question the office was actually asking her about. */}
@@ -1438,7 +1615,8 @@ export default function Timesheets() {
                   <TableHeader>
                     <TableRow>
                       <SortHead label="Caregiver" sortKey="caregiver" sort={missingSort} onSort={toggleMissingSort} />
-                      <SortHead label="Home" sortKey="home" sort={missingSort} onSort={toggleMissingSort} />
+                      {/* Grouped by home — the home is the group heading, not a
+                          column repeated down every row. */}
                       <SortHead label="LLC" sortKey="llc" sort={missingSort} onSort={toggleMissingSort} />
                       <SortHead label="Date" sortKey="date" sort={missingSort} onSort={toggleMissingSort} />
                       <SortHead label="Scheduled" sortKey="scheduled" sort={missingSort} onSort={toggleMissingSort} />
@@ -1447,51 +1625,56 @@ export default function Timesheets() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {missingSorted.map(r => {
-                      const sending = resending.has(r.assignmentId);
-                      const alreadySent = resentOk.has(r.assignmentId);
-                      // missingRows already excludes cancelled shifts, so this is
-                      // belt and braces — but the failure it prevents is paying a
-                      // caregiver twice for one day, so the button is gated on the
-                      // recorded status here as well as in doResendLink.
-                      const blocked = r.cancelled;
-                      return (
-                        <TableRow key={r.assignmentId}>
-                          <TableCell className="font-medium">
-                            <button type="button" onClick={() => setPreviewRow(r)} className="text-left hover:underline focus:underline focus:outline-none" title="Open timesheet preview">
-                              {r.caregiverName}
-                            </button>
-                          </TableCell>
-                          <TableCell>{r.homeName}</TableCell>
-                          <TableCell>{r.llcName || '—'}</TableCell>
-                          <TableCell>{api.fmtDate(r.workDate)}</TableCell>
-                          <TableCell className="whitespace-nowrap">{api.fmtSpan(r.scheduledStart, r.scheduledEnd)}</TableCell>
-                          {/* Same LinkCell as the All shifts grid, so the two tabs
-                              never tell a Team Lead two different stories. */}
-                          <TableCell><LinkCell row={r} /></TableCell>
-                          <TableCell className="text-right whitespace-nowrap">
-                            {!blocked && <Button size="sm" variant="outline" className="mr-1" onClick={() => setEnterRow(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter for caregiver</Button>}
-                            {/* Latched OFF after a successful send: a second
-                                link revokes the first token, so the caregiver
-                                clicking the earlier email would hit an error. */}
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              disabled={sending || alreadySent || blocked}
-                              onClick={() => doResendLink(r)}
-                              title={blocked ? 'This shift was cancelled — no timesheet is owed, so no link will be sent' : alreadySent ? 'Link sent — sending again would revoke the one they just received' : 'Send this caregiver their link for this shift'}
-                            >
-                              {sending
-                                ? <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
-                                : alreadySent
-                                  ? <MailCheck className="w-3.5 h-3.5 mr-1" />
-                                  : <Send className="w-3.5 h-3.5 mr-1" />}
-                              {alreadySent ? 'Link sent' : sending ? 'Sending…' : 'Resend link'}
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
+                    {groupRowsByHome(missingSorted).map(g => (
+                      <React.Fragment key={g.key}>
+                        {/* Caregiver, LLC, Date, Scheduled, Link, Actions. */}
+                        <HomeHeadingRow group={g} colSpan={6} />
+                        {g.rows.map(r => {
+                          const sending = resending.has(r.assignmentId);
+                          const alreadySent = resentOk.has(r.assignmentId);
+                          // missingRows already excludes cancelled shifts, so this is
+                          // belt and braces — but the failure it prevents is paying a
+                          // caregiver twice for one day, so the button is gated on the
+                          // recorded status here as well as in doResendLink.
+                          const blocked = r.cancelled;
+                          return (
+                            <TableRow key={r.assignmentId}>
+                              <TableCell className="font-medium">
+                                <button type="button" onClick={() => setPreviewRow(r)} className="text-left hover:underline focus:underline focus:outline-none" title="Open timesheet preview">
+                                  {r.caregiverName}
+                                </button>
+                              </TableCell>
+                              <TableCell>{r.llcName || '—'}</TableCell>
+                              <TableCell>{api.fmtDate(r.workDate)}</TableCell>
+                              <TableCell className="whitespace-nowrap">{api.fmtSpan(r.scheduledStart, r.scheduledEnd)}</TableCell>
+                              {/* Same LinkCell as the All shifts grid, so the two tabs
+                                  never tell a Team Lead two different stories. */}
+                              <TableCell><LinkCell row={r} /></TableCell>
+                              <TableCell className="text-right whitespace-nowrap">
+                                {!blocked && <Button size="sm" variant="outline" className="mr-1" onClick={() => setEnterRow(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter for caregiver</Button>}
+                                {/* Latched OFF after a successful send: a second
+                                    link revokes the first token, so the caregiver
+                                    clicking the earlier email would hit an error. */}
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={sending || alreadySent || blocked}
+                                  onClick={() => doResendLink(r)}
+                                  title={blocked ? 'This shift was cancelled — no timesheet is owed, so no link will be sent' : alreadySent ? 'Link sent — sending again would revoke the one they just received' : 'Send this caregiver their link for this shift'}
+                                >
+                                  {sending
+                                    ? <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+                                    : alreadySent
+                                      ? <MailCheck className="w-3.5 h-3.5 mr-1" />
+                                      : <Send className="w-3.5 h-3.5 mr-1" />}
+                                  {alreadySent ? 'Link sent' : sending ? 'Sending…' : 'Resend link'}
+                                </Button>
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
+                      </React.Fragment>
+                    ))}
                   </TableBody>
                 </Table>
               </div>
@@ -1640,6 +1823,10 @@ function SortHead({ label, sortKey, sort, onSort, className }) {
 function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggleAll, selectableRows, sort, onSort, recapByKey = {}, onApprove, onReject, onOpenPreview, onEnter, onEdit, onDownloadDaily, dlDaily, onDownloadPeriod, dlPeriod, canDoubleShift, onDoubleShift, canAdjustRow, onAdjust }) {
   if (isLoading) return <div className="text-center text-sm text-muted-foreground py-12">Loading timesheets…</div>;
   if (!rows.length) return <EmptyState text="No shifts match the current filters." />;
+  // Caregiver, LLC, Date, Scheduled, Submitted, Breaks, Status, Link, Recap,
+  // Signed at, Source, Actions — plus the select-all column when shown. Drives
+  // the colSpan on each home heading row.
+  const colCount = 12 + (selectable ? 1 : 0);
   const hasSelectable = selectableRows.length > 0;
   const allSelected = hasSelectable && selectableRows.every(r => selected.has(r.tc.id));
   return (
@@ -1651,7 +1838,8 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
                 actually has an approvable row — otherwise the header cell is empty. */}
             {selectable && <TableHead className="w-8">{hasSelectable ? <Checkbox checked={allSelected} onCheckedChange={onToggleAll} aria-label="Select all approvable" /> : null}</TableHead>}
             <SortHead label="Caregiver" sortKey="caregiver" sort={sort} onSort={onSort} />
-            <SortHead label="Home" sortKey="home" sort={sort} onSort={onSort} />
+            {/* No Home column: the rows are grouped by home and the home is the
+                group heading (see groupRowsByHome). */}
             <SortHead label="LLC" sortKey="llc" sort={sort} onSort={onSort} />
             <SortHead label="Date" sortKey="date" sort={sort} onSort={onSort} />
             <TableHead>Scheduled</TableHead><TableHead>Submitted</TableHead><TableHead>Breaks</TableHead>
@@ -1663,127 +1851,131 @@ function GridTable({ rows, isLoading, selectable, selected, onToggleRow, onToggl
           </TableRow>
         </TableHeader>
         <TableBody>
-          {rows.map(r => {
-            const tcId = r.tc && (r.statusKey === 'submitted' || r.statusKey === 'admin_manual') ? r.tc.id : null;
-            return (
-              <TableRow key={r.assignmentId} className={attentionSeverity(r.attention) >= 2 ? 'bg-red-50/50 dark:bg-red-950/15' : r.attention ? 'bg-amber-50/40 dark:bg-amber-950/10' : ''}>
-                {selectable && <TableCell>{tcId ? <Checkbox checked={selected.has(tcId)} onCheckedChange={() => onToggleRow(tcId)} aria-label="Select row" /> : null}</TableCell>}
-                <TableCell className={`break-words ${r.attention ? 'font-bold' : 'font-medium'} ${nameToneClass(r)}`}>
-                  <button
-                    type="button"
-                    onClick={() => onOpenPreview?.(r)}
-                    className="text-left hover:underline focus:underline focus:outline-none"
-                    title="Open timesheet preview"
-                    aria-label={`Open timesheet preview for ${r.caregiverName} on ${api.fmtDate(r.workDate)}`}
-                  >
-                    {r.caregiverName}
-                  </button>
-                  {r.tc?.double_shift && <div className="mt-1"><DoubleShiftBadge tc={r.tc} /></div>}
-                  {r.attention && <div className="mt-1"><AttentionChips attention={r.attention} /></div>}
-                </TableCell>
-                <TableCell className="break-words">{r.homeName}</TableCell>
-                <TableCell className="break-words">{r.llcName || '—'}</TableCell>
-                <TableCell className="whitespace-nowrap">{api.fmtDate(r.workDate)}</TableCell>
-                <TableCell className="whitespace-nowrap text-xs">{api.schedSpan(r)}</TableCell>
-                <TableCell className="whitespace-nowrap text-xs">{r.tc ? api.submittedSpan(r) : <span className="text-muted-foreground">—</span>}</TableCell>
-                <TableCell><BreaksCell tc={r.tc} /></TableCell>
-                <TableCell>
-                  {/* A cancelled shift with no timecard has nothing to say about
-                      submission, so the Cancelled badge REPLACES the misleading
-                      "Not submitted". A cancelled shift that DOES carry a card
-                      keeps its real status and shows Cancelled beside it — that
-                      card is still reviewed and still pays. */}
-                  {r.cancelled && !r.tc
-                    ? <CancelledBadge note={r.cancelledNote} />
-                    : <>
-                      <StatusBadge statusKey={r.statusKey} label={r.statusLabel} />
-                      {r.cancelled && <div className="mt-1"><CancelledBadge note={r.cancelledNote} /></div>}
-                    </>}
-                  {r.signatureName && <div className="text-[10px] text-muted-foreground mt-0.5 flex items-center gap-0.5"><PenLine className="w-2.5 h-2.5" />{r.signatureName}</div>}
-                </TableCell>
-                <TableCell><LinkCell row={r} /></TableCell>
-                <TableCell>
-                  <div className="flex items-center gap-1.5">
-                    <RecapBadge recap={recapByKey[api.recapKey(r.staffId, r.llcId)]} />
-                    {/* BUILD 2: per-caregiver pay-period sheet (this caregiver at this LLC). */}
-                    {r.staffId && r.llcId && (() => {
-                      const busy = dlPeriod?.has(api.recapKey(r.staffId, r.llcId));
-                      return (
+          {groupRowsByHome(rows).map(g => (
+            <React.Fragment key={g.key}>
+              <HomeHeadingRow group={g} colSpan={colCount} />
+              {g.rows.map(r => {
+                const tcId = r.tc && (r.statusKey === 'submitted' || r.statusKey === 'admin_manual') ? r.tc.id : null;
+                return (
+                  <TableRow key={r.assignmentId} className={attentionSeverity(r.attention) >= 2 ? 'bg-red-50/50 dark:bg-red-950/15' : r.attention ? 'bg-amber-50/40 dark:bg-amber-950/10' : ''}>
+                    {selectable && <TableCell>{tcId ? <Checkbox checked={selected.has(tcId)} onCheckedChange={() => onToggleRow(tcId)} aria-label="Select row" /> : null}</TableCell>}
+                    <TableCell className={`break-words ${r.attention ? 'font-bold' : 'font-medium'} ${nameToneClass(r)}`}>
+                      <button
+                        type="button"
+                        onClick={() => onOpenPreview?.(r)}
+                        className="text-left hover:underline focus:underline focus:outline-none"
+                        title="Open timesheet preview"
+                        aria-label={`Open timesheet preview for ${r.caregiverName} on ${api.fmtDate(r.workDate)}`}
+                      >
+                        {r.caregiverName}
+                      </button>
+                      {r.tc?.double_shift && <div className="mt-1"><DoubleShiftBadge tc={r.tc} /></div>}
+                      {r.attention && <div className="mt-1"><AttentionChips attention={r.attention} /></div>}
+                    </TableCell>
+                    <TableCell className="break-words">{r.llcName || '—'}</TableCell>
+                    <TableCell className="whitespace-nowrap">{api.fmtDate(r.workDate)}</TableCell>
+                    <TableCell className="whitespace-nowrap text-xs">{api.schedSpan(r)}</TableCell>
+                    <TableCell className="whitespace-nowrap text-xs">{r.tc ? api.submittedSpan(r) : <span className="text-muted-foreground">—</span>}</TableCell>
+                    <TableCell><BreaksCell tc={r.tc} /></TableCell>
+                    <TableCell>
+                      {/* A cancelled shift with no timecard has nothing to say about
+                          submission, so the Cancelled badge REPLACES the misleading
+                          "Not submitted". A cancelled shift that DOES carry a card
+                          keeps its real status and shows Cancelled beside it — that
+                          card is still reviewed and still pays. */}
+                      {r.cancelled && !r.tc
+                        ? <CancelledBadge note={r.cancelledNote} />
+                        : <>
+                          <StatusBadge statusKey={r.statusKey} label={r.statusLabel} />
+                          {r.cancelled && <div className="mt-1"><CancelledBadge note={r.cancelledNote} /></div>}
+                        </>}
+                      {r.signatureName && <div className="text-[10px] text-muted-foreground mt-0.5 flex items-center gap-0.5"><PenLine className="w-2.5 h-2.5" />{r.signatureName}</div>}
+                    </TableCell>
+                    <TableCell><LinkCell row={r} /></TableCell>
+                    <TableCell>
+                      <div className="flex items-center gap-1.5">
+                        <RecapBadge recap={recapByKey[api.recapKey(r.staffId, r.llcId)]} />
+                        {/* BUILD 2: per-caregiver pay-period sheet (this caregiver at this LLC). */}
+                        {r.staffId && r.llcId && (() => {
+                          const busy = dlPeriod?.has(api.recapKey(r.staffId, r.llcId));
+                          return (
+                            <Button
+                              size="sm" variant="ghost" className="h-7 px-1.5 shrink-0"
+                              onClick={() => onDownloadPeriod(r)} disabled={busy}
+                              title="Download this caregiver's pay-period timesheet PDF"
+                              aria-label={`Download pay-period timesheet PDF for ${r.caregiverName}`}
+                            >
+                              {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
+                            </Button>
+                          );
+                        })()}
+                      </div>
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap text-xs">{r.signedAt ? api.fmtDateTime(r.signedAt) : <span className="text-muted-foreground">—</span>}</TableCell>
+                    <TableCell className="whitespace-nowrap text-xs"><SourceCell row={r} /></TableCell>
+                    <TableCell className="text-right whitespace-nowrap">
+                      <Button
+                        size="sm" variant="ghost"
+                        onClick={() => onOpenPreview?.(r)}
+                        title="Preview the full timesheet on screen (no download)"
+                        aria-label={`Preview timesheet for ${r.caregiverName} on ${api.fmtDate(r.workDate)}`}
+                      >
+                        <Eye className="w-4 h-4" />
+                      </Button>
+                      {/* No "Enter for caregiver" on a cancelled shift with no card.
+                          These rows are closed duplicates of days already paid once,
+                          so entering a timecard against one is the same double-pay
+                          mistake as reissuing its link. */}
+                      {!r.tc && !r.cancelled && <Button size="sm" variant="outline" onClick={() => onEnter(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter</Button>}
+                      {tcId && <>
+                        <Button size="sm" variant="ghost" className="text-green-700 dark:text-green-400" onClick={() => onApprove(tcId)}><CheckCircle2 className="w-4 h-4" /></Button>
+                        <Button size="sm" variant="ghost" className="text-red-700 dark:text-red-400" onClick={() => onReject(tcId)}><XCircle className="w-4 h-4" /></Button>
+                      </>}
+                      {r.tc && <Button size="sm" variant="ghost" onClick={() => onEdit(r)}><PenLine className="w-4 h-4" /></Button>}
+                      {/* Double-shift approval — management roles only (canDoubleShift). */}
+                      {canDoubleShift && r.tc && (
                         <Button
-                          size="sm" variant="ghost" className="h-7 px-1.5 shrink-0"
-                          onClick={() => onDownloadPeriod(r)} disabled={busy}
-                          title="Download this caregiver's pay-period timesheet PDF"
-                          aria-label={`Download pay-period timesheet PDF for ${r.caregiverName}`}
+                          size="sm" variant="ghost"
+                          className={r.tc.double_shift ? 'text-orange-700 dark:text-orange-400' : ''}
+                          onClick={() => onDoubleShift(r)}
+                          title={r.tc.double_shift ? 'Adjust double shift (2× daily rate)' : 'Approve double shift (2× daily rate)'}
+                          aria-label={`${r.tc.double_shift ? 'Adjust' : 'Approve'} double shift for ${r.caregiverName} on ${api.fmtDate(r.workDate)}`}
                         >
-                          {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
+                          <Layers className="w-4 h-4" />
                         </Button>
-                      );
-                    })()}
-                  </div>
-                </TableCell>
-                <TableCell className="whitespace-nowrap text-xs">{r.signedAt ? api.fmtDateTime(r.signedAt) : <span className="text-muted-foreground">—</span>}</TableCell>
-                <TableCell className="whitespace-nowrap text-xs"><SourceCell row={r} /></TableCell>
-                <TableCell className="text-right whitespace-nowrap">
-                  <Button
-                    size="sm" variant="ghost"
-                    onClick={() => onOpenPreview?.(r)}
-                    title="Preview the full timesheet on screen (no download)"
-                    aria-label={`Preview timesheet for ${r.caregiverName} on ${api.fmtDate(r.workDate)}`}
-                  >
-                    <Eye className="w-4 h-4" />
-                  </Button>
-                  {/* No "Enter for caregiver" on a cancelled shift with no card.
-                      These rows are closed duplicates of days already paid once,
-                      so entering a timecard against one is the same double-pay
-                      mistake as reissuing its link. */}
-                  {!r.tc && !r.cancelled && <Button size="sm" variant="outline" onClick={() => onEnter(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter</Button>}
-                  {tcId && <>
-                    <Button size="sm" variant="ghost" className="text-green-700 dark:text-green-400" onClick={() => onApprove(tcId)}><CheckCircle2 className="w-4 h-4" /></Button>
-                    <Button size="sm" variant="ghost" className="text-red-700 dark:text-red-400" onClick={() => onReject(tcId)}><XCircle className="w-4 h-4" /></Button>
-                  </>}
-                  {r.tc && <Button size="sm" variant="ghost" onClick={() => onEdit(r)}><PenLine className="w-4 h-4" /></Button>}
-                  {/* Double-shift approval — management roles only (canDoubleShift). */}
-                  {canDoubleShift && r.tc && (
-                    <Button
-                      size="sm" variant="ghost"
-                      className={r.tc.double_shift ? 'text-orange-700 dark:text-orange-400' : ''}
-                      onClick={() => onDoubleShift(r)}
-                      title={r.tc.double_shift ? 'Adjust double shift (2× daily rate)' : 'Approve double shift (2× daily rate)'}
-                      aria-label={`${r.tc.double_shift ? 'Adjust' : 'Approve'} double shift for ${r.caregiverName} on ${api.fmtDate(r.workDate)}`}
-                    >
-                      <Layers className="w-4 h-4" />
-                    </Button>
-                  )}
-                  {/* Payroll adjustment — canCreatePayrollAdjustment, home-scoped
-                      per row (canAdjustRow, which also requires r.staffId).
-                      Keyed off the caregiver, not the timecard: a bonus or a
-                      deduction is period-level, so it is offered even on a row
-                      with no card yet. */}
-                  {canAdjustRow(r) && (
-                    <Button
-                      size="sm" variant="ghost"
-                      onClick={() => onAdjust(r)}
-                      title="Add a bonus or deduction to this caregiver's payout"
-                      aria-label={`Add a payroll adjustment for ${r.caregiverName}`}
-                    >
-                      <Wallet className="w-4 h-4" />
-                    </Button>
-                  )}
-                  {/* BUILD 1: signed daily sheet — only on rows that have a timecard. */}
-                  {r.tc && (
-                    <Button
-                      size="sm" variant="ghost"
-                      onClick={() => onDownloadDaily(r)} disabled={dlDaily?.has(r.tc.id)}
-                      title="Download signed daily timesheet PDF"
-                      aria-label={`Download signed daily timesheet PDF for ${r.caregiverName} on ${api.fmtDate(r.workDate)}`}
-                    >
-                      {dlDaily?.has(r.tc.id) ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileDown className="w-4 h-4" />}
-                    </Button>
-                  )}
-                </TableCell>
-              </TableRow>
-            );
-          })}
+                      )}
+                      {/* Payroll adjustment — canCreatePayrollAdjustment, home-scoped
+                          per row (canAdjustRow, which also requires r.staffId).
+                          Keyed off the caregiver, not the timecard: a bonus or a
+                          deduction is period-level, so it is offered even on a row
+                          with no card yet. */}
+                      {canAdjustRow(r) && (
+                        <Button
+                          size="sm" variant="ghost"
+                          onClick={() => onAdjust(r)}
+                          title="Add a bonus or deduction to this caregiver's payout"
+                          aria-label={`Add a payroll adjustment for ${r.caregiverName}`}
+                        >
+                          <Wallet className="w-4 h-4" />
+                        </Button>
+                      )}
+                      {/* BUILD 1: signed daily sheet — only on rows that have a timecard. */}
+                      {r.tc && (
+                        <Button
+                          size="sm" variant="ghost"
+                          onClick={() => onDownloadDaily(r)} disabled={dlDaily?.has(r.tc.id)}
+                          title="Download signed daily timesheet PDF"
+                          aria-label={`Download signed daily timesheet PDF for ${r.caregiverName} on ${api.fmtDate(r.workDate)}`}
+                        >
+                          {dlDaily?.has(r.tc.id) ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileDown className="w-4 h-4" />}
+                        </Button>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </React.Fragment>
+          ))}
         </TableBody>
       </Table>
     </div>
@@ -1803,7 +1995,7 @@ function AttentionCard({ row, onApprove, onReject, onOpenPreview, onEdit, onDown
               <button type="button" onClick={() => onOpenPreview?.(row)} className={`text-left hover:underline focus:underline focus:outline-none ${nameToneClass(row)}`} title="Open timesheet preview">
                 {row.caregiverName}
               </button>
-              <span className="text-muted-foreground font-normal"> · {row.homeName}{row.llcName ? ` · ${row.llcName}` : ''} · {api.fmtDate(row.workDate)}</span>
+              <span className="text-muted-foreground font-normal"> · {api.homeLabel(row)}{row.llcName ? ` · ${row.llcName}` : ''} · {api.fmtDate(row.workDate)}</span>
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-1"><DoubleShiftBadge tc={row.tc} /><AttentionChips attention={a} /></div>
           </div>
