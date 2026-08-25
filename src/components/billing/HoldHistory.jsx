@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { AlertTriangle, CheckCircle, Upload } from "lucide-react";
 import { format } from "date-fns";
-import { HOLD_REASON_LABELS, isMasterCareRecuperative, isMasterCareLongTerm, computeDaysOut } from "@/lib/holdLogic";
+import { HOLD_REASON_LABELS, HOLD_DATE_FIELD_LABELS, isHoldFieldCorrection, isMasterCareRecuperative, isMasterCareLongTerm, computeDaysOut } from "@/lib/holdLogic";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import HoldEventDialog from "./HoldEventDialog.jsx";
 
@@ -119,9 +119,9 @@ export default function HoldHistory({ residentId, resident, billingProfiles = []
                 </div>
               </div>
               <div className="flex gap-1">
-                {event.status === "active" && (
+                {(event.status === "active" || event.status === "returned") && (
                   <Button size="sm" variant="outline" onClick={() => { setSelectedHold(event); setUpdateDialogOpen(true); }}>
-                    Update
+                    {event.status === "returned" ? "Edit Dates" : "Update"}
                   </Button>
                 )}
                 <Button
@@ -135,19 +135,43 @@ export default function HoldHistory({ residentId, resident, billingProfiles = []
               </div>
             </div>
 
-            {/* Status history chain */}
+            {/* Status history chain — reason transitions AND date corrections.
+                A correction entry carries {field, old_value, new_value,
+                changed_by, changed_at} instead of a reason, so it renders as an
+                attributable "corrected X -> Y" row. */}
             {event.hold_reason_history?.length >= 1 && (
               <div className="space-y-1">
                 <span className="text-xs text-muted-foreground">History:</span>
                 <div className="space-y-1.5">
                   {event.hold_reason_history.map((h, i) => (
-                    <div key={i} className="flex items-start gap-2">
-                      <Badge variant="outline" className="text-xs shrink-0">{HOLD_REASON_LABELS[h.reason] || h.reason}</Badge>
-                      <div className="min-w-0 space-y-0.5">
-                        {h.changed_at && <span className="text-xs text-muted-foreground">{fmt(h.changed_at)}</span>}
-                        {h.notes && <p className="text-xs whitespace-pre-wrap">{h.notes}</p>}
+                    isHoldFieldCorrection(h) ? (
+                      <div key={i} className="flex items-start gap-2">
+                        <Badge variant="outline" className="text-xs shrink-0 border-amber-400 text-amber-700">
+                          Date corrected
+                        </Badge>
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="text-xs">
+                            <span className="font-medium">{HOLD_DATE_FIELD_LABELS[h.field] || h.field}</span>
+                            {": "}
+                            <span className="line-through text-muted-foreground">{fmt(h.old_value)}</span>
+                            {" → "}
+                            <span className="font-medium">{fmt(h.new_value)}</span>
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            by {h.changed_by || "unknown"}
+                            {h.changed_at ? ` · ${fmt(h.changed_at)}` : ""}
+                          </p>
+                        </div>
                       </div>
-                    </div>
+                    ) : (
+                      <div key={i} className="flex items-start gap-2">
+                        <Badge variant="outline" className="text-xs shrink-0">{HOLD_REASON_LABELS[h.reason] || h.reason}</Badge>
+                        <div className="min-w-0 space-y-0.5">
+                          {h.changed_at && <span className="text-xs text-muted-foreground">{fmt(h.changed_at)}</span>}
+                          {h.notes && <p className="text-xs whitespace-pre-wrap">{h.notes}</p>}
+                        </div>
+                      </div>
+                    )
                   ))}
                 </div>
               </div>
