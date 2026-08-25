@@ -165,29 +165,18 @@ export function matchedMargin(invoices, obligations) {
   return { mcBilled, payoutOwed, margin, marginPct, matchedMonths };
 }
 
-// Ready-to-pay queue — derived live, no stored status or trigger.
+// ── Ready-to-pay queue ──────────────────────────────────────────────────────
 //
-// A resident-month is "MC-cleared" when MasterCare has FULLY paid us for it:
-// across that (resident_id, month-of-period_start)'s MC invoices,
+// Derived live on every render — there is no stored "ready" status, no trigger,
+// and nothing here writes. A resident-month is "MC-cleared" when MasterCare has
+// FULLY paid us for it: across that (resident_id, month-of-period_start)'s MC
+// invoices,
 //   SUM(balance) === 0  AND  SUM(amount_paid) > 0.
-// An obligation is READY TO PAY when it is not yet paid to the home
-// (status !== 'paid') AND its (resident_id, service_month) is MC-cleared.
 //
-// `homeName(facility_id)` (optional) maps a facility_id to a display name; it
-// falls back to the raw id when omitted.
-//
-// Returns:
-//   {
-//     homes: [ { facility_id, home, residentMonths: [
-//                 { resident_id, service_month, amount_owed, obligation_id } ],
-//               totalReady } ],           // sorted by home name
-//     grandTotal,                          // sum of every ready obligation
-//     clearedKeys,                         // Set<`${resident_id}|${monthIdx}`>
-//   }
-// clearedKeys is exposed so the caller (the grid) colors cells from the SAME
-// derivation the queue uses, keeping the two consistent.
-export function readyToPay(invoices, obligations, homeName) {
-  // Aggregate MC paid/balance per (resident_id, month).
+// Returns Set<`${resident_id}|${monthIdx}`>. Used both by the queue (which rows
+// are ready) and by the dashboard grid (cell colors), so the two can never
+// disagree about what "cleared" means.
+export function mcClearedKeys(invoices) {
   const agg = new Map();
   for (const inv of invoices || []) {
     if (inv?.resident_id == null) continue;
@@ -199,40 +188,122 @@ export function readyToPay(invoices, obligations, homeName) {
     a.balance += Number(inv?.balance) || 0;
     agg.set(k, a);
   }
-  const clearedKeys = new Set();
+  const cleared = new Set();
   for (const [k, a] of agg) {
-    if (a.balance === 0 && a.paid > 0) clearedKeys.add(k);
+    if (a.balance === 0 && a.paid > 0) cleared.add(k);
   }
+  return cleared;
+}
+
+/**
+ * Build the "Ready to Pay" queue: every UNPAID payout obligation
+ * (status <> 'paid'), grouped home → resident → month, each month tagged with
+ * whether MasterCare has cleared it.
+ *
+ * Deliberately NOT filtered by resident status or by service month: a resident
+ * who has moved out (or was never placed) still has real money owed for the
+ * months they were here, and those are exactly the rows that get forgotten.
+ * `isDischarged` only TAGS them — it never drops them. Future ("prepaid")
+ * months are kept for the same reason; the caller decides how to label them.
+ *
+ * Obligations with no resident_id are skipped — they cannot be grouped under a
+ * resident, and the record_bed_lease_payout RPC requires one.
+ *
+ * Read-only. Paying goes through RecordPayoutModal → record_bed_lease_payout.
+ *
+ * @param {Array} invoices    live bed-lease MC invoices (see liveMcInvoices)
+ * @param {Array} obligations bed_lease_payout_obligation rows
+ * @param {Object} opts
+ * @param {(facilityId:string)=>string} opts.homeNameFor
+ * @param {(residentId:string)=>string} opts.residentNameFor
+ * @param {(residentId:string)=>boolean} opts.isDischarged
+ * @param {Array|Set} opts.dismissedObligationIds  paid this session, hide ahead of the refetch
+ * @returns {{
+ *   homes: Array<{ facility_id, home, residents: Array<{
+ *     resident_id, name, discharged,
+ *     months: Array<{ obligation_id, service_month, monthIdx, amount, cleared }>,
+ *     readyTotal, unpaidTotal, readyCount
+ *   }>, readyTotal, unpaidTotal }>,
+ *   readyTotal: number, unpaidTotal: number, clearedKeys: Set<string>
+ * }}
+ */
+export function buildPayoutQueue(invoices, obligations, opts = {}) {
+  const { homeNameFor, residentNameFor, isDischarged } = opts;
+  const dismissed = new Set([...(opts.dismissedObligationIds || [])].map(String));
+  const clearedKeys = mcClearedKeys(invoices);
 
   const byFacility = new Map();
-  let grandTotal = 0;
+  let readyTotal = 0;
+  let unpaidTotal = 0;
+
   for (const o of obligations || []) {
     if (!o || o.status === "paid" || o.resident_id == null) continue;
-    const idx = monthOfDate(o?.service_month);
-    if (idx == null) continue;
-    if (!clearedKeys.has(`${o.resident_id}|${idx}`)) continue;
+    if (o.id != null && dismissed.has(String(o.id))) continue;
+
+    const idx = monthOfDate(o.service_month);
+    const cleared = idx != null && clearedKeys.has(`${o.resident_id}|${idx}`);
+    const amount = Number(o.amount_owed) || 0;
 
     const fid = o.facility_id ?? null;
-    const amt = Number(o.amount_owed) || 0;
-    const g = byFacility.get(fid) || {
-      facility_id: fid,
-      home: homeName ? homeName(fid) : (fid ?? "Unknown home"),
-      residentMonths: [],
-      totalReady: 0,
-    };
-    g.residentMonths.push({
-      resident_id: o.resident_id,
-      service_month: o.service_month,
-      amount_owed: amt,
+    let home = byFacility.get(fid);
+    if (!home) {
+      home = {
+        facility_id: fid,
+        home: homeNameFor ? homeNameFor(fid) : (fid ?? "Unknown home"),
+        residents: new Map(),
+        readyTotal: 0,
+        unpaidTotal: 0,
+      };
+      byFacility.set(fid, home);
+    }
+
+    let res = home.residents.get(o.resident_id);
+    if (!res) {
+      res = {
+        resident_id: o.resident_id,
+        name: residentNameFor ? residentNameFor(o.resident_id) : String(o.resident_id),
+        discharged: isDischarged ? !!isDischarged(o.resident_id) : false,
+        months: [],
+        readyTotal: 0,
+        unpaidTotal: 0,
+        readyCount: 0,
+      };
+      home.residents.set(o.resident_id, res);
+    }
+
+    res.months.push({
       obligation_id: o.id,
+      service_month: o.service_month,
+      monthIdx: idx,
+      amount,
+      cleared,
     });
-    g.totalReady += amt;
-    byFacility.set(fid, g);
-    grandTotal += amt;
+    res.unpaidTotal += amount;
+    home.unpaidTotal += amount;
+    unpaidTotal += amount;
+    if (cleared) {
+      res.readyTotal += amount;
+      res.readyCount += 1;
+      home.readyTotal += amount;
+      readyTotal += amount;
+    }
   }
 
-  const homes = [...byFacility.values()].sort((a, b) =>
-    String(a.home || "").localeCompare(String(b.home || "")),
-  );
-  return { homes, grandTotal, clearedKeys };
+  // Homes alphabetical; residents alphabetical; months chronological (a month
+  // that will not parse sorts last rather than to 1970).
+  const homes = [...byFacility.values()]
+    .map((h) => ({
+      ...h,
+      residents: [...h.residents.values()]
+        .map((r) => ({
+          ...r,
+          months: r.months
+            .slice()
+            .sort((a, b) => (a.monthIdx ?? Infinity) - (b.monthIdx ?? Infinity)),
+        }))
+        .sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""))),
+    }))
+    .sort((a, b) => String(a.home || "").localeCompare(String(b.home || "")));
+
+  return { homes, readyTotal, unpaidTotal, clearedKeys };
 }

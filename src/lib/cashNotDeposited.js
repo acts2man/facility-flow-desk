@@ -17,6 +17,14 @@
  *     apply_cash_allocation() RPC off cash_allocation_rule when the flag is set,
  *     and editable per payment (which flips the rows to source='manual' and
  *     stops auto-recompute for that payment).
+ *
+ * TWO SOURCES, ONE SPLIT. pni_transaction carries the identical three columns
+ * and gets the identical split: a cash-not-deposited PNI deposit is allocated by
+ * apply_cash_allocation_pni() into the SAME payment_allocation table (keyed by
+ * pni_transaction_id instead of payment_id) off the SAME cash_allocation_rule
+ * set, so both land in the same owner-draw / 1099 totals in v_payout_summary.
+ * Everything in this module is therefore source-agnostic — previewAllocation()
+ * previews a PNI deposit exactly as it previews a payment.
  */
 
 // "Cash taken by" choices — CUSTODY only, so the labels are plain names with no
@@ -81,11 +89,12 @@ export function allocationTotal(rows) {
  *
  * This MIRRORS the SQL exactly — floor to whole cents per rule, then hand the
  * leftover pennies out one each by largest fractional remainder, ties broken by
- * sort_order ascending. It exists so the dialog can show the split BEFORE the
- * payment row exists (nothing to run the trigger against yet); the database
- * remains the source of truth once the payment is saved.
+ * sort_order ascending. Both apply_cash_allocation() and its PNI sibling
+ * apply_cash_allocation_pni() use that identical arithmetic. It exists so a
+ * dialog can show the split BEFORE the source row exists (nothing to run the
+ * trigger against yet); the database remains the source of truth once saved.
  *
- * @param {number} amount  payment amount in dollars
+ * @param {number} amount  payment / PNI deposit amount in dollars
  * @param {Array}  rules   active cash_allocation_rule rows
  * @returns {Array} [{ recipient_name, recipient_staff_id, amount, pct,
  *                     payout_type, payout_class, source:'auto', rule_id }]
@@ -125,7 +134,7 @@ export function previewAllocation(amount, rules) {
   }));
 }
 
-/** One-line summary of a payment's split, for the report's "Allocated to" column. */
+/** One-line summary of a row's split, for the report's "Allocated to" column. */
 export function summarizeAllocation(rows) {
   if (!rows || rows.length === 0) return "";
   return rows

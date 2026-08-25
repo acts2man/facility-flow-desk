@@ -13,8 +13,14 @@
 // the counts always describe exactly what is on screen. Rules and their live
 // counts (verified against the production data for 7/11–8/7 on 2026-07-23):
 //
-//   DOUBLE-BOOKED (5)      same staff_id at 2+ distinct facilities on one
-//                          service_date — every involved cell is flagged.
+//   DOUBLE-BOOKED          same staff_id at 2+ distinct facilities on one
+//                          service_date WHOSE SHIFT TIMES OVERLAP — every
+//                          involved cell is flagged. The times are the test, not
+//                          the row count: a caregiver who hands over mid-day
+//                          (7:00–13:00 at one home, 13:33–06:59 at the next)
+//                          genuinely works two homes and is NOT flagged. As of
+//                          8/22–9/4 this rule finds 59 impossible days across 15
+//                          caregivers and correctly passes 1 real split day.
 //   INACTIVE SCHEDULED (4) staff.status <> 'active' but still assigned (per cell).
 //   NO PAY RATE (6)        staff has no pay_rate anywhere (staff or
 //                          staff_role_assignment) — they would be paid $0.
@@ -33,10 +39,17 @@
 //                          caregiver with no email (a link can never be sent —
 //                          NO EMAIL owns those shifts) are both excluded, so
 //                          every row here is one a human can actually clear.
-//   UNCOVERED SHIFT        active 'main' facility with no NON-TRAINEE assignment
-//                          on a day (a trainee-only day is shadowing, not
-//                          coverage, so it reads uncovered).
+//   UNCOVERED SHIFT        active 'main' facility with no LIVE, NON-TRAINEE
+//                          assignment on a day (a trainee-only day is shadowing,
+//                          not coverage, and a cancelled-only day is nobody at
+//                          all — both read uncovered).
 //   LONG STRETCH (19)      14+ consecutive scheduled days without a day off.
+//
+// CANCELLED SHIFTS ARE NOT WORK and are excluded from every rule above, from the
+// Issues total, from Needs attention and from Coverage %. They are NOT hidden
+// from the grid — the board still renders them with a Cancelled treatment and
+// their note. See shiftIsWork() below for the rule and the one exception (a
+// cancelled shift that carries a timecard).
 //
 // Pay-rate discipline (CLAUDE.md / task constraint): this module NEVER receives
 // or emits a pay amount. NO PAY RATE is detected from a Set of staff ids that
@@ -44,6 +57,12 @@
 // the amount never leaves the database. Messages say a rate is MISSING, never
 // what it is.
 // ============================================================================
+
+import { isCancelledShift } from './shiftStatus';
+// Double-booking is decided BY TIME (see src/lib/doubleBooking.js), never by
+// counting how many homes a caregiver appears at. Two rows on one date is not
+// itself an error: a caregiver handing over mid-day genuinely works two homes.
+import { classifyDay, isLinkedSplit, timesKnown, DOUBLE_BOOKING_KIND, formatShiftWindow } from '@/lib/doubleBooking';
 
 // Severity tiers, most→least urgent. `rank` sorts the Needs-attention panel and
 // picks the winning colour when a cell carries more than one problem.
@@ -80,29 +99,29 @@ export const ISSUE_TYPES = {
   // A shift the automatic link run can no longer reach and that nobody sent
   // manually — the caregiver has no way to submit their hours. Same payroll tier
   // as No pay rate / No email: all three end in someone not getting paid.
-  no_link_issued: { type: 'no_link_issued', severity: 'payroll', label: 'No link issued', order: 4 },
+  no_link_issued: { type: 'no_link_issued', severity: 'payroll', label: 'No link issued', order: 5 },
   // A timecard for a home-day where that caregiver has NO schedule row. The day
   // was worked and (usually) paid, but every screen that builds its rows from
   // schedule_assignment renders it nowhere — see detectIssues for the incident.
   // Payroll tier: like the other three, it ends in someone's pay being wrong.
-  unscheduled_timecard: { type: 'unscheduled_timecard', severity: 'payroll', label: 'Unscheduled timecard', order: 5 },
+  unscheduled_timecard: { type: 'unscheduled_timecard', severity: 'payroll', label: 'Unscheduled timecard', order: 6 },
   // A shift whose start ≠ 07:00 local OR whose end ≠ 06:59 the next day. Distinct
   // from — and never folded into — a short/uncovered shift: an 11:00 start and a
   // 07:00–09:00 two-hour cover are BOTH non-standard and both must surface. Red,
   // coverage-weight; ordered right before the plain uncovered gap.
-  non_standard_hours: { type: 'non_standard_hours', severity: 'nonstandard', label: 'Non-standard hours', order: 6 },
-  uncovered: { type: 'uncovered', severity: 'coverage', label: 'Uncovered shift', order: 7 },
-  long_stretch: { type: 'long_stretch', severity: 'advisory', label: 'Long stretch', order: 8 },
+  non_standard_hours: { type: 'non_standard_hours', severity: 'nonstandard', label: 'Non-standard hours', order: 7 },
+  uncovered: { type: 'uncovered', severity: 'coverage', label: 'Uncovered shift', order: 8 },
+  long_stretch: { type: 'long_stretch', severity: 'advisory', label: 'Long stretch', order: 9 },
   // Intentional split day (BUILD 2). Same person, two homes, one date, explicitly
   // marked as a split — it does NOT count as a double-booking and carries its own
   // purple badge so the board shows it is deliberate.
-  split_shift: { type: 'split_shift', severity: 'info', label: 'Split shift', order: 9 },
+  split_shift: { type: 'split_shift', severity: 'info', label: 'Split shift', order: 10 },
 };
 
 // A tooltip/explanation string per issue type (BUILD 6). Shown on hover so the
 // board explains what a flag means without the scheduler guessing.
 export const ISSUE_EXPLAIN = {
-  double_booked: 'Same caregiver scheduled at two different homes on the same day, not marked as a split.',
+  double_booked: 'Same caregiver scheduled at two different homes on the same day at OVERLAPPING times — they cannot be at both. A caregiver is paid one day rate per day, so the shift nobody works still produces a timesheet nobody submits. Someone has to decide which home they are actually at; a wrong guess leaves a home uncovered.',
   unscheduled_timecard: 'A timecard exists for this home and day from a caregiver who has no schedule row here that day. The day was worked — and usually already paid — but nothing on the schedule accounts for it. Check who actually covered the home before paying anyone else for it.',
   double_paid_shift: 'The caregiver on the schedule AND a different caregiver both hold an approved or paid timecard for this one home-day. Two people have been paid for the same shift.',
   inactive_scheduled: 'A caregiver whose directory record is inactive is still on the schedule.',
@@ -110,10 +129,54 @@ export const ISSUE_EXPLAIN = {
   no_email: 'This caregiver can’t be sent a timesheet link — either no email is on file, or the address on file is bouncing (the mail provider is rejecting it, so nothing we send arrives). The cell message says which. Fix it by putting a working address on their staff profile; that also clears the bouncing flag automatically.',
   no_link_issued: 'This shift starts within 15 hours (or has already started) and no link was ever issued for it — the automatic run had already passed when it was added. The caregiver cannot submit their hours until a link is sent. Only shifts a link would actually fix are counted: a shift whose hours are already in on a timecard is not listed, and a caregiver with no email on file appears under No email instead.',
   non_standard_hours: 'Shift starts after 7:00 AM or ends before 6:59 AM the next day — the home is partly unstaffed. Live-in shifts run 7:00 AM to 6:59 AM the following day.',
-  uncovered: 'A care home has no caregiver scheduled on this day. A trainee alone does not count — trainees are shadowing, not covering.',
+  uncovered: 'A care home has no LIVE caregiver scheduled on this day. A trainee alone does not count — trainees are shadowing, not covering. Neither does a cancelled shift: if a home\u2019s only caregiver for the day was cancelled, that day is uncovered and says so.',
   long_stretch: 'Scheduled 14 or more days in a row without a day off.',
-  split_shift: 'Intentional split day — the caregiver starts at their pay home, then covers a second home. Paid one daily rate by the home where their day started.',
+  split_shift: 'Split day — the caregiver starts at one home, then covers a second one, and the two sets of hours do not overlap. Ordinary operations, never an error. Marking it as a split (split_group_id) names which home pays the day; an unmarked one is still recognised from its hours and is paid one daily rate by the home where the day started.',
 };
+
+export { isCancelledShift };
+
+// ── Cancelled shifts ────────────────────────────────────────────────────────
+// A CANCELLED shift is not work. It needs no caregiver, no timesheet link, no
+// pay rate and no coverage; it cannot conflict with anything, and nobody should
+// be chased about it. Every rule in this module therefore judges the LIVE roster
+// only.
+//
+// This board used to read the whole row set and never look at
+// schedule_assignment.status — the same inference-over-recorded-state bug as
+// PR #610 (the phantom "215 no-call no-shows") and PR #656 (/timesheets). The
+// cost here was measured against production on 2026-08-22: 249 shifts cancelled
+// after an accidental Copy Forward onto the wrong pay period (reversed at owner
+// direction, each row carrying a note that says so) left Aug 8–21 reporting
+// 60 double-bookings against a TRUE figure of 1, Aug 22–Sep 4 reporting 23–31
+// against a TRUE figure of 0, and "No link issued (119)" made almost entirely of
+// cancelled rows that correctly have no link and never will.
+//
+// THE ONE EXCEPTION — a cancelled shift that carries a TIMECARD. The work
+// happened and it still has to be reviewed and paid, so it stays in every rule
+// where a timecard matters: it still covers its home, it can still genuinely
+// conflict with another live shift, and its caregiver still needs a pay rate and
+// a reachable email. This mirrors isPhantomOutstanding on /timesheets exactly.
+//
+// READ ONLY. Nothing here writes status.
+
+/**
+ * Does this row represent real work on the board?
+ *
+ * @param {object} row        schedule_assignment row.
+ * @param {Set|null} timecardKeys 'staffId|facilityId|workDate' triples that have
+ *        a timecard, or null when the timecard read has not landed. With null we
+ *        honour the RECORDED cancellation: 'cancelled' is a fact on the row,
+ *        while the timecard is the exception that reinstates it, and an
+ *        exception we cannot yet see must not be assumed. The board recomputes
+ *        the moment the read lands.
+ */
+export function shiftIsWork(row, timecardKeys = null) {
+  if (!row) return false;
+  if (!isCancelledShift(row)) return true;
+  if (!timecardKeys || !row.staff_id) return false;
+  return timecardKeys.has(`${row.staff_id}|${row.facility_id}|${row.service_date}`);
+}
 
 export const cellKey = (facilityId, serviceDate) => `${facilityId}|${serviceDate}`;
 
@@ -441,14 +504,30 @@ export function detectIssues({
   const facName = (id) => facById[id]?.name || 'another home';
   const staffName = (id) => staffById[id]?.name || 'Staff';
 
-  // All assignments that fall on a visible day.
-  const inRangeRows = assignments.filter((a) => inRange.has(a.service_date));
+  // All assignments that fall on a visible day — INCLUDING cancelled ones. The
+  // grid still renders those (see the board: a cancelled shift keeps its cell and
+  // shows its note, which is the whole answer to "where did that shift go").
+  const allInRangeRows = assignments.filter((a) => inRange.has(a.service_date));
+
+  // The LIVE roster: every row that represents real work. This is the ONLY row
+  // set any rule below judges. A cancelled shift with no timecard is not work —
+  // it needs no link, no coverage, no pay rate, and it cannot conflict with
+  // anything. See shiftIsWork() above for the one exception (a timecard).
+  const inRangeRows = allInRangeRows.filter((a) => shiftIsWork(a, timecardKeys));
+  // How many rows the cancellation rule removed from detection, so the board can
+  // SAY why its numbers moved. A tile that silently drops from 60 to 1 with no
+  // explanation reads as a bug; one that says "136 cancelled shifts are not
+  // counted here" reads as an answer.
+  const cancelledExcluded = allInRangeRows.length - inRangeRows.length;
+
   // Linked rows only (issue rules that key off a staff record).
   const staffed = inRangeRows.filter((a) => a.staff_id);
 
   // Which (facility|day) cells are COVERED. A cell is covered only when it holds
-  // at least one NON-TRAINEE assignment (linked OR unlinked — an off-directory
-  // spreadsheet name still counts). A trainee is shadowing, not staffing the
+  // at least one LIVE, NON-TRAINEE assignment (linked OR unlinked — an
+  // off-directory spreadsheet name still counts; a CANCELLED shift is nobody, so
+  // a home whose only caregiver for the day was cancelled is UNCOVERED and says
+  // so — inRangeRows has already dropped those). A trainee is shadowing, not staffing the
   // home, so a home-day whose ONLY assignment(s) are trainee-flagged is a
   // genuinely empty shift and must read UNCOVERED. This is the ONLY place
   // is_trainee affects coverage; every other rule (double-booked, long stretch,
@@ -492,17 +571,36 @@ export function detectIssues({
     const cells = rows.map((r) => cellKey(r.facility_id, r.service_date));
 
     // ── Split shift (BUILD 2) ───────────────────────────────────────────────
-    // An intentional split is same-person/two-homes/one-day where BOTH rows are
-    // explicitly linked into ONE split group (split_group_id). When that holds we
-    // treat it as normal operations: it drops out of the DOUBLE-BOOKED count and
-    // gets its own purple, informational badge instead. The pay home (the row
-    // flagged is_pay_home — the home where the day started) is stated explicitly,
-    // never inferred from ordering.
-    const groupIds = uniq(rows.map((r) => r.split_group_id || null));
-    const isLinkedSplit = rows.every((r) => r.split_group_id) && groupIds.length === 1 && !!groupIds[0];
-    if (isLinkedSplit) {
+    // Same person, two homes, one day is normal operations when the two sets of
+    // hours DO NOT OVERLAP — the caregiver hands over mid-day and drives to the
+    // second home. It drops out of the DOUBLE-BOOKED count and gets its own
+    // purple, informational badge instead.
+    //
+    // TWO WAYS a day qualifies, and the times are the authoritative one:
+    //   • explicitly linked (split_group_id on both rows + is_pay_home) — the
+    //     marking also names which home pays the day, so it is stated;
+    //   • unmarked but non-overlapping — recognised from the hours alone.
+    // The marking is optional and mostly absent (in 8/22–9/4 not one two-home
+    // pair carries a split_group_id, including the pair whose times genuinely do
+    // not overlap), so keying off it alone would flag a real split day as an
+    // error.
+    //
+    // A PROVEN overlap is never excused by a marking — two homes at the same time
+    // is impossible however it was annotated. A marking counts only where the
+    // times cannot answer the question at all (a row missing an instant, which
+    // shift_start/shift_end being NOT NULL makes a non-case in production): an
+    // unproven overlap defers to a human's deliberate marking, an unproven one
+    // with no marking still warns.
+    const linked = isLinkedSplit(rows);
+    const kind = classifyDay(rows);
+    const provenOverlap = kind === DOUBLE_BOOKING_KIND.OVERLAPPING && timesKnown(rows);
+    if (kind !== DOUBLE_BOOKING_KIND.OVERLAPPING || (linked && !provenOverlap)) {
       const payRow = rows.find((r) => r.is_pay_home) || null;
       const payName = payRow ? facName(payRow.facility_id) : null;
+      // An unmarked split still reads as deliberate on the board — the hours say
+      // so — but it says it is unmarked, because marking it is what records which
+      // home pays the day.
+      const unmarked = linked ? '' : ' (not marked as a split)';
       rows.forEach((r) => {
         const isPay = !!r.is_pay_home;
         addCell(cellKey(r.facility_id, r.service_date), {
@@ -511,7 +609,7 @@ export function detectIssues({
           staffId,
           message: isPay
             ? 'Split shift — starts here (pay home for the day)'
-            : `Split shift — moves here later${payName ? ` from ${payName}` : ''}`,
+            : `Split shift — hours don’t overlap${payName ? `, moves here from ${payName}` : ''}${unmarked}`,
         });
       });
       markStaff(staffId, 'split_shift');
@@ -539,11 +637,15 @@ export function detectIssues({
     const homeNames = uniq(rows.map((r) => facName(r.facility_id)));
     rows.forEach((r) => {
       const others = uniq(rows.filter((o) => o.facility_id !== r.facility_id).map((o) => facName(o.facility_id)));
+      // The HOURS are the proof, so the cell states them: "7:00 AM – 6:59 AM
+      // (next day)" at two homes is what makes it self-evidently impossible
+      // rather than something the scheduler has to go and check.
+      const when = formatShiftWindow(r.shift_start, r.shift_end);
       addCell(cellKey(r.facility_id, r.service_date), {
         type: 'double_booked',
         severity: 'blocking',
         staffId,
-        message: `Also scheduled at ${others.join(', ')} today`,
+        message: `Also scheduled at ${others.join(', ')} today — overlapping hours${when ? ` (${when} here)` : ''}`,
       });
     });
     markStaff(staffId, 'double_booked');
@@ -557,8 +659,10 @@ export function detectIssues({
       jumpCell: cells[0],
       title: staffName(staffId),
       // State the whole conflict on the row so it reads without clicking:
-      // "<date> — <home A> AND <home B>". Both sides are always named.
-      detail: `${fmtDate(date)} — ${homeNames.join(' AND ')}`,
+      // "<date> — <home A> AND <home B> · overlapping hours". Both sides are
+      // always named — the decision is WHICH home they are actually at, and it
+      // cannot be made from one name.
+      detail: `${fmtDate(date)} — ${homeNames.join(' AND ')} · overlapping hours`,
     });
   }
 
@@ -717,6 +821,11 @@ export function detectIssues({
   //
   // Opt-in like the rules above: with `timecards` null neither rule runs, so a
   // board whose timecard read failed stays silent rather than flagging nothing.
+  //
+  // Both rules read inRangeRows — the WORK rows (shiftIsWork), so a cancelled
+  // shift with no timecard cannot vouch for a card, while a cancelled shift that
+  // DOES carry one still can. That is the same exception /timesheets makes
+  // (isPhantomOutstanding): the work happened and still has to be paid.
   if (timecards) {
     const scheduledKeys = scheduledStaffDayKeys(inRangeRows);
     const cardStatus = (t) => String(t.status || '').trim().toLowerCase();
@@ -908,6 +1017,11 @@ export function detectIssues({
   // ── Summary tiles ─────────────────────────────────────────────────────────
   const totalHomeDays = homes.length * dayISOs.length;
   const coveredHomeDays = totalHomeDays - uncoveredCount;
+  // totalHomeDays is homes × days, so cancelled shifts never touched the
+  // DENOMINATOR — they only ever inflated the covered side. Excluding them from
+  // coveredCells is therefore the whole fix: Aug 22–Sep 4 goes 400/406 → 385/406,
+  // revealing 15 home-days that were reading as staffed with nobody live on them.
+  //
   // Coverage % must never round UP into 100 — this metric exists to surface
   // gaps, so 404/406 (99.5%) has to read 99%, not a falsely-reassuring 100%.
   // 100% only when every home-day is covered; 0% only when none are. Between
@@ -927,6 +1041,11 @@ export function detectIssues({
   // their own tile) and split shifts (which are intentional, not problems).
   const issuesCount = issues.filter((i) => i.type !== 'uncovered' && i.type !== 'split_shift').length;
   const splitCount = issues.filter((i) => i.type === 'split_shift').length;
+  // Its own count, alongside Uncovered shifts, because it is its own kind of
+  // exposure: an uncovered day is a home with nobody in it, a double-booked day
+  // is a home that BELIEVES it is covered and is not. Folded into the general
+  // "Issues" total, 60 of them read as a number nobody acts on.
+  const doubleBookedCount = issues.filter((i) => i.type === 'double_booked').length;
 
   const scheduledIds = new Set(datesByStaff.keys());
   const availableStaff = activeStaff.filter((s) => !scheduledIds.has(s.id));
@@ -942,8 +1061,11 @@ export function detectIssues({
       totalHomeDays,
       uncoveredCount,
       issuesCount,
+      doubleBookedCount,
       splitCount,
       availableCount: availableStaff.length,
+      // Cancelled shifts on visible days that are NOT counted in anything above.
+      cancelledExcluded,
     },
   };
 }

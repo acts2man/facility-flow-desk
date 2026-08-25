@@ -17,6 +17,7 @@
 import { base44 } from '@/api/base44Client';
 import { classifyPeriod } from '@/lib/payPeriodClassify';
 import { todayLA } from '@/lib/dateLA';
+import { isCancelledShift } from '@/lib/shiftStatus';
 
 export const LA_TZ = 'America/Los_Angeles';
 
@@ -247,6 +248,52 @@ export function anchorWall(workDate, hhmm, startHHMM) {
   return laWallToISO(date, hhmm);
 }
 
+// ── home labels ─────────────────────────────────────────────────────────────
+// Every conversation in the business names a home by its NUMBER — "home 2",
+// "home 12", "home 19" — so a label that carries only the name makes the reader
+// translate. These helpers put the number back in front of it:
+//
+//     #12 Golden Heritage Senior Care III
+//
+// The name stays facility.display_name, never facility.name: `name` already
+// carries its own "#NN " prefix in the database, so labelling off it would
+// double the number. The number is facility.home_number.
+//
+// Bed-lease and room-and-board facilities carry no home_number at all. They
+// label as the bare name and sort after every numbered home — never as "#null".
+
+// The home number as a trimmed string, or null when the facility has none.
+export function homeNumberOf(row) {
+  const raw = row?.homeNumber;
+  if (raw == null) return null;
+  const s = String(raw).trim();
+  return s === '' ? null : s;
+}
+
+// "#12 Golden Heritage Senior Care III", or the bare name for an unnumbered home.
+export function homeLabel(row) {
+  const name = row?.homeName || '(home)';
+  const n = homeNumberOf(row);
+  return n == null ? name : `#${n} ${name}`;
+}
+
+// Order two rows / options by home. home_number is TEXT in Postgres, so a plain
+// string sort puts #10 ahead of #2 — the whole reason this exists. Cast for the
+// comparison, keep unnumbered homes last, then break ties A–Z by name.
+export function compareHome(a, b) {
+  const ka = homeSortKey(a), kb = homeSortKey(b);
+  if (ka !== kb) return ka - kb;
+  return String(a?.homeName || '').localeCompare(String(b?.homeName || ''));
+}
+function homeSortKey(row) {
+  const raw = homeNumberOf(row);
+  // Guard the null BEFORE the cast: Number(null) is 0, not NaN, which would sort
+  // every unnumbered home ahead of #2 instead of after #31.
+  if (raw == null) return Number.POSITIVE_INFINITY;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : Number.POSITIVE_INFINITY;
+}
+
 // ── cancelled shifts ────────────────────────────────────────────────────────
 // schedule_assignment.status records whether a shift is still real. A shift the
 // office CLOSED is not outstanding work: no timesheet is owed, nobody is late,
@@ -271,17 +318,15 @@ export function anchorWall(workDate, hhmm, startHHMM) {
 //
 // READ ONLY. Nothing here writes status, and nothing here changes how a shift
 // comes to be cancelled.
-const CANCELLED_SHIFT_STATUSES = new Set(['cancelled', 'canceled']);
-
-// True when a schedule_assignment row is cancelled. Accepts the row or the bare
-// status string; null/undefined (e.g. a loader that never fetched the shift) is
-// NOT cancelled — unknown must never be asserted as closed.
-export function isCancelledShift(shiftOrStatus) {
-  if (!shiftOrStatus) return false;
-  const raw = typeof shiftOrStatus === 'string' ? shiftOrStatus : shiftOrStatus.status;
-  if (typeof raw !== 'string') return false;
-  return CANCELLED_SHIFT_STATUSES.has(raw.trim().toLowerCase());
-}
+// The predicate itself now lives in @/lib/shiftStatus so /scheduling reads the
+// SAME rule from the SAME place (a pure module both a data layer and the pure
+// detection layer can import). Re-exported here unchanged so every existing
+// caller and test of `isCancelledShift` from this module keeps working —
+// behaviour on /timesheets is untouched.
+// (Imported as well as re-exported: a bare `export ... from` does not bind the
+// name locally, and isPhantomOutstanding below calls it.)
+export { CANCELLED_SHIFT_STATUSES } from './shiftStatus';
+export { isCancelledShift };
 
 // The one predicate every outstanding-work count filters on.
 //
@@ -297,6 +342,146 @@ export function isCancelledShift(shiftOrStatus) {
 // without a timecard, so a cancelled shift with no card never carried a flag.)
 export function isPhantomOutstanding(row) {
   return !!row && !!row.cancelled && !row.tc;
+}
+
+// ── Has the shift actually HAPPENED yet? ────────────────────────────────────
+//
+// The bug this answers: /timesheets called a shift "Missing" the moment it had
+// no timecard, whether or not the shift had happened. Two days into the
+// Aug 22 – Sep 4 period the Missing tile read 488 of 504 expected and the office
+// read that as 488 timesheets to chase. 393 of them were days nobody had worked
+// yet, and 39 more were shifts still running.
+//
+// It is the SAME class of bug as the phantom cancelled shifts (PR #656) and the
+// phantom "215 no-call no-shows" before it: a screen INFERRING a state from the
+// absence of data instead of reading the state that is recorded. The recorded
+// facts here are schedule_assignment.shift_start / shift_end — timestamptz, i.e.
+// absolute instants — so the test is an instant comparison and needs no timezone
+// arithmetic, and does none.
+//
+// service_date is NOT the test and must never become it. The standard live-in
+// shift runs 07:00 to 06:59 the NEXT day, so a service_date of Aug 24 does not
+// end until Aug 25 at 06:59; and a caregiver cannot sign until the shift ends.
+// Reading service_date would re-create this bug one day narrower.
+//
+//   past_due     ended, and no timesheet — the only rows that can be chased
+//   in_progress  started, not ended — nothing is owed yet, she cannot sign
+//   not_due      has not started — links go out ~15h ahead, so "Not sent" here
+//                is correct rather than a failure
+//   no_shift     there is no shift at all. This list is timecard-first, so it
+//                holds rows for days that were worked and paid without ever
+//                being scheduled, and "due" is a question about a shift that
+//                does not exist. Without this state such a row falls through the
+//                fallback below — no start, no end, a work date in the past — and
+//                reads PAST DUE: a paid timecard on the chase list. It is a
+//                terminal state, never chaseable, and never counted as owed.
+export const DUE_PAST = 'past_due';
+export const DUE_IN_PROGRESS = 'in_progress';
+export const DUE_NOT_YET = 'not_due';
+export const DUE_NO_SHIFT = 'no_shift';
+
+// `label` is what the office reads on the screen, in the CSV and in a
+// screenshot; `short` is the lower-case form for a running sentence.
+export const DUE_STATE_META = {
+  [DUE_PAST]: { key: DUE_PAST, label: 'Past due', tone: 'danger', short: 'past due' },
+  [DUE_IN_PROGRESS]: { key: DUE_IN_PROGRESS, label: 'In progress', tone: 'info', short: 'in progress' },
+  [DUE_NOT_YET]: { key: DUE_NOT_YET, label: 'Not due yet', tone: 'muted', short: 'not due yet' },
+  [DUE_NO_SHIFT]: { key: DUE_NO_SHIFT, label: 'Not scheduled', tone: 'muted', short: 'not scheduled' },
+};
+export function dueStateMeta(key) {
+  return DUE_STATE_META[key] || DUE_STATE_META[DUE_NOT_YET];
+}
+
+// 'YYYY-MM-DD' for an instant, in Pacific. Derived from the passed `now` rather
+// than the wall clock so the fallback below is testable and DST-correct.
+function laDateOfInstant(ms) {
+  return new Date(ms).toLocaleDateString('en-CA', { timeZone: LA_TZ });
+}
+
+// The one predicate. `row` is a loadPeriod-shaped row: scheduledStart /
+// scheduledEnd carry shift_start / shift_end verbatim.
+//
+// Never guesses "past due" from a start alone — that would put a shift that is
+// still running back on the chase list, which is the phone call this fix exists
+// to stop. When shift_end is unreadable (zero rows in production; shift_start and
+// shift_end are both NOT NULL) it falls back to the work date, the only other
+// recorded fact, and says so.
+export function shiftDueState(row, now = Date.now()) {
+  // No shift behind the row at all — nothing to be due for. Checked FIRST,
+  // before any date fallback, because the fallback would read a past work date
+  // and call an already-paid timecard "past due".
+  if (row?.noShift) return DUE_NO_SHIFT;
+  // Accept an epoch ms or a Date, so a caller holding either can pass it straight in.
+  const t = typeof now === 'number' ? now : new Date(now).getTime();
+  const end = toDate(row?.scheduledEnd);
+  const start = toDate(row?.scheduledStart);
+
+  if (end) {
+    if (end.getTime() <= t) return DUE_PAST;
+    // Not ended. Whether it is underway is a question about the START.
+    if (start) return start.getTime() <= t ? DUE_IN_PROGRESS : DUE_NOT_YET;
+    // End on file, start missing: the work date is the only thing left to read.
+    const wd = row?.workDate || null;
+    return wd && wd <= laDateOfInstant(t) ? DUE_IN_PROGRESS : DUE_NOT_YET;
+  }
+
+  // No end on file at all. A work date strictly in the past has ended (the
+  // longest shift the schedule holds is the live-in, which ends 06:59 the next
+  // morning); today's is treated as still running, never as chaseable.
+  const wd = row?.workDate || null;
+  if (!wd) return DUE_NOT_YET;   // nothing recorded — never assert a chase
+  const today = laDateOfInstant(t);
+  if (wd < today) return DUE_PAST;
+  return wd === today ? DUE_IN_PROGRESS : DUE_NOT_YET;
+}
+
+// "Ends Aug 25, 6:59 AM" / "Starts Aug 30, 7:00 AM" — the moment the state is
+// about, so "In progress" is a fact a reader can check rather than a claim.
+export function dueStateDetail(row, now = Date.now()) {
+  const state = shiftDueState(row, now);
+  if (state === DUE_IN_PROGRESS && row?.scheduledEnd) return `Ends ${fmtDayTime(row.scheduledEnd)}`;
+  if (state === DUE_NOT_YET && row?.scheduledStart) return `Starts ${fmtDayTime(row.scheduledStart)}`;
+  if (state === DUE_PAST && row?.scheduledEnd) return `Ended ${fmtDayTime(row.scheduledEnd)}`;
+  return '';
+}
+
+// The chase list, in one place. A row is chaseable only when the shift ENDED,
+// it is not cancelled, and no timecard exists. The tile, the tab, the tab count
+// and the CSV all read this, so they cannot drift apart again.
+export function isChaseable(row, now = Date.now()) {
+  return !!row && !row.tc && !row.cancelled && shiftDueState(row, now) === DUE_PAST;
+}
+
+// Split the OWED rows (expected, not cancelled-phantom, no timecard) three ways.
+// Returns counts that always sum to the owed total, so a tile that drops from
+// 488 to 56 can say where the other 432 went instead of just being smaller.
+//
+// A row with no shift behind it is never owed: it exists BECAUSE a timecard
+// exists, so the `r.tc` guard already excludes it. The explicit DUE_NO_SHIFT
+// skip below is belt and braces — it keeps a hypothetical shiftless, cardless
+// row out of `owed` rather than silently padding "not due yet".
+export function countDueStates(rows, now = Date.now()) {
+  const out = { pastDue: 0, inProgress: 0, notDueYet: 0, owed: 0 };
+  (rows || []).forEach(r => {
+    if (!r || r.tc || isPhantomOutstanding(r)) return;
+    if (shiftDueState(r, now) === DUE_NO_SHIFT) return;
+    out.owed += 1;
+    const s = shiftDueState(r, now);
+    if (s === DUE_PAST) out.pastDue += 1;
+    else if (s === DUE_IN_PROGRESS) out.inProgress += 1;
+    else out.notDueYet += 1;
+  });
+  return out;
+}
+
+// The ONE label the status badge, the drawer and the CSV all read, so the
+// screen, a screenshot and a spreadsheet can never tell three different stories
+// about the same row. Returns { key, label } — `key` also drives the badge tone.
+export function rowState(row, now = Date.now()) {
+  if (isPhantomOutstanding(row)) return { key: 'cancelled', label: 'Cancelled — no timesheet owed' };
+  if (row?.tc) return { key: row.statusKey, label: row.statusLabel };
+  const meta = dueStateMeta(shiftDueState(row, now));
+  return { key: meta.key, label: meta.label };
 }
 
 // ── status + attention ──────────────────────────────────────────────────────
@@ -798,6 +983,9 @@ export async function loadPeriod(periodStart, periodEnd) {
       caregiverName: staffId ? (staffById[staffId]?.name || '(unknown)') : '(unassigned)',
       caregiverEmail: staffId ? (staffById[staffId]?.email || null) : null,
       homeName: fac.display_name || '(home)',
+      // The office names homes by number. Carried on the row so the label,
+      // the grouping and the numeric sort all read the same fact — see homeLabel.
+      homeNumber: fac.home_number ?? null,
       llcName,
       llcId: fac.llc_id || null,
       docNoun: docNounById[fac.llc_id] || null,
@@ -856,25 +1044,33 @@ export async function loadPeriod(periodStart, periodEnd) {
 
   // Outstanding-work counts exclude the phantom — a cancelled shift with no
   // timecard, which is not work anyone owes. Everything else is untouched, so
-  // the arithmetic still closes exactly: expected = submitted + missing.
+  // the arithmetic still closes exactly: expected = submitted + owed.
   //
   // `cancelledPhantom` is surfaced so the screen can SAY why the tiles moved.
   // A count that silently drops by eight reads as data loss; a count that drops
   // by eight and says "8 cancelled shifts are not counted here" reads as an
   // answer.
   //
-  // The arithmetic still closes exactly — expected = submitted + missing — but
-  // note what "expected" now counts: every day accounted for, which INCLUDES a
+  // `owed` REPLACES the old `missing`. It is deliberately not split into past
+  // due / in progress / not due yet here: that split moves with the clock (a
+  // shift becomes past due at 06:59 tomorrow with no refetch), so it is derived
+  // on the screen from a ticking `now` via countDueStates. Keeping it out of the
+  // cached payload is what stops the tiles and the tabs disagreeing about a
+  // shift that ended while the page sat open.
+  //
+  // The arithmetic still closes exactly — expected = submitted + owed — but note
+  // what "expected" now counts: every day accounted for, which INCLUDES a
   // timecard for a day nobody scheduled. That is the honest number. A worked day
   // that no shift predicted is still a day someone has to pay for, and leaving it
-  // out of the total is precisely how it stayed invisible.
+  // out of the total is precisely how it stayed invisible. Those rows never reach
+  // `owed`: they carry a timecard, so nothing about them is outstanding.
   const outstanding = rows.filter(r => !isPhantomOutstanding(r));
   const submitted = outstanding.filter(r => r.tc).length;
   const needsAttention = outstanding.filter(r => r.attention).length;
   const summary = {
     expected: outstanding.length,
     submitted,
-    missing: outstanding.length - submitted,
+    owed: outstanding.length - submitted,
     needsAttention,
     cancelled: rows.filter(r => r.cancelled).length,
     cancelledPhantom: rows.filter(r => isPhantomOutstanding(r)).length,
@@ -950,6 +1146,7 @@ export async function loadStaffTimecards(staffId, limit = 100) {
       caregiverName,
       caregiverEmail: (staffRow?.contact_email || '').trim() || null,
       homeName: fac.display_name || '(home)',
+      homeNumber: fac.home_number ?? null,  // see homeLabel — the office names homes by number
       llcName,
       llcId: fac.llc_id || null,
       docNoun: docNounById[fac.llc_id] || null,
@@ -1157,6 +1354,7 @@ export async function loadPendingApprovals({ facilityIds = null, statuses = PEND
       caregiverName: tc.staff_id ? (staffById[tc.staff_id]?.name || '(unknown)') : '(unassigned)',
       caregiverEmail: tc.staff_id ? (staffById[tc.staff_id]?.email || null) : null,
       homeName: fac.display_name || '(home)',
+      homeNumber: fac.home_number ?? null,  // see homeLabel — the office names homes by number
       llcName: llcNameById[fac.llc_id] || null,
       llcId: fac.llc_id || null,
       docNoun: docNounById[fac.llc_id] || null,
@@ -1476,12 +1674,16 @@ function csvCell(v) {
 // "did she get it?" question can be answered off a spreadsheet. The token and
 // the /t/{token} portal URL are NEVER exported — that token is the caregiver's
 // entire authentication, and a spreadsheet travels further than a screen does.
-export function rowsToCsv(rows) {
+//
+// `now` is passed in by the screen so the export is stamped with the SAME
+// instant the tiles and the tabs were counted at — a CSV pulled at 06:58 and a
+// screen read at 07:00 must not disagree about which shifts had ended.
+export function rowsToCsv(rows, { now = Date.now() } = {}) {
   const header = [
-    'Caregiver', 'Home', 'LLC', 'Date',
+    'Caregiver', 'Home #', 'Home', 'LLC', 'Date',
     'Scheduled start', 'Scheduled end', 'Schedule', 'Actual start', 'Actual end',
     'Break 1 out', 'Break 1 in', 'Break 2 out', 'Break 2 in', 'Break 3 out', 'Break 3 in',
-    'Status', 'Shift cancelled', 'Cancellation note',
+    'Status', 'Due state', 'Shift cancelled', 'Cancellation note',
     'Link', 'Link sent', 'Link opened', 'Link expires', 'Reminders sent', 'Link reissued',
     'Sent from', 'Called (as caregiver sees it)',
     'Signature name', 'Signed at', 'Source', 'Pay days', 'Double shift', 'Double shift reason',
@@ -1489,18 +1691,26 @@ export function rowsToCsv(rows) {
   const lines = [header.map(csvCell).join(',')];
   rows.forEach(r => {
     const tc = r.tc || {};
-    // Cancelled shifts stay IN the export — the office needs to find them — but a
-    // cancelled shift with no timecard must never export as "Not submitted".
-    // Anyone tallying that column off the spreadsheet has to land on the same
-    // Missing figure the screen shows, or the CSV re-creates the exact phantom
-    // the screen just stopped reporting.
-    const statusLabel = isPhantomOutstanding(r) ? 'Cancelled — no timesheet owed' : r.statusLabel;
+    // Status is EXACTLY what the screen's badge says, via the shared rowState:
+    // a cancelled shift with no timecard exports "Cancelled — no timesheet owed"
+    // and a shift that has not happened yet exports "Not due yet", never
+    // "Not submitted". Anyone tallying this column off the spreadsheet has to
+    // land on the same Past due figure the screen shows, or the CSV re-creates
+    // the exact phantom the screen just stopped reporting.
+    const statusLabel = rowState(r, now).label;
+    // The due state on its OWN column, filled for every non-cancelled row
+    // whether or not a timesheet exists, so the office can sort, filter and
+    // pivot on "which of these had actually happened" without re-deriving it.
+    const dueLabel = r.cancelled ? '' : dueStateMeta(shiftDueState(r, now)).label;
     // Fall back to deriving from r.link so a row shaped by any loader exports
     // consistently; a row with no link data at all exports blank Link cells
     // rather than a false "Not sent".
     const ls = r.linkState !== undefined ? r.linkState : linkState(r.link);
     lines.push([
-      r.caregiverName, r.homeName, r.llcName || '', fmtDate(r.workDate),
+      // Home carries the number the way the screen shows it ("#12 Golden
+      // Heritage Senior Care III"); Home # repeats it bare so a spreadsheet
+      // can sort and filter on it numerically.
+      r.caregiverName, homeNumberOf(r) || '', homeLabel(r), r.llcName || '', fmtDate(r.workDate),
       fmtTime(r.scheduledStart), fmtTime(r.scheduledEnd),
       // Whether the schedule accounts for this row at all. Blank on an ordinary
       // row; anyone tallying the spreadsheet has to be able to see the days that
@@ -1509,6 +1719,7 @@ export function rowsToCsv(rows) {
       fmtTime(tc.clock_in), fmtTime(tc.clock_out),
       fmtTime(tc.break1_out), fmtTime(tc.break1_in), fmtTime(tc.break2_out), fmtTime(tc.break2_in), fmtTime(tc.break3_out), fmtTime(tc.break3_in),
       statusLabel,
+      dueLabel,
       r.cancelled ? 'YES' : '',
       r.cancelledNote || '',
       ls ? ls.label : '',

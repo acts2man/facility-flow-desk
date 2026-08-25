@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -6,12 +6,18 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import { CASHED_BY_OPTIONS, cashDispositionLabel, deriveCashedByChoice } from "@/lib/cashNotDeposited";
+import { resolveResidentLlc } from "@/lib/residentLlcChain";
+import { formatFacilityDisplayName } from "@/lib/facilityNames";
 import { format } from "date-fns";
-import { Loader2, X, FileText, Lock } from "lucide-react";
+import { Loader2, X, FileText, Lock, Wallet } from "lucide-react";
 import AttachImageButtons from "./AttachImageButtons";
+import PaymentAllocationEditor from "@/components/billing/PaymentAllocationEditor";
 
 // Does this URL point at something the browser can render as a thumbnail? PDFs
 // and unknown extensions fall back to a file icon. Query strings (Supabase
@@ -67,6 +73,23 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
   const [receiptIsImage, setReceiptIsImage] = useState(false);
   const [uploading, setUploading] = useState(false);
 
+  // "Cash — not deposited" (ADD, deposit only). Same three columns, same options
+  // and same owner-draw/1099 disposition as the accounting_payment flag — see
+  // src/lib/cashNotDeposited.js and PostPaymentSplitDialog.
+  const [cashNotDeposited, setCashNotDeposited] = useState(false);
+  const [cashedByChoice, setCashedByChoice] = useState(""); // "mark" | "javier" | "other"
+  const [cashedByOther, setCashedByOther] = useState("");
+
+  // The recipient SPLIT (payment_allocation rows), which is a different question
+  // from custody. On ADD it is a read-only preview — the pni_transaction row does
+  // not exist yet, so there is nothing for the trigger to have run against. On
+  // EDIT of an already-flagged row it is the real thing and is editable; saving a
+  // hand-edited split writes source='manual' rows, which is what makes
+  // apply_cash_allocation_pni() stop recomputing this deposit. Identical to how
+  // Post Payment / Edit Payment treat a cash-not-deposited payment.
+  const [alloc, setAlloc] = useState({ rows: [], dirty: false, valid: true, manual: false });
+  const handleAllocChange = useCallback((next) => setAlloc(next), []);
+
   useEffect(() => {
     if (!open) return;
     if (editEntry) {
@@ -83,6 +106,13 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
       setReceiptName("");
       setReceiptIsImage(IMAGE_EXT.test(editEntry.receipt_url || ""));
       setUploading(false);
+      // Edit never WRITES the cash columns (see the edit payload below); the
+      // state is prefilled only so the read-only banner can show what is stored.
+      setCashNotDeposited(!!editEntry.cash_not_deposited);
+      const derived = deriveCashedByChoice(editEntry);
+      setCashedByChoice(derived.choice);
+      setCashedByOther(derived.other);
+      setAlloc({ rows: [], dirty: false, valid: true, manual: false });
     } else {
       // ADD: clean slate.
       setTxnType(mode);
@@ -97,8 +127,25 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
       setReceiptName("");
       setReceiptIsImage(false);
       setUploading(false);
+      setCashNotDeposited(false);
+      setCashedByChoice("");
+      setCashedByOther("");
+      setAlloc({ rows: [], dirty: false, valid: true, manual: false });
     }
   }, [open, mode, editEntry]);
+
+  // Custody vs disposition, resolved exactly as the payment dialog does.
+  const cashedByOpt = CASHED_BY_OPTIONS.find(o => o.value === cashedByChoice) || null;
+  const cashDisposition = cashNotDeposited ? (cashedByOpt?.disposition || null) : null;
+  const cashTakenBy = cashNotDeposited
+    ? (cashedByChoice === "other" ? (cashedByOther.trim() || null) : (cashedByOpt?.name || null))
+    : null;
+  // Valid when off, or when a cashed-by is chosen (and "Other" carries a name).
+  const cashSelectionValid =
+    !cashNotDeposited ||
+    (!!cashedByChoice &&
+      (cashedByChoice !== "other" || cashedByOther.trim().length > 0) &&
+      !!cashTakenBy);
 
   // One image/PDF per PNI row (deposit check image or purchase receipt), so only
   // the first file of a pick is used. Upload target and the column the URL lands
@@ -154,6 +201,11 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
       if (!date) throw new Error("Please enter a date");
 
       if (isEdit) {
+        // A hand-edited split must still reconstruct the deposit, exactly as
+        // Edit Payment requires of a payment's split.
+        if (editEntry.cash_not_deposited && alloc.dirty && !alloc.valid) {
+          throw new Error("The allocation must total the deposit amount, with each recipient listed once.");
+        }
         // EDIT: update only the correctable fields. resident_id, receipt,
         // reconciliation (bank_transaction_id / check_group_id) and write-off
         // columns are intentionally left untouched.
@@ -175,20 +227,82 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
           payload.reference_number = referenceNumber || null;
         }
         await base44.entities.PniTransaction.update(editEntry.id, payload);
+
+        // Allocation persistence, byte for byte the policy EditPaymentDialog
+        // uses. The DATABASE owns the automatic split (the pni_transaction
+        // trigger calls apply_cash_allocation_pni and writes source='auto'
+        // rows); we write only when the user hand-edited it, and then we replace
+        // the whole set with source='manual' rows — which is exactly what makes
+        // apply_cash_allocation_pni() stop recomputing this deposit.
+        if (editEntry.cash_not_deposited && alloc.dirty) {
+          const existing = await base44.entities.PaymentAllocation
+            .filter({ pni_transaction_id: editEntry.id }, "created_at", 200) || [];
+          for (const row of existing) {
+            await base44.entities.PaymentAllocation.delete(row.id);
+          }
+          const clean = (alloc.rows || [])
+            .filter(r => (r.recipient_name || "").trim())
+            .map(r => ({
+              pni_transaction_id: editEntry.id,
+              recipient_name: r.recipient_name.trim(),
+              recipient_staff_id: r.recipient_staff_id || null,
+              amount: Number(r.amount) || 0,
+              pct: r.pct == null || r.pct === "" ? null : Number(r.pct),
+              payout_type: r.payout_type,
+              payout_class: r.payout_class,
+              source: "manual",
+              rule_id: r.rule_id || null,
+            }));
+          if (clean.length) await base44.entities.PaymentAllocation.bulkCreate(clean);
+        }
         return;
       }
 
-      // ADD (unchanged create logic).
+      // ADD (unchanged create logic, plus the cash-not-deposited stamp below).
       if (isPurchase && !receiptUrl) throw new Error("A receipt is required for a purchase");
+      // Only a DEPOSIT can be cash-not-deposited (a purchase is money out), and
+      // the picker must be complete — mirrors the payment dialog's gate.
+      const flagCash = !isPurchase && cashNotDeposited;
+      if (flagCash && !cashSelectionValid) throw new Error("Choose who took the cash");
+
+      // Cash — not deposited: stamp the notes exactly like the payment flow
+      // (applyDepositAcrossInvoices), and attribute the row to an LLC so it lands
+      // in the right bucket of the owner-draw / 1099 report. A PNI row has no
+      // invoice to take llc_id from, so it comes from the resident's
+      // Assignment → Bed → Room → Facility chain (CLAUDE.md §3). Unresolvable
+      // placement does NOT block the deposit — the row still posts to the PNI
+      // ledger and simply reports as unattributed.
+      let cashLlcId = null;
+      let finalNotes = notes || "";
+      if (flagCash) {
+        const resolved = await resolveResidentLlc(residentId);
+        cashLlcId = resolved.llcId || null;
+        let facName = "—";
+        if (resolved.facilityId) {
+          try {
+            const facs = await base44.entities.Facility.filter({ id: resolved.facilityId });
+            const raw = facs?.[0]?.name || "";
+            facName = formatFacilityDisplayName(raw) || raw || resolved.facilityId;
+          } catch {
+            facName = resolved.facilityId;
+          }
+        }
+        if (!/CASH NOT DEPOSITED/i.test(finalNotes)) {
+          const dispLabel = cashDisposition === "owner_draw" ? "owner draw" : "1099";
+          const stamp = `CASH NOT DEPOSITED — cashed by ${cashTakenBy || "unknown"} — ${dispLabel} — Home ${facName} — ${date}`;
+          finalNotes = finalNotes ? `${stamp} — ${finalNotes}` : stamp;
+        }
+      }
 
       await base44.entities.PniTransaction.create({
         resident_id: residentId,
-        llc_id: null,
+        // Unflagged rows keep the existing null-LLC behavior byte for byte.
+        llc_id: flagCash ? cashLlcId : null,
         txn_type: txnType,
         amount: parsed,
         transaction_date: date,
         description: description || undefined,
-        notes: notes || undefined,
+        notes: finalNotes || undefined,
         ...(isPurchase
           ? { receipt_url: receiptUrl }
           : {
@@ -197,11 +311,23 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
               // Optional check image for deposits — stored in the same field.
               receipt_url: receiptUrl || undefined,
             }),
+        // Cash-not-deposited flag + disposition. Only written when the flag is on,
+        // so an ordinary PNI deposit is byte-identical to before (the column
+        // defaults to false in the DB).
+        ...(flagCash ? {
+          cash_not_deposited: true,
+          cash_taken_by: cashTakenBy || undefined,
+          cash_disposition: cashDisposition || undefined,
+        } : {}),
         created_by_email: actualUser?.email ?? null,
       });
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["pni-transactions", residentId] });
+      // The split lives in payment_allocation, which the report and the payout
+      // summary read; refresh them the same way the payment dialogs do.
+      qc.invalidateQueries({ queryKey: ["payment-allocations"] });
+      qc.invalidateQueries({ queryKey: ["cash-not-deposited-allocations"] });
       toast({ title: isEdit ? "Transaction updated" : isPurchase ? "Purchase recorded" : "Deposit recorded" });
       onOpenChange(false);
       // Fire PNI statement auto-detection (owed increase / reimbursement reset)
@@ -218,13 +344,21 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
     !(parsedAmount > 0) ||
     !date ||
     // Receipt is required only when ADDING a purchase — edits leave the receipt as-is.
-    (!isEdit && isPurchase && !receiptUrl);
+    (!isEdit && isPurchase && !receiptUrl) ||
+    // Cash — not deposited needs a custodian before it can be recorded. ADD only:
+    // edit never writes the cash columns, so a legacy row with a blank custodian
+    // must still be editable.
+    (!isEdit && !cashSelectionValid) ||
+    // A hand-edited split that does not reconstruct the deposit can't be saved.
+    (isEdit && !!editEntry?.cash_not_deposited && alloc.dirty && !alloc.valid);
 
   const title = isEdit ? "Edit PNI Transaction" : isPurchase ? "Add PNI Purchase" : "Add PNI Deposit";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      {/* Widen when the allocation table is showing — it needs the columns.
+          Mirrors EditPaymentDialog. */}
+      <DialogContent className={(cashNotDeposited || editEntry?.cash_not_deposited) ? "max-w-2xl" : "max-w-md"}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
@@ -388,6 +522,122 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
               className="mt-1.5 h-20"
             />
           </div>
+
+          {/* Cash — not deposited (ADD, deposits only). Mirrors the payment
+              dialog's block verbatim: same checkbox, same helper text, same
+              CASHED_BY_OPTIONS dropdown, same "Other" name field, same
+              disposition line. A purchase is money OUT and can never be
+              cash-not-deposited, so the block is deposit-only. */}
+          {!isPurchase && !isEdit && (
+            <div className={`rounded-lg border p-3 ${cashNotDeposited ? "border-rose-300 bg-rose-50/50" : "border-slate-200 bg-slate-50/40"}`}>
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <Checkbox
+                  checked={cashNotDeposited}
+                  onCheckedChange={(v) => {
+                    setCashNotDeposited(!!v);
+                    if (!v) {
+                      setCashedByChoice("");
+                      setCashedByOther("");
+                    }
+                  }}
+                  className="mt-0.5"
+                />
+                <span className="text-sm">
+                  <span className="font-medium flex items-center gap-1.5">
+                    <Wallet className="w-3.5 h-3.5 text-rose-600" />
+                    Cash — not deposited
+                  </span>
+                  <span className="text-xs text-muted-foreground">
+                    The check was cashed and the cash kept — it still posts to this resident&apos;s PNI balance but never hits the bank, so it is excluded from deposit matching and tracked for owner-draw vs 1099.
+                  </span>
+                </span>
+              </label>
+
+              {cashNotDeposited && (
+                <div className="mt-3 space-y-2">
+                  <div>
+                    <Label className="text-xs">Cash taken by *</Label>
+                    <Select value={cashedByChoice} onValueChange={setCashedByChoice}>
+                      <SelectTrigger className="mt-1.5 h-8 text-sm">
+                        <SelectValue placeholder="Who took the cash…" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {CASHED_BY_OPTIONS.map(o => (
+                          <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-[11px] text-muted-foreground mt-1">
+                      Custody only — who physically took the cash. Who it is split to is the Allocation below.
+                    </p>
+                  </div>
+                  {cashedByChoice === "other" && (
+                    <div>
+                      <Label className="text-xs">Name *</Label>
+                      <Input
+                        value={cashedByOther}
+                        onChange={e => setCashedByOther(e.target.value)}
+                        placeholder="Who physically took the cash…"
+                        className="mt-1.5 h-8 text-sm"
+                      />
+                    </div>
+                  )}
+                  {cashDisposition && (
+                    <p className="text-[11px] text-muted-foreground">
+                      Disposition: <span className="font-medium">{cashDispositionLabel(cashDisposition)}</span>
+                      {" · "}Excluded from bank reconciliation; still posts to the resident&apos;s PNI ledger and statement.
+                    </p>
+                  )}
+                  {!cashSelectionValid && (
+                    <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-1.5">
+                      ✗ Choose who took the cash{cashedByChoice === "other" ? " and enter their name" : ""}.
+                    </p>
+                  )}
+
+                  {/* Allocation PREVIEW — the same component, the same
+                      previewAllocation() mirror of the SQL, and the same standing
+                      cash_allocation_rule set the payment flow previews against.
+                      Read-only here because the pni_transaction row does not
+                      exist yet: the split is written by the
+                      pni_transaction_cash_allocation_aiu trigger on insert, and
+                      is editable afterwards from Edit Transaction. */}
+                  <PaymentAllocationEditor amount={parsedAmount} paymentId={null} readOnly />
+                  <p className="text-[11px] text-muted-foreground">
+                    Written to the deposit when you record it — same split, same owner-draw / 1099 report as a cash-not-deposited payment.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* EDIT: read-only reminder that this row is flagged. The edit payload
+              never touches the cash columns, so there is nothing to change here —
+              but the operator must be able to see it. */}
+          {isEdit && editEntry?.cash_not_deposited && (
+            <div className="rounded-lg border border-rose-300 bg-rose-50/50 p-3">
+              <p className="text-sm font-medium flex items-center gap-1.5">
+                <Wallet className="w-3.5 h-3.5 text-rose-600" />
+                Cash — not deposited
+              </p>
+              <p className="text-[11px] text-muted-foreground mt-1">
+                Cashed by <span className="font-medium">{editEntry.cash_taken_by || "unknown"}</span>
+                {" · "}Disposition <span className="font-medium">{cashDispositionLabel(editEntry.cash_disposition)}</span>
+                {" · "}Excluded from bank reconciliation. These fields are not editable here.
+              </p>
+
+              {/* The SPLIT is editable, unlike the custody fields above — same
+                  as Edit Payment. Saving a changed split writes source='manual'
+                  rows, which switches off apply_cash_allocation_pni() for this
+                  deposit from then on. */}
+              <div className="mt-3">
+                <PaymentAllocationEditor
+                  amount={parsedAmount > 0 ? parsedAmount : Number(editEntry.amount || 0)}
+                  pniTransactionId={editEntry.id}
+                  onStateChange={handleAllocChange}
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         <DialogFooter>

@@ -186,7 +186,7 @@ function BreakBadge({ brkWins, manual, manualReason, manualAt }) {
   );
 }
 
-function SlotChip({ row, cellRows, staffById, chipEntries, dayCount, highlighted, draggable, noTimesheet, onUnavailableDay, overriderNames, onChipClick, onChipRemove, onDragStartRow }) {
+function SlotChip({ row, cellRows, staffById, chipEntries, dayCount, highlighted, draggable, cancelled, noTimesheet, onUnavailableDay, overriderNames, onChipClick, onChipRemove, onDragStartRow }) {
   const confirmed = !!row.confirmed_at;
   const staff = row.staff_id ? staffById[row.staff_id] : null;
   // DO NOT REHIRE — an EXISTING shift for a flagged staff member is never
@@ -197,7 +197,10 @@ function SlotChip({ row, cellRows, staffById, chipEntries, dayCount, highlighted
   // BUILD 7 — a linked caregiver whose directory record is inactive reads red
   // with an explicit "inactive" tag, on the chip as well as in the drag list.
   const inactive = !!(staff && staff.status && staff.status !== "active");
-  const canRemove = !!onChipRemove && draggable;
+  // A CANCELLED shift offers no actions. It is not work: it cannot be dragged
+  // to another cell, removed, or sent a timesheet link. It stays on the board
+  // because its NOTE is the answer to "where did that shift go" — read only.
+  const canRemove = !!onChipRemove && draggable && !cancelled;
   const sev = topSeverity(chipEntries);
   const overworked = typeof dayCount === "number" && dayCount >= 12;
   // Non-standard hours (late start / early end). The ACTUAL times ride on the
@@ -209,19 +212,27 @@ function SlotChip({ row, cellRows, staffById, chipEntries, dayCount, highlighted
   // than as an uncovered home (red). Somebody scanning the week has to see that
   // Aug 1 was covered by two people at different times — hence real times on
   // BOTH chips, not a badge.
-  const hrs = evaluateShiftHours(row, siblingCoverage(row, cellRows || []));
+  // Non-standard hours is a DETECTOR output; a cancelled shift is excluded from
+  // the detector, so its chip must not carry the badge either — the board and
+  // the tiles have to tell the same story.
+  const hrs = cancelled ? null : evaluateShiftHours(row, siblingCoverage(row, cellRows || []));
   // Auto-staggered break windows for this caregiver (coverage at a glance).
   const brkWins = breakWindows(row);
   // The single severity dot's own tooltip names the specific problem(s).
   const dotTitle = (chipEntries || []).map((e) => e.message).join("\n");
-  const chipTitleText = doNotRehire
+  const baseTitle = doNotRehire
     ? `NEEDS ATTENTION — DO NOT REHIRE. This shift must be removed manually.\n${chipTitle(row, staffById, chipEntries, dayCount)}`
     : chipTitle(row, staffById, chipEntries, dayCount);
+  // The cancellation leads the tooltip, and the note comes with it: that note
+  // records who cancelled the shift and why.
+  const chipTitleText = cancelled
+    ? `CANCELLED — this shift is closed. It is not counted in any issue, coverage figure or total.${row.note ? `\n${row.note}` : ""}\n${baseTitle}`
+    : baseTitle;
   return (
     <div
       title={chipTitleText}
-      draggable={draggable}
-      onDragStart={draggable ? (e) => onDragStartRow(e, row) : undefined}
+      draggable={draggable && !cancelled}
+      onDragStart={draggable && !cancelled ? (e) => onDragStartRow(e, row) : undefined}
       onClick={onChipClick ? (e) => { e.stopPropagation(); onChipClick(row); } : undefined}
       // BUILD 3 — chips carry NO caregiver identity colour. They return to the
       // neutral default (white/muted); the confirmed state is the only body tint,
@@ -230,8 +241,11 @@ function SlotChip({ row, cellRows, staffById, chipEntries, dayCount, highlighted
       // DO NOT REHIRE is a HARDER red still (it must be cleaned up by hand).
       className={[
         "group/chip flex items-center gap-1 rounded border px-1.5 py-1 text-[11px] leading-tight",
-        draggable ? "cursor-grab active:cursor-grabbing" : onChipClick ? "cursor-pointer" : "",
+        draggable && !cancelled ? "cursor-grab active:cursor-grabbing" : onChipClick ? "cursor-pointer" : "",
         highlighted ? "ring-2 ring-primary ring-offset-1" : "",
+        // A cancelled shift reads as struck-through and greyed BEFORE any other
+        // treatment — it is not a caregiver problem to solve, it is a closed row.
+        cancelled ? "border-dashed border-slate-300 bg-muted/40 text-muted-foreground line-through decoration-slate-400 dark:border-slate-600" :
         doNotRehire
           ? "border-2 border-red-600 bg-red-100 text-red-900 ring-1 ring-red-600 dark:border-red-500 dark:bg-red-500/20 dark:text-red-200"
           : inactive
@@ -250,6 +264,15 @@ function SlotChip({ row, cellRows, staffById, chipEntries, dayCount, highlighted
         />
       )}
       <span className="truncate">{staffLabel(row, staffById)}</span>
+      {cancelled && (
+        <span
+          title="Cancelled — this shift is closed and is not counted in any issue, coverage figure or total."
+          aria-label="Cancelled shift"
+          className="shrink-0 rounded bg-slate-500 px-1 py-0.5 text-[9px] font-bold uppercase leading-none text-white no-underline dark:bg-slate-600"
+        >
+          Cancelled
+        </span>
+      )}
       {row.is_trainee && (
         // Trainee marker — a solid amber/orange pill, deliberately distinct from
         // the severity status dot (small round) and the "14d" tenure badge (plain
@@ -320,7 +343,7 @@ function SlotChip({ row, cellRows, staffById, chipEntries, dayCount, highlighted
         {chipEntries && chipEntries.some((e) => e.type === "split_shift") && (
           <Split className="h-3 w-3 text-purple-600" />
         )}
-        {noTimesheet && (
+        {noTimesheet && !cancelled && (
           <span
             title="No link issued — this caregiver can’t submit their hours for this shift"
             aria-label="No link issued"
@@ -451,6 +474,9 @@ export default function ScheduleGrid({
   dayCountByStaff,
   copiedCellKey,
   conflictCellKeys,
+  // Assignment ids whose schedule_assignment.status is cancelled. READ ONLY —
+  // the grid renders the recorded status and never writes one.
+  cancelledIds,
   noTimesheetIds,
   unavailStaffDates,
   // user_profile id → display name, for the OVERRIDE badge's audit line. Absent
@@ -525,7 +551,13 @@ export default function ScheduleGrid({
                 const rows = cellIndex[k] || [];
                 const orphans = (orphanIndex ? orphanIndex.get(k) : null) || [];
                 const entries = entriesFor(k);
-                const uncovered = rows.length === 0 && entries && entries.some((e) => e.type === "uncovered");
+                // UNCOVERED is now whatever detection says, NOT "the cell looks
+                // empty". A cell holding nothing but cancelled shifts has rows on
+                // screen and no live caregiver, and it MUST say uncovered — a
+                // silent 100% on an uncovered home is worse than the bug this
+                // fixes. So the marker renders alongside the chips, not only in
+                // place of them.
+                const uncovered = !!(entries && entries.some((e) => e.type === "uncovered"));
                 // BUILD 3 — a split shift is the ONE thing that tints a whole
                 // tile, and it is purple. No other tile carries a fill colour.
                 const isSplit = entries && entries.some((e) => e.type === "split_shift");
@@ -564,6 +596,23 @@ export default function ScheduleGrid({
                     onDrop={canManage && onCellDrop ? (e) => handleDrop(e, home, d) : undefined}
                   >
                     <div className="flex flex-col gap-1">
+                      {/* A cell whose only shifts are cancelled still shows
+                          them, so the banner has to sit ABOVE the chips and say
+                          plainly that nobody live is on this home today. An
+                          orphan timecard counts as something to sit above: on a
+                          cell with no live shift it is the only thing rendered,
+                          and "uncovered" is exactly the point — somebody worked
+                          a home nobody was scheduled at. */}
+                      {uncovered && (rows.length > 0 || orphans.length > 0) && (
+                        <div
+                          title={rows.length > 0
+                            ? "No live caregiver scheduled — the shifts on this cell are cancelled."
+                            : "No caregiver was scheduled here — the timecard below is for a day nobody was put on this home."}
+                          className="rounded border border-dashed border-sky-400 bg-sky-50/50 px-1.5 py-1 text-center text-[11px] font-medium text-sky-700 dark:bg-sky-500/10 dark:text-sky-300"
+                        >
+                          uncovered — no live caregiver
+                        </div>
+                      )}
                       {rows.length === 0 && orphans.length === 0 ? (
                         <div
                           title={uncovered ? "No caregiver scheduled" : undefined}
@@ -584,23 +633,35 @@ export default function ScheduleGrid({
                           // pre-existing or via an override. Surfaced so the person
                           // building the schedule sees it in the cell.
                           const onUnavailableDay = unavailStaffDates && row.staff_id ? unavailStaffDates.has(`${row.staff_id}|${d.iso}`) : false;
+                          const isCancelled = cancelledIds ? cancelledIds.has(row.id) : false;
                           return (
-                            <SlotChip
-                              key={row.id}
-                              row={row}
-                              cellRows={rows}
-                              staffById={staffById}
-                              chipEntries={chipEntries}
-                              dayCount={dayCount}
-                              highlighted={highlighted}
-                              noTimesheet={noTimesheet}
-                              onUnavailableDay={onUnavailableDay}
-                              overriderNames={overriderNames}
-                              draggable={canManage && !row.locked}
-                              onChipClick={onChipClick}
-                              onChipRemove={canManage ? onChipRemove : undefined}
-                              onDragStartRow={onDragStartRow}
-                            />
+                            <React.Fragment key={row.id}>
+                              <SlotChip
+                                row={row}
+                                cellRows={rows}
+                                staffById={staffById}
+                                chipEntries={chipEntries}
+                                dayCount={dayCount}
+                                highlighted={highlighted}
+                                cancelled={isCancelled}
+                                noTimesheet={noTimesheet}
+                                onUnavailableDay={onUnavailableDay}
+                                overriderNames={overriderNames}
+                                draggable={canManage && !row.locked}
+                                onChipClick={onChipClick}
+                                onChipRemove={canManage ? onChipRemove : undefined}
+                                onDragStartRow={onDragStartRow}
+                              />
+                              {/* THE NOTE. A cancelled shift's note records who
+                                  cancelled it and why — that is the whole answer
+                                  to "where did that shift go", so it is shown on
+                                  the board, not buried in a tooltip. */}
+                              {isCancelled && row.note && (
+                                <div className="-mt-0.5 rounded bg-muted/60 px-1.5 py-1 text-[10px] leading-snug text-muted-foreground">
+                                  {row.note}
+                                </div>
+                              )}
+                            </React.Fragment>
                           );
                         })
                       )}

@@ -26,14 +26,24 @@
 // ConfirmationToken id; the server retrieves that token from Stripe, reads the
 // funding type off Stripe's response, and computes the fee itself — twice, once
 // for screen 2 and again at charge time. See supabase/functions/pay-portal.
+//
+// ── AUTOPAY OPT-IN (screen 1, below the payment method) ─────────────────────
+// A family paying an invoice can also save the method for automatic monthly
+// payments. It is strictly OPTIONAL and strictly SECONDARY: the flag rides
+// along on the `pay` call, and a failure to enroll never fails the payment — the
+// success screen reports the enrollment separately from the money. Nothing on
+// this page ever charges a saved method; the recurring charge is a later PR.
+//
+// The block only appears once a payment method has actually been entered
+// (PaymentElement reports complete), because there is nothing to save before
+// then and offering to save it reads as a second, confusing payment option.
 // ============================================================================
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadStripe } from '@stripe/stripe-js';
 import { Elements, PaymentElement, useElements, useStripe } from '@stripe/react-stripe-js';
-import { SUPABASE_FUNCTIONS_URL } from '@/lib/supabaseConfig';
-
-const PAY_PORTAL_URL = `${SUPABASE_FUNCTIONS_URL}/pay-portal`;
+import { callPortal, money } from '@/lib/payPortalClient';
+import AutopayOptIn, { EMPTY_AUTOPAY } from '@/components/hostedpay/AutopayOptIn';
 
 /** The token is the whole identity: /pay/<40 hex chars>. */
 function tokenFromPath() {
@@ -41,30 +51,21 @@ function tokenFromPath() {
   return match ? match[1] : null;
 }
 
-async function callPortal(action, payload) {
-  const res = await fetch(PAY_PORTAL_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action, ...payload }),
-  });
-  // pay-portal always answers JSON, success or failure, so the caller reads the
-  // body's ok flag rather than guessing from the status code.
-  const body = await res.json().catch(() => ({ ok: false, error: 'unreadable_response' }));
-  return body;
-}
-
-const money = (cents) =>
-  `$${(Number(cents || 0) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
 // ── Small presentational pieces (no UI kit — see the isolation note above) ───
 
-function Shell({ children }) {
+// The header names the BILLER, and the biller is the invoice's LLC — not one
+// fixed org. Each LLC bills under its own name and its own Stripe account, so a
+// hardcoded name here would tell a Legacy Lane family they were paying someone
+// else. biller_name comes from the quote; when there is no quote yet (loading,
+// or a dead link) we say something neutral rather than naming any entity.
+function Shell({ billerName, children }) {
+  const heading = String(billerName || '').trim() || 'Invoice payment';
   return (
     <div className="min-h-screen bg-slate-50 py-8 px-4">
       <div className="mx-auto w-full max-w-lg">
         <div className="rounded-2xl bg-white shadow-sm ring-1 ring-slate-200 overflow-hidden">
           <div className="bg-[#2D6C4D] px-6 py-5">
-            <h1 className="text-white text-lg font-semibold">Sacramento Senior Care</h1>
+            <h1 className="text-white text-lg font-semibold">{heading}</h1>
             <p className="text-white/80 text-sm">Secure invoice payment</p>
           </div>
           <div className="px-6 py-6">{children}</div>
@@ -135,6 +136,14 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
+  // { on, day, consentText } — see AutopayOptIn. consentText is the server's
+  // own wording, fetched by that component and handed back unmodified.
+  const [autopay, setAutopay] = useState(EMPTY_AUTOPAY);
+  // PaymentElement says when a method is actually filled in. The autopay block
+  // is hidden until then: nothing exists to save yet.
+  const [methodComplete, setMethodComplete] = useState(false);
+  const autopayOn = quote.autopay_available && autopay.on && Boolean(autopay.consentText);
+
   // Free-text amount, kept as a string so the field can be empty mid-typing.
   const [amountInput, setAmountInput] = useState(() => (quote.balance_cents / 100).toFixed(2));
   const [payingFull, setPayingFull] = useState(true);
@@ -163,7 +172,7 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
   }, [amountCents, quote.min_payment_cents, quote.balance_cents]);
 
   // ── Entry → review ────────────────────────────────────────────────────────
-  // elements.submit() validates and tokenises what the family typed;
+  // elements.submit() validates and tokenizes what the family typed;
   // createConfirmationToken then produces the id the SERVER uses to look up the
   // real funding type. Note we send no fee and no card details of any kind.
   const handleContinue = async (e) => {
@@ -210,6 +219,12 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
         token,
         confirmation_token_id: prepared.confirmation_token_id,
         amount_to_pay_cents: amountCents,
+        // Optional extras. The server validates all three and ignores the set
+        // entirely if any is missing or malformed — it never guesses a day and
+        // never enrols without wording behind the tick.
+        save_for_autopay: autopayOn,
+        charge_day_of_month: autopayOn ? autopay.day : undefined,
+        consent_text: autopayOn ? autopay.consentText : undefined,
       });
 
       if (!result.ok) {
@@ -234,7 +249,27 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
           return;
         }
         if (paymentIntent && ['succeeded', 'processing'].includes(paymentIntent.status)) {
-          onPaid({ ...result, ...prepared, status: paymentIntent.status, payment_intent_id: paymentIntent.id, requires_action: false });
+          // The enrollment could not be settled before the challenge, because
+          // whether the saved method is usable depended on how the challenge
+          // went. Ask the server now — it re-reads the intent from Stripe
+          // rather than taking this browser's word for the outcome.
+          let autopayResult = result.autopay ?? null;
+          if (result.autopay_pending) {
+            const finalized = await callPortal('autopay_finalize', {
+              token,
+              payment_intent_id: paymentIntent.id,
+              charge_day_of_month: autopay.day,
+            });
+            autopayResult = finalized?.ok ? finalized.autopay : null;
+          }
+          onPaid({
+            ...result,
+            ...prepared,
+            status: paymentIntent.status,
+            payment_intent_id: paymentIntent.id,
+            requires_action: false,
+            autopay: autopayResult,
+          });
           return;
         }
         setError('That payment did not complete. Please try again.');
@@ -290,6 +325,25 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
             : ''}
         </p>
 
+        {/* Restated on the confirm screen, because the tick happened a screen
+            ago and this is the last point at which it can be undone. */}
+        {autopayOn ? (
+          <div className="rounded-lg bg-emerald-50 ring-1 ring-emerald-200 px-4 py-3 space-y-2">
+            <p className="text-xs text-emerald-900">
+              <span className="font-semibold">Automatic monthly payments will be set up.</span>{' '}
+              {autopay.consentText}
+            </p>
+            <button
+              type="button"
+              onClick={() => setAutopay({ ...autopay, on: false })}
+              disabled={busy}
+              className="text-xs font-medium text-emerald-900 underline disabled:opacity-60"
+            >
+              Don't set up automatic payments
+            </button>
+          </div>
+        ) : null}
+
         {error ? <Notice>{error}</Notice> : null}
 
         <button
@@ -302,7 +356,14 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
         </button>
         <button
           type="button"
-          onClick={() => { setStep('entry'); setPrepared(null); setError(null); }}
+          onClick={() => {
+            setStep('entry');
+            setPrepared(null);
+            setError(null);
+            // The PaymentElement remounts empty, so the "a method has been
+            // entered" flag that reveals the autopay block has to go with it.
+            setMethodComplete(false);
+          }}
           disabled={busy}
           className="w-full rounded-lg bg-white px-4 py-2.5 text-slate-700 font-medium ring-1 ring-slate-300 disabled:opacity-60"
         >
@@ -356,8 +417,24 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
 
       <div>
         <span className="block text-sm font-medium text-slate-700 mb-2">Payment method</span>
-        <PaymentElement options={{ layout: 'tabs' }} />
+        <PaymentElement
+          options={{ layout: 'tabs' }}
+          onChange={(e) => setMethodComplete(Boolean(e?.complete))}
+        />
       </div>
+
+      {/* Autopay, offered only once there is a method to save and only when the
+          invoice names a resident to attach it to. */}
+      {quote.autopay_available && methodComplete ? (
+        <AutopayOptIn
+          token={token}
+          minDay={quote.autopay_min_day}
+          maxDay={quote.autopay_max_day}
+          value={autopay}
+          onChange={setAutopay}
+          hint="If you pay by bank account, your bank may need to be verified once before automatic payments start."
+        />
+      ) : null}
 
       {/* Disclosure BEFORE payment, naming the card brands — required reading,
           not fine print tucked behind a link. */}
@@ -379,6 +456,42 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
       </p>
     </form>
   );
+}
+
+// ── Autopay outcome (success screen) ─────────────────────────────────────────
+// Three honest states, and no fourth silent one:
+//   enrolled + active  — it is set up; say which day and which method.
+//   enrolled + paused  — the authorization is recorded but nothing will be
+//                        charged yet (a bank account still verifying). The
+//                        message says what is outstanding.
+//   not enrolled       — only shown when the payer ASKED for autopay and it did
+//                        not happen, with the reason. A payer who never asked
+//                        sees nothing at all.
+function AutopayOutcome({ autopay }) {
+  if (!autopay) return null;
+
+  if (autopay.enrolled && autopay.status === 'active') {
+    return (
+      <div className="rounded-lg bg-emerald-50 ring-1 ring-emerald-200 px-4 py-3 text-sm text-emerald-900">
+        <p className="font-semibold">Automatic payments are set up.</p>
+        <p className="text-xs mt-1">
+          We'll charge {autopay.method_label} on day {autopay.charge_day_of_month} of each month for that
+          month's balance. Contact the facility any time to cancel.
+        </p>
+      </div>
+    );
+  }
+
+  if (autopay.enrolled) {
+    return (
+      <Notice tone="info" title="Automatic payments — one more step">
+        {autopay.message || 'We saved your payment method. Automatic payments will start once it is verified.'}
+      </Notice>
+    );
+  }
+
+  if (!autopay.message) return null;
+  return <Notice tone="info" title="Automatic payments were not set up">{autopay.message}</Notice>;
 }
 
 // ── Step 3: success ──────────────────────────────────────────────────────────
@@ -449,6 +562,12 @@ function SuccessPanel({ token, quote, receipt }) {
       </div>
 
       {receipt.settlement_note ? <Notice tone="info">{receipt.settlement_note}</Notice> : null}
+
+      {/* The enrollment is reported SEPARATELY from the money, and never as an
+          error banner: the payment succeeded either way, and conflating the two
+          would tell a family whose card cleared that something went wrong. */}
+      <AutopayOutcome autopay={receipt.autopay} />
+
       {error ? <Notice>{error}</Notice> : null}
 
       <button
@@ -514,11 +633,11 @@ export default function PayPage() {
   if (!quote) return <Shell><Spinner label="Loading your invoice…" /></Shell>;
 
   if (receipt) {
-    return <Shell><SuccessPanel token={token} quote={quote} receipt={receipt} /></Shell>;
+    return <Shell billerName={quote.biller_name}><SuccessPanel token={token} quote={quote} receipt={receipt} /></Shell>;
   }
 
   return (
-    <Shell>
+    <Shell billerName={quote.biller_name}>
       <Elements
         stripe={stripePromiseRef.current}
         options={{

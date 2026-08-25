@@ -1,5 +1,5 @@
 import React from "react";
-import { Gauge, CalendarX, AlertTriangle, UserCheck } from "lucide-react";
+import { Gauge, CalendarX, AlertTriangle, UserCheck, Users } from "lucide-react";
 
 // Four at-a-glance tiles across the top of the board (restores the retired
 // scheduler's summary strip). Each tile is a button that sets the board filter
@@ -7,10 +7,19 @@ import { Gauge, CalendarX, AlertTriangle, UserCheck } from "lucide-react";
 // cells. The active tile is ringed so the current filter is always obvious.
 //
 // `filter` is the page's active board filter; `onPick(kind)` toggles it.
-//   coverage → clears the filter (whole-board overview)
-//   uncovered → only uncovered cells
-//   issues    → only cells with a non-coverage problem
-//   available → opens the Available-staff rail (those staff aren't on the board)
+//   coverage      → clears the filter (whole-board overview)
+//   uncovered     → only uncovered cells
+//   double_booked → only cells where one caregiver is at two homes at OVERLAPPING
+//                   times. It sits beside Uncovered because it is the same kind of
+//                   exposure seen from the other side: an uncovered day is a home
+//                   with nobody in it, a double-booked day is a home that believes
+//                   it is covered and is not. Folded into the general "Issues"
+//                   total it was invisible — 60 of them sat unremarked on
+//                   8/22–9/4 — so it gets its own count that reads without
+//                   running a query, and clicking it filters the board to them.
+//                   A legitimate split day (non-overlapping hours) is never here.
+//   issues        → only cells with a non-coverage problem
+//   available     → opens the Available-staff rail (those staff aren't on the board)
 function Tile({ icon: Icon, label, value, sub, tone, active, onClick }) {
   const tones = {
     ok: "text-emerald-600",
@@ -61,6 +70,15 @@ export default function SummaryTiles({ summary, filter, onPick }) {
         tone="blue"
         active={filter === "uncovered"}
         onClick={() => onPick("uncovered")}
+      />
+      <Tile
+        icon={Users}
+        label="Double-booked"
+        value={s.doubleBookedCount ?? 0}
+        sub="One caregiver, two homes, same hours"
+        tone="red"
+        active={filter === "double_booked"}
+        onClick={() => onPick("double_booked")}
       />
       <Tile
         icon={AlertTriangle}

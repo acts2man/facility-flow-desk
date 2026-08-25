@@ -22,6 +22,7 @@ import SplitShiftDialog from "@/components/scheduling/SplitShiftDialog";
 import PartialDayHandoverDialog from "@/components/scheduling/PartialDayHandoverDialog";
 import SameDayTimesheetPrompt from "@/components/scheduling/SameDayTimesheetPrompt";
 import UnavailabilityBlockDialog from "@/components/scheduling/UnavailabilityBlockDialog";
+import DoubleBookedWarningDialog from "@/components/scheduling/DoubleBookedWarningDialog";
 import RemoveShiftConfirmDialog from "@/components/scheduling/RemoveShiftConfirmDialog";
 import {
   fetchAcknowledgedUnavailability,
@@ -35,7 +36,8 @@ import {
 } from "@/lib/unavailabilityOverride";
 import { exportCSV } from "@/lib/reportExporters";
 import { computeDoublePayWarnings } from "@/lib/schedulingValidation";
-import { detectIssues, indexOrphanTimecards, ISSUE_TYPES } from "@/lib/schedulingIssues";
+import { conflictingRowsFor, formatShiftWindow } from "@/lib/doubleBooking";
+import { detectIssues, indexOrphanTimecards, ISSUE_TYPES, shiftIsWork, isCancelledShift } from "@/lib/schedulingIssues";
 import { isInsideLinkWindow } from "@/lib/timesheetLinkSend";
 import { MAX_SLOTS } from "@/lib/schedulingConstants";
 import {
@@ -51,6 +53,8 @@ import {
   getPeriodTimecards,
   timecardKeySet,
   getUserDisplayNames,
+  plannedShiftWindow,
+  plannedMoveWindow,
 } from "@/lib/schedulingData";
 
 // The board is scoped to the selected pay period (period_start → period_end, 14
@@ -259,6 +263,29 @@ export default function Scheduling() {
       : a));
   }, [assignmentsQ.data, splitMetaQ.data]);
 
+  // ── Cancelled shifts (schedule_assignment.status) ──────────────────────────
+  // The board READS the recorded status; it never infers one and never writes
+  // one. A cancelled shift is not work: it is excluded from every issue
+  // detector, every review count and Coverage % — but it still RENDERS in its
+  // cell, with its note, because that note records who cancelled it and why.
+  // `liveAssignments` is the roster of real work; `assignments` stays whole for
+  // display. shiftIsWork keeps the one exception: a cancelled shift that carries
+  // a timecard is real work that still has to be reviewed and paid.
+  // (`timecardKeys` is the Set derived from the loaded cards above — the query
+  // now returns the card ROWS, because the board also has to RENDER the cards
+  // that no schedule row accounts for.)
+  const liveAssignments = useMemo(
+    () => assignments.filter((a) => shiftIsWork(a, timecardKeys)),
+    [assignments, timecardKeys],
+  );
+  // Assignment ids the board must render as CANCELLED (the chip treatment and
+  // the note). Includes a cancelled-with-timecard row: it is still cancelled and
+  // must say so — it simply also still counts everywhere a timecard matters.
+  const cancelledIds = useMemo(
+    () => new Set(assignments.filter((a) => isCancelledShift(a)).map((a) => a.id)),
+    [assignments],
+  );
+
   // Who overrode an approved notice, for the OVERRIDE badge's tooltip. Keyed off
   // the ids actually present in the window, so a board with no overrides makes
   // no query at all. Enhancement-only — the badge renders either way.
@@ -303,6 +330,12 @@ export default function Scheduling() {
   // the typed reason, or null when the user backs out.
   const [overrideRequest, setOverrideRequest] = useState(null);
   const overrideResolverRef = useRef(null);
+  // Double-booking warning request, on the same promise-bridge pattern. A
+  // SEPARATE bridge from the unavailability one on purpose: they are different
+  // questions, they can both apply to one write, and each must be answered on its
+  // own terms rather than one silently standing in for the other.
+  const [doubleBookRequest, setDoubleBookRequest] = useState(null);
+  const doubleBookResolverRef = useRef(null);
   const openOverrideDialog = (request) => new Promise((resolve) => {
     overrideResolverRef.current = resolve;
     setOverrideRequest(request);
@@ -332,6 +365,71 @@ export default function Scheduling() {
     requestOverride: requestOverrideFor(staffId, staffName, serviceDateISO),
     onDenied: toastNoPermission,
   });
+
+  // ── Double-booking warning, at the POINT OF CREATION ────────────────────────
+  // Catching double-bookings only when the schedule is copied forward would let
+  // every hand-made one through — and hand-made is how the 60 already on the
+  // board came to exist; the copy only reproduced them. So the same rule runs
+  // the moment a caregiver is dropped onto a cell, pasted into one, moved, or
+  // picked in the shift drawer.
+  //
+  // It WARNS; it does not block. The database owns hard refusals (that is the
+  // unavailability trigger's job); this is a judgement the office is allowed to
+  // make, and the harm being prevented is it happening silently.
+  const askDoubleBooking = (request) => new Promise((resolve) => {
+    doubleBookResolverRef.current = resolve;
+    setDoubleBookRequest(request);
+  });
+  const resolveDoubleBooking = (value) => {
+    const r = doubleBookResolverRef.current;
+    doubleBookResolverRef.current = null;
+    setDoubleBookRequest(null);
+    if (r) r(value);
+  };
+
+  /**
+   * True when this shift may be written. Opens the warning ONLY when the
+   * caregiver already holds an OVERLAPPING shift at a different home that day —
+   * a non-overlapping second home is a split day (a mid-day handover) and passes
+   * silently, exactly as it should.
+   *
+   * `shift_start`/`shift_end` must be the instants that will actually be STORED,
+   * which is why they come from plannedShiftWindow / plannedMoveWindow rather
+   * than being re-derived here: a check that guesses different times from the
+   * write it guards is worse than no check.
+   */
+  const confirmNotDoubleBooked = async ({ staffId, staffName, serviceDate, facilityId, shift_start, shift_end, excludeId }) => {
+    // Unlinked spreadsheet names carry no identity we can follow across homes,
+    // so there is nothing to compare them against. Never a false warning.
+    if (!staffId || !serviceDate || !facilityId) return true;
+    // LIVE shifts only. A CANCELLED shift is one nobody will work, so it can
+    // never be the other half of a double-booking — warning against one would
+    // stop a scheduler placing a caregiver on a day that is genuinely free.
+    const dayRows = liveAssignments.filter(
+      (a) => a.staff_id === staffId && a.service_date === serviceDate,
+    );
+    const clashes = conflictingRowsFor(
+      { facility_id: facilityId, shift_start, shift_end },
+      dayRows,
+      excludeId,
+    );
+    if (!clashes.length) return true;
+    const homeName = (id) => {
+      const f = facById[id];
+      return f ? `H${f.home_number} ${f.name}` : "another home";
+    };
+    const ok = await askDoubleBooking({
+      name: staffName || staffById[staffId]?.name || "This caregiver",
+      serviceDate,
+      homeName: homeName(facilityId),
+      timeLabel: formatShiftWindow(shift_start, shift_end),
+      clashes: clashes.map((c) => ({
+        homeName: homeName(c.facility_id),
+        timeLabel: formatShiftWindow(c.shift_start, c.shift_end),
+      })),
+    });
+    return !!ok;
+  };
 
   const { staffById = {}, homes = [], facById = {}, llcOptions = [] } = bootstrapQ.data || {};
   // The LLC's own name for the caregiver document. Before the bootstrap resolves
@@ -366,32 +464,34 @@ export default function Scheduling() {
   }, [assignments]);
 
   // Manual break overrides in view (review filter): cell keys that carry ≥1
-  // pinned break, and the total count for the toolbar badge.
+  // pinned break, and the total count for the toolbar badge. Live rows only —
+  // a pinned break on a cancelled shift is nothing to review.
   const manualBreak = useMemo(() => {
     const keys = new Set();
     let count = 0;
-    assignments.forEach((row) => {
+    liveAssignments.forEach((row) => {
       if (!row.breaks_manual) return;
       count += 1;
       keys.add(`${row.facility_id}|${row.service_date}`);
     });
     return { keys, count };
-  }, [assignments]);
+  }, [liveAssignments]);
 
   // Trainee-flagged shifts in the visible window: the cell keys carrying ≥1
   // trainee row (for the "Trainee" board filter) and the total count for the
   // filter chip. is_trainee is a visual/operational marker only — it never
   // touches pay, rates, or coverage math.
+  // Live rows only: a cancelled trainee shift is nobody shadowing anybody.
   const trainee = useMemo(() => {
     const keys = new Set();
     let count = 0;
-    assignments.forEach((row) => {
+    liveAssignments.forEach((row) => {
       if (!row.is_trainee) return;
       count += 1;
       keys.add(`${row.facility_id}|${row.service_date}`);
     });
     return { keys, count };
-  }, [assignments]);
+  }, [liveAssignments]);
 
   // ── Issue detection (BUILD 1) — the single source of truth for problems ─────
   const detection = useMemo(
@@ -407,6 +507,9 @@ export default function Scheduling() {
         // NO LINK ISSUED is opt-in: only run it once the link map has actually
         // loaded, so a slow/failed read can never flag every shift on the board.
         timesheetLinks: tsLinksQ.data || null,
+        // detectIssues drops cancelled shifts itself (shiftIsWork), so the whole
+        // board — tiles, banner, "Issues only", Needs attention — reads one
+        // detection result and can never disagree about what counts.
         timecardKeys,
         // Opt-in exactly like the link map: null until the cards have actually
         // loaded, so a slow or failed read never invents (or silences) a flag.
@@ -417,12 +520,13 @@ export default function Scheduling() {
   const cellIssues = detection.cellIssues;
 
   // Timecards with NO schedule row for their caregiver at that home-day, indexed
-  // by cell so the grid can render them beside the assignments. Same helper the
-  // issue detector uses, so a chip on the board and the flag in the panel can
-  // never disagree about which cards are orphans.
+  // by cell so the grid can render them beside the assignments. Same helper AND
+  // the same row set the issue detector uses internally (liveAssignments ==
+  // shiftIsWork), so a chip on the board and the flag in the panel can never
+  // disagree about which cards are orphans.
   const orphanIndex = useMemo(
-    () => indexOrphanTimecards({ assignments, timecards: timecardsQ.data || [], days }).orphansByCell,
-    [assignments, timecardsQ.data, days],
+    () => indexOrphanTimecards({ assignments: liveAssignments, timecards: timecardsQ.data || [], days }).orphansByCell,
+    [liveAssignments, timecardsQ.data, days],
   );
   const availableSet = useMemo(() => new Set(detection.availableStaffIds), [detection.availableStaffIds]);
 
@@ -434,16 +538,18 @@ export default function Scheduling() {
   }, [detection.issues]);
 
   // Per-caregiver day count across the visible range (BUILD 4 — overwork).
+  // Live rows only — a cancelled shift is not a day worked, and this number is
+  // the overwork warning on every chip.
   const dayCountByStaff = useMemo(() => {
     const seen = {};
-    assignments.forEach((a) => {
+    liveAssignments.forEach((a) => {
       if (!a.staff_id) return;
       (seen[a.staff_id] || (seen[a.staff_id] = new Set())).add(a.service_date);
     });
     const out = {};
     Object.keys(seen).forEach((id) => { out[id] = seen[id].size; });
     return out;
-  }, [assignments]);
+  }, [liveAssignments]);
 
   // Which staff occupy each home (for the caregiver search filter). Orphan
   // timecards count: someone whose only trace at a home is a timecard is exactly
@@ -472,9 +578,10 @@ export default function Scheduling() {
 
   // Step 4 — same-LLC double-pay guard (finer than double-booking; feeds the
   // cell dialog's warning of same-staff/same-LLC/same-day).
+  // Live rows only: a cancelled shift is never paid, so it can never double-pay.
   const { byDate: warnByDate } = useMemo(
-    () => computeDoublePayWarnings(assignments, facById),
-    [assignments, facById],
+    () => computeDoublePayWarnings(liveAssignments, facById),
+    [liveAssignments, facById],
   );
 
   // Grid issue-filter predicate.
@@ -640,6 +747,14 @@ export default function Scheduling() {
           toast({ variant: "destructive", title: "Cell is full", description: `All ${MAX_SLOTS} slots are filled — free one first.` });
           return;
         }
+        // Warn BEFORE the write when this would put them at two homes at
+        // overlapping times. A split day (non-overlapping) passes silently.
+        const win = plannedShiftWindow({ service_date: day.iso });
+        const okToBook = await confirmNotDoubleBooked({
+          staffId: staff.id, staffName: staff.name, serviceDate: day.iso,
+          facilityId: home.id, ...win,
+        });
+        if (!okToBook) return; // the scheduler backed out — nothing written
         const r = await withOverride(staff.id, staff.name, day.iso, (override) => createAssignment({
           facility_id: home.id, service_date: day.iso, slot, staff_id: staff.id, source_name: staff.name, ...override,
         }));
@@ -658,6 +773,16 @@ export default function Scheduling() {
           return;
         }
         const moveName = row.staff_id ? (staffById[row.staff_id]?.name || row.source_name || "Caregiver") : null;
+        // The moved row keeps its own hours, shifted by the whole-day delta, so
+        // the check uses the instants moveAssignment will actually store. The row
+        // itself is excluded — moving a shift can't clash with where it just was.
+        const moveWin = plannedMoveWindow(row, day.iso);
+        const okToMove = await confirmNotDoubleBooked({
+          staffId: row.staff_id, staffName: moveName, serviceDate: day.iso,
+          facilityId: home.id, shift_start: moveWin.shift_start, shift_end: moveWin.shift_end,
+          excludeId: row.id,
+        });
+        if (!okToMove) return; // the scheduler backed out — nothing written
         const r = await withOverride(row.staff_id, moveName, day.iso, (override) => moveAssignment(row, {
           facility_id: home.id, service_date: day.iso, slot, ...override,
         }));
@@ -699,9 +824,18 @@ export default function Scheduling() {
     const h = facById[id];
     return h ? `H${h.home_number} ${h.name}` : id;
   };
+  // Assignment ids in the visible window that represent real work. Passed to the
+  // cell dialog so its sibling-coverage judgement matches detectIssues exactly.
+  const liveRowIds = useMemo(
+    () => new Set(liveAssignments.map((a) => a.id)),
+    [liveAssignments],
+  );
+
   const openSplitForRow = (row) => {
     if (!row?.staff_id) return;
-    const dayRows = assignments.filter((a) => a.staff_id === row.staff_id && a.service_date === row.service_date);
+    // LIVE rows only. A split links two shifts a caregiver actually works; a
+    // cancelled shift is closed and must never be offered as the other half.
+    const dayRows = liveAssignments.filter((a) => a.staff_id === row.staff_id && a.service_date === row.service_date);
     const staff = staffById[row.staff_id] || { id: row.staff_id, name: row.source_name || "Caregiver" };
     const dayObj = days.find((d) => d.iso === row.service_date);
     setSelectedCell(null); // close the cell dialog so the split dialog is unobstructed
@@ -722,7 +856,10 @@ export default function Scheduling() {
     const home = homes.find((h) => h.id === row.facility_id);
     const dayObj = days.find((d) => d.iso === row.service_date);
     if (!home || !dayObj) return;
-    const cellRows = cellIndex[`${row.facility_id}|${row.service_date}`] || [];
+    // LIVE rows only. A handover divides a day between caregivers who are
+    // actually on it; a cancelled shift covers nothing and hands over nothing.
+    const cellRows = (cellIndex[`${row.facility_id}|${row.service_date}`] || [])
+      .filter((a) => shiftIsWork(a, timecardKeys));
     setSelectedCell(null); // close the cell dialog so this one is unobstructed
     setHandoverCtx({ home, day: dayObj, rows: cellRows, initialRowId: row.id });
   };
@@ -757,12 +894,21 @@ export default function Scheduling() {
     let created = 0;
     let skipped = 0;
     let blocked = 0;
+    let declined = 0; // the scheduler backed out of a double-booking warning
     for (const src of clipboard.rows) {
       let slot = 0;
       for (let s = 1; s <= MAX_SLOTS; s++) if (!used.has(s)) { slot = s; break; }
       if (!slot) { skipped++; continue; }
       const name = src.staff_id ? (staffById[src.staff_id]?.name || src.source_name || "Caregiver") : null;
       try {
+        // Paste is a creation path like any other, so it asks the same question —
+        // per caregiver, because a single answer covering several people's
+        // different days is not a decision anybody should make in one keystroke.
+        const okToPaste = await confirmNotDoubleBooked({
+          staffId: src.staff_id, staffName: name, serviceDate: day.iso,
+          facilityId: home.id, ...plannedShiftWindow({ service_date: day.iso }),
+        });
+        if (!okToPaste) { declined++; continue; }
         const r = await withOverride(src.staff_id, name, day.iso, (override) => createAssignment({
           facility_id: home.id, service_date: day.iso, slot,
           staff_id: src.staff_id || null, source_name: src.source_name || null, ...override,
@@ -778,6 +924,7 @@ export default function Scheduling() {
     const tail = [
       skipped ? `${skipped} skipped` : null,
       blocked ? `${blocked} left off (approved time off)` : null,
+      declined ? `${declined} left off (would double-book)` : null,
     ].filter(Boolean).join(", ");
     toast({ title: `Pasted ${created} assignment${created === 1 ? "" : "s"}${tail ? `, ${tail}` : ""}` });
   };
@@ -877,10 +1024,19 @@ export default function Scheduling() {
   };
 
   // Step 7 — export the (filtered) grid for the visible range to CSV.
+  //
+  // Every row is exported, cancelled ones included — the export is a record of
+  // the board, and dropping a cancelled shift would lose exactly the note that
+  // explains where it went. What changes is that a cancelled row is now
+  // UNAMBIGUOUS in the sheet: a dedicated "Cancelled" column, and an explicit
+  // "Counted in issues" column so a row nobody should chase can never be read
+  // out of the sheet as outstanding work. The cancellation note rides in the
+  // existing Note column.
   const exportGridCsv = () => {
     if (!rangeStart) return;
     const headers = [
       "Home", "Home #", "LLC", "Date", "Slot", "Staff", "Source Name", "Status",
+      "Cancelled", "Counted in issues",
       "Confirmed", "Confirmed By", "Locked", "Note", "Lead Note",
       "Break1 Start", "Break1 End", "Break2 Start", "Break2 End",
     ];
@@ -889,9 +1045,11 @@ export default function Scheduling() {
       days.forEach((d) => {
         (cellIndex[`${h.id}|${d.iso}`] || []).forEach((r) => {
           const staff = r.staff_id ? staffById[r.staff_id] : null;
+          const counted = shiftIsWork(r, timecardKeys);
           rows.push([
             h.name, h.home_number, h.llc_label, d.iso, r.slot,
             staff ? staff.name : r.source_name || "", r.source_name || "", r.status || "",
+            isCancelledShift(r) ? "YES" : "", counted ? "Yes" : "No",
             r.confirmed_at ? "Yes" : "No", r.confirmed_by || "", r.locked ? "Yes" : "No",
             r.note || "", r.lead_note || "",
             r.break_1_start || "", r.break_1_end || "", r.break_2_start || "", r.break_2_end || "",
@@ -1027,8 +1185,10 @@ export default function Scheduling() {
             </Button>
             {caps.canManage && (
               <>
+                {/* Honest label: the dialog chooses the span (7 days or the whole
+                    pay period), so the button must not name one of them. */}
                 <Button variant="outline" size="sm" onClick={() => setCopyOpen(true)} disabled={!period}>
-                  <CopyPlus className="mr-2 h-4 w-4" /> Copy last week
+                  <CopyPlus className="mr-2 h-4 w-4" /> Copy forward
                 </Button>
                 <Button variant={showStaffRail ? "secondary" : "outline"} size="sm" onClick={() => setShowStaffRail((v) => !v)}>
                   <Users className="mr-2 h-4 w-4" /> Staff
@@ -1069,6 +1229,7 @@ export default function Scheduling() {
         {/* Colour-coded issue banner — problem counts as clickable pills. */}
         <IssueBanner
           counts={issueCountsByType}
+          cancelledExcluded={detection.summary.cancelledExcluded}
           activeType={boardFilter && ISSUE_TYPES[boardFilter] ? boardFilter : null}
           onFilterType={(t) => setBoardFilter((prev) => (prev === t ? null : t))}
           trainee={{
@@ -1112,6 +1273,7 @@ export default function Scheduling() {
               dayCountByStaff={dayCountByStaff}
               copiedCellKey={copiedCellKey}
               conflictCellKeys={conflictCells}
+              cancelledIds={cancelledIds}
               noTimesheetIds={noTimesheetIds}
               unavailStaffDates={unavailDayKeys}
               overriderNames={overriderNamesQ.data}
@@ -1155,6 +1317,10 @@ export default function Scheduling() {
         home={selectedCell?.home}
         day={selectedCell?.day}
         rows={selectedRows}
+        // Which of those rows count as real work, so the dialog judges coverage
+        // (handover / non-standard hours) against the LIVE roster only — the
+        // same set detectIssues uses, so the dialog and the board never disagree.
+        liveRowIds={liveRowIds}
         staffList={assignableStaff}
         staffById={staffById}
         caps={caps}
@@ -1163,6 +1329,7 @@ export default function Scheduling() {
         userId={user?.id}
         warnedStaffIds={selectedCell ? warnByDate[selectedCell.day.iso] : undefined}
         withUnavailabilityOverride={withOverride}
+        confirmNotDoubleBooked={confirmNotDoubleBooked}
         onChanged={refreshAssignments}
         onMarkSplit={openSplitForRow}
         onMarkHandover={openHandoverForRow}
@@ -1226,6 +1393,14 @@ export default function Scheduling() {
 
       {/* Approved-unavailability block → override. Opened only AFTER the database
           has refused a write, and only for users who may actually override. */}
+      {/* Warns at the point of creation — assigning somebody who already holds an
+          OVERLAPPING shift elsewhere that day. A split day never opens it. */}
+      <DoubleBookedWarningDialog
+        request={doubleBookRequest}
+        onConfirm={() => resolveDoubleBooking(true)}
+        onCancel={() => resolveDoubleBooking(false)}
+      />
+
       <UnavailabilityBlockDialog
         request={overrideRequest}
         onConfirm={(reason) => resolveOverride(reason)}

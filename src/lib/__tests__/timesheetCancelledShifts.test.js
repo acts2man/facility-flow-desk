@@ -104,11 +104,16 @@ describe('rowsToCsv — the export matches the on-screen counts', () => {
     out.push(cur);
     return out;
   };
-  const header = () => parseLine(rowsToCsv([]).split('\n')[0]);
+  // A fixed instant well after the fixture's 2026-07-28 work date. The export now
+  // labels a row by whether the shift has HAPPENED as well as by its timecard, so
+  // it is pinned here rather than left to read the wall clock on the day the
+  // suite happens to run.
+  const NOW = Date.parse('2026-08-24T17:46:00Z'); // 10:46 AM Pacific
+  const header = () => parseLine(rowsToCsv([], { now: NOW }).split('\n')[0]);
   const at = (r, name) => {
     const i = header().indexOf(name);
     expect(i, `column "${name}" is present in the export`).toBeGreaterThan(-1);
-    return parseLine(rowsToCsv([r]).split('\n')[1])[i];
+    return parseLine(rowsToCsv([r], { now: NOW }).split('\n')[1])[i];
   };
 
   it('exports a cancelled shift with no card as cancelled, never as "Not submitted"', () => {
@@ -123,9 +128,15 @@ describe('rowsToCsv — the export matches the on-screen counts', () => {
     expect(at(r, 'Cancellation note')).toBe(CANCEL_NOTE);
   });
 
-  it('leaves a genuinely missing shift reading "Not submitted"', () => {
-    const r = row();
-    expect(at(r, 'Status')).toBe('Not submitted');
+  // Was: 'leaves a genuinely missing shift reading "Not submitted"'. The shift is
+  // still genuinely outstanding and still on the chase list — what changed is
+  // that the export now says WHY it is outstanding, in the same words the screen
+  // uses. "Not submitted" was true of 488 rows in the Aug 22 – Sep 4 period and
+  // chaseable for 56 of them; "Past due" is true of exactly the chaseable ones.
+  it('exports a genuinely outstanding shift as "Past due", and not as cancelled', () => {
+    const r = row();  // work date 2026-07-28 — long ended by NOW
+    expect(at(r, 'Status')).toBe('Past due');
+    expect(at(r, 'Due state')).toBe('Past due');
     expect(at(r, 'Shift cancelled')).toBe('');
     expect(at(r, 'Cancellation note')).toBe('');
   });

@@ -14,6 +14,7 @@ import { syncCollectionBalanceFromInvoices } from "@/lib/syncCollectionBalanceFr
 import { applyDepositAcrossInvoices, markDepositReconciled } from "@/lib/applyDepositAcrossInvoices";
 import { formatFacilityDisplayName } from "@/lib/facilityNames";
 import { CASHED_BY_OPTIONS } from "@/lib/cashNotDeposited";
+import { resolveResidentLlc } from "@/lib/residentLlcChain";
 import PaymentAllocationEditor from "@/components/billing/PaymentAllocationEditor";
 import {
   computeSectionSplit,
@@ -60,47 +61,6 @@ const bankAccountLabel = (ba) => {
 };
 
 /**
- * Resolve a resident's LLC via the SOURCE-OF-TRUTH chain
- * Assignment → Bed → Room → Facility → llc_id (CLAUDE.md §3), falling back to the
- * denormalized assigned facility and finally the resident's own llc copy. Used to
- * enforce the single-LLC invariant across resident sections; the llc actually
- * STAMPED on each written row still comes from that row's invoice (via
- * applyDepositAcrossInvoices), never from this convenience lookup.
- */
-async function resolveResidentLlc(residentId, facilityMap = {}) {
-  if (!residentId) return { facilityId: null, llcId: null };
-  try {
-    const assignments = await base44.entities.Assignment.filter({ resident_id: residentId, status: "active" });
-    const bedId = assignments?.[0]?.bed_id;
-    if (bedId) {
-      const beds = await base44.entities.Bed.filter({ id: bedId });
-      const roomId = beds?.[0]?.room_id;
-      if (roomId) {
-        const rooms = await base44.entities.Room.filter({ id: roomId });
-        const facId = rooms?.[0]?.facility_id;
-        if (facId) {
-          const fromMap = facilityMap[facId]?.llc_id;
-          if (fromMap) return { facilityId: facId, llcId: fromMap };
-          const facs = await base44.entities.Facility.filter({ id: facId });
-          if (facs?.[0]?.llc_id) return { facilityId: facId, llcId: facs[0].llc_id };
-        }
-      }
-    }
-  } catch (e) {
-    console.warn("[PostPaymentSplitDialog] LLC resolve via assignment failed:", e?.message);
-  }
-  // Fallbacks — denormalized assigned facility, then the resident's llc copy.
-  try {
-    const res = await base44.entities.Resident.filter({ id: residentId }).then(r => r?.[0]);
-    const fac = res?.assigned_facility_id || null;
-    const llcFromFac = fac ? facilityMap[fac]?.llc_id : null;
-    return { facilityId: fac, llcId: llcFromFac || res?.llc_id || null };
-  } catch {
-    return { facilityId: null, llcId: null };
-  }
-}
-
-/**
  * PostPaymentSplitDialog — post ONE physical check across a resident's invoices.
  *
  * TWO layouts, chosen by how the dialog was opened:
@@ -110,11 +70,21 @@ async function resolveResidentLlc(residentId, facilityMap = {}) {
  *    the homes/LLCs they have lived in, and each invoice's payment auto-routes to
  *    the LLC (and that LLC's active bank account) that OWNS the invoice — there is
  *    no manual LLC/bank picking. Each LLC section = one deposit to one bank
- *    account, with its own optional Reference / Check Number. The header total is
- *    a read-only computed grand total (Σ allocations + Σ PNI). Multi-resident
+ *    account, with its own optional Reference / Check Number. Multi-resident
  *    checks are still supported (Add Resident); every invoice row is labelled with
  *    its resident, and each row is stamped with THAT invoice's own
  *    llc_id/facility_id/resident_id on save. Per-resident PNI carve-outs are kept.
+ *
+ *    CHECK AMOUNT + HELD REMAINDER (single resident only). The header carries the
+ *    PHYSICAL check amount. It is seeded to Σ allocations + Σ PNI and stays glued
+ *    to it until the operator types, so a check that allocates exactly behaves
+ *    byte-for-byte as it always has. When a SINGLE resident is on the check the
+ *    field is editable, and anything the operator enters ABOVE the allocations is
+ *    held as that resident's cash on account — one AccountingPayment with
+ *    invoice_id = null — exactly as the deposit-match path has always done.
+ *    The field is read-only (and the amount therefore exact) whenever a hold is
+ *    impossible: more than one resident on the check (a remainder has no single
+ *    owner), "Cash — not deposited", or any PNI carve.
  *
  * 2. DEPOSIT MATCH (bankTransaction != null). Unchanged: a single bank deposit
  *    lands in ONE account (one LLC), so the resident's subtotal must fully
@@ -146,7 +116,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     [prefillInvoices, prefillInvoice],
   );
 
-  // Step: "entry" | "overpayment_prompt" (overpayment prompt is deposit-match only)
+  // Step: "entry" | "overpayment_prompt". The prompt is reached from BOTH paths —
+  // deposit-match (remainder per resident section) and manual (single-resident
+  // check amount above the allocations) — and renders a different body for each.
   const [step, setStep] = useState("entry");
 
   // ── Check HEADER (once per physical check) ─────────────────────────────────
@@ -169,6 +141,12 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   const [cashNotDeposited, setCashNotDeposited] = useState(false);
   const [cashedByChoice, setCashedByChoice] = useState(""); // "mark" | "javier" | "other"
   const [cashedByOther, setCashedByOther] = useState("");
+  // Manual only: the PHYSICAL check amount. `manualCheckTouched` records whether
+  // the operator has typed in it — until they do, the field is auto-seeded from
+  // Σ allocations + Σ PNI and the math reads that sum directly, so an untouched
+  // dialog behaves exactly as it did before this field existed.
+  const [manualCheckInput, setManualCheckInput] = useState("");
+  const [manualCheckTouched, setManualCheckTouched] = useState(false);
 
   // ── Resident SECTIONS ──────────────────────────────────────────────────────
   // { residentId, resident, subtotal(str), allocations {invoiceId: str}, pniEnabled, pniAmount(str) }
@@ -211,6 +189,8 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     setCashNotDeposited(false);
     setCashedByChoice("");
     setCashedByOther("");
+    setManualCheckInput("");
+    setManualCheckTouched(false);
     setShowPaid(false);
     setPickerOpen(false);
     setPickerQuery("");
@@ -579,9 +559,72 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     return m;
   }, [facilityMap]);
 
+  // ── Manual: check amount vs allocations, and the held remainder ─────────────
+  // A remainder is held as ONE resident's cash on account, so it only exists on a
+  // SINGLE-resident check: with two residents on the paper there is no honest way
+  // to say whose the leftover is, and splitting it is a guess. It is also
+  // incompatible with "Cash — not deposited" (that cash never reaches a bank, so
+  // there is nothing to sit on account) and with a PNI carve (the carve is
+  // already the answer to "what is the extra for"). In every one of those cases
+  // the field is read-only and pinned to Σ allocations + Σ PNI, which is exactly
+  // the behaviour this dialog had before — there is no new way to get stuck.
+  const manualSingleResident = !isDepositMatch && sections.length === 1;
+  const manualHoldBlockedReason = isDepositMatch ? null
+    : !manualSingleResident ? "Multi-resident checks must allocate exactly — a remainder has no single owner to hold it for."
+    : cashNotDeposited ? "Cash — not deposited never reaches a bank, so nothing can be held on account."
+    : anyPniEnabled ? "A PNI carve already accounts for the extra, so no remainder can be held."
+    : null;
+  const manualHoldEligible = manualSingleResident && !manualHoldBlockedReason;
+
+  // The amount the math uses. Only an EDITED value on a hold-eligible check can
+  // diverge from the computed sum; everything else reads the sum itself (not the
+  // seeded string), so allocation edits are reflected with no one-render lag.
+  const manualCheckAmount = (manualHoldEligible && manualCheckTouched)
+    ? (parseFloat(manualCheckInput) || 0)
+    : manualGrandTotal;
+
+  // Same helper, same half-cent epsilon, as the deposit-match sections.
+  const manualSplit = computeSectionSplit({
+    subtotal: manualCheckAmount,
+    allocated: manualAllocatedTotal,
+    pniPortion: manualPniTotal,
+  });
+  const manualOverAllocated = !isDepositMatch && manualSplit.isOverAllocated;
+  const manualWillHold = manualHoldEligible && manualSplit.hasRemainder;
+  const manualRemainder = manualWillHold ? manualSplit.remainder : 0;
+
+  // PREVIEW ONLY — what the confirmation screen tells the operator the held cash
+  // will be attributed to. The authoritative derivation runs at post time in
+  // runManualPost (it can also consult the assignment chain, which needs a
+  // fetch); this reads the same first allocated invoice so the two agree, and
+  // says nothing rather than guessing when there is no allocation to read.
+  const manualHeldFacilityId = useMemo(() => {
+    if (!manualWillHold) return null;
+    for (const b of llcBuckets) {
+      for (const row of b.eligible) {
+        if (parseFloat(row.allocStr) > 0) return row.inv?.facility_id || null;
+      }
+    }
+    return sections[0]?.resident?.assigned_facility_id || null;
+  }, [manualWillHold, llcBuckets, sections]);
+
+  // Keep the visible field seeded while it is untouched, and snap it back the
+  // moment a hold stops being possible (e.g. the operator enables PNI after
+  // entering an over-amount) so the displayed number can never contradict what
+  // will actually be posted.
+  useEffect(() => {
+    if (!open || isDepositMatch) return;
+    if (manualCheckTouched && manualHoldEligible) return;
+    if (manualCheckTouched) setManualCheckTouched(false);
+    setManualCheckInput(manualGrandTotal > 0 ? manualGrandTotal.toFixed(2) : "");
+  }, [open, isDepositMatch, manualCheckTouched, manualHoldEligible, manualGrandTotal]);
+
   const manualCanSubmit =
     !isDepositMatch &&
-    manualGrandTotal > 0 &&
+    // The CHECK amount, not the allocation sum: a pure prepayment allocates
+    // nothing and is entirely held, and must still be postable.
+    manualCheckAmount > 0 &&
+    !manualOverAllocated &&
     !!method &&
     !!paymentDate &&
     sections.length > 0 &&
@@ -717,7 +760,10 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       return;
     }
     if (!manualCanSubmit) return;
-    submitMutation.mutate({ holdRemainders: false });
+    // Same two-step as deposit-match: money that is about to sit unapplied gets
+    // an explicit confirmation before it is written.
+    if (manualWillHold) setStep("overpayment_prompt");
+    else submitMutation.mutate({ holdRemainders: false });
   };
 
   const facilityLabel = (facilityId) => {
@@ -742,7 +788,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   //    invoice's OWN llc_id/facility_id/resident_id (via applyDepositAcrossInvoices),
   //    grouped per LLC so each deposit carries its own reference / check number,
   //    all sharing one check_group_id. Per-resident PNI carves share the group. ──
-  const runManualPost = async ({ user, attachmentUrls }) => {
+  const runManualPost = async ({ user, attachmentUrls, holdRemainders }) => {
     // One posting plan per LLC bucket.
     const bucketPlans = llcBuckets.map(b => {
       const lines = b.eligible
@@ -754,8 +800,15 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     // PNI carve rows — one per resident section that enabled a PNI deposit.
     const pniSections = sectionData.filter(d => d.pni > 0);
 
-    const totalPaymentRows = bucketPlans.reduce((n, p) => n + p.lines.length, 0);
+    // Re-checked here rather than trusted from the caller: the mutation argument
+    // says the operator confirmed, the eligibility says it is actually allowed.
+    const willHold = !!holdRemainders && manualWillHold && manualRemainder > 0.005;
+
+    const totalAllocationRows = bucketPlans.reduce((n, p) => n + p.lines.length, 0);
     const totalPniRows = pniSections.length;
+    // The held row is a payment row too, so it counts toward "does this check
+    // produce more than one linked row" — same as the deposit-match path.
+    const totalPaymentRows = totalAllocationRows + (willHold ? 1 : 0);
     const checkGroupId = needsCheckGroupId({ paymentRowCount: totalPaymentRows, pniRowCount: totalPniRows })
       ? genCheckGroupId()
       : null;
@@ -876,6 +929,81 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
           }
         }
       }
+
+      // ── HELD REMAINDER — cash on account (single resident) ──────────────────
+      // Mirrors the deposit-match willHold block: ONE AccountingPayment with
+      // invoice_id = null, which ApplyPaymentDialog later draws from.
+      //
+      // llc_id AND facility_id MUST both land on it, and this is not cosmetic:
+      //   • ApplyPaymentDialog decides which invoices this cash may pay from the
+      //     SET of llc_ids on the held rows — and reads an EMPTY set as "no
+      //     restriction", so a null llc_id silently offers the money cross-LLC.
+      //   • StatementsTab attributes a payment to a facility via
+      //     payment.facility_id, falling back to its invoice — and a held row has
+      //     no invoice, so a null facility_id drops the cash out of every
+      //     facility-scoped statement and report.
+      // So they are taken as a PAIR from the allocated invoice, fall back to the
+      // resident's assignment chain only when nothing was allocated (a pure
+      // prepayment), and if neither yields both we refuse to post rather than
+      // write a half-attributed row — the throw lands in cleanup() below and the
+      // whole check is rolled back.
+      if (willHold) {
+        const heldSec = sections[0];
+        const heldResidentId = heldSec?.residentId;
+        const firstInvoice = bucketPlans[0]?.lines?.[0]?.invoice || null;
+
+        let heldLlcId = firstInvoice?.llc_id || null;
+        let heldFacilityId = firstInvoice?.facility_id || null;
+        if (!heldLlcId || !heldFacilityId) {
+          const resolved = await resolveResidentLlc(heldResidentId, facilityMap);
+          if (!heldLlcId) heldLlcId = resolved.llcId || null;
+          if (!heldFacilityId && resolved.facilityId) {
+            // Only accept a fallback facility that belongs to the SAME llc as the
+            // row, so the pair can never straddle two entities.
+            const facLlc = facilityMap[resolved.facilityId]?.llc_id || null;
+            if (!heldLlcId || !facLlc || facLlc === heldLlcId) heldFacilityId = resolved.facilityId;
+          }
+        }
+        if (!heldLlcId || !heldFacilityId) {
+          throw new Error(
+            `Can't hold $${manualRemainder.toFixed(2)} as cash on account for ${residentName(heldSec?.resident)} — no ${!heldLlcId ? "LLC" : "facility"} could be resolved from the allocated invoice or their active assignment. Allocate one of their invoices, or fix their placement, then post again.`
+          );
+        }
+
+        // Same reference the LLC's own deposit carries, so bank reconciliation
+        // still exact-sum matches that account's total.
+        const heldRef = (sectionRefs[heldLlcId] || "").trim() || referenceNumber;
+
+        const heldPayment = await base44.entities.AccountingPayment.create({
+          invoice_id: null,
+          status: "completed",
+          resident_id: heldResidentId,
+          check_group_id: checkGroupId || undefined,
+          amount: Math.abs(manualRemainder),
+          payment_date: paymentDate,
+          method,
+          reference_number: heldRef || undefined,
+          notes: `Unapplied payment (cash on account)${heldRef ? ` — Ref ${heldRef}` : ""}${
+            totalAllocationRows ? `. Remainder after applying $${manualAllocatedTotal.toFixed(2)} to invoice(s).` : "."
+          }${notes ? ` ${notes}` : ""}`,
+          posted_by_email: user?.email,
+          attachment_urls: attachmentUrls.length > 0 ? attachmentUrls : undefined,
+          customer_id: firstInvoice?.customer_id,
+          payer_alias_id: payerAliasId || firstInvoice?.payer_alias_id,
+          llc_id: heldLlcId,
+          facility_id: heldFacilityId,
+        });
+        createdPayments.push({ id: heldPayment.id, invoice: null });
+
+        await logBillingAudit({
+          resident_id: heldResidentId,
+          entity_type: "Payment",
+          entity_id: heldPayment.id,
+          action: "payment_unapplied",
+          notes: `Unapplied payment of $${Math.abs(manualRemainder).toFixed(2)} held as cash on account${heldRef ? ` (Ref: ${heldRef})` : ""}. Facility: ${facilityMap[heldFacilityId]?.name || heldFacilityId}. Check amount $${manualCheckAmount.toFixed(2)} less $${manualAllocatedTotal.toFixed(2)} allocated${checkGroupId ? ` (group ${checkGroupId})` : ""}.`,
+          performed_by: displayActor(user),
+        });
+      }
     } catch (postErr) {
       await cleanup();
       throw postErr;
@@ -894,13 +1022,14 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     }
 
     return {
-      holdRemainders: false,
+      holdRemainders: willHold,
       residentCount: distinctResidentIds.length,
       appliedTotal: manualAllocatedTotal,
-      heldTotal: 0,
+      heldTotal: willHold ? manualRemainder : 0,
       pniTotal: manualPniTotal,
       closedCount,
-      allocCount: totalPaymentRows,
+      // Invoice allocations only — the held row is reported by heldTotal.
+      allocCount: totalAllocationRows,
       llcCount: bucketPlans.length,
     };
   };
@@ -912,7 +1041,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
 
       // ── MANUAL path (multi-LLC, per-invoice routing) ──────────────────────────
       if (!isDepositMatch) {
-        return await runManualPost({ user, attachmentUrls });
+        return await runManualPost({ user, attachmentUrls, holdRemainders });
       }
 
       // ── DEPOSIT-MATCH path (unchanged: single-LLC, full-amount reconcile) ─────
@@ -1227,8 +1356,53 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
           </DialogTitle>
         </DialogHeader>
 
-        {/* ── HOLD-REMAINDER CONFIRMATION (deposit-match only) ─────────────────── */}
-        {step === "overpayment_prompt" && (
+        {/* ── HOLD-REMAINDER CONFIRMATION — MANUAL (single resident) ──────────── */}
+        {step === "overpayment_prompt" && !isDepositMatch && (
+          <div className="space-y-4 py-2">
+            <div className="flex items-start gap-3 p-4 bg-amber-50 border border-amber-200 rounded-lg">
+              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <p className="font-semibold text-amber-800">Unallocated amount will be held as cash on account</p>
+                <p className="text-sm text-amber-700 mt-1">
+                  Check amount: <strong>${manualCheckAmount.toFixed(2)}</strong> · Allocated: <strong>${manualAllocatedTotal.toFixed(2)}</strong> · To hold: <strong>${manualRemainder.toFixed(2)}</strong>
+                </p>
+              </div>
+            </div>
+
+            <div className="text-sm border rounded px-3 py-2 bg-slate-50">
+              <div className="flex items-center justify-between">
+                <span className="font-medium">{residentName(sections[0]?.resident)}</span>
+                <span className="font-semibold text-emerald-700">${manualRemainder.toFixed(2)}</span>
+              </div>
+              <p className="text-xs text-muted-foreground mt-0.5 flex items-center gap-1">
+                <Building2 className="w-3 h-3 shrink-0" />
+                {manualHeldFacilityId
+                  ? <>Held for this resident at <strong>{facilityLabel(manualHeldFacilityId) || manualHeldFacilityId}</strong></>
+                  : "Facility and LLC are resolved from the allocated invoice when you post"}
+              </p>
+            </div>
+
+            <p className="text-xs text-muted-foreground">
+              The unallocated amount is held as this resident&apos;s cash on account and can be applied to a later invoice from their Billing tab. It is stamped with the LLC and home the check was paid into, so it stays on that home&apos;s statements.
+            </p>
+
+            <DialogFooter className="flex-col sm:flex-row gap-2 pt-2">
+              <Button variant="outline" onClick={() => setStep("entry")}>← Go Back</Button>
+              <Button
+                className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                disabled={submitMutation.isPending}
+                onClick={() => submitMutation.mutate({ holdRemainders: true })}
+              >
+                {submitMutation.isPending
+                  ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Processing...</>
+                  : `Post Payment + Hold $${manualRemainder.toFixed(2)} as Cash`}
+              </Button>
+            </DialogFooter>
+          </div>
+        )}
+
+        {/* ── HOLD-REMAINDER CONFIRMATION (deposit-match) ───────────────────────── */}
+        {step === "overpayment_prompt" && isDepositMatch && (
           <div className="space-y-4 py-2">
             <div className="flex items-start gap-3 p-4 bg-amber-50 border border-amber-200 rounded-lg">
               <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
@@ -1322,18 +1496,34 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                 </div>
               ) : (
                 <div>
-                  <Label>Total Payment Amount (computed)</Label>
+                  <Label>Check Amount{manualHoldEligible ? " *" : " (computed)"}</Label>
                   <div className="flex items-center gap-2 mt-1.5">
                     <span className="text-sm text-muted-foreground">$</span>
                     <Input
-                      readOnly
-                      value={manualGrandTotal.toFixed(2)}
-                      className="bg-muted/50 cursor-not-allowed font-semibold"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={manualHoldEligible ? manualCheckInput : manualGrandTotal.toFixed(2)}
+                      onChange={e => { setManualCheckTouched(true); setManualCheckInput(e.target.value); }}
+                      readOnly={!manualHoldEligible}
+                      placeholder="0.00"
+                      className={manualHoldEligible ? "font-semibold" : "bg-muted/50 cursor-not-allowed font-semibold"}
                     />
                   </div>
+                  {/* Running subtotals stay visible under the field so the
+                      operator can always see what the check is being split into. */}
                   <p className="text-xs text-muted-foreground mt-1">
-                    Sum of all allocations{manualPniTotal > 0 ? " + PNI" : ""} across the LLC deposits below.
+                    Allocated <span className="font-medium text-emerald-700">${manualAllocatedTotal.toFixed(2)}</span>
+                    {manualPniTotal > 0 && <> · PNI <span className="font-medium text-indigo-700">${manualPniTotal.toFixed(2)}</span></>}
+                    {manualHoldBlockedReason
+                      ? <> · Sum of all allocations{manualPniTotal > 0 ? " + PNI" : ""} across the LLC deposits below.</>
+                      : manualWillHold
+                        ? <> · <span className="font-medium text-amber-700">${manualRemainder.toFixed(2)}</span> will be held as cash on account.</>
+                        : <> · matches the check exactly — nothing held.</>}
                   </p>
+                  {manualHoldBlockedReason && (
+                    <p className="text-[11px] text-muted-foreground mt-1">{manualHoldBlockedReason}</p>
+                  )}
                 </div>
               )}
 
@@ -1951,7 +2141,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                 </div>
               )
             ) : (
-              manualGrandTotal > 0 && (
+              (manualGrandTotal > 0 || manualWillHold) && (
                 <div className="border rounded-md divide-y text-sm">
                   {llcBuckets.filter(b => b.allocated > 0).map(b => (
                     <div key={`sum-${b.llcId || "__none__"}`} className="flex justify-between px-3 py-2 text-muted-foreground">
@@ -1965,12 +2155,30 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                       <span className="font-medium text-indigo-700">${manualPniTotal.toFixed(2)}</span>
                     </div>
                   )}
-                  <div className="flex justify-between px-3 py-2 font-semibold bg-emerald-50 text-emerald-700 rounded-b-md">
-                    <span className="flex items-center gap-1.5"><DollarSign className="w-3.5 h-3.5" />Grand total</span>
+                  <div className={`flex justify-between px-3 py-2 font-semibold bg-emerald-50 text-emerald-700 ${manualWillHold ? "" : "rounded-b-md"}`}>
+                    <span className="flex items-center gap-1.5"><DollarSign className="w-3.5 h-3.5" />{manualWillHold ? "Applied to invoices" : "Grand total"}</span>
                     <span>${manualGrandTotal.toFixed(2)}</span>
                   </div>
+                  {manualWillHold && (
+                    <>
+                      <div className="flex justify-between px-3 py-2 bg-amber-50 text-amber-700 font-semibold">
+                        <span className="flex items-center gap-1.5"><Wallet className="w-3.5 h-3.5" />Held as cash on account</span>
+                        <span>${manualRemainder.toFixed(2)}</span>
+                      </div>
+                      <div className="flex justify-between px-3 py-2 font-semibold rounded-b-md">
+                        <span>Check amount</span>
+                        <span>${manualCheckAmount.toFixed(2)}</span>
+                      </div>
+                    </>
+                  )}
                 </div>
               )
+            )}
+
+            {manualOverAllocated && (
+              <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-1.5">
+                ✗ Allocations{manualPniTotal > 0 ? " + PNI" : ""} exceed the check amount by ${Math.abs(manualSplit.remainder).toFixed(2)}. Lower an allocation or raise the check amount.
+              </p>
             )}
 
             {!isDepositMatch && manualUnroutable && (
@@ -1998,7 +2206,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                     ? (anyRemainder
                         ? `Review — $${totalRemainderAll.toFixed(2)} to hold →`
                         : `Post Payment — $${parsedTotal.toFixed(2)}`)
-                    : `Post Payment — $${manualGrandTotal.toFixed(2)}`}
+                    : (manualWillHold
+                        ? `Review — $${manualRemainder.toFixed(2)} to hold →`
+                        : `Post Payment — $${manualGrandTotal.toFixed(2)}`)}
               </Button>
             </DialogFooter>
           </div>

@@ -14,7 +14,7 @@
 import React from 'react';
 import {
   CheckCircle2, XCircle, Moon, PenLine, Fingerprint,
-  FileWarning, FileText, Loader2, Ban,
+  FileWarning, FileText, Loader2, Ban, Clock,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -22,17 +22,26 @@ import {
 } from '@/components/ui/sheet';
 import * as api from '@/lib/timesheetsData';
 
-export function StatusBadge({ statusKey, label }) {
+// `statusKey` is a timecard status for a submitted row and a DUE STATE for a row
+// with no timecard (see rowState in timesheetsData). Only past_due is coloured as
+// a problem: a shift still running, or one that has not started, is a normal
+// state and must not read as a failure — colouring 393 future shifts red is what
+// turned this screen into a chase list nobody could work.
+export function StatusBadge({ statusKey, label, title = '' }) {
   const cls = {
     not_submitted: 'bg-muted text-muted-foreground',
+    past_due: 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300',
+    in_progress: 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300',
+    not_due: 'bg-muted text-muted-foreground',
     submitted: 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300',
     approved: 'bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300',
     rejected: 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300',
     admin_manual: 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300',
   }[statusKey] || 'bg-muted text-muted-foreground';
   return (
-    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold ${cls}`}>
+    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold ${cls}`} title={title || undefined}>
       {statusKey === 'approved' && <CheckCircle2 className="w-3 h-3" aria-hidden="true" />}
+      {statusKey === 'in_progress' && <Clock className="w-3 h-3" aria-hidden="true" />}
       {label}
     </span>
   );
@@ -185,6 +194,9 @@ function DrawerRow({ label, children }) {
 export function TimesheetDrawer({ row, onClose, onApprove, onReject, onDownloadDaily, dlDaily }) {
   const r = row;
   const tc = r?.tc || null;
+  // The one label the badge, the body copy and the Status row all read, so the
+  // drawer can never contradict the grid row that opened it.
+  const state = r ? api.rowState(r) : { key: null, label: '' };
   const tcId = r && tc && (r.statusKey === 'submitted' || r.statusKey === 'admin_manual') ? tc.id : null;
   const dlBusy = tc ? dlDaily?.has(tc.id) : false;
 
@@ -210,7 +222,10 @@ export function TimesheetDrawer({ row, onClose, onApprove, onReject, onDownloadD
                 {r.cancelled && !tc
                   ? <CancelledBadge />
                   : <>
-                    <StatusBadge statusKey={r.statusKey} label={r.statusLabel} />
+                    {/* rowState, not r.statusLabel: on a shift with no timecard
+                        the honest label is whether it has HAPPENED, not
+                        "Not submitted". */}
+                    <StatusBadge statusKey={state.key} label={state.label} title={api.dueStateDetail(r)} />
                     {r.cancelled && <CancelledBadge />}
                   </>}
               </SheetTitle>
@@ -237,10 +252,32 @@ export function TimesheetDrawer({ row, onClose, onApprove, onReject, onDownloadD
                         {r.cancelledNote ? <span className="block mt-1 text-foreground">{r.cancelledNote}</span> : null}
                       </span>
                     </div>
+                  ) : state.key === api.DUE_NOT_YET ? (
+                    /* Not a failure and not a chase — this shift has not happened.
+                       Saying "nothing has been submitted yet" here is what made
+                       the office ring caregivers about days still a week away. */
+                    <div className="rounded-md border border-border bg-muted/40 px-3 py-4 text-sm text-muted-foreground flex items-start gap-2">
+                      <Clock className="w-4 h-4 mt-0.5 shrink-0" />
+                      <span>
+                        This shift has not started yet, so no timesheet is owed.
+                        {r.scheduledStart ? <span className="block mt-1 text-foreground">Starts {api.fmtDayTime(r.scheduledStart)}.</span> : null}
+                        <span className="block mt-1">Her link is issued automatically about 15 hours before it begins.</span>
+                      </span>
+                    </div>
+                  ) : state.key === api.DUE_IN_PROGRESS ? (
+                    /* She cannot sign until the shift ends — a live-in that began
+                       at 7:00 this morning does not end until 6:59 tomorrow. */
+                    <div className="rounded-md border border-border bg-muted/40 px-3 py-4 text-sm text-muted-foreground flex items-start gap-2">
+                      <Clock className="w-4 h-4 mt-0.5 shrink-0" />
+                      <span>
+                        This shift is still in progress, so no timesheet is owed yet — she cannot sign until it ends.
+                        {r.scheduledEnd ? <span className="block mt-1 text-foreground">Ends {api.fmtDayTime(r.scheduledEnd)}.</span> : null}
+                      </span>
+                    </div>
                   ) : (
                     <div className="rounded-md border border-dashed border-border bg-muted/40 px-3 py-4 text-sm text-muted-foreground flex items-start gap-2">
                       <FileWarning className="w-4 h-4 mt-0.5 shrink-0" />
-                      <span>Nothing has been submitted yet for this shift. The scheduled shift is shown below.</span>
+                      <span>This shift ended {r.scheduledEnd ? `${api.fmtDayTime(r.scheduledEnd)} ` : ''}and no timesheet has been submitted for it. The scheduled shift is shown below.</span>
                     </div>
                   )}
                   <div className="rounded-md border border-border">
@@ -255,7 +292,7 @@ export function TimesheetDrawer({ row, onClose, onApprove, onReject, onDownloadD
                           ? <span>{r.link.sent_at ? `Sent ${api.fmtDateTime(r.link.sent_at)}` : 'Not sent'}{api.linkExpired(r.link) ? ' · ' : ''}{api.linkExpired(r.link) ? <span className="text-red-600 dark:text-red-400 font-semibold">expired</span> : ''}</span>
                           : <span className="text-muted-foreground">No link on file</span>}
                       </DrawerRow>
-                      <DrawerRow label="Status">{r.cancelled ? 'Cancelled — no timesheet owed' : r.statusLabel}</DrawerRow>
+                      <DrawerRow label="Status">{state.label}</DrawerRow>
                     </div>
                   </div>
                 </div>

@@ -40,7 +40,7 @@ vi.mock('@/api/base44Client', () => ({
     entities: {
       ScheduleAssignment: { filter: async () => db.shifts },
       Timecard: { filter: async () => db.cards },
-      Facility: { list: async () => [{ id: HOME, display_name: 'Abundant Peace', llc_id: 'LLC-0031', break_count: 3 }] },
+      Facility: { list: async () => [{ id: HOME, display_name: 'Abundant Peace', home_number: '31', llc_id: 'LLC-0031', break_count: 3 }] },
       Staff: {
         list: async () => [
           { id: FILIPE, first_name: 'Filipe', last_name: 'Naikaso', contact_email: 'filipe@example.com' },
@@ -53,7 +53,10 @@ vi.mock('@/api/base44Client', () => ({
   },
 }));
 
-import { loadPeriod } from '@/lib/timesheetsData';
+import {
+  loadPeriod, shiftDueState, isChaseable, countDueStates, rowState, dueStateMeta,
+  homeLabel, DUE_NO_SHIFT, DUE_PAST,
+} from '@/lib/timesheetsData';
 
 afterEach(() => { db.shifts = SHIFTS; db.cards = CARDS; });
 
@@ -115,12 +118,12 @@ describe('loadPeriod — every timecard gets its own row', () => {
     rows.forEach(r => expect(cardIds.has(r.assignmentId)).toBe(false));
   });
 
-  it('the arithmetic still closes: expected = submitted + missing', async () => {
+  it('the arithmetic still closes: expected = submitted + owed', async () => {
     const { rows, summary } = await load();
     expect(rows).toHaveLength(4); // 3 cards + 1 unsubmitted shift
     expect(summary.submitted).toBe(3);
-    expect(summary.missing).toBe(1);
-    expect(summary.expected).toBe(summary.submitted + summary.missing);
+    expect(summary.owed).toBe(1);
+    expect(summary.expected).toBe(summary.submitted + summary.owed);
     expect(summary.unscheduledCards).toBe(0); // both 7/31 cards resolve to a shift
   });
 
@@ -156,7 +159,7 @@ describe('loadPeriod — a card with no schedule row at all', () => {
     expect(rows.find(r => r.tc.id === 'tc-f-0731').attention?.noShift ?? false).toBe(false);
     expect(summary.unscheduledCards).toBe(3);
     expect(summary.submitted).toBe(3);
-    expect(summary.missing).toBe(0);
+    expect(summary.owed).toBe(0);
   });
 
   it('removing ONE schedule row does not hide its timecard', async () => {
@@ -167,5 +170,55 @@ describe('loadPeriod — a card with no schedule row at all', () => {
     expect(row.caregiverName).toBe('Filipe Naikaso');
     expect(row.noShift).toBe(true);
     expect(row.assignmentId).toBeNull();
+  });
+});
+
+// A timecard-first list must still speak the language the rest of /timesheets
+// speaks: #669's home grouping (homeNumber / homeLabel) and #671's three-state
+// due predicate. An orphan card has no shift to be due for, so it gets a fourth
+// state that says exactly that instead of being forced into past_due.
+describe('an orphan row inside the home-grouping + due-state world', () => {
+  const orphanRow = async () => {
+    db.shifts = [];
+    const { rows } = await load();
+    return rows.find(r => r.tc.id === 'tc-a-0731');
+  };
+
+  it('carries the home number and label the grouping reads', async () => {
+    const r = await orphanRow();
+    expect(r.homeNumber).toBe('31');
+    expect(homeLabel(r)).toBe('#31 Abundant Peace');
+  });
+
+  it('is "Not scheduled", never "Past due"', async () => {
+    const r = await orphanRow();
+    expect(shiftDueState(r)).toBe(DUE_NO_SHIFT);
+    expect(dueStateMeta(shiftDueState(r)).label).toBe('Not scheduled');
+    // Without the fourth state this row — no start, no end, a work date long
+    // past — falls through the date fallback and reads PAST DUE: an
+    // already-paid timecard sitting on the chase list.
+    expect(shiftDueState({ ...r, noShift: false })).toBe(DUE_PAST);
+  });
+
+  it('is never chaseable and never counted as owed', async () => {
+    const r = await orphanRow();
+    expect(isChaseable(r)).toBe(false);
+    const counts = countDueStates([r]);
+    expect(counts).toEqual({ pastDue: 0, inProgress: 0, notDueYet: 0, owed: 0 });
+    // Even stripped of its card it stays out of the owed split.
+    expect(countDueStates([{ ...r, tc: null }]).owed).toBe(0);
+  });
+
+  it('shows the TIMECARD\'s status on the badge, not a due state', async () => {
+    const r = await orphanRow();
+    expect(rowState(r).label).toBe('Approved'); // paid
+  });
+
+  it('a real unsubmitted shift is untouched by the fourth state', async () => {
+    const { rows } = await load();
+    const chase = rows.find(r => !r.tc);
+    expect(chase.noShift).toBe(false);
+    expect(shiftDueState(chase, Date.parse('2026-08-03T12:00:00Z'))).toBe(DUE_PAST);
+    expect(isChaseable(chase, Date.parse('2026-08-03T12:00:00Z'))).toBe(true);
   });
 });
