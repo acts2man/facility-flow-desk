@@ -19,6 +19,9 @@ import {
   computeDaysOut,
   requiresDischargeUpload,
   isMasterCareRecuperative,
+  validateHoldDates,
+  buildHoldDateAuditEntries,
+  isHoldFieldCorrection,
 } from "@/lib/holdLogic";
 import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel, AlertDialogAction } from "@/components/ui/alert-dialog";
 
@@ -52,6 +55,12 @@ export default function HoldEventDialog({
   const [dischargeUrl, setDischargeUrl] = useState("");
   const [uploading, setUploading] = useState(false);
   const [alreadyReturned, setAlreadyReturned] = useState(false);
+
+  // UPDATE mode only — corrected hold_start / hold_end for an EXISTING hold.
+  // Held separately from the place-mode holdStart so the two paths never share
+  // state: how new holds are created is unchanged.
+  const [editHoldStart, setEditHoldStart] = useState("");
+  const [editHoldEnd, setEditHoldEnd] = useState("");
 
   const { data: payerAliases = [] } = useQuery({
     queryKey: ["payer-aliases"],
@@ -128,6 +137,10 @@ export default function HoldEventDialog({
         setHoldReason(activeHoldEvent.hold_reason || "emergency_room");
         setHoldNotes(activeHoldEvent.notes || "");
         setStatusChangeTime(toLocalDateTimeInput(new Date()));
+        // Pre-fill the correctable dates from what is stored. hold_end is only
+        // pre-filled (and only shown) once the hold has actually been returned.
+        setEditHoldStart(activeHoldEvent.hold_start ? toLocalDateTimeInput(new Date(activeHoldEvent.hold_start)) : "");
+        setEditHoldEnd(activeHoldEvent.hold_end ? toLocalDateTimeInput(new Date(activeHoldEvent.hold_end)) : "");
       } else if (mode === "return") {
         setReturnDate(toLocalDateTimeInput(new Date()));
         setReturnNotes("");
@@ -238,23 +251,83 @@ export default function HoldEventDialog({
     }
   };
 
+  // A returned hold is edited for date corrections only — the ER -> Hospital ->
+  // SNF status transition is meaningless once the resident is back.
+  const isReturnedHold = mode === "update" && activeHoldEvent?.status === "returned";
+  const canEditHoldEnd = mode === "update" && !!activeHoldEvent?.hold_end;
+
+  // Validated live so the error appears as the value is typed and the Save
+  // button reflects it. handleUpdate re-checks before writing — the disabled
+  // button is a hint, not the gate.
+  const dateErrors = useMemo(() => {
+    if (mode !== "update" || !activeHoldEvent) return {};
+    return validateHoldDates({
+      holdStart: editHoldStart,
+      holdEnd: canEditHoldEnd ? editHoldEnd : null,
+      moveInDate: resident?.move_in_date || null,
+    });
+  }, [mode, activeHoldEvent, editHoldStart, editHoldEnd, canEditHoldEnd, resident?.move_in_date]);
+
+  const hasDateErrors = Object.keys(dateErrors).length > 0;
+
+  // hold_reason_history now carries two entry shapes: reason transitions
+  // ({reason, notes, changed_at}) and date corrections ({field, old_value, ...}).
+  // This chain is the ER -> Hospital -> SNF path, so it shows reason entries only;
+  // corrections are rendered in full by HoldHistory.
+  const reasonHistoryEntries = (activeHoldEvent?.hold_reason_history || []).filter(
+    (h) => !isHoldFieldCorrection(h)
+  );
+
   const handleUpdate = async () => {
     if (!activeHoldEvent?.id) return;
+
+    // Refuse the write outright. The entered value is left exactly as typed and
+    // the inline error stays on screen — never silently clamped to a valid one.
+    if (hasDateErrors) return;
+
     setSaving(true);
     try {
       const history = [...(activeHoldEvent.hold_reason_history || [])];
-      history.push({
-        reason: holdReason,
-        notes: holdNotes || null,
-        changed_at: statusChangeTime ? new Date(statusChangeTime).toISOString() : new Date().toISOString(),
+
+      // Reason/notes transition entry — only when something actually changed,
+      // so opening the dialog purely to fix a date does not fabricate a status
+      // change in the history.
+      const reasonChanged = holdReason !== (activeHoldEvent.hold_reason || "");
+      const notesChanged = (holdNotes || "") !== (activeHoldEvent.notes || "");
+      if (!isReturnedHold && (reasonChanged || notesChanged)) {
+        history.push({
+          reason: holdReason,
+          notes: holdNotes || null,
+          changed_at: statusChangeTime ? new Date(statusChangeTime).toISOString() : new Date().toISOString(),
+        });
+      }
+
+      // Date corrections: one audit entry per field that actually moved,
+      // APPENDED to the existing history — prior entries are never rewritten.
+      const nextDates = { hold_start: new Date(editHoldStart).toISOString() };
+      if (canEditHoldEnd) nextDates.hold_end = new Date(editHoldEnd).toISOString();
+
+      const dateAudit = buildHoldDateAuditEntries({
+        previous: activeHoldEvent,
+        next: nextDates,
+        changedBy: user?.email,
       });
+      history.push(...dateAudit);
+
       await base44.entities.ResidentHoldEvent.update(activeHoldEvent.id, {
-        hold_reason: holdReason,
+        ...(isReturnedHold ? {} : { hold_reason: holdReason }),
         hold_reason_history: history,
-        notes: holdNotes || null,
+        ...(isReturnedHold ? {} : { notes: holdNotes || null }),
+        ...nextDates,
       });
       qc.invalidateQueries({ queryKey: ["hold-events", resident.id] });
-      toast({ title: "Hold updated" });
+      qc.invalidateQueries({ queryKey: ["residents"] });
+      toast({
+        title: dateAudit.length > 0 ? "Hold dates corrected" : "Hold updated",
+        description: dateAudit.length > 0
+          ? "The correction is recorded in the hold history. Billing recalculates on the next run."
+          : undefined,
+      });
       onOpenChange(false);
     } catch (err) {
       toast({ title: "Error", description: err.message, variant: "destructive" });
@@ -337,10 +410,13 @@ export default function HoldEventDialog({
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>{titles[mode] || "Hold"}</DialogTitle>
+            <DialogTitle>{isReturnedHold ? "Correct Hold Dates" : (titles[mode] || "Hold")}</DialogTitle>
           </DialogHeader>
 
-          {/* Billing Impact Preview */}
+          {/* Billing Impact Preview — a live forecast keyed off "days out so
+              far", so it is meaningless (and misleading) on a hold that has
+              already been returned. That path is a date correction only. */}
+          {!isReturnedHold && (
           <div className={`rounded-lg p-3 text-sm border ${
             impact.payerType === "recoup" ? "bg-blue-50 border-blue-200" :
             impact.payerType === "long_term" ? "bg-purple-50 border-purple-200" :
@@ -356,6 +432,7 @@ export default function HoldEventDialog({
               ))}
             </ul>
           </div>
+          )}
 
           <div className="space-y-4">
             {/* PLACE mode */}
@@ -424,29 +501,76 @@ export default function HoldEventDialog({
             {/* UPDATE mode */}
             {mode === "update" && activeHoldEvent && (
               <>
-                <div>
-                  <Label>Date & Time of Status Change *</Label>
-                  <Input type="datetime-local" value={statusChangeTime} onChange={e => setStatusChangeTime(e.target.value)} className="mt-1" />
+                {/* Date correction — the hold was almost always entered after
+                    the fact, so the recorded start is routinely wrong. Editing
+                    it here is a data-entry fix; billing re-derives from
+                    hold_start on its next run. */}
+                <div className="space-y-4 rounded-lg border border-border bg-muted/40 p-3">
+                  <p className="text-xs uppercase tracking-wide text-muted-foreground font-medium">
+                    Correct Hold Dates
+                  </p>
+                  <div>
+                    <Label htmlFor="edit-hold-start">Hold Start (date &amp; time) *</Label>
+                    <Input
+                      id="edit-hold-start"
+                      type="datetime-local"
+                      value={editHoldStart}
+                      onChange={e => setEditHoldStart(e.target.value)}
+                      aria-invalid={!!dateErrors.hold_start}
+                      className={`mt-1 ${dateErrors.hold_start ? "border-destructive focus-visible:ring-destructive" : ""}`}
+                    />
+                    {dateErrors.hold_start
+                      ? <p className="mt-1 text-xs text-destructive">{dateErrors.hold_start}</p>
+                      : <p className="mt-1 text-xs text-muted-foreground">When the resident actually left the home.</p>}
+                  </div>
+                  {canEditHoldEnd && (
+                    <div>
+                      <Label htmlFor="edit-hold-end">Return (date &amp; time) *</Label>
+                      <Input
+                        id="edit-hold-end"
+                        type="datetime-local"
+                        value={editHoldEnd}
+                        onChange={e => setEditHoldEnd(e.target.value)}
+                        aria-invalid={!!dateErrors.hold_end}
+                        className={`mt-1 ${dateErrors.hold_end ? "border-destructive focus-visible:ring-destructive" : ""}`}
+                      />
+                      {dateErrors.hold_end
+                        ? <p className="mt-1 text-xs text-destructive">{dateErrors.hold_end}</p>
+                        : <p className="mt-1 text-xs text-muted-foreground">When the resident actually came back.</p>}
+                    </div>
+                  )}
+                  <p className="text-xs text-muted-foreground">
+                    Any change to these dates is recorded in the hold history with your name and the time of the change.
+                  </p>
                 </div>
-                <div>
-                  <Label>Update Reason *</Label>
-                  <Select value={holdReason} onValueChange={setHoldReason}>
-                    <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {HOLD_REASONS.map(r => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                </div>
-                {activeHoldEvent.hold_reason_history?.length > 0 && (
+
+                {!isReturnedHold && (
+                  <>
+                    <div>
+                      <Label>Date & Time of Status Change *</Label>
+                      <Input type="datetime-local" value={statusChangeTime} onChange={e => setStatusChangeTime(e.target.value)} className="mt-1" />
+                    </div>
+                    <div>
+                      <Label>Update Reason *</Label>
+                      <Select value={holdReason} onValueChange={setHoldReason}>
+                        <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {HOLD_REASONS.map(r => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </>
+                )}
+                {reasonHistoryEntries.length > 0 && (
                   <div>
                     <Label className="text-xs text-muted-foreground">Status History</Label>
                     <div className="mt-1 flex flex-wrap gap-1 items-center">
-                      {activeHoldEvent.hold_reason_history.map((h, i) => (
+                      {reasonHistoryEntries.map((h, i) => (
                         <React.Fragment key={i}>
                           <Badge variant="outline" className="text-xs">
                             {HOLD_REASONS.find(r => r.value === h.reason)?.label || h.reason}
                           </Badge>
-                          {i < activeHoldEvent.hold_reason_history.length - 1 && (
+                          {i < reasonHistoryEntries.length - 1 && (
                             <span className="text-xs text-muted-foreground">→</span>
                           )}
                         </React.Fragment>
@@ -454,10 +578,12 @@ export default function HoldEventDialog({
                     </div>
                   </div>
                 )}
-                <div>
-                  <Label>Notes</Label>
-                  <Textarea value={holdNotes} onChange={e => setHoldNotes(e.target.value)} placeholder="Optional notes..." className="mt-1 min-h-[80px]" />
-                </div>
+                {!isReturnedHold && (
+                  <div>
+                    <Label>Notes</Label>
+                    <Textarea value={holdNotes} onChange={e => setHoldNotes(e.target.value)} placeholder="Optional notes..." className="mt-1 min-h-[80px]" />
+                  </div>
+                )}
               </>
             )}
 
@@ -500,8 +626,8 @@ export default function HoldEventDialog({
               </Button>
             )}
             {mode === "update" && (
-              <Button onClick={handleUpdate} disabled={saving}>
-                {saving ? "Saving..." : "Update Hold"}
+              <Button onClick={handleUpdate} disabled={saving || hasDateErrors}>
+                {saving ? "Saving..." : isReturnedHold ? "Save Corrections" : "Update Hold"}
               </Button>
             )}
             {mode === "return" && (

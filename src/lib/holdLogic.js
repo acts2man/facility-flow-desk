@@ -18,6 +18,8 @@
  * ALL OTHER PAYERS — track hold only, NO billing changes, NO emails
  */
 
+import { laDateOf } from "@/lib/dateLA";
+
 export const HOLD_REASONS = [
   { value: "emergency_room",    label: "Emergency Room" },
   { value: "admitted_hospital", label: "Admitted to Hospital" },
@@ -329,4 +331,117 @@ function _computeLongTermAdjustment({ baseAmount, periodStart, periodEnd, dailyR
 function fmtDate(isoStr) {
   if (!isoStr) return "—";
   return new Date(isoStr).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+}
+/* ────────────────────────────────────────────────────────────────────────────
+ * Hold date corrections
+ *
+ * Staff enter a hold after the fact, so hold_start is routinely wrong (Esther
+ * entered 08/21 for a resident who actually went out 08/14). These helpers back
+ * the "correct the dates" path in HoldEventDialog: validation that refuses a
+ * bad value outright — never a silent clamp — and the audit entries appended to
+ * hold_reason_history so the correction is attributable.
+ *
+ * This is a DATA-ENTRY correction only. Nothing here touches billing; the
+ * billing engine re-derives from hold_start on its next run, which is the
+ * intended behavior.
+ * ──────────────────────────────────────────────────────────────────────────── */
+
+/** Human labels for the audited date fields. */
+export const HOLD_DATE_FIELD_LABELS = {
+  hold_start: "Hold start",
+  hold_end: "Return",
+};
+
+/** True when a history entry is a field correction rather than a reason change. */
+export function isHoldFieldCorrection(entry) {
+  return !!entry && typeof entry === "object" && !!entry.field;
+}
+
+/**
+ * Validate corrected hold dates.
+ *
+ * @param {object}  args
+ * @param {string}  args.holdStart  - required, any Date-parseable value
+ * @param {string}  [args.holdEnd]  - optional; only present on a returned hold
+ * @param {string}  [args.moveInDate] - resident.move_in_date, a 'YYYY-MM-DD' date
+ * @param {Date}    [args.now]      - injectable clock for tests
+ * @returns {{hold_start?: string, hold_end?: string}} field -> error message.
+ *          Empty object means valid.
+ */
+export function validateHoldDates({ holdStart, holdEnd, moveInDate, now = new Date() }) {
+  const errors = {};
+
+  if (!holdStart) {
+    errors.hold_start = "Hold start is required.";
+    return errors;
+  }
+
+  const start = new Date(holdStart);
+  if (Number.isNaN(start.getTime())) {
+    errors.hold_start = "Hold start is not a valid date & time.";
+    return errors;
+  }
+
+  if (start.getTime() > now.getTime()) {
+    errors.hold_start = "Hold start cannot be in the future.";
+  }
+
+  // Compare Pacific CALENDAR days, not instants: move_in_date is a bare date,
+  // so a hold starting any time on the move-in day is legitimate.
+  if (!errors.hold_start && moveInDate) {
+    const startDay = laDateOf(start);
+    if (startDay && startDay < moveInDate) {
+      errors.hold_start = `Hold start cannot be before the resident's move-in date (${moveInDate}).`;
+    }
+  }
+
+  if (holdEnd) {
+    const end = new Date(holdEnd);
+    if (Number.isNaN(end.getTime())) {
+      errors.hold_end = "Return date & time is not a valid date & time.";
+    } else if (end.getTime() <= start.getTime()) {
+      errors.hold_end = "Return date & time must be after the hold start.";
+      if (!errors.hold_start) {
+        errors.hold_start = "Hold start must be before the return date & time.";
+      }
+    }
+  }
+
+  return errors;
+}
+
+/**
+ * Build the audit entries for a hold date correction.
+ *
+ * Returns one entry per field that actually changed — an unchanged field
+ * produces nothing, so re-saving the dialog without touching the dates does not
+ * pad the history. Callers APPEND these to the existing hold_reason_history;
+ * existing entries are never rewritten.
+ *
+ * @param {object} args
+ * @param {object} args.previous  - the hold event as currently stored
+ * @param {object} args.next      - { hold_start, hold_end } as ISO strings (hold_end may be null)
+ * @param {string} args.changedBy - current user email
+ * @param {Date}   [args.now]     - injectable clock for tests
+ * @returns {Array<{field: string, old_value: string|null, new_value: string|null, changed_by: string, changed_at: string}>}
+ */
+export function buildHoldDateAuditEntries({ previous = {}, next = {}, changedBy, now = new Date() }) {
+  const changedAt = now.toISOString();
+  const entries = [];
+
+  for (const field of ["hold_start", "hold_end"]) {
+    if (!(field in next)) continue;
+    const oldIso = previous[field] ? new Date(previous[field]).toISOString() : null;
+    const newIso = next[field] ? new Date(next[field]).toISOString() : null;
+    if (oldIso === newIso) continue;
+    entries.push({
+      field,
+      old_value: oldIso,
+      new_value: newIso,
+      changed_by: changedBy || "unknown",
+      changed_at: changedAt,
+    });
+  }
+
+  return entries;
 }
