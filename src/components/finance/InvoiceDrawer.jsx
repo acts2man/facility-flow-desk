@@ -18,6 +18,7 @@ import { formatCurrency, safeFormat } from "@/lib/financeUtils";
 import { useToast } from "@/components/ui/use-toast";
 import { generatePaymentReceipt } from "@/lib/paymentReceipt";
 import EmailReceiptDialog from "@/components/billing/EmailReceiptDialog";
+import GetPayLinkButton from "@/components/billing/GetPayLinkButton";
 import { displayReference } from "@/lib/paymentDisplay";
 import { isCarePayment } from "@/lib/paymentKind";
 
@@ -135,9 +136,14 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
             <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
               Invoice {invoice.number || "Draft"} — Detail
             </p>
-            <Button variant="ghost" size="icon" className="h-6 w-6" onClick={onClose}>
-              <X className="w-3.5 h-3.5" />
-            </Button>
+            <div className="flex items-center gap-2">
+              {/* Copy-only: hands back the /pay/<token> URL, sends nothing.
+                  Same component, same rules, as the invoice list row. */}
+              <GetPayLinkButton invoice={invoice} variant="detail" />
+              <Button variant="ghost" size="icon" className="h-6 w-6" onClick={onClose}>
+                <X className="w-3.5 h-3.5" />
+              </Button>
+            </div>
           </div>
 
           {/* Billing Evaluation (Internal Only) — Show only when hold exists */}

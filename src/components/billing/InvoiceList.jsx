@@ -27,6 +27,7 @@ import { getPaymentStatus, PAYMENT_STATUS_LABELS, PAYMENT_STATUS_COLORS } from "
 import { recomputeInvoiceBalance } from "@/lib/invoiceBalance";
 import DeliveryStatusBadge from "@/components/invoice/DeliveryStatusBadge";
 import InvoiceDeliveryActions from "@/components/invoice/InvoiceDeliveryActions";
+import GetPayLinkButton from "./GetPayLinkButton";
 
 function safeFmt(dateStr, fmt) {
   if (!dateStr) return null;
@@ -619,6 +620,11 @@ function InvoiceRow({ inv, facilityMap, pdfLoading, onViewPDF, availableCredit, 
       </div>
       <div className="flex items-center gap-1 shrink-0">
         <InvoiceAttachmentsButton invoice={inv} residentId={residentId} />
+        {/* Copy-only: hands back the /pay/<token> URL, sends nothing. Renders
+            null for anyone outside the billing-office roles, and disables
+            itself with a reason for a paid/void/zero-balance invoice or an LLC
+            that is not on hosted checkout. */}
+        <GetPayLinkButton invoice={inv} variant="row" />
         <InvoiceDeliveryActions invoice={inv} onActionComplete={() => qc.invalidateQueries({ queryKey: ["accounting-invoices"] })} />
         <div className="text-right">
           <p className={`text-sm font-semibold ${isVoid ? "line-through text-muted-foreground" : ""}`}>${(inv.total || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</p>
