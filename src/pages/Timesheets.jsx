@@ -30,10 +30,11 @@ import {
   StatusBadge, CancelledBadge, CHIP_TONE, ATTENTION_FLAGS, attentionFlagsFor, attentionSeverity,
   nameToneClass, AttentionChips, fmtDuration, TimesheetDrawer, SourceCell,
 } from '@/components/timesheets/timesheetView';
-// The SAME targeted-send wrapper both scheduling boards use. Not a second call
-// path: one module owns the invoke, the auth (the signed-in user's bearer token,
-// never the cron token) and the skip vocabulary.
-import { sendLinkNow, resendSkipMessage } from '@/lib/timesheetLinkSend';
+// The office's "Resend link". It RE-SENDS the token the caregiver already has
+// whenever that link is still live, and mints a new one (through the same
+// targeted-send wrapper both scheduling boards use — one module owns the invoke,
+// the auth and the skip vocabulary) only when there is nothing usable.
+import { resendTimesheetLink } from '@/lib/timesheetLinkResend';
 import { canApproveDoubleShift } from '@/lib/permissions';
 import { useAdjustmentScope } from '@/lib/useAdjustmentScope';
 import DoubleShiftBadge from '@/components/workforce/DoubleShiftBadge';
@@ -1322,9 +1323,13 @@ export default function Timesheets() {
   //
   // Two Sets, not one busy flag, because the office works down this list row by
   // row: `resending` is in-flight, `resentOk` is "this row already went". Both
-  // disable the button, so a double-click cannot mint a second link — and every
-  // extra link REVOKES the previous token, which turns the caregiver's older
-  // email into an error page. That is the whole reason for the latch.
+  // disable the button, so one row cannot be mailed twice in a burst.
+  //
+  // The latch is no longer about revoking. A resend now RE-SENDS the live token
+  // whenever one exists (see lib/timesheetLinkResend.js) and revokes nothing, so
+  // a second press is merely a duplicate email rather than a dead link — still
+  // worth stopping, no longer dangerous. It latches only on a CONFIRMED send: a
+  // send the mail service did not confirm leaves the row resendable.
   const [resending, setResending] = useState(() => new Set());
   const [resentOk, setResentOk] = useState(() => new Set());
 
@@ -1349,15 +1354,16 @@ export default function Timesheets() {
       return;
     }
     // Never hand-issue a link for a shift that has not started. Links go out
-    // automatically ~15 hours ahead, so a manual send here does not fill a gap —
-    // it REVOKES the token the scheduled send is about to issue (or already has),
-    // which is how a caregiver ends up clicking a dead link on the morning of her
-    // shift. The Past due tab cannot reach this, so this is the guard for the row
-    // rendered anywhere else on the page.
+    // automatically ~15 hours ahead, so a manual send here fills no gap: at best
+    // it duplicates the email the scheduled run is about to send, at worst it
+    // mints a second token for a shift that has one coming. The Past due tab
+    // cannot reach this, so this is the guard for the row rendered anywhere else
+    // on the page. (resendTimesheetLink re-checks it against the live
+    // schedule_assignment, which is what catches a row the screen has cached.)
     if (api.shiftDueState(row, Date.now()) === api.DUE_NOT_YET) {
       toast({
         title: 'This shift has not started yet',
-        description: `Her link is issued automatically about 15 hours before the shift begins${row.scheduledStart ? ` (starts ${api.fmtDayTime(row.scheduledStart)})` : ''}. Sending one now would revoke that link.`,
+        description: `Her link is issued automatically about 15 hours before the shift begins${row.scheduledStart ? ` (starts ${api.fmtDayTime(row.scheduledStart)})` : ''}.`,
         variant: 'destructive',
       });
       return;
@@ -1365,28 +1371,31 @@ export default function Timesheets() {
     const docNoun = (row.docNoun && String(row.docNoun).trim()) || 'Timesheet';
     setResending(prev => new Set(prev).add(id));
     try {
-      const res = await sendLinkNow(id);
-      if ((res?.sent ?? 0) >= 1) {
+      // Reuses the live token when there is one and revokes nothing; mints only
+      // when there is nothing usable. `res.message` is the difference the person
+      // on the phone needs — "the earlier email still works too" versus "the
+      // earlier email no longer works" — so it is shown verbatim.
+      const res = await resendTimesheetLink(row);
+      if (res.ok) {
         // Name the address. "I never got it" is most often a wrong address on
         // file, and the office cannot spot that unless the confirmation says
-        // where it actually went. The issuer echoes the recipient on the result
-        // row; fall back to what the directory had if it ever omits it.
-        const to = res?.results?.[0]?.to || row.caregiverEmail || null;
+        // where it actually went.
+        const to = res.to || row.caregiverEmail || null;
         setResentOk(prev => new Set(prev).add(id));
         toast({
-          title: `${docNoun} link sent`,
+          title: res.title,
           description: to
-            ? `Sent to ${row.caregiverName} at ${to}.`
-            : `Sent to ${row.caregiverName}.`,
+            ? `${res.message} Sent to ${row.caregiverName} at ${to}.`
+            : `${res.message} Sent to ${row.caregiverName}.`,
         });
         // The Link cell reads sent_at / used_at / valid_until out of this same
         // query, so invalidating it flips the row to "Sent {time}" in place.
         refetch();
       } else {
-        const reason = res?.reason ?? res?.results?.[0]?.skipped;
+        // NOT latched: an unconfirmed or refused send leaves the row resendable.
         toast({
-          title: `${docNoun} link not sent`,
-          description: resendSkipMessage(reason, docNoun),
+          title: res.title,
+          description: res.message,
           variant: 'destructive',
         });
       }
@@ -1770,15 +1779,16 @@ export default function Timesheets() {
                               <TableCell><LinkCell row={r} /></TableCell>
                               <TableCell className="text-right whitespace-nowrap">
                                 {!blocked && <Button size="sm" variant="outline" className="mr-1" onClick={() => setEnterRow(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter for caregiver</Button>}
-                                {/* Latched OFF after a successful send: a second
-                                    link revokes the first token, so the caregiver
-                                    clicking the earlier email would hit an error. */}
+                                {/* Latched OFF after a CONFIRMED send, to stop one
+                                    row being mailed twice in a burst. A resend now
+                                    re-sends the live token and revokes nothing, so
+                                    the caregiver's earlier email keeps working. */}
                                 <Button
                                   size="sm"
                                   variant="ghost"
                                   disabled={sending || alreadySent || blocked}
                                   onClick={() => doResendLink(r)}
-                                  title={blocked ? 'This shift was cancelled — no timesheet is owed, so no link will be sent' : alreadySent ? 'Link sent — sending again would revoke the one they just received' : 'Send this caregiver their link for this shift'}
+                                  title={blocked ? 'This shift was cancelled — no timesheet is owed, so no link will be sent' : alreadySent ? 'Link sent — refresh the page if you need to send it again' : 'Re-send this caregiver their link for this shift — the one they already have keeps working'}
                                 >
                                   {sending
                                     ? <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
