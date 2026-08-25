@@ -1536,6 +1536,19 @@ export default function Timesheets() {
         </div>
       )}
 
+      {/* Days that were worked but never scheduled. This list is timecard-first,
+          so these rows are IN the counts above — say so, because a total that
+          quietly includes days no shift predicted is as confusing as one that
+          quietly drops them. Each is a real day someone has to be paid for. */}
+      {summary.unscheduledCards > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50/60 px-3 py-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            <b>{summary.unscheduledCards}</b> timecard{summary.unscheduledCards === 1 ? '' : 's'} in this period {summary.unscheduledCards === 1 ? 'has' : 'have'} no scheduled shift behind {summary.unscheduledCards === 1 ? 'it' : 'them'} — the day was worked, but nothing on the schedule accounts for it. {summary.unscheduledCards === 1 ? 'It is' : 'They are'} counted above and marked <b>Not scheduled</b> in the Scheduled column.
+          </span>
+        </div>
+      )}
+
       {/* Filters */}
       <Card>
         <CardContent className="p-3 flex flex-wrap items-end gap-2">
@@ -1678,7 +1691,7 @@ export default function Timesheets() {
                         <span className="text-sm font-semibold">{api.homeLabel(g)}</span>
                         <span className="text-xs text-muted-foreground">{g.rows.length} shift{g.rows.length === 1 ? '' : 's'}</span>
                       </div>
-                      {g.rows.map(r => <AttentionCard key={r.assignmentId} row={r} onApprove={id => doStatus(id, 'approved')} onReject={openRejectFor} onOpenPreview={setPreviewRow} onEdit={setEditRow} onDownloadDaily={downloadDaily} dlDaily={dlDaily} canDoubleShift={canDoubleShift} onDoubleShift={setDsRow} canAdjustRow={canAdjustRow} onAdjust={setAdjRow} />)}
+                      {g.rows.map(r => <AttentionCard key={r.rowKey} row={r} onApprove={id => doStatus(id, 'approved')} onReject={openRejectFor} onOpenPreview={setPreviewRow} onEdit={setEditRow} onDownloadDaily={downloadDaily} dlDaily={dlDaily} canDoubleShift={canDoubleShift} onDoubleShift={setDsRow} canAdjustRow={canAdjustRow} onAdjust={setAdjRow} />)}
                     </div>
                   ))}
                 </div>
@@ -1765,7 +1778,7 @@ export default function Timesheets() {
                           // recorded status here as well as in doResendLink.
                           const blocked = r.cancelled;
                           return (
-                            <TableRow key={r.assignmentId}>
+                            <TableRow key={r.rowKey}>
                               <TableCell className="font-medium">
                                 <button type="button" onClick={() => setPreviewRow(r)} className="text-left hover:underline focus:underline focus:outline-none" title="Open timesheet preview">
                                   {r.caregiverName}
@@ -1948,6 +1961,38 @@ function SortHead({ label, sortKey, sort, onSort, className }) {
   );
 }
 
+// The Scheduled column, in one place.
+//
+// A timecard-first list has rows the schedule cannot explain, and this cell is
+// where that has to be said out loud rather than shown as a blank or — worse — as
+// the caregiver's own certified window, which would read exactly like a shift
+// somebody planned. Two cases beyond the ordinary span:
+//   • no shift at all            → "Not scheduled"
+//   • the shift is someone ELSE's → the span, plus whose shift it actually is
+//     (the 7/31 Abundant Peace case: Filipe's card against Atelaite's row)
+function ScheduledCell({ row }) {
+  if (row.noShift) {
+    return (
+      <span className="text-amber-700 dark:text-amber-400" title="No schedule row for this caregiver at this home on this date.">
+        Not scheduled
+      </span>
+    );
+  }
+  return (
+    <span>
+      {api.schedSpan(row)}
+      {row.scheduledForName && (
+        <span
+          className="block text-[10px] text-amber-700 dark:text-amber-400"
+          title={`This timecard is against a shift scheduled to ${row.scheduledForName}.`}
+        >
+          shift scheduled to {row.scheduledForName}
+        </span>
+      )}
+    </span>
+  );
+}
+
 // `now` is the page's ticking instant, passed down rather than re-read here: the
 // tiles, the tab counts and these badges must all describe the same moment. A
 // row reading "Past due" under a tile that still says the shift is in progress is
@@ -1989,7 +2034,7 @@ function GridTable({ rows, isLoading, now = Date.now(), selectable, selected, on
               {g.rows.map(r => {
                 const tcId = r.tc && (r.statusKey === 'submitted' || r.statusKey === 'admin_manual') ? r.tc.id : null;
                 return (
-                  <TableRow key={r.assignmentId} className={attentionSeverity(r.attention) >= 2 ? 'bg-red-50/50 dark:bg-red-950/15' : r.attention ? 'bg-amber-50/40 dark:bg-amber-950/10' : ''}>
+                  <TableRow key={r.rowKey} className={attentionSeverity(r.attention) >= 2 ? 'bg-red-50/50 dark:bg-red-950/15' : r.attention ? 'bg-amber-50/40 dark:bg-amber-950/10' : ''}>
                     {selectable && <TableCell>{tcId ? <Checkbox checked={selected.has(tcId)} onCheckedChange={() => onToggleRow(tcId)} aria-label="Select row" /> : null}</TableCell>}
                     <TableCell className={`break-words ${r.attention ? 'font-bold' : 'font-medium'} ${nameToneClass(r)}`}>
                       <button
@@ -2006,7 +2051,7 @@ function GridTable({ rows, isLoading, now = Date.now(), selectable, selected, on
                     </TableCell>
                     <TableCell className="break-words">{r.llcName || '—'}</TableCell>
                     <TableCell className="whitespace-nowrap">{api.fmtDate(r.workDate)}</TableCell>
-                    <TableCell className="whitespace-nowrap text-xs">{api.schedSpan(r)}</TableCell>
+                    <TableCell className="whitespace-nowrap text-xs"><ScheduledCell row={r} /></TableCell>
                     <TableCell className="whitespace-nowrap text-xs">{r.tc ? api.submittedSpan(r) : <span className="text-muted-foreground">—</span>}</TableCell>
                     <TableCell><BreaksCell tc={r.tc} /></TableCell>
                     <TableCell>
@@ -2193,7 +2238,7 @@ function AttentionCard({ row, onApprove, onReject, onOpenPreview, onEdit, onDown
           </div>
         </div>
         <div className="mt-2 grid md:grid-cols-2 gap-x-6 gap-y-1 text-xs">
-          <div>Scheduled: <b>{api.schedSpan(row)}</b></div>
+          <div>Scheduled: <b>{row.noShift ? 'Not scheduled' : api.schedSpan(row)}</b>{row.scheduledForName && <span className="ml-1 text-amber-700 dark:text-amber-400">(shift scheduled to {row.scheduledForName})</span>}</div>
           <div>
             Submitted: <b>{api.submittedSpan(row)}</b>
             {a.hoursShort && <span className="ml-2 font-semibold text-red-700 dark:text-red-400">— only {fmtDuration(a.submittedSpanMin)} of {fmtDuration(a.schedSpanMin)} scheduled</span>}
