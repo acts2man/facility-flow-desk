@@ -11,6 +11,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
+import PayoutNoteCallout from "./PayoutNoteCallout";
 
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 
@@ -37,9 +38,14 @@ function todayStr() {
 // Record a payout to a bed-lease home. One resident per submission; multiple
 // months are fine (e.g. an advance covering May + June). Every write goes
 // through the record_bed_lease_payout RPC — no direct table writes here.
+//
+// `payoutNote` is the home's bed_lease_facility.notes text — the payee/bank
+// instructions. Shown read-only above the form, outside the scroll area, so it
+// stays in view while the payout is entered.
 export default function RecordPayoutModal({
   facilityId,
   homeName,
+  payoutNote,
   obligations,
   residentNameFor,
   initialResidentId = "",
@@ -164,6 +170,8 @@ export default function RecordPayoutModal({
         <DialogHeader>
           <DialogTitle>Record Payout{homeName ? ` — ${homeName}` : ""}</DialogTitle>
         </DialogHeader>
+
+        <PayoutNoteCallout note={payoutNote} label="Payout instructions for this home" />
 
         <div className="space-y-4 py-1 max-h-[70vh] overflow-y-auto">
           {/* Resident */}

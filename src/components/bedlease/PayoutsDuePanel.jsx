@@ -22,7 +22,7 @@ export const PAYOUTS_DUE_ALERTS_KEY = ["bl-payouts-due-alerts"];
  * list because the obligation reads back `status='paid'` (and immediately, via
  * the optimistic `paidNow` set).
  */
-export default function PayoutsDuePanel({ obligations, residentNameFor, homeNameFor }) {
+export default function PayoutsDuePanel({ obligations, residentNameFor, homeNameFor, homeNoteFor }) {
   const { data: alerts = [] } = useQuery({
     queryKey: PAYOUTS_DUE_ALERTS_KEY,
     queryFn: () => base44.entities.SystemAlert.filter(payoutDueAlertFilter(), "-triggered_at", 200),
@@ -55,6 +55,8 @@ export default function PayoutsDuePanel({ obligations, residentNameFor, homeName
     setPayoutCtx({
       facilityId: row.facilityId,
       homeName: row.homeName,
+      // The home's payee/bank instructions, shown in the modal before sending.
+      payoutNote: homeNoteFor?.(row.facilityId),
       obligationId: row.obligationId,
       // Same shape the dashboard's Ready-to-Pay rows pass: the home's own
       // obligations, with this one pre-checked.
@@ -121,6 +123,7 @@ export default function PayoutsDuePanel({ obligations, residentNameFor, homeName
         <RecordPayoutModal
           facilityId={payoutCtx.facilityId}
           homeName={payoutCtx.homeName}
+          payoutNote={payoutCtx.payoutNote}
           obligations={payoutCtx.obligations}
           residentNameFor={residentNameFor}
           initialResidentId={payoutCtx.initialResidentId}

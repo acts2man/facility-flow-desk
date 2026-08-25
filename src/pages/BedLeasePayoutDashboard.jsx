@@ -107,16 +107,19 @@ export default function BedLeasePayoutDashboard() {
     for (const f of facilities) facilityById[f.id] = f;
     return (fid) => {
       const direct = byFacilityId[fid];
-      if (direct) return { name: direct.name, navId: direct.id };
+      if (direct) return { name: direct.name, navId: direct.id, notes: direct.notes };
       const fac = facilityById[fid];
       const byNameMatch = fac ? byName[fac.name] : null;
-      if (byNameMatch) return { name: byNameMatch.name, navId: byNameMatch.id };
-      return { name: fac?.name || "Unknown home", navId: null };
+      if (byNameMatch) return { name: byNameMatch.name, navId: byNameMatch.id, notes: byNameMatch.notes };
+      return { name: fac?.name || "Unknown home", navId: null, notes: null };
     };
   }, [bedLeaseFacilities, facilities]);
 
   // Name-only view of the same resolver, for the Payouts Due panel.
   const homeNameFor = useCallback((fid) => homeForFacilityId(fid).name, [homeForFacilityId]);
+  // The home's payout instructions (bed_lease_facility.notes) — payee/bank
+  // details the Record Payout modal shows before money goes out.
+  const homeNoteFor = useCallback((fid) => homeForFacilityId(fid).notes, [homeForFacilityId]);
 
   // ── Paid to date (service_month <= current month only) ────────────────────
   // The unpaid side is not computed here: the Ready-to-Pay queue is the single
@@ -273,6 +276,7 @@ export default function BedLeasePayoutDashboard() {
         obligations={obligations}
         residentNameFor={residentNameFor}
         homeNameFor={homeNameFor}
+        homeNoteFor={homeNoteFor}
       />
 
       {/* Payout summary cards. The two unpaid figures come straight off the
@@ -306,6 +310,7 @@ export default function BedLeasePayoutDashboard() {
         queue={queue}
         obligations={liveObligations}
         residentNameFor={residentNameFor}
+        homeNoteFor={homeNoteFor}
         onRecorded={onRecorded}
       />
 

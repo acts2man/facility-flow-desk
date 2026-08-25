@@ -28,9 +28,11 @@ const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" 
  * @param {Array} obligations  all obligation rows — handed to the modal so it can
  *                        show every unpaid month for the picked resident
  * @param {(id:string)=>string} residentNameFor
+ * @param {(facilityId:string)=>string} homeNoteFor  the home's payout instructions
+ *                        (bed_lease_facility.notes), surfaced in the modal
  * @param {(ids:string[])=>void} onRecorded  paid obligations, for optimistic removal
  */
-export default function ReadyToPayQueue({ queue, obligations, residentNameFor, onRecorded }) {
+export default function ReadyToPayQueue({ queue, obligations, residentNameFor, homeNoteFor, onRecorded }) {
   // "ready" = cleared months only (default). "early" = also show awaiting-MC.
   const [mode, setMode] = useState("ready");
   const [collapsedHomes, setCollapsedHomes] = useState({});
@@ -72,6 +74,8 @@ export default function ReadyToPayQueue({ queue, obligations, residentNameFor, o
     setPayoutCtx({
       facilityId: home.facility_id,
       homeName: home.home,
+      // The home's payee/bank instructions, shown in the modal before sending.
+      payoutNote: homeNoteFor?.(home.facility_id),
       // The modal lists this home's own unpaid months for the resident and
       // pre-checks the ones selected here.
       obligations: (obligations || []).filter((o) => o.facility_id === home.facility_id),
@@ -244,6 +248,7 @@ export default function ReadyToPayQueue({ queue, obligations, residentNameFor, o
         <RecordPayoutModal
           facilityId={payoutCtx.facilityId}
           homeName={payoutCtx.homeName}
+          payoutNote={payoutCtx.payoutNote}
           obligations={payoutCtx.obligations}
           residentNameFor={residentNameFor}
           initialResidentId={payoutCtx.initialResidentId}

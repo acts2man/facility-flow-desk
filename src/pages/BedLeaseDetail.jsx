@@ -2,7 +2,7 @@ import React, { useCallback, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
-import { ArrowLeft, Building2, MapPin, Phone, User, Mail, FileText, BadgeCheck, Users, Receipt, DollarSign, ChevronDown, ChevronRight, Download, Printer, Repeat, UserPlus, StopCircle } from "lucide-react";
+import { ArrowLeft, Building2, MapPin, Phone, User, Mail, BadgeCheck, Users, Receipt, DollarSign, ChevronDown, ChevronRight, Download, Printer, Repeat, UserPlus, StopCircle } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -12,6 +12,7 @@ import RecordPayoutModal from "@/components/bedlease/RecordPayoutModal";
 import WrapResidentModal from "@/components/bedlease/WrapResidentModal";
 import PlacementModal from "@/components/bedlease/PlacementModal";
 import StopPayoutModal from "@/components/bedlease/StopPayoutModal";
+import PayoutNoteCallout from "@/components/bedlease/PayoutNoteCallout";
 
 // Mirror the outreach_status badge colors used on the Bed Lease list page.
 const STATUS_COLORS = {
@@ -528,6 +529,11 @@ export default function BedLeaseDetail() {
         </div>
       </div>
 
+      {/* Payout instructions for this home (bed_lease_facility.notes) — read-only,
+          up top so staff see the payee/bank instructions before hitting Record
+          Payout, not buried at the bottom of the page. */}
+      <PayoutNoteCallout note={facility.notes} className="mb-4" />
+
       {/* Details */}
       <Card>
         <CardContent className="p-6">
@@ -870,23 +876,11 @@ export default function BedLeaseDetail() {
         </CardContent>
       </Card>
 
-      {/* Notes — only when present */}
-      {facility.notes && (
-        <Card className="mt-4">
-          <CardContent className="p-6">
-            <div className="flex items-center gap-2 mb-2">
-              <FileText className="w-4 h-4 text-muted-foreground" />
-              <p className="text-sm font-semibold">Notes</p>
-            </div>
-            <p className="text-sm text-muted-foreground whitespace-pre-wrap">{facility.notes}</p>
-          </CardContent>
-        </Card>
-      )}
-
       {recordOpen && (
         <RecordPayoutModal
           facilityId={residentFacilityId}
           homeName={cleanHomeName}
+          payoutNote={facility.notes}
           obligations={obligations}
           residentNameFor={residentDisplayName}
           onClose={() => setRecordOpen(false)}
