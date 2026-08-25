@@ -465,6 +465,28 @@ const FUNCTION_ROUTES = {
   // link creator that the app can call through this dispatcher.
   createInvoicePaymentLink: { edge: "createInvoicePaymentLink" },
 
+  // get_invoice_pay_link(p_invoice_id uuid) returns jsonb — the STAFF-facing
+  // "Get Pay Link" button behind the hosted checkout page (/pay/<token>). This
+  // is the OTHER pay rail from createInvoicePaymentLink above: that one creates
+  // a Stripe Payment Link on buy.stripe.com, this one returns our own hosted
+  // checkout URL for LLCs with hosted_checkout_enabled = true.
+  //
+  // Routed as an RPC, NOT an edge function, and deliberately so: invoice_pay_link
+  // is RLS-enabled with zero policies (service-role only), so the SECURITY
+  // DEFINER function is what bridges it, and auth.uid() inside that function is
+  // an unforgeable caller identity. An edge function with verify_jwt = true
+  // would NOT be equivalent — the anon key shipped in the browser bundle is
+  // itself a valid JWT. Same pattern as mint_autopay_enroll_link.
+  //
+  // COPY-ONLY: returns a URL, sends no email, writes nothing to the invoice.
+  // Reuses the invoice's existing live token; mints only when there is none.
+  // Returns { eligible:true, token, url, is_insurance, reused, invoice_number,
+  // payer_canonical } | { eligible:false, reason } | { error:'not_authorized' }.
+  getInvoicePayLink: {
+    rpc: 'get_invoice_pay_link',
+    args: (p = {}) => ({ p_invoice_id: p.invoice_id }),
+  },
+
   // Payment receipt PDF — rendered by the read-only `render-payment-receipt`
   // Edge Function (pdf-lib, same branding as render-invoice-pdf). Routed as an
   // edge function: the raw call-site payload ({ payment_id, group_by_reference })
