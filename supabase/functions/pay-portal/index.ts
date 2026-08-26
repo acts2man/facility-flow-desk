@@ -86,7 +86,7 @@
 //   PAY_PORTAL_BASE_URL                            — optional; default below
 //
 // DEPLOY NOTE: must be deployed with verify_jwt = false (families are
-// anonymous). Not deployed by this PR.
+// anonymous).
 // ============================================================================
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
