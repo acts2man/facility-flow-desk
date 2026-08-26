@@ -357,6 +357,18 @@ interface ConfirmationTokenFacts {
   cardBrand: string | null;
   last4: string | null;
   bankName: string | null;
+  /**
+   * What the BROWSER declared about saving this method, read back off Stripe.
+   *
+   * The token is minted by stripe.createConfirmationToken({ elements }), which
+   * stamps the Elements group's setupFutureUsage onto it, and Stripe then
+   * REQUIRES the PaymentIntent this token is confirmed against to carry the
+   * same value. So this is not a preference we may consult or ignore — it is a
+   * fact about the token that the intent has to be built to match.
+   *
+   * 'off_session' | 'on_session' | null, passed through verbatim.
+   */
+  setupFutureUsage: string | null;
 }
 
 async function readConfirmationToken(
@@ -388,6 +400,11 @@ async function readConfirmationToken(
     cardBrand: typeof card?.brand === "string" ? card.brand : null,
     last4: (typeof card?.last4 === "string" ? card.last4 : null) ?? (typeof bank?.last4 === "string" ? bank.last4 : null),
     bankName: typeof bank?.bank_name === "string" ? bank.bank_name : null,
+    // Off the token itself, not off payment_method_preview — this is a property
+    // of the token, not of the method it previews.
+    setupFutureUsage: typeof (r.body as any)?.setup_future_usage === "string"
+      ? (r.body as any).setup_future_usage
+      : null,
   };
 }
 
@@ -1012,13 +1029,34 @@ Deno.serve(async (req) => {
     // for a bank debit, records the recurring mandate. Without it the method is
     // charged once and gone, and PR2 would have nothing to charge.
     //
-    // It requires a Customer. No billing email means no Customer (see
-    // findOrCreateCustomer), so there is nothing to attach the method TO — the
-    // payment proceeds exactly as it would have, and the page is told why the
-    // enrollment did not happen.
-    const savingForAutopay = Boolean(autopayRequest && customerId);
+    // ── THE INTENT FOLLOWS THE TOKEN, NEVER OUR OWN FLAG ──────────────────
+    // Stripe requires the PaymentIntent's setup_future_usage to MATCH the one
+    // the ConfirmationToken was minted with, and the token was minted in the
+    // browser off the Elements group (PayPage.jsx keeps that in step with the
+    // autopay tick). A token is immutable, so the intent is the only side that
+    // can be made to agree — which means this value is READ, not decided.
+    //
+    // Deciding it from `savingForAutopay` instead is what produced the Aug 2026
+    // ACH failures. That flag is false when there is no billing email, so a
+    // family who ticked autopay minted an off_session token and then got an
+    // intent without it — Stripe 402'd a payment that should have gone through
+    // and simply skipped the enrollment. Card tolerated the mismatch; a bank
+    // debit did not.
+    const tokenSavesMethod = method.setupFutureUsage === "off_session";
+    if (tokenSavesMethod) form.set("setup_future_usage", "off_session");
+
+    // ── THE ENROLLMENT — a strictly narrower question ─────────────────────
+    // Three things must ALL hold, and the payment is unaffected by any of them:
+    //   the payer asked (a day + wording behind the tick),
+    //   there is a Customer to attach the method to (no billing email, no
+    //     Customer — see findOrCreateCustomer),
+    //   and the token actually carries off_session, so the method really is
+    //     being saved rather than charged once and discarded.
+    // The third is what stops a hand-rolled request with save_for_autopay=true
+    // over a plain token from recording an enrollment against a PaymentMethod
+    // that was never attached to anybody and can never be charged again.
+    const savingForAutopay = Boolean(autopayRequest && customerId && tokenSavesMethod);
     if (savingForAutopay) {
-      form.set("setup_future_usage", "off_session");
       form.set("metadata[autopay_day]", String(autopayRequest!.day));
     }
 
@@ -1043,6 +1081,15 @@ Deno.serve(async (req) => {
     // that added the tick would silently reuse the first intent and save
     // nothing. It is deterministic per payload, so genuine retries still
     // collapse onto one charge.
+    //
+    // The key stays correct now that the intent's setup_future_usage follows
+    // the TOKEN rather than this flag, because the confirmation token id is
+    // already part of the key and a token's setup_future_usage is fixed at mint
+    // time. Two requests sharing a key therefore share a token, and so
+    // necessarily agree on the intent's setup_future_usage — the key cannot
+    // collapse two requests that would build different intents. The flag now
+    // separates only "an enrollment was also recorded", which is a real
+    // difference in what the request did and worth keeping distinct.
     const idemKey = `pay:${ctx.link.token}:${method.id}:${fee.total_cents}${savingForAutopay ? ":ap" : ""}`;
     const pi = await stripePost(ctx.stripeKey, "payment_intents", form, idemKey);
     const intent = (pi.body as any) ?? {};
@@ -1112,8 +1159,13 @@ Deno.serve(async (req) => {
             outcome,
           });
         })()
+      // The payer ASKED and it did not happen — say which of the two reasons it
+      // was, rather than blaming a missing email for both. Neither is an error
+      // response: the money moved, and it stays moved.
       : autopayRequest
-        ? noAutopay("We couldn't set up automatic payments because there's no billing email on file. Please contact the billing office.")
+        ? !customerId
+          ? noAutopay("We couldn't set up automatic payments because there's no billing email on file. Please contact the billing office.")
+          : noAutopay("Your payment went through, but your payment method wasn't saved for automatic payments. Please contact the billing office to set that up.")
         : noAutopay();
 
     // Stamp the link. status stays 'issued' ON PURPOSE: partial payments are

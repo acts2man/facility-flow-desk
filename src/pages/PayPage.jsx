@@ -151,11 +151,31 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
   // Elements is mounted in deferred mode, so it has to be told the amount for
   // payment-method eligibility. This is DISPLAY ONLY — the amount that is
   // actually charged is recomputed server-side from the live invoice balance.
+  //
+  // ── setupFutureUsage RIDES ALONG, AND IT IS NOT DISPLAY-ONLY ──────────────
+  // createConfirmationToken({ elements }) stamps the Elements group's CURRENT
+  // setupFutureUsage onto the token, and Stripe then requires the PaymentIntent
+  // it is confirmed against to carry the SAME value. The Elements group is the
+  // ONLY place this can be declared: createConfirmationToken's `params` accepts
+  // payment_method_data / shipping / return_url and nothing else (verified
+  // against the @stripe/stripe-js typings, both the pinned 5.10.0 and current
+  // 9.14.0). So it is set here, next to the amount, rather than at mount —
+  // mount happens before the family has ticked anything, and a hardcoded
+  // 'off_session' would put a recurring mandate in front of every plain card
+  // and plain ACH payer and break both.
+  //
+  // For us_bank_account this is what made ACH+autopay fail outright: the server
+  // set setup_future_usage='off_session' on the intent while the browser minted
+  // the token without it. Card tolerated the gap; a bank debit did not.
+  //
+  // null (not undefined) when the tick is off: null CLEARS the value on the
+  // group, undefined would leave whatever was there from a previous tick.
   useEffect(() => {
-    if (elements && amountCents >= quote.min_payment_cents) {
-      elements.update({ amount: amountCents });
-    }
-  }, [elements, amountCents, quote.min_payment_cents]);
+    if (!elements) return;
+    const next = { setupFutureUsage: autopayOn ? 'off_session' : null };
+    if (amountCents >= quote.min_payment_cents) next.amount = amountCents;
+    elements.update(next);
+  }, [elements, amountCents, quote.min_payment_cents, autopayOn]);
 
   const applyAmount = useCallback((raw, isFull) => {
     setPayingFull(isFull);
@@ -326,7 +346,18 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
         </p>
 
         {/* Restated on the confirm screen, because the tick happened a screen
-            ago and this is the last point at which it can be undone. */}
+            ago and this is the last point at which it can be undone.
+
+            UN-TICKING HERE DOES NOT RE-MINT THE TOKEN, and does not need to.
+            The ConfirmationToken was created a screen ago carrying
+            setup_future_usage='off_session' and is immutable; re-minting it
+            would mean re-collecting payment details the PaymentElement no
+            longer has mounted. Instead the server builds the PaymentIntent's
+            setup_future_usage from the TOKEN, so the two still agree and the
+            payment clears, while save_for_autopay:false suppresses the
+            enrollment. The method ends up attached to the Stripe Customer with
+            no resident_autopay row behind it — inert, because a charge requires
+            an 'active' row. */}
         {autopayOn ? (
           <div className="rounded-lg bg-emerald-50 ring-1 ring-emerald-200 px-4 py-3 space-y-2">
             <p className="text-xs text-emerald-900">
