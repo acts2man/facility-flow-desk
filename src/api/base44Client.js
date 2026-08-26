@@ -498,8 +498,39 @@ const FUNCTION_ROUTES = {
   // Returns { success:true, token, llc_id, path, url, reused } |
   // { error:'not_authorized' | 'resident_not_found' | 'no_active_placement' |
   //   'hosted_checkout_disabled' | 'no_billing_email' }.
+  //
+  // TWO ARGUMENTS AS OF PR3a. The 1-arg version is dropped, not overloaded: it
+  // minted a link that named a resident and no payer, and "charge the
+  // resident's saved card" is ambiguous for the ~23% of residents who owe a
+  // private-pay balance and a program balance at the same time. Callers must
+  // now say WHICH payer, and get billing_profile_id from
+  // listAutopayEligibleProfiles below.
   mintAutopayEnrollLink: {
     rpc: 'mint_autopay_enroll_link',
+    args: (p = {}) => ({
+      p_resident_id: p.resident_id,
+      p_billing_profile_id: p.billing_profile_id,
+    }),
+  },
+
+  // list_autopay_eligible_profiles(p_resident_id uuid) returns setof. The
+  // question SetUpAutopayButton has to answer before it can mint: which of this
+  // resident's billing profiles may be autopaid, and who is the payer behind
+  // each one. Carries the SAME role gate as mint_autopay_enroll_link and
+  // returns ONLY private-category payers — an ineligible payer is never offered
+  // rather than offered and then refused.
+  //
+  // SECURITY DEFINER because has_active_autopay reads resident_autopay, which is
+  // RLS-enabled with zero policies and no grant to `authenticated`. That one
+  // boolean is all that crosses the boundary: no Stripe ids, no method details,
+  // no consent text.
+  //
+  // Rows: { billing_profile_id, payer_alias_id, payer_alias_name,
+  //   billing_contact_name, billing_contact_type, payer_name, resolved_email,
+  //   has_active_autopay }. An empty array means "no private-pay profile", which
+  //   is a legitimate answer and not an error.
+  listAutopayEligibleProfiles: {
+    rpc: 'list_autopay_eligible_profiles',
     args: (p = {}) => ({ p_resident_id: p.resident_id }),
   },
 

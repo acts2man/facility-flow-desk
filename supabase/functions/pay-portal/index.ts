@@ -231,6 +231,17 @@ interface PayContext {
   billerName: string;
   residentName: string;
   balanceCents: number;
+  /**
+   * May the payer of THIS invoice save their method for autopay?
+   *
+   * Three things must hold, and loadContext proves all three server-side:
+   * the invoice names a resident, it names a billing profile, and that
+   * profile's payer_alias is category 'private'. The third is the one that was
+   * missing: 14 pay links are live right now against MasterCare/CalAIM
+   * invoices, and every one of them was offering a family the chance to put a
+   * card behind a balance the program owes.
+   */
+  autopayEligible: boolean;
 }
 
 type Ctx = { ok: true; ctx: PayContext } | { ok: false; response: Response };
@@ -296,14 +307,31 @@ async function loadContext(
     return fail("stripe_unavailable", "Online payment isn't available for this invoice right now. Please contact the billing office.", 503);
   }
 
-  const [{ data: facility }, { data: resident }] = await Promise.all([
+  const [{ data: facility }, { data: resident }, { data: payerAlias }] = await Promise.all([
     invoice.facility_id
       ? supabase.from("facility").select("id, name, display_name").eq("id", invoice.facility_id).maybeSingle()
       : Promise.resolve({ data: null }),
     invoice.resident_id
       ? supabase.from("resident").select("id, first_name, last_name").eq("id", invoice.resident_id).maybeSingle()
       : Promise.resolve({ data: null }),
+    // The class guard's input. Read here, on the one path every pay-token
+    // request goes through, so `quote` and `pay` cannot disagree about whether
+    // this invoice may be autopaid — they read the same verdict off the same
+    // context rather than each deciding for itself.
+    invoice.payer_alias_id
+      ? supabase.from("payer_alias").select("id, category").eq("id", invoice.payer_alias_id).maybeSingle()
+      : Promise.resolve({ data: null }),
   ]);
+
+  // Both halves of the binding, then the class. An invoice missing either half
+  // cannot produce a bound autopay row, so it is not eligible regardless of who
+  // the payer is — there is nothing to bind TO.
+  const autopayEligible = Boolean(
+    invoice.resident_id &&
+    invoice.billing_profile_id &&
+    invoice.payer_alias_id &&
+    String((payerAlias as any)?.category ?? "") === "private",
+  );
 
   return {
     ok: true,
@@ -317,6 +345,7 @@ async function loadContext(
       // source-of-truth map), and the "#NN " prefix is stripped for this
       // external-facing surface.
       facilityName: cleanFacilityName(facility?.name ?? facility?.display_name),
+      autopayEligible,
       billerName: String(llc.dba_name ?? "").trim() || String(llc.name ?? "").trim(),
       residentName: residentLabel(resident?.first_name, resident?.last_name),
       balanceCents,
@@ -631,6 +660,16 @@ async function recordAutopayEnrollment(
   args: {
     residentId: string | null;
     llcCode: string;
+    /**
+     * The payer binding. Both halves, always — the alias is the CLASS guard
+     * (only a private payer may be autopaid) and the profile is the IDENTITY
+     * guard (a daughter and a payee service can share one Private Pay alias and
+     * are not the same payer). Typed nullable because two of the four call sites
+     * read them off an invoice that may not carry them; the guard below is what
+     * turns "may be missing" into "never written".
+     */
+    payerAliasId: string | null;
+    billingProfileId: string | null;
     billerName: string;
     customerId: string | null;
     paymentMethodId: unknown;
@@ -641,6 +680,14 @@ async function recordAutopayEnrollment(
 ): Promise<AutopayResult> {
   if (!args.residentId) {
     return noAutopay("We couldn't set up automatic payments for this invoice because it isn't linked to a resident. Please contact the billing office.");
+  }
+  // No payer, no enrollment. An autopay row that names a resident but not a
+  // payer is the exact ambiguity PR3a exists to remove, and the charge job that
+  // is coming (PR3b) would have to resolve it by guessing. upsert_resident_autopay
+  // refuses this too — this check is here so the payer gets a sentence they can
+  // act on instead of a generic write failure.
+  if (!args.payerAliasId || !args.billingProfileId) {
+    return noAutopay("We couldn't set up automatic payments because this invoice isn't linked to a billing profile we can charge. Please contact the billing office.");
   }
   if (!args.customerId) {
     return noAutopay("We couldn't set up automatic payments because there's no billing email on file. Please contact the billing office.");
@@ -658,6 +705,8 @@ async function recordAutopayEnrollment(
   const { data, error } = await supabase.rpc("upsert_resident_autopay", {
     p_resident_id: args.residentId,
     p_llc_id: args.llcCode,
+    p_payer_alias_id: args.payerAliasId,
+    p_billing_profile_id: args.billingProfileId,
     p_stripe_customer_id: args.customerId,
     p_stripe_payment_method_id: String(pm.id),
     p_method_kind: facts.method_kind,
@@ -699,6 +748,20 @@ async function recordAutopayEnrollment(
 interface EnrollContext {
   link: Record<string, any>;
   residentId: string;
+  /**
+   * WHO is paying. A resident is not a payer, and until PR3a these two fields
+   * did not exist: an enrollment link named a resident and an LLC and nothing
+   * about whose money it was. 23% of residents with an open balance owe a
+   * private-pay invoice AND a program/insurer invoice at the same moment, so
+   * "the resident's saved card" was an instruction that could resolve to
+   * charging a family for a balance MasterCare owes.
+   *
+   * Both are non-null by the time this type exists — loadEnrollContext refuses
+   * a token missing either, rather than typing them optional and leaving every
+   * downstream use to remember the check.
+   */
+  payerAliasId: string;
+  billingProfileId: string;
   llcCode: string;
   stripeKey: string;
   publishableKey: string;
@@ -719,7 +782,7 @@ async function loadEnrollContext(
 
   const { data: link, error: linkErr } = await supabase
     .from("autopay_enroll_link")
-    .select("id, token, resident_id, llc_id, status, expires_at")
+    .select("id, token, resident_id, llc_id, status, expires_at, payer_alias_id, billing_profile_id")
     .eq("token", token)
     .maybeSingle();
   if (linkErr) return fail("lookup_failed", "We couldn't open this enrollment link. Please try again.", 500);
@@ -732,6 +795,19 @@ async function loadEnrollContext(
   // is a standing invitation.
   if (link.expires_at && new Date(String(link.expires_at)).getTime() <= Date.now()) {
     return fail("link_expired", "This enrollment link has expired. Please contact the billing office for a new one.", 410);
+  }
+
+  // ── The payer binding, refused rather than defaulted ──────────────────────
+  // Every link minted before PR3a is unbound, and the migration revoked all of
+  // them — so in practice this branch catches a link minted by something that
+  // bypassed mint_autopay_enroll_link. Either way the answer is the same: an
+  // unbound link cannot say whose balance it authorizes, and the one thing not
+  // to do with that is guess. Refusing costs a family one phone call; guessing
+  // costs them a debit for somebody else's bill.
+  const payerAliasId = link.payer_alias_id ? String(link.payer_alias_id) : "";
+  const billingProfileId = link.billing_profile_id ? String(link.billing_profile_id) : "";
+  if (!payerAliasId || !billingProfileId) {
+    return fail("link_unbound", "This enrollment link is out of date — please have the office send a new one.", 410);
   }
 
   const llcCode = String(link.llc_id ?? "");
@@ -764,6 +840,8 @@ async function loadEnrollContext(
     ctx: {
       link,
       residentId: String(resident.id),
+      payerAliasId,
+      billingProfileId,
       llcCode,
       stripeKey,
       publishableKey,
@@ -775,29 +853,50 @@ async function loadEnrollContext(
 }
 
 /**
- * The billing email for a resident with no invoice in hand — same precedence as
- * resolvePayerEmail, minus the invoice-scoped sources it has and this doesn't.
+ * The billing email of the payer this enrollment is actually FOR.
+ *
+ * ── WHAT THIS REPLACED, AND WHY IT WAS WRONG ────────────────────────────────
+ * The previous version took a residentId and scanned every active billing
+ * profile on that resident, newest first, returning the first address it found —
+ * then fell back to the resident's responsible party. On a resident with one
+ * profile that is the right answer by accident. On a resident with two it is a
+ * coin flip, and the coin is weighted: for 51 of 127 residents the newest active
+ * profile is a GOVERNMENT or INSURER profile, so the Stripe Customer that a
+ * family's saved card was being attached to was built around a program's
+ * billing inbox. Receipts, Stripe's own emails, and any dispute correspondence
+ * all follow the Customer's email.
+ *
+ * There is exactly one profile whose email means anything here: the one the
+ * enrollment link is bound to. So this takes a billingProfileId, not a
+ * residentId, and the type change is deliberate — it makes the old call shape
+ * impossible to write rather than merely discouraged.
+ *
+ * ── AND IT DOES NOT FALL BACK ───────────────────────────────────────────────
+ * No sweep to a sibling profile, no responsible_party_email. Both fallbacks are
+ * the same bug wearing a different hat: they answer "some address connected to
+ * this resident", which is not the question. If the bound profile has no email,
+ * that is a missing field for staff to fill in, and saying so is more useful
+ * than silently enrolling the payer under somebody else's address.
+ *
+ * Blank and whitespace-only are treated as absent, matching
+ * findOrCreateCustomer (which trims before deciding) and
+ * mint_autopay_enroll_link's identical check — otherwise a link would mint and
+ * then dead-end here.
  */
-async function resolveResidentPayerEmail(
+async function resolveBoundProfileEmail(
   supabase: ReturnType<typeof createClient>,
-  residentId: string,
+  billingProfileId: string,
 ): Promise<string | null> {
-  const [{ data: profiles }, { data: resident }] = await Promise.all([
-    supabase
-      .from("billing_profile")
-      .select("billing_contact_email, payer_email, created_at")
-      .eq("resident_id", residentId)
-      .eq("status", "active")
-      .order("created_at", { ascending: false }),
-    supabase.from("resident").select("responsible_party_email").eq("id", residentId).maybeSingle(),
-  ]);
+  const { data: profile } = await supabase
+    .from("billing_profile")
+    .select("billing_contact_email, payer_email")
+    .eq("id", billingProfileId)
+    .maybeSingle();
 
-  for (const p of profiles ?? []) {
-    const candidate = String((p as any)?.billing_contact_email ?? (p as any)?.payer_email ?? "").trim();
-    if (candidate) return candidate;
-  }
-  const fallback = String((resident as any)?.responsible_party_email ?? "").trim();
-  return fallback || null;
+  const contact = String((profile as any)?.billing_contact_email ?? "").trim();
+  if (contact) return contact;
+  const payer = String((profile as any)?.payer_email ?? "").trim();
+  return payer || null;
 }
 
 /**
@@ -904,11 +1003,18 @@ Deno.serve(async (req) => {
       currency: "usd",
       fee_policy_text: FEE_POLICY_TEXT,
       publishable_key: ctx.publishableKey,
-      // Autopay is offered only when the invoice actually names a resident:
-      // resident_autopay is keyed on the resident, so an invoice without one
-      // has nothing to enroll. The page hides the whole section rather than
-      // offering something that would fail after the money moved.
-      autopay_available: Boolean(ctx.invoice.resident_id),
+      // Autopay is offered only when this invoice's PAYER may be autopaid — not
+      // merely when the invoice names a resident, which is all this used to
+      // check. See PayContext.autopayEligible for the three conditions.
+      //
+      // Both keys carry the same verdict on purpose. autopay_eligible is the
+      // name the front end reads; autopay_available is the older key, kept and
+      // narrowed so a cached or stale bundle of PayPage.jsx tightens along with
+      // the server instead of continuing to offer the checkbox on a MasterCare
+      // invoice. Widening one and not the other would leave the hole open in
+      // exactly the build nobody is watching.
+      autopay_eligible: ctx.autopayEligible,
+      autopay_available: ctx.autopayEligible,
       autopay_min_day: MIN_CHARGE_DAY,
       autopay_max_day: MAX_CHARGE_DAY,
     });
@@ -1055,9 +1161,22 @@ Deno.serve(async (req) => {
     // The third is what stops a hand-rolled request with save_for_autopay=true
     // over a plain token from recording an enrollment against a PaymentMethod
     // that was never attached to anybody and can never be charged again.
-    const savingForAutopay = Boolean(autopayRequest && customerId && tokenSavesMethod);
+    //   and THIS INVOICE'S PAYER IS AUTOPAY-ELIGIBLE — the class guard, added
+    //     in PR3a. A ticked box on a MasterCare or CalAIM invoice is refused
+    //     here even though the browser sent it, because the checkbox being
+    //     hidden in PayPage.jsx is a UI courtesy and this is the actual rule.
+    //     14 live pay links were minted against program invoices before this
+    //     existed.
+    const savingForAutopay = Boolean(
+      autopayRequest && customerId && tokenSavesMethod && ctx.autopayEligible,
+    );
     if (savingForAutopay) {
       form.set("metadata[autopay_day]", String(autopayRequest!.day));
+      // Persisted onto the intent for the same reason the enroll path does it:
+      // autopay_finalize re-reads the intent from Stripe, and a saved method in
+      // Stripe should be traceable to a payer without a database round trip.
+      form.set("metadata[payer_alias_id]", String(ctx.invoice.payer_alias_id ?? ""));
+      form.set("metadata[billing_profile_id]", String(ctx.invoice.billing_profile_id ?? ""));
     }
 
     form.set("metadata[invoice_id]", String(ctx.invoice.id));
@@ -1151,6 +1270,11 @@ Deno.serve(async (req) => {
           return await recordAutopayEnrollment(supabase, {
             residentId: ctx.invoice.resident_id ? String(ctx.invoice.resident_id) : null,
             llcCode: ctx.llcCode,
+            // loadContext already selected both off accounting_invoice and then
+            // threw them away. They are the invoice's own answer to "whose bill
+            // is this", which is exactly the question the autopay row needs.
+            payerAliasId: ctx.invoice.payer_alias_id ? String(ctx.invoice.payer_alias_id) : null,
+            billingProfileId: ctx.invoice.billing_profile_id ? String(ctx.invoice.billing_profile_id) : null,
             billerName: ctx.billerName,
             customerId,
             paymentMethodId: intent?.payment_method,
@@ -1163,9 +1287,17 @@ Deno.serve(async (req) => {
       // was, rather than blaming a missing email for both. Neither is an error
       // response: the money moved, and it stays moved.
       : autopayRequest
-        ? !customerId
-          ? noAutopay("We couldn't set up automatic payments because there's no billing email on file. Please contact the billing office.")
-          : noAutopay("Your payment went through, but your payment method wasn't saved for automatic payments. Please contact the billing office to set that up.")
+        // The ineligible-payer case is named FIRST and named plainly. It is the
+        // only one of these that is a deliberate refusal rather than a
+        // shortfall, and telling a family "we couldn't" about a bill that was
+        // never theirs to stand behind would be both untrue and alarming. Note
+        // what does NOT happen: the payment is untouched. They paid this
+        // invoice, that stands, and only the standing authorization is refused.
+        ? !ctx.autopayEligible
+          ? noAutopay("Your payment went through. Automatic payments aren't available for this invoice — it's billed to a program rather than to a family, so it's paid invoice by invoice. Please contact the billing office if you'd like to set up automatic payments for a private-pay balance.")
+          : !customerId
+            ? noAutopay("We couldn't set up automatic payments because there's no billing email on file. Please contact the billing office.")
+            : noAutopay("Your payment went through, but your payment method wasn't saved for automatic payments. Please contact the billing office to set that up.")
         : noAutopay();
 
     // Stamp the link. status stays 'issued' ON PURPOSE: partial payments are
@@ -1232,6 +1364,15 @@ Deno.serve(async (req) => {
     const chargeDay = storedDay ?? day;
     if (chargeDay === null) return json({ ok: true, autopay: noAutopay() });
 
+    // The class guard again, on the second entry point. `pay` already refused
+    // an ineligible payer, so reaching here means a request that skipped it —
+    // and this action is reachable with only a pay token and a SetupIntent id.
+    // upsert_resident_autopay would refuse the write anyway; refusing here is
+    // what turns that into a sentence the payer can read.
+    if (!ctx.autopayEligible) {
+      return json({ ok: true, autopay: noAutopay("Automatic payments aren't available for this invoice — it's billed to a program rather than to a family.") });
+    }
+
     const outcome = autopayOutcomeFromPaymentIntent(intent);
     if (!outcome) {
       return json({ ok: true, autopay: noAutopay("We couldn't save your payment method for automatic payments. Please contact the billing office.") });
@@ -1240,6 +1381,8 @@ Deno.serve(async (req) => {
     const autopay = await recordAutopayEnrollment(supabase, {
       residentId: ctx.invoice.resident_id ? String(ctx.invoice.resident_id) : null,
       llcCode: ctx.llcCode,
+      payerAliasId: ctx.invoice.payer_alias_id ? String(ctx.invoice.payer_alias_id) : null,
+      billingProfileId: ctx.invoice.billing_profile_id ? String(ctx.invoice.billing_profile_id) : null,
       billerName: ctx.billerName,
       customerId: String(intent?.customer ?? "") || null,
       paymentMethodId: intent?.payment_method,
@@ -1322,12 +1465,20 @@ async function handleEnrollAction(
 
   // ── enroll_quote ──────────────────────────────────────────────────────────
   if (action === "enroll_quote") {
-    // Show what is already on file, so a resident who enrolled last month sees
+    // Show what is already on file, so a payer who enrolled last month sees
     // "you're already set up" instead of silently replacing their own method.
+    //
+    // SCOPED TO THE BOUND PAYER, not to the resident. Filtering by resident
+    // alone would show the daughter a payee service's saved bank account as if
+    // it were hers — a stranger's last4 on her screen — and would tell her she
+    // was already enrolled when she was not. One active autopay per (resident,
+    // billing_profile) is what the unique index now enforces, and this is the
+    // same question asked of the same key.
     const { data: existing } = await supabase
       .from("resident_autopay")
       .select("status, method_kind, method_last4, method_brand, charge_day_of_month")
       .eq("resident_id", ctx.residentId)
+      .eq("billing_profile_id", ctx.billingProfileId)
       .in("status", ["active", "paused"])
       .order("updated_at", { ascending: false })
       .limit(1)
@@ -1370,7 +1521,7 @@ async function handleEnrollAction(
     // somebody, and a Customer with no email is not an identity. This is a hard
     // failure HERE (unlike on the pay page) because there is no payment to
     // protect: enrolling is the only thing this request was for.
-    const email = await resolveResidentPayerEmail(supabase, ctx.residentId);
+    const email = await resolveBoundProfileEmail(supabase, ctx.billingProfileId);
     const customerId = await findOrCreateCustomer(supabase, ctx.stripeKey, ctx.llcCode, email, {
       residentName: ctx.residentName,
       residentId: ctx.residentId,
@@ -1398,6 +1549,13 @@ async function handleEnrollAction(
     form.set("metadata[resident_id]", ctx.residentId);
     form.set("metadata[enroll_token_id]", ctx.link.token);
     form.set("metadata[autopay_day]", String(request.day));
+    // The binding travels ON the SetupIntent as well as into the row, so
+    // enroll_finalize — which re-reads the intent from Stripe rather than
+    // trusting the browser — recovers the same payer the link named, and so a
+    // Stripe-side investigation can tell which payer a saved method belongs to
+    // without a database lookup.
+    form.set("metadata[payer_alias_id]", ctx.payerAliasId);
+    form.set("metadata[billing_profile_id]", ctx.billingProfileId);
 
     // A retried POST reuses the same SetupIntent instead of attaching a second
     // copy of the method.
@@ -1428,6 +1586,8 @@ async function handleEnrollAction(
     const autopay = await recordAutopayEnrollment(supabase, {
       residentId: ctx.residentId,
       llcCode: ctx.llcCode,
+      payerAliasId: ctx.payerAliasId,
+      billingProfileId: ctx.billingProfileId,
       billerName: ctx.billerName,
       customerId,
       paymentMethodId: intent?.payment_method,
@@ -1479,9 +1639,14 @@ async function handleEnrollAction(
       return json({ ok: true, autopay: noAutopay("We couldn't save that payment method. Please try again or use another one.") });
     }
 
+    // From the LINK, not from the intent's metadata. The two agree (enroll_only
+    // wrote the metadata off this same context) and the link is the record that
+    // cannot have been edited in Stripe's dashboard between the two calls.
     const autopay = await recordAutopayEnrollment(supabase, {
       residentId: ctx.residentId,
       llcCode: ctx.llcCode,
+      payerAliasId: ctx.payerAliasId,
+      billingProfileId: ctx.billingProfileId,
       billerName: ctx.billerName,
       customerId: String(intent?.customer ?? "") || null,
       paymentMethodId: intent?.payment_method,
