@@ -43,6 +43,8 @@ const ALERT = {
   REVIEW_PENDING: "task_review_pending",
   OVERDUE: "task_overdue",
   COMMENT: "task_comment",
+  QUESTION: "task_question",
+  ESCALATED: "task_escalated",
 };
 
 // Trim a comment body to a sane length for the email preview so a long update
@@ -169,6 +171,35 @@ function buildEmail(alertType, { task, recipient, actorName, commentBody }) {
           `Task: ${title}`,
           `Done when: ${doneWhen}`,
           `Was due: ${due}`,
+          `Open it here: ${link}`,
+        ],
+      };
+    // A reviewer's question. The copy goes out of its way to say this is NOT a
+    // rejection — the assignee's rework count is untouched and the task simply
+    // came back to them for an answer.
+    case ALERT.QUESTION:
+      return {
+        subject: `Question on: ${title}`,
+        lines: [
+          `Hi ${first},`,
+          `${actor} asked a question about your task. This is not a rework — the task is back with you so you can answer it.`,
+          `Task: ${title}`,
+          `Question: ${previewBody(commentBody)}`,
+          `Answer it here: ${link}`,
+        ],
+      };
+    // Manual escalation raised from the Tasks page. Deliberately worded like the
+    // sweep's own escalation mail (task-reminder-sweep/index.ts) so the two read
+    // as the same event to the recipient.
+    case ALERT.ESCALATED:
+      return {
+        subject: `Escalation: ${title}`,
+        lines: [
+          `Hi ${first},`,
+          `${actor} escalated a task you review or assigned.`,
+          `Task: ${title}`,
+          `Done when: ${doneWhen}`,
+          `Due: ${due}`,
           `Open it here: ${link}`,
         ],
       };

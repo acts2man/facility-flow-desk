@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { canEditTask, canCancelTask, canDeleteTask } from "@/lib/permissions";
+import {
+  canEditTask, canCancelTask, canDeleteTask, canEscalateTask,
+} from "@/lib/permissions";
 
 // Who may edit / cancel / delete an assigned task (Tasks module).
 //
@@ -106,6 +108,48 @@ describe("canDeleteTask — hard delete (cascades the whole thread)", () => {
       "",
     ]) {
       expect(canDeleteTask(role)).toBe(false);
+    }
+  });
+});
+
+// Manual escalation carries the SAME standing as edit/cancel: escalating only
+// raises visibility (it sets escalated_at/escalated_to and mails the target),
+// so it needs no tier of its own — but it must stay off the assignee, who
+// otherwise escalates their own late work to their own reviewer.
+describe("canEscalateTask — manually escalate a task", () => {
+  it("INCLUDES the creator (assigned_by)", () => {
+    expect(canEscalateTask(task, asUser(CREATOR), "home_admin")).toBe(true);
+  });
+
+  it("INCLUDES the reviewer (reviewer_id)", () => {
+    expect(canEscalateTask(task, asUser(REVIEWER), "caregiver")).toBe(true);
+  });
+
+  it("INCLUDES the executive_director / app_manager tier", () => {
+    expect(canEscalateTask(task, asUser(BYSTANDER), "executive_director")).toBe(true);
+    expect(canEscalateTask(task, asUser(BYSTANDER), "app_manager")).toBe(true);
+  });
+
+  it("EXCLUDES the assignee", () => {
+    expect(canEscalateTask(task, asUser(ASSIGNEE), "home_admin")).toBe(false);
+  });
+
+  it("EXCLUDES an unrelated user on an ordinary role", () => {
+    expect(canEscalateTask(task, asUser(BYSTANDER), "home_director")).toBe(false);
+  });
+
+  it("EXCLUDES a missing task or a missing user", () => {
+    expect(canEscalateTask(null, asUser(CREATOR), "home_admin")).toBe(false);
+    expect(canEscalateTask(task, null, "home_admin")).toBe(false);
+  });
+
+  it("tracks canEditTask exactly — the two must never drift apart", () => {
+    for (const id of [CREATOR, REVIEWER, ASSIGNEE, BYSTANDER]) {
+      for (const role of ["home_admin", "executive_director", "app_manager", "caregiver", null]) {
+        expect(canEscalateTask(task, asUser(id), role)).toBe(
+          canEditTask(task, asUser(id), role),
+        );
+      }
     }
   });
 });

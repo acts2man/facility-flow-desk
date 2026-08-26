@@ -7,6 +7,7 @@ import { format } from "date-fns";
 import {
   Plus, Paperclip, Send, CheckCircle2, Undo2, Clock, AlertTriangle,
   Inbox, ListChecks, Loader2, MessageSquare, Pencil, X, Link2, Ban, Trash2,
+  ArrowUpCircle, RotateCcw, HelpCircle,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -24,7 +25,9 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import PageHeader from "@/components/PageHeader";
 import { useToast } from "@/components/ui/use-toast";
-import { roleDisplayName, canEditTask, canCancelTask, canDeleteTask } from "@/lib/permissions";
+import {
+  roleDisplayName, canEditTask, canCancelTask, canDeleteTask, canEscalateTask,
+} from "@/lib/permissions";
 import { makeUserVisibility } from "@/lib/userVisibility";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import {
@@ -335,6 +338,198 @@ export default function Tasks() {
     onSuccess: () => {
       invalidateAll();
       toast({ title: "Sent back for rework" });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // ── "Ask a question" — the reviewer's THIRD option ────────────────────────
+  // Alongside Approve and Send back. A reviewer who merely needs a clarification
+  // should not have to reject the work to get it, so this returns the task to
+  // the assignee as 'pending' with the question on the thread.
+  //
+  // ⚠️ THIS MUST NEVER INCREMENT rework_count — that is the entire point of the
+  // action. A question is not a failure of the work, and it must never leave a
+  // permanent mark on the assignee's rework rate (see PerPersonRollup). For the
+  // same reason review_note is left untouched: that field is the "sent back
+  // because…" note, and a question is not one. If you are tempted to add
+  // rework_count or review_note here, you are rebuilding sendBackMutation.
+  const askQuestionMutation = useMutation({
+    mutationFn: async ({ task, question }) => {
+      const nowIso = new Date().toISOString();
+      // The question lives on the thread like any other comment — which also
+      // notifies the other parties through the normal comment alert path.
+      await postTaskComment(base44, {
+        task,
+        body: question,
+        attachments: [],
+        author: user,
+        authorName: displayName(user),
+      });
+      await base44.entities.Task.update(task.id, {
+        status: "pending",
+        last_activity_at: nowIso,
+        reviewed_at: nowIso,
+        // Deliberately absent: rework_count (never incremented by a question)
+        // and review_note (a question is not a rejection note).
+      });
+      await writeTaskEvent(base44, {
+        taskId: task.id, event: "question_asked",
+        fromStatus: task.status, toStatus: "pending", actorId: user?.id,
+        detail: question,
+      });
+      // The reviewer's "waiting on you" item is answered; the ball is back with
+      // the assignee, who gets the actionable question alert.
+      await resolveTaskAlerts(base44, task.id, {
+        types: [TASK_ALERT_TYPES.REVIEW_PENDING],
+        resolvedBy: user?.email,
+      });
+      await createTaskAlert(base44, {
+        // question_body is the transient field copyFor() reads for this type,
+        // mirroring how REWORK carries review_note.
+        task: { ...task, question_body: question },
+        alertType: TASK_ALERT_TYPES.QUESTION,
+        severity: "info",
+        assignedToUserId: task.assigned_to,
+        actorName: displayName(user),
+        commentBody: question,
+      });
+    },
+    onSuccess: (_d, { task }) => {
+      invalidateAll();
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
+      qc.invalidateQueries({ queryKey: ["task-metrics"] });
+      toast({ title: "Question sent to the assignee" });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // ── "Request change" — the assignee's voice ───────────────────────────────
+  // The assignee still cannot EDIT the task (canEditTask deliberately excludes
+  // them — see src/lib/permissions.js), but they can now formally ASK for a
+  // change: more time, different criteria, a reassignment. The request goes on
+  // the thread AND onto the audit timeline, and the creator + reviewer are
+  // notified through the normal comment alert path (postTaskComment →
+  // notifyTaskComment targets assigned_by + reviewer_id, minus the author).
+  //
+  // It changes NO task field — not the due date, not the criteria, not the
+  // status. Acting on it is the creator's/reviewer's call, through Edit.
+  // (postTaskComment stamps last_activity_at, exactly as a plain comment does.)
+  const requestChangeMutation = useMutation({
+    mutationFn: async ({ task, request }) => {
+      await postTaskComment(base44, {
+        task,
+        body: request,
+        attachments: [],
+        author: user,
+        authorName: displayName(user),
+      });
+      await writeTaskEvent(base44, {
+        taskId: task.id,
+        event: "change_requested",
+        actorId: user?.id,
+        detail: request,
+      });
+    },
+    onSuccess: (_d, { task }) => {
+      invalidateAll();
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
+      qc.invalidateQueries({ queryKey: ["task-metrics"] });
+      toast({
+        title: "Change requested",
+        description: "The task creator and reviewer have been notified.",
+      });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // ── Reopen a finished task ────────────────────────────────────────────────
+  // The executive_director / app_manager escape hatch for work that was signed
+  // off too early. Restores it to the assignee's queue with the entire comment
+  // and event history intact — nothing is rewritten, the reopen is just another
+  // line on the timeline.
+  //
+  // APPROVED ONLY. A cancelled task stays closed: cancellation is a deliberate
+  // "this work is not happening", and reviving it is a new task, not a reopen.
+  // That gate lives in mayReopen (TaskDetailDialog).
+  const reopenMutation = useMutation({
+    mutationFn: async (task) => {
+      const nowIso = new Date().toISOString();
+      await base44.entities.Task.update(task.id, {
+        status: "pending",
+        closed_at: null,
+        reviewed_at: null,
+        last_activity_at: nowIso,
+      });
+      await writeTaskEvent(base44, {
+        taskId: task.id, event: "reopened",
+        fromStatus: task.status, toStatus: "pending", actorId: user?.id,
+      });
+      // Re-alert the assignee: it is live work again, so it needs the same
+      // "this is yours" alert a fresh assignment gets. The approve step resolved
+      // every alert on this task, so the context_key guard is clear.
+      await createTaskAlert(base44, {
+        task: { ...task, status: "pending" },
+        alertType: TASK_ALERT_TYPES.ASSIGNED,
+        severity: "info",
+        assignedToUserId: task.assigned_to,
+        actorName: displayName(user),
+      });
+    },
+    onSuccess: (_d, task) => {
+      invalidateAll();
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
+      qc.invalidateQueries({ queryKey: ["task-metrics"] });
+      toast({ title: "Task reopened", description: "It is back in the assignee's queue." });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // ── Manual escalate ───────────────────────────────────────────────────────
+  // Raise a task to whoever owns the outcome NOW, instead of waiting for the
+  // daily sweep to hit the priority's overdue threshold.
+  //
+  // TARGET RESOLUTION IS COPIED FROM THE SWEEP, verbatim:
+  //   supabase/functions/task-reminder-sweep/index.ts →
+  //     const target = t.reviewer_id || t.assigned_by;
+  // Same fields, same precedence, no hardcoded user id — so a manual escalation
+  // and an automatic one always land on exactly the same person. If the sweep's
+  // rule ever changes, change it here too.
+  //
+  // The alert we fire is the sweep's alert: type task_escalated, severity
+  // 'critical', context_key `task_escalated_<id>`. Because the sweep's own
+  // escalation is gated on `!t.escalated_at` — which we set here — a manually
+  // escalated task is never escalated a second time by the sweep.
+  const escalateMutation = useMutation({
+    mutationFn: async (task) => {
+      const target = task.reviewer_id || task.assigned_by;
+      if (!target) {
+        throw new Error("This task has no reviewer or creator to escalate to.");
+      }
+      const nowIso = new Date().toISOString();
+      await base44.entities.Task.update(task.id, {
+        escalated_at: nowIso,
+        escalated_to: target,
+        last_activity_at: nowIso,
+      });
+      await writeTaskEvent(base44, {
+        taskId: task.id, event: "escalated", actorId: user?.id, detail: "manual",
+      });
+      await createTaskAlert(base44, {
+        task,
+        alertType: TASK_ALERT_TYPES.ESCALATED,
+        severity: "critical",
+        assignedToUserId: target,
+        actorName: displayName(user),
+      });
+      return { target };
+    },
+    onSuccess: (res, task) => {
+      invalidateAll();
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
+      toast({
+        title: "Task escalated",
+        description: res?.target ? `${nameFor(res.target)} has been notified.` : undefined,
+      });
     },
     onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
@@ -673,8 +868,13 @@ export default function Tasks() {
                   daysSinceActivity={daysSinceActivityByTask[t.id]}
                   onApprove={() => approveMutation.mutate(t)}
                   onSendBack={(note) => sendBackMutation.mutate({ task: t, note })}
+                  onAskQuestion={(question) => askQuestionMutation.mutate({ task: t, question })}
                   onOpen={() => setDetailTaskId(t.id)}
-                  busy={approveMutation.isPending || sendBackMutation.isPending}
+                  busy={
+                    approveMutation.isPending ||
+                    sendBackMutation.isPending ||
+                    askQuestionMutation.isPending
+                  }
                 />
               ))}
             </div>
@@ -730,6 +930,14 @@ export default function Tasks() {
         onSendBack={(note) =>
           sendBackMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), note })
         }
+        onAskQuestion={(question) =>
+          askQuestionMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), question })
+        }
+        onRequestChange={(request) =>
+          requestChangeMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), request })
+        }
+        onReopenTask={() => reopenMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
+        onEscalate={() => escalateMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
         onAttachToTask={(file) =>
           attachMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), file })
         }
@@ -746,6 +954,10 @@ export default function Tasks() {
           submitMutation.isPending ||
           approveMutation.isPending ||
           sendBackMutation.isPending ||
+          askQuestionMutation.isPending ||
+          requestChangeMutation.isPending ||
+          reopenMutation.isPending ||
+          escalateMutation.isPending ||
           attachMutation.isPending ||
           editMutation.isPending ||
           cancelMutation.isPending ||
@@ -924,9 +1136,12 @@ function QueueCard({ task, focused, daysSinceActivity, onSubmit, onAttach, onOpe
             {task.status === "rework" && task.review_note && (
               <p className="text-xs text-red-600 mt-1">↩ Reviewer: {task.review_note}</p>
             )}
+            {/* Every task now carries a reviewer (enforced at create/edit — see
+                taskFormValid), so the hint no longer branches. The Submit button
+                below still branches, because a LEGACY row created before that
+                rule can genuinely have no reviewer and self-closes. */}
             <p className="text-xs text-muted-foreground mt-1">
-              Due {task.due_date || "—"}
-              {task.reviewer_id ? " · needs review to close" : " · you can self-close"}
+              Due {task.due_date || "—"} · needs review to close
             </p>
             <AttachmentsRow task={task} />
           </div>
@@ -948,9 +1163,16 @@ function QueueCard({ task, focused, daysSinceActivity, onSubmit, onAttach, onOpe
   );
 }
 
-function ReviewCard({ task, assigneeName, focused, daysSinceActivity, onApprove, onSendBack, onOpen, busy }) {
+function ReviewCard({
+  task, assigneeName, focused, daysSinceActivity,
+  onApprove, onSendBack, onAskQuestion, onOpen, busy,
+}) {
   const [note, setNote] = useState("");
   const [sendingBack, setSendingBack] = useState(false);
+  // "Ask a question" uses the same inline-input pattern as "Send back", and the
+  // two are mutually exclusive so only one input is ever open.
+  const [question, setQuestion] = useState("");
+  const [asking, setAsking] = useState(false);
   return (
     <Card className={focused ? "ring-2 ring-primary" : ""}>
       <CardContent className="pt-5">
@@ -997,10 +1219,20 @@ function ReviewCard({ task, assigneeName, focused, daysSinceActivity, onApprove,
               size="sm"
               variant="outline"
               disabled={busy}
-              onClick={() => setSendingBack((v) => !v)}
+              onClick={() => { setSendingBack((v) => !v); setAsking(false); }}
               className="gap-1.5"
             >
               <Undo2 className="w-4 h-4" /> Send back
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => { setAsking((v) => !v); setSendingBack(false); }}
+              className="gap-1.5"
+              title="Ask the assignee something without sending the task back"
+            >
+              <MessageSquare className="w-4 h-4" /> Ask a question
             </Button>
           </div>
         </div>
@@ -1020,6 +1252,32 @@ function ReviewCard({ task, assigneeName, focused, daysSinceActivity, onApprove,
             >
               Send back
             </Button>
+          </div>
+        )}
+        {asking && (
+          <div className="mt-3 space-y-1">
+            <div className="flex items-center gap-2">
+              <Input
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                placeholder="What do you need to know? (required)"
+                className="h-9 text-sm"
+              />
+              <Button
+                size="sm"
+                disabled={busy || !question.trim()}
+                onClick={() => {
+                  onAskQuestion(question.trim());
+                  setQuestion("");
+                  setAsking(false);
+                }}
+              >
+                Send question
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              This is not a rework — it does not count against the assignee.
+            </p>
           </div>
         )}
       </CardContent>
@@ -1226,11 +1484,19 @@ const EMPTY_TASK_FORM = {
   description: "",
 };
 
-// Required: assignee, title, due date, acceptance criteria. The acceptance
-// criteria gate is the whole point of the module — save is blocked without it.
+// Required: assignee, title, due date, acceptance criteria, REVIEWER. The
+// acceptance-criteria gate is the whole point of the module — save is blocked
+// without it — and the reviewer gate is the accountability half of the same
+// idea: no task closes on the word of the person who did the work.
 // ONE predicate shared by create and edit so the two can never drift.
 const taskFormValid = (form) =>
-  !!(form.assigned_to && form.title.trim() && form.due_date && form.acceptance_criteria.trim());
+  !!(
+    form.assigned_to &&
+    form.title.trim() &&
+    form.due_date &&
+    form.acceptance_criteria.trim() &&
+    form.reviewer_id
+  );
 
 // The task field layout, shared verbatim by CreateTaskDialog and EditTaskDialog:
 // a task is edited through exactly the form it was created with.
@@ -1285,21 +1551,25 @@ function TaskFormFields({ form, set, activeUsers, roleFor }) {
         )}
       </div>
 
-      {/* Reviewer (optional) */}
+      {/* Reviewer (required) — self-close is no longer an option on a NEW or
+          EDITED task: every task closes through a second pair of eyes. The
+          "no reviewer" self-close branch in submitMutation is kept alive only
+          for LEGACY rows that already carry reviewer_id = null. */}
       <div>
-        <Label>Reviewer <span className="text-muted-foreground text-xs">(optional — leave empty for self-close)</span></Label>
-        <Select
-          value={form.reviewer_id || "none"}
-          onValueChange={(v) => set("reviewer_id", v === "none" ? "" : v)}
-        >
-          <SelectTrigger><SelectValue placeholder="No reviewer" /></SelectTrigger>
+        <Label>Reviewer <span className="text-red-500">*</span></Label>
+        <Select value={form.reviewer_id} onValueChange={(v) => set("reviewer_id", v)}>
+          <SelectTrigger><SelectValue placeholder="Choose a reviewer" /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="none">No reviewer (assignee self-closes)</SelectItem>
             {activeUsers.map((u) => (
               <SelectItem key={u.id} value={u.id}>{displayName(u)}</SelectItem>
             ))}
           </SelectContent>
         </Select>
+        {!form.reviewer_id && (
+          <p className="text-xs text-red-500 mt-1">
+            Required — a task can't close on the assignee's word alone.
+          </p>
+        )}
       </div>
 
       {/* Priority */}
@@ -1585,6 +1855,20 @@ function fmtWhen(iso) {
   }
 }
 
+// Date-only Pacific rendering ("Aug 26") for the "Escalated <date>" button
+// label. Same normalization rule as fmtWhen.
+function fmtDay(iso) {
+  if (!iso) return "";
+  const hasZone = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(iso);
+  try {
+    return new Date(hasZone ? iso : `${iso}Z`).toLocaleDateString("en-US", {
+      timeZone: "America/Los_Angeles", month: "short", day: "numeric",
+    });
+  } catch {
+    return iso;
+  }
+}
+
 // Human line for a task_event row. actor_id null = the scheduled sweep (System).
 function eventLine(ev, nameOf) {
   const who = ev.actor_id ? nameOf(ev.actor_id) : "System";
@@ -1594,6 +1878,11 @@ function eventLine(ev, nameOf) {
     case "submitted": return selfClosed ? `${who} completed this task (no reviewer)` : `${who} submitted for review`;
     case "approved": return selfClosed ? null : `${who} approved this task`;
     case "sent_back": return `${who} sent it back${ev.detail ? `: ${ev.detail}` : ""}`;
+    // A question is NOT a rework — the wording keeps that distinction visible on
+    // the timeline, and no rework_count was touched to produce this line.
+    case "question_asked": return `${who} asked a question${ev.detail ? `: ${ev.detail}` : ""}`;
+    case "change_requested": return `${who} requested a change${ev.detail ? `: ${ev.detail}` : ""}`;
+    case "reopened": return `${who} reopened this task`;
     case "edited": return `${who} edited this task${ev.detail ? `: ${ev.detail}` : ""}`;
     case "reminded": return `Reminder sent${ev.detail ? ` (${ev.detail})` : ""}`;
     case "escalated": return `Escalated${ev.detail ? ` (${ev.detail})` : ""}`;
@@ -1605,6 +1894,7 @@ function eventLine(ev, nameOf) {
 function TaskDetailDialog({
   task, open, onOpenChange, currentUser, functionalRole, nameFor, assignableUsers, userMap,
   roleFor, daysSinceActivity, onPostUpdate, onEditComment, onSubmit, onApprove, onSendBack,
+  onAskQuestion, onRequestChange, onReopenTask, onEscalate,
   onAttachToTask, onEditTask, onCancelTask, onDeleteTask, busy,
 }) {
   const qc = useQueryClient();
@@ -1671,6 +1961,23 @@ function TaskDetailDialog({
   const mayCancel = !terminal && canCancelTask(task, currentUser, functionalRole);
   const mayDelete = canDeleteTask(functionalRole);
 
+  // Reopen is a SEPARATE gate from mayEdit (which is gated on !terminal — a
+  // reopen is by definition an action ON a terminal task). Same narrow tier as
+  // delete: executive_director / app_manager only, because undoing a sign-off
+  // rewrites what the organization already recorded as done.
+  //
+  // 'approved' ONLY. A cancelled task stays closed — cancellation is a decision
+  // that the work is not happening, and restarting it is a NEW task.
+  const mayReopen = canDeleteTask(functionalRole) && task.status === "approved";
+
+  // Manual escalation: the creator, the reviewer, or the task-admin tier, on
+  // live work only. Once escalated, the button stays visible but disabled — the
+  // task carries one escalation, exactly as the daily sweep records one.
+  const mayEscalate = !terminal && canEscalateTask(task, currentUser, functionalRole);
+
+  // The assignee can't edit their task, but they can formally ask for a change.
+  const mayRequestChange = !terminal && !!isAssignee;
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
@@ -1687,7 +1994,7 @@ function TaskDetailDialog({
             )}
             <SilenceMarker status={task.status} daysSinceActivity={daysSinceActivity} />
           </DialogTitle>
-          {(mayEdit || mayCancel || mayDelete) && (
+          {(mayEdit || mayCancel || mayDelete || mayReopen || mayEscalate) && (
             <div className="flex flex-wrap items-center gap-1 pt-1">
               {mayEdit && (
                 <Button
@@ -1703,6 +2010,32 @@ function TaskDetailDialog({
                   onClick={() => setCancelOpen(true)} className="h-7 gap-1.5 px-2 text-xs"
                 >
                   <Ban className="w-3.5 h-3.5" /> Cancel task
+                </Button>
+              )}
+              {mayEscalate && (
+                <Button
+                  size="sm" variant="ghost"
+                  disabled={busy || !!task.escalated_at}
+                  onClick={onEscalate}
+                  className="h-7 gap-1.5 px-2 text-xs text-amber-700 hover:text-amber-800 hover:bg-amber-50"
+                  title={
+                    task.escalated_at
+                      ? `Already escalated${task.escalated_to ? ` to ${nameFor(task.escalated_to)}` : ""}`
+                      : "Raise this to the reviewer / creator now, without waiting for the daily sweep"
+                  }
+                >
+                  <ArrowUpCircle className="w-3.5 h-3.5" />
+                  {task.escalated_at ? `Escalated ${fmtDay(task.escalated_at)}` : "Escalate"}
+                </Button>
+              )}
+              {mayReopen && (
+                <Button
+                  size="sm" variant="ghost" disabled={busy}
+                  onClick={onReopenTask}
+                  className="h-7 gap-1.5 px-2 text-xs"
+                  title="Put this approved task back in the assignee's queue"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> Reopen
                 </Button>
               )}
               {mayDelete && (
@@ -1767,11 +2100,14 @@ function TaskDetailDialog({
           taskId={taskId}
           canSubmit={canSubmit}
           canReview={canReview}
+          canRequestChange={mayRequestChange}
           hasReviewer={!!task.reviewer_id}
           onPostUpdate={onPostUpdate}
           onSubmit={onSubmit}
           onApprove={onApprove}
           onSendBack={onSendBack}
+          onAskQuestion={onAskQuestion}
+          onRequestChange={onRequestChange}
           onAttachToTask={onAttachToTask}
           uploadedBy={currentUser?.email}
           busy={busy}
@@ -1893,15 +2229,24 @@ function TimelineComment({ comment, authorName, canEdit, onEdit, busy }) {
 // approve / send back). On submit, any staged comment text is posted first, so
 // "submit with a comment attached" works in one click.
 function TaskComposer({
-  taskId, canSubmit, canReview, hasReviewer,
-  onPostUpdate, onSubmit, onApprove, onSendBack, onAttachToTask, uploadedBy, busy,
+  taskId, canSubmit, canReview, canRequestChange, hasReviewer,
+  onPostUpdate, onSubmit, onApprove, onSendBack, onAskQuestion, onRequestChange,
+  onAttachToTask, uploadedBy, busy,
 }) {
   const { toast } = useToast();
   const [body, setBody] = useState("");
   const [attachments, setAttachments] = useState([]);
   const [uploading, setUploading] = useState(false);
-  const [sendingBack, setSendingBack] = useState(false);
-  const [sendBackNote, setSendBackNote] = useState("");
+  // Three inline-input actions share one pattern (text required to submit) and
+  // one exclusivity rule: opening any of them closes the other two, so the
+  // composer never shows two competing inputs at once.
+  const [inlineAction, setInlineAction] = useState(null); // null | 'send_back' | 'question' | 'change'
+  const [inlineText, setInlineText] = useState("");
+  const toggleInline = (which) => {
+    setInlineAction((cur) => (cur === which ? null : which));
+    setInlineText("");
+  };
+  const closeInline = () => { setInlineAction(null); setInlineText(""); };
 
   const reset = () => { setBody(""); setAttachments([]); };
 
@@ -1985,38 +2330,99 @@ function TaskComposer({
             {hasReviewer ? <><Send className="w-4 h-4" /> Submit for review</> : <><CheckCircle2 className="w-4 h-4" /> Mark done</>}
           </Button>
         )}
+        {canRequestChange && (
+          <Button
+            size="sm" variant="outline" disabled={busy}
+            onClick={() => toggleInline("change")}
+            className="gap-1.5"
+            title="You can't edit this task — ask the creator or reviewer to change it"
+          >
+            <HelpCircle className="w-4 h-4" /> Request change
+          </Button>
+        )}
         {canReview && (
           <>
             <Button size="sm" disabled={busy} onClick={onApprove} className="gap-1.5 bg-emerald-600 hover:bg-emerald-700">
               <CheckCircle2 className="w-4 h-4" /> Approve
             </Button>
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => setSendingBack((v) => !v)} className="gap-1.5">
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => toggleInline("send_back")} className="gap-1.5">
               <Undo2 className="w-4 h-4" /> Send back
+            </Button>
+            <Button
+              size="sm" variant="outline" disabled={busy}
+              onClick={() => toggleInline("question")}
+              className="gap-1.5"
+              title="Ask the assignee something without sending the task back"
+            >
+              <MessageSquare className="w-4 h-4" /> Ask a question
             </Button>
           </>
         )}
       </div>
 
-      {canReview && sendingBack && (
+      {canReview && inlineAction === "send_back" && (
         <div className="flex items-center gap-2">
           <Input
-            value={sendBackNote}
-            onChange={(e) => setSendBackNote(e.target.value)}
+            value={inlineText}
+            onChange={(e) => setInlineText(e.target.value)}
             placeholder="Why is this going back? (required)"
             className="h-9 text-sm"
           />
           <Button
             size="sm"
             variant="destructive"
-            disabled={busy || !sendBackNote.trim()}
-            onClick={() => {
-              onSendBack(sendBackNote.trim());
-              setSendBackNote("");
-              setSendingBack(false);
-            }}
+            disabled={busy || !inlineText.trim()}
+            onClick={() => { onSendBack(inlineText.trim()); closeInline(); }}
           >
             Send back
           </Button>
+        </div>
+      )}
+
+      {canReview && inlineAction === "question" && (
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <Input
+              value={inlineText}
+              onChange={(e) => setInlineText(e.target.value)}
+              placeholder="What do you need to know? (required)"
+              className="h-9 text-sm"
+            />
+            <Button
+              size="sm"
+              disabled={busy || !inlineText.trim()}
+              onClick={() => { onAskQuestion(inlineText.trim()); closeInline(); }}
+            >
+              Send question
+            </Button>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            This is not a rework — it does not count against the assignee.
+          </p>
+        </div>
+      )}
+
+      {canRequestChange && inlineAction === "change" && (
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <Input
+              value={inlineText}
+              onChange={(e) => setInlineText(e.target.value)}
+              placeholder="What needs to change, and why? (required)"
+              className="h-9 text-sm"
+            />
+            <Button
+              size="sm"
+              disabled={busy || !inlineText.trim()}
+              onClick={() => { onRequestChange(inlineText.trim()); closeInline(); }}
+            >
+              Send request
+            </Button>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Posts to the thread and notifies whoever assigned this and whoever reviews it.
+            Nothing on the task changes until they act on it.
+          </p>
         </div>
       )}
     </div>

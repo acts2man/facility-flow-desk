@@ -1271,6 +1271,29 @@ export function canDeleteTask(functionalRole) {
 }
 
 /**
+ * Who may MANUALLY ESCALATE a task — raise it to the person who owns the
+ * outcome without waiting for the daily sweep's overdue threshold.
+ *
+ * Same standing as edit/cancel: the creator (assigned_by), the reviewer
+ * (reviewer_id), or the executive_director / app_manager tier. Escalation only
+ * raises visibility — it changes no task content, adds no work, and cannot be
+ * used to move a due date — so it needs no tier of its own. The assignee is
+ * excluded for the same reason they are excluded from edit: escalating your own
+ * task to your own reviewer is a conversation, not a control.
+ *
+ * Status is a SEPARATE gate the caller applies (a terminal task is not
+ * escalatable), exactly as with edit/cancel.
+ *
+ * @param {{assigned_by?:string, reviewer_id?:string}|null|undefined} task
+ * @param {{id?:string}|null|undefined} user  the acting user_profile
+ * @param {string|null|undefined} functionalRole
+ * @returns {boolean}
+ */
+export function canEscalateTask(task, user, functionalRole) {
+  return canEditTask(task, user, functionalRole);
+}
+
+/**
  * Check if a user can access a given path.
  * @param {string} functionalRole
  * @param {string} platformRole  "admin" | "user"
