@@ -1,0 +1,147 @@
+import React, { useMemo } from "react";
+import { base44 } from "@/api/base44Client";
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
+import { Plus, Loader2, ListChecks, Clock } from "lucide-react";
+import { Card, CardContent } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { STATUS_BADGE, STATUS_LABEL } from "@/lib/taskDisplay";
+import { todayLA } from "@/lib/dateLA";
+
+const userDisplayName = (u) =>
+  u?.display_name || [u?.first_name, u?.last_name].filter(Boolean).join(" ") || u?.email || "Unassigned";
+
+// Same overdue rule the Tasks page uses: only work still owed (open / sent
+// back) can be late. A due date is a plain 'YYYY-MM-DD' calendar date, so it is
+// compared against today in PACIFIC time (todayLA) — a UTC "today" rolls
+// forward after ~4pm PT and would mark tasks late a day early.
+const isOverdue = (t) =>
+  t.due_date && ["pending", "rework"].includes(t.status) && t.due_date < todayLA();
+
+/**
+ * Every task linked to this resident (task.resident_id), newest first.
+ *
+ * Read-only: tasks are created, worked and closed on /tasks. Each row deep-links
+ * to ?task=<id> there, which opens that task's detail/timeline dialog, and the
+ * "New task for this resident" button opens the create dialog with the resident
+ * already filled in.
+ */
+export default function ResidentTasksTab({ residentId }) {
+  const { data: tasks = [], isLoading } = useQuery({
+    queryKey: ["resident-tasks", residentId],
+    queryFn: async () => {
+      const rows = await base44.entities.Task.filter(
+        { resident_id: residentId },
+        "-created_at",
+        200,
+      );
+      return Array.isArray(rows) ? rows : [];
+    },
+    enabled: !!residentId,
+    staleTime: 30000,
+  });
+
+  // Assignee names. Shared query key with the Tasks page, so this is normally
+  // served from cache.
+  const { data: activeUsers = [] } = useQuery({
+    queryKey: ["active-users"],
+    queryFn: async () => {
+      const rows = await base44.entities.User.filter({ is_active: true });
+      return Array.isArray(rows) ? rows : [];
+    },
+    staleTime: 60000,
+  });
+
+  const userMap = useMemo(
+    () => Object.fromEntries(activeUsers.map((u) => [u.id, u])),
+    [activeUsers],
+  );
+
+  const newTaskHref = `/tasks?new=1&resident=${residentId}`;
+
+  if (isLoading) {
+    return (
+      <div className="flex justify-center py-10">
+        <Loader2 className="w-5 h-5 animate-spin text-primary" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-sm text-muted-foreground">
+          {tasks.length === 0
+            ? "No tasks are linked to this resident yet."
+            : `${tasks.length} task${tasks.length === 1 ? "" : "s"} linked to this resident.`}
+        </p>
+        <Button asChild size="sm" className="gap-1.5 flex-shrink-0">
+          <Link to={newTaskHref}>
+            <Plus className="w-4 h-4" /> New task for this resident
+          </Link>
+        </Button>
+      </div>
+
+      {tasks.length === 0 ? (
+        <Card>
+          <CardContent className="p-8 text-center">
+            <ListChecks className="w-9 h-9 text-muted-foreground/50 mx-auto mb-2" />
+            <p className="text-sm text-muted-foreground">
+              Tasks raised for this resident will appear here.
+            </p>
+          </CardContent>
+        </Card>
+      ) : (
+        <Card>
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Task</TableHead>
+                  <TableHead>Assignee</TableHead>
+                  <TableHead>Due</TableHead>
+                  <TableHead>Status</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {tasks.map((t) => (
+                  <TableRow key={t.id}>
+                    <TableCell>
+                      <Link
+                        to={`/tasks?task=${t.id}`}
+                        className="font-medium text-blue-600 hover:underline"
+                      >
+                        {t.title}
+                      </Link>
+                      {t.acceptance_criteria && (
+                        <div className="text-xs text-muted-foreground line-clamp-1">
+                          {t.acceptance_criteria}
+                        </div>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-sm">
+                      {t.assigned_to ? userDisplayName(userMap[t.assigned_to]) : "—"}
+                    </TableCell>
+                    <TableCell className={`text-sm ${isOverdue(t) ? "text-red-600 font-medium" : ""}`}>
+                      <span className="inline-flex items-center gap-1">
+                        {isOverdue(t) && <Clock className="w-3 h-3" />}
+                        {t.due_date || "—"}
+                      </span>
+                    </TableCell>
+                    <TableCell>
+                      <Badge className={`border-0 ${STATUS_BADGE[t.status] || "bg-slate-100 text-slate-600"}`}>
+                        {STATUS_LABEL[t.status] || t.status}
+                      </Badge>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+}

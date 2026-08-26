@@ -34,6 +34,7 @@ import ResidentDocumentsTab from "@/components/residents/ResidentDocumentsTab";
 import InsuranceTab from "@/components/residents/InsuranceTab";
 import TransportationTab from "@/components/residents/TransportationTab";
 import ResidentAlertsTab from "@/components/residents/ResidentAlertsTab";
+import ResidentTasksTab from "@/components/residents/ResidentTasksTab";
 import ResidentBillingAlertBanner from "@/components/residents/ResidentBillingAlertBanner";
 import DischargedResidentBanner from "@/components/residents/DischargedResidentBanner";
 import BedLeasePayoutActiveBadge from "@/components/residents/BedLeasePayoutActiveBadge";
@@ -466,6 +467,7 @@ export default function ResidentDetail() {
           <TabsTrigger value="contacts">Contacts</TabsTrigger>
           <TabsTrigger value="communications">Communications</TabsTrigger>
           <TabsTrigger value="alerts">Alerts</TabsTrigger>
+          <TabsTrigger value="tasks">Tasks</TabsTrigger>
           <TabsTrigger value="insurance">Insurance</TabsTrigger>
           <TabsTrigger value="transportation">PCP & Transportation</TabsTrigger>
           <TabsTrigger value="history">Assignment History</TabsTrigger>
@@ -511,6 +513,10 @@ export default function ResidentDetail() {
 
         <TabsContent value="alerts">
           <ResidentAlertsTab residentId={id} residentName={`${resident.first_name} ${resident.last_name}`} />
+        </TabsContent>
+
+        <TabsContent value="tasks">
+          <ResidentTasksTab residentId={id} />
         </TabsContent>
 
         <TabsContent value="insurance">

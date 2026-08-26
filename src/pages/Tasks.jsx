@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
@@ -8,6 +8,7 @@ import {
   Plus, Paperclip, Send, CheckCircle2, Undo2, Clock, AlertTriangle,
   Inbox, ListChecks, Loader2, MessageSquare, Pencil, X, Link2, Ban, Trash2,
   ArrowUpCircle, RotateCcw, HelpCircle,
+  User, Home, Check, ChevronsUpDown,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -16,6 +17,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, CommandItem } from "@/components/ui/command";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import {
@@ -27,6 +30,7 @@ import PageHeader from "@/components/PageHeader";
 import { useToast } from "@/components/ui/use-toast";
 import {
   roleDisplayName, canEditTask, canCancelTask, canDeleteTask, canEscalateTask,
+  canAccess,
 } from "@/lib/permissions";
 import { makeUserVisibility } from "@/lib/userVisibility";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
@@ -36,6 +40,15 @@ import {
   writeTaskEvent,
   TASK_ALERT_TYPES,
 } from "@/lib/taskAlerts";
+import { formatFacilityDisplayName } from "@/lib/facilityNames";
+import { isInactiveResident } from "@/lib/residentStatus";
+import { currentFacilityIdForResident } from "@/lib/residentPlacement";
+import {
+  PRIORITY_BADGE,
+  STATUS_BADGE,
+  STATUS_LABEL,
+  residentDisplayName,
+} from "@/lib/taskDisplay";
 import {
   postTaskComment,
   editTaskComment,
@@ -44,28 +57,6 @@ import {
   canEditComment,
 } from "@/lib/taskComments";
 
-const PRIORITY_BADGE = {
-  low: "bg-slate-100 text-slate-600",
-  normal: "bg-blue-100 text-blue-700",
-  high: "bg-red-100 text-red-700",
-};
-
-const STATUS_BADGE = {
-  pending: "bg-amber-100 text-amber-700",
-  submitted: "bg-indigo-100 text-indigo-700",
-  approved: "bg-emerald-100 text-emerald-700",
-  rework: "bg-red-100 text-red-700",
-  cancelled: "bg-slate-100 text-slate-500",
-};
-
-const STATUS_LABEL = {
-  pending: "Open",
-  submitted: "In review",
-  approved: "Done",
-  rework: "Sent back",
-  cancelled: "Cancelled",
-};
-
 const todayStr = () => format(new Date(), "yyyy-MM-dd");
 const isOverdue = (t) =>
   t.due_date && ["pending", "rework"].includes(t.status) && t.due_date < todayStr();
@@ -73,18 +64,112 @@ const isOverdue = (t) =>
 const displayName = (u) =>
   u?.display_name || [u?.first_name, u?.last_name].filter(Boolean).join(" ") || u?.email || "Unknown";
 
+// ── Linked resident / home name resolution ──────────────────────────────────
+// Task cards, the All Tasks table and the detail dialog all render the task's
+// optional resident_id / facility_id as chips. Rather than thread two lookup
+// maps through every card component, the page publishes the resolvers once and
+// the chips read them from here.
+const TaskLinkNames = React.createContext({
+  residentNameFor: () => null,
+  facilityNameFor: () => null,
+  // Whether THIS viewer may open the linked record. /tasks is open to every
+  // role, but /residents/:id and /facilities/:id are not (a caregiver's nav
+  // allow-list is just "/"), so a chip only links where the click would land.
+  canOpenResident: false,
+  canOpenFacility: false,
+});
+
+// NAMING RULE: a home is ALWAYS shown by its name ("Golden Residence") — never
+// the UI-only "#NN" prefix, never the owning LLC code. formatFacilityDisplayName
+// is the shared stripper used by the invoice/statement code.
+const facilityLabel = (facility) => formatFacilityDisplayName(facility?.name) || "";
+
+// Where a resident lives RIGHT NOW. Assignment → Bed → Room → Facility is the
+// only source of truth for placement (CLAUDE.md §3.1) — never
+// Resident.assigned_facility_id, which is a denormalized convenience copy.
+// Returns a resolver (resident_id → facility_id | null).
+//
+// `enabled` keeps the three reads off the initial page load: only the create /
+// edit task forms auto-fill a home, so the chain is fetched when one can be
+// open. All three query keys are shared with the residents / facilities pages,
+// so in practice the data usually comes straight from cache.
+function useCurrentFacilityResolver(enabled) {
+  const { data: activeAssignments = [] } = useQuery({
+    queryKey: ["active-assignments"],
+    queryFn: () => base44.entities.Assignment.filter({ status: "active" }),
+    enabled: !!enabled,
+    staleTime: 60000,
+  });
+  const { data: beds = [] } = useQuery({
+    queryKey: ["all-beds"],
+    queryFn: () => base44.entities.Bed.list(),
+    enabled: !!enabled,
+    staleTime: 60000,
+  });
+  const { data: rooms = [] } = useQuery({
+    queryKey: ["all-rooms"],
+    queryFn: () => base44.entities.Room.list(),
+    enabled: !!enabled,
+    staleTime: 60000,
+  });
+
+  const bedMap = useMemo(() => Object.fromEntries((beds || []).map((b) => [b.id, b])), [beds]);
+  const roomMap = useMemo(() => Object.fromEntries((rooms || []).map((r) => [r.id, r])), [rooms]);
+
+  return useCallback(
+    (residentId) =>
+      currentFacilityIdForResident(residentId, {
+        activeAssignments: activeAssignments || [],
+        bedMap,
+        roomMap,
+      }),
+    [activeAssignments, bedMap, roomMap],
+  );
+}
+
 export default function Tasks() {
   // `functionalRole` is the EFFECTIVE identity's role — same identity as `user`,
   // which is who every mutation on this page records as the actor. Edit / cancel
   // / delete standing is resolved from it via canEditTask / canDeleteTask.
-  const { user, functionalRole } = useAuth();
+  const { user, functionalRole, additionalRoles = [], tabAccess = [] } = useAuth();
   const { toast } = useToast();
   const qc = useQueryClient();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const focusTaskId = searchParams.get("task");
+  // ?new=1&resident=<id> — the "New task for this resident" button on the
+  // resident detail page. Read ONCE at mount into `createSeed` below, so the
+  // params can be stripped from the URL straight away without the dialog
+  // losing its seed.
+  const [urlHandoff] = useState(() => ({
+    openCreate: searchParams.get("new") === "1",
+    residentId: searchParams.get("resident") || "",
+  }));
 
   const [tab, setTab] = useState(focusTaskId ? "all" : "queue");
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(urlHandoff.openCreate);
+  // What the NEXT opening of the create dialog is seeded with. The deep link
+  // seeds a resident; the plain "New Task" button clears it back to null, so a
+  // resident arrived at from one deep link never sticks to later new tasks.
+  const [createSeed, setCreateSeed] = useState(
+    urlHandoff.openCreate && urlHandoff.residentId
+      ? { resident_id: urlHandoff.residentId }
+      : null,
+  );
+  const openCreateDialog = (seed = null) => {
+    setCreateSeed(seed);
+    setCreateOpen(true);
+  };
+  // Consume the hand-off params. Everything they carried is already in state,
+  // and leaving ?new=1 in the URL would re-open the dialog on a refresh.
+  React.useEffect(() => {
+    if (!urlHandoff.openCreate && !urlHandoff.residentId) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete("new");
+    next.delete("resident");
+    setSearchParams(next, { replace: true });
+    // Mount-only on purpose: re-running on every searchParams change would
+    // fight any other navigation that legitimately sets these.
+  }, []);
   // Which task's detail/timeline dialog is open. A ?task=<id> deep link (from a
   // task alert email) opens it straight away.
   const [detailTaskId, setDetailTaskId] = useState(focusTaskId || null);
@@ -131,10 +216,64 @@ export default function Tasks() {
     staleTime: 5000,
   });
 
+  // Residents + homes back the "Related resident" / "Related home" pickers, the
+  // chips on every card, and the All Tasks resident column + filter. Both use
+  // the same react-query keys as the residents pages, so the lists are shared
+  // from cache rather than re-fetched.
+  const { data: residents = [] } = useQuery({
+    queryKey: ["residents", "all"],
+    queryFn: async () => {
+      const rows = await base44.entities.Resident.list("-created_date");
+      return Array.isArray(rows) ? rows : [];
+    },
+    staleTime: 60000,
+  });
+
+  const { data: facilities = [] } = useQuery({
+    queryKey: ["facilities"],
+    queryFn: async () => {
+      const rows = await base44.entities.Facility.list();
+      return Array.isArray(rows) ? rows : [];
+    },
+    staleTime: 60000,
+  });
+
   const userMap = useMemo(
     () => Object.fromEntries(activeUsers.map((u) => [u.id, u])),
     [activeUsers],
   );
+  // Name resolution is keyed off the UNFILTERED lists so a task linked to a
+  // since-discharged resident still resolves to their name (attribution is
+  // never hidden) — only the PICKERS narrow to who can be newly linked.
+  const residentMap = useMemo(
+    () => Object.fromEntries(residents.map((r) => [r.id, r])),
+    [residents],
+  );
+  const facilityMap = useMemo(
+    () => Object.fromEntries(facilities.map((f) => [f.id, f])),
+    [facilities],
+  );
+  const residentNameFor = useCallback(
+    (id) => (id && residentMap[id] ? residentDisplayName(residentMap[id]) : null),
+    [residentMap],
+  );
+  const facilityNameFor = useCallback(
+    (id) => (id && facilityMap[id] ? facilityLabel(facilityMap[id]) : null),
+    [facilityMap],
+  );
+  // A chip is a label for a viewer who can't reach the record, and a link for
+  // one who can — the same shape SourceChip already uses for an entity with no
+  // route. Both routes are role-gated; /tasks itself is not.
+  const canOpenResident = canAccess(functionalRole, user?.role, "/residents/:id", additionalRoles, tabAccess);
+  const canOpenFacility = canAccess(functionalRole, user?.role, "/facilities/:id", additionalRoles, tabAccess);
+  const linkNames = useMemo(
+    () => ({ residentNameFor, facilityNameFor, canOpenResident, canOpenFacility }),
+    [residentNameFor, facilityNameFor, canOpenResident, canOpenFacility],
+  );
+  // Only the create / edit forms need the placement chain, so the three reads
+  // it takes are paid for when a task dialog can actually be open.
+  const facilityForResident = useCurrentFacilityResolver(createOpen || !!detailTaskId);
+
   // task_id -> days_since_activity, from the v_task_metrics view (derived in
   // Postgres in Pacific time — see the migration). Drives the "no update in N
   // days" silence marker. Empty pre-migration → no marker shown (graceful).
@@ -194,6 +333,10 @@ export default function Tasks() {
         reviewer_id: form.reviewer_id || null,
         priority: form.priority,
         due_date: form.due_date,
+        // Optional record links. Empty string from the pickers means "none" —
+        // store NULL, never "", so the uuid columns stay clean.
+        resident_id: form.resident_id || null,
+        facility_id: form.facility_id || null,
         status: "pending",
         source: "manual",
       });
@@ -656,6 +799,25 @@ export default function Tasks() {
         parts.push("description updated");
       }
 
+      // Record links are part of the diff, so re-pointing a task at a different
+      // resident or home shows up on the timeline like any other edit. Names,
+      // not ids, go in the audit line — and a home is named, never numbered.
+      const nextResident = form.resident_id || null;
+      if (nextResident !== (task.resident_id || null)) {
+        patch.resident_id = nextResident;
+        parts.push(
+          `resident ${residentNameFor(task.resident_id) || "none"} → ${residentNameFor(nextResident) || "none"}`,
+        );
+      }
+
+      const nextFacility = form.facility_id || null;
+      if (nextFacility !== (task.facility_id || null)) {
+        patch.facility_id = nextFacility;
+        parts.push(
+          `home ${facilityNameFor(task.facility_id) || "none"} → ${facilityNameFor(nextFacility) || "none"}`,
+        );
+      }
+
       if (parts.length === 0) return { changed: false, assigneeChanged: false };
 
       await base44.entities.Task.update(task.id, { ...patch, last_activity_at: nowIso });
@@ -788,9 +950,10 @@ export default function Tasks() {
   }
 
   return (
+    <TaskLinkNames.Provider value={linkNames}>
     <div>
       <PageHeader title="Tasks" description="Assign work, track it to done, and review before close.">
-        <Button size="sm" onClick={() => setCreateOpen(true)} className="gap-1.5">
+        <Button size="sm" onClick={() => openCreateDialog()} className="gap-1.5">
           <Plus className="w-4 h-4" /> New Task
         </Button>
       </PageHeader>
@@ -887,6 +1050,7 @@ export default function Tasks() {
             tasks={tasks}
             activeUsers={visibleUsers}
             nameFor={nameFor}
+            residentNameFor={residentNameFor}
             metrics={metrics}
             focusTaskId={focusTaskId}
             daysSinceActivityByTask={daysSinceActivityByTask}
@@ -900,6 +1064,10 @@ export default function Tasks() {
         onOpenChange={setCreateOpen}
         activeUsers={assignableUsers}
         roleFor={roleFor}
+        residents={residents}
+        facilities={facilities}
+        facilityForResident={facilityForResident}
+        seed={createSeed}
         onSubmit={(form) => createMutation.mutate(form)}
         submitting={createMutation.isPending}
       />
@@ -914,6 +1082,9 @@ export default function Tasks() {
         assignableUsers={assignableUsers}
         userMap={userMap}
         roleFor={roleFor}
+        residents={residents}
+        facilities={facilities}
+        facilityForResident={facilityForResident}
         daysSinceActivity={detailTaskId ? daysSinceActivityByTask[detailTaskId] : undefined}
         onPostUpdate={(body, attachments) =>
           postUpdateMutation.mutateAsync({
@@ -965,6 +1136,7 @@ export default function Tasks() {
         }
       />
     </div>
+    </TaskLinkNames.Provider>
   );
 }
 
@@ -1039,6 +1211,56 @@ function SourceChip({ task }) {
     );
   }
   return <Badge className={cls} title="Raised from a timecard">{inner}</Badge>;
+}
+
+// Linked-record chips for a task's optional resident_id / facility_id. Each
+// navigates to the record it names. A home is shown by NAME ("Golden
+// Residence") — never "#21", never its LLC code. Names come from the page-level
+// resolvers via TaskLinkNames, so no card has to carry the lookup maps.
+function TaskLinkChips({ task }) {
+  const { residentNameFor, facilityNameFor, canOpenResident, canOpenFacility } =
+    React.useContext(TaskLinkNames);
+  if (!task?.resident_id && !task?.facility_id) return null;
+  // A link whose record hasn't loaded (or was deleted) still renders — the chip
+  // is the evidence the task IS linked, so it never silently disappears.
+  const residentName = residentNameFor(task.resident_id) || "Resident";
+  const facilityName = facilityNameFor(task.facility_id) || "Home";
+  return (
+    <>
+      {task.resident_id && (
+        <LinkChip
+          to={canOpenResident ? `/residents/${task.resident_id}` : null}
+          tone="bg-sky-100 text-sky-700"
+          hoverTone="hover:bg-sky-200"
+          title={canOpenResident ? "Open this resident" : "Linked to this resident"}
+        >
+          <User className="w-3 h-3" /> {residentName}
+        </LinkChip>
+      )}
+      {task.facility_id && (
+        <LinkChip
+          to={canOpenFacility ? `/facilities/${task.facility_id}` : null}
+          tone="bg-teal-100 text-teal-700"
+          hoverTone="hover:bg-teal-200"
+          title={canOpenFacility ? "Open this home" : "Linked to this home"}
+        >
+          <Home className="w-3 h-3" /> {facilityName}
+        </LinkChip>
+      )}
+    </>
+  );
+}
+
+// A chip that becomes a link only when `to` is set — the same shape SourceChip
+// uses for an entity with no route. No `to` → a plain, non-clickable badge.
+function LinkChip({ to, tone, hoverTone, title, children }) {
+  const base = `border-0 gap-1 inline-flex items-center ${tone}`;
+  if (!to) return <Badge className={base} title={title}>{children}</Badge>;
+  return (
+    <Link to={to} className="no-underline" onClick={(e) => e.stopPropagation()}>
+      <Badge className={`${base} ${hoverTone}`} title={title}>{children}</Badge>
+    </Link>
+  );
 }
 
 function AttachmentsRow({ task }) {
@@ -1120,6 +1342,7 @@ function QueueCard({ task, focused, daysSinceActivity, onSubmit, onAttach, onOpe
               <PriorityBadge priority={task.priority} />
               <StatusBadge status={task.status} />
               <SourceChip task={task} />
+              <TaskLinkChips task={task} />
               {overdue && (
                 <Badge className="bg-red-100 text-red-700 border-0 gap-1">
                   <Clock className="w-3 h-3" /> Overdue
@@ -1188,6 +1411,7 @@ function ReviewCard({
               </button>
               <PriorityBadge priority={task.priority} />
               <SourceChip task={task} />
+              <TaskLinkChips task={task} />
               {task.rework_count > 0 && (
                 <Badge className="bg-amber-100 text-amber-700 border-0">rework ×{task.rework_count}</Badge>
               )}
@@ -1361,24 +1585,43 @@ function PerPersonRollup({ metrics, nameFor }) {
   );
 }
 
-function AllTasksTable({ tasks, activeUsers, nameFor, metrics = [], focusTaskId, daysSinceActivityByTask = {}, onOpen }) {
+function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics = [], focusTaskId, daysSinceActivityByTask = {}, onOpen }) {
+  // Same rule as the chips: the Resident cell is a link only for a viewer whose
+  // role can actually open /residents/:id.
+  const { canOpenResident } = React.useContext(TaskLinkNames);
   const [assigneeFilter, setAssigneeFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [residentFilter, setResidentFilter] = useState("all");
   const [sortBy, setSortBy] = useState("due_date");
   const [sortDir, setSortDir] = useState("asc");
+
+  // The dropdown lists only residents that actually appear on a task — a picker
+  // of every resident in the directory would be unusable next to the handful
+  // that are linked. "Not linked" is the lever for finding tasks still missing
+  // a resident.
+  const residentFilterOptions = useMemo(() => {
+    const ids = new Set(tasks.map((t) => t.resident_id).filter(Boolean));
+    return [...ids]
+      .map((id) => ({ id, name: residentNameFor?.(id) || "Unknown resident" }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [tasks, residentNameFor]);
 
   const rows = useMemo(() => {
     let r = [...tasks];
     if (assigneeFilter !== "all") r = r.filter((t) => t.assigned_to === assigneeFilter);
     if (statusFilter !== "all") r = r.filter((t) => t.status === statusFilter);
+    if (residentFilter === "none") r = r.filter((t) => !t.resident_id);
+    else if (residentFilter !== "all") r = r.filter((t) => t.resident_id === residentFilter);
+    // resident_id sorts by the NAME shown in the column, not by the raw uuid —
+    // a uuid ordering would look random to the reader.
+    const sortValue = (t) =>
+      sortBy === "resident_id" ? (residentNameFor?.(t.resident_id) || "") : (t[sortBy] || "");
     r.sort((a, b) => {
-      const av = a[sortBy] || "";
-      const bv = b[sortBy] || "";
-      const cmp = String(av).localeCompare(String(bv));
+      const cmp = String(sortValue(a)).localeCompare(String(sortValue(b)));
       return sortDir === "asc" ? cmp : -cmp;
     });
     return r;
-  }, [tasks, assigneeFilter, statusFilter, sortBy, sortDir]);
+  }, [tasks, assigneeFilter, statusFilter, residentFilter, residentNameFor, sortBy, sortDir]);
 
   const toggleSort = (col) => {
     if (sortBy === col) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
@@ -1422,6 +1665,19 @@ function AllTasksTable({ tasks, activeUsers, nameFor, metrics = [], focusTaskId,
             </SelectContent>
           </Select>
         </div>
+        <div className="flex items-center gap-2">
+          <Label className="text-xs">Resident</Label>
+          <Select value={residentFilter} onValueChange={setResidentFilter}>
+            <SelectTrigger className="w-48 h-8 text-xs"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All residents</SelectItem>
+              <SelectItem value="none">Not linked to a resident</SelectItem>
+              {residentFilterOptions.map((r) => (
+                <SelectItem key={r.id} value={r.id}>{r.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
       </div>
 
       <Card>
@@ -1430,6 +1686,7 @@ function AllTasksTable({ tasks, activeUsers, nameFor, metrics = [], focusTaskId,
             <TableRow>
               <SortHead col="title">Title</SortHead>
               <SortHead col="assigned_to">Assignee</SortHead>
+              <SortHead col="resident_id">Resident</SortHead>
               <SortHead col="priority">Priority</SortHead>
               <SortHead col="due_date">Due</SortHead>
               <SortHead col="status">Status</SortHead>
@@ -1438,7 +1695,7 @@ function AllTasksTable({ tasks, activeUsers, nameFor, metrics = [], focusTaskId,
           <TableBody>
             {rows.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={5} className="text-center text-sm text-muted-foreground py-8">
+                <TableCell colSpan={6} className="text-center text-sm text-muted-foreground py-8">
                   No tasks match these filters.
                 </TableCell>
               </TableRow>
@@ -1459,6 +1716,17 @@ function AllTasksTable({ tasks, activeUsers, nameFor, metrics = [], focusTaskId,
                     </div>
                   </TableCell>
                   <TableCell className="text-sm">{nameFor(t.assigned_to)}</TableCell>
+                  <TableCell className="text-sm">
+                    {!t.resident_id ? (
+                      <span className="text-muted-foreground">—</span>
+                    ) : canOpenResident ? (
+                      <Link to={`/residents/${t.resident_id}`} className="text-blue-600 hover:underline">
+                        {residentNameFor?.(t.resident_id) || "Resident"}
+                      </Link>
+                    ) : (
+                      residentNameFor?.(t.resident_id) || "Resident"
+                    )}
+                  </TableCell>
                   <TableCell><PriorityBadge priority={t.priority} /></TableCell>
                   <TableCell className={`text-sm ${isOverdue(t) ? "text-red-600 font-medium" : ""}`}>
                     {t.due_date || "—"}
@@ -1482,6 +1750,9 @@ const EMPTY_TASK_FORM = {
   reviewer_id: "",
   priority: "normal",
   description: "",
+  // Optional record links — "" means "not linked" and is stored as NULL.
+  resident_id: "",
+  facility_id: "",
 };
 
 // Required: assignee, title, due date, acceptance criteria, REVIEWER. The
@@ -1498,10 +1769,92 @@ const taskFormValid = (form) =>
     form.reviewer_id
   );
 
+// Searchable resident picker (shadcn Popover + Command). Optional by design —
+// "No resident" is always the first entry, so a link can be cleared.
+function ResidentCombobox({ residents, value, onChange }) {
+  const [open, setOpen] = useState(false);
+  const selected = residents.find((r) => r.id === value);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          role="combobox"
+          aria-expanded={open}
+          className="w-full justify-between font-normal"
+        >
+          <span className={selected ? "" : "text-muted-foreground"}>
+            {selected ? residentDisplayName(selected) : "No resident"}
+          </span>
+          <ChevronsUpDown className="w-4 h-4 opacity-50 flex-shrink-0" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent className="p-0 w-[var(--radix-popover-trigger-width)]" align="start">
+        <Command>
+          <CommandInput placeholder="Search resident by name…" />
+          <CommandList>
+            <CommandEmpty>No resident found.</CommandEmpty>
+            <CommandGroup>
+              <CommandItem
+                value="__none__ no resident clear"
+                onSelect={() => { onChange(""); setOpen(false); }}
+              >
+                <Check className={`w-4 h-4 mr-2 ${value ? "opacity-0" : "opacity-100"}`} />
+                <span className="text-muted-foreground">No resident</span>
+              </CommandItem>
+              {residents.map((r) => (
+                <CommandItem
+                  key={r.id}
+                  // The id is part of the search value so two residents sharing
+                  // a name still resolve to distinct rows.
+                  value={`${residentDisplayName(r)} ${r.id}`}
+                  onSelect={() => { onChange(r.id); setOpen(false); }}
+                >
+                  <Check className={`w-4 h-4 mr-2 ${r.id === value ? "opacity-100" : "opacity-0"}`} />
+                  {residentDisplayName(r)}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 // The task field layout, shared verbatim by CreateTaskDialog and EditTaskDialog:
 // a task is edited through exactly the form it was created with.
-function TaskFormFields({ form, set, activeUsers, roleFor }) {
+function TaskFormFields({ form, set, activeUsers, roleFor, residents = [], facilities = [], facilityForResident }) {
   const acCritEmpty = !form.acceptance_criteria.trim();
+
+  // Only residents who are still here can be newly linked — PLUS whoever is
+  // already on the task, so editing a task whose resident has since been
+  // discharged doesn't silently blank the link out of the picker.
+  const residentOptions = useMemo(() => {
+    const list = residents.filter(
+      (r) => !isInactiveResident(r.status) || r.id === form.resident_id,
+    );
+    return list.sort((a, b) =>
+      residentDisplayName(a).localeCompare(residentDisplayName(b)),
+    );
+  }, [residents, form.resident_id]);
+
+  const facilityOptions = useMemo(
+    () => [...facilities].sort((a, b) => facilityLabel(a).localeCompare(facilityLabel(b))),
+    [facilities],
+  );
+
+  // Picking a resident fills in the home from their CURRENT placement
+  // (Assignment → Bed → Room → Facility). It is a starting point, not a lock:
+  // the home select below stays freely editable, and clearing the resident
+  // leaves the home alone.
+  const onResidentChange = (residentId) => {
+    set("resident_id", residentId);
+    if (!residentId) return;
+    const facilityId = facilityForResident?.(residentId);
+    if (facilityId) set("facility_id", facilityId);
+  };
   return (
     <div className="space-y-4">
       {/* Assign to (required) */}
@@ -1585,6 +1938,40 @@ function TaskFormFields({ form, set, activeUsers, roleFor }) {
         </Select>
       </div>
 
+      {/* Related resident (optional) — searchable by name */}
+      <div>
+        <Label>Related resident <span className="text-muted-foreground text-xs">(optional)</span></Label>
+        <ResidentCombobox
+          residents={residentOptions}
+          value={form.resident_id}
+          onChange={onResidentChange}
+        />
+      </div>
+
+      {/* Related home (optional) — pre-filled from the resident's current
+          placement, overridable. Homes are listed by NAME, never by number. */}
+      <div>
+        <Label>Related home <span className="text-muted-foreground text-xs">(optional)</span></Label>
+        <Select
+          value={form.facility_id || "none"}
+          onValueChange={(v) => set("facility_id", v === "none" ? "" : v)}
+        >
+          <SelectTrigger><SelectValue placeholder="No home" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="none">No home</SelectItem>
+            {facilityOptions.map((f) => (
+              <SelectItem key={f.id} value={f.id}>{facilityLabel(f)}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {form.resident_id && (
+          <p className="text-xs text-muted-foreground mt-1">
+            Filled in from the resident's current placement — change it if the work
+            belongs to a different home.
+          </p>
+        )}
+      </div>
+
       {/* TODO(phase 2): add a "Category" dropdown here (e.g. compliance /
           billing / facilities). Intentionally NOT built in v1. */}
 
@@ -1602,15 +1989,37 @@ function TaskFormFields({ form, set, activeUsers, roleFor }) {
   );
 }
 
-function CreateTaskDialog({ open, onOpenChange, activeUsers, roleFor, onSubmit, submitting }) {
+function CreateTaskDialog({
+  open, onOpenChange, activeUsers, roleFor,
+  residents, facilities, facilityForResident, seed,
+  onSubmit, submitting,
+}) {
   const [form, setForm] = useState(EMPTY_TASK_FORM);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
   const canSubmit = taskFormValid(form) && !submitting;
 
+  const seedResidentId = seed?.resident_id || "";
+
   React.useEffect(() => {
-    if (open) setForm(EMPTY_TASK_FORM);
+    if (open) setForm({ ...EMPTY_TASK_FORM, resident_id: seedResidentId });
+  }, [open, seedResidentId]);
+
+  // A "New task for this resident" deep link carries only the resident, and it
+  // arrives before the placement chain has loaded — so the home is seeded here
+  // as soon as the chain resolves. Once per opening, and never over a home the
+  // user has already chosen.
+  const homeSeeded = React.useRef(false);
+  React.useEffect(() => {
+    if (!open) homeSeeded.current = false;
   }, [open]);
+  React.useEffect(() => {
+    if (!open || !seedResidentId || homeSeeded.current) return;
+    const facilityId = facilityForResident?.(seedResidentId);
+    if (!facilityId) return;
+    homeSeeded.current = true;
+    setForm((f) => (f.facility_id ? f : { ...f, facility_id: facilityId }));
+  }, [open, seedResidentId, facilityForResident]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -1619,7 +2028,15 @@ function CreateTaskDialog({ open, onOpenChange, activeUsers, roleFor, onSubmit, 
           <DialogTitle>New Task</DialogTitle>
         </DialogHeader>
 
-        <TaskFormFields form={form} set={set} activeUsers={activeUsers} roleFor={roleFor} />
+        <TaskFormFields
+          form={form}
+          set={set}
+          activeUsers={activeUsers}
+          roleFor={roleFor}
+          residents={residents}
+          facilities={facilities}
+          facilityForResident={facilityForResident}
+        />
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
@@ -1635,7 +2052,10 @@ function CreateTaskDialog({ open, onOpenChange, activeUsers, roleFor, onSubmit, 
 // Edit an existing task. Same fields, same validation as create. The form is
 // seeded from the task each time the dialog opens, so an abandoned edit never
 // leaks into the next one.
-function EditTaskDialog({ open, onOpenChange, task, activeUsers, userMap, roleFor, onSave, saving }) {
+function EditTaskDialog({
+  open, onOpenChange, task, activeUsers, userMap, roleFor,
+  residents, facilities, facilityForResident, onSave, saving,
+}) {
   const [form, setForm] = useState(EMPTY_TASK_FORM);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
@@ -1649,6 +2069,8 @@ function EditTaskDialog({ open, onOpenChange, task, activeUsers, userMap, roleFo
       reviewer_id: task.reviewer_id || "",
       priority: task.priority || "normal",
       description: task.description || "",
+      resident_id: task.resident_id || "",
+      facility_id: task.facility_id || "",
     });
   }, [open, task?.id]);
 
@@ -1673,7 +2095,15 @@ function EditTaskDialog({ open, onOpenChange, task, activeUsers, userMap, roleFo
           <DialogTitle>Edit Task</DialogTitle>
         </DialogHeader>
 
-        <TaskFormFields form={form} set={set} activeUsers={pickerUsers} roleFor={roleFor} />
+        <TaskFormFields
+          form={form}
+          set={set}
+          activeUsers={pickerUsers}
+          roleFor={roleFor}
+          residents={residents}
+          facilities={facilities}
+          facilityForResident={facilityForResident}
+        />
 
         <p className="text-xs text-muted-foreground">
           Changing the assignee notifies the new person by email. Any other edit is
@@ -1893,7 +2323,8 @@ function eventLine(ev, nameOf) {
 
 function TaskDetailDialog({
   task, open, onOpenChange, currentUser, functionalRole, nameFor, assignableUsers, userMap,
-  roleFor, daysSinceActivity, onPostUpdate, onEditComment, onSubmit, onApprove, onSendBack,
+  roleFor, residents, facilities, facilityForResident,
+  daysSinceActivity, onPostUpdate, onEditComment, onSubmit, onApprove, onSendBack,
   onAskQuestion, onRequestChange, onReopenTask, onEscalate,
   onAttachToTask, onEditTask, onCancelTask, onDeleteTask, busy,
 }) {
@@ -1987,6 +2418,7 @@ function TaskDetailDialog({
             <PriorityBadge priority={task.priority} />
             <StatusBadge status={task.status} />
             <SourceChip task={task} />
+            <TaskLinkChips task={task} />
             {isOverdue(task) && (
               <Badge className="bg-red-100 text-red-700 border-0 gap-1">
                 <Clock className="w-3 h-3" /> Overdue
@@ -2121,6 +2553,9 @@ function TaskDetailDialog({
             activeUsers={assignableUsers}
             userMap={userMap}
             roleFor={roleFor}
+            residents={residents}
+            facilities={facilities}
+            facilityForResident={facilityForResident}
             onSave={onEditTask}
             saving={busy}
           />
