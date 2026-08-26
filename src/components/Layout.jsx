@@ -6,7 +6,7 @@ import DockedAssistant from "@/components/assistant/DockedAssistant";
 import { SupportNotificationsProvider, SupportNavBadge } from "@/components/support/SupportNotificationsProvider";
 import { SupportAdminNotificationsProvider, SupportAdminNavBadge } from "@/components/support/SupportAdminNotificationsProvider";
 import {
-  Menu, ChevronRight, Shield, LogOut, GraduationCap, Home, Search,
+  Menu, ChevronRight, Shield, LogOut, GraduationCap, Home, Search, LinkIcon,
 } from "lucide-react";
 
 // Routes that get the collapsed icon-rail sidebar (workspace takeover mode).
@@ -52,6 +52,43 @@ import { useQuery } from "@tanstack/react-query";
 const LOGO_URL = "https://media.base44.com/images/public/69c4c32065e536b51efb03db/b29067361_b798d13af_a6397c46d_SSCLogo1-removebg-preview1.png";
 
 
+// A top-level ROUTE link inside the caregiver sidebar (which is otherwise a list
+// of ?section= buttons on the care-home dashboard). Used for the universal
+// destinations every role gets — Team Hub and Links — so they are reachable from
+// the caregiver seat, which never renders the standard operational nav.
+function CaregiverRouteLink({ to, label, icon: Icon, onNavigate }) {
+  const location = useLocation();
+  const active = location.pathname.startsWith(to);
+  return (
+    <Link
+      to={to}
+      onClick={() => onNavigate()}
+      style={{
+        width: "100%",
+        display: "flex",
+        alignItems: "center",
+        gap: "0.625rem",
+        padding: "0.5rem 0.75rem",
+        marginBottom: "0.25rem",
+        borderRadius: "0.5rem",
+        fontSize: "0.8125rem",
+        fontWeight: active ? "600" : "400",
+        color: active ? "#ffffff" : "rgba(255,255,255,0.85)",
+        background: active ? "rgba(255,255,255,0.15)" : "transparent",
+        borderLeft: active ? "3px solid #ffffff" : "3px solid transparent",
+        textDecoration: "none",
+        transition: "all 0.2s ease",
+      }}
+      onMouseEnter={e => { if (!active) e.currentTarget.style.background = "rgba(255,255,255,0.08)"; }}
+      onMouseLeave={e => { if (!active) e.currentTarget.style.background = "transparent"; }}
+    >
+      <Icon style={{ width: "0.875rem", height: "0.875rem", flexShrink: 0, color: "rgba(255,255,255,0.9)" }} />
+      <span>{label}</span>
+    </Link>
+  );
+}
+
+
 function CaregiverSidebarNav({ facilityName, onNavigate }) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -78,32 +115,11 @@ function CaregiverSidebarNav({ facilityName, onNavigate }) {
         </p>
       </div>
 
-      {/* Team Hub — route link (not a section); available to every role. */}
-      <Link
-        to="/team-hub"
-        onClick={() => onNavigate()}
-        style={{
-          width: "100%",
-          display: "flex",
-          alignItems: "center",
-          gap: "0.625rem",
-          padding: "0.5rem 0.75rem",
-          marginBottom: "0.25rem",
-          borderRadius: "0.5rem",
-          fontSize: "0.8125rem",
-          fontWeight: location.pathname.startsWith("/team-hub") ? "600" : "400",
-          color: location.pathname.startsWith("/team-hub") ? "#ffffff" : "rgba(255,255,255,0.85)",
-          background: location.pathname.startsWith("/team-hub") ? "rgba(255,255,255,0.15)" : "transparent",
-          borderLeft: location.pathname.startsWith("/team-hub") ? "3px solid #ffffff" : "3px solid transparent",
-          textDecoration: "none",
-          transition: "all 0.2s ease",
-        }}
-        onMouseEnter={e => { if (!location.pathname.startsWith("/team-hub")) e.currentTarget.style.background = "rgba(255,255,255,0.08)"; }}
-        onMouseLeave={e => { if (!location.pathname.startsWith("/team-hub")) e.currentTarget.style.background = "transparent"; }}
-      >
-        <GraduationCap style={{ width: "0.875rem", height: "0.875rem", flexShrink: 0, color: "rgba(255,255,255,0.9)" }} />
-        <span>Team Hub</span>
-      </Link>
+      {/* Route links (not sections) that are available to EVERY role, Team Hub
+          and Links included. They sit above the section list because they leave
+          the care-home dashboard entirely. */}
+      <CaregiverRouteLink to="/team-hub" label="Team Hub" icon={GraduationCap} onNavigate={onNavigate} />
+      <CaregiverRouteLink to="/links" label="Links" icon={LinkIcon} onNavigate={onNavigate} />
 
       {/* Nav items */}
       {CAREGIVER_NAV.map(item => {

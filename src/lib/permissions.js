@@ -1340,6 +1340,14 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // /support above.
   if (path === "/tasks" || path.startsWith("/tasks/")) return true;
 
+  // Links (role-gated directory of outside documents) is available to EVERY
+  // authenticated role, mirroring /team-hub, /support and /tasks above. The
+  // ROUTE is deliberately open: the real gating lives in RLS on external_link,
+  // which only returns the rows whose allowed_roles include the caller's
+  // functional role (the exec tier sees all of them). A route gate here would
+  // be the wrong layer — every seat has SOME links, just not the same ones.
+  if (path === "/links" || path.startsWith("/links/")) return true;
+
   // Functional role always wins for nav filtering.
   // Platform "admin" alone does NOT bypass nav — only app_manager functional role does.
   // it_department is intentionally NOT a blanket-grant role: it is restricted to

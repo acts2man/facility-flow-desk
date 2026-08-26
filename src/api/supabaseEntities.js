@@ -331,6 +331,15 @@ const KNOWN_TABLES = new Set([
   "kb_category",
   "kb_article",
   "kb_acknowledgment",
+  // Links (/links) — the role-gated directory of outside documents (Google
+  // Sheets and the like) that used to be passed around by URL. ExternalLink
+  // snake_cases cleanly to external_link, so no ENTITY_ALIASES pin is needed.
+  // allowed_roles is a text[] and round-trips as a JS array through the adapter
+  // (no mapWrite needed), exactly like kb_article.target_roles above. The real
+  // gate is RLS on the table — a seat whose functional role is not in a row's
+  // allowed_roles simply does not get that row back, so the page never has to
+  // filter for visibility itself.
+  "external_link",
   // Time-boxed finance access grants (Finance access section on
   // /user-management). FinanceAccessGrant snake_cases cleanly to
   // finance_access_grant, so no ENTITY_ALIASES pin is needed. The table is

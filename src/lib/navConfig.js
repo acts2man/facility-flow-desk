@@ -46,6 +46,12 @@ export const ALL_NAV_ITEMS = [
   // Team Hub / Help & Support); visible to every authenticated role via the
   // universal /tasks grant in permissions.canAccess (no role gating in v1).
   { group: null, label: "Tasks", path: "/tasks", icon: ClipboardCheck, tasksBadge: true },
+  // Links — role-gated directory of outside documents (Google Sheets etc).
+  // Ungrouped (top-level, like Dashboard / Team Hub / Help & Support / Tasks);
+  // visible to every authenticated role via the universal /links grant in
+  // permissions.canAccess. Which LINKS a seat actually sees is decided by RLS
+  // on external_link, not by this nav entry.
+  { group: null, label: "Links", path: "/links", icon: LinkIcon },
 
   { group: "Alerts", label: "All Alerts", path: "/alerts", icon: Bell, badge: "all" },
   { group: "Alerts", label: "Billing Alerts", path: "/alerts?category=billing", icon: AlertTriangle, badge: "billing" },
@@ -357,6 +363,10 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
       // Help & Support is universal — surface it in it_department's restricted
       // sidebar too (their allow-list otherwise excludes ungrouped items).
       { label: null, items: [{ group: null, label: "Help & Support", path: "/support", icon: LifeBuoy, supportBadge: true, built: true }] },
+      // Links is universal too — surface it in it_department's restricted
+      // sidebar for the same reason Help & Support is surfaced above (their
+      // allow-list otherwise excludes ungrouped items).
+      { label: null, items: [{ group: null, label: "Links", path: "/links", icon: LinkIcon, built: true }] },
     ];
   }
 
@@ -379,8 +389,8 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
   //     tab_access; the `hasRoleAccess` conjunct keeps every canAccess deny-guard
   //     in force. Array allow-list roles behave exactly as before.
   //
-  // Ungrouped universal items (Dashboard / Team Hub / Help & Support / Tasks) are
-  // never group-gated — they resolve exactly as before.
+  // Ungrouped universal items (Dashboard / Team Hub / Help & Support / Tasks /
+  // Links) are never group-gated — they resolve exactly as before.
   const fullNav = hasFullNavAccess(functionalRole, platformRole);
   const visible = ALL_NAV_ITEMS.filter(item => {
     // Administrative Personnel is decided ENTIRELY by the platform role, exactly
