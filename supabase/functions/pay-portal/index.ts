@@ -185,6 +185,31 @@ async function stripePost<T = Record<string, any>>(
   return { ok: r.ok, status: r.status, body: await r.json().catch(() => ({})) as T };
 }
 
+/**
+ * Stripe refused a create-and-confirm. Say so in the function logs.
+ *
+ * When Stripe rejects the CREATE call there is no PaymentIntent, so there is
+ * nothing to read back in the Dashboard either, and the 402 the browser gets is
+ * deliberately vague. Without this line a failed charge leaves no record of its
+ * cause ANYWHERE — which is exactly why the Aug 25 2026 ACH failures on
+ * LLC-0001 could not be diagnosed after the fact. Codes and the Stripe message
+ * only: no card details, no bank details, no payer identity.
+ */
+function logStripeFailure(
+  where: string,
+  llcCode: string,
+  methodType: string,
+  status: number,
+  err: Record<string, any>,
+): void {
+  console.error(
+    `[pay-portal] ${where} rejected` +
+      ` llc=${llcCode} method=${methodType} http=${status}` +
+      ` type=${err?.type ?? "-"} code=${err?.code ?? "-"} param=${err?.param ?? "-"}` +
+      ` decline_code=${err?.decline_code ?? "-"} message=${err?.message ?? "-"}`,
+  );
+}
+
 // ── Token → everything ───────────────────────────────────────────────────────
 // The single resolution path. Every action calls this first and NOTHING in an
 // action may bypass it: this is where the link, the pilot flag, the invoice's
@@ -959,16 +984,24 @@ Deno.serve(async (req) => {
     form.set("currency", "usd");
     form.set("confirm", "true");
     form.set("confirmation_token", method.id);
-    // OFFER both methods, don't narrow to the chosen one. Stripe requires the
-    // PaymentIntent's payment_method_types to MATCH the set the Payment Element
-    // was created with (PayPage.jsx: paymentMethodTypes: ['card',
-    // 'us_bank_account']) — narrowing to method.methodType made every ACH
-    // confirm fail with "The provided payment_method_types (["us_bank_account"])
-    // does not match the expected payment_method_types". The confirmation_token
-    // still pins which of the two is actually charged, so the fee read in
-    // readConfirmationToken is unaffected.
-    form.set("payment_method_types[0]", "card");
-    form.set("payment_method_types[1]", "us_bank_account");
+    // The allowed-method list is the ONE type the ConfirmationToken carries.
+    //
+    // payment_method_types is "the list of payment method types that this
+    // PaymentIntent can use" (Stripe API reference), and the only thing the API
+    // checks at confirm time is that the method being confirmed is IN that
+    // list. There is no API rule that the list mirror the Payment Element's
+    // `paymentMethodTypes`. That mirroring rule belongs to
+    // stripe.confirmPayment({ elements }), which compares the Element against
+    // the intent IN THE BROWSER — and this portal never calls it. PayPage.jsx
+    // goes elements.submit() -> createConfirmationToken({ elements }) -> this
+    // server confirm -> handleNextAction({ clientSecret }), so nothing
+    // client-side ever compares the two lists. PR #661 widened this to both
+    // types on that mistaken premise, and ACH went on failing afterwards.
+    //
+    // Narrowing also keeps the intent honest: a bank debit that also advertises
+    // 'card' (or the reverse) mis-describes the charge to every downstream
+    // reader — Dashboard, webhooks, reporting.
+    form.set("payment_method_types[0]", method.methodType);
     form.set("return_url", `${PORTAL_BASE}/pay/${ctx.link.token}`);
     form.set("description", `Invoice ${ctx.invoice.number ?? ctx.invoice.id} — ${ctx.residentName}`);
     if (customerId) form.set("customer", customerId);
@@ -1017,6 +1050,7 @@ Deno.serve(async (req) => {
     if (!pi.ok) {
       await release();
       const err = intent?.error ?? {};
+      logStripeFailure("payment_intents.create", ctx.llcCode, method.methodType, pi.status, err);
       return json({
         ok: false,
         error: "payment_failed",
@@ -1301,11 +1335,11 @@ async function handleEnrollAction(
     // be charged when the payer is NOT present, and for a bank debit it is what
     // records the recurring mandate.
     form.set("usage", "off_session");
-    // Both types, matching the Elements instance on the page — same constraint
-    // as the pay path (Stripe rejects a mismatch), and the confirmation token
-    // still pins which one is actually being saved.
-    form.set("payment_method_types[0]", "card");
-    form.set("payment_method_types[1]", "us_bank_account");
+    // The one type being saved, for the same reason as the pay path above: the
+    // API only requires the confirmed method to be in this list, and the
+    // Element-matching rule applies to stripe.confirmPayment({ elements }),
+    // which this page never calls.
+    form.set("payment_method_types[0]", method.methodType);
     form.set("return_url", `${PORTAL_BASE}/enroll/${ctx.link.token}`);
     form.set("description", `Autopay enrollment — ${ctx.residentName}`);
     form.set("metadata[llc_id]", ctx.llcCode);
@@ -1319,6 +1353,7 @@ async function handleEnrollAction(
     const intent = (si.body as any) ?? {};
     if (!si.ok) {
       const err = intent?.error ?? {};
+      logStripeFailure("setup_intents.create", ctx.llcCode, method.methodType, si.status, err);
       return json({
         ok: false,
         error: "setup_failed",
