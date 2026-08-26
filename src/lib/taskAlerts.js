@@ -34,6 +34,12 @@ export const TASK_ALERT_TYPES = {
   // creates these itself.
   REMINDER: "task_reminder",
   ESCALATED: "task_escalated",
+  // A reviewer's QUESTION back to the assignee. Deliberately its OWN type
+  // rather than a reuse of REWORK: a question is not a rejection. It must never
+  // read as "sent back" in the assignee's alert list or inbox, and — the whole
+  // point of the action — it never increments rework_count. See
+  // askQuestionMutation in src/pages/Tasks.jsx.
+  QUESTION: "task_question",
 };
 
 // Deep-link target for a task alert. The Tasks page reads ?task=<id> to focus a
@@ -74,6 +80,24 @@ function copyFor(alertType, task) {
         title: `Overdue task: ${title}`,
         description: task.due_date ? `Was due ${task.due_date}.` : "This task is overdue.",
       };
+    // The question text rides in on a transient `question_body` field the caller
+    // spreads onto the task (same trick REWORK uses with review_note).
+    case TASK_ALERT_TYPES.QUESTION:
+      return {
+        title: `Question on: ${title}`,
+        description: task.question_body
+          ? `Question: ${task.question_body}`
+          : "Your reviewer asked a question about this task.",
+      };
+    // Manual escalation from the Tasks page. Same alert_type / context_key the
+    // daily sweep uses, so the two can never stack on one task.
+    case TASK_ALERT_TYPES.ESCALATED:
+      return {
+        title: `Escalated: ${title}`,
+        description: task.due_date
+          ? `This task was escalated to you. Due ${task.due_date}.`
+          : "This task was escalated to you.",
+      };
     default:
       return { title, description: "" };
   }
@@ -90,11 +114,13 @@ function copyFor(alertType, task) {
  * return early and never send. The email is best-effort (its own try/catch) and
  * never blocks or fails alert creation. `actorName` (who performed the action)
  * is passed straight through to the email body; it has no effect on the in-app
- * alert.
+ * alert. `commentBody` is likewise email-only — the free-text the action carried
+ * (a reviewer's question, a comment) — and is ignored by alert types whose email
+ * copy doesn't use it.
  *
  * @returns the created (or existing) alert row, or null when skipped.
  */
-export async function createTaskAlert(base44, { task, alertType, severity, assignedToUserId, actorName }) {
+export async function createTaskAlert(base44, { task, alertType, severity, assignedToUserId, actorName, commentBody }) {
   if (!task?.id || !assignedToUserId) return null;
 
   const context_key = contextKeyFor(alertType, task.id);
@@ -132,6 +158,7 @@ export async function createTaskAlert(base44, { task, alertType, severity, assig
     alertType,
     recipientUserId: assignedToUserId,
     actorName,
+    commentBody,
   });
 
   return created;
@@ -172,7 +199,8 @@ export async function resolveTaskAlerts(base44, taskId, opts = {}) {
  * actorId (the acting user); the scheduled sweep writes its own reminded/
  * escalated rows server-side with a null actor.
  *
- * @param {string} event  created|submitted|approved|sent_back|reminded|escalated|cancelled
+ * @param {string} event  created|submitted|approved|sent_back|reminded|escalated|
+ *                        cancelled|edited|question_asked|change_requested|reopened
  */
 export async function writeTaskEvent(base44, { taskId, event, fromStatus, toStatus, actorId, detail }) {
   if (!taskId || !event) return;
