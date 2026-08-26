@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { ChevronRight, LogOut, DownloadCloud, Share, Plus, X, Home, Search } from "lucide-react";
+import { ChevronRight, LogOut, DownloadCloud, Share, Plus, X, Home, Search, LinkIcon } from "lucide-react";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import AlertBadge from "@/components/AlertBadge";
@@ -446,8 +446,28 @@ function DrawerNavItem({ item, active, onNavigate }) {
 
 function CaregiverDrawerNav({ location, onNavigate }) {
   const currentSection = new URLSearchParams(location.search).get("section") || "overview";
+  const linksActive = location.pathname.startsWith("/links");
   return (
     <div className="px-2 py-2">
+      {/* Links is a top-level ROUTE (not a ?section= of the care-home
+          dashboard), and it is granted to every authenticated role — so the
+          caregiver drawer, which otherwise only lists sections, surfaces it
+          here. Which links this seat actually sees is decided by RLS on
+          external_link. */}
+      <Link
+        to="/links"
+        onClick={onNavigate}
+        aria-current={linksActive ? "page" : undefined}
+        className={`flex items-center gap-3 px-2 py-3 rounded-md min-h-[44px] text-sm transition-colors ${
+          linksActive
+            ? "bg-accent text-foreground font-semibold"
+            : "text-foreground/80 hover:bg-accent/60"
+        }`}
+      >
+        <LinkIcon className="w-4 h-4 shrink-0 text-muted-foreground" />
+        <span className="flex-1 truncate">Links</span>
+        <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/60 shrink-0" />
+      </Link>
       {CAREGIVER_NAV.map(item => {
         const Icon = item.icon;
         const active = currentSection === item.id;
