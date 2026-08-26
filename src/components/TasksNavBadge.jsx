@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { Badge } from "@/components/ui/badge";
+import { coveredUserIds } from "@/lib/coverage";
 
 /**
  * TasksNavBadge
@@ -15,6 +16,11 @@ import { Badge } from "@/components/ui/badge";
  *
  * Hidden entirely at zero (returns null — never renders a "0"), matching
  * AlertBadge / DeliveryQueueBadge.
+ *
+ * Coverage: while a user_coverage window names you as someone's backup, THEIR
+ * open tasks and pending reviews are in your queue on the Tasks page — so they
+ * count here too, or the badge would understate what is waiting on you. The
+ * coverage read reuses the ["user-coverage"] key + queryFn the Tasks page uses.
  *
  * Freshness: this reuses the EXACT ["tasks"] query key + queryFn the Tasks page
  * uses (src/pages/Tasks.jsx), so it rides the same react-query cache and the
@@ -34,11 +40,28 @@ export default function TasksNavBadge() {
     staleTime: 5000,
   });
 
+  const { data: coverageRows = [] } = useQuery({
+    queryKey: ["user-coverage"],
+    queryFn: async () => {
+      try {
+        const rows = await base44.entities.UserCoverage.list("-starts_on", 500);
+        return Array.isArray(rows) ? rows : [];
+      } catch {
+        return [];
+      }
+    },
+    staleTime: 30000,
+  });
+
+  // Same widening the Tasks page applies to My Queue / Review Inbox.
+  const covered = React.useMemo(() => coveredUserIds(coverageRows, uid), [coverageRows, uid]);
+
   const count = uid
     ? tasks.filter(
         (t) =>
-          (t.assigned_to === uid && ["pending", "rework"].includes(t.status)) ||
-          (t.reviewer_id === uid && t.status === "submitted"),
+          ((t.assigned_to === uid || covered.has(t.assigned_to)) &&
+            ["pending", "rework"].includes(t.status)) ||
+          ((t.reviewer_id === uid || covered.has(t.reviewer_id)) && t.status === "submitted"),
       ).length
     : 0;
 

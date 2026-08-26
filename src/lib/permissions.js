@@ -669,6 +669,25 @@ export function canAccessAchSetup(platformRole) {
   return platformRole === "admin";
 }
 
+/**
+ * Whether this seat may ADMINISTER task coverage — create a coverage window,
+ * or end one early. Same predicate as canAccessAdminPersonnel above, and for
+ * the same reason: it is the client-side twin of the server's `is_exec()`, which
+ * is what actually gates insert/update/delete on public.user_coverage. One
+ * signal, no functional role able to widen it.
+ *
+ * Note this gates only MANAGEMENT of coverage rows. Reading them is open to
+ * every authenticated user (RLS `user_coverage_authenticated_read`), because the
+ * Tasks page has to resolve "who is covering for whom" to render the banner and
+ * the "Covering for X" marks.
+ *
+ * @param {string|null|undefined} platformRole  "admin" | "user"
+ * @returns {boolean}
+ */
+export function canManageCoverage(platformRole) {
+  return platformRole === "admin";
+}
+
 // Paths gated to the IT/Security role and the two roles with full operational visibility.
 // `compliance_manager` is intentionally NOT included.
 const SECURITY_PATHS = new Set([
