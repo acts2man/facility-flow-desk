@@ -1,3 +1,5 @@
+import { isApprovalRequest } from "./taskApprovals";
+
 // Shared task display vocabulary — the SINGLE source of truth for how a task's
 // status and priority are labelled and coloured. Used by the Tasks page and by
 // the resident-detail Tasks tab so the two can never drift (a task that reads
@@ -24,6 +26,31 @@ export const STATUS_LABEL = {
   rework: "Sent back",
   cancelled: "Cancelled",
 };
+
+// An approval request reuses the same status column, but the words mean
+// something different to a reader: 'pending' is "nobody has decided yet" and
+// 'rework' is a DECLINE, not work to redo. Colours are unchanged — only the
+// wording differs.
+export const APPROVAL_STATUS_LABEL = {
+  pending: "Awaiting approval",
+  approved: "Approved",
+  rework: "Declined",
+  cancelled: "Cancelled",
+};
+
+/**
+ * The label for a task's status, approval-aware. Takes the TASK (not the bare
+ * status) because the wording depends on task_type. Every surface that shows a
+ * status should call this rather than indexing STATUS_LABEL directly, for the
+ * no-drift reason in this file's header.
+ */
+export function statusLabelFor(task) {
+  return (
+    (isApprovalRequest(task) ? APPROVAL_STATUS_LABEL[task?.status] : null) ||
+    STATUS_LABEL[task?.status] ||
+    task?.status
+  );
+}
 
 // Resident display name, matching the convention used across the resident pages.
 export const residentDisplayName = (r) =>

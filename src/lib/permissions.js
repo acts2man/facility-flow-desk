@@ -1313,6 +1313,28 @@ export function canEscalateTask(task, user, functionalRole) {
 }
 
 /**
+ * Who may ACT on an executive approval request (approve / decline) and see the
+ * Approvals tab: the executive_director / app_manager tier, exactly the same set
+ * as TASK_ADMIN_ROLES above — an approval request is routed to that tier as a
+ * GROUP and the first one to act resolves it for everyone.
+ *
+ * Deliberately role-only, with no per-task relationship clause (unlike
+ * canEditTask, which also lets the creator and reviewer in): an approval request
+ * has no reviewer, and filing one grants the requester no authority over it.
+ *
+ * NOTE: this does NOT block an exec from approving a request they raised
+ * themselves — they are on the approver list by role, and nothing here looks at
+ * assigned_to. If segregation of duties should forbid self-approval, that is a
+ * policy decision to add here, not an accident of this predicate.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @returns {boolean}
+ */
+export function canActOnApproval(functionalRole) {
+  return isTaskAdminRole(functionalRole);
+}
+
+/**
  * Check if a user can access a given path.
  * @param {string} functionalRole
  * @param {string} platformRole  "admin" | "user"

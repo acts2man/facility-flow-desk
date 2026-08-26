@@ -9,7 +9,7 @@ import {
   Inbox, ListChecks, Loader2, MessageSquare, Pencil, X, Link2, Ban, Trash2,
   ArrowUpCircle, RotateCcw, HelpCircle,
   User, Home, Check, ChevronsUpDown,
-  UserCheck,
+  UserCheck, ShieldCheck, ThumbsDown,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -31,7 +31,7 @@ import PageHeader from "@/components/PageHeader";
 import { useToast } from "@/components/ui/use-toast";
 import {
   roleDisplayName, canEditTask, canCancelTask, canDeleteTask, canEscalateTask,
-  canAccess, canManageCoverage,
+  canAccess, canManageCoverage, canActOnApproval,
 } from "@/lib/permissions";
 import { makeUserVisibility } from "@/lib/userVisibility";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
@@ -48,6 +48,7 @@ import {
   PRIORITY_BADGE,
   STATUS_BADGE,
   STATUS_LABEL,
+  statusLabelFor,
   residentDisplayName,
 } from "@/lib/taskDisplay";
 import {
@@ -68,6 +69,20 @@ import {
   mergeDetail,
 } from "@/lib/coverage";
 import CoveragePanel from "@/components/tasks/CoveragePanel";
+import { supabase } from "@/lib/supabaseClient";
+import {
+  TASK_TYPE_APPROVAL,
+  APPROVAL_CATEGORIES,
+  approvalCategoryLabel,
+  isApprovalRequest,
+  parseApprovalAmount,
+  formatApprovalAmount,
+  approvalFormValid,
+  approvalAgeDays,
+  execApprovers,
+  claimApprovalDecision,
+  canCloseFromAssigneeSeat,
+} from "@/lib/taskApprovals";
 
 const todayStr = () => format(new Date(), "yyyy-MM-dd");
 const isOverdue = (t) =>
@@ -380,13 +395,19 @@ export default function Tasks() {
   // ── Mutations ───────────────────────────────────────────────────────────
   const createMutation = useMutation({
     mutationFn: async (form) => {
+      const isApproval = form.task_type === TASK_TYPE_APPROVAL;
+
+      // An approval request has NO single assignee: it is raised BY the
+      // requester (assigned_to = them, so it stays on their own list) and has
+      // no reviewer — it goes to the whole exec tier instead. See
+      // src/lib/taskApprovals.js.
       const created = await base44.entities.Task.create({
         title: form.title.trim(),
         description: form.description?.trim() || null,
         acceptance_criteria: form.acceptance_criteria.trim(),
-        assigned_to: form.assigned_to,
+        assigned_to: isApproval ? user?.id || null : form.assigned_to,
         assigned_by: user?.id || null,
-        reviewer_id: form.reviewer_id || null,
+        reviewer_id: isApproval ? null : form.reviewer_id || null,
         priority: form.priority,
         due_date: form.due_date,
         // Optional record links. Empty string from the pickers means "none" —
@@ -395,7 +416,46 @@ export default function Tasks() {
         facility_id: form.facility_id || null,
         status: "pending",
         source: "manual",
+        ...(isApproval
+          ? {
+              task_type: TASK_TYPE_APPROVAL,
+              approval_category: form.approval_category,
+              approval_amount: parseApprovalAmount(form.approval_amount),
+            }
+          : {}),
       });
+
+      if (isApproval) {
+        // Fan out to EVERY exec — resolved live off functional_assignment via
+        // the same makeUserVisibility join the pickers use, never a hardcoded
+        // list. The requester is skipped when they are themselves an exec:
+        // alerting someone about their own request is noise, and they can see
+        // it on the Approvals tab regardless.
+        const execs = execApprovers(activeUsers, vis.roleFor).filter(
+          (u) => u.id && u.id !== user?.id,
+        );
+        for (const exec of execs) {
+          await createTaskAlert(base44, {
+            task: created,
+            alertType: TASK_ALERT_TYPES.APPROVAL_REQUESTED,
+            severity: "warning",
+            assignedToUserId: exec.id,
+            actorName: displayName(user),
+            // Per-recipient key — without it the first insert would claim the
+            // shared context_key and the other execs would never be told.
+            contextKeySuffix: exec.id,
+          });
+        }
+        await writeTaskEvent(base44, {
+          taskId: created.id,
+          event: "created",
+          toStatus: "pending",
+          actorId: user?.id,
+          detail: `approval requested — ${approvalCategoryLabel(created.approval_category)} ${formatApprovalAmount(created.approval_amount)} · ${execs.length} executive(s) notified`,
+        });
+        return { created, execCount: execs.length, isApproval };
+      }
+
       await createTaskAlert(base44, {
         task: created,
         alertType: TASK_ALERT_TYPES.ASSIGNED,
@@ -409,18 +469,46 @@ export default function Tasks() {
         toStatus: "pending",
         actorId: user?.id,
       });
-      return created;
+      return { created, isApproval };
     },
-    onSuccess: () => {
+    onSuccess: (res) => {
       invalidateAll();
       setCreateOpen(false);
-      toast({ title: "Task created" });
+      if (!res?.isApproval) {
+        toast({ title: "Task created" });
+      } else if (res.execCount === 0) {
+        // No exec to route to — the request is saved and visible on the
+        // Approvals tab, but nobody was told. Say so rather than implying it
+        // went somewhere.
+        toast({
+          title: "Approval request saved — nobody notified",
+          description:
+            "No active user holds an executive_director or app_manager role, so no alert went out.",
+          variant: "destructive",
+        });
+      } else {
+        toast({
+          title: "Approval request sent",
+          description: `${res.execCount} executive${res.execCount === 1 ? "" : "s"} notified — the first decision closes it.`,
+        });
+      }
     },
     onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
 
   const submitMutation = useMutation({
     mutationFn: async (task) => {
+      // DEFENCE IN DEPTH. An approval request has no reviewer, so the else-branch
+      // below would "self-close" it straight to status='approved' with no exec
+      // involved — forging the approval. The submit control is already hidden for
+      // these (canCloseFromAssigneeSeat), for the assignee AND for anyone covering
+      // them; this refuses the write itself so no future call path can reopen the
+      // hole by wiring up a button.
+      if (isApprovalRequest(task)) {
+        throw new Error(
+          "An approval request is closed by an executive on the Approvals tab, not from the queue.",
+        );
+      }
       const nowIso = new Date().toISOString();
       // Working someone else's queue under a coverage window? The actor stays
       // ME (actorId below); this only records whose queue it came out of.
@@ -666,10 +754,18 @@ export default function Tasks() {
         closed_at: null,
         reviewed_at: null,
         last_activity_at: nowIso,
+        // Reopening an APPROVAL REQUEST revokes the decision, so the grant must
+        // go with it: leaving approved_by set would leave a live, undecided
+        // request still naming an approver — a record of an approval that no
+        // longer stands. The history is not lost: the task_event 'approved' row
+        // is the permanent audit and is never deleted. No-op on an ordinary task,
+        // which never had the column set.
+        approved_by: null,
       });
       await writeTaskEvent(base44, {
         taskId: task.id, event: "reopened",
         fromStatus: task.status, toStatus: "pending", actorId: user?.id,
+        detail: isApprovalRequest(task) ? "approval revoked on reopen" : null,
       });
       // Re-alert the assignee: it is live work again, so it needs the same
       // "this is yours" alert a fresh assignment gets. The approve step resolved
@@ -737,6 +833,99 @@ export default function Tasks() {
         title: "Task escalated",
         description: res?.target ? `${nameFor(res.target)} has been notified.` : undefined,
       });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // ── Executive approval decisions ─────────────────────────────────────────
+  // FIRST APPROVE WINS. Both mutations go through claimApprovalDecision, a
+  // conditional UPDATE ... WHERE status = 'pending' that reports how many rows
+  // it touched. Two execs hitting Approve at the same instant serialise on the
+  // row: the loser matches nothing, gets claimed:false, and is told the request
+  // was already actioned instead of silently overwriting approved_by.
+  const approveApprovalMutation = useMutation({
+    mutationFn: async (task) => {
+      const nowIso = new Date().toISOString();
+      const { claimed } = await claimApprovalDecision(supabase, {
+        taskId: task.id,
+        patch: {
+          status: "approved",
+          approved_by: user?.id || null,
+          closed_at: nowIso,
+          reviewed_at: nowIso,
+          last_activity_at: nowIso,
+        },
+      });
+      if (!claimed) return { claimed: false };
+
+      await writeTaskEvent(base44, {
+        taskId: task.id,
+        event: "approved",
+        fromStatus: "pending",
+        toStatus: "approved",
+        actorId: user?.id,
+        detail: "approval granted",
+      });
+      // Clear EVERY exec's "approval needed" alert — the decision is made, so
+      // nobody else should still be holding an actionable item for it.
+      await resolveTaskAlerts(base44, task.id, { resolvedBy: user?.email });
+      await createTaskAlert(base44, {
+        task: { ...task, status: "approved", approved_by: user?.id || null },
+        alertType: TASK_ALERT_TYPES.APPROVAL_GRANTED,
+        severity: "info",
+        assignedToUserId: task.assigned_to,
+        actorName: displayName(user),
+      });
+      return { claimed: true };
+    },
+    onSuccess: (res) => {
+      invalidateAll();
+      if (res?.claimed) toast({ title: "Approved", description: "The requester has been notified." });
+      else toast({ title: "Already actioned by someone else", variant: "destructive" });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // Decline. approved_by deliberately stays NULL (the record of an approval must
+  // only ever exist when one was actually granted) and rework_count is NOT
+  // incremented — the requester did no work to redo, and that counter feeds the
+  // per-person rework-rate rollup.
+  const declineApprovalMutation = useMutation({
+    mutationFn: async ({ task, reason }) => {
+      const nowIso = new Date().toISOString();
+      const { claimed } = await claimApprovalDecision(supabase, {
+        taskId: task.id,
+        patch: {
+          status: "rework",
+          review_note: reason,
+          reviewed_at: nowIso,
+          last_activity_at: nowIso,
+        },
+      });
+      if (!claimed) return { claimed: false };
+
+      await writeTaskEvent(base44, {
+        taskId: task.id,
+        event: "declined",
+        fromStatus: "pending",
+        toStatus: "rework",
+        actorId: user?.id,
+        detail: reason,
+      });
+      await resolveTaskAlerts(base44, task.id, { resolvedBy: user?.email });
+      await createTaskAlert(base44, {
+        task: { ...task, status: "rework", review_note: reason },
+        alertType: TASK_ALERT_TYPES.APPROVAL_DECLINED,
+        severity: "warning",
+        assignedToUserId: task.assigned_to,
+        actorName: displayName(user),
+      });
+      return { claimed: true };
+    },
+    onSuccess: (res) => {
+      invalidateAll();
+      if (res?.claimed) toast({ title: "Declined", description: "The requester has been notified." });
+      else toast({ title: "Already actioned by someone else", variant: "destructive" });
     },
     onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
@@ -882,6 +1071,27 @@ export default function Tasks() {
         );
       }
 
+      // Approval requests only: correcting a mistyped category or amount before
+      // an exec acts. task_type itself is NOT editable — a task cannot become an
+      // approval request (or stop being one) after its routing has already
+      // fired, so the create-time choice is locked in the edit dialog.
+      if (isApprovalRequest(task)) {
+        const nextCategory = form.approval_category || null;
+        if (nextCategory !== (task.approval_category || null)) {
+          patch.approval_category = nextCategory;
+          parts.push(
+            `category ${approvalCategoryLabel(task.approval_category)} → ${approvalCategoryLabel(nextCategory)}`,
+          );
+        }
+        const nextAmount = parseApprovalAmount(form.approval_amount);
+        if (nextAmount !== null && Number(nextAmount) !== Number(task.approval_amount)) {
+          patch.approval_amount = nextAmount;
+          parts.push(
+            `amount ${formatApprovalAmount(task.approval_amount)} → ${formatApprovalAmount(nextAmount)}`,
+          );
+        }
+      }
+
       if (parts.length === 0) return { changed: false, assigneeChanged: false };
 
       await base44.entities.Task.update(task.id, { ...patch, last_activity_at: nowIso });
@@ -995,6 +1205,24 @@ export default function Tasks() {
     [tasks, user?.id, coveredIds],
   );
 
+  // Every approval request still awaiting a decision, oldest first — the whole
+  // exec tier sees the SAME list, and the first one to act clears it for all.
+  const pendingApprovals = useMemo(
+    () =>
+      tasks
+        .filter((t) => isApprovalRequest(t) && t.status === "pending")
+        .sort((a, b) => String(a.created_at || "").localeCompare(String(b.created_at || ""))),
+    [tasks],
+  );
+
+  // Whether this user may see the Approvals tab at all. Role-only: the exec tier
+  // (executive_director / app_manager), same predicate as canDeleteTask.
+  //
+  // NOTE this is a DIFFERENT signal from mayManageCoverage above, which reads the
+  // platform role (admin/user). The two tabs are gated independently and a user
+  // may qualify for one, the other, both, or neither — see the PR notes.
+  const mayApprove = canActOnApproval(functionalRole);
+
   const queueCounts = {
     open: myQueue.length,
     late: myQueue.filter(isOverdue).length,
@@ -1078,6 +1306,16 @@ export default function Tasks() {
             <Inbox className="w-4 h-4" /> Review Inbox
             {reviewInbox.length > 0 && <Badge className="ml-1 bg-indigo-100 text-indigo-700 border-0">{reviewInbox.length}</Badge>}
           </TabsTrigger>
+          {/* Functional exec tier — approve/decline authority. Independent of
+              the Coverage gate below, which reads the PLATFORM role. */}
+          {mayApprove && (
+            <TabsTrigger value="approvals" className="gap-1.5">
+              <ShieldCheck className="w-4 h-4" /> Approvals
+              {pendingApprovals.length > 0 && (
+                <Badge className="ml-1 bg-amber-100 text-amber-700 border-0">{pendingApprovals.length}</Badge>
+              )}
+            </TabsTrigger>
+          )}
           <TabsTrigger value="all" className="gap-1.5">
             <ListChecks className="w-4 h-4" /> All Tasks
           </TabsTrigger>
@@ -1145,6 +1383,21 @@ export default function Tasks() {
             </div>
           )}
         </TabsContent>
+
+        {/* ── Approvals (functional exec tier only) ────────────────────────── */}
+        {mayApprove && (
+          <TabsContent value="approvals" className="mt-4">
+            <ApprovalsQueue
+              approvals={pendingApprovals}
+              nameFor={nameFor}
+              focusTaskId={focusTaskId}
+              onOpen={(id) => setDetailTaskId(id)}
+              onApprove={(t) => approveApprovalMutation.mutate(t)}
+              onDecline={(t, reason) => declineApprovalMutation.mutate({ task: t, reason })}
+              busy={approveApprovalMutation.isPending || declineApprovalMutation.isPending}
+            />
+          </TabsContent>
+        )}
 
         {/* ── All Tasks ────────────────────────────────────────────────────── */}
         <TabsContent value="all" className="mt-4">
@@ -1284,11 +1537,48 @@ function EmptyState({ text }) {
   );
 }
 
-function StatusBadge({ status }) {
+// `task` is optional — pass it wherever it is on hand so an approval request
+// reads "Awaiting approval" / "Declined" instead of the generic task wording.
+function StatusBadge({ task, status }) {
+  const st = status ?? task?.status;
   return (
-    <Badge className={`border-0 ${STATUS_BADGE[status] || "bg-slate-100 text-slate-600"}`}>
-      {STATUS_LABEL[status] || status}
+    <Badge className={`border-0 ${STATUS_BADGE[st] || "bg-slate-100 text-slate-600"}`}>
+      {statusLabelFor(task || { status: st })}
     </Badge>
+  );
+}
+
+// The distinct marker for an approval request: what kind, and for how much.
+// Renders nothing on an ordinary task.
+function ApprovalBadge({ task }) {
+  if (!isApprovalRequest(task)) return null;
+  return (
+    <>
+      <Badge className="border-0 bg-purple-100 text-purple-700 gap-1 inline-flex items-center">
+        <ShieldCheck className="w-3 h-3" /> Approval request
+      </Badge>
+      <Badge className="border-0 bg-purple-50 text-purple-700">
+        {approvalCategoryLabel(task.approval_category)} · {formatApprovalAmount(task.approval_amount)}
+      </Badge>
+    </>
+  );
+}
+
+// The permanent record that the approval existed. Shown on any granted request;
+// a decline leaves approved_by null, so nothing renders.
+//
+// The year is deliberately included (fmtWhen, used everywhere else on this page,
+// omits it): this line outlives the current month and is the thing someone reads
+// back a year later to establish that the approval happened.
+function ApprovedByLine({ task, nameFor }) {
+  // status is checked too, not just the column: a reopened request has its
+  // approved_by cleared (see reopenMutation), and this makes the display correct
+  // even for a row where that cleanup did not happen.
+  if (!isApprovalRequest(task) || !task.approved_by || task.status !== "approved") return null;
+  return (
+    <p className="text-xs font-medium text-emerald-700 mt-1">
+      Approved by {nameFor(task.approved_by)} on {fmtApprovalWhen(task.closed_at || task.reviewed_at)}
+    </p>
   );
 }
 
@@ -1460,6 +1750,12 @@ function CoveringBadge({ coveringFor }) {
 
 function QueueCard({ task, coveringFor, focused, daysSinceActivity, onSubmit, onAttach, onOpen, busy }) {
   const overdue = isOverdue(task);
+  // An approval request has no reviewer, and submitMutation treats "no reviewer"
+  // as self-close — so an unguarded button here would set status='approved' with
+  // no exec involved. Suppressed for EVERYONE who can reach this card: the
+  // requester and, under a coverage window, their backup. Closing one is the
+  // Approvals tab's job alone.
+  const approval = isApprovalRequest(task);
   return (
     <Card className={focused ? "ring-2 ring-primary" : ""}>
       <CardContent className="pt-5">
@@ -1474,7 +1770,8 @@ function QueueCard({ task, coveringFor, focused, daysSinceActivity, onSubmit, on
                 {task.title}
               </button>
               <PriorityBadge priority={task.priority} />
-              <StatusBadge status={task.status} />
+              <StatusBadge task={task} />
+              <ApprovalBadge task={task} />
               <SourceChip task={task} />
               <TaskLinkChips task={task} />
               <CoveringBadge coveringFor={coveringFor} />
@@ -1492,28 +1789,34 @@ function QueueCard({ task, coveringFor, focused, daysSinceActivity, onSubmit, on
               <p className="text-xs text-muted-foreground mt-1 whitespace-pre-wrap">{task.description}</p>
             )}
             {task.status === "rework" && task.review_note && (
-              <p className="text-xs text-red-600 mt-1">↩ Reviewer: {task.review_note}</p>
+              <p className="text-xs text-red-600 mt-1">
+                {approval ? "✕ Declined: " : "↩ Reviewer: "}
+                {task.review_note}
+              </p>
             )}
             {/* Every task now carries a reviewer (enforced at create/edit — see
                 taskFormValid), so the hint no longer branches. The Submit button
                 below still branches, because a LEGACY row created before that
                 rule can genuinely have no reviewer and self-closes. */}
             <p className="text-xs text-muted-foreground mt-1">
-              Due {task.due_date || "—"} · needs review to close
+              Due {task.due_date || "—"}
+              {approval ? " · awaiting an executive decision" : " · needs review to close"}
             </p>
             <AttachmentsRow task={task} />
           </div>
-          <Button size="sm" onClick={onSubmit} disabled={busy} className="gap-1.5 flex-shrink-0">
-            {task.reviewer_id ? (
-              <>
-                <Send className="w-4 h-4" /> Submit
-              </>
-            ) : (
-              <>
-                <CheckCircle2 className="w-4 h-4" /> Mark done
-              </>
-            )}
-          </Button>
+          {!approval && (
+            <Button size="sm" onClick={onSubmit} disabled={busy} className="gap-1.5 flex-shrink-0">
+              {task.reviewer_id ? (
+                <>
+                  <Send className="w-4 h-4" /> Submit
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="w-4 h-4" /> Mark done
+                </>
+              )}
+            </Button>
+          )}
         </div>
         <CardFooterActions onAttach={onAttach} onOpen={onOpen} busy={busy} />
       </CardContent>
@@ -1721,6 +2024,135 @@ function PerPersonRollup({ metrics, nameFor }) {
   );
 }
 
+// ── Approvals queue (exec tier) ─────────────────────────────────────────────
+// Every pending approval request, oldest first. All execs see the SAME list;
+// the first Approve or Decline resolves it for everyone (the conditional update
+// in claimApprovalDecision is what makes that safe — see the mutations above).
+function ApprovalsQueue({ approvals, nameFor, focusTaskId, onOpen, onApprove, onDecline, busy }) {
+  if (approvals.length === 0) {
+    return <EmptyState text="No approval requests waiting. 🎉" />;
+  }
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-muted-foreground">
+        Every executive sees this list. The first decision closes the request —
+        whoever gets here second will be told it was already actioned.
+      </p>
+      {approvals.map((t) => (
+        <ApprovalRequestCard
+          key={t.id}
+          task={t}
+          requesterName={nameFor(t.assigned_to)}
+          focused={t.id === focusTaskId}
+          onOpen={() => onOpen?.(t.id)}
+          onApprove={() => onApprove(t)}
+          onDecline={(reason) => onDecline(t, reason)}
+          busy={busy}
+        />
+      ))}
+    </div>
+  );
+}
+
+function ApprovalRequestCard({ task, requesterName, focused, onOpen, onApprove, onDecline, busy }) {
+  const [declining, setDeclining] = useState(false);
+  const [reason, setReason] = useState("");
+  const age = approvalAgeDays(task);
+
+  return (
+    <Card className={focused ? "ring-2 ring-primary" : ""}>
+      <CardContent className="pt-5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <button type="button" onClick={onOpen} className="font-semibold hover:underline text-left">
+                {task.title}
+              </button>
+              <ApprovalBadge task={task} />
+              <PriorityBadge priority={task.priority} />
+              <TaskLinkChips task={task} />
+            </div>
+
+            <p className="text-2xl font-bold mt-2">{formatApprovalAmount(task.approval_amount)}</p>
+
+            <p className="text-xs text-muted-foreground mt-1">
+              {approvalCategoryLabel(task.approval_category)}
+              {" · requested by "}
+              <span className="font-medium text-foreground">{requesterName}</span>
+              {age == null ? "" : ` · ${age === 0 ? "today" : `${age} day${age === 1 ? "" : "s"} old`}`}
+              {task.due_date ? ` · needed by ${task.due_date}` : ""}
+            </p>
+
+            {task.description ? (
+              <p className="text-sm mt-2 whitespace-pre-wrap">{task.description}</p>
+            ) : (
+              <p className="text-sm text-muted-foreground italic mt-2">No details given.</p>
+            )}
+
+            <p className="text-xs text-muted-foreground mt-1">
+              <span className="font-medium text-foreground">Done when:</span> {task.acceptance_criteria}
+            </p>
+
+            <AttachmentsRow task={task} />
+
+            <button
+              type="button"
+              onClick={onOpen}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground mt-2"
+            >
+              <MessageSquare className="w-3.5 h-3.5" /> Open thread
+            </button>
+          </div>
+
+          <div className="flex flex-col gap-2 flex-shrink-0">
+            <Button
+              size="sm"
+              onClick={onApprove}
+              disabled={busy}
+              className="gap-1.5 bg-emerald-600 hover:bg-emerald-700"
+            >
+              <CheckCircle2 className="w-4 h-4" /> Approve
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => setDeclining((v) => !v)}
+              className="gap-1.5"
+            >
+              <ThumbsDown className="w-4 h-4" /> Decline
+            </Button>
+          </div>
+        </div>
+
+        {/* A decline REQUIRES a reason — it is what the requester is told. */}
+        {declining && (
+          <div className="mt-3 flex items-center gap-2">
+            <Input
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="Why is this being declined? (required)"
+              className="h-9 text-sm"
+            />
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={busy || !reason.trim()}
+              onClick={() => {
+                onDecline(reason.trim());
+                setReason("");
+                setDeclining(false);
+              }}
+            >
+              Decline
+            </Button>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics = [], focusTaskId, daysSinceActivityByTask = {}, onOpen }) {
   // Same rule as the chips: the Resident cell is a link only for a viewer whose
   // role can actually open /residents/:id.
@@ -1847,11 +2279,22 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
                       {t.title}
                     </button>
                     <div className="text-xs text-muted-foreground line-clamp-1">{t.acceptance_criteria}</div>
+                    {isApprovalRequest(t) && (
+                      <div className="flex items-center gap-1.5 flex-wrap mt-1">
+                        <ApprovalBadge task={t} />
+                      </div>
+                    )}
+                    <ApprovedByLine task={t} nameFor={nameFor} />
                     <div className="mt-0.5">
                       <SilenceMarker status={t.status} daysSinceActivity={daysSinceActivityByTask[t.id]} />
                     </div>
                   </TableCell>
-                  <TableCell className="text-sm">{nameFor(t.assigned_to)}</TableCell>
+                  <TableCell className="text-sm">
+                    {nameFor(t.assigned_to)}
+                    {isApprovalRequest(t) && (
+                      <div className="text-xs text-muted-foreground">requester</div>
+                    )}
+                  </TableCell>
                   <TableCell className="text-sm">
                     {!t.resident_id ? (
                       <span className="text-muted-foreground">—</span>
@@ -1867,7 +2310,7 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
                   <TableCell className={`text-sm ${isOverdue(t) ? "text-red-600 font-medium" : ""}`}>
                     {t.due_date || "—"}
                   </TableCell>
-                  <TableCell><StatusBadge status={t.status} /></TableCell>
+                  <TableCell><StatusBadge task={t} /></TableCell>
                 </TableRow>
               ))
             )}
@@ -1879,6 +2322,7 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
 }
 
 const EMPTY_TASK_FORM = {
+  task_type: "task",
   assigned_to: "",
   title: "",
   due_date: "",
@@ -1889,21 +2333,29 @@ const EMPTY_TASK_FORM = {
   // Optional record links — "" means "not linked" and is stored as NULL.
   resident_id: "",
   facility_id: "",
+  // Approval requests only.
+  approval_category: "",
+  approval_amount: "",
 };
 
-// Required: assignee, title, due date, acceptance criteria, REVIEWER. The
+// Required for EVERY task: title, due date, acceptance criteria. The
 // acceptance-criteria gate is the whole point of the module — save is blocked
-// without it — and the reviewer gate is the accountability half of the same
-// idea: no task closes on the word of the person who did the work.
+// without it.
 // ONE predicate shared by create and edit so the two can never drift.
-const taskFormValid = (form) =>
-  !!(
-    form.assigned_to &&
-    form.title.trim() &&
-    form.due_date &&
-    form.acceptance_criteria.trim() &&
-    form.reviewer_id
-  );
+//
+// The remaining requirements depend on the type:
+//   • task              → an assignee AND a REVIEWER. The reviewer gate is the
+//                         accountability half of the acceptance-criteria idea:
+//                         no task closes on the word of the person who did it.
+//   • approval_request  → a category AND an amount, and NEITHER an assignee nor
+//                         a reviewer. It is not handed to one person, and its
+//                         reviewer is the exec tier as a group — naming one
+//                         would be wrong, so requiring one would be too.
+const taskFormValid = (form) => {
+  if (!(form.title.trim() && form.due_date && form.acceptance_criteria.trim())) return false;
+  if (form.task_type === TASK_TYPE_APPROVAL) return approvalFormValid(form);
+  return !!(form.assigned_to && form.reviewer_id);
+};
 
 // Searchable resident picker (shadcn Popover + Command). Optional by design —
 // "No resident" is always the first entry, so a link can be cleared.
@@ -1961,8 +2413,13 @@ function ResidentCombobox({ residents, value, onChange }) {
 
 // The task field layout, shared verbatim by CreateTaskDialog and EditTaskDialog:
 // a task is edited through exactly the form it was created with.
-function TaskFormFields({ form, set, activeUsers, roleFor, residents = [], facilities = [], facilityForResident }) {
+// `lockTaskType` is set by the edit dialog: a task cannot become an approval
+// request (or stop being one) after it was created, because its routing and
+// alerts have already gone out to a different audience.
+function TaskFormFields({ form, set, activeUsers, roleFor, residents = [], facilities = [], facilityForResident, lockTaskType = false }) {
   const acCritEmpty = !form.acceptance_criteria.trim();
+  const isApproval = form.task_type === TASK_TYPE_APPROVAL;
+  const amountInvalid = isApproval && parseApprovalAmount(form.approval_amount) === null;
 
   // Only residents who are still here can be newly linked — PLUS whoever is
   // already on the task, so editing a task whose resident has since been
@@ -1993,23 +2450,84 @@ function TaskFormFields({ form, set, activeUsers, roleFor, residents = [], facil
   };
   return (
     <div className="space-y-4">
-      {/* Assign to (required) */}
+      {/* Task type — drives the whole shape of the form below */}
       <div>
-        <Label>Assign to <span className="text-red-500">*</span></Label>
-        <Select value={form.assigned_to} onValueChange={(v) => set("assigned_to", v)}>
-          <SelectTrigger><SelectValue placeholder="Choose a person" /></SelectTrigger>
+        <Label>Task type</Label>
+        <Select value={form.task_type} onValueChange={(v) => set("task_type", v)} disabled={lockTaskType}>
+          <SelectTrigger><SelectValue /></SelectTrigger>
           <SelectContent>
-            {activeUsers.map((u) => (
-              <SelectItem key={u.id} value={u.id}>
-                <div className="flex flex-col">
-                  <span>{displayName(u)}</span>
-                  <span className="text-xs text-muted-foreground">{roleFor(u)}</span>
-                </div>
-              </SelectItem>
-            ))}
+            <SelectItem value="task">Task</SelectItem>
+            <SelectItem value={TASK_TYPE_APPROVAL}>Approval request</SelectItem>
           </SelectContent>
         </Select>
+        {isApproval && (
+          <p className="text-xs text-muted-foreground mt-1">
+            Goes to every executive at once — the first one to decide closes it.
+            You stay on it as the requester.
+          </p>
+        )}
       </div>
+
+      {/* Assign to (required) — hidden for an approval request, which is not
+          handed to one person. */}
+      {!isApproval && (
+        <div>
+          <Label>Assign to <span className="text-red-500">*</span></Label>
+          <Select value={form.assigned_to} onValueChange={(v) => set("assigned_to", v)}>
+            <SelectTrigger><SelectValue placeholder="Choose a person" /></SelectTrigger>
+            <SelectContent>
+              {activeUsers.map((u) => (
+                <SelectItem key={u.id} value={u.id}>
+                  <div className="flex flex-col">
+                    <span>{displayName(u)}</span>
+                    <span className="text-xs text-muted-foreground">{roleFor(u)}</span>
+                  </div>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      )}
+
+      {/* Category + Amount — required, approval requests only */}
+      {isApproval && (
+        <>
+          <div>
+            <Label>Category <span className="text-red-500">*</span></Label>
+            <Select
+              value={form.approval_category || undefined}
+              onValueChange={(v) => set("approval_category", v)}
+            >
+              <SelectTrigger><SelectValue placeholder="What is being approved?" /></SelectTrigger>
+              <SelectContent>
+                {APPROVAL_CATEGORIES.map((c) => (
+                  <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {!form.approval_category && <p className="text-xs text-red-500 mt-1">Required.</p>}
+          </div>
+
+          <div>
+            <Label>Amount <span className="text-red-500">*</span></Label>
+            <Input
+              type="number"
+              min="0"
+              step="0.01"
+              inputMode="decimal"
+              value={form.approval_amount}
+              onChange={(e) => set("approval_amount", e.target.value)}
+              placeholder="0.00"
+              className={amountInvalid ? "border-red-300 focus-visible:ring-red-400" : ""}
+            />
+            {amountInvalid && (
+              <p className="text-xs text-red-500 mt-1">
+                Required — enter the dollar amount being approved.
+              </p>
+            )}
+          </div>
+        </>
+      )}
 
       {/* Title (required) */}
       <div>
@@ -2043,23 +2561,30 @@ function TaskFormFields({ form, set, activeUsers, roleFor, residents = [], facil
       {/* Reviewer (required) — self-close is no longer an option on a NEW or
           EDITED task: every task closes through a second pair of eyes. The
           "no reviewer" self-close branch in submitMutation is kept alive only
-          for LEGACY rows that already carry reviewer_id = null. */}
-      <div>
-        <Label>Reviewer <span className="text-red-500">*</span></Label>
-        <Select value={form.reviewer_id} onValueChange={(v) => set("reviewer_id", v)}>
-          <SelectTrigger><SelectValue placeholder="Choose a reviewer" /></SelectTrigger>
-          <SelectContent>
-            {activeUsers.map((u) => (
-              <SelectItem key={u.id} value={u.id}>{displayName(u)}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        {!form.reviewer_id && (
-          <p className="text-xs text-red-500 mt-1">
-            Required — a task can't close on the assignee's word alone.
-          </p>
-        )}
-      </div>
+          for LEGACY rows that already carry reviewer_id = null.
+
+          HIDDEN for an approval request: its reviewer is the exec tier as a
+          GROUP, so naming one person would be wrong. That is not a hole in the
+          rule above — an approval request can never self-close either (see
+          canCloseFromAssigneeSeat and the guard in submitMutation). */}
+      {!isApproval && (
+        <div>
+          <Label>Reviewer <span className="text-red-500">*</span></Label>
+          <Select value={form.reviewer_id} onValueChange={(v) => set("reviewer_id", v)}>
+            <SelectTrigger><SelectValue placeholder="Choose a reviewer" /></SelectTrigger>
+            <SelectContent>
+              {activeUsers.map((u) => (
+                <SelectItem key={u.id} value={u.id}>{displayName(u)}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {!form.reviewer_id && (
+            <p className="text-xs text-red-500 mt-1">
+              Required — a task can't close on the assignee's word alone.
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Priority */}
       <div>
@@ -2108,9 +2633,6 @@ function TaskFormFields({ form, set, activeUsers, roleFor, residents = [], facil
         )}
       </div>
 
-      {/* TODO(phase 2): add a "Category" dropdown here (e.g. compliance /
-          billing / facilities). Intentionally NOT built in v1. */}
-
       {/* Description (optional) */}
       <div>
         <Label>Description <span className="text-muted-foreground text-xs">(optional)</span></Label>
@@ -2134,6 +2656,7 @@ function CreateTaskDialog({
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
   const canSubmit = taskFormValid(form) && !submitting;
+  const isApproval = form.task_type === TASK_TYPE_APPROVAL;
 
   const seedResidentId = seed?.resident_id || "";
 
@@ -2161,7 +2684,7 @@ function CreateTaskDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>New Task</DialogTitle>
+          <DialogTitle>{isApproval ? "New Approval Request" : "New Task"}</DialogTitle>
         </DialogHeader>
 
         <TaskFormFields
@@ -2177,7 +2700,9 @@ function CreateTaskDialog({
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button disabled={!canSubmit} onClick={() => onSubmit(form)}>
-            {submitting ? "Creating…" : "Create Task"}
+            {submitting
+              ? isApproval ? "Sending…" : "Creating…"
+              : isApproval ? "Send for approval" : "Create Task"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -2198,6 +2723,8 @@ function EditTaskDialog({
   React.useEffect(() => {
     if (!open || !task) return;
     setForm({
+      // Seeded, never editable — see lockTaskType on TaskFormFields below.
+      task_type: isApprovalRequest(task) ? TASK_TYPE_APPROVAL : "task",
       assigned_to: task.assigned_to || "",
       title: task.title || "",
       due_date: task.due_date || "",
@@ -2207,6 +2734,8 @@ function EditTaskDialog({
       description: task.description || "",
       resident_id: task.resident_id || "",
       facility_id: task.facility_id || "",
+      approval_category: task.approval_category || "",
+      approval_amount: task.approval_amount == null ? "" : String(task.approval_amount),
     });
   }, [open, task?.id]);
 
@@ -2239,6 +2768,7 @@ function EditTaskDialog({
           residents={residents}
           facilities={facilities}
           facilityForResident={facilityForResident}
+          lockTaskType
         />
 
         <p className="text-xs text-muted-foreground">
@@ -2435,6 +2965,23 @@ function fmtDay(iso) {
   }
 }
 
+// Same Pacific-time rule as fmtWhen, but WITH the year — for the permanent
+// "Approved by X on …" record, which is read back long after the fact.
+function fmtApprovalWhen(iso) {
+  if (!iso) return "—";
+  const hasZone = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(iso);
+  const norm = hasZone ? iso : `${iso}Z`;
+  try {
+    return new Date(norm).toLocaleString("en-US", {
+      timeZone: "America/Los_Angeles",
+      month: "short", day: "numeric", year: "numeric",
+      hour: "numeric", minute: "2-digit",
+    });
+  } catch {
+    return iso;
+  }
+}
+
 // Human line for a task_event row. actor_id null = the scheduled sweep (System).
 function eventLine(ev, nameOf) {
   const who = ev.actor_id ? nameOf(ev.actor_id) : "System";
@@ -2448,13 +2995,21 @@ function eventLine(ev, nameOf) {
   switch (ev.event) {
     case "created": return `${who} created this task`;
     case "submitted": return selfClosed ? `${who} completed this task (no reviewer)${cov}` : `${who} submitted for review${cov}`;
-    case "approved": return selfClosed ? null : `${who} approved this task${cov}`;
+    case "approved":
+      if (selfClosed) return null;
+      return detail === "approval granted"
+        ? `${who} approved this request${cov}`
+        : `${who} approved this task${cov}`;
+    case "declined": return `${who} declined this request${cov}${detail ? `: ${detail}` : ""}`;
     case "sent_back": return `${who} sent it back${cov}${detail ? `: ${detail}` : ""}`;
     // A question is NOT a rework — the wording keeps that distinction visible on
     // the timeline, and no rework_count was touched to produce this line.
     case "question_asked": return `${who} asked a question${cov}${detail ? `: ${detail}` : ""}`;
     case "change_requested": return `${who} requested a change${cov}${detail ? `: ${detail}` : ""}`;
-    case "reopened": return `${who} reopened this task${cov}`;
+    case "reopened":
+      return detail === "approval revoked on reopen"
+        ? `${who} reopened this request — the earlier approval no longer stands${cov}`
+        : `${who} reopened this task${cov}`;
     case "edited": return `${who} edited this task${detail ? `: ${detail}` : ""}`;
     case "reminded": return `Reminder sent${ev.detail ? ` (${ev.detail})` : ""}`;
     case "escalated": return `Escalated${ev.detail ? ` (${ev.detail})` : ""}`;
@@ -2530,7 +3085,17 @@ function TaskDetailDialog({
   const isReviewer = currentUser?.id && currentUser.id === task.reviewer_id;
   const coveringAssignee = !isAssignee && covers(task.assigned_to);
   const coveringReviewer = !isReviewer && covers(task.reviewer_id);
-  const canSubmit = (isAssignee || coveringAssignee) && ["pending", "rework"].includes(task.status);
+  const approval = isApprovalRequest(task);
+  // Closing from the assignee seat. This is the SAME predicate the queue card
+  // uses, and it refuses an approval request for EVERYONE — the requester and,
+  // under a coverage window, their backup. An approval request has no reviewer,
+  // so an unguarded submit here would self-close it to 'approved' with no exec
+  // involved. Coverage widens who sits in this seat, never what the seat may do.
+  const canSubmit = canCloseFromAssigneeSeat({
+    task,
+    userId: currentUser?.id,
+    coveredIds,
+  });
   const canReview = (isReviewer || coveringReviewer) && task.status === "submitted";
   const coveringFor = coveringAssignee
     ? nameFor(task.assigned_to)
@@ -2574,7 +3139,8 @@ function TaskDetailDialog({
           <DialogTitle className="flex items-center gap-2 flex-wrap pr-6">
             {task.title}
             <PriorityBadge priority={task.priority} />
-            <StatusBadge status={task.status} />
+            <StatusBadge task={task} />
+            <ApprovalBadge task={task} />
             <SourceChip task={task} />
             <TaskLinkChips task={task} />
             <CoveringBadge coveringFor={coveringFor} />
@@ -2644,15 +3210,31 @@ function TaskDetailDialog({
 
         {/* Task facts */}
         <div className="text-sm space-y-1">
+          {approval && (
+            <p className="text-lg font-bold">
+              {formatApprovalAmount(task.approval_amount)}
+              <span className="text-sm font-normal text-muted-foreground">
+                {" "}· {approvalCategoryLabel(task.approval_category)}
+              </span>
+            </p>
+          )}
           <p><span className="font-medium">Done when:</span> {task.acceptance_criteria}</p>
           {task.description && (
             <p className="text-xs text-muted-foreground whitespace-pre-wrap">{task.description}</p>
           )}
           <p className="text-xs text-muted-foreground">
-            Assignee: {nameFor(task.assigned_to)}
-            {" · "}Reviewer: {task.reviewer_id ? nameFor(task.reviewer_id) : "— (self-close)"}
+            {approval ? "Requested by: " : "Assignee: "}
+            {nameFor(task.assigned_to)}
+            {approval
+              ? " · Decided by: the executive tier (first decision wins)"
+              : ` · Reviewer: ${task.reviewer_id ? nameFor(task.reviewer_id) : "— (self-close)"}`}
             {" · "}Due {task.due_date || "—"}
           </p>
+          {/* The permanent record that the approval existed. */}
+          <ApprovedByLine task={task} nameFor={nameFor} />
+          {approval && task.status === "rework" && task.review_note && (
+            <p className="text-xs font-medium text-red-600">Declined: {task.review_note}</p>
+          )}
           <AttachmentsRow task={task} />
         </div>
 
