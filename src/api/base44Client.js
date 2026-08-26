@@ -487,6 +487,22 @@ const FUNCTION_ROUTES = {
     args: (p = {}) => ({ p_invoice_id: p.invoice_id }),
   },
 
+  // mint_autopay_enroll_link(p_resident_id uuid) returns jsonb. The same
+  // pattern as getInvoicePayLink above and for the same reasons — SECURITY
+  // DEFINER over autopay_enroll_link, which is RLS-enabled with zero policies —
+  // except this one is keyed on the RESIDENT, not an invoice: autopay enrolls a
+  // payer for a resident's future balances, so there is no invoice to hang it
+  // on. COPY-ONLY: returns a URL, sends no email, charges nothing.
+  //
+  // Reuses the resident's existing live token; mints only when there is none.
+  // Returns { success:true, token, llc_id, path, url, reused } |
+  // { error:'not_authorized' | 'resident_not_found' | 'no_active_placement' |
+  //   'hosted_checkout_disabled' | 'no_billing_email' }.
+  mintAutopayEnrollLink: {
+    rpc: 'mint_autopay_enroll_link',
+    args: (p = {}) => ({ p_resident_id: p.resident_id }),
+  },
+
   // Payment receipt PDF — rendered by the read-only `render-payment-receipt`
   // Edge Function (pdf-lib, same branding as render-invoice-pdf). Routed as an
   // edge function: the raw call-site payload ({ payment_id, group_by_reference })
