@@ -7,6 +7,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { ArrowLeftRight } from "lucide-react";
 import IntercompanyTransferDialog from "./IntercompanyTransferDialog";
+import SetUpAutopayButton from "./SetUpAutopayButton";
 import BillingProfileSection from "./BillingProfileSection";
 import InvoiceList from "./InvoiceList";
 import PaymentHistory from "./PaymentHistory.jsx";
@@ -305,9 +306,15 @@ export default function ResidentBillingTab({ resident, focusSubTab, onFocusSubTa
         </div>
       )}
 
-      {/* Cross-LLC actions — opens prefilled to this resident so the OM can
-          record a misrouted payment from the tab where they noticed it. */}
-      <div className="flex justify-end">
+      {/* Resident-scoped billing actions. This row sits ABOVE the sub-tabs on
+          purpose: both controls are about the resident as a payer, not about
+          any one invoice, so they must stay reachable whichever sub-tab is
+          open. Set Up Autopay self-gates to billing-office roles and renders
+          nothing for anyone else. */}
+      <div className="flex justify-end gap-2">
+        <SetUpAutopayButton resident={resident} />
+        {/* Cross-LLC actions — opens prefilled to this resident so the OM can
+            record a misrouted payment from the tab where they noticed it. */}
         <Button variant="outline" size="sm" onClick={() => setIctOpen(true)}>
           <ArrowLeftRight className="w-3.5 h-3.5 mr-1.5" /> New Intercompany Transfer
         </Button>
