@@ -35,6 +35,10 @@ const ACTION_COLORS = {
   intercompany_transfer_edited: "bg-indigo-100 text-indigo-700",
   intercompany_transfer_canceled: "bg-red-100 text-red-600",
 
+  // resident lifecycle — a discharge stops billing; a reversal restarts it
+  discharged: "bg-red-100 text-red-600",
+  discharge_reversed: "bg-emerald-100 text-emerald-700",
+
   // other
   credit_memo: "bg-purple-100 text-purple-700",
   status_change: "bg-amber-100 text-amber-700",

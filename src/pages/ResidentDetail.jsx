@@ -48,6 +48,8 @@ import { isInactiveResident } from "@/lib/residentStatus";
 import { DISCHARGE_TYPES, statusForDischargeType } from "@/lib/dischargeTypes";
 import { todayLA } from "@/lib/dateLA";
 import { canReactivateResident } from "@/lib/permissions";
+import { fetchProfilesForDischargeAudit, logDischargeAudit } from "@/lib/dischargeAudit";
+import { displayActor } from "@/lib/billingAudit";
 
 // Blank on purpose — discharge_date and discharge_type are REQUIRED. No
 // silently-defaulted "today", no defaulted type: a wrong discharge date
@@ -196,6 +198,13 @@ export default function ResidentDetail() {
       if (!date) throw new Error("Discharge date is required.");
       if (!type) throw new Error("Discharge type is required.");
 
+      // Snapshot the profiles this discharge is about to close, BEFORE it runs.
+      // The RPC returns only a count, and afterwards every one of them reads
+      // back inactive — this is the only way the audit trail can name which
+      // payers were stopped. Never throws; [] just means those rows are skipped.
+      const previousStatus = resident?.status || null;
+      const profilesBefore = await fetchProfilesForDischargeAudit(id);
+
       const { data, error } = await supabase.rpc('discharge_resident', {
         p_resident_id: id,
         p_discharge_date: date,
@@ -209,6 +218,20 @@ export default function ResidentDetail() {
       // discharged, …) and nothing was written.
       if (error) throw new Error(error.message);
       if (!data?.success) throw new Error(data?.reason || "Discharge failed.");
+
+      // Billing audit trail. Additive and best-effort: the RPC has already
+      // committed by the time this runs and every write inside is individually
+      // wrapped, so a logging failure cannot fail or roll back the discharge.
+      await logDischargeAudit({
+        residentId: id,
+        dischargeDate: date,
+        dischargeType: type,
+        reason: reason || null,
+        previousStatus,
+        result: data,
+        profilesBefore,
+        performedBy: actualUser ? displayActor(actualUser) : undefined,
+      });
 
       return data;
     },

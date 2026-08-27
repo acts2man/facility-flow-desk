@@ -17,6 +17,8 @@ import { canManageDoNotReadmit } from "@/lib/doNotReadmit";
 import { CODE_STATUS_OPTIONS, CODE_STATUS_NONE } from "@/lib/codeStatus";
 import { todayLA } from "@/lib/dateLA";
 import StopBedLeasePayoutPrompt from "@/components/residents/StopBedLeasePayoutPrompt";
+import { fetchProfilesForDischargeAudit, logDischargeAudit } from "@/lib/dischargeAudit";
+import { displayActor } from "@/lib/billingAudit";
 
 export default function ResidentEditDialog({ open, onOpenChange, resident }) {
   const qc = useQueryClient();
@@ -234,6 +236,13 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
       // message and nothing was written.
       let dischargeResult = null;
       if (isDischarge) {
+        // Snapshot the billing profiles this discharge is about to close, BEFORE
+        // it runs: the RPC returns only a count, and afterwards every one of
+        // them reads back inactive, so this is the only way the billing audit
+        // trail can name which payers were stopped. Never throws — an empty
+        // snapshot just means those per-profile rows are skipped.
+        const profilesBefore = await fetchProfilesForDischargeAudit(resident.id);
+
         const dischargeRes = await base44.functions.invoke("dischargeResident", {
           resident_id: resident.id,
           discharge_date: dischargeDate,
@@ -244,6 +253,23 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
           throw new Error(dischargeRes.data?.reason || dischargeRes.data?.error || "Discharge failed. Resident status was NOT changed.");
         }
         dischargeResult = dischargeRes.data;
+
+        // Billing audit trail — a discharge ends every active billing profile
+        // and mints the final invoices, and none of it used to reach
+        // billing_audit_log (the table the Billing Audit Trail card renders).
+        // Additive and best-effort: the RPC has already committed and every
+        // write inside is individually wrapped, so a logging failure can never
+        // fail or roll back the discharge.
+        await logDischargeAudit({
+          residentId: resident.id,
+          dischargeDate,
+          dischargeType,
+          reason: null,
+          previousStatus: prev,
+          result: dischargeResult,
+          profilesBefore,
+          performedBy: actualUser ? displayActor(actualUser) : undefined,
+        });
       }
 
       // Sanitize before update: the raw form sends "" for any unset optional

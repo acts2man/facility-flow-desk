@@ -28,6 +28,8 @@ import {
   collectWarnings, describeAction, facilityLabel, lastDayOfMonth, requiresCatchUpAck,
   toTimeString, validatePayerRows, validatePlacement,
 } from "@/lib/reactivation";
+import { logDischargeReversalAudit } from "@/lib/dischargeAudit";
+import { displayActor } from "@/lib/billingAudit";
 
 /**
  * ReactivateResidentDialog — 4-step wizard for a discharged resident who has
@@ -478,6 +480,19 @@ export default function ReactivateResidentDialog({ open, onOpenChange, resident,
     setCommitError(null);
     try {
       const data = await callRpc({ dryRun: false, override: overrideActive });
+
+      // Billing audit trail. Reactivation IS the discharge-reversal path — it
+      // is how a discharge entered in error gets undone — and it restarts
+      // billing, so it belongs on the resident's Billing Audit Trail just as
+      // loudly as the discharge did. Additive and best-effort: the RPC has
+      // already committed and the helper swallows its own failures, so this
+      // can never fail or roll back the reactivation.
+      await logDischargeReversalAudit({
+        residentId,
+        result: data,
+        performedBy: actualUser ? displayActor(actualUser) : undefined,
+      });
+
       toast({
         title: "Resident reactivated",
         description: `${residentName} is active again${data?.stay_number ? ` — stay #${data.stay_number}` : ""}.`,
