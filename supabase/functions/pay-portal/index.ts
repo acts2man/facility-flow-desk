@@ -1108,24 +1108,34 @@ Deno.serve(async (req) => {
     form.set("currency", "usd");
     form.set("confirm", "true");
     form.set("confirmation_token", method.id);
-    // The allowed-method list is the ONE type the ConfirmationToken carries.
+    // The allowed-method list must MIRROR the Elements group that minted the
+    // ConfirmationToken — BOTH types, in the order PayPage.jsx declares them.
     //
-    // payment_method_types is "the list of payment method types that this
-    // PaymentIntent can use" (Stripe API reference), and the only thing the API
-    // checks at confirm time is that the method being confirmed is IN that
-    // list. There is no API rule that the list mirror the Payment Element's
-    // `paymentMethodTypes`. That mirroring rule belongs to
-    // stripe.confirmPayment({ elements }), which compares the Element against
-    // the intent IN THE BROWSER — and this portal never calls it. PayPage.jsx
-    // goes elements.submit() -> createConfirmationToken({ elements }) -> this
-    // server confirm -> handleNextAction({ clientSecret }), so nothing
-    // client-side ever compares the two lists. PR #661 widened this to both
-    // types on that mistaken premise, and ACH went on failing afterwards.
+    // The real rule: stripe.createConfirmationToken({ elements }) stamps the
+    // Elements group's CURRENT `paymentMethodTypes` onto the token, and Stripe
+    // then requires any PaymentIntent confirmed against that token to declare
+    // the SAME list. This is NOT limited to stripe.confirmPayment({ elements });
+    // it applies to any ConfirmationToken minted with { elements }, which is
+    // exactly what PayPage.jsx does. PayPage.jsx mounts
+    // ['card', 'us_bank_account'], so narrowing to the single selected type
+    // here is rejected before the charge is ever attempted:
     //
-    // Narrowing also keeps the intent honest: a bank debit that also advertises
-    // 'card' (or the reverse) mis-describes the charge to every downstream
-    // reader — Dashboard, webhooks, reporting.
-    form.set("payment_method_types[0]", method.methodType);
+    //   payment_intents.create 400 invalid_request_error — "The provided
+    //   payment_method_types ([\"us_bank_account\"]) does not match the expected
+    //   payment_method_types ([\"card\", \"us_bank_account\"])."
+    //
+    // That is the Aug 27 2026 incident: EVERY ACH payment on EVERY LLC failed
+    // this way (LLC-0001 and LLC-0012 in the logs). Card was unaffected.
+    //
+    // PR #661 widened this correctly and was reverted for the WRONG reason —
+    // the ACH failures that followed it were the separate setup_future_usage
+    // mismatch, fixed in PR #687. Do not narrow this again.
+    //
+    // The fix belongs HERE, not in PayPage.jsx: the method type is unknown at
+    // mount time, and narrowing the Elements group would remove the family's
+    // ability to choose how they pay.
+    form.set("payment_method_types[0]", "card");
+    form.set("payment_method_types[1]", "us_bank_account");
     form.set("return_url", `${PORTAL_BASE}/pay/${ctx.link.token}`);
     form.set("description", `Invoice ${ctx.invoice.number ?? ctx.invoice.id} — ${ctx.residentName}`);
     if (customerId) form.set("customer", customerId);
@@ -1539,11 +1549,14 @@ async function handleEnrollAction(
     // be charged when the payer is NOT present, and for a bank debit it is what
     // records the recurring mandate.
     form.set("usage", "off_session");
-    // The one type being saved, for the same reason as the pay path above: the
-    // API only requires the confirmed method to be in this list, and the
-    // Element-matching rule applies to stripe.confirmPayment({ elements }),
-    // which this page never calls.
-    form.set("payment_method_types[0]", method.methodType);
+    // BOTH types, mirroring the Elements group, for the same reason as the pay
+    // path above. EnrollAutopayPage.jsx mounts ['card', 'us_bank_account'] and
+    // mints its ConfirmationToken with { elements }, so the SetupIntent
+    // confirmed against that token must declare the same list in the same
+    // order. Narrowing it to the single selected type is the identical bug that
+    // broke every ACH payment on Aug 27 2026 — see the pay action above.
+    form.set("payment_method_types[0]", "card");
+    form.set("payment_method_types[1]", "us_bank_account");
     form.set("return_url", `${PORTAL_BASE}/enroll/${ctx.link.token}`);
     form.set("description", `Autopay enrollment — ${ctx.residentName}`);
     form.set("metadata[llc_id]", ctx.llcCode);
