@@ -12,7 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/use-toast";
-import { Plus, Pencil, Trash2, CheckCircle2, RefreshCw, Workflow, PlayCircle, ShieldOff, ShieldCheck } from "lucide-react";
+import { Plus, Pencil, Trash2, CheckCircle2, RefreshCw, Workflow, PlayCircle, ShieldOff, ShieldCheck, Info } from "lucide-react";
 import CoverageLapseDialog from "@/components/insurance/CoverageLapseDialog";
 import { aliasForProfile, isMasterCare } from "@/lib/payerCanonical";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -420,6 +420,11 @@ export default function InsuranceTab({ residentId, resident }) {
           const wf = workflowByPolicy[policy.id];
           // Verify Mailing Address + the verification status line are Medi-Cal-only.
           const isMediCal = (policy.policy_name || "").includes("Medi-Cal");
+          // Medicare-only reminder box (Social Security / payee mailing address).
+          const isMedicare =
+            policy.policy_name === "Medicare" ||
+            (policy.policy_name === "Other" &&
+              (policy.policy_name_custom || "").toLowerCase().includes("medicare"));
           return (
             <Card key={policy.id} className="border">
               <CardHeader className="pb-2 flex flex-row items-start justify-between">
@@ -530,6 +535,35 @@ export default function InsuranceTab({ residentId, resident }) {
                     </div>
                   )}
                 </div>
+
+                {/* Medicare-only standing reminder about the Social Security /
+                    payee mailing address and Medi-Medi reinstatement path.
+                    Static informational text — not driven by any DB field. */}
+                {isMedicare && (
+                  <div className="rounded-md border border-purple-300 bg-purple-50 p-3 dark:border-purple-800 dark:bg-purple-950/40">
+                    <div className="flex items-start gap-2">
+                      <Info className="w-4 h-4 mt-0.5 shrink-0 text-purple-700 dark:text-purple-300" />
+                      <div className="space-y-1.5 text-xs text-purple-900 dark:text-purple-100">
+                        <p className="font-semibold text-sm">Medicare / Social Security — address reminder</p>
+                        <p>
+                          If this resident has a payee service, the address Social Security and Medicare
+                          have on file is the payee&apos;s CEPS P.O. Box — not the facility address:
+                        </p>
+                        <p className="font-semibold">PO Box 417010, Sacramento, CA 95841</p>
+                        <p>
+                          That P.O. Box is for Social Security and Medicare mail only. Do not use it for
+                          county Medi-Cal renewal packets or the resident&apos;s personal mail.
+                        </p>
+                        <p>
+                          Availity will show the resident&apos;s coverage, but it can&apos;t restore it.
+                          To get a Medi-Medi resident back on Anthem you have to call the Medicare office
+                          directly, and they verify against the payee&apos;s address on file — so give them
+                          the CEPS P.O. Box above.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {/* Mailing-address confirmation status — Medi-Cal only, read-only,
                     visible to anyone who can see the card (not role-gated). */}
