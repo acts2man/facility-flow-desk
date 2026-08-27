@@ -21,6 +21,8 @@ import EmailReceiptDialog from "@/components/billing/EmailReceiptDialog";
 import GetPayLinkButton from "@/components/billing/GetPayLinkButton";
 import { displayReference } from "@/lib/paymentDisplay";
 import { isCarePayment } from "@/lib/paymentKind";
+import { sumPendingCareCents, PENDING_CLEARING_NOTE } from "@/lib/pendingPayments";
+import { laDateOf } from "@/lib/dateLA";
 
 const METHOD_LABELS = {
   phone: "Phone", text: "Text", email: "Email",
@@ -89,6 +91,21 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
     enabled: !!residentId,
   });
 
+  // ── Bank (ACH) payments still clearing ──────────────────────────────────
+  // v_invoice_pending_payment is the ONE definition of "currently pending":
+  // a payment Stripe accepted but has not settled, with no accounting_payment
+  // row yet and inside the staleness window. The family's pay page reads the
+  // same view through pay-portal, so the two screens cannot disagree.
+  //
+  // Nothing here is accounting. invoice.balance below is untouched — an ACH
+  // debit can still bounce, and it stays owed until the money lands. This line
+  // exists so nobody chases a resident who has already paid.
+  const { data: pendingPayments = [] } = useQuery({
+    queryKey: ["invoice-pending-payments", invoice.id],
+    queryFn: () => base44.entities.VInvoicePendingPayment.filter({ invoice_id: invoice.id }),
+    enabled: !!invoice.id,
+  });
+
   // Collection efforts for this case
   const { data: efforts = [] } = useQuery({
     queryKey: ["collection-efforts-drawer", collectionCase?.id],
@@ -111,6 +128,13 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
       setReceiptLoading(null);
     }
   };
+
+  // Care cents in flight, and the day the earliest one was submitted — the two
+  // facts a collector needs before picking up the phone.
+  const pendingCents = sumPendingCareCents(pendingPayments);
+  const pendingSubmitted = pendingPayments.length > 0
+    ? laDateOf(pendingPayments.map(r => r.created_at).sort()[0])
+    : null;
 
   // Determine hold and billing adjustment info
   const holdDetected = holdEvents.length > 0;
@@ -206,6 +230,21 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
                       {formatCurrency(invoice.balance || 0)}
                     </span>
                   </div>
+                </div>
+              )}
+              {/* Sits directly under the balance, in both branches, because an
+                  invoice with no line items still gets ACH payments. Rendered
+                  only when something is actually in flight — nothing pending,
+                  nothing here. */}
+              {pendingCents > 0 && (
+                <div className="mt-2 rounded border border-blue-200 bg-blue-50 px-2 py-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-blue-900">Pending bank payment</span>
+                    <span className="font-mono font-semibold text-blue-900">{formatCurrency(pendingCents / 100)}</span>
+                  </div>
+                  <p className="text-[11px] text-blue-700 mt-0.5">
+                    {pendingSubmitted ? `Submitted ${safeFormat(pendingSubmitted)}, ` : ""}{PENDING_CLEARING_NOTE}. Not yet applied to the balance.
+                  </p>
                 </div>
               )}
             </div>
