@@ -80,6 +80,10 @@ const ENTITY_ALIASES = {
   TaskComment: "task_comment",
   // Read-only per-task cycle-time view (days to submit/close, days late, etc.).
   VTaskMetrics: "v_task_metrics",
+  // Temporary task-queue coverage (a designated backup works someone's queue
+  // while they are out). snakeCase('UserCoverage') yields user_coverage
+  // correctly; pinned for parity with the other user_* tables above.
+  UserCoverage: "user_coverage",
   // Read-only year-end payout rollup (cash allocations UNION the disbursement
   // ledger). snakeCase('VPayoutSummary') collapses the leading VP acronym run to
   // "vpayout_summary", so pin it — same reason as VTaskMetrics above.
@@ -232,6 +236,7 @@ const KNOWN_TABLES = new Set([
   "task_event",
   "task_comment",
   "v_task_metrics",
+  "user_coverage",
   "incident_report",
   "care_home",
   "system_alert",

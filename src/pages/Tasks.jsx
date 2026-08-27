@@ -9,6 +9,7 @@ import {
   Inbox, ListChecks, Loader2, MessageSquare, Pencil, X, Link2, Ban, Trash2,
   ArrowUpCircle, RotateCcw, HelpCircle,
   User, Home, Check, ChevronsUpDown,
+  UserCheck,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -30,7 +31,7 @@ import PageHeader from "@/components/PageHeader";
 import { useToast } from "@/components/ui/use-toast";
 import {
   roleDisplayName, canEditTask, canCancelTask, canDeleteTask, canEscalateTask,
-  canAccess,
+  canAccess, canManageCoverage,
 } from "@/lib/permissions";
 import { makeUserVisibility } from "@/lib/userVisibility";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
@@ -56,6 +57,17 @@ import {
   markTaskCommentsViewed,
   canEditComment,
 } from "@/lib/taskComments";
+import { todayLA } from "@/lib/dateLA";
+import {
+  activeCoverageFor,
+  coveredUserIds,
+  coveringDetail,
+  coveringFromDetail,
+  detailWithoutCovering,
+  formatCoverageDate,
+  mergeDetail,
+} from "@/lib/coverage";
+import CoveragePanel from "@/components/tasks/CoveragePanel";
 
 const todayStr = () => format(new Date(), "yyyy-MM-dd");
 const isOverdue = (t) =>
@@ -131,7 +143,11 @@ export default function Tasks() {
   // `functionalRole` is the EFFECTIVE identity's role — same identity as `user`,
   // which is who every mutation on this page records as the actor. Edit / cancel
   // / delete standing is resolved from it via canEditTask / canDeleteTask.
-  const { user, functionalRole, additionalRoles = [], tabAccess = [] } = useAuth();
+  // `actualUser` is the REAL seat (never the impersonated one) and gates the
+  // exec-only Coverage tab — same signal the server's is_exec() uses.
+  const {
+    user, functionalRole, actualUser, additionalRoles = [], tabAccess = [],
+  } = useAuth();
   const { toast } = useToast();
   const qc = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -238,6 +254,24 @@ export default function Tasks() {
     staleTime: 60000,
   });
 
+  // Coverage windows ("work X's queue while X is out"). Read by EVERY user — RLS
+  // allows select to any authenticated seat — because the page has to resolve
+  // "who is covering for whom" to render the banner and the covering marks.
+  // Best-effort: pre-migration the table doesn't exist yet, so a failure yields
+  // no coverage rather than breaking the page.
+  const { data: coverageRows = [] } = useQuery({
+    queryKey: ["user-coverage"],
+    queryFn: async () => {
+      try {
+        const rows = await base44.entities.UserCoverage.list("-starts_on", 500);
+        return Array.isArray(rows) ? rows : [];
+      } catch {
+        return [];
+      }
+    },
+    staleTime: 30000,
+  });
+
   const userMap = useMemo(
     () => Object.fromEntries(activeUsers.map((u) => [u.id, u])),
     [activeUsers],
@@ -310,6 +344,28 @@ export default function Tasks() {
   };
   const nameFor = (id) => displayName(userMap[id]);
 
+  // ── Coverage ──────────────────────────────────────────────────────────────
+  // The windows naming ME as the backup today, and the set of people whose
+  // queue I may therefore work. Membership in `coveredIds` is the ONLY thing
+  // that widens My Queue / Review Inbox beyond my own tasks.
+  const today = todayLA();
+  const myCoverage = useMemo(
+    () => activeCoverageFor(coverageRows, user?.id, today),
+    [coverageRows, user?.id, today],
+  );
+  const coveredIds = useMemo(
+    () => coveredUserIds(coverageRows, user?.id, today),
+    [coverageRows, user?.id, today],
+  );
+  // The covered person's name when a task reached me through coverage, else null
+  // — drives the "Covering for X" mark on the card and the audit detail below.
+  const coveringName = (partyId) =>
+    partyId && partyId !== user?.id && coveredIds.has(partyId) ? nameFor(partyId) : null;
+  // The task_event detail segment recording WHOSE queue an action came out of.
+  // actor_id is untouched — it is always `user`, the person who clicked.
+  const coveringNote = (partyId) => coveringDetail(coveringName(partyId));
+  const mayManageCoverage = canManageCoverage(actualUser?.role);
+
   // NOTE: overdue alerts are no longer generated "on read". The daily
   // task-reminder-sweep edge function (pg_cron: task-reminder-sweep-daily) is
   // now the single source of overdue reminders + escalation, so they fire even
@@ -366,6 +422,9 @@ export default function Tasks() {
   const submitMutation = useMutation({
     mutationFn: async (task) => {
       const nowIso = new Date().toISOString();
+      // Working someone else's queue under a coverage window? The actor stays
+      // ME (actorId below); this only records whose queue it came out of.
+      const cover = coveringNote(task.assigned_to);
       // first_submitted_at is stamped on the FIRST submit only, never overwritten
       // on a resubmit-after-rework (submitted_at tracks the latest submit).
       const firstSubmit = task.first_submitted_at ? {} : { first_submitted_at: nowIso };
@@ -379,6 +438,7 @@ export default function Tasks() {
         await writeTaskEvent(base44, {
           taskId: task.id, event: "submitted",
           fromStatus: task.status, toStatus: "submitted", actorId: user?.id,
+          detail: cover,
         });
         // Assignee no longer has an actionable item — clear their alerts,
         // notify the reviewer.
@@ -412,12 +472,12 @@ export default function Tasks() {
         await writeTaskEvent(base44, {
           taskId: task.id, event: "submitted",
           fromStatus: task.status, toStatus: "approved", actorId: user?.id,
-          detail: "self-closed (no reviewer)",
+          detail: mergeDetail("self-closed (no reviewer)", cover),
         });
         await writeTaskEvent(base44, {
           taskId: task.id, event: "approved",
           fromStatus: task.status, toStatus: "approved", actorId: user?.id,
-          detail: "self-closed (no reviewer)",
+          detail: mergeDetail("self-closed (no reviewer)", cover),
         });
         await resolveTaskAlerts(base44, task.id, { resolvedBy: user?.email });
       }
@@ -441,6 +501,9 @@ export default function Tasks() {
       await writeTaskEvent(base44, {
         taskId: task.id, event: "approved",
         fromStatus: task.status, toStatus: "approved", actorId: user?.id,
+        // Reviewing under coverage: actor stays ME, detail names whose review
+        // inbox this came out of.
+        detail: coveringNote(task.reviewer_id),
       });
       await resolveTaskAlerts(base44, task.id, { resolvedBy: user?.email });
     },
@@ -463,7 +526,8 @@ export default function Tasks() {
       });
       await writeTaskEvent(base44, {
         taskId: task.id, event: "sent_back",
-        fromStatus: task.status, toStatus: "rework", actorId: user?.id, detail: note,
+        fromStatus: task.status, toStatus: "rework", actorId: user?.id,
+        detail: mergeDetail(note, coveringNote(task.reviewer_id)),
       });
       // Reviewer's pending alert is done; assignee gets a rework alert.
       await resolveTaskAlerts(base44, task.id, {
@@ -518,7 +582,7 @@ export default function Tasks() {
       await writeTaskEvent(base44, {
         taskId: task.id, event: "question_asked",
         fromStatus: task.status, toStatus: "pending", actorId: user?.id,
-        detail: question,
+        detail: mergeDetail(question, coveringNote(task.reviewer_id)),
       });
       // The reviewer's "waiting on you" item is answered; the ball is back with
       // the assignee, who gets the actionable question alert.
@@ -570,7 +634,7 @@ export default function Tasks() {
         taskId: task.id,
         event: "change_requested",
         actorId: user?.id,
-        detail: request,
+        detail: mergeDetail(request, coveringNote(task.assigned_to)),
       });
     },
     onSuccess: (_d, { task }) => {
@@ -909,16 +973,26 @@ export default function Tasks() {
   });
 
   // ── Derived views ─────────────────────────────────────────────────────────
+  // My Queue and Review Inbox both widen by exactly one clause: a task whose
+  // assignee (resp. reviewer) is someone I am actively covering for. The task
+  // itself is untouched — it still belongs to them.
   const myQueue = useMemo(
     () =>
       tasks.filter(
-        (t) => t.assigned_to === user?.id && ["pending", "rework"].includes(t.status),
+        (t) =>
+          (t.assigned_to === user?.id || coveredIds.has(t.assigned_to)) &&
+          ["pending", "rework"].includes(t.status),
       ),
-    [tasks, user?.id],
+    [tasks, user?.id, coveredIds],
   );
   const reviewInbox = useMemo(
-    () => tasks.filter((t) => t.reviewer_id === user?.id && t.status === "submitted"),
-    [tasks, user?.id],
+    () =>
+      tasks.filter(
+        (t) =>
+          (t.reviewer_id === user?.id || coveredIds.has(t.reviewer_id)) &&
+          t.status === "submitted",
+      ),
+    [tasks, user?.id, coveredIds],
   );
 
   const queueCounts = {
@@ -958,6 +1032,26 @@ export default function Tasks() {
         </Button>
       </PageHeader>
 
+      {myCoverage.map((c) => (
+        <div
+          key={c.id}
+          className="w-full mt-2 flex items-start gap-3 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3"
+        >
+          <UserCheck className="w-5 h-5 text-indigo-600 flex-shrink-0 mt-0.5" />
+          <div className="text-sm">
+            <span className="font-semibold text-indigo-800">
+              You are covering for {nameFor(c.covered_user_id)}
+              {c.ends_on ? ` until ${formatCoverageDate(c.ends_on)}` : " until further notice"}.
+            </span>
+            <span className="text-indigo-700">
+              {" "}Their open tasks are in your queue and their reviews are in your inbox.
+              Anything you do is recorded under your name.
+            </span>
+            {c.note && <p className="text-xs text-indigo-700 mt-1">{c.note}</p>}
+          </div>
+        </div>
+      ))}
+
       {overseenOverdue.length > 0 && (
         <button
           type="button"
@@ -987,6 +1081,12 @@ export default function Tasks() {
           <TabsTrigger value="all" className="gap-1.5">
             <ListChecks className="w-4 h-4" /> All Tasks
           </TabsTrigger>
+          {/* Exec tier only — the same gate RLS enforces on user_coverage writes. */}
+          {mayManageCoverage && (
+            <TabsTrigger value="coverage" className="gap-1.5">
+              <UserCheck className="w-4 h-4" /> Coverage
+            </TabsTrigger>
+          )}
         </TabsList>
 
         {/* ── My Queue ─────────────────────────────────────────────────────── */}
@@ -1004,6 +1104,7 @@ export default function Tasks() {
                 <QueueCard
                   key={t.id}
                   task={t}
+                  coveringFor={coveringName(t.assigned_to)}
                   focused={t.id === focusTaskId}
                   daysSinceActivity={daysSinceActivityByTask[t.id]}
                   onSubmit={() => submitMutation.mutate(t)}
@@ -1027,6 +1128,7 @@ export default function Tasks() {
                   key={t.id}
                   task={t}
                   assigneeName={nameFor(t.assigned_to)}
+                  coveringFor={coveringName(t.reviewer_id)}
                   focused={t.id === focusTaskId}
                   daysSinceActivity={daysSinceActivityByTask[t.id]}
                   onApprove={() => approveMutation.mutate(t)}
@@ -1057,6 +1159,23 @@ export default function Tasks() {
             onOpen={(id) => setDetailTaskId(id)}
           />
         </TabsContent>
+
+        {/* ── Coverage (exec only) ─────────────────────────────────────────── */}
+        {mayManageCoverage && (
+          <TabsContent value="coverage" className="mt-4">
+            <p className="text-sm text-muted-foreground mb-4">
+              Coverage lets a designated backup see and work someone&rsquo;s task queue while
+              they&rsquo;re out. It never reassigns a task, and every action the backup takes is
+              recorded under the backup&rsquo;s own name.
+            </p>
+            <CoveragePanel
+              rows={coverageRows}
+              users={assignableUsers}
+              nameFor={nameFor}
+              createdById={actualUser?.id}
+            />
+          </TabsContent>
+        )}
       </Tabs>
 
       <CreateTaskDialog
@@ -1086,6 +1205,7 @@ export default function Tasks() {
         facilities={facilities}
         facilityForResident={facilityForResident}
         daysSinceActivity={detailTaskId ? daysSinceActivityByTask[detailTaskId] : undefined}
+        coveredIds={coveredIds}
         onPostUpdate={(body, attachments) =>
           postUpdateMutation.mutateAsync({
             task: tasks.find((t) => t.id === detailTaskId),
@@ -1324,7 +1444,21 @@ function CardFooterActions({ onAttach, onOpen, busy }) {
   );
 }
 
-function QueueCard({ task, focused, daysSinceActivity, onSubmit, onAttach, onOpen, busy }) {
+/**
+ * Marks a card that only reached this queue through a coverage window. It is
+ * deliberately loud: the viewer is acting on someone else's work, and every
+ * action they take will be recorded under their own name.
+ */
+function CoveringBadge({ coveringFor }) {
+  if (!coveringFor) return null;
+  return (
+    <Badge className="bg-indigo-100 text-indigo-700 border-0 gap-1">
+      <UserCheck className="w-3 h-3" /> Covering for {coveringFor}
+    </Badge>
+  );
+}
+
+function QueueCard({ task, coveringFor, focused, daysSinceActivity, onSubmit, onAttach, onOpen, busy }) {
   const overdue = isOverdue(task);
   return (
     <Card className={focused ? "ring-2 ring-primary" : ""}>
@@ -1343,6 +1477,7 @@ function QueueCard({ task, focused, daysSinceActivity, onSubmit, onAttach, onOpe
               <StatusBadge status={task.status} />
               <SourceChip task={task} />
               <TaskLinkChips task={task} />
+              <CoveringBadge coveringFor={coveringFor} />
               {overdue && (
                 <Badge className="bg-red-100 text-red-700 border-0 gap-1">
                   <Clock className="w-3 h-3" /> Overdue
@@ -1387,7 +1522,7 @@ function QueueCard({ task, focused, daysSinceActivity, onSubmit, onAttach, onOpe
 }
 
 function ReviewCard({
-  task, assigneeName, focused, daysSinceActivity,
+  task, assigneeName, coveringFor, focused, daysSinceActivity,
   onApprove, onSendBack, onAskQuestion, onOpen, busy,
 }) {
   const [note, setNote] = useState("");
@@ -1412,6 +1547,7 @@ function ReviewCard({
               <PriorityBadge priority={task.priority} />
               <SourceChip task={task} />
               <TaskLinkChips task={task} />
+              <CoveringBadge coveringFor={coveringFor} />
               {task.rework_count > 0 && (
                 <Badge className="bg-amber-100 text-amber-700 border-0">rework ×{task.rework_count}</Badge>
               )}
@@ -2303,17 +2439,23 @@ function fmtDay(iso) {
 function eventLine(ev, nameOf) {
   const who = ev.actor_id ? nameOf(ev.actor_id) : "System";
   const selfClosed = (ev.detail || "").includes("self-closed");
+  // An action taken under a coverage window still names the ACTOR first — the
+  // covered person is shown after it, never in place of it. See src/lib/coverage.js.
+  const covering = coveringFromDetail(ev.detail);
+  const cov = covering ? ` (covering for ${covering})` : "";
+  // The coverage segment is rendered by `cov`; strip it from any detail we echo.
+  const detail = detailWithoutCovering(ev.detail);
   switch (ev.event) {
     case "created": return `${who} created this task`;
-    case "submitted": return selfClosed ? `${who} completed this task (no reviewer)` : `${who} submitted for review`;
-    case "approved": return selfClosed ? null : `${who} approved this task`;
-    case "sent_back": return `${who} sent it back${ev.detail ? `: ${ev.detail}` : ""}`;
+    case "submitted": return selfClosed ? `${who} completed this task (no reviewer)${cov}` : `${who} submitted for review${cov}`;
+    case "approved": return selfClosed ? null : `${who} approved this task${cov}`;
+    case "sent_back": return `${who} sent it back${cov}${detail ? `: ${detail}` : ""}`;
     // A question is NOT a rework — the wording keeps that distinction visible on
     // the timeline, and no rework_count was touched to produce this line.
-    case "question_asked": return `${who} asked a question${ev.detail ? `: ${ev.detail}` : ""}`;
-    case "change_requested": return `${who} requested a change${ev.detail ? `: ${ev.detail}` : ""}`;
-    case "reopened": return `${who} reopened this task`;
-    case "edited": return `${who} edited this task${ev.detail ? `: ${ev.detail}` : ""}`;
+    case "question_asked": return `${who} asked a question${cov}${detail ? `: ${detail}` : ""}`;
+    case "change_requested": return `${who} requested a change${cov}${detail ? `: ${detail}` : ""}`;
+    case "reopened": return `${who} reopened this task${cov}`;
+    case "edited": return `${who} edited this task${detail ? `: ${detail}` : ""}`;
     case "reminded": return `Reminder sent${ev.detail ? ` (${ev.detail})` : ""}`;
     case "escalated": return `Escalated${ev.detail ? ` (${ev.detail})` : ""}`;
     case "cancelled": return `${who} cancelled this task`;
@@ -2324,7 +2466,7 @@ function eventLine(ev, nameOf) {
 function TaskDetailDialog({
   task, open, onOpenChange, currentUser, functionalRole, nameFor, assignableUsers, userMap,
   roleFor, residents, facilities, facilityForResident,
-  daysSinceActivity, onPostUpdate, onEditComment, onSubmit, onApprove, onSendBack,
+  daysSinceActivity, coveredIds, onPostUpdate, onEditComment, onSubmit, onApprove, onSendBack,
   onAskQuestion, onRequestChange, onReopenTask, onEscalate,
   onAttachToTask, onEditTask, onCancelTask, onDeleteTask, busy,
 }) {
@@ -2379,10 +2521,22 @@ function TaskDetailDialog({
 
   if (!task) return null;
 
+  // Standing to act. Coverage widens exactly two seats — assignee and reviewer —
+  // and nothing else: it does NOT confer edit / cancel / delete over the task
+  // (those keep their own tiers below), and it does not change who the task
+  // belongs to. Everything done here still records currentUser as the actor.
+  const covers = (partyId) => !!partyId && !!coveredIds?.has?.(partyId);
   const isAssignee = currentUser?.id && currentUser.id === task.assigned_to;
   const isReviewer = currentUser?.id && currentUser.id === task.reviewer_id;
-  const canSubmit = isAssignee && ["pending", "rework"].includes(task.status);
-  const canReview = isReviewer && task.status === "submitted";
+  const coveringAssignee = !isAssignee && covers(task.assigned_to);
+  const coveringReviewer = !isReviewer && covers(task.reviewer_id);
+  const canSubmit = (isAssignee || coveringAssignee) && ["pending", "rework"].includes(task.status);
+  const canReview = (isReviewer || coveringReviewer) && task.status === "submitted";
+  const coveringFor = coveringAssignee
+    ? nameFor(task.assigned_to)
+    : coveringReviewer
+      ? nameFor(task.reviewer_id)
+      : null;
 
   // Edit / cancel / delete standing. A terminal task (approved / cancelled) is
   // no longer editable or cancellable — for a mis-filed one, delete is the only
@@ -2407,7 +2561,11 @@ function TaskDetailDialog({
   const mayEscalate = !terminal && canEscalateTask(task, currentUser, functionalRole);
 
   // The assignee can't edit their task, but they can formally ask for a change.
-  const mayRequestChange = !terminal && !!isAssignee;
+  // This is the assignee SEAT, so coverage widens it exactly as it widens
+  // submit — a backup working the queue needs the same voice the person out
+  // would have had. Escalate / reopen are NOT widened: those carry their own
+  // tiers (canEscalateTask / canDeleteTask), unchanged by coverage.
+  const mayRequestChange = !terminal && !!(isAssignee || coveringAssignee);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -2419,6 +2577,7 @@ function TaskDetailDialog({
             <StatusBadge status={task.status} />
             <SourceChip task={task} />
             <TaskLinkChips task={task} />
+            <CoveringBadge coveringFor={coveringFor} />
             {isOverdue(task) && (
               <Badge className="bg-red-100 text-red-700 border-0 gap-1">
                 <Clock className="w-3 h-3" /> Overdue
@@ -2525,6 +2684,13 @@ function TaskDetailDialog({
             </div>
           )}
         </div>
+
+        {coveringFor && (
+          <p className="text-xs text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-md px-3 py-2">
+            You&rsquo;re acting on this while covering for {coveringFor}. Anything you submit,
+            approve, send back, or post is recorded under your name.
+          </p>
+        )}
 
         {/* Composer + role actions */}
         <TaskComposer
