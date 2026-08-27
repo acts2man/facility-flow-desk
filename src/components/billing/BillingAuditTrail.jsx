@@ -8,14 +8,44 @@ import { History } from "lucide-react";
 import { formatFieldChange, buildResidentMap, buildBillingProfileMap } from "@/lib/billingAudit";
 
 const ACTION_COLORS = {
+  // money in / positive
   created: "bg-emerald-100 text-emerald-700",
+  paid: "bg-emerald-100 text-emerald-700",
+  payment_posted: "bg-emerald-100 text-emerald-700",
+  payment_applied: "bg-emerald-100 text-emerald-700",
+
+  // edits / neutral changes
   edited: "bg-blue-100 text-blue-700",
+  payment_edited: "bg-blue-100 text-blue-700",
+  payment_amount_edited: "bg-blue-100 text-blue-700",
+  adjustment: "bg-blue-100 text-blue-700",
+
+  // destructive / reversals
   voided: "bg-red-100 text-red-600",
   deleted: "bg-red-100 text-red-600",
-  paid: "bg-emerald-100 text-emerald-700",
+  payment_voided: "bg-red-100 text-red-600",
+  payment_deleted: "bg-red-100 text-red-600",
+  payment_unapplied: "bg-red-100 text-red-600",
+  delivery_cancelled: "bg-red-100 text-red-600",
+
+  // transfers
+  intercompany_transfer_created: "bg-indigo-100 text-indigo-700",
+  intercompany_transfer_marked_in_transit: "bg-indigo-100 text-indigo-700",
+  intercompany_transfer_confirmed: "bg-indigo-100 text-indigo-700",
+  intercompany_transfer_edited: "bg-indigo-100 text-indigo-700",
+  intercompany_transfer_canceled: "bg-red-100 text-red-600",
+
+  // other
   credit_memo: "bg-purple-100 text-purple-700",
   status_change: "bg-amber-100 text-amber-700",
+  fee_posted: "bg-amber-100 text-amber-700",
+  resent: "bg-slate-100 text-slate-700",
+  billing_date_reconcile_observe: "bg-slate-100 text-slate-700",
 };
+
+// Raw DB action values are snake_case; the `capitalize` class only touches the
+// first letter, so swap underscores for spaces before rendering.
+const formatAction = (a) => String(a || "").replace(/_/g, " ");
 
 export default function BillingAuditTrail({ residentId }) {
   const { data: logs = [], isLoading } = useQuery({
@@ -77,8 +107,8 @@ export default function BillingAuditTrail({ residentId }) {
               <div key={log.id} className="flex items-start gap-3 py-2.5 px-3 rounded-lg border text-sm">
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <Badge className={`text-xs border-0 capitalize ${ACTION_COLORS[log.action] || "bg-gray-100"}`}>
-                      {log.action}
+                    <Badge className={`text-xs border-0 capitalize ${ACTION_COLORS[log.action] || "bg-gray-100 text-gray-700"}`}>
+                      {formatAction(log.action)}
                     </Badge>
                     <span className="text-xs text-muted-foreground font-medium uppercase tracking-wide">{log.entity_type}</span>
                   </div>
