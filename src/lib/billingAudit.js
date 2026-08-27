@@ -82,6 +82,98 @@ export function displayActor(user) {
   return `Unknown User (${idShort})`;
 }
 
+// ─── Traceable actor identity for billing audit writes ─────────────────
+//
+// `performed_by` is a display NAME. Names are not unique, are editable, and
+// cannot be traced back to an account — so on their own they cannot answer
+// "who did this" with certainty. The universal audit recorder
+// (`record_audit_event`, supabase/migrations/20260705000000_audit_trail_phase1.sql)
+// already stores actor_id + actor_email for the same events, which proves the
+// identity IS available at the moment of write. These helpers capture that same
+// identity for billing_audit_log.
+//
+// Columns (nullable, added separately):
+//   performed_by_email  text
+//   performed_by_id     uuid   — the auth uid, which is also user_profile.id
+//
+// Purely additive: `performed_by` is still written exactly as before and no
+// historical row is rewritten. A null in either new column means only that the
+// session identity was unavailable at write time (automation, signed-out, or a
+// failed lookup) — never that the row is invalid.
+
+/** Guards `performed_by_id` against a non-uuid value. See resolveAuditIdentity. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const IDENTITY_TTL_MS = 30_000;
+let _identityCache = null;    // { at: number, value: { email, id } }
+let _identityInflight = null; // de-dupes concurrent lookups
+
+/**
+ * resolveAuditIdentity(client)
+ *
+ * Best-effort read of the authenticated session's identity.
+ *
+ * NEVER throws and never rejects. A signed-out caller, a network failure, or a
+ * missing profile row all resolve to `{ email: null, id: null }` so the audit
+ * row still writes with `performed_by` alone. Audit writes are best-effort and
+ * must never block the billing action they describe.
+ *
+ * Cached for IDENTITY_TTL_MS because several call sites log inside a loop (e.g.
+ * PostPaymentSplitDialog writes one audit row per split invoice) and
+ * `base44.auth.me()` costs a getUser() plus a user_profile select each time.
+ * The TTL is deliberately short, and logout navigates the page
+ * (supabaseAuth.logout → window.location.assign), so a cached entry cannot
+ * outlive a user switch in practice. Call resetAuditIdentityCache() to clear it
+ * explicitly (tests, or an in-place user switch).
+ */
+export async function resolveAuditIdentity(client = base44) {
+  if (_identityCache && Date.now() - _identityCache.at < IDENTITY_TTL_MS) {
+    return _identityCache.value;
+  }
+  if (_identityInflight) return _identityInflight;
+
+  _identityInflight = (async () => {
+    let value = { email: null, id: null };
+    try {
+      const me = await client.auth.me();
+      value = {
+        email: me?.email ? String(me.email) : null,
+        id: me?.id ? String(me.id) : null,
+      };
+    } catch {
+      // Signed out / offline / profile fetch failed — degrade to nulls.
+    }
+    _identityCache = { at: Date.now(), value };
+    _identityInflight = null;
+    return value;
+  })();
+
+  return _identityInflight;
+}
+
+/** Clear the cached session identity (logout, in-place user switch, tests). */
+export function resetAuditIdentityCache() {
+  _identityCache = null;
+  _identityInflight = null;
+}
+
+/**
+ * auditActorFields(user)
+ *
+ * Build all three actor columns from a user object already in hand (useAuth(),
+ * resolveCurrentActor(), or auth.me()). Spread it into a logBillingAudit call
+ * to record identity without the resolveAuditIdentity() round-trip:
+ *
+ *   await logBillingAudit({ ...auditActorFields(user), action, ... });
+ */
+export function auditActorFields(user) {
+  return {
+    performed_by: displayActor(user),
+    performed_by_email: user?.email ? String(user.email) : null,
+    performed_by_id: user?.id ? String(user.id) : null,
+  };
+}
+
 /**
  * Log a billing audit event.
  * All billing mutations should call this.
@@ -89,12 +181,35 @@ export function displayActor(user) {
  * `performed_by` should be a display name resolved via displayActor(user),
  * not a raw email. If omitted, this function logs a console.warn and falls
  * back to "Unknown" — do NOT silently catch this; fix the call site.
+ *
+ * `performed_by_email` / `performed_by_id` record WHICH ACCOUNT acted, so the
+ * trail stays traceable even though display names collide and change. Omit
+ * them and they are resolved from the authenticated session automatically —
+ * every existing call site therefore gains identity with no change. Pass them
+ * explicitly to skip that lookup, or pass `null` explicitly to record no
+ * identity (an automation write with no session behind it).
  */
-export async function logBillingAudit({ resident_id, entity_type, entity_id, action, notes, performed_by, field_changes }) {
+export async function logBillingAudit({ resident_id, entity_type, entity_id, action, notes, performed_by, performed_by_email, performed_by_id, field_changes }) {
   try {
     if (!performed_by) {
       console.warn("[logBillingAudit] performed_by missing — falling back to 'Unknown'. Fix the call site to pass displayActor(user).", { resident_id, entity_type, entity_id, action });
     }
+
+    // Only `undefined` (the key was omitted) triggers a session lookup; an
+    // explicit `null` is honoured as "this write has no human behind it".
+    let email = performed_by_email;
+    let id = performed_by_id;
+    if (email === undefined || id === undefined) {
+      const identity = await resolveAuditIdentity();
+      if (email === undefined) email = identity.email;
+      if (id === undefined) id = identity.id;
+    }
+
+    // performed_by_id is a uuid column: a malformed value would reject the
+    // whole INSERT and cost us the audit row entirely. Drop it to null instead
+    // — losing the id is survivable, losing the row is not.
+    const safeId = id && UUID_RE.test(String(id)) ? String(id) : null;
+
     await base44.entities.BillingAuditLog.create({
       resident_id,
       entity_type,
@@ -103,6 +218,8 @@ export async function logBillingAudit({ resident_id, entity_type, entity_id, act
       notes: notes || undefined,
       field_changes: field_changes || undefined,
       performed_by: performed_by || "Unknown",
+      performed_by_email: email || null,
+      performed_by_id: safeId,
       performed_at: new Date().toISOString(),
     });
   } catch (err) {

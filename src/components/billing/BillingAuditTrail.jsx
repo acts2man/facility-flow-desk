@@ -125,6 +125,12 @@ export default function BillingAuditTrail({ residentId }) {
                 </div>
                 <div className="text-right text-xs text-muted-foreground shrink-0">
                   <p>{log.performed_by || "—"}</p>
+                  {/* The account behind the display name. Names collide and get
+                      edited; performed_by_email is what makes a row traceable.
+                      Older rows predate the column and simply render without it. */}
+                  {log.performed_by_email ? (
+                    <p className="text-[11px] text-muted-foreground/70 max-w-[180px] break-all">{log.performed_by_email}</p>
+                  ) : null}
                   <p>{log.performed_at ? format(new Date(log.performed_at), "MMM d, yyyy h:mm a") : "—"}</p>
                 </div>
               </div>
