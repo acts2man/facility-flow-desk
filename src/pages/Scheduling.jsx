@@ -6,6 +6,12 @@ import PageHeader from "@/components/PageHeader";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
 import { schedulingCaps } from "@/components/scheduling/permissions";
@@ -35,6 +41,7 @@ import {
   NO_PERMISSION_MESSAGE,
 } from "@/lib/unavailabilityOverride";
 import { exportCSV } from "@/lib/reportExporters";
+import { exportSchedulePdf } from "@/lib/schedulePdf";
 import { computeDoublePayWarnings } from "@/lib/schedulingValidation";
 import { conflictingRowsFor, formatShiftWindow } from "@/lib/doubleBooking";
 import { detectIssues, indexOrphanTimecards, ISSUE_TYPES, shiftIsWork, isCancelledShift } from "@/lib/schedulingIssues";
@@ -96,6 +103,18 @@ function pacificTodayISO() {
   } catch {
     return format(new Date(), "yyyy-MM-dd");
   }
+}
+
+// Monday-start calendar week containing `iso` (UTC calendar math).
+function weekRange(iso) {
+  const [Y, M, D] = iso.split("-").map(Number);
+  const dt = new Date(Date.UTC(Y, M - 1, D));
+  const dow = dt.getUTCDay();              // 0=Sun .. 6=Sat
+  const back = dow === 0 ? 6 : dow - 1;    // Monday-start
+  const start = new Date(Date.UTC(Y, M - 1, D - back));
+  const end = new Date(Date.UTC(Y, M - 1, D - back + 6));
+  const f = (d) => `${d.getUTCFullYear()}-${`${d.getUTCMonth() + 1}`.padStart(2, "0")}-${`${d.getUTCDate()}`.padStart(2, "0")}`;
+  return { start: f(start), end: f(end) };
 }
 
 // First/last calendar day of the month containing `iso` (UTC calendar math).
@@ -203,6 +222,7 @@ export default function Scheduling() {
   const effViewDate = viewDate || todayISO;
   const { rangeStart, rangeEnd } = useMemo(() => {
     if (viewMode === "day") return { rangeStart: effViewDate, rangeEnd: effViewDate };
+    if (viewMode === "week") { const w = weekRange(effViewDate); return { rangeStart: w.start, rangeEnd: w.end }; }
     if (viewMode === "month") {
       const m = monthRange(effViewDate);
       return { rangeStart: m.start, rangeEnd: m.end };
@@ -805,14 +825,16 @@ export default function Scheduling() {
     }
   };
 
-  // View-aware navigation: ±1 day, ±1 pay period, or ±1 month.
+  // View-aware navigation: ±1 day, ±1 week, ±1 pay period, or ±1 month.
   const goPrev = () => {
     if (viewMode === "day") setViewDate(shiftISO(effViewDate, -1));
+    else if (viewMode === "week") setViewDate(shiftISO(effViewDate, -7));
     else if (viewMode === "month") setViewDate(shiftMonthISO(effViewDate, -1));
     else if (period?.period_start) setAnchor(shiftISO(period.period_start, -1));
   };
   const goNext = () => {
     if (viewMode === "day") setViewDate(shiftISO(effViewDate, 1));
+    else if (viewMode === "week") setViewDate(shiftISO(effViewDate, 7));
     else if (viewMode === "month") setViewDate(shiftMonthISO(effViewDate, 1));
     else if (period?.period_end) setAnchor(shiftISO(period.period_end, 1));
   };
@@ -1062,6 +1084,33 @@ export default function Scheduling() {
     exportCSV({ filename: `schedule_${rangeStart}_to_${rangeEnd}`, headers, rows });
   };
 
+  // The printable counterpart to the CSV. Handed the FILTERED home list and the
+  // very same cellIndex the grid renders, so the page that comes out of the
+  // printer is the board as it stands on screen — filters and all. The active
+  // filters are named on the document itself for the same reason: a schedule
+  // narrowed to one LLC must never be mistaken for the whole schedule.
+  const exportSchedulePdfClick = () => {
+    if (!rangeStart) return;
+    const filterBits = [
+      llcFilter !== "all" ? (llcOptions.find((o) => o.llc_id === llcFilter)?.label || null) : null,
+      homeFilter !== "all" ? (homes.find((h) => h.id === homeFilter)?.name || null) : null,
+      search.trim() ? `"${search.trim()}"` : null,
+      boardFilter ? "issue filter active" : null,
+    ].filter(Boolean);
+    try {
+      exportSchedulePdf({
+        viewMode, rangeStart, rangeEnd, days,
+        homes: filteredHomes, cellIndex, staffById, cellIssues,
+        cancelledIds, timecardKeys, period,
+        generatedBy: user?.email || "",
+        filterLabel: filterBits.join(" · "),
+      });
+    } catch (err) {
+      console.error("[Scheduling] PDF export failed", err);
+      toast({ variant: "destructive", title: "Download failed", description: err?.message || String(err) });
+    }
+  };
+
   // Staff shown in the rail: everyone active, or only the unscheduled ("available")
   // when the Available tile is active.
   const staffRailList = useMemo(
@@ -1082,6 +1131,7 @@ export default function Scheduling() {
         <div className="inline-flex rounded-md border border-border p-0.5">
           {[
             { key: "day", label: "Day", icon: CalendarDays },
+            { key: "week", label: "Week", icon: CalendarDays },
             { key: "period", label: "Pay period", icon: CalendarRange },
             { key: "month", label: "Month", icon: Calendar },
           ].map((v) => (
@@ -1108,7 +1158,9 @@ export default function Scheduling() {
               {rangeStart
                 ? viewMode === "day"
                   ? format(parseISO(rangeStart), "EEEE, MMM d, yyyy")
-                  : format(parseISO(rangeStart), "MMMM yyyy")
+                  : viewMode === "week"
+                    ? `${format(parseISO(rangeStart), "MMM d")} – ${format(parseISO(rangeEnd), "MMM d, yyyy")}`
+                    : format(parseISO(rangeStart), "MMMM yyyy")
                 : "—"}
             </div>
             <Button variant="outline" size="sm" onClick={goNext} aria-label="Next">
@@ -1205,16 +1257,24 @@ export default function Scheduling() {
             >
               <Pin className="mr-2 h-4 w-4" /> Manual breaks{manualBreak.count ? ` (${manualBreak.count})` : ""}
             </Button>
-            <Button variant="outline" size="sm" onClick={exportGridCsv} disabled={!rangeStart}>
-              <Download className="mr-2 h-4 w-4" /> Export CSV
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="sm" disabled={!rangeStart}>
+                  <Download className="mr-2 h-4 w-4" /> Download
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={exportSchedulePdfClick}>Schedule PDF</DropdownMenuItem>
+                <DropdownMenuItem onSelect={exportGridCsv}>Data CSV</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
           <span>
             {filteredHomes.length} home{filteredHomes.length === 1 ? "" : "s"} · {days.length} day{days.length === 1 ? "" : "s"} · {rangeLabel}
-            {viewMode === "period" ? " (pay period)" : viewMode === "month" ? " (month)" : ""}
+            {viewMode === "period" ? " (pay period)" : viewMode === "week" ? " (week)" : viewMode === "month" ? " (month)" : ""}
           </span>
           {boardFilter && boardFilter !== "available" && (
             <button type="button" onClick={() => setBoardFilter(null)} className="rounded bg-accent px-2 py-0.5 font-medium text-foreground hover:bg-accent/70">
