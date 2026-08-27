@@ -88,6 +88,11 @@ const ENTITY_ALIASES = {
   // ledger). snakeCase('VPayoutSummary') collapses the leading VP acronym run to
   // "vpayout_summary", so pin it — same reason as VTaskMetrics above.
   VPayoutSummary: "v_payout_summary",
+  // Read-only view: bank (ACH) payments still clearing at Stripe, per invoice.
+  // DISPLAY ONLY — it never reduces a balance and never becomes a payment; see
+  // the migration's notes and src/lib/pendingPayments.js. snakeCase() collapses
+  // the leading V run to "vinvoice_pending_payment", so pin it.
+  VInvoicePendingPayment: "v_invoice_pending_payment",
   IncidentReport: "incident_report",
   // LLC change/audit history. snakeCase('LLCAuditLog') collapses the LLCA
   // acronym run to "llcaudit_log" (only the t->L boundary splits), so pin it.
@@ -366,6 +371,8 @@ const KNOWN_TABLES = new Set([
   "payment_allocation",
   // Read-only year-end payout rollup by recipient / type / class / year.
   "v_payout_summary",
+  // Read-only view: in-flight ACH payments per invoice (display only).
+  "v_invoice_pending_payment",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to

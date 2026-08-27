@@ -370,6 +370,94 @@ function resolveAmount(raw: unknown, balanceCents: number): { cents: number } | 
 }
 
 /**
+ * ── PENDING BANK PAYMENTS — A DISPLAY LINE, AND NOTHING MORE ────────────────
+ * An ACH debit sits at Stripe status 'processing' for 3-5 business days, and no
+ * accounting_payment row exists until stripe-webhook sees
+ * payment_intent.succeeded. That is CORRECT and is not changed here: the debit
+ * can still bounce, and posting it early would understate the invoice.
+ *
+ * What these two functions add is the missing SENTENCE — "we have your payment,
+ * it is clearing" — so a family who already paid does not reload the page,
+ * still see the full balance, and reasonably pay a second time.
+ *
+ * Neither function touches accounting_invoice.balance or accounting_payment.
+ */
+
+/**
+ * The care cents currently pending on an invoice.
+ *
+ * Reads v_invoice_pending_payment, which is where the "currently pending"
+ * predicate lives — not-yet-settled AND younger than the staleness window. This
+ * function deliberately does NOT restate either half: the CRM invoice view
+ * reads the same view, and a second copy of the rule here is how the two
+ * screens would start telling a family and the billing office different numbers
+ * for one invoice.
+ *
+ * A read failure returns 0, which degrades to exactly today's behaviour (the
+ * pay page shows the balance and no pending line). A display aid must never be
+ * able to block someone from paying their bill.
+ */
+async function readPendingCents(
+  supabase: ReturnType<typeof createClient>,
+  invoiceId: string,
+): Promise<number> {
+  const { data, error } = await supabase
+    .from("v_invoice_pending_payment")
+    .select("care_amount_cents")
+    .eq("invoice_id", invoiceId);
+  if (error) {
+    console.error(`[pay-portal] pending-payment read failed: ${error.message}`);
+    return 0;
+  }
+  return (data ?? []).reduce(
+    (sum: number, row: any) => sum + Number(row?.care_amount_cents ?? 0),
+    0,
+  );
+}
+
+/**
+ * Record an in-flight payment for display.
+ *
+ * ── BEST-EFFORT, ALWAYS ─────────────────────────────────────────────────────
+ * Same posture as recordAutopayEnrollment: by the time this runs the family's
+ * payment has ALREADY been accepted by Stripe. Nothing here may fail or alter
+ * that payment, so every failure is logged and swallowed. The worst case is the
+ * pre-existing behaviour — a pending payment nobody can see — which is strictly
+ * better than an error screen over a payment that went through.
+ *
+ * A duplicate payment_intent_id trips the table's unique index and comes back
+ * as an error; that is the desired end state (the row is already there), so it
+ * is logged like any other and changes nothing.
+ */
+async function recordPendingPayment(
+  supabase: ReturnType<typeof createClient>,
+  args: {
+    invoiceId: string;
+    paymentIntentId: string;
+    llcCode: string;
+    careAmountCents: number;
+    feeCents: number;
+    methodKind: string;
+  },
+): Promise<void> {
+  try {
+    const { error } = await supabase.from("invoice_pending_payment").insert({
+      invoice_id: args.invoiceId,
+      payment_intent_id: args.paymentIntentId,
+      llc_id: args.llcCode,
+      care_amount_cents: args.careAmountCents,
+      fee_cents: args.feeCents,
+      method_kind: args.methodKind,
+    });
+    if (error) {
+      console.error(`[pay-portal] pending-payment write failed for ${args.paymentIntentId}: ${error.message}`);
+    }
+  } catch (e) {
+    console.error(`[pay-portal] pending-payment write threw for ${args.paymentIntentId}: ${(e as Error)?.message}`);
+  }
+}
+
+/**
  * Retrieve the ConfirmationToken FROM STRIPE and read the method type and card
  * funding off Stripe's own response.
  *
@@ -990,6 +1078,9 @@ Deno.serve(async (req) => {
   // including the fee POLICY (the exact fee is unknowable until we know whether
   // the card is credit — which is why this is a two-step flow at all).
   if (action === "quote") {
+    // DISPLAY ONLY. balance_cents below is untouched by this — it stays the
+    // accounting truth, and resolveAmount still validates against it.
+    const pendingCents = await readPendingCents(supabase, String(ctx.invoice.id));
     return json({
       ok: true,
       invoice_number: ctx.invoice.number ?? "",
@@ -1001,6 +1092,16 @@ Deno.serve(async (req) => {
       resident_initial_lastname: ctx.residentName,
       care_amount_cents: ctx.balanceCents,   // default: pay it all
       balance_cents: ctx.balanceCents,
+      // ── The pending line ────────────────────────────────────────────────
+      // pending_cents is money the payer has already sent that has not settled;
+      // remaining_cents is what the page suggests they pay NOW so they do not
+      // pay the same money twice. Both are presentation figures derived from
+      // balance_cents — neither replaces it, and the server's cap is still the
+      // balance (see resolveAmount), because a bounced ACH puts the whole
+      // balance back on the table and we must not refuse a payer trying to
+      // settle it.
+      pending_cents: pendingCents,
+      remaining_cents: Math.max(0, ctx.balanceCents - pendingCents),
       min_payment_cents: MIN_PAYMENT_CENTS,
       due_date: ctx.invoice.due_date ?? null,
       currency: "usd",
@@ -1268,6 +1369,23 @@ Deno.serve(async (req) => {
     if (!accepted) {
       await release();
       return json({ ok: false, error: "payment_not_completed", status, message: "That payment didn't go through. Please try again or use another payment method." }, 402);
+    }
+
+    // ── The pending record, for DISPLAY ──────────────────────────────────
+    // 'processing' only. A 'succeeded' card payment needs no pending line: the
+    // webhook posts it immediately and the balance moves on its own.
+    //
+    // This writes NO accounting row and moves NO balance — see
+    // recordPendingPayment, and note it cannot throw.
+    if (status === "processing" && intent?.id) {
+      await recordPendingPayment(supabase, {
+        invoiceId: String(ctx.invoice.id),
+        paymentIntentId: String(intent.id),
+        llcCode: ctx.llcCode,
+        careAmountCents: amount.cents,
+        feeCents: fee.fee_cents,
+        methodKind: method.methodType,
+      });
     }
 
     // The enrollment, AFTER the payment is settled and never before it. Its

@@ -44,6 +44,7 @@ import { loadStripe } from '@stripe/stripe-js';
 import { Elements, PaymentElement, useElements, useStripe } from '@stripe/react-stripe-js';
 import { callPortal, money } from '@/lib/payPortalClient';
 import AutopayOptIn, { EMPTY_AUTOPAY } from '@/components/hostedpay/AutopayOptIn';
+import { paySummary, PENDING_CLEARING_NOTE } from '@/lib/pendingPayments';
 
 /** The token is the whole identity: /pay/<40 hex chars>. */
 function tokenFromPath() {
@@ -100,7 +101,17 @@ function Notice({ tone = 'error', title, children }) {
   );
 }
 
+// ── The pending line ────────────────────────────────────────────────────────
+// "Balance due" stays the invoice's real balance — it is the accounting truth
+// and an in-flight ACH has not changed it. What the extra rows add is the
+// sentence the page was missing: we have your payment, it is clearing, here is
+// what is left. Without it a family who paid $1.00 against $1,024.20 reloads,
+// still sees $1,024.20, and reasonably pays again.
+//
+// When nothing is pending the two rows are not rendered at all — no empty
+// labels, no zero row — so the block is byte-for-byte what it was before.
 function InvoiceSummary({ quote }) {
+  const { pendingCents, remainingCents } = paySummary(quote);
   return (
     <dl className="rounded-lg bg-slate-50 ring-1 ring-slate-200 px-4 py-3 text-sm">
       <div className="flex justify-between py-1">
@@ -119,6 +130,21 @@ function InvoiceSummary({ quote }) {
         <dt className="text-slate-500">Balance due</dt>
         <dd className="font-semibold text-slate-900">{money(quote.balance_cents)}</dd>
       </div>
+      {pendingCents > 0 ? (
+        <>
+          <div className="flex justify-between py-1 gap-3">
+            <dt className="text-slate-500">
+              Pending bank payment
+              <span className="block text-xs text-slate-400">{PENDING_CLEARING_NOTE}</span>
+            </dt>
+            <dd className="font-medium text-slate-900 whitespace-nowrap">-{money(pendingCents)}</dd>
+          </div>
+          <div className="flex justify-between py-1 border-t border-slate-200 mt-1 pt-2">
+            <dt className="text-slate-500">Remaining</dt>
+            <dd className="font-semibold text-slate-900">{money(remainingCents)}</dd>
+          </div>
+        </>
+      ) : null}
     </dl>
   );
 }
@@ -151,9 +177,24 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
   const autopayEligible = quote.autopay_eligible ?? quote.autopay_available;
   const autopayOn = autopayEligible && autopay.on && Boolean(autopay.consentText);
 
+  // ── What is already in flight ───────────────────────────────────────────
+  // remainingCents is balance MINUS anything pending — the figure the page
+  // suggests they pay now. It is a PRESENTATION number only: the server still
+  // caps a payment at the live balance (pay-portal's resolveAmount), because a
+  // bounced ACH puts the whole balance back on the table and the server must
+  // not refuse a payer trying to settle it.
+  const { pendingCents, remainingCents } = paySummary(quote);
+  // Everything owed is already in flight. Defaulting "pay in full" to $0.00
+  // here would be nonsense, and defaulting it back to the balance would invite
+  // the double payment this whole line exists to prevent — so say plainly that
+  // nothing more is due, and keep a way through for anyone who still wants to
+  // pay (a card instead of the bank debit, say). The server allows it.
+  const fullyCovered = pendingCents > 0 && remainingCents < quote.min_payment_cents;
+  const [payAnyway, setPayAnyway] = useState(false);
+
   // Free-text amount, kept as a string so the field can be empty mid-typing.
-  const [amountInput, setAmountInput] = useState(() => (quote.balance_cents / 100).toFixed(2));
-  const [payingFull, setPayingFull] = useState(true);
+  const [amountInput, setAmountInput] = useState(() => (fullyCovered ? '' : (remainingCents / 100).toFixed(2)));
+  const [payingFull, setPayingFull] = useState(!fullyCovered);
 
   // Elements is mounted in deferred mode, so it has to be told the amount for
   // payment-method eligibility. This is DISPLAY ONLY — the amount that is
@@ -411,6 +452,27 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
     );
   }
 
+  // ── Nothing left to pay while the bank payment clears ─────────────────────
+  if (fullyCovered && !payAnyway) {
+    return (
+      <div className="space-y-5">
+        <InvoiceSummary quote={quote} />
+        <Notice tone="info" title="Your payment is on its way">
+          We have your bank payment of {money(pendingCents)} and it is {PENDING_CLEARING_NOTE}.
+          Nothing more is due on this invoice right now — please do not pay again.
+          We will email a receipt once it settles.
+        </Notice>
+        <button
+          type="button"
+          onClick={() => setPayAnyway(true)}
+          className="w-full rounded-lg bg-white px-4 py-2.5 text-slate-700 font-medium ring-1 ring-slate-300"
+        >
+          Make another payment anyway
+        </button>
+      </div>
+    );
+  }
+
   // ── Entry screen ──────────────────────────────────────────────────────────
   return (
     <form onSubmit={handleContinue} className="space-y-5">
@@ -418,13 +480,20 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
 
       <div>
         <span className="block text-sm font-medium text-slate-700 mb-2">How much would you like to pay?</span>
+        {/* No "pay in full" toggle when the pending payment already covers the
+            invoice — there is no full amount left to offer, and a button
+            reading "Pay in full ($0.00)" is not a choice. The free-text field
+            below stands alone in that case. */}
+        {!fullyCovered ? (
         <div className="flex gap-2 mb-3">
           <button
             type="button"
-            onClick={() => applyAmount((quote.balance_cents / 100).toFixed(2), true)}
+            onClick={() => applyAmount((remainingCents / 100).toFixed(2), true)}
             className={`flex-1 rounded-lg px-3 py-2 text-sm font-medium ring-1 ${payingFull ? 'bg-[#2D6C4D] text-white ring-[#2D6C4D]' : 'bg-white text-slate-700 ring-slate-300'}`}
           >
-            Pay in full ({money(quote.balance_cents)})
+            {/* remainingCents === balance_cents when nothing is pending, so this
+                reads exactly as it did before. */}
+            Pay in full ({money(remainingCents)})
           </button>
           <button
             type="button"
@@ -434,6 +503,7 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
             Pay another amount
           </button>
         </div>
+        ) : null}
         {!payingFull ? (
           <div>
             <label htmlFor="pay-amount" className="sr-only">Amount to pay</label>
@@ -658,7 +728,9 @@ export default function PayPage() {
       // is a separate standalone Stripe account, so the key must come from the
       // quote — there is no single platform key to fall back on.
       stripePromiseRef.current = loadStripe(result.publishable_key);
-      setAmountCents(result.balance_cents);
+      // Seed the amount with what is left AFTER anything already in flight.
+      // With nothing pending this is result.balance_cents, unchanged.
+      setAmountCents(paySummary(result).remainingCents);
       setQuote(result);
     })();
     return () => { cancelled = true; };
