@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { mcInvoiceFilter, liveMcInvoices, sumMc, mcByMonth, mcByResidentMonth, matchedMargin } from "@/lib/bedLeaseMastercare";
 import { ledgerToCsv, ledgerFilename, ledgerPrintHtml } from "@/lib/bedLeaseLedger";
+import { buildResidentNameMap, makeResidentNameResolver, residentFullName, unknownResidentLabel } from "@/lib/residentNames";
 import RecordPayoutModal from "@/components/bedlease/RecordPayoutModal";
 import WrapResidentModal from "@/components/bedlease/WrapResidentModal";
 import PlacementModal from "@/components/bedlease/PlacementModal";
@@ -212,11 +213,9 @@ export default function BedLeaseDetail() {
     () => payoutPayments.filter(p => p.counts === true).reduce((s, p) => s + (Number(p.amount) || 0), 0),
     [payoutPayments],
   );
-  const residentsById = useMemo(() => {
-    const m = {};
-    for (const r of residents) m[r.id] = `${r.first_name || ""} ${r.last_name || ""}`.trim();
-    return m;
-  }, [residents]);
+  // Current residents at this home only — the NARROW source. Layered under the
+  // obligation-wide source in residentDisplayName below.
+  const residentsById = useMemo(() => buildResidentNameMap(residents), [residents]);
   // send_date descending; null/blank dates sort to the end.
   const sortedPayments = useMemo(() => {
     return [...payoutPayments].sort((a, b) => {
@@ -267,8 +266,6 @@ export default function BedLeaseDetail() {
       paid: summarize(byStatus.paid),
     };
   }, [obligations]);
-  const residentNameFor = (rid) =>
-    residentsById[rid] || (rid ? `Resident ${String(rid).slice(0, 8)}` : "—");
   const [paidOpen, setPaidOpen] = useState(false);
 
   // Real bed-lease MasterCare invoices for THIS home (read-only): the LLC-0013 +
@@ -305,11 +302,12 @@ export default function BedLeaseDetail() {
       .sort((a, b) => b.idx - a.idx);
   }, [mcInvoices]);
 
-  // ── Ledger export ─────────────────────────────────────────────────────────
-  // Obligations can reference residents who have since moved out (their
-  // assigned_facility_id no longer points here), so the current-resident list
-  // won't name them. Load every resident referenced by this home's obligations
-  // so the ledger never prints a raw id like "Resident 5a1f95e3".
+  // ── Every resident this home's obligations reference ──────────────────────
+  // Obligations reference residents the roster query above does NOT return:
+  // discharged ones (filtered out by EXCLUDED_RESIDENT_STATUSES) and cross-home
+  // ones (their assigned_facility_id points at another facility). Load them by
+  // id so the payout lists, the ledger and the Record Payout dropdown all name
+  // them instead of printing a raw id like "Resident 5a1f95e3".
   const obligationResidentIds = useMemo(
     () => [...new Set(obligations.map(o => o.resident_id).filter(Boolean))],
     [obligations],
@@ -319,16 +317,14 @@ export default function BedLeaseDetail() {
     queryFn: () => base44.entities.Resident.filter({ id: { $in: obligationResidentIds } }),
     enabled: obligationResidentIds.length > 0,
   });
-  const ledgerResidentsById = useMemo(() => {
-    const m = {};
-    for (const r of ledgerResidents) m[r.id] = `${r.first_name || ""} ${r.last_name || ""}`.trim();
-    return m;
-  }, [ledgerResidents]);
+  const ledgerResidentsById = useMemo(() => buildResidentNameMap(ledgerResidents), [ledgerResidents]);
 
-  // Resolve any obligation resident id (incl. moved-out) to a real name — used
-  // by the ledger and the Record Payout modal's resident dropdown.
-  const residentDisplayName = useCallback(
-    (rid) => ledgerResidentsById[rid] || residentsById[rid] || (rid ? `Resident ${String(rid).slice(0, 8)}` : "—"),
+  // The one resolver this page displays names through: the obligation-wide map
+  // first, this home's roster second, then a readable label — never a raw uuid.
+  // Used by the payout lists, the monthly rates, the ledger export and the
+  // Record Payout modal's dropdown.
+  const residentDisplayName = useMemo(
+    () => makeResidentNameResolver(ledgerResidentsById, residentsById),
     [ledgerResidentsById, residentsById],
   );
 
@@ -345,7 +341,7 @@ export default function BedLeaseDetail() {
     () =>
       residents
         .filter(r => !activeRateResidentIds.has(r.id))
-        .map(r => ({ id: r.id, name: `${r.first_name || ""} ${r.last_name || ""}`.trim() || `Resident ${String(r.id).slice(0, 8)}` }))
+        .map(r => ({ id: r.id, name: residentFullName(r) || unknownResidentLabel(r.id) }))
         .sort((a, b) => a.name.localeCompare(b.name)),
     [residents, activeRateResidentIds],
   );
@@ -366,14 +362,11 @@ export default function BedLeaseDetail() {
   // the true cash paid to the home (counts===true payments) so "Balance owed" is
   // the honest owed − paid for a dispute — not a sum of per-row (shared) checks.
   const ledger = useMemo(() => {
-    const nameFor = (rid) =>
-      ledgerResidentsById[rid] || residentsById[rid] || (rid ? `Resident ${String(rid).slice(0, 8)}` : "—");
-
     const rows = obligations.map(o => {
       const idx = monthIndex(o.service_month);
       const pay = o.payout_payment_id ? paymentsById.get(o.payout_payment_id) : null;
       const mc = mcByResMonth.get(`${o.resident_id}|${idx}`) || { billed: 0, paid: 0 };
-      const resident = nameFor(o.resident_id);
+      const resident = residentDisplayName(o.resident_id);
       return {
         home: cleanHomeName,
         resident,
@@ -393,7 +386,7 @@ export default function BedLeaseDetail() {
     const totalOwed = rows.reduce((s, r) => s + r.payoutOwed, 0);
     const totalPaid = paidToDate;
     return { rows, totals: { totalOwed, totalPaid, balance: totalOwed - totalPaid } };
-  }, [obligations, paymentsById, mcByResMonth, ledgerResidentsById, residentsById, cleanHomeName, paidToDate]);
+  }, [obligations, paymentsById, mcByResMonth, residentDisplayName, cleanHomeName, paidToDate]);
 
   const todayStr = () => {
     const d = new Date();
@@ -690,7 +683,7 @@ export default function BedLeaseDetail() {
                 {activeRates.map(rate => (
                   <div key={rate.id} className="flex items-center justify-between gap-4 py-2">
                     <div className="flex items-center gap-2 flex-wrap min-w-0">
-                      <span className="text-sm font-medium">{residentsById[rate.resident_id] || "—"}</span>
+                      <span className="text-sm font-medium">{residentDisplayName(rate.resident_id)}</span>
                       <Badge variant="outline" className="text-[10px]">
                         {PAYOUT_MODEL_LABEL[rate.payout_model] || rate.payout_model || "—"}
                       </Badge>
@@ -719,7 +712,7 @@ export default function BedLeaseDetail() {
                 <div className="divide-y divide-amber-200/60 mt-2">
                   {obligationGroups.payable.rows.map(o => (
                     <div key={o.id} className="flex items-center justify-between gap-3 py-1.5 text-sm">
-                      <span className="min-w-0 truncate">{residentNameFor(o.resident_id)}</span>
+                      <span className="min-w-0 truncate">{residentDisplayName(o.resident_id)}</span>
                       <span className="text-xs text-muted-foreground shrink-0">{formatMonth(monthIndex(o.service_month))}</span>
                       <span className="font-medium shrink-0">{usd.format(Number(o.amount_owed) || 0)}</span>
                     </div>
@@ -738,7 +731,7 @@ export default function BedLeaseDetail() {
                 <div className="divide-y mt-2">
                   {obligationGroups.pending_mc.rows.map(o => (
                     <div key={o.id} className="flex items-center justify-between gap-3 py-1.5 text-sm">
-                      <span className="min-w-0 truncate">{residentNameFor(o.resident_id)}</span>
+                      <span className="min-w-0 truncate">{residentDisplayName(o.resident_id)}</span>
                       <span className="text-xs text-muted-foreground shrink-0">{formatMonth(monthIndex(o.service_month))}</span>
                       <span className="font-medium shrink-0">{usd.format(Number(o.amount_owed) || 0)}</span>
                     </div>
@@ -763,7 +756,7 @@ export default function BedLeaseDetail() {
                 <div className="divide-y divide-emerald-200/60 mt-2">
                   {obligationGroups.paid.rows.map(o => (
                     <div key={o.id} className="flex items-center justify-between gap-3 py-1.5 text-sm">
-                      <span className="min-w-0 truncate">{residentNameFor(o.resident_id)}</span>
+                      <span className="min-w-0 truncate">{residentDisplayName(o.resident_id)}</span>
                       <span className="text-xs text-muted-foreground shrink-0">{formatMonth(monthIndex(o.service_month))}</span>
                       <span className="font-medium shrink-0">{usd.format(Number(o.amount_owed) || 0)}</span>
                     </div>

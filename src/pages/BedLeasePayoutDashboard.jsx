@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import PageHeader from "@/components/PageHeader";
 import { mcInvoiceFilter, liveMcInvoices, sumMc, matchedMargin, buildPayoutQueue } from "@/lib/bedLeaseMastercare";
 import { isInactiveResident } from "@/lib/residentStatus";
+import { buildResidentNameMap, makeResidentNameResolver } from "@/lib/residentNames";
 import ReadyToPayQueue from "@/components/bedlease/ReadyToPayQueue";
 import PayoutsDuePanel from "@/components/bedlease/PayoutsDuePanel";
 
@@ -153,18 +154,20 @@ export default function BedLeasePayoutDashboard() {
     queryFn: () => base44.entities.Resident.filter({ id: { $in: obligationResidentIds } }),
     enabled: obligationResidentIds.length > 0,
   });
-  const residentNameById = useMemo(() => {
-    const m = {};
-    for (const r of obligationResidents) m[r.id] = `${r.first_name || ""} ${r.last_name || ""}`.trim();
-    return m;
-  }, [obligationResidents]);
+  const residentNameById = useMemo(
+    () => buildResidentNameMap(obligationResidents),
+    [obligationResidents],
+  );
   const residentStatusById = useMemo(() => {
     const m = {};
     for (const r of obligationResidents) m[r.id] = r.status;
     return m;
   }, [obligationResidents]);
-  const residentNameFor = useCallback(
-    (rid) => residentNameById[rid] || (rid ? `Resident ${String(rid).slice(0, 8)}` : "—"),
+  // Shared resolver (same one BedLeaseDetail uses): every resident referenced by
+  // the obligations, discharged and cross-home included, then a readable label —
+  // never a raw uuid.
+  const residentNameFor = useMemo(
+    () => makeResidentNameResolver(residentNameById),
     [residentNameById],
   );
 
