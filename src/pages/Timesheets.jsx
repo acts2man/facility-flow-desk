@@ -1353,6 +1353,20 @@ export default function Timesheets() {
       });
       return;
     }
+    // An orphan row (#677) is a timecard with no schedule row behind it. Its
+    // assignmentId is the TIMECARD's id, not a shift's, so a send would chase a
+    // shift that does not exist; there is nothing to issue a link for. Enforced
+    // here as well as in resendTimesheetLink, for the same reason the cancelled
+    // guard above is: the call site is what no future change to the rendered
+    // rows can slip past.
+    if (row.noShift) {
+      toast({
+        title: 'This day has no shift on the schedule',
+        description: 'There is no shift to send a link for. Add it on Scheduling, or approve the hours as they stand on Timecard Approval.',
+        variant: 'destructive',
+      });
+      return;
+    }
     // Never hand-issue a link for a shift that has not started. Links go out
     // automatically ~15 hours ahead, so a manual send here fills no gap: at best
     // it duplicates the email the scheduled run is about to send, at worst it

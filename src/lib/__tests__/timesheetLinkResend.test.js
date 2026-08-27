@@ -26,6 +26,10 @@ const mock = {
   payPeriod: vi.fn(),
   links: vi.fn(),
   thread: vi.fn(),
+  // The ONE write this module makes: a status-guarded retire of a dead or
+  // superseded link row. Captured as (table, patch, filters) so a test can
+  // assert BOTH that the right row was retired and that nothing else was.
+  update: vi.fn(),
 };
 
 vi.mock('@/api/base44Client', () => ({
@@ -44,6 +48,22 @@ vi.mock('@/api/base44Client', () => ({
   },
 }));
 
+// The raw client, used only by retireBlockingLinks. Chainable so the call reads
+// the way it does in the module; the terminal .select() is what resolves.
+vi.mock('@/lib/supabaseClient', () => ({
+  supabase: {
+    from: (table) => {
+      const filters = {};
+      const builder = {
+        update: (patch) => { builder._patch = patch; return builder; },
+        eq: (col, val) => { filters[col] = val; return builder; },
+        select: () => mock.update(table, builder._patch, filters),
+      };
+      return builder;
+    },
+  },
+}));
+
 // The dispatcher is the MINT path and is deliberately untouched by this change,
 // so it is stubbed: the test asserts when it is called, never what it does.
 vi.mock('@/lib/timesheetLinkSend', async (importOriginal) => {
@@ -54,6 +74,7 @@ vi.mock('@/lib/timesheetLinkSend', async (importOriginal) => {
 import {
   resendTimesheetLink,
   chooseResendLink,
+  classifyMintBlockers,
   resendOutcomeMessage,
   providerMessageId,
 } from '@/lib/timesheetLinkResend';
@@ -101,6 +122,7 @@ beforeEach(() => {
   mock.thread.mockResolvedValue([{ id: 'thr-1' }]);
   mock.invoke.mockResolvedValue({ data: { id: 'resend-abc' } });
   mock.sendLinkNow.mockResolvedValue({ ok: true, sent: 1, results: [{ to: 'hellen@example.com', resend_id: 'resend-new' }] });
+  mock.update.mockImplementation((_t, _p, f) => Promise.resolve({ data: [{ id: f.id }], error: null }));
 });
 
 // ── the pure decision ───────────────────────────────────────────────────────
@@ -139,6 +161,49 @@ describe('chooseResendLink — which token, if any, can be re-sent', () => {
   it('never hands over another caregiver’s token', () => {
     const someoneElse = { ...live, staff_id: 'staff-2' };
     expect(chooseResendLink([someoneElse], { staffId: STAFF })).toEqual({ link: null, why: 'none' });
+  });
+});
+
+// ── what the dispatcher would refuse around ─────────────────────────────────
+//
+// The gap that kept the button dead in production: chooseResendLink is scoped to
+// ONE caregiver and to valid_until; decideIssue inside issue-timesheet-links is
+// scoped to the SHIFT and ignores both. Where they disagree, the office pressed
+// Resend, nothing went out, and the toast said a link "was already issued".
+describe('classifyMintBlockers — what stands between this caregiver and a mint', () => {
+  const foreign = { id: 'l-x', status: 'issued', staff_id: 'staff-2', valid_until: FUTURE, sent_at: PAST };
+  const ownDead = { id: 'l-1', status: 'issued', staff_id: STAFF, valid_until: PAST, sent_at: PAST };
+
+  it('retires the PREVIOUS holder’s row on a reassigned shift, and names her', () => {
+    const c = classifyMintBlockers([foreign], { staffId: STAFF });
+    expect(c.blockedBy).toBeNull();
+    expect(c.reassignedFrom).toBe('staff-2');
+    expect(c.retire).toEqual([{ id: 'l-x', status: 'issued', staff_id: 'staff-2', kind: 'reassigned' }]);
+  });
+
+  it('retires her own lapsed row — nothing flips a link to expired when it dies', () => {
+    const c = classifyMintBlockers([ownDead], { staffId: STAFF });
+    expect(c.retire.map((r) => r.kind)).toEqual(['expired']);
+    expect(c.reassignedFrom).toBeNull();
+  });
+
+  it('leaves a revoked row alone — the dispatcher does not count it', () => {
+    const revoked = { id: 'l-r', status: 'revoked', staff_id: STAFF, valid_until: FUTURE, sent_at: PAST };
+    expect(classifyMintBlockers([revoked], { staffId: STAFF }).retire).toEqual([]);
+  });
+
+  it('never retires a USED row — a submission happened and outranks a resend', () => {
+    const used = { id: 'l-u', status: 'used', staff_id: 'staff-2', valid_until: PAST, sent_at: PAST };
+    const c = classifyMintBlockers([used], { staffId: STAFF });
+    expect(c.blockedBy).toBe('used');
+    expect(c.retire).toEqual([]);
+  });
+
+  it('NEVER retires a live link belonging to this caregiver — the whole point', () => {
+    const live = { id: 'l-live', status: 'issued', staff_id: STAFF, valid_until: FUTURE, sent_at: PAST };
+    const c = classifyMintBlockers([live], { staffId: STAFF });
+    expect(c.retire).toEqual([]);
+    expect(c.blockedBy).toBe('own_live');
   });
 });
 
@@ -314,6 +379,114 @@ describe('resendTimesheetLink', () => {
     expect((await resendTimesheetLink(row)).reason).toBe('period_closed');
 
     expect(mock.invoke).not.toHaveBeenCalled();
+  });
+
+  // ── the production failure, end to end ────────────────────────────────────
+  // 08/18 at #25 Sacramento Senior Living: the shift was Winna Toka's when the
+  // link was minted on 08/17 and was handed to Walesi Vakararawa afterwards.
+  // Walesi had no link at all, and pressing Resend answered "A time log link was
+  // already issued for this shift" — the dispatcher refusing on Winna's row.
+  it('MINTS on a reassigned shift, retiring the previous holder’s row and saying whose it was', async () => {
+    mock.links.mockResolvedValue([
+      { id: 'l-prev', token: 't-prev', status: 'issued', valid_until: FUTURE, staff_id: 'staff-2', sent_at: PAST },
+    ]);
+    mock.staff.mockImplementation((q) => Promise.resolve(
+      q?.id === 'staff-2'
+        ? [{ id: 'staff-2', first_name: 'Winna', last_name: 'Toka' }]
+        : [{ id: STAFF, first_name: 'Hellen', last_name: 'Conteh', contact_email: 'hellen@example.com', email_bounced_at: null }],
+    ));
+
+    const res = await resendTimesheetLink(row);
+
+    expect(res.ok).toBe(true);
+    expect(res.mode).toBe('minted');
+    expect(res.why).toBe('reassigned');
+    expect(res.message).toContain('Winna Toka');
+    expect(res.message).toContain('first link for this shift');
+    // Retired: status only. sent_at must survive — a revoked row with sent_at
+    // NULL is the signature of a FAILED send and blocks the hourly sweep. So
+    // must valid_until: enforce_timesheet_link_grace owns that column.
+    expect(mock.update).toHaveBeenCalledTimes(1);
+    const [table, patch, filters] = mock.update.mock.calls[0];
+    expect(table).toBe('timesheet_link');
+    expect(patch).toEqual({ status: 'revoked' });
+    expect(filters).toEqual({ id: 'l-prev', status: 'issued' });
+    expect(mock.sendLinkNow).toHaveBeenCalledWith(ASSIGNMENT);
+  });
+
+  it('retires her own lapsed row so the mint is not refused as link_exists', async () => {
+    mock.links.mockResolvedValue([
+      { id: 'l-old', token: 't-old', status: 'issued', valid_until: PAST, staff_id: STAFF, sent_at: PAST },
+    ]);
+    const res = await resendTimesheetLink(row);
+    expect(res.ok).toBe(true);
+    expect(res.why).toBe('expired');
+    expect(res.message).toContain('had expired');
+    expect(mock.update.mock.calls[0][2]).toEqual({ id: 'l-old', status: 'issued' });
+  });
+
+  it('re-sending a LIVE token still writes nothing at all', async () => {
+    mock.links.mockResolvedValue([
+      { id: 'l-1', token: 't-live', status: 'issued', valid_until: FUTURE, staff_id: STAFF, sent_at: PAST },
+    ]);
+    const res = await resendTimesheetLink(row);
+    expect(res.mode).toBe('reused');
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('sends NOTHING when the retire fails — no half-done state', async () => {
+    mock.links.mockResolvedValue([
+      { id: 'l-old', token: 't-old', status: 'issued', valid_until: PAST, staff_id: STAFF, sent_at: PAST },
+    ]);
+    mock.update.mockResolvedValue({ data: null, error: { message: 'nope' } });
+    const res = await resendTimesheetLink(row);
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe('retire_failed');
+    expect(mock.sendLinkNow).not.toHaveBeenCalled();
+  });
+
+  it('loses the race rather than minting twice when two people press Resend', async () => {
+    // The guard is `.eq('status', <what we read>)`: the second presser updates
+    // zero rows and is told so, instead of both minting a token.
+    mock.links.mockResolvedValue([
+      { id: 'l-old', token: 't-old', status: 'issued', valid_until: PAST, staff_id: STAFF, sent_at: PAST },
+    ]);
+    mock.update.mockResolvedValue({ data: [], error: null });
+    const res = await resendTimesheetLink(row);
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe('retire_raced');
+    expect(mock.sendLinkNow).not.toHaveBeenCalled();
+  });
+
+  it('refuses a link already USED by the caregiver who held the shift first', async () => {
+    mock.links.mockResolvedValue([
+      { id: 'l-u', token: 't-u', status: 'used', valid_until: PAST, staff_id: 'staff-2', sent_at: PAST },
+    ]);
+    mock.staff.mockImplementation((q) => Promise.resolve(
+      q?.id === 'staff-2'
+        ? [{ id: 'staff-2', first_name: 'Winna', last_name: 'Toka' }]
+        : [{ id: STAFF, first_name: 'Hellen', last_name: 'Conteh', contact_email: 'hellen@example.com', email_bounced_at: null }],
+    ));
+    const res = await resendTimesheetLink(row);
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe('link_already_used');
+    expect(res.message).toContain('Winna Toka');
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.sendLinkNow).not.toHaveBeenCalled();
+  });
+
+  it('refuses an orphan row — a timecard with no shift has nothing to link to', async () => {
+    // #677. The row builder falls back to the TIMECARD's id for assignmentId, so
+    // without this guard the lookup misses and the office is told to refresh a
+    // board that never had the shift.
+    const res = await resendTimesheetLink({ ...row, noShift: true });
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe('no_shift');
+    expect(res.message).toContain('no shift on the schedule');
+    // Nothing was even read: no shift means no send, no probe, no write.
+    expect(mock.assignment).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.sendLinkNow).not.toHaveBeenCalled();
   });
 
   it('never leaves a refusal without words', async () => {
