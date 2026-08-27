@@ -103,6 +103,7 @@ import {
   MIN_CHARGE_DAY,
   parseChargeDay,
 } from "../_shared/autopay.ts";
+import { invoiceAutopayBinding } from "../_shared/autopayBinding.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -234,12 +235,20 @@ interface PayContext {
   /**
    * May the payer of THIS invoice save their method for autopay?
    *
-   * Three things must hold, and loadContext proves all three server-side:
-   * the invoice names a resident, it names a billing profile, and that
-   * profile's payer_alias is category 'private'. The third is the one that was
-   * missing: 14 pay links are live right now against MasterCare/CalAIM
-   * invoices, and every one of them was offering a family the chance to put a
-   * card behind a balance the program owes.
+   * EVERY PAYER TYPE MAY — MasterCare, CalAIM, Kaiser, ILS, ASC, Alta, Sutter,
+   * Private Pay, Charity. There is no payer class test here any more; the one
+   * that shipped in PR3a was never asked for and is gone.
+   *
+   * What remains is the binding, and it is not a policy about who deserves
+   * autopay — it is the mechanical question "is there something to bind this
+   * authorization TO?". invoiceAutopayBinding() answers it: the invoice must
+   * name a resident, a billing profile, and the alias that profile carries. An
+   * invoice missing any of them cannot produce a row upsert_resident_autopay
+   * would accept, so offering the checkbox would be offering something the
+   * server could not honour.
+   *
+   * The rule that keeps one payer's saved method off another payer's invoice
+   * lives in ../_shared/autopayBinding.ts and is enforced on the row, not here.
    */
   autopayEligible: boolean;
 }
@@ -307,31 +316,22 @@ async function loadContext(
     return fail("stripe_unavailable", "Online payment isn't available for this invoice right now. Please contact the billing office.", 503);
   }
 
-  const [{ data: facility }, { data: resident }, { data: payerAlias }] = await Promise.all([
+  // The payer_alias lookup that used to sit here is GONE. Its only consumer was
+  // the category test, and category no longer decides anything.
+  const [{ data: facility }, { data: resident }] = await Promise.all([
     invoice.facility_id
       ? supabase.from("facility").select("id, name, display_name").eq("id", invoice.facility_id).maybeSingle()
       : Promise.resolve({ data: null }),
     invoice.resident_id
       ? supabase.from("resident").select("id, first_name, last_name").eq("id", invoice.resident_id).maybeSingle()
       : Promise.resolve({ data: null }),
-    // The class guard's input. Read here, on the one path every pay-token
-    // request goes through, so `quote` and `pay` cannot disagree about whether
-    // this invoice may be autopaid — they read the same verdict off the same
-    // context rather than each deciding for itself.
-    invoice.payer_alias_id
-      ? supabase.from("payer_alias").select("id, category").eq("id", invoice.payer_alias_id).maybeSingle()
-      : Promise.resolve({ data: null }),
   ]);
 
-  // Both halves of the binding, then the class. An invoice missing either half
-  // cannot produce a bound autopay row, so it is not eligible regardless of who
-  // the payer is — there is nothing to bind TO.
-  const autopayEligible = Boolean(
-    invoice.resident_id &&
-    invoice.billing_profile_id &&
-    invoice.payer_alias_id &&
-    String((payerAlias as any)?.category ?? "") === "private",
-  );
+  // Binding presence, and nothing else. Decided on the one path every pay-token
+  // request goes through, so `quote`, `pay` and `autopay_finalize` cannot
+  // disagree about this invoice — they read one verdict off one context rather
+  // than each deciding for itself.
+  const autopayEligible = invoiceAutopayBinding(invoice) !== null;
 
   return {
     ok: true,
@@ -661,12 +661,15 @@ async function recordAutopayEnrollment(
     residentId: string | null;
     llcCode: string;
     /**
-     * The payer binding. Both halves, always — the alias is the CLASS guard
-     * (only a private payer may be autopaid) and the profile is the IDENTITY
-     * guard (a daughter and a payee service can share one Private Pay alias and
-     * are not the same payer). Typed nullable because two of the four call sites
-     * read them off an invoice that may not carry them; the guard below is what
-     * turns "may be missing" into "never written".
+     * The payer binding. Both halves, always. The profile is WHICH payer, and
+     * it is the half that decides what this authorization may ever be charged
+     * for; the alias must be the one that profile carries, which is what
+     * upsert_resident_autopay's payer_alias_mismatch check proves. Neither half
+     * is a test of payer TYPE — every payer type may enroll.
+     *
+     * Typed nullable because two of the four call sites read them off an
+     * invoice that may not carry them; the guard below is what turns "may be
+     * missing" into "never written".
      */
     payerAliasId: string | null;
     billingProfileId: string | null;
@@ -1003,16 +1006,14 @@ Deno.serve(async (req) => {
       currency: "usd",
       fee_policy_text: FEE_POLICY_TEXT,
       publishable_key: ctx.publishableKey,
-      // Autopay is offered only when this invoice's PAYER may be autopaid — not
-      // merely when the invoice names a resident, which is all this used to
-      // check. See PayContext.autopayEligible for the three conditions.
+      // Autopay is offered whenever this invoice carries a payer binding to
+      // attach the authorization to. Not a payer class test — every payer type
+      // may enroll. See PayContext.autopayEligible.
       //
       // Both keys carry the same verdict on purpose. autopay_eligible is the
-      // name the front end reads; autopay_available is the older key, kept and
-      // narrowed so a cached or stale bundle of PayPage.jsx tightens along with
-      // the server instead of continuing to offer the checkbox on a MasterCare
-      // invoice. Widening one and not the other would leave the hole open in
-      // exactly the build nobody is watching.
+      // name the front end reads; autopay_available is the older key, kept so a
+      // cached or stale bundle of PayPage.jsx moves with the server instead of
+      // deciding for itself. Two keys with one source cannot disagree.
       autopay_eligible: ctx.autopayEligible,
       autopay_available: ctx.autopayEligible,
       autopay_min_day: MIN_CHARGE_DAY,
@@ -1161,12 +1162,12 @@ Deno.serve(async (req) => {
     // The third is what stops a hand-rolled request with save_for_autopay=true
     // over a plain token from recording an enrollment against a PaymentMethod
     // that was never attached to anybody and can never be charged again.
-    //   and THIS INVOICE'S PAYER IS AUTOPAY-ELIGIBLE — the class guard, added
-    //     in PR3a. A ticked box on a MasterCare or CalAIM invoice is refused
-    //     here even though the browser sent it, because the checkbox being
-    //     hidden in PayPage.jsx is a UI courtesy and this is the actual rule.
-    //     14 live pay links were minted against program invoices before this
-    //     existed.
+    //   and THIS INVOICE CARRIES A PAYER BINDING — resident, billing profile
+    //     and the alias that profile carries. A ticked box on an invoice with
+    //     nothing to bind to is refused here even though the browser sent it,
+    //     because the checkbox being hidden in PayPage.jsx is a UI courtesy and
+    //     this is the actual rule. Note what this is NOT: it is not a test of
+    //     WHO the payer is. Every payer type enrolls.
     const savingForAutopay = Boolean(
       autopayRequest && customerId && tokenSavesMethod && ctx.autopayEligible,
     );
@@ -1287,14 +1288,14 @@ Deno.serve(async (req) => {
       // was, rather than blaming a missing email for both. Neither is an error
       // response: the money moved, and it stays moved.
       : autopayRequest
-        // The ineligible-payer case is named FIRST and named plainly. It is the
-        // only one of these that is a deliberate refusal rather than a
-        // shortfall, and telling a family "we couldn't" about a bill that was
-        // never theirs to stand behind would be both untrue and alarming. Note
+        // The payer ASKED and it did not happen. Say which shortfall it was.
+        // The missing-binding case is named first: it is a gap in the invoice's
+        // own record — no billing profile on it to attach the authorization to
+        // — and the billing office is the only party that can close it. Note
         // what does NOT happen: the payment is untouched. They paid this
         // invoice, that stands, and only the standing authorization is refused.
         ? !ctx.autopayEligible
-          ? noAutopay("Your payment went through. Automatic payments aren't available for this invoice — it's billed to a program rather than to a family, so it's paid invoice by invoice. Please contact the billing office if you'd like to set up automatic payments for a private-pay balance.")
+          ? noAutopay("Your payment went through. We couldn't set up automatic payments because this invoice isn't linked to a billing profile we can charge going forward. Please contact the billing office and they can set it up for you.")
           : !customerId
             ? noAutopay("We couldn't set up automatic payments because there's no billing email on file. Please contact the billing office.")
             : noAutopay("Your payment went through, but your payment method wasn't saved for automatic payments. Please contact the billing office to set that up.")
@@ -1364,13 +1365,13 @@ Deno.serve(async (req) => {
     const chargeDay = storedDay ?? day;
     if (chargeDay === null) return json({ ok: true, autopay: noAutopay() });
 
-    // The class guard again, on the second entry point. `pay` already refused
-    // an ineligible payer, so reaching here means a request that skipped it —
+    // The binding check again, on the second entry point. `pay` already refused
+    // an unbound invoice, so reaching here means a request that skipped it —
     // and this action is reachable with only a pay token and a SetupIntent id.
     // upsert_resident_autopay would refuse the write anyway; refusing here is
     // what turns that into a sentence the payer can read.
     if (!ctx.autopayEligible) {
-      return json({ ok: true, autopay: noAutopay("Automatic payments aren't available for this invoice — it's billed to a program rather than to a family.") });
+      return json({ ok: true, autopay: noAutopay("We couldn't set up automatic payments because this invoice isn't linked to a billing profile we can charge. Please contact the billing office.") });
     }
 
     const outcome = autopayOutcomeFromPaymentIntent(intent);

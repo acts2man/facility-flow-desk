@@ -504,7 +504,11 @@ const FUNCTION_ROUTES = {
   // resident's saved card" is ambiguous for the ~23% of residents who owe a
   // private-pay balance and a program balance at the same time. Callers must
   // now say WHICH payer, and get billing_profile_id from
-  // listAutopayEligibleProfiles below.
+  // listAutopayBillingProfiles below.
+  //
+  // EVERY PAYER TYPE MINTS. The category rule that shipped alongside the
+  // binding ('private' only) is gone — MasterCare, CalAIM, Kaiser, ILS, ASC,
+  // Alta, Sutter, Private Pay and Charity all enroll.
   mintAutopayEnrollLink: {
     rpc: 'mint_autopay_enroll_link',
     args: (p = {}) => ({
@@ -513,12 +517,16 @@ const FUNCTION_ROUTES = {
     }),
   },
 
-  // list_autopay_eligible_profiles(p_resident_id uuid) returns setof. The
-  // question SetUpAutopayButton has to answer before it can mint: which of this
-  // resident's billing profiles may be autopaid, and who is the payer behind
-  // each one. Carries the SAME role gate as mint_autopay_enroll_link and
-  // returns ONLY private-category payers — an ineligible payer is never offered
-  // rather than offered and then refused.
+  // list_autopay_billing_profiles(p_resident_id uuid) returns setof. The
+  // question SetUpAutopayButton has to answer before it can mint: WHICH payer
+  // is this link for. Carries the SAME role gate as mint_autopay_enroll_link.
+  //
+  // RENAMED from list_autopay_eligible_profiles, and the old name is dropped
+  // server-side rather than kept as a synonym. "Eligible" meant "category =
+  // 'private'"; with that filter removed the word describes no subset. This
+  // returns EVERY active, non-soft-deleted billing profile on the resident,
+  // whatever the payer type, and payer_alias_category rides along so the picker
+  // can show it as information rather than as a gate.
   //
   // SECURITY DEFINER because has_active_autopay reads resident_autopay, which is
   // RLS-enabled with zero policies and no grant to `authenticated`. That one
@@ -526,11 +534,11 @@ const FUNCTION_ROUTES = {
   // no consent text.
   //
   // Rows: { billing_profile_id, payer_alias_id, payer_alias_name,
-  //   billing_contact_name, billing_contact_type, payer_name, resolved_email,
-  //   has_active_autopay }. An empty array means "no private-pay profile", which
-  //   is a legitimate answer and not an error.
-  listAutopayEligibleProfiles: {
-    rpc: 'list_autopay_eligible_profiles',
+  //   payer_alias_category, billing_contact_name, billing_contact_type,
+  //   payer_name, resolved_email, has_active_autopay }. An empty array means
+  //   "no active billing profile", which is a legitimate answer and not an error.
+  listAutopayBillingProfiles: {
+    rpc: 'list_autopay_billing_profiles',
     args: (p = {}) => ({ p_resident_id: p.resident_id }),
   },
 
