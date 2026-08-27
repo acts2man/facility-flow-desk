@@ -7,7 +7,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { STATUS_BADGE, STATUS_LABEL } from "@/lib/taskDisplay";
+import { STATUS_BADGE, statusLabelFor } from "@/lib/taskDisplay";
 import { todayLA } from "@/lib/dateLA";
 
 const userDisplayName = (u) =>
@@ -132,7 +132,7 @@ export default function ResidentTasksTab({ residentId }) {
                     </TableCell>
                     <TableCell>
                       <Badge className={`border-0 ${STATUS_BADGE[t.status] || "bg-slate-100 text-slate-600"}`}>
-                        {STATUS_LABEL[t.status] || t.status}
+                        {statusLabelFor(t)}
                       </Badge>
                     </TableCell>
                   </TableRow>

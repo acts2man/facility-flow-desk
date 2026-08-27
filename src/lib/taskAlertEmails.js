@@ -32,6 +32,7 @@
 // in-app alert / task mutation that triggered it.
 
 import { format, parseISO } from "date-fns";
+import { approvalCategoryLabel, formatApprovalAmount } from "./taskApprovals";
 
 // Alert type keys, mirrored locally to keep the dependency ONE-directional
 // (taskAlerts.js imports this module; this module must not import back, or Vite
@@ -45,6 +46,10 @@ const ALERT = {
   COMMENT: "task_comment",
   QUESTION: "task_question",
   ESCALATED: "task_escalated",
+  // Executive Approval flow (see src/lib/taskApprovals.js).
+  APPROVAL_REQUESTED: "task_approval_requested",
+  APPROVAL_GRANTED: "task_approval_granted",
+  APPROVAL_DECLINED: "task_approval_declined",
 };
 
 // Trim a comment body to a sane length for the email preview so a long update
@@ -108,6 +113,9 @@ function buildEmail(alertType, { task, recipient, actorName, commentBody }) {
   const due = fmtDate(task.due_date);
   const link = taskLink(task.id);
   const actor = actorName || "A teammate";
+  // Approval-request context — unused by the ordinary task cases below.
+  const approvalCategory = approvalCategoryLabel(task.approval_category);
+  const approvalAmount = formatApprovalAmount(task.approval_amount);
 
   switch (alertType) {
     case ALERT.COMMENT:
@@ -201,6 +209,50 @@ function buildEmail(alertType, { task, recipient, actorName, commentBody }) {
           `Done when: ${doneWhen}`,
           `Due: ${due}`,
           `Open it here: ${link}`,
+        ],
+      };
+
+    // ── Executive Approval flow ──────────────────────────────────────────────
+    // REQUESTED goes to every exec at once. The "first decision closes it" line
+    // is load-bearing: it tells four people why the request may already be gone
+    // by the time they open it.
+    case ALERT.APPROVAL_REQUESTED:
+      return {
+        subject: `Approval needed: ${approvalCategory} ${approvalAmount} — ${title}`,
+        lines: [
+          `Hi ${first},`,
+          `${actor} raised an approval request.`,
+          `Request: ${title}`,
+          `Category: ${approvalCategory}`,
+          `Amount: ${approvalAmount}`,
+          `Details: ${task.description?.trim() || "(none given)"}`,
+          `This went to every executive — the FIRST decision closes it.`,
+          `Approve or decline here: ${link}`,
+        ],
+      };
+    case ALERT.APPROVAL_GRANTED:
+      return {
+        subject: `Approved: ${approvalCategory} ${approvalAmount} — ${title}`,
+        lines: [
+          `Hi ${first},`,
+          `${actor} approved your request.`,
+          `Request: ${title}`,
+          `Category: ${approvalCategory}`,
+          `Amount: ${approvalAmount}`,
+          `View it here: ${link}`,
+        ],
+      };
+    case ALERT.APPROVAL_DECLINED:
+      return {
+        subject: `Declined: ${approvalCategory} ${approvalAmount} — ${title}`,
+        lines: [
+          `Hi ${first},`,
+          `${actor} declined your request.`,
+          `Request: ${title}`,
+          `Category: ${approvalCategory}`,
+          `Amount: ${approvalAmount}`,
+          `Reason: ${task.review_note?.trim() || "(no reason left)"}`,
+          `View it here: ${link}`,
         ],
       };
     default:

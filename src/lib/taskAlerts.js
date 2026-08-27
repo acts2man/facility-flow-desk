@@ -17,6 +17,7 @@
 // same key — matching the "already processed" guard the SQL generators use.
 
 import { sendTaskAlertEmail } from "./taskAlertEmails";
+import { approvalCategoryLabel, formatApprovalAmount } from "./taskApprovals";
 
 // Alert types owned by this module (alert_domain='task').
 export const TASK_ALERT_TYPES = {
@@ -40,6 +41,14 @@ export const TASK_ALERT_TYPES = {
   // point of the action — it never increments rework_count. See
   // askQuestionMutation in src/pages/Tasks.jsx.
   QUESTION: "task_question",
+  // Executive Approval flow. APPROVAL_REQUESTED fans out to EVERY exec
+  // (executive_director / app_manager) — one alert each, so its context_key
+  // carries the recipient id (see contextKeySuffix below), the same shape the
+  // per-recipient COMMENT alert uses. GRANTED / DECLINED go back to the single
+  // requester once an exec has acted.
+  APPROVAL_REQUESTED: "task_approval_requested",
+  APPROVAL_GRANTED: "task_approval_granted",
+  APPROVAL_DECLINED: "task_approval_declined",
 };
 
 // Deep-link target for a task alert. The Tasks page reads ?task=<id> to focus a
@@ -48,13 +57,23 @@ function taskActionUrl(taskId) {
   return `/tasks?task=${taskId}`;
 }
 
-function contextKeyFor(alertType, taskId) {
-  return `${alertType}_${taskId}`;
+// Deterministic idempotency key for a task alert. `suffix` is used ONLY by
+// alerts that fan out to several people at once (the exec approval group): it
+// appends the recipient id so each exec gets their own row instead of the
+// first insert winning the shared key and silencing the rest.
+function contextKeyFor(alertType, taskId, suffix) {
+  const base = `${alertType}_${taskId}`;
+  return suffix ? `${base}_${suffix}` : base;
 }
 
 function copyFor(alertType, task) {
   const title = task.title || "Task";
   const due = task.due_date ? ` (due ${task.due_date})` : "";
+  // Approval-request context. Both are "" / "—" on an ordinary task, where the
+  // approval branches below never run anyway.
+  const category = approvalCategoryLabel(task.approval_category);
+  const amount =
+    task.approval_amount == null ? "" : formatApprovalAmount(task.approval_amount);
   switch (alertType) {
     case TASK_ALERT_TYPES.ASSIGNED:
       return {
@@ -98,6 +117,23 @@ function copyFor(alertType, task) {
           ? `This task was escalated to you. Due ${task.due_date}.`
           : "This task was escalated to you.",
       };
+    case TASK_ALERT_TYPES.APPROVAL_REQUESTED:
+      return {
+        title: `Approval needed${amount ? ` (${amount})` : ""}: ${title}`,
+        description: `${category} request awaiting an executive decision. The first approval closes it.`,
+      };
+    case TASK_ALERT_TYPES.APPROVAL_GRANTED:
+      return {
+        title: `Approved${amount ? ` (${amount})` : ""}: ${title}`,
+        description: `Your ${category.toLowerCase()} request was approved.`,
+      };
+    case TASK_ALERT_TYPES.APPROVAL_DECLINED:
+      return {
+        title: `Declined${amount ? ` (${amount})` : ""}: ${title}`,
+        description: task.review_note
+          ? `Reason: ${task.review_note}`
+          : `Your ${category.toLowerCase()} request was declined.`,
+      };
     default:
       return { title, description: "" };
   }
@@ -118,12 +154,21 @@ function copyFor(alertType, task) {
  * (a reviewer's question, a comment) — and is ignored by alert types whose email
  * copy doesn't use it.
  *
+ * `contextKeySuffix` (optional) widens the idempotency key — pass the recipient
+ * id when ONE task fans the same alert type out to several people at once (the
+ * exec approval group), so each recipient gets their own row instead of the
+ * first insert claiming the shared key. Single-target alerts omit it and behave
+ * exactly as before.
+ *
  * @returns the created (or existing) alert row, or null when skipped.
  */
-export async function createTaskAlert(base44, { task, alertType, severity, assignedToUserId, actorName, commentBody }) {
+export async function createTaskAlert(
+  base44,
+  { task, alertType, severity, assignedToUserId, actorName, commentBody, contextKeySuffix },
+) {
   if (!task?.id || !assignedToUserId) return null;
 
-  const context_key = contextKeyFor(alertType, task.id);
+  const context_key = contextKeyFor(alertType, task.id, contextKeySuffix);
 
   // "Already processed" guard — never stack a second unresolved alert of the
   // same kind for the same task. (Also gates the email: no second email either.)
