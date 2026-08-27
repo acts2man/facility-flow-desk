@@ -75,19 +75,17 @@ export const AUTOPAY_ENROLL_REASONS = {
   // family's saved card.
   no_billing_email: "No billing email on this billing profile — add one before enrolling.",
 
-  // ── Payer-binding refusals (PR3a) ────────────────────────────────────────
-  // payer_not_autopay_eligible is the one worth reading carefully. The RPC
-  // returns a `message` alongside it that NAMES the payer ("Autopay is not
-  // available for MasterCare Long-Term invoices — those are billed to the
-  // program, not the family"), and fetchAutopayEnrollLink prefers that message
-  // over this generic line. This entry is the fallback for the case where the
-  // server sent the code without prose.
-  payer_not_autopay_eligible:
-    "That payer is billed to a program, not to a family — autopay is only available on a private-pay billing profile.",
+  // ── Payer-binding refusals ───────────────────────────────────────────────
+  // Every one of these is about WHICH payer the link would be bound to, never
+  // about what TYPE of payer they are. There is no payer-type refusal in this
+  // map, and there should not be one: MasterCare, CalAIM, Kaiser, ILS, ASC,
+  // Alta, Sutter, Private Pay and Charity all enroll. The rule that keeps a
+  // saved method off the wrong invoice is the binding on the row, not a filter
+  // on who was allowed to reach it.
   profile_not_found: "That billing profile no longer exists. Reload and try again.",
   profile_not_for_resident: "That billing profile belongs to a different resident.",
   profile_not_active: "That billing profile is not active.",
-  no_eligible_profile: "No private-pay billing profile on this resident — autopay needs one to bill.",
+  no_billing_profile: "No active billing profile on this resident — autopay needs one to bind the authorization to.",
 };
 
 /** Fallback for an error code this build has not been taught yet. */
@@ -113,13 +111,13 @@ export const AUTOPAY_ENROLL_FALLBACK_REASON =
 export async function fetchAutopayEnrollLink(base44, residentId, billingProfileId) {
   // Refused here rather than sent, because a mint call with no payer is not a
   // request the server can safely interpret — and a caller that reaches this
-  // without a profile has skipped fetchAutopayEligibleProfiles, which is the
+  // without a profile has skipped fetchAutopayBillingProfiles, which is the
   // bug worth surfacing.
   if (!billingProfileId) {
     return {
       ok: false,
-      code: "no_eligible_profile",
-      reason: AUTOPAY_ENROLL_REASONS.no_eligible_profile,
+      code: "no_billing_profile",
+      reason: AUTOPAY_ENROLL_REASONS.no_billing_profile,
     };
   }
 
@@ -134,9 +132,9 @@ export async function fetchAutopayEnrollLink(base44, residentId, billingProfileI
       ok: false,
       code: data.error,
       // The server's own sentence WINS when it sent one. It is the only party
-      // that knows which payer was refused, and "MasterCare Long-Term is billed
-      // to the program" tells an office manager what to do next in a way that
-      // no generic string keyed off an error code can.
+      // that knows which payer was refused, and a message naming that payer
+      // tells an office manager what to do next in a way that no generic string
+      // keyed off an error code can.
       reason: data.message || AUTOPAY_ENROLL_REASONS[data.error] || AUTOPAY_ENROLL_FALLBACK_REASON,
     };
   }
@@ -166,25 +164,28 @@ export async function fetchAutopayEnrollLink(base44, residentId, billingProfileI
   };
 }
 
-// ── Eligible payers ────────────────────────────────────────────────────────
+// ── The resident's payers ──────────────────────────────────────────────────
 /**
- * Which of this resident's billing profiles may be autopaid, and who pays each.
+ * Every billing profile on this resident that autopay could be bound to, and
+ * who pays each.
  *
- * The step that has to happen BEFORE minting, now that a link is bound to a
- * payer. Returns rows the button can either auto-select (the overwhelmingly
- * common one-profile case, no prompt) or offer as a picker.
+ * The step that has to happen BEFORE minting, because a link is bound to a
+ * payer. Returns rows the button can either auto-select (the common
+ * one-profile case, no prompt) or offer as a picker.
  *
- * The server filters to payer_alias.category = 'private' and to active,
- * non-soft-deleted profiles, so an ineligible payer never reaches the UI. An
- * EMPTY array is a legitimate answer — "this resident has no private-pay
- * profile" — not a failure, and the button says so rather than erroring.
+ * NO PAYER TYPE IS FILTERED OUT. The server returns active, non-soft-deleted
+ * profiles whatever their alias category — MasterCare, CalAIM, Kaiser, ILS,
+ * ASC, Alta, Sutter, Private Pay, Charity. payerAliasCategory comes back so the
+ * picker can LABEL a row, never so the UI can hide one. An EMPTY array is a
+ * legitimate answer — "this resident has no active billing profile" — not a
+ * failure, and the button says so rather than erroring.
  *
  * @param {object} base44
  * @param {string} residentId
  * @returns {Promise<{ok: true, profiles: Array}|{ok: false, code: string, reason: string}>}
  */
-export async function fetchAutopayEligibleProfiles(base44, residentId) {
-  const res = await base44.functions.invoke("listAutopayEligibleProfiles", {
+export async function fetchAutopayBillingProfiles(base44, residentId) {
+  const res = await base44.functions.invoke("listAutopayBillingProfiles", {
     resident_id: residentId,
   });
   const rows = Array.isArray(res?.data) ? res.data : [];
@@ -194,10 +195,16 @@ export async function fetchAutopayEligibleProfiles(base44, residentId) {
     profiles: rows.map((r) => ({
       billingProfileId: r.billing_profile_id,
       payerAliasId: r.payer_alias_id,
+      // The payer, as staff know it: "MasterCare Long-Term", "Private Pay
+      // (Resident's Portion)". This is what the picker leads with, because it
+      // is what the person on the phone is enrolling.
       payerAliasName: r.payer_alias_name || "",
-      // The two fields that let Nina tell a daughter from a payee service on the
-      // SAME Private Pay alias — which is the entire reason the picker shows
-      // more than an alias name.
+      // 'government' | 'insurance' | 'private'. Shown as a label. Not a gate —
+      // nothing in this file or the button may branch on it to hide a row.
+      payerAliasCategory: r.payer_alias_category || "",
+      // The two fields that tell a daughter from a payee service on the SAME
+      // alias — two profiles can share one alias, and then the alias name is
+      // identical on both rows and the contact is all that separates them.
       billingContactName: r.billing_contact_name || "",
       billingContactType: r.billing_contact_type || "",
       payerName: r.payer_name || "",

@@ -17,13 +17,19 @@
  * debit against whatever the resident owes in future months; there is no
  * invoice to attach it to.
  *
- * ── IT ASKS WHICH PAYER FIRST (PR3a) ───────────────────────────────────────
- * An enrollment link is now bound to a BILLING PROFILE, not just a resident,
+ * ── IT ASKS WHICH PAYER FIRST ──────────────────────────────────────────────
+ * An enrollment link is bound to a BILLING PROFILE, not just a resident,
  * because "the resident's saved card" is an ambiguous instruction: 23% of
- * residents with an open balance owe a private-pay invoice AND a program or
- * insurer invoice at the same moment, and an unbound authorization could put a
- * family's card behind a balance MasterCare owes. So opening this panel calls
- * list_autopay_eligible_profiles first and mints second.
+ * residents with an open balance owe two invoices to two different payers at
+ * the same moment, and an unbound authorization could put one payer's method
+ * behind the other's balance. So opening this panel calls
+ * list_autopay_billing_profiles first and mints second.
+ *
+ * EVERY PAYER TYPE IS OFFERED. MasterCare, CalAIM, Kaiser, ILS, ASC, Alta,
+ * Sutter, Private Pay, Charity — the picker lists them all, and staff pick the
+ * one they mean by name. Nothing in this component may filter a row out by
+ * payer category; what keeps one payer's saved method off another payer's
+ * invoice is the binding written on the row, not a shortened list.
  *
  * The three shapes that produces, in order of how often they happen:
  *   1 profile   — auto-selected, no prompt, mint immediately. This is nearly
@@ -32,20 +38,22 @@
  *                 question with no information in it.
  *   0 profiles  — a clear refusal naming what is missing. Not a spinner and not
  *                 a mint that would be refused server-side.
- *   2+ profiles — a picker. It shows the payer alias AND the billing contact's
- *                 name and type, because two profiles on the SAME Private Pay
- *                 alias (a daughter, and a payee/representative-payee service
- *                 paying from the resident's benefits) are different payers with
- *                 different money, and the alias alone cannot tell them apart.
+ *   2+ profiles — a picker. It leads with the PAYER ALIAS, so "MasterCare
+ *                 Long-Term" and "Private Pay (Resident's Portion)" are chosen
+ *                 explicitly, and carries the billing contact's name and type
+ *                 underneath, because two profiles can sit on the SAME alias (a
+ *                 daughter, and a payee/representative-payee service paying from
+ *                 the resident's benefits) and then the alias is identical on
+ *                 both rows and the contact is all that separates them.
  *
- * ELIGIBILITY IS THE SERVER'S ANSWER, NOT A GUESS. Unlike GetPayLinkButton —
+ * THE REFUSALS ARE THE SERVER'S ANSWER, NOT A GUESS. Unlike GetPayLinkButton —
  * which can pre-compute an invoice's eligibility from a row it already has —
- * every fact that disqualifies a resident here (no active placement, LLC not on
- * hosted checkout, no billing email) lives behind joins the billing tab has not
- * loaded. So this button stays enabled and asks; the refusal comes back as a
- * reason and is shown in the panel. That is a deliberate trade: one round trip
- * on click, against a tooltip that would need three more queries per resident
- * to render honestly.
+ * every fact that stops a mint here (no active placement, LLC not on hosted
+ * checkout, no billing email on the chosen profile) lives behind joins the
+ * billing tab has not loaded. So this button stays enabled and asks; the
+ * refusal comes back as a reason and is shown in the panel. That is a
+ * deliberate trade: one round trip on click, against a tooltip that would need
+ * three more queries per resident to render honestly.
  */
 import React, { useState, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
@@ -58,7 +66,7 @@ import { useAuth } from "@/lib/AuthContext";
 import {
   canSetUpAutopay,
   fetchAutopayEnrollLink,
-  fetchAutopayEligibleProfiles,
+  fetchAutopayBillingProfiles,
   AUTOPAY_ENROLL_REASONS,
 } from "@/lib/autopayEnrollLink";
 
@@ -87,8 +95,8 @@ export default function SetUpAutopayButton({ resident }) {
       if (!res.ok) {
         // Shown in the panel, not as a toast that vanishes: every refusal here
         // names something a person has to go and FIX (add a billing email,
-        // place the resident, enable the LLC, pick a private-pay payer), so it
-        // needs to stay on screen long enough to act on.
+        // place the resident, enable the LLC), so it needs to stay on screen
+        // long enough to act on.
         setRefusal(res);
         return;
       }
@@ -121,14 +129,15 @@ export default function SetUpAutopayButton({ resident }) {
     setRefusal(null);
     setChoices(null);
     try {
-      const list = await fetchAutopayEligibleProfiles(base44, residentId);
+      const list = await fetchAutopayBillingProfiles(base44, residentId);
       const profiles = list.ok ? list.profiles : [];
 
-      // Zero is a real answer, not an error. It means every payer on this
-      // resident is a program or insurer — which is precisely the case autopay
-      // must refuse, so it is stated plainly rather than as a failed request.
+      // Zero is a real answer, not an error. It means this resident has no
+      // active billing profile at all — there is nothing to bind an
+      // authorization to — so it is stated plainly rather than as a failed
+      // request.
       if (profiles.length === 0) {
-        setRefusal({ code: "no_eligible_profile", reason: AUTOPAY_ENROLL_REASONS.no_eligible_profile });
+        setRefusal({ code: "no_billing_profile", reason: AUTOPAY_ENROLL_REASONS.no_billing_profile });
         return;
       }
       // One payer is not a choice. Mint straight through — asking would be a
@@ -206,17 +215,20 @@ export default function SetUpAutopayButton({ resident }) {
           )}
 
           {/* The picker — only ever rendered when there is a genuine choice.
-              Each row leads with the BILLING CONTACT, not the payer alias,
-              because when two profiles sit on the same Private Pay alias the
-              alias is identical on both rows and the contact is the only thing
-              that distinguishes a daughter from a payee service. The alias and
-              the contact type are the supporting line. */}
+              Each row LEADS WITH THE PAYER ALIAS, so the thing being chosen is
+              the payer staff already say out loud: "MasterCare Long-Term",
+              "Private Pay (Resident's Portion)". The billing contact's name and
+              type sit underneath, and they carry the case the alias cannot: two
+              profiles on the SAME alias — a daughter and a payee service — read
+              identically on the top line, and only the contact separates them.
+              Every payer type appears here; the category is a label, never a
+              filter. */}
           {!loading && !result && choices && (
             <>
               <p className="text-[11px] leading-snug text-muted-foreground">
-                This resident has more than one private-pay payer. Pick who is
+                This resident has more than one payer. Pick which one is
                 authorizing the automatic payments — the link is bound to that
-                payer and charges only their balance.
+                payer and charges only their invoices.
               </p>
               <div className="space-y-1">
                 {choices.map((c) => (
@@ -228,7 +240,7 @@ export default function SetUpAutopayButton({ resident }) {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-medium">
-                        {c.billingContactName || c.payerName || "Unnamed payer"}
+                        {c.payerAliasName || c.payerName || "Unnamed payer"}
                       </span>
                       {c.hasActiveAutopay && (
                         <span className="shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
@@ -236,9 +248,14 @@ export default function SetUpAutopayButton({ resident }) {
                         </span>
                       )}
                     </div>
+                    {/* The contact line. Present on every row rather than only
+                        on same-alias collisions, so two rows are always read
+                        the same way instead of one of them growing an extra
+                        line the other lacks. */}
                     <div className="mt-0.5 text-[11px] text-muted-foreground">
-                      {c.payerAliasName}
+                      {c.billingContactName || c.payerName || "No billing contact named"}
                       {c.billingContactType ? ` · ${c.billingContactType}` : ""}
+                      {c.payerAliasCategory ? ` · ${c.payerAliasCategory}` : ""}
                     </div>
                     {/* Surfaced BEFORE the click, because a profile with no
                         email mints nothing — mint_autopay_enroll_link checks
