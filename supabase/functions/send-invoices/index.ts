@@ -121,6 +121,48 @@ Deno.serve(async (req) => {
 
     const supa = createClient(SUPA_URL, SVC);
 
+    // ── Caller identity ────────────────────────────────────────────────────
+    // Who triggered this send. verify_jwt is TRUE, so the browser already
+    // presents the operator's session token on every UI call — this block just
+    // reads the identity that was already there and never used, so the ledger
+    // rows below can name an actor instead of being anonymous.
+    //
+    // Resolved ONCE, up front, and used read-only: it gates nothing, changes no
+    // send behavior, and every failure path degrades to a label rather than an
+    // error. Worst case a row is logged as "unresolved" — identity is NEVER a
+    // hard requirement for delivery.
+    //
+    //   "user"        — a real signed-in operator; email + id captured
+    //   "system_cron" — the service-role key itself (pg_cron sweep), not a human
+    //   "none"        — no Authorization header at all
+    //   "unresolved"  — a token was presented but could not be resolved
+    const authHeader = req.headers.get("Authorization") ?? "";
+    const jwt = authHeader.replace(/^Bearer\s+/i, "").trim();
+
+    let actorEmail: string | null = null;
+    let actorId: string | null = null;
+    let actorSource = "unknown";
+
+    if (!jwt) {
+      actorSource = "none";
+    } else if (jwt === SVC) {
+      // pg_cron authenticates with the service-role key — not a human
+      actorSource = "system_cron";
+    } else {
+      try {
+        const { data, error } = await supa.auth.getUser(jwt);
+        if (!error && data?.user) {
+          actorEmail = data.user.email ?? null;
+          actorId = data.user.id ?? null;
+          actorSource = "user";
+        } else {
+          actorSource = "unresolved";
+        }
+      } catch (_) {
+        actorSource = "unresolved";
+      }
+    }
+
     const { data: cfg } = await supa.from("app_config").select("value").eq("key", "email_sandbox").single();
     const sandbox = (cfg?.value ?? "on") !== "off";
 
@@ -476,6 +518,9 @@ Deno.serve(async (req) => {
             recipients: to,
             sandbox: effectiveSandbox,
             forced_real: forceReal,
+            sent_by_email: actorEmail,
+            sent_by_id: actorId,
+            caller_source: actorSource,
             error: send.ok ? null : ("resend error: " + JSON.stringify(sj)).slice(0, 500),
           });
         } catch (logErr) {
@@ -522,7 +567,7 @@ Deno.serve(async (req) => {
       }
     }
 
-    return json({ ok: true, sandbox, force_real: forceReal, sent, failed, results });
+    return json({ ok: true, sandbox, force_real: forceReal, actor_source: actorSource, sent_by_email: actorEmail, sent, failed, results });
   } catch (err) {
     return json({ ok: false, error: String(err) }, 500);
   }
