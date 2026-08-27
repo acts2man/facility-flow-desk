@@ -17,6 +17,27 @@
  * debit against whatever the resident owes in future months; there is no
  * invoice to attach it to.
  *
+ * ── IT ASKS WHICH PAYER FIRST (PR3a) ───────────────────────────────────────
+ * An enrollment link is now bound to a BILLING PROFILE, not just a resident,
+ * because "the resident's saved card" is an ambiguous instruction: 23% of
+ * residents with an open balance owe a private-pay invoice AND a program or
+ * insurer invoice at the same moment, and an unbound authorization could put a
+ * family's card behind a balance MasterCare owes. So opening this panel calls
+ * list_autopay_eligible_profiles first and mints second.
+ *
+ * The three shapes that produces, in order of how often they happen:
+ *   1 profile   — auto-selected, no prompt, mint immediately. This is nearly
+ *                 every resident, and it is why the picker is not the default
+ *                 experience: making staff choose from a list of one is a
+ *                 question with no information in it.
+ *   0 profiles  — a clear refusal naming what is missing. Not a spinner and not
+ *                 a mint that would be refused server-side.
+ *   2+ profiles — a picker. It shows the payer alias AND the billing contact's
+ *                 name and type, because two profiles on the SAME Private Pay
+ *                 alias (a daughter, and a payee/representative-payee service
+ *                 paying from the resident's benefits) are different payers with
+ *                 different money, and the alias alone cannot tell them apart.
+ *
  * ELIGIBILITY IS THE SERVER'S ANSWER, NOT A GUESS. Unlike GetPayLinkButton —
  * which can pre-compute an invoice's eligibility from a row it already has —
  * every fact that disqualifies a resident here (no active placement, LLC not on
@@ -34,7 +55,12 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
-import { canSetUpAutopay, fetchAutopayEnrollLink } from "@/lib/autopayEnrollLink";
+import {
+  canSetUpAutopay,
+  fetchAutopayEnrollLink,
+  fetchAutopayEligibleProfiles,
+  AUTOPAY_ENROLL_REASONS,
+} from "@/lib/autopayEnrollLink";
 
 export default function SetUpAutopayButton({ resident }) {
   const { toast } = useToast();
@@ -42,12 +68,43 @@ export default function SetUpAutopayButton({ resident }) {
 
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState(null);     // { url, reused }
+  const [result, setResult] = useState(null);     // { url, reused, payerName }
   const [refusal, setRefusal] = useState(null);   // { code, reason }
   const [copied, setCopied] = useState(false);
+  // Only ever populated in the 2+ case. One profile is auto-selected and never
+  // reaches state; zero becomes a refusal.
+  const [choices, setChoices] = useState(null);   // Array | null
 
   const allowed = canSetUpAutopay(actualFunctionalRole, actualUser);
   const residentId = resident?.id;
+
+  /** Mint for one chosen payer and show the URL. Shared by auto-select and the picker. */
+  const mintFor = useCallback(async (billingProfileId) => {
+    setLoading(true);
+    setRefusal(null);
+    try {
+      const res = await fetchAutopayEnrollLink(base44, residentId, billingProfileId);
+      if (!res.ok) {
+        // Shown in the panel, not as a toast that vanishes: every refusal here
+        // names something a person has to go and FIX (add a billing email,
+        // place the resident, enable the LLC, pick a private-pay payer), so it
+        // needs to stay on screen long enough to act on.
+        setRefusal(res);
+        return;
+      }
+      setChoices(null);
+      setResult(res);
+    } catch (err) {
+      console.error("[set up autopay] mint failed:", err);
+      toast({
+        title: "Could not get enrollment link",
+        description: err?.message || "Unexpected error",
+        variant: "destructive",
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [residentId, toast]);
 
   const handleOpen = useCallback(async (nextOpen) => {
     setOpen(nextOpen);
@@ -55,24 +112,32 @@ export default function SetUpAutopayButton({ resident }) {
       setCopied(false);
       return;
     }
-    // Re-fetch on every open rather than caching the URL in state: the server
-    // is the authority on whether this resident is still enrollable, and a
-    // resident discharged in another tab since the last click must not hand out
-    // a live-looking link.
+    // Re-fetch on every open rather than caching in state: the server is the
+    // authority on whether this resident is still enrollable, and a resident
+    // discharged — or a billing profile ended — in another tab since the last
+    // click must not hand out a live-looking link.
     setLoading(true);
     setResult(null);
     setRefusal(null);
+    setChoices(null);
     try {
-      const res = await fetchAutopayEnrollLink(base44, residentId);
-      if (!res.ok) {
-        // Shown in the panel, not as a toast that vanishes: every refusal here
-        // names something a person has to go and FIX (add a billing email,
-        // place the resident, enable the LLC), so it needs to stay on screen
-        // long enough to act on.
-        setRefusal(res);
+      const list = await fetchAutopayEligibleProfiles(base44, residentId);
+      const profiles = list.ok ? list.profiles : [];
+
+      // Zero is a real answer, not an error. It means every payer on this
+      // resident is a program or insurer — which is precisely the case autopay
+      // must refuse, so it is stated plainly rather than as a failed request.
+      if (profiles.length === 0) {
+        setRefusal({ code: "no_eligible_profile", reason: AUTOPAY_ENROLL_REASONS.no_eligible_profile });
         return;
       }
-      setResult(res);
+      // One payer is not a choice. Mint straight through — asking would be a
+      // prompt whose only answer is already known.
+      if (profiles.length === 1) {
+        await mintFor(profiles[0].billingProfileId);
+        return;
+      }
+      setChoices(profiles);
     } catch (err) {
       setOpen(false);
       console.error("[set up autopay] failed:", err);
@@ -84,7 +149,7 @@ export default function SetUpAutopayButton({ resident }) {
     } finally {
       setLoading(false);
     }
-  }, [residentId, toast]);
+  }, [residentId, toast, mintFor]);
 
   const handleCopy = useCallback(async () => {
     if (!result?.url) return;
@@ -140,6 +205,56 @@ export default function SetUpAutopayButton({ resident }) {
             </div>
           )}
 
+          {/* The picker — only ever rendered when there is a genuine choice.
+              Each row leads with the BILLING CONTACT, not the payer alias,
+              because when two profiles sit on the same Private Pay alias the
+              alias is identical on both rows and the contact is the only thing
+              that distinguishes a daughter from a payee service. The alias and
+              the contact type are the supporting line. */}
+          {!loading && !result && choices && (
+            <>
+              <p className="text-[11px] leading-snug text-muted-foreground">
+                This resident has more than one private-pay payer. Pick who is
+                authorizing the automatic payments — the link is bound to that
+                payer and charges only their balance.
+              </p>
+              <div className="space-y-1">
+                {choices.map((c) => (
+                  <button
+                    key={c.billingProfileId}
+                    type="button"
+                    onClick={() => mintFor(c.billingProfileId)}
+                    className="w-full rounded-md border border-border p-2 text-left hover:bg-accent"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium">
+                        {c.billingContactName || c.payerName || "Unnamed payer"}
+                      </span>
+                      {c.hasActiveAutopay && (
+                        <span className="shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
+                          Already on autopay
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-muted-foreground">
+                      {c.payerAliasName}
+                      {c.billingContactType ? ` · ${c.billingContactType}` : ""}
+                    </div>
+                    {/* Surfaced BEFORE the click, because a profile with no
+                        email mints nothing — mint_autopay_enroll_link checks
+                        this same field and refuses. Better to see it on the row
+                        than as a refusal after choosing. */}
+                    <div className="mt-0.5 text-[11px] text-muted-foreground">
+                      {c.resolvedEmail || (
+                        <span className="text-amber-700">No billing email on file</span>
+                      )}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+
           {!loading && result && (
             <>
               <div className="flex items-center gap-2">
@@ -165,6 +280,17 @@ export default function SetUpAutopayButton({ resident }) {
               </div>
 
               <p className="text-[11px] leading-snug text-muted-foreground">
+                {/* The payer is named on screen because the link is BOUND to
+                    them: it enrolls this payer's balance and no other, and a
+                    reused link carries whatever binding it already had. Staff
+                    about to read a URL down a phone should be able to see whose
+                    authorization it collects. */}
+                {result.payerName ? (
+                  <>
+                    Bound to <span className="font-medium">{result.payerName}</span> — this
+                    link authorizes automatic payments for that payer only.{" "}
+                  </>
+                ) : null}
                 Copy-only — nothing was emailed. The family sets up automatic
                 monthly payments on this page. Nothing is charged there.
               </p>

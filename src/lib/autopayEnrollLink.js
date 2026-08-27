@@ -69,7 +69,25 @@ export const AUTOPAY_ENROLL_REASONS = {
   resident_not_found: "Resident not found.",
   no_active_placement: "Resident has no active placement — autopay needs a facility to bill from.",
   hosted_checkout_disabled: "This resident's LLC is not enabled for online payment.",
-  no_billing_email: "No billing email on file — add one before enrolling.",
+  // Now scoped to the CHOSEN payer's profile, not to any profile on the
+  // resident. A resident can have an insurer profile with an email and a family
+  // profile without one; only the family profile's address is relevant to a
+  // family's saved card.
+  no_billing_email: "No billing email on this billing profile — add one before enrolling.",
+
+  // ── Payer-binding refusals (PR3a) ────────────────────────────────────────
+  // payer_not_autopay_eligible is the one worth reading carefully. The RPC
+  // returns a `message` alongside it that NAMES the payer ("Autopay is not
+  // available for MasterCare Long-Term invoices — those are billed to the
+  // program, not the family"), and fetchAutopayEnrollLink prefers that message
+  // over this generic line. This entry is the fallback for the case where the
+  // server sent the code without prose.
+  payer_not_autopay_eligible:
+    "That payer is billed to a program, not to a family — autopay is only available on a private-pay billing profile.",
+  profile_not_found: "That billing profile no longer exists. Reload and try again.",
+  profile_not_for_resident: "That billing profile belongs to a different resident.",
+  profile_not_active: "That billing profile is not active.",
+  no_eligible_profile: "No private-pay billing profile on this resident — autopay needs one to bill.",
 };
 
 /** Fallback for an error code this build has not been taught yet. */
@@ -92,9 +110,22 @@ export const AUTOPAY_ENROLL_FALLBACK_REASON =
  * @param {object} base44 - the client (passed in so this stays import-cycle free)
  * @param {string} residentId
  */
-export async function fetchAutopayEnrollLink(base44, residentId) {
+export async function fetchAutopayEnrollLink(base44, residentId, billingProfileId) {
+  // Refused here rather than sent, because a mint call with no payer is not a
+  // request the server can safely interpret — and a caller that reaches this
+  // without a profile has skipped fetchAutopayEligibleProfiles, which is the
+  // bug worth surfacing.
+  if (!billingProfileId) {
+    return {
+      ok: false,
+      code: "no_eligible_profile",
+      reason: AUTOPAY_ENROLL_REASONS.no_eligible_profile,
+    };
+  }
+
   const res = await base44.functions.invoke("mintAutopayEnrollLink", {
     resident_id: residentId,
+    billing_profile_id: billingProfileId,
   });
   const data = res?.data || {};
 
@@ -102,7 +133,11 @@ export async function fetchAutopayEnrollLink(base44, residentId) {
     return {
       ok: false,
       code: data.error,
-      reason: AUTOPAY_ENROLL_REASONS[data.error] || AUTOPAY_ENROLL_FALLBACK_REASON,
+      // The server's own sentence WINS when it sent one. It is the only party
+      // that knows which payer was refused, and "MasterCare Long-Term is billed
+      // to the program" tells an office manager what to do next in a way that
+      // no generic string keyed off an error code can.
+      reason: data.message || AUTOPAY_ENROLL_REASONS[data.error] || AUTOPAY_ENROLL_FALLBACK_REASON,
     };
   }
 
@@ -121,7 +156,54 @@ export async function fetchAutopayEnrollLink(base44, residentId) {
     token: data.token,
     url: data.url,
     llcId: data.llc_id || null,
+    // Echoed back from the server rather than from the caller's request, so the
+    // panel reports the payer the link was actually bound to. On a reused link
+    // these are the binding of the EXISTING token.
+    billingProfileId: data.billing_profile_id || null,
+    payerAliasId: data.payer_alias_id || null,
+    payerName: data.payer_name || null,
     reused: data.reused === true,
+  };
+}
+
+// ── Eligible payers ────────────────────────────────────────────────────────
+/**
+ * Which of this resident's billing profiles may be autopaid, and who pays each.
+ *
+ * The step that has to happen BEFORE minting, now that a link is bound to a
+ * payer. Returns rows the button can either auto-select (the overwhelmingly
+ * common one-profile case, no prompt) or offer as a picker.
+ *
+ * The server filters to payer_alias.category = 'private' and to active,
+ * non-soft-deleted profiles, so an ineligible payer never reaches the UI. An
+ * EMPTY array is a legitimate answer — "this resident has no private-pay
+ * profile" — not a failure, and the button says so rather than erroring.
+ *
+ * @param {object} base44
+ * @param {string} residentId
+ * @returns {Promise<{ok: true, profiles: Array}|{ok: false, code: string, reason: string}>}
+ */
+export async function fetchAutopayEligibleProfiles(base44, residentId) {
+  const res = await base44.functions.invoke("listAutopayEligibleProfiles", {
+    resident_id: residentId,
+  });
+  const rows = Array.isArray(res?.data) ? res.data : [];
+
+  return {
+    ok: true,
+    profiles: rows.map((r) => ({
+      billingProfileId: r.billing_profile_id,
+      payerAliasId: r.payer_alias_id,
+      payerAliasName: r.payer_alias_name || "",
+      // The two fields that let Nina tell a daughter from a payee service on the
+      // SAME Private Pay alias — which is the entire reason the picker shows
+      // more than an alias name.
+      billingContactName: r.billing_contact_name || "",
+      billingContactType: r.billing_contact_type || "",
+      payerName: r.payer_name || "",
+      resolvedEmail: r.resolved_email || null,
+      hasActiveAutopay: r.has_active_autopay === true,
+    })),
   };
 }
 

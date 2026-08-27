@@ -142,7 +142,14 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
   // PaymentElement says when a method is actually filled in. The autopay block
   // is hidden until then: nothing exists to save yet.
   const [methodComplete, setMethodComplete] = useState(false);
-  const autopayOn = quote.autopay_available && autopay.on && Boolean(autopay.consentText);
+  // autopay_eligible is the server's verdict on whether THIS invoice's payer may
+  // be autopaid at all — a program/insurer invoice is not autopayable, because a
+  // family card must never stand behind a balance MasterCare or CalAIM owes.
+  // `?? autopay_available` reads the older key when this bundle is talking to a
+  // pay-portal that predates it; the server now sets both to the same verdict,
+  // so the fallback narrows rather than widens.
+  const autopayEligible = quote.autopay_eligible ?? quote.autopay_available;
+  const autopayOn = autopayEligible && autopay.on && Boolean(autopay.consentText);
 
   // Free-text amount, kept as a string so the field can be empty mid-typing.
   const [amountInput, setAmountInput] = useState(() => (quote.balance_cents / 100).toFixed(2));
@@ -454,9 +461,13 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
         />
       </div>
 
-      {/* Autopay, offered only once there is a method to save and only when the
-          invoice names a resident to attach it to. */}
-      {quote.autopay_available && methodComplete ? (
+      {/* Autopay, offered only once there is a method to save AND only when the
+          invoice's payer is one we may autopay. Hiding the checkbox is not the
+          enforcement — pay-portal refuses save_for_autopay on an ineligible
+          invoice regardless of what the browser sends — but a checkbox that is
+          going to be refused should not be on screen offering a promise we will
+          not keep. */}
+      {autopayEligible && methodComplete ? (
         <AutopayOptIn
           token={token}
           minDay={quote.autopay_min_day}

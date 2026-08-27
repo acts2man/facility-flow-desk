@@ -51,6 +51,36 @@ export function ordinal(n: number): string {
 }
 
 /**
+ * The fee sentence inside the authorization.
+ *
+ * WHY IT IS IN THE CONSENT AT ALL. The amount debited is NOT the invoice
+ * balance — it is the balance plus whatever computeFee() adds for the method on
+ * file. A consent that authorizes "the balance due" and then debits more than
+ * the balance due is authorizing the wrong number, and for a card surcharge that
+ * is a disclosure the card networks require in its own right. The payer agrees
+ * to the fee here or the fee is not agreed to.
+ *
+ * WHY BOTH FEES ARE NAMED IN ONE SENTENCE. This wording is composed before a
+ * payment method exists: AutopayOptIn fetches it for the chosen DAY, and on the
+ * enroll page there is no method at all yet. Naming only one fee would be wrong
+ * half the time. So both are named, each by its own name.
+ *
+ * THE TWO NAMES ARE NOT INTERCHANGEABLE, and this is the one line to be careful
+ * editing. They mirror FEE_LABELS in _shared/paymentFees.ts exactly:
+ * card_surcharge -> "surcharge", ach_processing -> "processing fee". A bank
+ * debit is NEVER a surcharge — a surcharge is a card-network term of art with
+ * card-network rules attached (credit only, capped, separately disclosed), and
+ * applying the word to an ACH debit misdescribes the charge.
+ *
+ * "calculated at the time of the payment" is the honest tense: the fee depends
+ * on the amount and on whether the card is credit, neither of which is known on
+ * the day the payer signs up.
+ */
+export const AUTOPAY_FEE_DISCLOSURE =
+  "The amount charged will include the balance due plus the applicable card surcharge " +
+  "(credit cards only) or bank account processing fee, calculated at the time of the payment.";
+
+/**
  * The authorization, in the payer's own language.
  *
  * Everything material to the debit is in the sentence: WHO is charging, WHAT
@@ -73,6 +103,7 @@ export function buildConsentText(billerName: string, day: number): string {
     `I authorize ${biller} to automatically charge this saved payment method on the ` +
     `${ordinal(day)} of each month, at about ${CHARGE_TIME_LABEL}, for the balance due on that ` +
     `month's invoice.${shortMonth} The amount will vary from month to month. ` +
+    `${AUTOPAY_FEE_DISCLOSURE} ` +
     `I can cancel this authorization at any time by contacting the facility.`
   );
 }
