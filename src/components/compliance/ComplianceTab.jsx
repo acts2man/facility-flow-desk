@@ -15,14 +15,15 @@ export default function ComplianceTab({ residentId, onNavigateTab }) {
   // insurance/pcp/wrap_packet switch tabs in-page. wrap_packet routes to the
   // Billing tab because Resident.wrap_packet_submitted (what the item reads) is
   // only settable on the Billing tab's WrapPacketSection — the compliance one
-  // below is a read-only document view. income -> Billing tab too, where the
-  // charity-secondary IncomeSetupSection lives. admission_packet scrolls to the
+  // below is a read-only document view. income -> the Income tab, where the
+  // income-establishment pathways live. admission_packet scrolls to the
   // AdmissionPacketSection on this tab (always rendered).
   const handleItemAction = (key) => {
     if (key === "insurance") return () => onNavigateTab?.("insurance");
     if (key === "pcp") return () => onNavigateTab?.("transportation");
     if (key === "wrap_packet") return () => onNavigateTab?.("billing");
-    if (key === "income") return () => onNavigateTab?.("billing");
+    // Income verification now has its own tab (the pathway workflow lives there).
+    if (key === "income") return () => onNavigateTab?.("income");
     if (key === "admission_packet") {
       return () => admissionPacketRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     }

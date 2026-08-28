@@ -16,6 +16,7 @@ import { useToast } from "@/components/ui/use-toast";
 import TransferDialog from "@/components/residents/TransferDialog";
 import AssignmentHistory from "@/components/residents/AssignmentHistory";
 import ResidentBillingTab from "@/components/billing/ResidentBillingTab";
+import IncomeTab from "@/components/resident/IncomeTab";
 import ResidentOverviewCard from "@/components/residents/ResidentOverviewCard";
 import ResidentContactsSection from "@/components/residents/ResidentContactsSection";
 import ResidentEditDialog from "@/components/residents/ResidentEditDialog";
@@ -486,6 +487,7 @@ export default function ResidentDetail() {
           <TabsTrigger value="assessments">Assessments</TabsTrigger>
           <TabsTrigger value="compliance">Compliance</TabsTrigger>
           <TabsTrigger value="billing">Billing</TabsTrigger>
+          <TabsTrigger value="income">Income</TabsTrigger>
           <TabsTrigger value="documents">Documents</TabsTrigger>
           <TabsTrigger value="contacts">Contacts</TabsTrigger>
           <TabsTrigger value="communications">Communications</TabsTrigger>
@@ -520,6 +522,10 @@ export default function ResidentDetail() {
             focusSubTab={billingFocus}
             onFocusSubTabHandled={() => setBillingFocus(null)}
           />
+        </TabsContent>
+
+        <TabsContent value="income">
+          <IncomeTab residentId={id} resident={resident} />
         </TabsContent>
 
         <TabsContent value="documents">

@@ -226,6 +226,23 @@ const KNOWN_TABLES = new Set([
   "ssn_access_log",
   "health_flag",
   "resident_health_flag",
+  // Billing-flag feature (BillingFlagsSection + Settings > Billing Flags).
+  // BillingFlagGroup / BillingFlag / ResidentBillingFlag all snake_case
+  // cleanly to these names, so no ENTITY_ALIASES pin is needed.
+  // NOTE billing_flag_group's primary key is `key`, not `id` — it is read-only
+  // in the app (.list() only); never call .get()/.update()/.delete() on it.
+  "billing_flag_group",
+  "billing_flag",
+  "resident_billing_flag",
+  // Income-establishment feature (resident Income tab + Settings > Income
+  // Pathways). IncomePathway / IncomePathwayStep / ResidentIncomePathway /
+  // ResidentIncomeStep snake_case cleanly to these names. The lifecycle writes
+  // go through the Postgres functions start_income_pathway() and
+  // complete_income_step() (supabase.rpc), NOT through this adapter.
+  "income_pathway",
+  "income_pathway_step",
+  "resident_income_pathway",
+  "resident_income_step",
   "resident_alert",
   "budget_alert",
   "insurance_alert",

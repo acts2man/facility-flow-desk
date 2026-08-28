@@ -19,6 +19,7 @@ import { todayLA } from "@/lib/dateLA";
 import StopBedLeasePayoutPrompt from "@/components/residents/StopBedLeasePayoutPrompt";
 import { fetchProfilesForDischargeAudit, logDischargeAudit } from "@/lib/dischargeAudit";
 import { displayActor } from "@/lib/billingAudit";
+import { emailError, EMAIL_ERROR_MESSAGE } from "@/lib/emailValidation";
 
 export default function ResidentEditDialog({ open, onOpenChange, resident }) {
   const qc = useQueryClient();
@@ -105,6 +106,9 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
   const isDischargeTransition =
     !!resident && !DISCHARGE_STATUSES.has(resident.status) && DISCHARGE_STATUSES.has(form.status);
   const dischargeReady = !isDischargeTransition || (!!dischargeDate && !!dischargeType);
+
+  // Email format is validated ON SAVE ONLY (see src/lib/emailValidation.js).
+  const [rpEmailError, setRpEmailError] = useState(null);
 
   const saveMutation = useMutation({
     mutationFn: async (data) => {
@@ -622,11 +626,21 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
 
           {/* Responsible Party */}
           <div>
-            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">Responsible Party</p>
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">Personal Contact / Responsible Party</p>
             <div className="grid grid-cols-3 gap-3">
               <div><Label>Name</Label><Input value={form.responsible_party_name || ""} onChange={f("responsible_party_name")} /></div>
               <div><Label>Phone</Label><Input value={form.responsible_party_phone || ""} onChange={f("responsible_party_phone")} /></div>
-              <div><Label>Email</Label><Input type="email" value={form.responsible_party_email || ""} onChange={f("responsible_party_email")} /></div>
+              <div>
+                <Label>Email</Label>
+                <Input
+                  type="email"
+                  value={form.responsible_party_email || ""}
+                  onChange={e => { f("responsible_party_email")(e); setRpEmailError(null); }}
+                  className={rpEmailError ? "border-red-500 focus-visible:ring-red-500" : undefined}
+                  aria-invalid={!!rpEmailError}
+                />
+                {rpEmailError && <p className="text-xs text-red-600 mt-1">{EMAIL_ERROR_MESSAGE}</p>}
+              </div>
             </div>
           </div>
 
@@ -653,6 +667,9 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button onClick={() => {
+            const emailProblem = emailError(form.responsible_party_email);
+            if (emailProblem) { setRpEmailError(emailProblem); return; }
+            setRpEmailError(null);
             if (isNewResident) {
               saveMutation.mutate(form);
             } else {
