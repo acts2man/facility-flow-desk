@@ -10,6 +10,8 @@ import { Badge } from "@/components/ui/badge";
 import { Bell, ChevronRight, RotateCcw } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { NOTE_TYPE_CONFIG } from "@/components/notes/noteTypeConfig";
+import { useRoleLabelOverrides } from "@/hooks/useRoleLabelOverrides";
+import { displayRoleFor } from "@/lib/permissions";
 
 /**
  * "My Follow-ups" dashboard widget. Shows the current user's top 5 open
@@ -78,6 +80,10 @@ export default function MyFollowUpsWidget({ showTransfers = false }) {
     },
     enabled: noteIds.length > 0,
   });
+
+  // DISPLAY-ONLY per-user role label for the "From <role>" byline. One shared,
+  // cached lookup for the whole widget — never one per follow-up row.
+  const roleLabelOverrideFor = useRoleLabelOverrides();
 
   const residentMap = useMemo(() => Object.fromEntries(residents.map(r => [r.id, r])), [residents]);
   const facilityMap = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f])), [facilities]);
@@ -161,6 +167,9 @@ export default function MyFollowUpsWidget({ showTransfers = false }) {
     const cfg = note ? (NOTE_TYPE_CONFIG[note.note_type] || NOTE_TYPE_CONFIG.care) : NOTE_TYPE_CONFIG.care;
     const residentLabel = resident ? `${resident.first_name} ${resident.last_name}` : "Unknown resident";
     const facilityLabel = facility?.name ? facility.name.replace(/^#\d+\s*/, "").trim() : null;
+    // `author_role` is a snake_case snapshot — always rendered through the
+    // display-only label (per-user override first, role label otherwise).
+    const authorRoleLabel = displayRoleFor(note?.author_role, roleLabelOverrideFor(note?.author_user_id));
     return (
       <button
         key={f.id}
@@ -182,7 +191,7 @@ export default function MyFollowUpsWidget({ showTransfers = false }) {
         </div>
         {note?.body && <p className="text-xs text-muted-foreground mt-1 line-clamp-1">{note.body}</p>}
         <p className="text-[10px] text-muted-foreground mt-0.5">
-          {note?.author_role ? `From ${note.author_role}` : ""}{facilityLabel ? ` · ${facilityLabel}` : ""}
+          {authorRoleLabel ? `From ${authorRoleLabel}` : ""}{facilityLabel ? ` · ${facilityLabel}` : ""}
         </p>
       </button>
     );

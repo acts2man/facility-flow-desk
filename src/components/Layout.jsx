@@ -35,7 +35,7 @@ import MobileBottomTabBar from "@/components/mobile/MobileBottomTabBar";
 import MobileDrawer from "@/components/mobile/MobileDrawer";
 import MobilePWAInstallPrompt from "@/components/mobile/MobilePWAInstallPrompt";
 import { useAuth } from "@/lib/AuthContext";
-import { canAccess, roleDisplayName } from "@/lib/permissions";
+import { canAccess, displayRoleFor } from "@/lib/permissions";
 import { SEARCHABLE_PAGES } from "@/lib/searchablePages";
 import {
   CAREGIVER_NAV,
@@ -628,7 +628,7 @@ function LayoutShell() {
                 <Shield className="w-16 h-16 text-muted-foreground" />
                 <h2 className="text-xl font-semibold text-foreground">Access Denied</h2>
                 <p className="text-sm text-muted-foreground max-w-sm">
-                  Your role <strong>({roleDisplayName(functionalRole) || "unassigned"})</strong> does not have permission to view this page.
+                  Your role <strong>({displayRoleFor(functionalRole, user?.display_role_label) || "unassigned"})</strong> does not have permission to view this page.
                   Contact your App Manager to request access.
                 </p>
               </div>
@@ -872,7 +872,7 @@ function LayoutShell() {
                   </p>
                 ) : functionalRole && (
                   <p style={{ fontSize: "0.6875rem", color: "rgba(255,255,255,0.35)", marginTop: "0.2rem" }}>
-                    {roleDisplayName(functionalRole)}
+                    {displayRoleFor(functionalRole, user?.display_role_label)}
                   </p>
                 )}
               </div>
@@ -957,7 +957,7 @@ function LayoutShell() {
                 <Shield className="w-16 h-16 text-muted-foreground" />
                 <h2 className="text-xl font-semibold text-foreground">Access Denied</h2>
                 <p className="text-sm text-muted-foreground max-w-sm">
-                  Your role <strong>({roleDisplayName(functionalRole) || "unassigned"})</strong> does not have permission to view this page.
+                  Your role <strong>({displayRoleFor(functionalRole, user?.display_role_label) || "unassigned"})</strong> does not have permission to view this page.
                   Contact your App Manager to request access.
                 </p>
               </div>

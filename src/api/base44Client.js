@@ -114,6 +114,13 @@ const supabaseAuth = {
       // and applied app-wide by ThemeContext. null when unset → defaults to
       // light. Written via auth.updateMe({ theme }); see ThemeContext.jsx.
       theme: profile.theme ?? null,
+      // DISPLAY-ONLY per-user role label override (user_profile.display_role_label).
+      // When non-blank it is rendered in place of the role label for this user;
+      // null/absent falls back to roleDisplayName(). Purely presentational — it
+      // is NEVER read by a permission check. Rendered via displayRoleFor() in
+      // lib/permissions.js. `undefined` while the column does not exist, which
+      // the fallback handles.
+      display_role_label: profile.display_role_label ?? null,
     };
   },
 
