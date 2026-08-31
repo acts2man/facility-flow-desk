@@ -3,6 +3,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { base44 } from "@/api/base44Client";
 import HealthFlagsSection from "@/components/residents/HealthFlagsSection";
+import BillingFlagsSection from "@/components/billing/BillingFlagsSection";
+import { emailError, EMAIL_ERROR_MESSAGE } from "@/lib/emailValidation";
 import { calcAge } from "@/lib/residentStatus";
 import { format, parseISO } from "date-fns";
 import { User, Phone, Mail, Calendar, Building2, Tag, Pencil, CreditCard, AlertTriangle } from "lucide-react";
@@ -57,6 +59,7 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
     responsible_party_relationship_other: resident.responsible_party_relationship_other || "",
   });
   const [saving, setSaving] = useState(false);
+  const [rpEmailError, setRpEmailError] = useState(null);
   const qc = useQueryClient();
 
   const handleSaveCIN = async () => {
@@ -68,6 +71,14 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
   };
 
   const handleSaveRP = async () => {
+    // Email format is checked ON SAVE ONLY. Some existing records carry notes
+    // rather than an address in this column; nothing here rewrites stored data.
+    const emailProblem = emailError(rpForm.responsible_party_email);
+    if (emailProblem) {
+      setRpEmailError(emailProblem);
+      return;
+    }
+    setRpEmailError(null);
     setSaving(true);
     await base44.entities.Resident.update(resident.id, {
       responsible_party_name: rpForm.responsible_party_name,
@@ -216,10 +227,17 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
           <HealthFlagsSection residentId={resident.id} />
         </div>
 
+        {/* Billing Flags — read-only echo of the Billing tab's chips. Both
+            sections keep their labels so the two flag families stay tellable
+            apart at a glance. */}
+        <div>
+          <BillingFlagsSection residentId={resident.id} variant="compact" />
+        </div>
+
         {/* Responsible Party — always visible */}
         <div className="rounded-lg border border-blue-200 bg-blue-50/60 px-4 py-3">
           <div className="flex items-center justify-between mb-2">
-            <p className="text-sm font-bold text-blue-900 uppercase tracking-wide">Responsible Party</p>
+            <p className="text-sm font-bold text-blue-900 uppercase tracking-wide">Personal Contact / Responsible Party</p>
             <Button size="sm" variant="ghost" className="h-6 px-2 text-xs text-blue-700 hover:text-blue-900" onClick={() => { setRpForm({ responsible_party_name: resident.responsible_party_name || "", responsible_party_phone: resident.responsible_party_phone || "", responsible_party_email: resident.responsible_party_email || "", responsible_party_relationship: resident.responsible_party_relationship || "", responsible_party_relationship_other: resident.responsible_party_relationship_other || "" }); setEditRPOpen(true); }}>
               <Pencil className="w-3 h-3 mr-1" />Edit
             </Button>
@@ -270,7 +288,7 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
       {/* Edit RP Dialog */}
       <Dialog open={editRPOpen} onOpenChange={setEditRPOpen}>
         <DialogContent className="max-w-sm">
-          <DialogHeader><DialogTitle>Edit Responsible Party</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>Edit Personal Contact / Responsible Party</DialogTitle></DialogHeader>
           <div className="space-y-3">
             <div>
               <Label>Name</Label>
@@ -299,7 +317,15 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
             </div>
             <div>
               <Label>Email</Label>
-              <Input type="email" value={rpForm.responsible_party_email} onChange={e => setRpForm(f => ({ ...f, responsible_party_email: e.target.value }))} className="mt-1" placeholder="rp@example.com" />
+              <Input
+                type="email"
+                value={rpForm.responsible_party_email}
+                onChange={e => { setRpForm(f => ({ ...f, responsible_party_email: e.target.value })); setRpEmailError(null); }}
+                className={`mt-1 ${rpEmailError ? "border-red-500 focus-visible:ring-red-500" : ""}`}
+                placeholder="rp@example.com"
+                aria-invalid={!!rpEmailError}
+              />
+              {rpEmailError && <p className="text-xs text-red-600 mt-1">{EMAIL_ERROR_MESSAGE}</p>}
             </div>
           </div>
           <DialogFooter>

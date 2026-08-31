@@ -105,6 +105,8 @@ export const TAB_CHILDREN = {
     { key: "vendor-rules",       label: "Vendor Rules",       paths: ["/vendor-rules"] },
     { key: "vendors",            label: "Vendors",            paths: ["/vendors"] },
     { key: "bulk-vendor-setup",  label: "Bulk Vendor Setup",  paths: ["/bulk-vendor-setup"] },
+    { key: "billing-flags",      label: "Billing Flags",      paths: ["/settings/billing-flags"] },
+    { key: "income-pathways",    label: "Income Pathways",    paths: ["/settings/income-pathways"] },
   ],
 };
 

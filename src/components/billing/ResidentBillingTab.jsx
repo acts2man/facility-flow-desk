@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { ArrowLeftRight } from "lucide-react";
 import IntercompanyTransferDialog from "./IntercompanyTransferDialog";
 import SetUpAutopayButton from "./SetUpAutopayButton";
+import BillingFlagsSection from "./BillingFlagsSection";
 import BillingProfileSection from "./BillingProfileSection";
 import InvoiceList from "./InvoiceList";
 import PaymentHistory from "./PaymentHistory.jsx";
@@ -236,6 +237,12 @@ export default function ResidentBillingTab({ resident, focusSubTab, onFocusSubTa
         openItems={openBillingItems}
       />
       <IntakeChecklistSection residentId={resident.id} track="billing" onItemAction={handleBillingItemAction} />
+      {/* BILLING FLAGS — the resident's payment-behaviour chips. Sits at the
+          top of the tab, above the profile cards, because these describe the
+          resident as a payer rather than any one profile. */}
+      <div className="bg-card border rounded-lg p-3">
+        <BillingFlagsSection residentId={residentId} />
+      </div>
       {/* Header summary row */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <div className="bg-card border rounded-lg p-3">

@@ -121,6 +121,8 @@ import BedLeasePayoutDashboard from '@/pages/BedLeasePayoutDashboard';
 import PartnerFacilities from '@/pages/PartnerFacilities';
 import RatesAndFees from '@/pages/RatesAndFees';
 import PayerAliases from '@/pages/PayerAliases.jsx';
+import BillingFlagSettings from '@/pages/BillingFlagSettings';
+import IncomePathwaySettings from '@/pages/IncomePathwaySettings';
 import BillingContactDirectory from '@/pages/BillingContactDirectory';
 import BillingProfileAudit from '@/pages/BillingProfileAudit';
 import BillingEntityAudit from '@/pages/BillingEntityAudit';
@@ -467,6 +469,8 @@ export default function AuthenticatedRoutes() {
         <Route path="/billing-contacts" element={<BillingContactDirectory />} />
         <Route path="/rates-and-fees" element={<RatesAndFees />} />
         <Route path="/payer-aliases" element={<PayerAliases />} />
+        <Route path="/settings/billing-flags" element={<BillingFlagSettings />} />
+        <Route path="/settings/income-pathways" element={<IncomePathwaySettings />} />
         <Route path="/billing-profile-audit" element={<BillingProfileAudit />} />
         <Route path="/billing-entity-audit" element={<BillingEntityAudit />} />
         <Route path="/invoice-automation" element={<InvoiceAutomation />} />

@@ -89,6 +89,8 @@ export const SEARCHABLE_PAGES = [
   { label: "Bank Connections", path: "/bank-connections", section: "Setup", keywords: ["plaid", "connections"] },
   { label: "Card Holders", path: "/cardholders", section: "Setup", keywords: ["cardholders", "credit cards"] },
   { label: "Expense Categories", path: "/expense-categories", section: "Setup", keywords: ["categories", "expense categories"] },
+  { label: "Billing Flags", path: "/settings/billing-flags", section: "Setup", keywords: ["billing flags", "flags", "chips", "payment method", "who pays"] },
+  { label: "Income Pathways", path: "/settings/income-pathways", section: "Setup", keywords: ["income pathways", "income establishment", "ceps", "ssi", "rep payee"] },
   { label: "Vendor Rules", path: "/vendor-rules", section: "Setup", keywords: ["vendors", "rules"] },
   { label: "Vendors", path: "/vendors", section: "Setup", keywords: ["vendor", "payee", "1099", "contractor"] },
   { label: "Bulk Vendor Setup", path: "/bulk-vendor-setup", section: "Setup", keywords: ["bulk vendor", "vendor setup", "1099"] },

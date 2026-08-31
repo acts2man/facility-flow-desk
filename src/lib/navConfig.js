@@ -22,7 +22,7 @@ import {
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
   GraduationCap, History, PauseCircle, LifeBuoy, Wallet, BadgeDollarSign,
-  Landmark,
+  Landmark, Tag,
 } from "lucide-react";
 import {
   canAccess, canAccessSecurity, hasFullNavAccess, hasExplicitRouteAccess,
@@ -156,6 +156,8 @@ export const ALL_NAV_ITEMS = [
   { group: "Setup", label: "Bank Connections",   path: "/bank-connections",   icon: LinkIcon },
   { group: "Setup", label: "Card Holders",       path: "/cardholders",        icon: CreditCard },
   { group: "Setup", label: "Expense Categories", path: "/expense-categories", icon: DollarSign },
+  { group: "Setup", label: "Billing Flags",      path: "/settings/billing-flags", icon: Tag },
+  { group: "Setup", label: "Income Pathways",    path: "/settings/income-pathways", icon: ClipboardList },
   { group: "Setup", label: "Vendor Rules",       path: "/vendor-rules",       icon: Zap },
   { group: "Setup", label: "Vendors",            path: "/vendors",            icon: Users },
   { group: "Setup", label: "Bulk Vendor Setup",  path: "/bulk-vendor-setup",  icon: Users },

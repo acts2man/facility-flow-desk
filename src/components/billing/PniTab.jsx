@@ -10,6 +10,7 @@ import { format, parseISO } from "date-fns";
 import { Wallet, ArrowDownCircle, ArrowUpCircle, ExternalLink, Loader2, FileText, AlertCircle, Ban, Pencil, Trash2, Landmark, Clock } from "lucide-react";
 import { isPrivatePay, aliasForProfile } from "@/lib/payerCanonical";
 import { computeOwedCycle, buildPniStatementPdf, buildPniLedgerPdf, uploadPniStatementPdf } from "@/lib/pniStatement";
+import BillingFlagsSection from "./BillingFlagsSection";
 import PniTransactionDialog from "./PniTransactionDialog";
 import PniRemoveEntryDialog from "./PniRemoveEntryDialog";
 
@@ -397,6 +398,13 @@ export default function PniTab({ residentId, resident }) {
 
   return (
     <div className="space-y-4">
+      {/* Read-only echo of the resident's BILLING FLAGS. Same chips as the
+          Billing tab, no add/remove here — the label stays visible so these are
+          never mistaken for health flags. */}
+      <div className="bg-card border rounded-lg p-3">
+        <BillingFlagsSection residentId={residentId} variant="compact" />
+      </div>
+
       {/* Ready-to-send banner */}
       {owed > 0 && readyStatement && (
         <div className="flex items-start gap-3 p-3 rounded-lg border border-amber-300 bg-amber-50">

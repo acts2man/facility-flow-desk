@@ -21,6 +21,12 @@ import BillingRateHistoryPanel, { RateHistoryCountBadge } from "./BillingRateHis
 import BillingContactSelector from "./BillingContactSelector";
 import ChangePayerDialog from "@/components/billing/ChangePayerDialog";
 import {
+  AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
+  AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { supabase } from "@/lib/supabaseClient";
+import { emailError, EMAIL_ERROR_MESSAGE } from "@/lib/emailValidation";
+import {
   termsFromDays,
   payTermsStringFromDays,
   freqFromSchedule,
@@ -578,6 +584,11 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
   // Nonce: bumping it re-opens the primary AuthorizationSection edit form even
   // on a repeat click (a boolean would only fire once).
   const [authOpenNonce, setAuthOpenNonce] = useState(0);
+  // Save-time validation of billing_contact_email (format) and the blank-email
+  // warning. Both are UI-only: neither changes which address the invoice
+  // pipeline actually resolves to.
+  const [contactEmailError, setContactEmailError] = useState(null);
+  const [blankEmailWarning, setBlankEmailWarning] = useState(false);
 
   const { data: profiles = [], isLoading } = useQuery({
     queryKey: ["billing-profiles", residentId],
@@ -891,6 +902,31 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
     onSuccess: (saved) => {
       qc.invalidateQueries({ queryKey: ["billing-profiles", residentId] });
       qc.invalidateQueries({ queryKey: ["all-billing-profiles"] });
+
+      // Derived billing flags (CEPS, Charity/Subsidy, Rate Exception) are
+      // computed SERVER-SIDE from exactly these four columns. When one of them
+      // moved, re-run the sync so the chips match the profile that was just
+      // saved, then refetch them. The UI never derives a flag itself. A sync
+      // failure is reported but never undoes the save — the flags are a
+      // read-model, not the record.
+      const before = editing
+        ? [editing.payer_name, editing.billing_contact_email, editing.billing_contact_name, editing.rate_exception === true]
+        : null;
+      const after = [
+        saved?.payer_name, saved?.billing_contact_email, saved?.billing_contact_name, saved?.rate_exception === true,
+      ];
+      const flagInputsChanged = !before || before.some((v, i) => (v ?? null) !== (after[i] ?? null));
+      if (flagInputsChanged) {
+        supabase
+          .rpc("sync_resident_billing_flags", { p_resident_id: residentId })
+          .then(({ error: syncError }) => {
+            if (syncError) {
+              toast({ title: "Billing flags not refreshed", description: syncError.message, variant: "destructive" });
+            }
+            qc.invalidateQueries({ queryKey: ["resident-billing-flags", residentId] });
+          });
+      }
+
       const residentName = `${resident?.first_name || ""} ${resident?.last_name || ""}`.trim() || "resident";
       logActivity({
         action_type: editing ? "billing_profile_updated" : "billing_profile_created",
@@ -901,12 +937,37 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
       setOpen(false);
       setEditing(null);
       setForm(empty);
+      setContactEmailError(null);
+      setBlankEmailWarning(false);
       toast({ title: editing ? "Profile updated" : "Profile added" });
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
 
-  const openNew = () => { setEditing(null); setForm(empty); setOpen(true); };
+  // Save gate. Two UI-only checks run before the mutation:
+  //   1. billing_contact_email must be blank or a valid address (format only —
+  //      existing rows are never read or rewritten by this).
+  //   2. a blank billing contact email raises a warning dialog naming the
+  //      fallback recipient, so the person saving sees where invoices will go.
+  // Neither changes the email resolution order in the invoice pipeline.
+  const responsiblePartyEmail = (resident?.responsible_party_email || "").trim();
+
+  const handleSaveClick = () => {
+    const problem = emailError(form.billing_contact_email);
+    if (problem) { setContactEmailError(problem); return; }
+    setContactEmailError(null);
+    if (!(form.billing_contact_email || "").trim()) {
+      // Close the editor first so the two Radix dialogs never stack their
+      // focus traps. `form` and `editing` are left intact, so "Enter a
+      // billing contact" reopens the editor exactly where it was.
+      setOpen(false);
+      setBlankEmailWarning(true);
+      return;
+    }
+    saveMutation.mutate(form);
+  };
+
+  const openNew = () => { setEditing(null); setForm(empty); setContactEmailError(null); setOpen(true); };
   const openEdit = (p) => {
     setEditing(p);
     // Build base form from saved profile data
@@ -1310,6 +1371,20 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                             ⚠ No Payer Assigned
                           </Badge>
                         )}
+                        {/* Fallback visibility: with no billing contact
+                            email on the profile, invoices reach the
+                            responsible party instead. Display only — the
+                            resolution order in the invoice pipeline is
+                            untouched. */}
+                        {!profile.billing_contact_email && (
+                          <Badge
+                            variant="outline"
+                            className="text-xs bg-gray-100 text-gray-600 border-gray-300"
+                            title="No billing contact email on this profile."
+                          >
+                            Billed to Responsible Party
+                          </Badge>
+                        )}
                         <CustomRateChip profile={profile} />
                       </div>
                       <Button
@@ -1623,16 +1698,22 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
             {/* Billing Contact Selector */}
             <BillingContactSelector
               value={{ id: form.billing_contact_id, name: form.billing_contact_name, email: form.billing_contact_email, type: form.billing_contact_type, phone: form.billing_contact_phone }}
-              onChange={(contact) => setForm({
-                ...form,
-                billing_contact_id: contact?.id || "",
-                billing_contact_name: contact?.name || "",
-                billing_contact_email: contact?.email || "",
-                billing_contact_type: contact?.type || "",
-                billing_contact_phone: contact?.phone || "",
-                saveToDirectory: contact?.saveToDirectory || false,
-              })}
+              onChange={(contact) => {
+                setContactEmailError(null);
+                setForm({
+                  ...form,
+                  billing_contact_id: contact?.id || "",
+                  billing_contact_name: contact?.name || "",
+                  billing_contact_email: contact?.email || "",
+                  billing_contact_type: contact?.type || "",
+                  billing_contact_phone: contact?.phone || "",
+                  saveToDirectory: contact?.saveToDirectory || false,
+                });
+              }}
             />
+            {contactEmailError && (
+              <p className="text-xs text-red-600 -mt-2">Billing contact email: {EMAIL_ERROR_MESSAGE}</p>
+            )}
 
             {/* Invoice Email */}
             <div>
@@ -2192,7 +2273,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
             )}
             <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
             <Button
-              onClick={() => saveMutation.mutate(form)}
+              onClick={handleSaveClick}
               disabled={!form.payer_type || (!form.rate_amount && !formAlias?.rate_locked) || !form.start_date || formPayerMissing || rateExceptionInvalid || saveMutation.isPending}
               title={
                 formPayerMissing
@@ -2207,6 +2288,46 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {/* Blank billing-contact-email warning. WARNS, never blocks: the operator
+          can save either way. It reports where invoices will land under the
+          EXISTING resolution order — it does not alter that order. */}
+      <AlertDialog open={blankEmailWarning} onOpenChange={setBlankEmailWarning}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>No billing contact email is set</AlertDialogTitle>
+            <AlertDialogDescription>
+              {responsiblePartyEmail ? (
+                <>
+                  Invoices for this profile will be sent to{" "}
+                  <strong>{resident?.responsible_party_name || "the responsible party"}</strong> at{" "}
+                  <strong>{responsiblePartyEmail}</strong>.
+                </>
+              ) : (
+                <>
+                  This resident has no responsible party email either, so invoices for this
+                  profile will have no recipient. Do not save this profile with recurring
+                  billing enabled until a billing contact or responsible party email is set.
+                </>
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => { setBlankEmailWarning(false); setOpen(true); }}
+            >
+              Enter a billing contact
+            </Button>
+            <Button
+              onClick={() => { setBlankEmailWarning(false); saveMutation.mutate(form); }}
+              disabled={saveMutation.isPending}
+            >
+              {responsiblePartyEmail ? "Use responsible party" : "Save anyway"}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       <ChangePayerDialog
         open={!!changePayerProfile}
         onOpenChange={(open) => { if (!open) setChangePayerProfile(null); }}
