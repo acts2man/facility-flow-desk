@@ -1,5 +1,6 @@
 import React, { useState, useRef } from "react";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import { useAuth } from "@/lib/AuthContext";
@@ -12,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatDateOnly, formatDateTimePT, formatHHMM } from "@/lib/timezone";
 import StaffFormDialog from "@/components/workforce/StaffFormDialog";
 import { DoNotRehireBanner, DoNotRehireControl } from "@/components/workforce/DoNotRehireControls";
@@ -48,8 +50,17 @@ const PAYMENT_METHODS = [
   { value: "live_check", label: "Live Check" },
 ];
 
-// Humanize a disbursement pay_basis code (e.g. "fixed_per_shift") for display.
-const payBasisLabel = (b) => (b ? String(b).replace(/_/g, " ") : "—");
+// Humanize a contractor_payment.payment_type code (e.g. "rate_correction").
+const paymentTypeLabel = (t) => (t ? String(t).replace(/_/g, " ") : "—");
+
+// Humanize a contractor_payment.method code. "other" is a real value in the
+// ledger, not a placeholder — see PAYOUT_BACKFILL_NOTE.
+const METHOD_LABELS = { ach: "ACH", check: "Check", zelle: "Zelle", cash: "Cash", other: "Other" };
+const methodLabel = (m) => METHOD_LABELS[m] || (m ? String(m).replace(/_/g, " ") : "—");
+
+// Rows backfilled from the old disbursement batches have no payment method:
+// those batches recorded what was earned, never how the money moved.
+const PAYOUT_BACKFILL_NOTE = "Paid before payment tracking existed — method not recorded.";
 
 export default function StaffDetail() {
   const { id } = useParams();
@@ -105,64 +116,69 @@ export default function StaffDetail() {
     enabled: !!id,
   });
 
-  // Payout history — payroll-restricted, read-only. The real payout ledger is
-  // disbursement_entry (staff-keyed), joined to disbursement_batch for the
-  // period dates. (PayrollEntry/PayrollBatch are the entity aliases for those
-  // tables — see supabaseEntities.js.) This replaces the old check_register /
-  // Vendor-keyed source, which never carried this staff member's payouts.
-  const { data: payoutEntries = [] } = useQuery({
-    queryKey: ["staff-payout-entries", id],
-    queryFn: () => base44.entities.PayrollEntry.filter({ staff_id: id }, "-created_at", 2000),
+  // Payout history — payroll-restricted, read-only. Sourced from the contractor
+  // payment ledger (contractor_payment) via get_staff_payment_history, which is
+  // SECURITY DEFINER and scoped to this one staff member. The ledger is the
+  // single record of money actually paid: it carries the pre-July history
+  // backfilled from disbursement_entry AND everything cut through the check
+  // register since, which the old disbursement-only source could never show.
+  const { data: paymentRows = [] } = useQuery({
+    queryKey: ["staff-payment-history", id],
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("get_staff_payment_history", { p_staff_id: id });
+      if (error) throw error;
+      return data || [];
+    },
     enabled: !!id && showPayroll,
   });
-  const payoutBatchIds = React.useMemo(
-    () => [...new Set(payoutEntries.map(e => e.batch_id).filter(Boolean))],
-    [payoutEntries],
-  );
-  const { data: payoutBatches = [] } = useQuery({
-    queryKey: ["staff-payout-batches", payoutBatchIds],
-    queryFn: () => base44.entities.PayrollBatch.filter({ id: { $in: payoutBatchIds } }, "", 2000),
-    enabled: payoutBatchIds.length > 0 && showPayroll,
+  // Per-year TAXABLE totals — what would actually land on a 1099. Repayable
+  // worker advances (taxable_1099 = false) and voided rows are excluded by the
+  // function, so these chips are deliberately not the sum of the table below.
+  const { data: taxableTotals = [] } = useQuery({
+    queryKey: ["staff-1099-totals", id],
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("get_staff_1099_totals", { p_staff_id: id });
+      if (error) throw error;
+      return data || [];
+    },
+    enabled: !!id && showPayroll,
   });
 
   const facility = facilities.find(f => f.id === staff?.assigned_facility_id);
 
-  // Join each disbursement entry to its batch (for period dates) and facility
-  // (for the name), then sort newest-first and roll up a per-year total grouped
-  // by the year of the batch's period_start.
+  // Shape the ledger rows for the table. The function already returns them
+  // newest-first (pay_date DESC, created_at DESC) with llc_name and
+  // facility_name resolved, so there is no client-side join or re-sort.
   const payoutHistory = React.useMemo(() => {
-    const batchById = {};
-    for (const b of payoutBatches) batchById[b.id] = b;
-    const facById = {};
-    for (const f of facilities) facById[f.id] = f;
-    const rows = payoutEntries.map(e => {
-      const b = batchById[e.batch_id] || {};
-      const fac = facById[e.facility_id];
-      return {
-        id: e.id,
-        periodStart: b.period_start || null,
-        periodEnd: b.period_end || null,
-        facilityName: fac?.name || "—",
-        gross: Number(e.gross_disbursement) || 0,
-        payBasis: e.pay_basis || null,
-        year: (b.period_start || "").slice(0, 4),
-      };
-    });
-    // Newest first by period_start (fall back to period_end when absent).
-    rows.sort((a, b) =>
-      String(b.periodStart || b.periodEnd || "").localeCompare(String(a.periodStart || a.periodEnd || "")),
-    );
+    const rows = paymentRows.map(r => ({
+      id: r.id,
+      payDate: r.pay_date || null,
+      periodStart: r.period_start || null,
+      periodEnd: r.period_end || null,
+      facilityName: r.facility_name || r.llc_name || "—",
+      // net_amount is what actually left the bank and what feeds the 1099.
+      // gross is null on rows backfilled from the check register, which never
+      // recorded an earnings breakdown — so net is the only column populated
+      // for every row.
+      amount: Number(r.net_amount) || 0,
+      method: r.method || null,
+      reference: r.reference || null,
+      paymentType: r.payment_type || null,
+      source: r.source || null,
+    }));
+    // Per-year TAXABLE totals, summed across LLCs (the function returns one row
+    // per year per LLC).
     const byYear = {};
-    for (const r of rows) {
-      if (!r.year) continue;
-      byYear[r.year] = (byYear[r.year] || 0) + r.gross;
+    for (const t of taxableTotals) {
+      const year = String(t.tax_year ?? "");
+      if (!year) continue;
+      byYear[year] = (byYear[year] || 0) + (Number(t.total) || 0);
     }
     const yearTotals = Object.entries(byYear)
       .map(([year, total]) => ({ year, total }))
       .sort((a, b) => b.year.localeCompare(a.year));
-    const grandTotal = rows.reduce((sum, r) => sum + r.gross, 0);
-    return { rows, yearTotals, grandTotal };
-  }, [payoutEntries, payoutBatches, facilities]);
+    return { rows, yearTotals };
+  }, [paymentRows, taxableTotals]);
   const fmtUSD = (n) => `$${Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   const handleSetPaymentMethod = async (value) => {
@@ -425,7 +441,8 @@ export default function StaffDetail() {
       )}
 
       {/* Payout History — payroll-restricted, read-only; sourced from the
-          disbursement ledger (disbursement_entry × disbursement_batch). */}
+          contractor payment ledger (contractor_payment) via
+          get_staff_payment_history. */}
       {showPayroll && (
         <Card className="mb-4">
           <CardHeader className="pb-3"><CardTitle className="text-sm text-muted-foreground">Payout History</CardTitle></CardHeader>
@@ -434,11 +451,13 @@ export default function StaffDetail() {
               <p className="text-sm text-muted-foreground text-center py-6">No payouts recorded.</p>
             ) : (
               <>
-                {/* Per-year YTD totals (grouped by year of the batch period start) */}
+                {/* Per-year TAXABLE totals — 1099-reportable money only, grouped
+                    by the year of the pay date. Repayable advances and voided
+                    rows are excluded, so these do not equal the column below. */}
                 <div className="flex flex-wrap gap-2 px-4 pb-3">
                   {payoutHistory.yearTotals.map(y => (
                     <div key={y.year} className="flex items-baseline gap-1.5 rounded-md border border-border px-2.5 py-1">
-                      <span className="text-xs text-muted-foreground">{y.year} YTD</span>
+                      <span className="text-xs text-muted-foreground">{y.year} Taxable</span>
                       <span className="text-sm font-semibold tabular-nums">{fmtUSD(y.total)}</span>
                     </div>
                   ))}
@@ -449,21 +468,47 @@ export default function StaffDetail() {
                       <TableRow>
                         <TableHead>Period</TableHead>
                         <TableHead>Facility</TableHead>
-                        <TableHead>Basis</TableHead>
-                        <TableHead className="text-right">Gross</TableHead>
+                        <TableHead>Method</TableHead>
+                        <TableHead>Type</TableHead>
+                        <TableHead className="text-right">Amount</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {payoutHistory.rows.map(r => (
                         <TableRow key={r.id}>
                           <TableCell className="text-sm whitespace-nowrap">
-                            {r.periodStart || r.periodEnd
-                              ? `${formatDateOnly(r.periodStart)} – ${formatDateOnly(r.periodEnd)}`
-                              : "—"}
+                            {r.periodStart || r.periodEnd ? (
+                              `${formatDateOnly(r.periodStart)} – ${formatDateOnly(r.periodEnd)}`
+                            ) : (
+                              /* Check-register rows carry no earnings period —
+                                 show the pay date rather than an empty cell. */
+                              <span className="text-muted-foreground">
+                                Paid {r.payDate ? formatDateOnly(r.payDate) : "—"}
+                              </span>
+                            )}
                           </TableCell>
                           <TableCell className="text-sm">{r.facilityName}</TableCell>
-                          <TableCell className="text-sm text-muted-foreground capitalize">{payBasisLabel(r.payBasis)}</TableCell>
-                          <TableCell className="text-sm text-right tabular-nums">{fmtUSD(r.gross)}</TableCell>
+                          <TableCell className="text-sm">
+                            {r.source === "disbursement_backfill" ? (
+                              <TooltipProvider>
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <span className="text-muted-foreground cursor-help">—</span>
+                                  </TooltipTrigger>
+                                  <TooltipContent>{PAYOUT_BACKFILL_NOTE}</TooltipContent>
+                                </Tooltip>
+                              </TooltipProvider>
+                            ) : (
+                              <span className="whitespace-nowrap">
+                                {methodLabel(r.method)}
+                                {r.reference && (
+                                  <span className="text-muted-foreground"> · {r.reference}</span>
+                                )}
+                              </span>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-sm text-muted-foreground capitalize">{paymentTypeLabel(r.paymentType)}</TableCell>
+                          <TableCell className="text-sm text-right tabular-nums">{fmtUSD(r.amount)}</TableCell>
                         </TableRow>
                       ))}
                     </TableBody>
