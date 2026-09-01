@@ -9,12 +9,19 @@ import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { NOTE_TYPE_CONFIG } from "./noteTypeConfig";
 import { followUpAssigneeLabel, roleOptionLabel } from "@/lib/followUpAssignment";
+import { displayRoleFor } from "@/lib/permissions";
 
-function userLabel(userMap, id, fallbackRole) {
+// `roleLabelFor(userId, role)` yields the DISPLAY-ONLY role label for a byline:
+// that user's per-user override when they have one, otherwise the normal role
+// label. It must never emit the raw snake_case role string.
+function userLabel(userMap, id, fallbackRole, roleLabelFor) {
   if (!id) return "Unknown";
   const u = userMap?.[id];
   if (u) return u.full_name || u.email || id;
-  return fallbackRole ? `(${fallbackRole})` : "Unknown";
+  // Author not resolvable to a user_profile row — fall back to the role LABEL,
+  // never the raw `author_role` value.
+  const label = roleLabelFor ? roleLabelFor(id, fallbackRole) : displayRoleFor(fallbackRole);
+  return label ? `(${label})` : "Unknown";
 }
 
 function fmtDate(d) {
@@ -33,10 +40,15 @@ function fmtDate(d) {
 export default function NoteCard({
   note, followUp, userMap, canDelete, canEdit, isEditing, savingEdit,
   onOpenFollowUp, onDelete, onStartEdit, onCancelEdit, onSaveEdit,
-  onAddFollowUp, addingFollowUp, highlighted, scrollRef,
+  onAddFollowUp, addingFollowUp, highlighted, scrollRef, roleLabelFor,
 }) {
   const cfg = NOTE_TYPE_CONFIG[note.note_type] || NOTE_TYPE_CONFIG.care;
   const Icon = cfg.icon;
+  // The byline's role text. `author_role` is a snapshot of the role at write
+  // time and is stored snake_case; it is NEVER rendered raw.
+  const authorRoleLabel = roleLabelFor
+    ? roleLabelFor(note.author_user_id, note.author_role)
+    : displayRoleFor(note.author_role);
   const snoozeEvents = (followUp?.snooze_history || []);
   const snoozeCount = followUp?.snooze_count || 0;
 
@@ -80,8 +92,8 @@ export default function NoteCard({
               </span>
             )}
             <span className="text-xs text-muted-foreground">
-              · {userLabel(userMap, note.author_user_id, note.author_role)}
-              {note.author_role ? ` · ${note.author_role}` : ""}
+              · {userLabel(userMap, note.author_user_id, note.author_role, roleLabelFor)}
+              {authorRoleLabel ? ` · ${authorRoleLabel}` : ""}
             </span>
             {((onAddFollowUp && !hasOpenFollowUp) || canEdit || canDelete) && !isEditing && (
               <div className="ml-auto flex items-center gap-1">
@@ -199,7 +211,7 @@ export default function NoteCard({
               {note.thread.map((t, i) => (
                 <div key={i} className="text-xs">
                   <span className="text-muted-foreground">
-                    {userLabel(userMap, t.author_user_id, t.author_role)} · {fmtDate(t.created_at)}
+                    {userLabel(userMap, t.author_user_id, t.author_role, roleLabelFor)} · {fmtDate(t.created_at)}
                     {t.kind === "completion" ? " · completed" : ""}
                   </span>
                   {t.body && <p className="text-foreground whitespace-pre-wrap mt-0.5">{t.body}</p>}

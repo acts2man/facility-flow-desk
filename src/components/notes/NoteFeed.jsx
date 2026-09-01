@@ -10,7 +10,7 @@ export default function NoteFeed({
   notes, followUpsByNote, userMap, visibleTypes, filterType, onFilterChange,
   canDeleteNote, onOpenFollowUp, onDeleteNote, focusNoteId,
   canEditNote, editingNoteId, savingEdit, onStartEditNote, onCancelEditNote, onSaveEditNote,
-  onAddFollowUp, addingFollowUp,
+  onAddFollowUp, addingFollowUp, roleLabelFor,
 }) {
   const focusRef = useRef(null);
 
@@ -70,6 +70,7 @@ export default function NoteFeed({
               note={note}
               followUp={followUpsByNote[note.id] || null}
               userMap={userMap}
+              roleLabelFor={roleLabelFor}
               canDelete={canDeleteNote(note)}
               canEdit={canEditNote(note)}
               isEditing={editingNoteId === note.id}

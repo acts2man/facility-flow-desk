@@ -8,6 +8,8 @@ import {
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { STAGE_MAP, REASON_LABELS, formatRelative } from "@/lib/assessmentPipeline";
+import { useRoleLabelOverrides } from "@/hooks/useRoleLabelOverrides";
+import { displayRoleFor } from "@/lib/permissions";
 
 // Human-readable reason: prefer the catalog label, fall back to the raw code,
 // and surface free-text "Other" detail when present.
@@ -102,6 +104,10 @@ export default function LeadTimeline({ leadId }) {
     enabled: !!leadId,
   });
 
+  // DISPLAY-ONLY per-user role label for the actor byline. One shared, cached
+  // lookup for the whole timeline — never one per event row.
+  const roleLabelOverrideFor = useRoleLabelOverrides({ enabled: !!leadId });
+
   return (
     <Card className="mt-4">
       <CardHeader className="pb-3">
@@ -117,7 +123,12 @@ export default function LeadTimeline({ leadId }) {
             {events.map((ev) => {
               const { Icon, tone, title, detail } = describe(ev);
               const when = ev.occurred_at || ev.created_date;
-              const actor = ev.actor_role || ev.actor_user_id;
+              // Activity byline. `actor_role` is a snake_case snapshot — render
+              // it through the display-only label (per-user override first,
+              // role label otherwise), never raw. With no role at all we still
+              // show the raw actor id, exactly as before.
+              const actorRoleLabel = displayRoleFor(ev.actor_role, roleLabelOverrideFor(ev.actor_user_id));
+              const actor = actorRoleLabel || ev.actor_user_id;
               return (
                 <li key={ev.id} className="flex gap-3">
                   <div className={`mt-0.5 shrink-0 ${tone}`}>
@@ -129,7 +140,7 @@ export default function LeadTimeline({ leadId }) {
                     <p className="text-xs text-muted-foreground mt-0.5">
                       {when ? format(new Date(when), "MMM d, yyyy h:mm a") : ""}
                       {when && actor ? " · " : ""}
-                      {actor ? <span className="capitalize">{String(actor).replace(/_/g, " ")}</span> : null}
+                      {actor ? <span>{actorRoleLabel || String(actor).replace(/_/g, " ")}</span> : null}
                       {when ? <span className="opacity-60"> · {formatRelative(when)}</span> : null}
                     </p>
                   </div>

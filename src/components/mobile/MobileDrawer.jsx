@@ -17,7 +17,7 @@ import {
   buildNavGroups,
   isItemActive,
 } from "@/lib/navConfig";
-import { roleDisplayName } from "@/lib/permissions";
+import { displayRoleFor } from "@/lib/permissions";
 import { useFacility } from "@/lib/FacilityContext";
 import {
   insertMyHomesGroup,
@@ -151,7 +151,9 @@ export default function MobileDrawer() {
             <p className="text-sm font-semibold text-foreground truncate">{fullName}</p>
             {functionalRole ? (
               <p className="text-xs text-muted-foreground truncate">
-                {roleDisplayName(functionalRole)}
+                {/* `functionalRole` is the EFFECTIVE role, so it is paired with
+                    the effective user's own display-only label override. */}
+                {displayRoleFor(functionalRole, authUser?.display_role_label)}
               </p>
             ) : null}
             {(allowedFacilityIds ?? []).length > 1 ? (

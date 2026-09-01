@@ -4,7 +4,8 @@ import { UserCog, Check, ChevronRight, Search, Loader2 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
-import { roleDisplayName } from "@/lib/permissions";
+import { displayRoleFor } from "@/lib/permissions";
+import { useRoleLabelOverrides } from "@/hooks/useRoleLabelOverrides";
 
 function Avatar({ user, size = 28 }) {
   const initial = (user?.first_name?.[0] || user?.email?.[0] || "?").toUpperCase();
@@ -61,6 +62,8 @@ export default function ViewAsPicker() {
     enabled: open && !!canViewAs,
     staleTime: 60_000,
   });
+
+  const roleLabelOverrideFor = useRoleLabelOverrides({ enabled: open && !!canViewAs });
 
   // Functional role is already attached server-side. Build a lookup so the
   // existing render code can keep using roleByEmail.
@@ -240,7 +243,13 @@ export default function ViewAsPicker() {
             candidates.map(u => {
               const isCurrent = isImpersonating && viewAsUser?.id === u.id;
               const role = roleByEmail.get(u.email);
-              const subtitle = [roleDisplayName(role), u.department].filter(Boolean).join(" · ");
+              // Per-user display-only label override. The candidate rows come
+              // from list_impersonation_candidates(), whose fixed jsonb shape
+              // has no display_role_label, so it is resolved from the shared
+              // cached lookup. Display only — startViewAs still keys off u.id
+              // and the impersonated session still resolves the canonical role.
+              const subtitle = [displayRoleFor(role, roleLabelOverrideFor(u.id)), u.department]
+                .filter(Boolean).join(" · ");
               return (
                 <button
                   key={u.id}

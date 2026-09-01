@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useCallback } from "react";
 import { format } from "date-fns";
 import { ChevronDown, ChevronRight, RotateCcw, Trash2 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
@@ -13,6 +13,8 @@ import {
 import { visibleNoteTypes, writableNoteTypes, canSoftDeleteNote, canEditNote, canRestoreNote } from "@/lib/notesAccess";
 import { useAssignableFunctionalRoles } from "@/hooks/useFollowUpAssignment";
 import { makeUserVisibility } from "@/lib/userVisibility";
+import { useRoleLabelOverrides } from "@/hooks/useRoleLabelOverrides";
+import { displayRoleFor } from "@/lib/permissions";
 import NoteComposer from "./NoteComposer";
 import NoteFeed from "./NoteFeed";
 import FollowUpCompletionModal from "./FollowUpCompletionModal";
@@ -125,6 +127,17 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
   const userMap = useMemo(
     () => Object.fromEntries(assignableUsers.map(u => [u.id, u])),
     [assignableUsers]
+  );
+
+  // DISPLAY-ONLY per-user role label for note bylines. The author's NAME is
+  // resolved from the note_assignable_users() RPC above, whose fixed jsonb
+  // shape does not carry display_role_label — so the override comes from one
+  // extra shared, cached lookup (never one per note). Falls back to the normal
+  // role label for any author without an override.
+  const roleLabelOverrideFor = useRoleLabelOverrides();
+  const roleLabelFor = useCallback(
+    (userId, role) => displayRoleFor(role, roleLabelOverrideFor(userId)),
+    [roleLabelOverrideFor],
   );
 
   const pinnedCount = useMemo(() => notes.filter(n => n.pinned).length, [notes]);
@@ -378,6 +391,7 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
           notes={notes}
           followUpsByNote={followUpsByNote}
           userMap={userMap}
+          roleLabelFor={roleLabelFor}
           visibleTypes={visibleTypes}
           filterType={filterType}
           onFilterChange={setFilterType}

@@ -30,7 +30,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import PageHeader from "@/components/PageHeader";
 import { useToast } from "@/components/ui/use-toast";
 import {
-  roleDisplayName, canEditTask, canCancelTask, canDeleteTask, canEscalateTask,
+  displayRoleFor, canEditTask, canCancelTask, canDeleteTask, canEscalateTask,
   canAccess, canManageCoverage, canActOnApproval,
 } from "@/lib/permissions";
 import { makeUserVisibility } from "@/lib/userVisibility";
@@ -353,9 +353,15 @@ export default function Tasks() {
     () => activeUsers.filter((u) => !u.exclude_from_task_assignment && vis.isAssignable(u)),
     [activeUsers, vis],
   );
+  // Task attribution shows a SPECIFIC user's role, so the per-user
+  // display-only label override applies. `activeUsers` are user_profile rows
+  // (the adapter selects *), so the override rides along on the existing read —
+  // no extra query. Display only; `vis.roleFor` still returns the canonical
+  // role and every gate keeps reading that.
   const roleFor = (u) => {
     const r = u ? vis.roleFor(u) : null;
-    return r ? roleDisplayName(r) : "No role";
+    if (!r) return "No role";
+    return displayRoleFor(r, u?.display_role_label) || "No role";
   };
   const nameFor = (id) => displayName(userMap[id]);
 

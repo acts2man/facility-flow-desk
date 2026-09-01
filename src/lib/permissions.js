@@ -1634,3 +1634,31 @@ export function roleDisplayName(role) {
   if (!role) return "";
   return ROLE_LABELS[role] || role.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
 }
+
+/**
+ * DISPLAY-ONLY per-user role label override.
+ *
+ * `user_profile.display_role_label` is a nullable text column. When it holds a
+ * non-blank value it is the label to render for THAT USER in place of their
+ * role label. When it is null/blank (the normal case) this falls straight back
+ * to `roleDisplayName(role)`.
+ *
+ * This is presentation only. It never affects permissions, gating, RLS, or any
+ * stored role value — the canonical functional role string is unchanged and is
+ * still what every access check reads. Never branch on the returned string.
+ *
+ * The override is DATA-DRIVEN: the code never knows which user is relabelled.
+ *
+ * Use this wherever a SPECIFIC USER's role is shown (sidebar badge, note /
+ * activity bylines, task attribution, per-user table cells). For a generic list
+ * of role OPTIONS (a role-assignment dropdown, a role filter, a permissions
+ * matrix) there is no user in context — keep using `roleDisplayName(role)`.
+ *
+ * @param {string|null|undefined} role           canonical functional role string
+ * @param {string|null|undefined} overrideLabel  user_profile.display_role_label
+ * @returns {string} the label to display ("" when there is nothing to show)
+ */
+export function displayRoleFor(role, overrideLabel) {
+  const override = typeof overrideLabel === "string" ? overrideLabel.trim() : "";
+  return override || roleDisplayName(role);
+}
