@@ -135,11 +135,11 @@ export function chooseResendLink(links, { staffId = null, nowMs = Date.now() } =
 // chooseResendLink above answers "can THIS caregiver re-use a token?" and is
 // therefore scoped to her staff_id and to valid_until. decideIssue() inside
 // issue-timesheet-links answers a different question with a different scope: it
-// reads EVERY row on the shift, ignores staff_id and ignores valid_until, and
-// counts status issued / used / expired as "this shift already has a link"
-// (isLiveLink in supabase/functions/_shared/timesheetLinkGuards.ts).
+// reads EVERY row on the shift and ignores staff_id, counting status
+// issued / used / expired as "this shift already has a link" (isLiveLink in
+// supabase/functions/_shared/timesheetLinkGuards.ts).
 //
-// Those two scopes disagree in exactly two shapes, and in both of them the
+// Those two scopes disagreed in exactly two shapes, and in both of them the
 // office pressed Resend, nothing was sent, and the toast read "A time log link
 // was already issued for this shift" — about a link the caregiver does not have:
 //
@@ -151,16 +151,30 @@ export function chooseResendLink(links, { staffId = null, nowMs = Date.now() } =
 //     shift had gone to Winna Toka on 08/17. 13 shifts sit in this state.)
 //   • DEAD OWN LINK. Her own row is still status 'issued' but valid_until has
 //     passed — nothing flips the status when a link lapses, so it stays 'issued'
-//     forever and keeps blocking the replacement it should be prompting.
+//     forever and used to keep blocking the replacement it should be prompting.
+//
+// ⚠️ THE SECOND SHAPE IS NOW FIXED AT SOURCE. isLiveLink no longer ignores
+// valid_until: a row that has lapsed is dead whatever its status reads, so the
+// dispatcher mints for it on its own and the hourly cron does too (114 rows were
+// stuck like this on 2026-09-02). That fix ships in the edge function, so it is
+// only live once issue-timesheet-links is REDEPLOYED — and this module is a
+// browser bundle that cannot tell whether that has happened. The retire step
+// below therefore stays exactly as it is: against the fixed dispatcher it is a
+// harmless no-op that tidies a dead row away before the mint, and against a
+// not-yet-deployed one it is still the only thing that unblocks her.
+//
+// The FIRST shape is untouched by that fix and always will be — a foreign row
+// that is genuinely still valid is live, correctly, and only retiring it lets
+// the caregiver now on the shift be minted a link of her own.
 //
 // Both were being cleared by hand, with SQL, which is what revokes a working
 // link: run against the wrong row it takes away the token the caregiver is
 // actually holding. Retiring these rows in code is the same operation aimed
-// precisely — and it is the ONLY lever available, because unblocking the
-// dispatcher without touching the dispatcher means changing what it reads.
+// precisely.
 //
 // A 'used' row is never retired. It is a submission that happened, and a shift
-// with one does not need a new link; it needs a person to look at it.
+// with one does not need a new link; it needs a person to look at it. (isLiveLink
+// agrees: 'used' is the one status expiry does not kill.)
 export const DISPATCHER_TREATS_AS_LIVE = ['issued', 'used', 'expired'];
 
 export function classifyMintBlockers(links, { staffId = null, nowMs = Date.now() } = {}) {

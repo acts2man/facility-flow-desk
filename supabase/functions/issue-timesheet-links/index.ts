@@ -460,15 +460,19 @@ Deno.serve(async (req) => {
     const live = new Set<string>();
     for (let i = 0; i < candidates.length; i += CATCH_UP_LINK_CHUNK) {
       const ids = candidates.slice(i, i + CATCH_UP_LINK_CHUNK).map((s: any) => s.id);
+      // valid_until is selected because isLiveLink reads it: a row that lapsed is
+      // dead however its status reads, and pruning its shift away would leave the
+      // caregiver with no working link and no replacement. Dropping this column
+      // from the select does not fail loudly — it silently restores the old bug.
       const { data: rows, error: pErr } = await supabase.from("timesheet_link")
-        .select("schedule_assignment_id, status, sent_at").in("schedule_assignment_id", ids);
+        .select("schedule_assignment_id, status, sent_at, valid_until").in("schedule_assignment_id", ids);
       // A failed lookup must NEVER be read as "no links exist" — that misreading is
       // what minted 122 duplicate rows in August. If the prune cannot answer, fall
       // back to the OLD floor for this run: keep only candidates starting at or
       // after `now`, which is the exact set the previous code swept, and say so.
       if (pErr) { catchUpPruneFailed = pErr.message; break; }
       for (const r of rows ?? []) {
-        if (isLiveLink(r as any)) live.add((r as any).schedule_assignment_id);
+        if (isLiveLink(r as any, now.getTime())) live.add((r as any).schedule_assignment_id);
       }
     }
 
@@ -591,18 +595,21 @@ Deno.serve(async (req) => {
       // link_exists / already_submitted are deliberately NOT applied — both are
       // true by definition after a rejection.
     } else {
-      // Read EVERY link row for this shift — not a filtered subset. The old
-      // check asked only for status IN ('issued','used') and used maybeSingle(),
-      // so a shift already carrying sixteen revoked rows answered "no link here"
-      // sixteen times in a row. One query now feeds all three guards; see
-      // decideIssue in ../_shared/timesheetLinkGuards.ts for what each decides.
+      // Read EVERY link row for this shift — not a filtered subset — and read
+      // valid_until with it. The old check asked only for status IN
+      // ('issued','used') and used maybeSingle(), so a shift already carrying
+      // sixteen revoked rows answered "no link here" sixteen times in a row; and
+      // because it never looked at valid_until, a shift whose ONLY row had lapsed
+      // answered "link here" forever and got no replacement (114 rows on
+      // 2026-09-02). One query now feeds all three guards; see decideIssue in
+      // ../_shared/timesheetLinkGuards.ts for what each decides.
       const { data: priorLinks, error: priorErr } = await supabase.from("timesheet_link")
-        .select("id, status, sent_at").eq("schedule_assignment_id", s.id);
+        .select("id, status, sent_at, valid_until").eq("schedule_assignment_id", s.id);
       // A failed lookup must never be read as "no links exist" — that is the
       // exact misreading that produced the run-away. Skip and say so.
       if (priorErr) { skip("link_lookup_failed", { detail: priorErr.message }); continue; }
 
-      const decision = decideIssue(priorLinks, { automatic: isAutomatic });
+      const decision = decideIssue(priorLinks, { automatic: isAutomatic, nowMs: now.getTime() });
       if (!decision.ok) {
         if (decision.reason === "link_ceiling_reached") ceilingHits++;
         skip(decision.reason, decision.extra);

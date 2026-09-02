@@ -24,17 +24,61 @@ export type LinkRow = {
   id?: string;
   status?: string | null;
   sent_at?: string | null;
+  valid_until?: string | null;
 };
 
-// A row that was successfully minted and has not been explicitly taken away.
-// 'expired' counts as live: it WAS live once, and the remedy for an expired
-// link is a deliberate re-issue, never a silent hourly re-mint.
+// A timesheet_link timestamptz as an instant. PostgREST returns an offset
+// ("2026-08-31T07:00:00+00:00"), but a bare timestamp is read as UTC rather than
+// as the runtime's local zone — the same normalisation lib/schedulingIssues.js
+// uses. NaN when there is nothing to read.
+const instantOf = (ts: string | null | undefined): number => {
+  if (!ts) return NaN;
+  const s = String(ts);
+  return new Date(/[Zz]$|[+-]\d\d:?\d\d$/.test(s) ? s : `${s}Z`).getTime();
+};
+
+// Has this row's valid_until gone by? UNKNOWN IS NOT LAPSED: a row whose
+// valid_until is absent or unparseable answers false, so expiry can only ever
+// KILL a link we can see has died, never resurrect the need for one on a row we
+// failed to read. valid_until is NOT NULL in the table, so absent means the
+// caller did not select the column — a bug that must not become a re-mint.
+export const hasLapsed = (l: LinkRow, nowMs: number = Date.now()): boolean => {
+  const t = instantOf(l?.valid_until);
+  return !Number.isNaN(t) && t <= nowMs;
+};
+
+// A row that was successfully minted, has not been explicitly taken away, and
+// CAN STILL BE USED.
 //
-// Note what is NOT tested here: sent_at. A row sitting at 'issued' with a NULL
-// sent_at is a link this job created and is on the hook for; treating it as
-// absent is precisely how the run-away began.
-export const isLiveLink = (l: LinkRow): boolean =>
-  l?.status === "issued" || l?.status === "used" || l?.status === "expired";
+// ── WHY valid_until IS TESTED HERE ──────────────────────────────────────────
+// Nothing in the system flips a link's status when its date passes, so a lapsed
+// row sits at 'issued' forever. This predicate used to read status alone, so
+// that dead row answered "this shift already has a link" and the hourly issuer
+// refused to mint the replacement — and so did the office's Resend button, which
+// runs through the same guard. Measured on production 2026-09-02: 114 of the 218
+// rows at status 'issued' had a valid_until in the past. timesheet-portal rejects
+// every one of them (`now > valid_until`), so those caregivers held a link that
+// could not open and could not be replaced. No error, no alert.
+//
+// 'used' IS THE ONE STATUS EXPIRY DOES NOT KILL, deliberately. It is not a link
+// waiting to be used; it is a submission that already happened, and a shift with
+// one needs no replacement ever. 999 'used' rows are past their valid_until
+// today; making expiry outrank that status would offer every one of them back to
+// the issuer as "no link here" — the run-away shape this file exists to prevent,
+// and it would also un-prune them from the catch-up sweep's bulk filter.
+//
+// 'expired' stays in the live set for a row whose date has NOT actually passed:
+// the status is a label, valid_until is the fact, and a mislabelled but still-
+// valid link is a re-send, not a re-mint. (No row carries this status today.)
+//
+// Note what is still NOT tested here: sent_at. A row sitting at 'issued' with a
+// NULL sent_at is a link this job created and is on the hook for; treating it as
+// absent is precisely how the August run-away began.
+export const isLiveLink = (l: LinkRow, nowMs: number = Date.now()): boolean => {
+  if (l?.status === "used") return true;
+  const statusIsLive = l?.status === "issued" || l?.status === "expired";
+  return statusIsLive && !hasLapsed(l, nowMs);
+};
 
 // The signature of a FAILED SEND, in the shape production already stores it:
 // status 'revoked' with sent_at still NULL — 122 such rows exist. There is
@@ -69,16 +113,25 @@ export type IssueDecision =
 // call that actually delivered them. A human naming a single shift is the
 // recovery mechanism, so it is never fenced off by guards that exist to stop an
 // unattended loop.
+//
+// `nowMs` is the clock the live/lapsed split is measured against. It defaults to
+// Date.now() so the pure tests stay pure, but every caller inside the issuer
+// passes the run's own `now` — the same instant that stamps valid_from and every
+// row in timesheet_link_run — so one sweep cannot classify two shifts against two
+// different clocks. It is an INSTANT comparison against a timestamptz; there is
+// no calendar date here and therefore no timezone to get wrong (contrast
+// todayPT/ptMidnightUtcIso below, which do handle Pacific calendar dates).
 export function decideIssue(
   rows: LinkRow[] | null | undefined,
-  opts: { automatic: boolean },
+  opts: { automatic: boolean; nowMs?: number },
 ): IssueDecision {
   const all = (rows ?? []).filter(Boolean) as LinkRow[];
+  const nowMs = opts.nowMs ?? Date.now();
 
   // 1. A live row means this shift already has its link. Applies to EVERY path,
   //    unattended or human — this is the original guard, now honest about
-  //    sent_at and about 'expired'.
-  const live = all.find(isLiveLink);
+  //    sent_at, about 'expired', and about valid_until.
+  const live = all.find((l) => isLiveLink(l, nowMs));
   if (live) {
     return {
       ok: false,
@@ -86,6 +139,11 @@ export function decideIssue(
       extra: { link_status: live.status, sent: !!live.sent_at },
     };
   }
+
+  // 1b. Every row this shift holds is dead — including, now, rows that merely
+  //     LAPSED rather than being revoked. Nothing below distinguishes those from
+  //     "no rows at all", which is correct: the caregiver has no working link
+  //     either way, and a replacement is the only thing that helps her.
 
   // 2. The hard ceiling, checked before the failed-send guard so a shift that
   //    is already deep in a loop reports the loop rather than its last symptom.
