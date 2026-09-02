@@ -14,6 +14,7 @@ import { TableCell, TableRow } from "@/components/ui/table";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { safeFormat, formatCurrency } from "@/lib/financeUtils";
 import InlineCollectionsPanel from "./InlineCollectionsPanel";
+import { ptpStatusBadgeClass, ptpStatusLabel } from "@/lib/ptpStatus";
 
 const BUCKET_BADGE = {
   current:  "bg-emerald-50 text-emerald-700 border-emerald-200",
@@ -36,12 +37,6 @@ const STATUS_COLORS = {
 const PAYER_TYPE_LABELS = {
   medi_cal: "Medi-Cal", private_pay: "Private Pay", family: "Family",
   agency: "Agency", insurance: "Insurance", other: "Other",
-};
-
-const PTP_COLORS = {
-  pending: "bg-amber-50 text-amber-700 border-amber-200",
-  kept:    "bg-emerald-50 text-emerald-700 border-emerald-200",
-  broken:  "bg-red-50 text-red-700 border-red-200",
 };
 
 export default function InvoiceTableRow({ inv, resident, facility, payerAlias, collectionCase, ptp, bucket, selected, onSelect }) {
@@ -125,8 +120,8 @@ export default function InvoiceTableRow({ inv, resident, facility, payerAlias, c
         {/* PTP Status */}
         <TableCell className="text-xs">
           {ptp ? (
-            <Badge variant="outline" className={`text-xs ${PTP_COLORS[ptp.status] || ""}`}>
-              {ptp.status}
+            <Badge variant="outline" className={`text-xs ${ptpStatusBadgeClass(ptp.status)}`}>
+              {ptpStatusLabel(ptp.status)}
             </Badge>
           ) : "—"}
         </TableCell>

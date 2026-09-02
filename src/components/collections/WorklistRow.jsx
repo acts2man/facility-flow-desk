@@ -3,7 +3,7 @@ import { format, parseISO } from "date-fns";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { ChevronDown, ChevronRight, Check, Undo2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Check, Undo2, HandCoins } from "lucide-react";
 import { agingBucketBadgeClass, agingBucketLabel } from "@/lib/collectionsAging";
 import WorklistRowDetail from "./WorklistRowDetail";
 
@@ -29,6 +29,14 @@ import WorklistRowDetail from "./WorklistRowDetail";
  * AGING BADGES ARE CONDITIONAL. `item.agesByDueDate` comes from the track's
  * `collections_cadence.age_by_due_date` — false for MasterCare, where a
  * 0-30/31-60/61-90 bucket is a category error. Read the flag, never the track.
+ *
+ * THE SECTION SETS THE ROW'S WEIGHT
+ * A `broken_promise` row carries a red edge and prints the promise itself —
+ * what was committed, by when, how long ago that was, and what (if anything)
+ * has landed against it since. That is the one fact the collector needs before
+ * dialling, and `reason_detail` is a sentence, not a figure they can read at a
+ * glance. A `due_now` row carries an amber edge instead: past the due date but
+ * inside the grace period, so it must not shout like an overdue one.
  */
 function fmtDate(v) {
   if (!v) return null;
@@ -42,11 +50,60 @@ const PRIORITY_BADGE = {
   critical: "bg-red-100 text-red-700 font-bold",
 };
 
-/** Past-due rows read red; pre-due (negative offset) rows read amber. */
+/**
+ * Past-due rows read red; pre-due and in-grace rows read amber.
+ *
+ * The ladder, loudest first: a broken promise is the strongest red on the page,
+ * overdue is the ordinary red, `due_now` is a firm amber (past the date, still
+ * in grace) and `due_soon` the softest (not due yet).
+ */
 function reasonBadgeClass(item) {
-  if (item.section === "due_soon") return "bg-amber-50 text-amber-800 border-amber-200";
+  if (item.section === "broken_promise") return "bg-red-100 text-red-900 border-red-300 font-semibold";
   if (item.section === "overdue") return "bg-red-50 text-red-700 border-red-200";
+  if (item.section === "due_now") return "bg-amber-100 text-amber-900 border-amber-300";
+  if (item.section === "due_soon") return "bg-amber-50 text-amber-800 border-amber-200";
   return "bg-slate-50 text-slate-700 border-slate-200";
+}
+
+/** The row's left edge — the section's weight, carried down onto the row. */
+function rowAccentClass(item) {
+  if (item.section === "broken_promise") return "border-l-4 border-l-red-500 bg-red-50/40";
+  if (item.section === "due_now") return "border-l-4 border-l-amber-400";
+  return "";
+}
+
+const money2 = (n) =>
+  `$${(Number(n) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/**
+ * The promise, on the collapsed row.
+ *
+ * Rendered only where there is an actual PromiseToPay record behind the row, so
+ * the figures are the ones somebody committed to and not a client-side reading
+ * of the sweep's sentence. Where the record is missing the row still explains
+ * itself through `reason_detail`, which is always printed.
+ */
+function BrokenPromiseLine({ item }) {
+  if (item.section !== "broken_promise" || !item.brokenPromise) return null;
+  const late = item.promiseDaysLate;
+  return (
+    <p className="flex items-center gap-1.5 flex-wrap text-xs text-red-800 mt-1">
+      <HandCoins className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+      <span className="font-semibold">Promised {money2(item.promisedAmount)}</span>
+      {item.promisedDate && <span>by {fmtDate(item.promisedDate)}</span>}
+      {Number.isFinite(late) && late > 0 && (
+        <span className="text-red-700">
+          · {late} day{late === 1 ? "" : "s"} ago
+        </span>
+      )}
+      <span className="text-red-700">
+        ·{" "}
+        {item.promiseReceived > 0
+          ? `${money2(item.promiseReceived)} received since`
+          : "nothing received"}
+      </span>
+    </p>
+  );
 }
 
 export default function WorklistRow({
@@ -64,9 +121,9 @@ export default function WorklistRow({
 
   return (
     <div
-      className={`border-b last:border-b-0 ${selected ? "bg-primary/5" : ""} ${
-        done ? "opacity-60" : ""
-      }`}
+      className={`border-b last:border-b-0 ${rowAccentClass(item)} ${
+        selected ? "bg-primary/5" : ""
+      } ${done ? "opacity-60" : ""}`}
     >
       <div className="flex items-start gap-3 px-3 py-2.5">
         <div className="pt-0.5 shrink-0">
@@ -117,6 +174,9 @@ export default function WorklistRow({
             </span>
           </div>
 
+          {/* What was promised, and when — the headline on a broken-promise row. */}
+          <BrokenPromiseLine item={item} />
+
           <div className="flex items-center gap-1.5 flex-wrap mt-1">
             {/* Why this row is here today — the sweep's own words. */}
             {item.reasonDetail && (
@@ -149,7 +209,10 @@ export default function WorklistRow({
                 {item.priority}
               </Badge>
             )}
-            {item.brokenPTP && (
+            {/* A broken promise on a row that is NOT in the broken-promise
+                section — an overdue case that also has one on file. On a
+                broken_promise row the line above already says it, in figures. */}
+            {item.brokenPTP && item.section !== "broken_promise" && (
               <Badge className="text-[10px] border-0 bg-red-100 text-red-700">Broken PTP</Badge>
             )}
             {!item.caseId && (

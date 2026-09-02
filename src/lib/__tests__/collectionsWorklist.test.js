@@ -9,6 +9,7 @@ import {
   sumAmount,
   rowIdsForCases,
   SECTION_ORDER,
+  SECTION_META,
 } from "@/lib/collectionsWorklist";
 import { indexCadenceByTrack } from "@/lib/collectionsCadence";
 
@@ -49,7 +50,16 @@ const CTX = {
   residentById: RESIDENTS,
   aliasById: { "pa-pp": { id: "pa-pp", canonical: "private_pay" } },
   cadenceByTrack: CADENCE,
-  ptpsByCase: { "case-1": [{ status: "broken" }, { status: "pending", amount: 500, promise_date: "2026-09-10" }] },
+  ptpsByCase: {
+    "case-1": [
+      { id: "ptp-old", status: "broken", amount: 900, promise_date: "2026-07-20", amount_received: 0 },
+      { id: "ptp-broken", status: "broken", amount: 2400, promise_date: "2026-08-14", amount_received: 400 },
+      { id: "ptp-live", status: "pending", amount: 500, promise_date: "2026-09-10" },
+    ],
+    // A remittance line wearing the promise table's clothes. Nobody committed
+    // to anything, so it must never be read as a promise made or broken.
+    "case-2": [{ id: "ptp-remit", status: "recorded", amount: 1500, promise_date: "2026-08-30" }],
+  },
   today: TODAY,
 };
 
@@ -157,6 +167,37 @@ describe("buildWorklistItem", () => {
     expect(item.activePTP?.amount).toBe(500);
   });
 
+  it("carries the broken promise itself, so the row can print what was owed", () => {
+    // The MOST RECENT broken promise — a case that has broken two is chased on
+    // the one it broke last, not the one it broke first.
+    const item = buildWorklistItem(
+      row({ collection_case_id: "case-1", section: "broken_promise" }),
+      CTX
+    );
+    expect(item.brokenPromise.id).toBe("ptp-broken");
+    expect(item.promisedAmount).toBe(2400);
+    expect(item.promisedDate).toBe("2026-08-14");
+    expect(item.promiseReceived).toBe(400);
+    // 2026-08-14 → 2026-09-02.
+    expect(item.promiseDaysLate).toBe(19);
+  });
+
+  it("never treats a `recorded` remittance row as a promise", () => {
+    const item = buildWorklistItem(row({ collection_case_id: "case-2" }), CTX);
+    expect(item.brokenPTP).toBe(false);
+    expect(item.brokenPromise).toBeNull();
+    expect(item.activePTP).toBeNull();
+    expect(item.promisedAmount).toBeNull();
+  });
+
+  it("leaves the promise fields null on a case with nothing broken", () => {
+    const item = buildWorklistItem(row({ invoice_id: "inv-1" }), CTX);
+    expect(item.brokenPromise).toBeNull();
+    expect(item.promisedDate).toBeNull();
+    expect(item.promiseDaysLate).toBeNull();
+    expect(item.promiseReceived).toBe(0);
+  });
+
   it("reads completion straight off the row", () => {
     const done = buildWorklistItem(
       row({ status: "done", completed_at: "2026-09-02T18:00:00Z", completed_by: "user-1" }),
@@ -171,7 +212,11 @@ describe("buildWorklistItem", () => {
 describe("groupBySection", () => {
   const items = buildWorklistItems(
     [
+      row({ id: "r0", collection_case_id: "case-1", section: "broken_promise", reason: "repeat",
+            reason_detail: "Promised $2,400.00 by Aug 14 - not received" }),
       row({ id: "r1", collection_case_id: "case-1", section: "overdue" }),
+      row({ id: "r7", invoice_id: "inv-1", section: "due_now", days_offset: 3,
+            reason_detail: "3 days past due - grace ends Sep 09" }),
       row({ id: "r2", invoice_id: "inv-1", section: "due_soon", reason: "pre_due_manual", days_offset: -3 }),
       row({ id: "r3", collection_case_id: "case-2", section: "mastercare", track: "mastercare" }),
       row({ id: "r4", section: "remittance", reason: "remittance_unmatched", track: "mastercare" }),
@@ -183,11 +228,31 @@ describe("groupBySection", () => {
 
   it("buckets by the database's `section`, in the database's order", () => {
     const grouped = groupBySection(items);
-    expect(SECTION_ORDER).toEqual(["overdue", "due_soon", "mastercare", "remittance"]);
+    // Broken promise outranks overdue; due_now sits between overdue and
+    // due_soon. This order IS the page's order — the flat list renders
+    // SECTION_ORDER top to bottom.
+    expect(SECTION_ORDER).toEqual([
+      "broken_promise",
+      "overdue",
+      "due_now",
+      "due_soon",
+      "mastercare",
+      "remittance",
+    ]);
+    expect(grouped.broken_promise.map((i) => i.id)).toEqual(["r0"]);
     expect(grouped.overdue.map((i) => i.id)).toEqual(["r1"]);
+    expect(grouped.due_now.map((i) => i.id)).toEqual(["r7"]);
     expect(grouped.due_soon.map((i) => i.id)).toEqual(["r2"]);
     expect(grouped.mastercare.map((i) => i.id)).toEqual(["r3"]);
     expect(grouped.remittance.map((i) => i.id)).toEqual(["r4"]);
+  });
+
+  it("prints the new sections' reason_detail verbatim, like every other row", () => {
+    const grouped = groupBySection(items);
+    expect(grouped.broken_promise[0].reasonDetail).toBe(
+      "Promised $2,400.00 by Aug 14 - not received"
+    );
+    expect(grouped.due_now[0].reasonDetail).toBe("3 days past due - grace ends Sep 09");
   });
 
   it("keeps only OPEN rows — a done row is not still on the list", () => {
@@ -196,6 +261,33 @@ describe("groupBySection", () => {
 
   it("keeps an unrecognised section rather than dropping the work", () => {
     expect(groupBySection(items).other.map((i) => i.id)).toEqual(["r6"]);
+  });
+});
+
+describe("SECTION_META", () => {
+  it("describes every section the sweep can write", () => {
+    for (const key of SECTION_ORDER) {
+      expect(SECTION_META[key]?.title, key).toBeTruthy();
+      expect(SECTION_META[key]?.description, key).toBeTruthy();
+    }
+  });
+
+  it("gives the two new sections their one-line explanations", () => {
+    expect(SECTION_META.broken_promise.description).toBe("Committed to pay and did not");
+    expect(SECTION_META.due_now.description).toBe(
+      "Past the due date, still inside the grace period"
+    );
+  });
+
+  it("weights broken_promise hardest and due_now softer than overdue", () => {
+    // due_now people are past the date but inside the grace period — no late fee
+    // has landed, so the section must not wear the danger colour overdue does.
+    expect(SECTION_META.broken_promise.emphasis).toBe("strong");
+    expect(SECTION_META.broken_promise.tone).toBe("danger");
+    expect(SECTION_META.due_now.emphasis).toBe("soft");
+    expect(SECTION_META.due_now.tone).toBe("warning");
+    expect(SECTION_META.overdue.tone).toBe("danger");
+    expect(SECTION_META.overdue.emphasis).toBeUndefined();
   });
 });
 

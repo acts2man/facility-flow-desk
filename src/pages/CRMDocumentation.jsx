@@ -465,8 +465,14 @@ Entities
 - CollectionCase — per-resident collection tracking: status, balance_due, next_follow_up_date, attempt_count
 - CollectionEffort — individual contact attempts: date, method, outcome, amount_collected
 - PromiseToPay (PTP) — a commitment to pay by a certain date with a certain amount
-  Note: computePTPStatus() derives actual status (pending/kept/broken) from payment records.
-        It does NOT trust the stored ptp.status field blindly.
+  status is one of: pending, kept, kept_late, partial, broken, recorded.
+  'recorded' is NOT a promise — it is a remittance record, shown as "Payment
+  recorded" and styled neutrally everywhere in the UI (see src/lib/ptpStatus.js).
+  Note: computePTPStatus() derives the displayed status from payment records and
+        does NOT trust a stored 'kept' blindly. It returns 'recorded' verbatim
+        (nothing was promised, so nothing can be kept or broken) and honors a
+        stored 'kept_late' or 'partial', which describe money the payment test
+        cannot see: arriving after the date, or short of the amount.
 - BillingAuditLog — audit trail for all billing operations
 
 Collections Workflow

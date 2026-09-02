@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Mail, Phone, User, ExternalLink, FileText, CalendarClock, DollarSign } from "lucide-react";
 import { useCollectionCaseInvoices } from "@/hooks/useCollectionCaseInvoices";
+import { ptpStatusBadgeClass, ptpStatusLabel } from "@/lib/ptpStatus";
 
 /**
  * WorklistRowDetail — everything needed to work a row, inline under it.
@@ -25,6 +26,11 @@ import { useCollectionCaseInvoices } from "@/hooks/useCollectionCaseInvoices";
  * hand-delivered invoice and may have no open collection case behind them (the
  * sweep left-joins). Those rows show the invoice and the resident's billing
  * contacts, and the case-only actions are withheld rather than throwing.
+ *
+ * PROMISE BADGES CARRY THEIR STATUS, FROM ONE PLACE. Labels and colours come
+ * from lib/ptpStatus so every screen says "Kept late" and "Payment recorded"
+ * the same way — and so a `recorded` row (a remittance line, never a promise
+ * anyone made) can never be painted as one.
  */
 function fmtDate(v) {
   if (!v) return null;
@@ -219,14 +225,29 @@ export default function WorklistRowDetail({ item, onAction }) {
             </p>
           )}
           {item.activePTP && (
-            <Badge variant="outline" className="text-[10px] bg-blue-50 text-blue-700 border-blue-200 gap-1">
+            <Badge
+              variant="outline"
+              className={`text-[10px] gap-1 ${ptpStatusBadgeClass(item.activePTP.status)}`}
+            >
               <DollarSign className="w-3 h-3" />
-              Promised ${(Number(item.activePTP.amount) || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}
+              {ptpStatusLabel(item.activePTP.status)} · $
+              {(Number(item.activePTP.amount) || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}
               {item.activePTP.promise_date ? ` by ${fmtDate(item.activePTP.promise_date)}` : ""}
             </Badge>
           )}
-          {item.brokenPTP && (
-            <Badge className="text-[10px] border-0 bg-red-100 text-red-700">Broken promise on file</Badge>
+          {item.brokenPromise && (
+            <Badge
+              variant="outline"
+              className={`text-[10px] gap-1 ${ptpStatusBadgeClass("broken")}`}
+            >
+              <DollarSign className="w-3 h-3" />
+              {ptpStatusLabel("broken")} · $
+              {(item.promisedAmount || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}
+              {item.promisedDate ? ` due ${fmtDate(item.promisedDate)}` : ""}
+              {item.promiseReceived > 0
+                ? ` · $${item.promiseReceived.toLocaleString("en-US", { minimumFractionDigits: 2 })} received`
+                : ""}
+            </Badge>
           )}
         </div>
       </div>

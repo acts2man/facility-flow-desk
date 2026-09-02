@@ -13,6 +13,7 @@ import {
   getPaymentStatus, computePTPStatus, getLastActivity,
   PAYMENT_STATUS_COLORS, PAYMENT_STATUS_LABELS,
 } from "@/lib/reportLogic";
+import { ptpStatusBadgeClass, ptpStatusLabel } from "@/lib/ptpStatus";
 import InvoiceDrawer from "@/components/finance/InvoiceDrawer";
 import { isCollectibleInvoice } from "@/lib/collectionsPredicate";
 import { calculateDueDate } from "@/lib/invoiceDueDate";
@@ -101,12 +102,6 @@ const PAYER_TYPE_LABELS = {
   agency: "Agency", insurance: "Insurance", other: "Other",
 };
 
-const PTP_STATUS_COLORS = {
-  pending: "bg-amber-50 text-amber-700 border-amber-200",
-  kept:    "bg-emerald-50 text-emerald-700 border-emerald-200",
-  broken:  "bg-red-50 text-red-700 border-red-200",
-};
-
 const STATUS_COLORS = {
   draft:       "bg-gray-50 text-gray-700 border-gray-200",
   open:        "bg-blue-50 text-blue-700 border-blue-200",
@@ -142,11 +137,19 @@ function PayerCell({ alias }) {
   );
 }
 
+/**
+ * A promise's status, in the column. Labels and colours come from lib/ptpStatus
+ * so all six values render — including `recorded`, which is a remittance line
+ * and reads "Payment recorded" in neutral grey rather than as a promise kept or
+ * broken.
+ */
 function PTPCell({ computedStatus, ptp }) {
   if (!ptp || !computedStatus) return <span className="text-muted-foreground text-xs">—</span>;
   return (
     <div className="flex flex-col gap-0.5">
-      <Badge variant="outline" className={`text-xs w-fit ${PTP_STATUS_COLORS[computedStatus] || ""}`}>{computedStatus}</Badge>
+      <Badge variant="outline" className={`text-xs w-fit ${ptpStatusBadgeClass(computedStatus)}`}>
+        {ptpStatusLabel(computedStatus)}
+      </Badge>
       <span className="text-xs text-muted-foreground">{safeFormat(ptp.promise_date)} · {formatCurrency(ptp.amount)}</span>
     </div>
   );

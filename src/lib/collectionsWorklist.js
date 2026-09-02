@@ -21,21 +21,62 @@
  *                    to go clear ("unmatched remittance lines").
  *
  * SECTIONS ARE THE DATABASE'S, IN ITS ORDER
- * overdue → due_soon → mastercare → remittance. The section column says which;
- * this module never re-buckets a row.
+ * broken_promise → overdue → due_now → due_soon → mastercare → remittance. The
+ * section column says which; this module never re-buckets a row.
+ *
+ *   broken_promise — someone committed to pay, the date passed, no money came.
+ *                    It outranks overdue: a broken word is worse news than an
+ *                    unanswered invoice, and the sweep resurfaces it every 7
+ *                    days rather than daily so it does not become wallpaper.
+ *   due_now        — past the due date but still inside the grace period, so no
+ *                    late fee has landed. Ranks under overdue and above
+ *                    due_soon, and reads as a nudge, not a collections call.
  */
 
 import { trackLabel, agesByDueDate, diffDaysISO } from "@/lib/collectionsCadence";
+import { isPromise } from "@/lib/ptpStatus";
 
 // ── Sections ────────────────────────────────────────────────────────────────
 
-export const SECTION_ORDER = ["overdue", "due_soon", "mastercare", "remittance"];
+export const SECTION_ORDER = [
+  "broken_promise",
+  "overdue",
+  "due_now",
+  "due_soon",
+  "mastercare",
+  "remittance",
+];
 
+/**
+ * How each section presents itself.
+ *
+ *   tone     — the count badge's colour.
+ *   emphasis — the section's weight on the page. "strong" is reserved for
+ *              broken_promise, which must out-shout everything else; "soft" is
+ *              due_now, which is deliberately quieter than overdue because
+ *              those people are not late yet. Everything else is default.
+ *   note     — one line of operator copy rendered inside the band. Only the two
+ *              sections whose meaning is not obvious from the title carry one.
+ */
 export const SECTION_META = {
+  broken_promise: {
+    title: "Broken promise",
+    description: "Committed to pay and did not",
+    tone: "danger",
+    emphasis: "strong",
+    note: "A promise was made, the date passed, and nothing arrived. Work these first — the sweep brings a broken promise back every 7 days, not daily.",
+  },
   overdue: {
     title: "Overdue",
     description: "past a cadence milestone",
     tone: "danger",
+  },
+  due_now: {
+    title: "Due now",
+    description: "Past the due date, still inside the grace period",
+    tone: "warning",
+    emphasis: "soft",
+    note: "No late fee yet. A reminder is the right touch here, not a collections call.",
   },
   due_soon: {
     title: "Due soon",
@@ -124,6 +165,22 @@ export function buildWorklistItem(row, ctx = {}) {
 
   const aliasId = collectionCase?.payer_alias_id || invoice?.payer_alias_id || null;
 
+  // The promise behind a `broken_promise` row. The section is the sweep's
+  // verdict; this is the RECORD it was reached from, so the collapsed row can
+  // show the amount and the date somebody actually committed to rather than
+  // only the sweep's sentence about them. Most recent promise date wins where a
+  // case has broken more than one. A `recorded` row can never qualify: it is a
+  // remittance line, not a promise anybody made, let alone broke.
+  const brokenPromise =
+    ptps
+      .filter((p) => p.status === "broken" && isPromise(p))
+      .slice()
+      .sort((a, b) => String(b.promise_date || "").localeCompare(String(a.promise_date || "")))[0] ||
+    null;
+  const promiseDate = brokenPromise?.promise_date
+    ? String(brokenPromise.promise_date).slice(0, 10)
+    : null;
+
   return {
     // Identity
     id: row.id,
@@ -185,7 +242,17 @@ export function buildWorklistItem(row, ctx = {}) {
       ? String(collectionCase.next_follow_up_date).slice(0, 10)
       : null,
     activePTP: ptps.find((p) => p.status === "pending") || null,
-    brokenPTP: ptps.some((p) => p.status === "broken"),
+    brokenPTP: !!brokenPromise,
+    // Promise detail, for the `broken_promise` section's collapsed row. Null on
+    // every row whose case has no broken promise on file, which is most of them.
+    brokenPromise,
+    promisedAmount: brokenPromise ? Number(brokenPromise.amount) || 0 : null,
+    promisedDate: promiseDate,
+    promiseReceived: brokenPromise ? Number(brokenPromise.amount_received) || 0 : 0,
+    // How long ago the promise came due. Negative would mean the future, which
+    // a broken promise never is, so the sweep's row and this agree or the row
+    // is mislabelled — either way it is the record's own date being shown.
+    promiseDaysLate: promiseDate && today ? diffDaysISO(today, promiseDate) : null,
   };
 }
 
@@ -224,12 +291,12 @@ export function compareWorklistItems(a, b) {
 }
 
 /**
- * Split OPEN items into the four rendered sections, in the database's order.
+ * Split OPEN items into the rendered sections, in the database's order.
  * A row carrying an unrecognised section is kept in an `other` bucket rather
  * than dropped — silently losing a unit of work is worse than an odd heading.
  */
 export function groupBySection(items = []) {
-  const out = { overdue: [], due_soon: [], mastercare: [], remittance: [], other: [] };
+  const out = { ...Object.fromEntries(SECTION_ORDER.map((k) => [k, []])), other: [] };
   for (const item of items) {
     if (item.status !== "open") continue;
     (out[item.section] || out.other).push(item);

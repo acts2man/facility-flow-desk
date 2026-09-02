@@ -14,6 +14,7 @@ import { TableCell, TableRow } from "@/components/ui/table";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { safeFormat, formatCurrency } from "@/lib/financeUtils";
 import InlineCollectionsPanel from "./InlineCollectionsPanel";
+import { ptpStatusBadgeClass, ptpStatusLabel } from "@/lib/ptpStatus";
 
 const CASE_STATUS_COLORS = {
   active:              "bg-blue-50 text-blue-700 border-blue-200",
@@ -21,12 +22,6 @@ const CASE_STATUS_COLORS = {
   final_demand:        "bg-orange-50 text-orange-700 border-orange-200",
   sent_to_collections: "bg-red-50 text-red-700 border-red-200",
   closed:              "bg-gray-100 text-gray-600 border-gray-200",
-};
-
-const PTP_COLORS = {
-  pending: "bg-amber-50 text-amber-700 border-amber-200",
-  kept:    "bg-emerald-50 text-emerald-700 border-emerald-200",
-  broken:  "bg-red-50 text-red-700 border-red-200",
 };
 
 const PAYER_TYPE_LABELS = {
@@ -92,7 +87,7 @@ export default function CollectionTableRow({ c, resident, facility, payerAlias, 
         <TableCell className="text-xs">
           {ptp ? (
             <div>
-              <Badge variant="outline" className={`text-xs ${PTP_COLORS[ptp.status] || ""}`}>{ptp.status}</Badge>
+              <Badge variant="outline" className={`text-xs ${ptpStatusBadgeClass(ptp.status)}`}>{ptpStatusLabel(ptp.status)}</Badge>
               <p className="text-xs text-muted-foreground mt-0.5">{safeFormat(ptp.promise_date)} · {formatCurrency(ptp.amount)}</p>
             </div>
           ) : "—"}

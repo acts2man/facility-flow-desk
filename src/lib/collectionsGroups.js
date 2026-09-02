@@ -133,6 +133,10 @@ export function buildRecipientGroups(rpcRows = [], items = [], ctx = {}) {
       totalAmount:
         Math.round(members.reduce((s, m) => s + (Number(m.amount) || 0), 0) * 100) / 100,
       neverContacted: members.filter((m) => m.caseId && !m.lastAttemptDate).length,
+      // Broken promises inside the group. In the default (grouped) view the
+      // section headings are not rendered, so without this the hardest news on
+      // the page would be hidden until somebody expanded the right group.
+      brokenPromiseCount: members.filter((m) => m.section === "broken_promise").length,
       oldestDueDate: members
         .map((m) => m.collectionCase?.oldest_due_date || m.invoice?.due_date || null)
         .filter(Boolean)

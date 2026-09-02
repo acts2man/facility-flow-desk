@@ -21,18 +21,13 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { useToast } from "@/components/ui/use-toast";
 import { displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { resolveLoggedEffort } from "@/lib/collectionEffort";
+import { ptpStatusBadgeClass, ptpStatusLabel, isPromise } from "@/lib/ptpStatus";
 
 const METHOD_LABELS = { phone: "Phone", text: "Text", email: "Email", in_person: "In Person", mail: "Mail", other: "Other" };
 const OUTCOME_LABELS = {
   no_answer: "No Answer", left_voicemail: "Voicemail", spoke_to_rp: "Spoke to RP",
   payment_promised: "Payment Promised", payment_received: "Payment Received",
   disputed: "Disputed", other: "Other",
-};
-const PTP_STATUS_COLORS = {
-  pending: "bg-amber-50 text-amber-700 border-amber-200",
-  kept: "bg-emerald-50 text-emerald-700 border-emerald-200",
-  broken: "bg-red-50 text-red-700 border-red-200",
-  partial: "bg-blue-50 text-blue-700 border-blue-200",
 };
 const fmt = (n) => "$" + (n || 0).toLocaleString("en-US", { minimumFractionDigits: 2 });
 
@@ -409,7 +404,10 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
     [ptps, selectedPayerId]
   );
 
-  // Summary stats — PTP status is always computed, never read from stored ptp.status
+  // Summary stats. PTP status goes through computePTPStatus rather than the
+  // stored column: a promise is kept only when a real payment says so. The
+  // exceptions it does honor (`recorded`, `kept_late`, `partial`) are states the
+  // payment test cannot see, and none of them counts as active or broken here.
   const today = format(new Date(), "yyyy-MM-dd");
   const totalOutstanding = openInvoices.reduce((s, i) => s + (i.balance || 0), 0);
   const overdueInvoices = openInvoices.filter(i => i.due_date && differenceInDays(new Date(), parseISO(i.due_date)) > 0);
@@ -543,15 +541,18 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
                   <div key={ptp.id} className="flex items-center justify-between py-1.5 px-2 rounded bg-muted/30 text-xs gap-2">
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <Badge variant="outline" className={`text-xs ${PTP_STATUS_COLORS[computedStatus] || ""}`}>
-                          {computedStatus}
+                        <Badge variant="outline" className={`text-xs ${ptpStatusBadgeClass(computedStatus)}`}>
+                          {ptpStatusLabel(computedStatus)}
                         </Badge>
                         <span className={isUnattributedPayer(ptp) ? "text-muted-foreground/70 italic" : "text-muted-foreground"}>
                           {payerNameLabel(ptp.payer_name)}
                         </span>
                       </div>
+                      {/* A `recorded` row is a remittance line, not a promise:
+                          it has a payment date, and nobody said "by". */}
                       <p className="text-muted-foreground mt-0.5">
-                        By {ptp.promise_date ? format(parseISO(ptp.promise_date), "MMM d, yyyy") : "—"}
+                        {isPromise(computedStatus) ? "By" : "Recorded"}{" "}
+                        {ptp.promise_date ? format(parseISO(ptp.promise_date), "MMM d, yyyy") : "—"}
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
