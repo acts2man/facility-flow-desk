@@ -13,6 +13,7 @@
  */
 
 import { TAB_CHILDREN, canonicalChildKey } from "@/lib/tabAccessConfig";
+import { NAMED_APPROVER_ROLES } from "@/lib/taskApprovals";
 
 // Flatten a granular group's child paths into the single path list used by
 // TAB_ACCESS_PATHS. Deriving the Facilities/Workforce entries from TAB_CHILDREN
@@ -1429,6 +1430,48 @@ export function canEscalateTask(task, user, functionalRole) {
  */
 export function canActOnApproval(functionalRole) {
   return isTaskAdminRole(functionalRole);
+}
+
+/**
+ * Who may APPROVE or DECLINE one SPECIFIC approval request.
+ *
+ * Two ways in, and only two:
+ *
+ *   1. The GENERAL tier — canActOnApproval(functionalRole). They work the whole
+ *      pending queue and may decide any request on it. Unchanged.
+ *   2. The NAMED approver — this user is the person the requester pointed the
+ *      request at (task.requested_approver_id === userId) AND their functional
+ *      role is in NAMED_APPROVER_ROLES (src/lib/taskApprovals.js). A Home
+ *      Director gets in this way and no other.
+ *
+ * A NAMED APPROVER'S AUTHORITY IS SCOPED TO THE ONE REQUEST POINTED AT THEM. It
+ * grants nothing else: not task delete, not task edit, not the general approvals
+ * queue, not any other pending request — every one of those keeps reading its
+ * own predicate (canDeleteTask / canEditTask / canActOnApproval), and none of
+ * them consults this one.
+ *
+ * NOTE this predicate is the ENFORCEMENT POINT, not a UI convenience: the RLS
+ * policy on public.task is a blanket authenticated policy, so the database will
+ * not turn away a decision from the wrong seat. Every Approve/Decline control
+ * and every approval mutation must gate on this.
+ *
+ * A null requested_approver_id must NEVER match a null userId — an untargeted
+ * request plus a not-yet-loaded user is not a named approver, it is two pieces
+ * of missing data — so both are positively required before the ids are compared.
+ *
+ * @param {{requested_approver_id?:string}|null|undefined} opts.task
+ * @param {string|null|undefined} opts.functionalRole
+ * @param {string|null|undefined} opts.userId  the acting user's id
+ * @returns {boolean}
+ */
+export function canDecideApproval({ task, functionalRole, userId } = {}) {
+  if (canActOnApproval(functionalRole)) return true;
+  if (!task || !userId) return false;
+  if (!task.requested_approver_id) return false;
+  if (task.requested_approver_id !== userId) return false;
+  return NAMED_APPROVER_ROLES.includes(
+    typeof functionalRole === "string" ? functionalRole.trim().toLowerCase() : "",
+  );
 }
 
 /**

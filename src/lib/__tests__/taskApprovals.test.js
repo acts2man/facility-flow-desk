@@ -16,10 +16,12 @@ import {
   approvalFormValid,
   approvalAgeDays,
   execApprovers,
+  approverOptions,
+  NAMED_APPROVER_ROLES,
   approvalRecipients,
   canCloseFromAssigneeSeat,
 } from "@/lib/taskApprovals";
-import { canActOnApproval } from "@/lib/permissions";
+import { canActOnApproval, canDecideApproval } from "@/lib/permissions";
 
 // Executive Approval flow — the pure half (no React, no data layer).
 //
@@ -303,31 +305,46 @@ describe("approvalAgeDays", () => {
   });
 });
 
-describe("execApprovers — resolved from functional roles, never hardcoded", () => {
-  const users = [
-    { id: "u_ed", email: "ED@example.com" },
-    { id: "u_am", email: "am@example.com" },
-    { id: "u_acct", email: "acct@example.com" },
-    { id: "u_care", email: "care@example.com" },
-    { id: "u_norole", email: "norole@example.com" },
-  ];
-  const roles = {
-    u_ed: "executive_director",
-    u_am: "app_manager",
-    u_acct: "accounting_manager",
-    u_care: "caregiver",
-    u_norole: null,
-  };
-  const roleFor = (u) => roles[u.id];
+// The two tiers share a fixture: same people, same live role join, different
+// answers. u_am is the BUILDER account (app_manager, a SYSTEM_ROLE) and u_hd is
+// a home director — the one role that is nameable but not routable.
+const TIER_USERS = [
+  { id: "u_ed", email: "ED@example.com" },
+  { id: "u_am", email: "am@example.com" },
+  { id: "u_hd", email: "hd@example.com" },
+  { id: "u_acct", email: "acct@example.com" },
+  { id: "u_care", email: "care@example.com" },
+  { id: "u_norole", email: "norole@example.com" },
+];
+const TIER_ROLES = {
+  u_ed: "executive_director",
+  u_am: "app_manager",
+  u_hd: "home_director",
+  u_acct: "accounting_manager",
+  u_care: "caregiver",
+  u_norole: null,
+};
+const tierRoleFor = (u) => TIER_ROLES[u.id];
 
-  it("keeps executive_director and app_manager only", () => {
-    expect(execApprovers(users, roleFor).map((u) => u.id)).toEqual(["u_ed", "u_am"]);
+describe("execApprovers — the ROUTING tier, resolved from functional roles", () => {
+  it("keeps executive_director ONLY", () => {
+    expect(execApprovers(TIER_USERS, tierRoleFor).map((u) => u.id)).toEqual(["u_ed"]);
+  });
+
+  it("NEVER returns the app_manager builder account", () => {
+    // app_manager is in SYSTEM_ROLES (src/lib/userVisibility.js) — infrastructure,
+    // not an operator. It must not be alerted on every untargeted request.
+    expect(execApprovers(TIER_USERS, tierRoleFor).some((u) => u.id === "u_am")).toBe(false);
+  });
+
+  it("EXCLUDES home_director — nameable, but never a default recipient", () => {
+    expect(execApprovers(TIER_USERS, tierRoleFor).some((u) => u.id === "u_hd")).toBe(false);
   });
 
   it("EXCLUDES a user with no functional_assignment row", () => {
     // Deliberately the opposite of isAssignable's fail-open: approval authority
     // must be positively proven, never inherited from an unknown role.
-    expect(execApprovers(users, roleFor).some((u) => u.id === "u_norole")).toBe(false);
+    expect(execApprovers(TIER_USERS, tierRoleFor).some((u) => u.id === "u_norole")).toBe(false);
   });
 
   it("normalises casing and stray whitespace on the role", () => {
@@ -336,60 +353,135 @@ describe("execApprovers — resolved from functional roles, never hardcoded", ()
   });
 
   it("survives an empty / missing user list", () => {
-    expect(execApprovers([], roleFor)).toEqual([]);
-    expect(execApprovers(null, roleFor)).toEqual([]);
+    expect(execApprovers([], tierRoleFor)).toEqual([]);
+    expect(execApprovers(null, tierRoleFor)).toEqual([]);
+  });
+});
+
+describe("approverOptions — the PICKER tier (who may be NAMED)", () => {
+  it("is exactly NAMED_APPROVER_ROLES", () => {
+    expect(NAMED_APPROVER_ROLES).toEqual(["executive_director", "home_director"]);
+  });
+
+  it("RETURNS home_director, which execApprovers does not", () => {
+    const picker = approverOptions(TIER_USERS, tierRoleFor).map((u) => u.id);
+    const routing = execApprovers(TIER_USERS, tierRoleFor).map((u) => u.id);
+    expect(picker).toEqual(["u_ed", "u_hd"]);
+    expect(picker).toContain("u_hd");
+    expect(routing).not.toContain("u_hd");
+  });
+
+  it("NEVER offers the app_manager builder account or it_department", () => {
+    const systemUsers = [
+      { id: "u_am", email: "am@example.com" },
+      { id: "u_it", email: "it@example.com" },
+    ];
+    const roles = { u_am: "app_manager", u_it: "it_department" };
+    expect(approverOptions(systemUsers, (u) => roles[u.id])).toEqual([]);
+    expect(approverOptions(TIER_USERS, tierRoleFor).some((u) => u.id === "u_am")).toBe(false);
+  });
+
+  it("EXCLUDES every other role, and an unknown one", () => {
+    const ids = approverOptions(TIER_USERS, tierRoleFor).map((u) => u.id);
+    expect(ids).not.toContain("u_acct");
+    expect(ids).not.toContain("u_care");
+    expect(ids).not.toContain("u_norole");
+  });
+
+  it("normalises casing and stray whitespace, same as execApprovers", () => {
+    const messy = [{ id: "u_x", email: "x@example.com" }];
+    expect(approverOptions(messy, () => "  Home_Director ").map((u) => u.id)).toEqual(["u_x"]);
+  });
+
+  it("survives an empty / missing user list", () => {
+    expect(approverOptions([], tierRoleFor)).toEqual([]);
+    expect(approverOptions(null, tierRoleFor)).toEqual([]);
   });
 });
 
 describe("approvalRecipients — who is ALERTED when a request is raised", () => {
-  // Two execs (ed, am), plus non-execs. `users` is the live ACTIVE list, so a
-  // deactivated person is simply absent from it.
+  // Two executive directors (the ROUTING tier), one home director (nameable but
+  // NOT routable), the builder account, and a non-approver. `users` is the live
+  // ACTIVE list, so a deactivated person is simply absent from it.
   const users = [
     { id: "u_ed", email: "ed@example.com" },
+    { id: "u_ed2", email: "ed2@example.com" },
+    { id: "u_hd", email: "hd@example.com" },
     { id: "u_am", email: "am@example.com" },
     { id: "u_acct", email: "acct@example.com" },
   ];
   const roles = {
     u_ed: "executive_director",
+    u_ed2: "executive_director",
+    u_hd: "home_director",
     u_am: "app_manager",
     u_acct: "accounting_manager",
   };
   const roleFor = (u) => roles[u.id];
   const ids = (r) => r.map((u) => u.id);
 
-  it("fans out to the whole exec tier when no approver is named", () => {
+  it("fans out to the executive tier when no approver is named", () => {
     expect(
       ids(approvalRecipients({
         users, roleFor, requestedApproverId: null, requesterId: "u_acct",
       })),
-    ).toEqual(["u_ed", "u_am"]);
+    ).toEqual(["u_ed", "u_ed2"]);
+  });
+
+  it("NEVER alerts the app_manager builder account", () => {
+    // The untargeted fan-out, the named path, and the stale-target FALLBACK all
+    // resolve through lists app_manager is absent from. This is the whole point
+    // of narrowing execApprovers — the builder must not be told about spend.
+    const everyPath = [
+      approvalRecipients({ users, roleFor, requestedApproverId: null, requesterId: "u_acct" }),
+      approvalRecipients({ users, roleFor, requestedApproverId: "u_ed", requesterId: "u_acct" }),
+      // named approver is the builder -> not a valid target -> tier fallback
+      approvalRecipients({ users, roleFor, requestedApproverId: "u_am", requesterId: "u_acct" }),
+      // named approver has since changed role -> tier fallback
+      approvalRecipients({ users, roleFor, requestedApproverId: "u_acct", requesterId: "u_ed" }),
+      // named approver has been deactivated (absent from the active list)
+      approvalRecipients({ users, roleFor, requestedApproverId: "u_gone", requesterId: "u_acct" }),
+    ];
+    for (const recipients of everyPath) {
+      expect(ids(recipients)).not.toContain("u_am");
+    }
   });
 
   it("alerts ONLY the named approver", () => {
     expect(
       ids(approvalRecipients({
-        users, roleFor, requestedApproverId: "u_am", requesterId: "u_acct",
+        users, roleFor, requestedApproverId: "u_ed2", requesterId: "u_acct",
       })),
-    ).toEqual(["u_am"]);
+    ).toEqual(["u_ed2"]);
   });
 
-  it("FALLS BACK to the whole tier when the named approver is no longer exec tier", () => {
+  it("honours a named HOME DIRECTOR — valid in the picker tier, not the routing tier", () => {
+    // The validity check runs against approverOptions, so naming a home
+    // director targets them rather than reading as stale and fanning out.
+    expect(
+      ids(approvalRecipients({
+        users, roleFor, requestedApproverId: "u_hd", requesterId: "u_acct",
+      })),
+    ).toEqual(["u_hd"]);
+  });
+
+  it("FALLS BACK to the EXECUTIVE tier when the named approver is no longer nameable", () => {
     // Their role changed since the request named them. Alerting nobody would
-    // strand the request; the tier still gets it.
+    // strand the request; the executive tier still gets it — and only them.
     expect(
       ids(approvalRecipients({
         users, roleFor, requestedApproverId: "u_acct", requesterId: "u_ed",
       })),
-    ).toEqual(["u_am"]);
+    ).toEqual(["u_ed2"]);
   });
 
-  it("FALLS BACK to the whole tier when the named approver has been deactivated", () => {
+  it("FALLS BACK to the executive tier when the named approver has been deactivated", () => {
     // A deactivated user is absent from the active list entirely.
     expect(
       ids(approvalRecipients({
         users, roleFor, requestedApproverId: "u_gone", requesterId: "u_acct",
       })),
-    ).toEqual(["u_ed", "u_am"]);
+    ).toEqual(["u_ed", "u_ed2"]);
   });
 
   it("always filters the requester out — nobody is alerted about their own request", () => {
@@ -397,12 +489,12 @@ describe("approvalRecipients — who is ALERTED when a request is raised", () =>
       ids(approvalRecipients({
         users, roleFor, requestedApproverId: null, requesterId: "u_ed",
       })),
-    ).toEqual(["u_am"]);
+    ).toEqual(["u_ed2"]);
   });
 
-  it("returns nobody when an exec names THEMSELVES — the caller says so", () => {
-    // Not a fallback case: they ARE still exec tier, so the target stands and
-    // the requester filter then empties it. The page surfaces the zero-recipient
+  it("returns nobody when an approver names THEMSELVES — the caller says so", () => {
+    // Not a fallback case: they ARE still a valid target, so it stands and the
+    // requester filter then empties it. The page surfaces the zero-recipient
     // state rather than emailing someone their own request.
     expect(
       ids(approvalRecipients({
@@ -411,10 +503,14 @@ describe("approvalRecipients — who is ALERTED when a request is raised", () =>
     ).toEqual([]);
   });
 
-  it("returns nobody when no active user holds an exec role at all", () => {
+  it("returns nobody when no active user holds an executive role at all", () => {
+    // Note the builder account is present and still yields nobody.
     expect(
       approvalRecipients({
-        users: [{ id: "u_acct", email: "acct@example.com" }],
+        users: [
+          { id: "u_acct", email: "acct@example.com" },
+          { id: "u_am", email: "am@example.com" },
+        ],
         roleFor,
         requestedApproverId: null,
         requesterId: "u_x",
@@ -441,6 +537,76 @@ describe("canActOnApproval — who sees the Approvals tab and may decide", () =>
     expect(canActOnApproval("caregiver")).toBe(false);
     expect(canActOnApproval(null)).toBe(false);
     expect(canActOnApproval(undefined)).toBe(false);
+  });
+});
+
+describe("canDecideApproval — the general tier, plus a NAMED approver scoped to one request", () => {
+  const targeted = { id: "t_1", requested_approver_id: "u_hd" };
+  const other = { id: "t_2", requested_approver_id: "u_ed" };
+  const untargeted = { id: "t_3", requested_approver_id: null };
+
+  it("lets the GENERAL tier decide ANY request", () => {
+    for (const role of ["executive_director", "app_manager"]) {
+      for (const task of [targeted, other, untargeted]) {
+        expect(canDecideApproval({ task, functionalRole: role, userId: "u_whoever" })).toBe(true);
+      }
+    }
+  });
+
+  it("lets a home_director decide the request NAMING THEM", () => {
+    expect(
+      canDecideApproval({ task: targeted, functionalRole: "home_director", userId: "u_hd" }),
+    ).toBe(true);
+  });
+
+  it("does NOT let that same home_director decide a DIFFERENT request", () => {
+    // The whole point of the scoping: being handed one approval is not
+    // admission to the queue.
+    expect(
+      canDecideApproval({ task: other, functionalRole: "home_director", userId: "u_hd" }),
+    ).toBe(false);
+    expect(
+      canDecideApproval({ task: untargeted, functionalRole: "home_director", userId: "u_hd" }),
+    ).toBe(false);
+  });
+
+  it("does NOT let a role outside NAMED_APPROVER_ROLES decide even when named", () => {
+    // A stale requested_approver_id (their role changed after being named)
+    // confers nothing.
+    expect(
+      canDecideApproval({
+        task: { id: "t_4", requested_approver_id: "u_acct" },
+        functionalRole: "accounting_manager",
+        userId: "u_acct",
+      }),
+    ).toBe(false);
+  });
+
+  it("does NOT match a null requested_approver_id against a null userId", () => {
+    // Two pieces of missing data are not a named approver.
+    expect(
+      canDecideApproval({ task: untargeted, functionalRole: "home_director", userId: null }),
+    ).toBe(false);
+    expect(
+      canDecideApproval({ task: { id: "t_5" }, functionalRole: "home_director", userId: undefined }),
+    ).toBe(false);
+  });
+
+  it("survives a null task / null everything", () => {
+    expect(canDecideApproval({ task: null, functionalRole: "home_director", userId: "u_hd" })).toBe(false);
+    expect(canDecideApproval({ task: null, functionalRole: null, userId: null })).toBe(false);
+    expect(canDecideApproval({})).toBe(false);
+    expect(canDecideApproval()).toBe(false);
+  });
+
+  it("still admits the general tier when the task is null — role alone is enough", () => {
+    expect(canDecideApproval({ task: null, functionalRole: "executive_director", userId: null })).toBe(true);
+  });
+
+  it("normalises casing and whitespace on the named approver's role", () => {
+    expect(
+      canDecideApproval({ task: targeted, functionalRole: "  Home_Director ", userId: "u_hd" }),
+    ).toBe(true);
   });
 });
 

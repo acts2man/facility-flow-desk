@@ -39,7 +39,7 @@ import PageHeader from "@/components/PageHeader";
 import { useToast } from "@/components/ui/use-toast";
 import {
   displayRoleFor, canEditTask, canCancelTask, canDeleteTask, canEscalateTask,
-  canAccess, canManageCoverage, canActOnApproval,
+  canAccess, canManageCoverage, canActOnApproval, canDecideApproval,
 } from "@/lib/permissions";
 import { makeUserVisibility } from "@/lib/userVisibility";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
@@ -91,7 +91,9 @@ import {
   formatApprovalAmount,
   approvalFormValid,
   approvalAgeDays,
-  execApprovers,
+  // Aliased: the page-level memo below is itself called `approverOptions`
+  // (it is what the picker renders), so the helper keeps a distinct name.
+  approverOptions as approverTierOptions,
   approvalRecipients,
   claimApprovalDecision,
   canCloseFromAssigneeSeat,
@@ -366,14 +368,16 @@ export default function Tasks() {
     () => activeUsers.filter((u) => !u.exclude_from_task_assignment && vis.isAssignable(u)),
     [activeUsers, vis],
   );
-  // Who may be NAMED as the approver on a request — the exec tier, off the
-  // UNFILTERED active list and the RAW role resolver. Deliberately not
-  // `assignableUsers`: that set hides system roles, and app_manager is one, so
-  // reusing it would make half the tier un-nameable. This is the same list
-  // approvalRecipients routes the alert to, so the picker and the routing can
-  // never disagree about who counts as an executive.
+  // Who may be NAMED as the approver on a request — the PICKER tier
+  // (executive_director + home_director), off the UNFILTERED active list and the
+  // RAW role resolver. Deliberately not `assignableUsers`: that set is filtered
+  // for TASK ASSIGNMENT (it drops caregivers and anyone with
+  // exclude_from_task_assignment), so reusing it would silently disagree with
+  // the list approvalRecipients validates a named approver against — a Home
+  // Director opted out of task assignment is still a valid approver. Computed
+  // once here and threaded down so the picker and the routing can never drift.
   const approverOptions = useMemo(
-    () => execApprovers(activeUsers, vis.roleFor),
+    () => approverTierOptions(activeUsers, vis.roleFor),
     [activeUsers, vis],
   );
   // Task attribution shows a SPECIFIC user's role, so the per-user
@@ -892,6 +896,13 @@ export default function Tasks() {
   // was already actioned instead of silently overwriting approved_by.
   const approveApprovalMutation = useMutation({
     mutationFn: async (task) => {
+      // Authority is per-REQUEST, not per-tab: the general tier may decide any
+      // pending request, a named approver only the one pointed at them. RLS on
+      // public.task is a blanket authenticated policy, so this check (and the
+      // matching one on the control) is what actually holds the line.
+      if (!canDecideApproval({ task, functionalRole, userId: user?.id })) {
+        throw new Error("You are not the approver on this request.");
+      }
       const nowIso = new Date().toISOString();
       const { claimed } = await claimApprovalDecision(supabase, {
         taskId: task.id,
@@ -939,6 +950,10 @@ export default function Tasks() {
   // per-person rework-rate rollup.
   const declineApprovalMutation = useMutation({
     mutationFn: async ({ task, reason }) => {
+      // Same per-request gate as approve — see the note there.
+      if (!canDecideApproval({ task, functionalRole, userId: user?.id })) {
+        throw new Error("You are not the approver on this request.");
+      }
       const nowIso = new Date().toISOString();
       const { claimed } = await claimApprovalDecision(supabase, {
         taskId: task.id,
@@ -1276,34 +1291,60 @@ export default function Tasks() {
     [tasks, user?.id, coveredIds],
   );
 
-  // Every approval request still awaiting a decision — the whole exec tier sees
-  // the SAME list, and the first one to act clears it for all.
-  //
-  // A named approver changes the ORDER, never the membership: requests aimed at
-  // me float to the top so I see my own asks first, but every pending request
-  // stays visible to every exec. Filtering by requested_approver_id would strand
-  // a targeted request the moment that person is out — which is exactly what the
-  // "any exec can still act" rule exists to prevent.
-  const pendingApprovals = useMemo(
-    () =>
-      tasks
-        .filter((t) => isApprovalRequest(t) && t.status === "pending")
-        .sort((a, b) => {
-          const aMine = !!user?.id && a.requested_approver_id === user.id;
-          const bMine = !!user?.id && b.requested_approver_id === user.id;
-          if (aMine !== bMine) return aMine ? -1 : 1;
-          return String(a.created_at || "").localeCompare(String(b.created_at || ""));
-        }),
-    [tasks, user?.id],
-  );
+  // Is this user in the GENERAL tier — the people who work the whole pending
+  // queue (canActOnApproval, unchanged: executive_director / app_manager)? Two
+  // different populations reach the Approvals tab and they see different lists,
+  // so this is resolved once and reused.
+  const isApprovalGeneralTier = canActOnApproval(functionalRole);
 
-  // Whether this user may see the Approvals tab at all. Role-only: the exec tier
-  // (executive_director / app_manager), same predicate as canDeleteTask.
+  // The approval requests this user may work.
+  //
+  //   • GENERAL tier      — every pending request, as today. A named approver
+  //     changes the ORDER, never the membership: requests aimed at me float to
+  //     the top, but everything stays visible so a targeted request is never
+  //     stranded when that person is out.
+  //   • NAMED approver only — EXCLUSIVELY the requests naming them. Being handed
+  //     one approval is not admission to the general queue.
+  const pendingApprovals = useMemo(() => {
+    const pending = tasks.filter((t) => isApprovalRequest(t) && t.status === "pending");
+    const targetsMe = (t) => !!user?.id && t.requested_approver_id === user.id;
+    const visible = isApprovalGeneralTier ? pending : pending.filter(targetsMe);
+    return visible.sort((a, b) => {
+      const aMine = targetsMe(a);
+      const bMine = targetsMe(b);
+      if (aMine !== bMine) return aMine ? -1 : 1;
+      return String(a.created_at || "").localeCompare(String(b.created_at || ""));
+    });
+  }, [tasks, user?.id, isApprovalGeneralTier]);
+
+  // Whether this user may see the Approvals tab at all: the general tier by
+  // role, OR anyone with at least one pending request pointed at them. For a
+  // named-only approver `pendingApprovals` IS that targeted set, so a non-empty
+  // list is exactly that second condition — and the tab disappears again once
+  // they have cleared it.
+  //
+  // Seeing the tab is not authority to decide: each card gates its own
+  // Approve/Decline on canDecideApproval (see below).
   //
   // NOTE this is a DIFFERENT signal from mayManageCoverage above, which reads the
   // platform role (admin/user). The two tabs are gated independently and a user
   // may qualify for one, the other, both, or neither — see the PR notes.
-  const mayApprove = canActOnApproval(functionalRole);
+  const mayApprove = isApprovalGeneralTier || pendingApprovals.length > 0;
+
+  // The Approvals gate is now DYNAMIC for a named-only approver: it opens when a
+  // request names them and closes again once they have decided their last one.
+  // Without this the tab and its panel would unmount while still selected,
+  // leaving a blank page under a TabsList with nothing highlighted.
+  React.useEffect(() => {
+    if (tab === "approvals" && !mayApprove) setTab("queue");
+  }, [tab, mayApprove]);
+
+  // May this user decide THIS request? The general tier may decide any of them;
+  // a named approver may decide only the one pointed at them. Every
+  // Approve/Decline control and both approval mutations gate on this — public.task
+  // RLS is a blanket authenticated policy, so this is the enforcement point.
+  const mayDecideApproval = (task) =>
+    canDecideApproval({ task, functionalRole, userId: user?.id });
 
   const queueCounts = {
     open: myQueue.length,
@@ -1388,8 +1429,9 @@ export default function Tasks() {
             <Inbox className="w-4 h-4" /> Review Inbox
             {reviewInbox.length > 0 && <Badge className="ml-1 bg-indigo-100 text-indigo-700 border-0">{reviewInbox.length}</Badge>}
           </TabsTrigger>
-          {/* Functional exec tier — approve/decline authority. Independent of
-              the Coverage gate below, which reads the PLATFORM role. */}
+          {/* The general tier by role, OR anyone named on a pending request.
+              Independent of the Coverage gate below, which reads the PLATFORM
+              role. */}
           {mayApprove && (
             <TabsTrigger value="approvals" className="gap-1.5">
               <ShieldCheck className="w-4 h-4" /> Approvals
@@ -1466,11 +1508,13 @@ export default function Tasks() {
           )}
         </TabsContent>
 
-        {/* ── Approvals (functional exec tier only) ────────────────────────── */}
+        {/* ── Approvals (general tier, or named on a pending request) ──────── */}
         {mayApprove && (
           <TabsContent value="approvals" className="mt-4">
             <ApprovalsQueue
               approvals={pendingApprovals}
+              generalTier={isApprovalGeneralTier}
+              canDecide={mayDecideApproval}
               nameFor={nameFor}
               focusTaskId={focusTaskId}
               onOpen={(id) => setDetailTaskId(id)}
@@ -2109,19 +2153,27 @@ function PerPersonRollup({ metrics, nameFor }) {
   );
 }
 
-// ── Approvals queue (exec tier) ─────────────────────────────────────────────
-// Every pending approval request, oldest first. All execs see the SAME list;
-// the first Approve or Decline resolves it for everyone (the conditional update
-// in claimApprovalDecision is what makes that safe — see the mutations above).
-function ApprovalsQueue({ approvals, nameFor, focusTaskId, onOpen, onApprove, onDecline, busy }) {
+// ── Approvals queue ─────────────────────────────────────────────────────────
+// The pending approval requests this user may work, oldest first. Two different
+// lists reach this component:
+//   • general tier      — every pending request, targeted ones floated to top
+//   • named approver    — only the requests naming them
+// Either way the first Approve or Decline resolves a request for everyone (the
+// conditional update in claimApprovalDecision is what makes that safe — see the
+// mutations above), and `canDecide` decides per row whether the controls render.
+function ApprovalsQueue({
+  approvals, generalTier = true, canDecide, nameFor, focusTaskId,
+  onOpen, onApprove, onDecline, busy,
+}) {
   if (approvals.length === 0) {
     return <EmptyState text="No approval requests waiting. 🎉" />;
   }
   return (
     <div className="space-y-3">
       <p className="text-xs text-muted-foreground">
-        Every executive sees this list. The first decision closes the request —
-        whoever gets here second will be told it was already actioned.
+        {generalTier
+          ? "Every executive sees this list. The first decision closes the request — whoever gets here second will be told it was already actioned."
+          : "These requests were sent to you by name. The first decision closes the request — if someone gets here first you will be told it was already actioned."}
       </p>
       {approvals.map((t) => (
         <ApprovalRequestCard
@@ -2129,6 +2181,7 @@ function ApprovalsQueue({ approvals, nameFor, focusTaskId, onOpen, onApprove, on
           task={t}
           requesterName={nameFor(t.assigned_to)}
           targetedApproverName={t.requested_approver_id ? nameFor(t.requested_approver_id) : null}
+          canDecide={canDecide ? canDecide(t) : true}
           focused={t.id === focusTaskId}
           onOpen={() => onOpen?.(t.id)}
           onApprove={() => onApprove(t)}
@@ -2141,7 +2194,8 @@ function ApprovalsQueue({ approvals, nameFor, focusTaskId, onOpen, onApprove, on
 }
 
 function ApprovalRequestCard({
-  task, requesterName, targetedApproverName, focused, onOpen, onApprove, onDecline, busy,
+  task, requesterName, targetedApproverName, canDecide = true, focused,
+  onOpen, onApprove, onDecline, busy,
 }) {
   const [declining, setDeclining] = useState(false);
   const [reason, setReason] = useState("");
@@ -2173,8 +2227,8 @@ function ApprovalRequestCard({
               {task.due_date ? ` · needed by ${task.due_date}` : ""}
             </p>
 
-            {/* Who the requester asked for. The card is on EVERY exec's queue
-                either way — this says who was alerted, not who may decide. */}
+            {/* Who the requester asked for. A named request is THEIRS to
+                decide; the general tier still sees it here and may also act. */}
             {targetedApproverName && (
               <p className="text-xs text-muted-foreground">
                 For: <span className="font-medium text-foreground">{targetedApproverName}</span>
@@ -2202,29 +2256,34 @@ function ApprovalRequestCard({
             </button>
           </div>
 
-          <div className="flex flex-col gap-2 flex-shrink-0">
-            <Button
-              size="sm"
-              onClick={onApprove}
-              disabled={busy}
-              className="gap-1.5 bg-emerald-600 hover:bg-emerald-700"
-            >
-              <CheckCircle2 className="w-4 h-4" /> Approve
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() => setDeclining((v) => !v)}
-              className="gap-1.5"
-            >
-              <ThumbsDown className="w-4 h-4" /> Decline
-            </Button>
-          </div>
+          {/* No controls for a viewer who may not decide THIS request — the
+              named-approver seat is scoped to the one request pointed at them,
+              so a request they can see but not decide shows read-only. */}
+          {canDecide && (
+            <div className="flex flex-col gap-2 flex-shrink-0">
+              <Button
+                size="sm"
+                onClick={onApprove}
+                disabled={busy}
+                className="gap-1.5 bg-emerald-600 hover:bg-emerald-700"
+              >
+                <CheckCircle2 className="w-4 h-4" /> Approve
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => setDeclining((v) => !v)}
+                className="gap-1.5"
+              >
+                <ThumbsDown className="w-4 h-4" /> Decline
+              </Button>
+            </div>
+          )}
         </div>
 
         {/* A decline REQUIRES a reason — it is what the requester is told. */}
-        {declining && (
+        {canDecide && declining && (
           <div className="mt-3 flex items-center gap-2">
             <Input
               value={reason}
@@ -2580,7 +2639,7 @@ function TaskFormFields({
         {isApproval && (
           <p className="text-xs text-muted-foreground mt-1">
             {targetedApprover
-              ? `Alerts ${displayName(targetedApprover)} — the rest of the executive tier can still see and decide it. The first decision closes it. You stay on it as the requester.`
+              ? `Goes to ${displayName(targetedApprover)} alone — this request is theirs to decide. You stay on it as the requester.`
               : "Goes to every executive at once — the first one to decide closes it. You stay on it as the requester."}
           </p>
         )}
@@ -2682,9 +2741,10 @@ function TaskFormFields({
           </div>
 
           <div>
-            {/* Only the exec tier is listed: nobody else can click Approve, so
-                nobody else is worth naming. The list is the live
-                functional-role join, never a hardcoded set of names. */}
+            {/* The PICKER tier (approverOptions in taskApprovals.js):
+                executive directors plus home directors. System roles are never
+                listed. The list is the live functional-role join, never a
+                hardcoded set of names. */}
             <Label>Approver (optional)</Label>
             <Select
               value={form.requested_approver_id || "any"}
@@ -2704,9 +2764,10 @@ function TaskFormFields({
               </SelectContent>
             </Select>
             <p className="text-xs text-muted-foreground mt-1">
-              Leave on Any executive to send it to the whole tier. Naming someone
-              alerts only them — every executive can still see and action it, so
-              nothing stalls if they are out.
+              Leave on Any executive to send it to the whole executive tier.
+              Naming someone sends it to them alone and the request becomes
+              theirs to decide — a home director can be named this way even
+              though they never see the general approvals queue.
             </p>
           </div>
         </>
@@ -2938,7 +2999,7 @@ function EditTaskDialog({
     return list;
   }, [activeUsers, userMap, task?.assigned_to, task?.reviewer_id]);
 
-  // Same precedent as pickerUsers: the exec tier PLUS whoever is already named
+  // Same precedent as pickerUsers: the picker tier PLUS whoever is already named
   // on the task. Without this, editing a request whose named approver has since
   // left the tier would show "Any executive" while the stored id is still set.
   const approverPickerOptions = useMemo(() => {

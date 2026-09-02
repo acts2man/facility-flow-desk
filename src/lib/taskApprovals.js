@@ -8,14 +8,16 @@
  *
  *   1. It is NOT assigned to one person. `assigned_to` is the REQUESTER (so the
  *      request stays visible to whoever raised it) and `reviewer_id` is always
- *      null. The request is routed to the executive_director / app_manager tier
- *      as a GROUP.
+ *      null. An UNTARGETED request is routed to the executive_director tier as a
+ *      GROUP (never app_manager — see execApprovers).
  *   2. It carries `approval_category` (one of APPROVAL_CATEGORIES) and
  *      `approval_amount` (dollars). The category is always required; the amount
  *      is required for every category except the amount-optional ones (see
  *      AMOUNT_OPTIONAL_CATEGORIES). It may also carry `approval_recurrence`
  *      (how often the cost repeats) and `requested_approver_id` (a named
- *      approver, which narrows the ALERT only — every exec can still act).
+ *      approver — see the two-tier note above execApprovers: naming someone
+ *      narrows the alert AND makes the request theirs to decide, while the
+ *      general tier still sees it).
  *   3. FIRST APPROVE WINS. The first exec to act resolves it for everyone:
  *        approve -> status 'approved', approved_by = that exec, closed_at = now
  *        decline -> status 'rework',  approved_by stays null, review_note = why
@@ -269,9 +271,39 @@ export function approvalAgeDays(task, now = Date.now()) {
   return Math.max(0, Math.floor((now - t) / 86400000));
 }
 
+/** Normalise a functional role for comparison (trim + lowercase). Mirrors the
+ *  normRole in userVisibility.js — same join, same casing tolerance. */
+function normApprovalRole(role) {
+  return typeof role === "string" ? role.trim().toLowerCase() : "";
+}
+
 /**
- * The exec tier an approval request is routed to, resolved from live data —
+ * TWO TIERS, deliberately different
+ * --------------------------------
+ * execApprovers()   — the ROUTING tier. Who an UNTARGETED request fans out to,
+ *                     and who a stale named approver falls back to.
+ * approverOptions() — the PICKER tier. Who may be NAMED on a specific request.
+ *
+ * home_director is in the second and not the first: a Home Director may be
+ * handed one approval directly, but is never a default recipient for the whole
+ * queue. Everything a Home Director can do with that named request is scoped to
+ * it alone — see canDecideApproval() in src/lib/permissions.js.
+ */
+
+/** Roles that may be NAMED as the approver on a request (the picker tier).
+ *  app_manager and it_department are SYSTEM roles and are never in this list. */
+export const NAMED_APPROVER_ROLES = ["executive_director", "home_director"];
+
+/**
+ * The exec tier an approval request is ROUTED to, resolved from live data —
  * never a hardcoded list of names or ids.
+ *
+ * The routing tier is `executive_director` ONLY. `app_manager` is deliberately
+ * excluded: it is a SYSTEM role (SYSTEM_ROLES in src/lib/userVisibility.js — an
+ * infrastructure identity that must never render in operator-facing UI), so the
+ * builder account must neither be offered as an approver nor alerted on every
+ * untargeted request. `home_director` is excluded too — they are nameable (see
+ * approverOptions) but are not a default recipient for the whole queue.
  *
  * `roleFor` must be the RAW functional-role resolver from
  * makeUserVisibility(functional_assignment rows).roleFor — the same
@@ -283,31 +315,54 @@ export function approvalAgeDays(task, now = Date.now()) {
  * @returns {Array<object>} the exec-tier profiles, order preserved
  */
 export function execApprovers(users, roleFor) {
-  return (users || []).filter((u) => {
-    const r = roleFor?.(u);
-    const norm = typeof r === "string" ? r.trim().toLowerCase() : "";
-    return norm === "executive_director" || norm === "app_manager";
-  });
+  return (users || []).filter(
+    (u) => normApprovalRole(roleFor?.(u)) === "executive_director",
+  );
+}
+
+/**
+ * Who may be NAMED as the approver on a request — the list the Approver picker
+ * renders. Same shape, same live-data contract and same normalisation as
+ * execApprovers, but matching NAMED_APPROVER_ROLES instead of the routing tier.
+ *
+ * This is the PICKER tier, and it is WIDER than the routing tier by exactly one
+ * role: home_director. Naming a Home Director hands them that one request; it
+ * never puts them on the general queue.
+ *
+ * app_manager and it_department must NEVER appear here — they are SYSTEM_ROLES
+ * (src/lib/userVisibility.js) and are not staff a requester picks from a list.
+ *
+ * @param {Array<object>} users     user_profile rows
+ * @param {(u:object)=>string|null} roleFor  raw role resolver
+ * @returns {Array<object>} the nameable profiles, order preserved
+ */
+export function approverOptions(users, roleFor) {
+  return (users || []).filter((u) =>
+    NAMED_APPROVER_ROLES.includes(normApprovalRole(roleFor?.(u))),
+  );
 }
 
 /**
  * Who gets alerted when an approval request is raised.
  *
- * requested_approver_id set  -> ONLY that person, provided they are still in the
- *                               exec tier and active. If they are not (role
- *                               changed, deactivated), fall back to the whole
- *                               tier rather than notifying nobody.
- * requested_approver_id null -> the whole exec tier, as today.
+ * requested_approver_id set  -> ONLY that person, provided they are still a
+ *                               VALID NAMED APPROVER (approverOptions) and
+ *                               active. If they are not (role changed,
+ *                               deactivated), fall back to the ROUTING tier
+ *                               (execApprovers) rather than notifying nobody.
+ * requested_approver_id null -> the whole routing tier, as today.
+ *
+ * The two tiers are deliberately different lists. The "is the named approver
+ * still valid" check runs against approverOptions() — the picker tier — because
+ * a home_director may legitimately be named on a request and must not read as
+ * stale. The FALLBACK is execApprovers() — the executive tier, never the builder
+ * account (app_manager is a SYSTEM role and is in neither list).
  *
  * The requester is always filtered out — alerting someone about their own
  * request is noise, and they see it on the Approvals tab anyway. That filter is
- * applied LAST, so an exec who names themselves as approver ends up with no
- * recipients and the caller says so, rather than the page quietly emailing them
- * their own request.
- *
- * Targeting only narrows the ALERT. Every exec still sees and can action the
- * request on the Approvals tab, so naming someone who turns out to be away
- * never strands it.
+ * applied LAST, so an approver who names themselves ends up with no recipients
+ * and the caller says so, rather than the page quietly emailing them their own
+ * request.
  *
  * @param {Array<object>} opts.users                user_profile rows (active)
  * @param {(u:object)=>string|null} opts.roleFor    raw functional-role resolver
@@ -316,18 +371,19 @@ export function execApprovers(users, roleFor) {
  * @returns {Array<object>} the profiles to alert
  */
 export function approvalRecipients({ users, roleFor, requestedApproverId, requesterId }) {
-  const execs = execApprovers(users, roleFor);
   const notRequester = (u) => !!u?.id && u.id !== requesterId;
 
   if (requestedApproverId) {
-    const named = execs.filter((u) => u?.id === requestedApproverId);
-    // Only honour the target when they ARE still an exec on the live list.
-    // Otherwise fall through to the tier — a stale target must never mean
-    // "notify nobody".
+    const named = approverOptions(users, roleFor).filter(
+      (u) => u?.id === requestedApproverId,
+    );
+    // Only honour the target when they are still a valid named approver on the
+    // live list. Otherwise fall through to the routing tier — a stale target
+    // must never mean "notify nobody".
     if (named.length > 0) return named.filter(notRequester);
   }
 
-  return execs.filter(notRequester);
+  return execApprovers(users, roleFor).filter(notRequester);
 }
 
 // ── CLAIM (compare-and-set) ─────────────────────────────────────────────────
