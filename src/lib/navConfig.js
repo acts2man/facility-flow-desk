@@ -96,7 +96,9 @@ export const ALL_NAV_ITEMS = [
   { group: "Payroll", label: "Payout Preview",       path: "/payout-preview",                 icon: DollarSign },
   // The payout RUN is the operation the preview only ever described: one run
   // per company per pay period, carried from draft through approval, payment
-  // and close. It is where a contractor payment is actually recorded.
+  // and close. Marking a worker paid here writes their check_register row and
+  // their contractor_payment ledger row, so the money shows up in
+  // reconciliation and on the 1099 without a second hand-entry.
   { group: "Payroll", label: "Payout Runs",          path: "/payout-runs",                    icon: Banknote },
   { group: "Payroll", label: "Payroll Dashboard",    path: "/payroll-dashboard",              icon: LayoutDashboard },
   { group: "Payroll", label: "Disbursement Export",  path: "/contractor-disbursement-export", icon: DatabaseZap },
