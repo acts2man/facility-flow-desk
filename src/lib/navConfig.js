@@ -22,7 +22,7 @@ import {
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
   GraduationCap, History, PauseCircle, LifeBuoy, Wallet, BadgeDollarSign,
-  Landmark, Tag, CalendarClock,
+  Landmark, Tag, CalendarClock, Banknote,
 } from "lucide-react";
 import {
   canAccess, canAccessSecurity, hasFullNavAccess, hasExplicitRouteAccess,
@@ -94,6 +94,10 @@ export const ALL_NAV_ITEMS = [
   // "Contractors" is the filtered vendor view (people paid for labour), NOT the
   // old contractor self-portal (/contractor-portal).
   { group: "Payroll", label: "Payout Preview",       path: "/payout-preview",                 icon: DollarSign },
+  // The payout RUN is the operation the preview only ever described: one run
+  // per company per pay period, carried from draft through approval, payment
+  // and close. It is where a contractor payment is actually recorded.
+  { group: "Payroll", label: "Payout Runs",          path: "/payout-runs",                    icon: Banknote },
   { group: "Payroll", label: "Payroll Dashboard",    path: "/payroll-dashboard",              icon: LayoutDashboard },
   { group: "Payroll", label: "Disbursement Export",  path: "/contractor-disbursement-export", icon: DatabaseZap },
   { group: "Payroll", label: "Contractors",          path: "/contractors",                    icon: Briefcase },

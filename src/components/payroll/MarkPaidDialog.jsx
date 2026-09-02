@@ -1,0 +1,177 @@
+import React, { useMemo, useState } from "react";
+import { Loader2 } from "lucide-react";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useToast } from "@/components/ui/use-toast";
+import { markPayoutRunPaid } from "@/lib/payoutRunsData";
+import { PAYMENT_METHODS, PAYMENT_STATUSES, defaultMethodForEntry } from "@/lib/payoutRunState";
+import { todayLA } from "@/lib/dateLA";
+
+const money = (v) =>
+  `$${(Number(v) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/**
+ * Record a payment against the selected workers on a payout run.
+ *
+ * Two shapes, one dialog:
+ *   • the direct-deposit group, passed in with presetMethod, goes out together
+ *     under one date and one reference (the ACH batch trace);
+ *   • one worker at a time for anything else, because each live check carries
+ *     its own number and a shared reference would be a lie.
+ *
+ * The reference is REQUIRED for a live check. A check with no number recorded
+ * is precisely the gap this whole feature exists to close.
+ *
+ * Every write goes through payout_run_mark_paid, which is what settles the
+ * timecards (status AND disbursement_batch_id) in the same operation.
+ */
+export default function MarkPaidDialog({
+  batchId, companyName, entries, presetMethod, onClose, onRecorded,
+}) {
+  const { toast } = useToast();
+  const [method, setMethod] = useState(
+    presetMethod || (entries.length === 1 ? defaultMethodForEntry(entries[0]) : "") || "",
+  );
+  const [paidDate, setPaidDate] = useState(() => todayLA());
+  const [reference, setReference] = useState("");
+  const [paymentStatus, setPaymentStatus] = useState("sent");
+  const [note, setNote] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const total = useMemo(
+    () => entries.reduce((a, e) => a + (Number(e.net_disbursement) || 0), 0),
+    [entries],
+  );
+
+  // A live check without its number is not a recorded payment.
+  const referenceRequired = method === "live_check";
+  const canSave =
+    !!method && !!paidDate && entries.length > 0 && !submitting &&
+    (!referenceRequired || reference.trim().length > 0);
+
+  async function handleSave() {
+    if (!canSave) return;
+    setSubmitting(true);
+    try {
+      const result = await markPayoutRunPaid({
+        batchId,
+        entryIds: entries.map((e) => e.entry_id),
+        method,
+        paidDate,
+        reference: reference.trim(),
+        paymentStatus,
+        note: note.trim(),
+      });
+      toast({
+        title: `${result?.entries_paid ?? entries.length} payment${(result?.entries_paid ?? entries.length) === 1 ? "" : "s"} recorded`,
+        description:
+          `${result?.timecards_settled ?? 0} time report day(s) settled to this run` +
+          (result?.entries_awaiting_payment
+            ? ` · ${result.entries_awaiting_payment} worker(s) still to pay`
+            : " · every worker on this run is now paid"),
+      });
+      await onRecorded?.(result);
+    } catch (err) {
+      toast({
+        title: "Couldn't record the payment",
+        description: err?.message || String(err),
+        variant: "destructive",
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose?.(); }}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>
+            Record payment · {companyName}
+          </DialogTitle>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          <div className="rounded-md border border-border bg-muted/40 p-3 text-sm">
+            <div className="font-semibold">
+              {entries.length} contractor{entries.length === 1 ? "" : "s"} · {money(total)}
+            </div>
+            <div className="mt-1 max-h-32 overflow-y-auto text-muted-foreground">
+              {entries.map((e) => (
+                <div key={e.entry_id} className="flex justify-between gap-3">
+                  <span>{e.staff_name}</span>
+                  <span className="tabular-nums">{money(e.net_disbursement)}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label className="text-xs">Method</Label>
+              <Select value={method} onValueChange={setMethod}>
+                <SelectTrigger><SelectValue placeholder="Choose a method" /></SelectTrigger>
+                <SelectContent>
+                  {PAYMENT_METHODS.map((m) => (
+                    <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Defaults from the worker's file; override it when the money went out another way.
+              </p>
+            </div>
+            <div>
+              <Label className="text-xs">Date paid</Label>
+              <Input type="date" value={paidDate} onChange={(e) => setPaidDate(e.target.value)} />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label className="text-xs">
+                Reference {referenceRequired && <span className="text-red-600">*</span>}
+              </Label>
+              <Input
+                value={reference}
+                onChange={(e) => setReference(e.target.value)}
+                placeholder="Check number, ACH trace, confirmation"
+              />
+              {referenceRequired && reference.trim().length === 0 && (
+                <p className="mt-1 text-xs text-red-600">A live check needs its check number.</p>
+              )}
+            </div>
+            <div>
+              <Label className="text-xs">Status</Label>
+              <Select value={paymentStatus} onValueChange={setPaymentStatus}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {PAYMENT_STATUSES.map((s) => (
+                    <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          <div>
+            <Label className="text-xs">Note (optional)</Label>
+            <Textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} />
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={submitting}>Cancel</Button>
+          <Button onClick={handleSave} disabled={!canSave}>
+            {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+            Record payment
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

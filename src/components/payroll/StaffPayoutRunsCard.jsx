@@ -1,0 +1,130 @@
+import React, { useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
+import { Receipt, ExternalLink } from "lucide-react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { getStaffPayoutEntries } from "@/lib/payoutRunsData";
+import { paymentMethodLabel, payoutRunStateLabel, isLegacyBatchStatus } from "@/lib/payoutRunState";
+
+const money = (v) =>
+  `$${(Number(v) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+// Entries on the 703 pre-2026-07-21 batches have no payment recorded because
+// those batches never recorded one. Saying "—" without saying why reads as a
+// data error; it isn't.
+const LEGACY_NOTE = "Paid before payment tracking existed — method and reference were never recorded.";
+
+/**
+ * Contractor Payment Statement — this worker's payout entries, newest first.
+ *
+ * READ-ONLY. Nothing is edited from here: a payment is recorded on the payout
+ * run, which each row links to. The company is always named; a bare LLC code
+ * never reaches this table.
+ *
+ * This is the disbursement side of the worker's money — one row per payout-run
+ * line, with the period it covers, the days behind it and how it was paid. It
+ * sits alongside the Payout History card, which reads the contractor payment
+ * ledger and additionally covers money cut straight through the check register.
+ */
+export default function StaffPayoutRunsCard({ staffId }) {
+  const q = useQuery({
+    queryKey: ["staff-payout-entries", staffId],
+    queryFn: () => getStaffPayoutEntries(staffId),
+    enabled: !!staffId,
+  });
+
+  const rows = useMemo(() => q.data || [], [q.data]);
+
+  // The vendor record every active caregiver already has. Shown, never created
+  // or altered from this screen.
+  const vendorName = rows.find((r) => r.vendor_name)?.vendor_name || null;
+
+  return (
+    <Card className="mb-4">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-sm text-muted-foreground flex items-center gap-2">
+          <Receipt className="w-4 h-4" /> Contractor Payment Statement
+        </CardTitle>
+        {vendorName && (
+          <p className="text-xs text-muted-foreground">Linked vendor record: {vendorName}</p>
+        )}
+      </CardHeader>
+      <CardContent className="p-0">
+        {q.isLoading ? (
+          <p className="text-sm text-muted-foreground text-center py-6">Loading…</p>
+        ) : q.error ? (
+          <p className="text-sm text-red-700 text-center py-6">
+            Couldn't load payout entries: {q.error.message || String(q.error)}
+          </p>
+        ) : rows.length === 0 ? (
+          <p className="text-sm text-muted-foreground text-center py-6">
+            No payout entries for this contractor.
+          </p>
+        ) : (
+          <div className="max-h-96 overflow-y-auto border-t border-border">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Period</TableHead>
+                  <TableHead>Company</TableHead>
+                  <TableHead className="text-right">Days</TableHead>
+                  <TableHead className="text-right">Gross</TableHead>
+                  <TableHead className="text-right">Adjustments</TableHead>
+                  <TableHead className="text-right">Net</TableHead>
+                  <TableHead>Paid</TableHead>
+                  <TableHead>Run</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map((r) => {
+                  const legacy = isLegacyBatchStatus(r.batch_status);
+                  return (
+                    <TableRow key={r.entry_id}>
+                      <TableCell className="text-sm whitespace-nowrap">
+                        {r.period_start} – {r.period_end}
+                      </TableCell>
+                      {/* Company BY NAME. llc_name falls back to the code only
+                          when the llc row itself is missing. */}
+                      <TableCell className="text-sm">{r.llc_name}</TableCell>
+                      <TableCell className="text-sm text-right tabular-nums">{r.days_worked ?? "—"}</TableCell>
+                      <TableCell className="text-sm text-right tabular-nums">{money(r.gross_disbursement)}</TableCell>
+                      <TableCell className="text-sm text-right tabular-nums">{money(r.adjustments_total)}</TableCell>
+                      <TableCell className="text-sm text-right tabular-nums font-medium">{money(r.net_disbursement)}</TableCell>
+                      <TableCell className="text-sm">
+                        {r.paid_date ? (
+                          <span className="whitespace-nowrap">
+                            {paymentMethodLabel(r.payment_method)} · {r.paid_date}
+                            {r.payment_reference ? ` · ${r.payment_reference}` : ""}
+                            <span className="ml-1 text-muted-foreground">({r.payment_status})</span>
+                          </span>
+                        ) : legacy ? (
+                          <span className="text-muted-foreground" title={LEGACY_NOTE}>Not recorded</span>
+                        ) : (
+                          <span className="text-muted-foreground">Not yet paid</span>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-sm">
+                        {legacy ? (
+                          <span className="text-muted-foreground">{payoutRunStateLabel(r.batch_status)}</span>
+                        ) : (
+                          <Link
+                            to={`/payout-runs?period=${r.period_start}&llc=${encodeURIComponent(r.llc_id || "")}`}
+                            className="inline-flex items-center gap-1 text-primary hover:underline"
+                          >
+                            {payoutRunStateLabel(r.batch_status)}
+                            <ExternalLink className="w-3 h-3" />
+                          </Link>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

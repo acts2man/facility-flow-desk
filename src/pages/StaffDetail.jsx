@@ -21,6 +21,7 @@ import EmailBouncingBanner from "@/components/workforce/EmailBouncingBanner";
 import ClockInOutButton from "@/components/workforce/ClockInOutButton";
 import ShiftFormDialog from "@/components/workforce/ShiftFormDialog";
 import StaffDocumentsTab from "@/components/workforce/StaffDocumentsTab";
+import StaffPayoutRunsCard from "@/components/payroll/StaffPayoutRunsCard";
 import TimecardDetailModal from "@/components/timesheets/TimecardDetailModal";
 import { akaList } from "@/lib/staffAka";
 import { loadStaffTimecards } from "@/lib/timesheetsData";
@@ -519,6 +520,13 @@ export default function StaffDetail() {
           </CardContent>
         </Card>
       )}
+
+      {/* Contractor Payment Statement — payroll-restricted, read-only. One row
+          per payout-run line (disbursement_entry) for this worker: the period,
+          the company by name, days, gross, adjustments, net, and how the money
+          moved. Each row links to the payout run it belongs to; nothing is
+          editable from the profile. */}
+      {showPayroll && <StaffPayoutRunsCard staffId={id} />}
 
       {/* Timesheet History — this caregiver's own timecards, newest first.
           "View" opens the exact same drawer used on the Timesheets page
