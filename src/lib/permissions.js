@@ -746,9 +746,36 @@ export const COLLECTIONS_CADENCE_PATH = "/settings/collections-cadence";
 const COLLECTIONS_CADENCE_PATHS = new Set([COLLECTIONS_CADENCE_PATH]);
 
 /**
+ * The seat's roles as `_has_functional_role` sees them.
+ *
+ * BOTH predicates below must read this, never `functionalRole` alone. The
+ * server-side `_has_functional_role(p_roles)` matches p_roles against
+ * `functional_assignment.assigned_role` OR any entry in
+ * `functional_assignment.additional_roles`:
+ *
+ *   normalize_role(fa.assigned_role) = any(p_roles)
+ *   or exists (select 1 from jsonb_array_elements_text(
+ *                coalesce(fa.additional_roles,'[]'::jsonb)) ar
+ *              where normalize_role(ar) = any(p_roles))
+ *
+ * A predicate that checks only the primary role DENIES seats the database
+ * allows, silently and with no error. The live case is a
+ * resident_services_coordinator carrying accounting_manager in
+ * additional_roles: RLS returns the cadence rows, and a primary-role-only gate
+ * would have blocked the page in front of them.
+ *
+ * Same union canAccess itself builds from ROLE_NAV_ACCESS below.
+ */
+function allFunctionalRoles(functionalRole, additionalRoles = []) {
+  return [functionalRole, ...(Array.isArray(additionalRoles) ? additionalRoles : [])]
+    .filter(Boolean);
+}
+
+/**
  * Whether this seat may READ the collections cadence.
  *
- * Mirrors `collections_cadence_read`: the three named functional roles, plus
+ * Mirrors `collections_cadence_read`: the three named roles held EITHER as the
+ * primary functional role or in additional_roles (see allFunctionalRoles), plus
  * the standing half of has_finance_access() that is visible on the client
  * (`user_profile.role = 'admin'`). The department and temporary-grant halves of
  * has_finance_access() are NOT reproduced here — the client does not carry
@@ -757,13 +784,15 @@ const COLLECTIONS_CADENCE_PATHS = new Set([COLLECTIONS_CADENCE_PATH]);
  *
  * @param {string|null|undefined} functionalRole
  * @param {string|null|undefined} platformRole  "admin" | "user"
+ * @param {string[]} [additionalRoles]  functional_assignment.additional_roles
  */
-export function canReadCollectionsCadence(functionalRole, platformRole) {
-  return (
-    functionalRole === "executive_director" ||
-    functionalRole === "app_manager" ||
-    functionalRole === "accounting_manager" ||
-    platformRole === "admin"
+export function canReadCollectionsCadence(functionalRole, platformRole, additionalRoles = []) {
+  if (platformRole === "admin") return true;
+  return allFunctionalRoles(functionalRole, additionalRoles).some(
+    (role) =>
+      role === "executive_director" ||
+      role === "app_manager" ||
+      role === "accounting_manager",
   );
 }
 
@@ -771,17 +800,27 @@ export function canReadCollectionsCadence(functionalRole, platformRole) {
  * Whether this seat may EDIT the collections cadence.
  *
  * Mirrors `collections_cadence_write` exactly: executive_director and
- * app_manager, and nobody else. Accounting Manager reads these values but does
- * not set them — changing the ladder changes when every payer in the system is
- * chased. Platform 'admin' alone does NOT grant it: the RLS predicate is
- * `_has_functional_role`, so the client must key off the functional role too.
+ * app_manager — held as the primary role OR in additional_roles, because
+ * `_has_functional_role` accepts either — and nobody else. Accounting Manager
+ * reads these values but does not set them: changing the ladder changes when
+ * every payer in the system is chased.
+ *
+ * Platform 'admin' alone does NOT grant it. The RLS predicate is
+ * `_has_functional_role`, not is_exec(), so the client must key off the
+ * functional roles too — which is why this one does NOT short-circuit on
+ * platformRole the way the read predicate does.
  *
  * Everyone with read access and without this sees the values and no edit
  * controls (there is no add or delete control for ANYONE — INSERT and DELETE
  * are revoked on the table).
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string[]} [additionalRoles]  functional_assignment.additional_roles
  */
-export function canWriteCollectionsCadence(functionalRole) {
-  return functionalRole === "executive_director" || functionalRole === "app_manager";
+export function canWriteCollectionsCadence(functionalRole, additionalRoles = []) {
+  return allFunctionalRoles(functionalRole, additionalRoles).some(
+    (role) => role === "executive_director" || role === "app_manager",
+  );
 }
 
 /**
@@ -1446,7 +1485,7 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // alone, and RLS would hand them an empty table.
   if (
     COLLECTIONS_CADENCE_PATHS.has(path) &&
-    !canReadCollectionsCadence(functionalRole, platformRole)
+    !canReadCollectionsCadence(functionalRole, platformRole, additionalRoles)
   ) return false;
   // office_manager has access to system settings (same as executive_director)
   // Block bank-import paths for everyone except the explicitly-allowed finance roles.

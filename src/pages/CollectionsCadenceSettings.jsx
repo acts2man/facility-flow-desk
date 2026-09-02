@@ -62,6 +62,10 @@ import {
  * PERMISSIONS MIRROR RLS, THEY DO NOT REPLACE IT
  *   read   executive_director, app_manager, accounting_manager, finance access
  *   write  executive_director, app_manager ONLY
+ * Any of those roles counts whether it is the seat's PRIMARY assignment or one
+ * of its additional_roles — `_has_functional_role` accepts either, so both
+ * predicates are passed the seat's additionalRoles.
+ *
  * A reader without write access gets the values and no edit controls — see
  * canReadCollectionsCadence / canWriteCollectionsCadence in lib/permissions.js,
  * which reproduce the `collections_cadence_read` / `_write` policies.
@@ -69,10 +73,15 @@ import {
 export default function CollectionsCadenceSettings() {
   const qc = useQueryClient();
   const { toast } = useToast();
-  const { user, functionalRole } = useAuth();
+  const { user, functionalRole, additionalRoles } = useAuth();
 
-  const canRead = canReadCollectionsCadence(functionalRole, user?.role);
-  const canWrite = canWriteCollectionsCadence(functionalRole);
+  // additionalRoles is load-bearing, not decoration: the RLS predicate behind
+  // this table (_has_functional_role) accepts a role held EITHER as the primary
+  // assignment or in functional_assignment.additional_roles. A seat assigned
+  // resident_services_coordinator with accounting_manager alongside it reads the
+  // cadence in the database, so it must read it here too.
+  const canRead = canReadCollectionsCadence(functionalRole, user?.role, additionalRoles);
+  const canWrite = canWriteCollectionsCadence(functionalRole, additionalRoles);
 
   // track -> draft. A row is "being edited" purely by having a draft; there is
   // no modal, because the preview sentence has to sit under the row it belongs
