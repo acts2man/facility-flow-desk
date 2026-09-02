@@ -35,6 +35,23 @@
 // Subject, layout variant, doc_noun, brand colours and copy are therefore
 // byte-identical to the email she was originally sent.
 //
+// ── AND WHEN SHE HAS NO LINK AT ALL ─────────────────────────────────────────
+// Reuse answers half the button. The other half is the mint, and the mint was
+// still being refused — by the dispatcher's own link_exists guard, on rows that
+// are nothing to do with the caregiver in front of the office:
+//
+//   • the shift was REASSIGNED after its link was minted, so the row on it
+//     carries the previous holder's staff_id (13 shifts sit like this today);
+//   • her own row LAPSED — nothing flips a link's status when valid_until
+//     passes, so a dead row stays 'issued' and keeps blocking its replacement.
+//
+// In both, Resend answered "A time log link was already issued for this shift"
+// about a link she does not have, and the only way out was a developer running
+// SQL — which is what has been revoking working links. The mint path now retires
+// exactly those rows first (status → 'revoked', nothing else) and says which
+// case it was. It never touches a live row belonging to the caregiver being sent
+// to: that is a reuse, and reuse writes nothing. See classifyMintBlockers.
+//
 // ── NO EDGE FUNCTION IS TOUCHED ─────────────────────────────────────────────
 // Nothing here changes issue-timesheet-links, token generation, valid_until,
 // the grace trigger or the reminder cron, and no migration is added. The MINT
@@ -48,6 +65,11 @@
 // ============================================================================
 
 import { base44 } from '@/api/base44Client';
+// The raw client, for the ONE write this module makes: a status-guarded retire
+// of a link row that is already dead (see retireBlockingLinks). The entity
+// wrapper updates by id alone, and this update must not win a race it did not
+// see — `.eq('status', ...)` is the whole point of it.
+import { supabase } from '@/lib/supabaseClient';
 import { sendLinkNow, resendSkipMessage } from '@/lib/timesheetLinkSend';
 import { resolveLlcSenderIdentity } from '@/lib/llcSenders';
 import { isCancelledShift, shiftDueState, DUE_NOT_YET, fmtDayTime } from '@/lib/timesheetsData';
@@ -108,6 +130,96 @@ export function chooseResendLink(links, { staffId = null, nowMs = Date.now() } =
   return { link: null, why: 'expired' };
 }
 
+// ── WHAT THE DISPATCHER WILL REFUSE TO MINT AROUND ───────────────────
+//
+// chooseResendLink above answers "can THIS caregiver re-use a token?" and is
+// therefore scoped to her staff_id and to valid_until. decideIssue() inside
+// issue-timesheet-links answers a different question with a different scope: it
+// reads EVERY row on the shift, ignores staff_id and ignores valid_until, and
+// counts status issued / used / expired as "this shift already has a link"
+// (isLiveLink in supabase/functions/_shared/timesheetLinkGuards.ts).
+//
+// Those two scopes disagree in exactly two shapes, and in both of them the
+// office pressed Resend, nothing was sent, and the toast read "A time log link
+// was already issued for this shift" — about a link the caregiver does not have:
+//
+//   • REASSIGNED SHIFT. The shift was staffed by someone else when the link was
+//     minted and has since been handed to this caregiver, so the row on it
+//     carries the PREVIOUS holder's staff_id. She has no link at all, and the
+//     mint that would give her one is refused because of the other caregiver's.
+//     (Walesi Vakararawa, 08/18 at #25 Sacramento Senior Living: the row on that
+//     shift had gone to Winna Toka on 08/17. 13 shifts sit in this state.)
+//   • DEAD OWN LINK. Her own row is still status 'issued' but valid_until has
+//     passed — nothing flips the status when a link lapses, so it stays 'issued'
+//     forever and keeps blocking the replacement it should be prompting.
+//
+// Both were being cleared by hand, with SQL, which is what revokes a working
+// link: run against the wrong row it takes away the token the caregiver is
+// actually holding. Retiring these rows in code is the same operation aimed
+// precisely — and it is the ONLY lever available, because unblocking the
+// dispatcher without touching the dispatcher means changing what it reads.
+//
+// A 'used' row is never retired. It is a submission that happened, and a shift
+// with one does not need a new link; it needs a person to look at it.
+export const DISPATCHER_TREATS_AS_LIVE = ['issued', 'used', 'expired'];
+
+export function classifyMintBlockers(links, { staffId = null, nowMs = Date.now() } = {}) {
+  const rows = (links || []).filter(
+    (l) => l && l.id && DISPATCHER_TREATS_AS_LIVE.includes(l.status),
+  );
+  const isForeign = (l) => !!(staffId && l.staff_id && l.staff_id !== staffId);
+  const stillValid = (l) => {
+    const t = l?.valid_until ? new Date(l.valid_until).getTime() : NaN;
+    return !Number.isNaN(t) && t > nowMs;
+  };
+
+  // A submission through this shift's link outranks everything else here.
+  const used = rows.find((l) => l.status === 'used');
+  if (used) {
+    return { retire: [], blockedBy: 'used', blocker: used, reassignedFrom: isForeign(used) ? used.staff_id : null };
+  }
+  // Belt and braces: a live row belonging to THIS caregiver can only be here if
+  // chooseResendLink somehow passed it over, and re-sending it is always better
+  // than replacing it. Refuse loudly rather than quietly revoke a working link —
+  // that is the one outcome this whole module exists to prevent.
+  const ownLive = rows.find((l) => !isForeign(l) && l.status === 'issued' && stillValid(l));
+  if (ownLive) return { retire: [], blockedBy: 'own_live', blocker: ownLive, reassignedFrom: null };
+
+  const retire = rows.map((l) => ({
+    id: l.id,
+    status: l.status,
+    staff_id: l.staff_id || null,
+    kind: isForeign(l) ? 'reassigned' : 'expired',
+  }));
+  const foreign = retire.find((r) => r.kind === 'reassigned');
+  return { retire, blockedBy: null, blocker: null, reassignedFrom: foreign ? foreign.staff_id : null };
+}
+
+// Retire the rows above so the untouched dispatcher can mint.
+//
+// status → 'revoked', and NOTHING else. sent_at is deliberately left alone: a
+// revoked row that never sent is the signature of a FAILED send (isFailedSend),
+// which blocks the hourly sweep, and these rows are not that. valid_until is
+// left alone too — enforce_timesheet_link_grace owns that column.
+//
+// The update is guarded on the status it was read at, so of two people pressing
+// Resend at the same moment only one retires the row; the loser is told to try
+// again rather than both minting. `select('id')` is what makes a lost guard
+// visible: PostgREST reports zero rows rather than an error.
+async function retireBlockingLinks(rows) {
+  for (const r of rows) {
+    const { data, error } = await supabase
+      .from('timesheet_link')
+      .update({ status: 'revoked' })
+      .eq('id', r.id)
+      .eq('status', r.status)
+      .select('id');
+    if (error) return { ok: false, reason: 'retire_failed', detail: error.message };
+    if (!Array.isArray(data) || data.length === 0) return { ok: false, reason: 'retire_raced' };
+  }
+  return { ok: true };
+}
+
 // ── WHAT THE OFFICE IS TOLD ─────────────────────────────────────────────────
 //
 // The whole point of the change: these two outcomes are not interchangeable.
@@ -120,11 +232,19 @@ export function chooseResendLink(links, { staffId = null, nowMs = Date.now() } =
 // as mark_failed_error). The token IS live and re-sending it is right, but
 // telling her "the earlier email still works too" would be a lie: there was no
 // earlier email.
-export function resendOutcomeMessage({ mode, why, hadPriorSend = true } = {}) {
+export function resendOutcomeMessage({ mode, why, hadPriorSend = true, priorHolder = null } = {}) {
   if (mode === 'reused') {
     return hadPriorSend
       ? 'Sent again — the earlier email still works too.'
       : 'Sent — no earlier email for this shift ever left, so this is the first one to reach her.';
+  }
+  // 'reassigned' is not "her earlier link died" at all — she never had one. The
+  // sentence has to say whose link it was, because the office's next question is
+  // always whether the other caregiver can still submit for this shift. She
+  // cannot: the row was retired on the way to this send.
+  if (why === 'reassigned') {
+    const who = trimmed(priorHolder) || 'the caregiver who held it before';
+    return `New link sent — this is her first link for this shift. The link on it had gone to ${who} before the shift was reassigned, and has been retired.`;
   }
   const because = {
     none: ' There was no link for this shift before now.',
@@ -169,6 +289,21 @@ const one = async (entity, query) => {
   const rows = await base44.entities[entity].filter(query);
   return (Array.isArray(rows) ? rows[0] : null) || null;
 };
+
+// The previous holder of a reassigned shift, for the confirmation. Best-effort:
+// a name makes the message answerable on the phone, but not knowing it must
+// never stop the send — the wording falls back without one.
+async function staffDisplayName(staffId) {
+  if (!staffId) return null;
+  try {
+    const s = await one('Staff', { id: staffId });
+    const name = `${trimmed(s?.first_name)} ${trimmed(s?.last_name)}`.trim();
+    return name || null;
+  } catch (e) {
+    console.warn('[timesheetLinkResend] prior holder lookup failed', e);
+    return null;
+  }
+}
 
 // Everything the shared renderer and the guards need, read fresh. The screen row
 // is a cached snapshot; a shift cancelled ten minutes ago still renders a button.
@@ -306,6 +441,16 @@ export async function resendTimesheetLink(row) {
     message: message || resendSkipMessage(reason, docNoun),
   });
   if (!assignmentId) throw new Error('Missing shift id.');
+  // An orphan row is a TIMECARD with no schedule row behind it (#677). The row
+  // builder falls back to the timecard's own id for assignmentId, so without
+  // this the lookup below misses and the office is told to "refresh the board" —
+  // a shift that does not exist cannot be refreshed into existence. There is no
+  // shift to issue a link for, and the day still has to be paid, so the message
+  // points at the two screens that can actually close the row.
+  if (row?.noShift === true) {
+    return refuse('no_shift',
+      `This timecard has no shift on the schedule behind it, so there is no shift to send a link for. Nothing was sent — add the shift on Scheduling, or approve the hours as they stand on Timecard Approval.`);
+  }
 
   const ctx = await loadContext(assignmentId);
   if (ctx.fail) return refuse(ctx.fail, null);
@@ -372,6 +517,33 @@ export async function resendTimesheetLink(row) {
   // Nothing usable exists, so a new token is the only option. This goes through
   // the UNCHANGED dispatcher, which owns token generation, the valid_until the
   // grace trigger stamps, the ceiling and the send-failure alert.
+  //
+  // First, clear what the dispatcher would refuse around. Without this the mint
+  // dies on link_exists and the office is told a link "was already issued" for a
+  // shift whose caregiver has none — see classifyMintBlockers.
+  const blockers = classifyMintBlockers(links, { staffId: shift.staff_id });
+  if (blockers.blockedBy === 'used') {
+    const priorName = blockers.reassignedFrom
+      ? await staffDisplayName(blockers.reassignedFrom) : null;
+    return refuse('link_already_used', priorName
+      ? `This shift's link was already used by ${priorName}, who held the shift before it was reassigned — her ${docNoun.toLowerCase()} is the one on file for it. Nothing was sent; move or reject that timecard on Timecard Approval first.`
+      : `This shift's link has already been used to submit, but no timecard is on file against it. Nothing was sent — this shift needs looking at before another link goes out.`);
+  }
+  if (blockers.blockedBy === 'own_live') {
+    // Unreachable by construction (chooseResendLink would have re-sent it), and
+    // reported rather than worked around: the alternative is revoking a token
+    // she is holding, which is the harm this module was written to stop.
+    return refuse('live_link_not_reused',
+      `Her link for this shift is still live, so nothing was replaced and nothing was sent. Refresh the page and press Resend link again.`);
+  }
+  if (blockers.retire.length) {
+    const retired = await retireBlockingLinks(blockers.retire);
+    if (!retired.ok) {
+      return refuse(retired.reason, retired.reason === 'retire_raced'
+        ? 'Someone else was sending this link at the same moment. Nothing was sent — refresh the page and check the Link column before trying again.'
+        : `The dead link on this shift could not be retired, so no new one was issued. Nothing was sent or revoked. Try again shortly.`);
+    }
+  }
   const res = await sendLinkNow(assignmentId);
   const result = res?.results?.[0] || null;
   if ((res?.sent ?? 0) < 1) {
@@ -385,10 +557,17 @@ export async function resendTimesheetLink(row) {
     return refuse('send_unconfirmed',
       'A new link was created but the mail service did not confirm the send, so treat it as NOT delivered. Press Resend link again to re-send that same link.');
   }
+  // A shift that was reassigned is not a link that expired, and the office is
+  // told which it was. chooseResendLink cannot see the difference — it filters
+  // the other caregiver's row out before it decides — so the retire list is what
+  // names it.
+  const why = blockers.reassignedFrom ? 'reassigned' : choice.why;
+  const priorHolder = blockers.reassignedFrom
+    ? await staffDisplayName(blockers.reassignedFrom) : null;
   return {
-    ok: true, mode: 'minted', why: choice.why, reason: null,
+    ok: true, mode: 'minted', why, reason: null,
     to: result?.to || trimmed(staff.contact_email) || null,
     title: resendOutcomeTitle({ mode: 'minted', docNoun }),
-    message: resendOutcomeMessage({ mode: 'minted', why: choice.why }),
+    message: resendOutcomeMessage({ mode: 'minted', why, priorHolder }),
   };
 }
