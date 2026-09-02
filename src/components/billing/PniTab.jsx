@@ -1,4 +1,5 @@
-import React, { useState, useMemo, useCallback } from "react";
+import React, { useState, useMemo, useCallback, useEffect } from "react";
+import { useSearchParams } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -52,10 +53,15 @@ const STATUS_BADGE = {
  */
 export default function PniTab({ residentId, resident }) {
   const qc = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { toast } = useToast();
   const { actualUser } = useAuth();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogMode, setDialogMode] = useState("deposit");
+  // Prefill handed to the ADD dialog. Set by the ?pni_new deep link the invoice
+  // forms use when an operator answers "Record as PNI purchase" on the PNI
+  // advisory; null for a plain Add Deposit / Add Purchase click.
+  const [dialogPrefill, setDialogPrefill] = useState(null);
   const [generating, setGenerating] = useState(false);
   // Informational ledger view (owed <= 0 case) — renders a PDF but creates no
   // pni_statement record. Separate from the reimbursement `generating` flag.
@@ -393,8 +399,27 @@ export default function PniTab({ residentId, resident }) {
     }
   }, [owed, residentId, actualUser, recomputeAfterWriteOff, toast]);
 
-  const openDeposit = () => { setDialogMode("deposit"); setDialogOpen(true); };
-  const openPurchase = () => { setDialogMode("purchase"); setDialogOpen(true); };
+  const openDeposit = () => { setDialogPrefill(null); setDialogMode("deposit"); setDialogOpen(true); };
+  const openPurchase = () => { setDialogPrefill(null); setDialogMode("purchase"); setDialogOpen(true); };
+
+  // ?pni_new=purchase&pni_amount=&pni_date=&pni_description= — the hand-off from
+  // the invoice forms' PNI advisory (see src/lib/invoiceFormGuards.js). Opens the
+  // Add dialog prefilled, then strips the params so a refresh or a later
+  // navigation doesn't reopen it.
+  useEffect(() => {
+    const requested = searchParams.get("pni_new");
+    if (requested !== "purchase" && requested !== "deposit") return;
+    setDialogMode(requested);
+    setDialogPrefill({
+      amount: searchParams.get("pni_amount") || "",
+      date: searchParams.get("pni_date") || "",
+      description: searchParams.get("pni_description") || "",
+    });
+    setDialogOpen(true);
+    const next = new URLSearchParams(searchParams);
+    for (const key of ["pni_new", "pni_amount", "pni_date", "pni_description"]) next.delete(key);
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   return (
     <div className="space-y-4">
@@ -715,9 +740,10 @@ export default function PniTab({ residentId, resident }) {
 
       <PniTransactionDialog
         open={dialogOpen}
-        onOpenChange={setDialogOpen}
+        onOpenChange={(o) => { setDialogOpen(o); if (!o) setDialogPrefill(null); }}
         mode={dialogMode}
         residentId={residentId}
+        prefill={dialogPrefill}
         onRecorded={handleRecorded}
       />
 

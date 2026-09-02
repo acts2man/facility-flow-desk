@@ -24,6 +24,14 @@ import BillingContactSelector from "@/components/billing/BillingContactSelector"
 import ValidatedDateInput from "@/components/ui/ValidatedDateInput";
 import { validateInvoiceDate } from "@/lib/dateValidation";
 import { recomputeInvoiceBalance } from "@/lib/invoiceBalance";
+import { useNavigate } from "react-router-dom";
+import {
+  detectPniCategory,
+  validateInvoicePeriod,
+  friendlyInvoiceSaveError,
+  pniPurchaseHandoffUrl,
+} from "@/lib/invoiceFormGuards";
+import PniCategoryNotice from "@/components/billing/PniCategoryNotice";
 
 const CHARGE_TYPES = [
   { value: "care_service", label: "Care Service" },
@@ -70,6 +78,7 @@ function calcDueDate(invoiceDate, terms) {
 export default function InvoiceFormDialog({ open, onOpenChange, residentId, resident, profiles, editingInvoice }) {
   const qc = useQueryClient();
   const { toast } = useToast();
+  const navigate = useNavigate();
 
   const defaultDate = format(new Date(), "yyyy-MM-dd");
   const [form, setForm] = useState({
@@ -104,6 +113,13 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
   // facility is the SINGLE source of truth for llc_id — they never drift apart.
   const [facilityId, setFacilityId] = useState("");
   const [llcChangeConfirmed, setLlcChangeConfirmed] = useState(false);
+  // PNI advisory ("Continue as invoice") — dismissed for the rest of this dialog
+  // session. Purely cosmetic: it never gates the save.
+  const [pniNoticeDismissed, setPniNoticeDismissed] = useState(false);
+  // Has the operator touched a period field? Controls only how loudly the
+  // requirement is rendered (muted hint before, red error after) — the Save gate
+  // itself is unconditional.
+  const [periodTouched, setPeriodTouched] = useState(false);
 
   const { data: payerAliases = [] } = useQuery({
     queryKey: ["payer-aliases"],
@@ -332,6 +348,8 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
       setRemovedLineItemIds([]);
       setFacilityId(editingInvoice?.facility_id || "");
       setLlcChangeConfirmed(false);
+      setPniNoticeDismissed(false);
+      setPeriodTouched(false);
       if (editingInvoice) {
         setForm({
           billing_profile_id: editingInvoice.billing_profile_id || "",
@@ -437,6 +455,40 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
   const total = lines.reduce((s, l) => s + (parseFloat(l.amount) || 0), 0);
   const existingTotal = existingLineItems.reduce((s, l) => s + (parseFloat(l.amount) || 0), 0);
 
+  // ── Billing period gate ──────────────────────────────────────────────────
+  // period_start/period_end are REQUIRED on any non-void invoice: without them
+  // an invoice cannot be grouped, aged, or matched to a remittance line. The DB
+  // enforces the same rule on insert (trigger invoice_import_integrity); this
+  // catches it first so the operator never sees a raw Postgres error.
+  // Existing period-less invoices still LOAD fine — the gate is on save only.
+  const periodCheck = validateInvoicePeriod({
+    period_start: form.period_start,
+    period_end: form.period_end,
+    status: form.status,
+  });
+
+  // ── PNI advisory ─────────────────────────────────────────────────────────
+  // Scans the line items being edited (create → `lines`, edit → the existing
+  // grid) plus the notes. ADVISORY ONLY — never gates the save.
+  const pniScan = detectPniCategory({
+    description: form.notes,
+    lines: editingInvoice ? existingLineItems : lines,
+  });
+  const showPniNotice = pniScan.matched && !pniNoticeDismissed;
+
+  // Hand the charge to the resident's PNI tab, prefilled with the matched
+  // amount / invoice date / description. Discards any reserved draft number on
+  // the way out so no orphan invoice is left behind.
+  async function handleRecordAsPni() {
+    const url = pniPurchaseHandoffUrl(residentId, {
+      amount: pniScan.amount > 0 ? pniScan.amount : (editingInvoice ? existingTotal : total),
+      date: form.date,
+      description: pniScan.description,
+    });
+    await handleDiscard();
+    navigate(url);
+  }
+
   // Claim an invoice number atomically when user is ready to save
   async function claimNumber() {
     if (claimedDraft) return claimedDraft; // already claimed
@@ -495,6 +547,16 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
 
   const saveMutation = useMutation({
     mutationFn: async () => {
+      // Defensive re-check — the Save button is already disabled without a
+      // period, but never let a save reach the DB trigger and come back as raw
+      // Postgres text.
+      const period = validateInvoicePeriod({
+        period_start: form.period_start,
+        period_end: form.period_end,
+        status: form.status,
+      });
+      if (!period.valid) throw new Error(period.message);
+
       const user = await resolveCurrentActor(base44);
       const now = new Date().toISOString();
 
@@ -799,9 +861,9 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
     },
     onError: (err) => {
       setClaiming(false);
-      // Prefer the server's error body over the generic Axios "status code 400" message
-      const detail = err?.response?.data?.error || err?.response?.data?.message || err.message;
-      toast({ title: "Invoice Error", description: detail, variant: "destructive" });
+      // Prefer the server's error body over the generic Axios "status code 400"
+      // message, and translate the DB period trigger into plain English.
+      toast({ title: "Invoice Error", description: friendlyInvoiceSaveError(err), variant: "destructive" });
     },
   });
 
@@ -833,8 +895,7 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
       onOpenChange(false);
     },
     onError: (err) => {
-      const detail = err?.response?.data?.error || err.message;
-      toast({ title: 'Resend Error', description: detail, variant: 'destructive' });
+      toast({ title: 'Resend Error', description: friendlyInvoiceSaveError(err), variant: 'destructive' });
     },
   });
 
@@ -1116,15 +1177,27 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
             </div>
           </div>
 
-          {/* Period */}
+          {/* Period — required on every non-void invoice (see periodCheck) */}
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <Label>Period Start</Label>
-              <ValidatedDateInput value={form.period_start} onChange={e => setForm({ ...form, period_start: e.target.value })} className="mt-1" validate={validateInvoiceDate} />
+              <Label>Period Start {!periodCheck.exempt && <span className="text-red-500">*</span>}</Label>
+              <ValidatedDateInput value={form.period_start} onChange={e => { setPeriodTouched(true); setForm({ ...form, period_start: e.target.value }); }} className="mt-1" validate={validateInvoiceDate} />
+              {periodCheck.periodStartError && (
+                <p className={`text-xs mt-1 flex items-start gap-1 ${periodTouched ? "text-red-600 font-medium" : "text-muted-foreground"}`}>
+                  {periodTouched && <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />}
+                  <span>{periodCheck.periodStartError}</span>
+                </p>
+              )}
             </div>
             <div>
-              <Label>Period End</Label>
-              <ValidatedDateInput value={form.period_end} onChange={e => setForm({ ...form, period_end: e.target.value })} className="mt-1" validate={validateInvoiceDate} />
+              <Label>Period End {!periodCheck.exempt && <span className="text-red-500">*</span>}</Label>
+              <ValidatedDateInput value={form.period_end} onChange={e => { setPeriodTouched(true); setForm({ ...form, period_end: e.target.value }); }} className="mt-1" validate={validateInvoiceDate} />
+              {periodCheck.periodEndError && (
+                <p className={`text-xs mt-1 flex items-start gap-1 ${periodTouched ? "text-red-600 font-medium" : "text-muted-foreground"}`}>
+                  {periodTouched && <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />}
+                  <span>{periodCheck.periodEndError}</span>
+                </p>
+              )}
             </div>
           </div>
 
@@ -1400,6 +1473,15 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
               </div>
             );
           })()}
+
+          {/* PNI advisory — prompt, never a block. Sits directly above Save. */}
+          {showPniNotice && (
+            <PniCategoryNotice
+              terms={pniScan.terms}
+              onRecordPni={handleRecordAsPni}
+              onDismiss={() => setPniNoticeDismissed(true)}
+            />
+          )}
           </div>
 
         <DialogFooter>
@@ -1417,6 +1499,8 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
                 saveMutation.isPending ||
                 claiming ||
                 blockedByLlcConfirm ||
+                // A non-void invoice must carry a billing period
+                !periodCheck.valid ||
                 // Changing to a profile without a resolvable payer alias is blocked
                 (profileChanged && !payer_alias_id)
               }
@@ -1431,6 +1515,7 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
           )}
           <Button
             onClick={handleSaveClick}
+            title={periodCheck.valid ? "" : periodCheck.message}
             disabled={
               !form.date ||
               !form.billing_profile_id ||
@@ -1438,6 +1523,8 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
               claiming ||
               // Block cross-LLC facility re-attribution until confirmed
               blockedByLlcConfirm ||
+              // Block until the invoice carries a billing period (non-void only)
+              !periodCheck.valid ||
               // Block if no payer alias resolved: on create for the chosen profile,
               // on edit only when the profile was actually changed (so date-only
               // edits of legacy invoices on payer-less profiles still save).

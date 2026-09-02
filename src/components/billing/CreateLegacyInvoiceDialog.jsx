@@ -15,6 +15,14 @@ import { CANONICAL_TO_BILLING_TYPE } from "@/lib/billingProfileDefaults";
 import { supabase } from "@/lib/supabaseClient";
 import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { Paperclip, X, Plus, Trash2, AlertTriangle, FileText, Info } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import {
+  detectPniCategory,
+  validateInvoicePeriod,
+  friendlyInvoiceSaveError,
+  pniPurchaseHandoffUrl,
+} from "@/lib/invoiceFormGuards";
+import PniCategoryNotice from "@/components/billing/PniCategoryNotice";
 
 const LINE_ITEM_TYPES = [
   { value: "room_and_board", label: "General Invoice" },
@@ -73,6 +81,7 @@ function emptyPayment() {
 export default function CreateLegacyInvoiceDialog({ open, onOpenChange, residentId, resident, profiles, facilityMap = {} }) {
   const qc = useQueryClient();
   const { toast } = useToast();
+  const navigate = useNavigate();
   const fileInputRef = useRef(null);
 
   // ── Section 1: Identification ────────────────────────────────────────────
@@ -116,6 +125,13 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
 
   // ── Submit state ─────────────────────────────────────────────────────────
   const [submitError, setSubmitError] = useState(null);
+
+  // PNI advisory ("Continue as invoice") — dismissed for the rest of this dialog
+  // session. Advisory only: it never gates the import.
+  const [pniNoticeDismissed, setPniNoticeDismissed] = useState(false);
+  // Only controls how loudly the period requirement renders (muted hint before
+  // the operator touches a period field, red error after). The gate is always on.
+  const [periodTouched, setPeriodTouched] = useState(false);
 
   // ── Data loads ───────────────────────────────────────────────────────────
   const { data: payerAliases = [] } = useQuery({
@@ -236,10 +252,40 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
   const showWriteOffSection = status === "write_off";
   const showCreditMemoSection = status === "credit_memo";
 
+  // ── Billing period gate ──────────────────────────────────────────────────
+  // Required on any non-void invoice: without a period the row cannot be
+  // grouped, aged, or matched to a remittance line. The DB enforces the same on
+  // insert (trigger invoice_import_integrity) — catching it here keeps the raw
+  // Postgres error off the screen.
+  const periodCheck = validateInvoicePeriod({
+    period_start: periodStart,
+    period_end: periodEnd,
+    status,
+  });
+
+  // ── PNI advisory ─────────────────────────────────────────────────────────
+  // ADVISORY ONLY — deliberately kept out of validationError so it can never
+  // block the import.
+  const pniScan = detectPniCategory({ description: importNotes, lines: lineItems });
+  const showPniNotice = pniScan.matched && !pniNoticeDismissed;
+
+  // Hand the charge off to the resident's PNI tab, prefilled.
+  const handleRecordAsPni = () => {
+    const url = pniPurchaseHandoffUrl(residentId, {
+      amount: pniScan.amount > 0 ? pniScan.amount : total,
+      date: invoiceDate,
+      description: pniScan.description,
+    });
+    reset();
+    onOpenChange(false);
+    navigate(url);
+  };
+
   const validationError = useMemo(() => {
     if (!qbInvoiceNumber.trim()) return "QB Invoice Number is required.";
     if (!invoiceDate) return "Invoice Date is required.";
     if (!dueDate) return "Due Date is required.";
+    if (periodCheck.message) return periodCheck.message;
     if (!facilityId) return "Billing Facility is required.";
     if (!selectedFacility?.llc_id) return "The selected facility has no LLC assigned. Choose a facility with a valid LLC.";
     if (!payerAliasId) return "Payer Alias is required.";
@@ -288,7 +334,7 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
       if (!creditMemo.reason) return "Credit memo reason is required.";
     }
     return null;
-  }, [qbInvoiceNumber, invoiceDate, dueDate, facilityId, selectedFacility, payerAliasId, profileChoice, existingProfileId,
+  }, [qbInvoiceNumber, invoiceDate, dueDate, periodCheck.message, facilityId, selectedFacility, payerAliasId, profileChoice, existingProfileId,
       newProfileStart, lineItems, total, status, paymentsTotal, payments, writeOff, creditMemo]);
 
   // ── Helpers ──────────────────────────────────────────────────────────────
@@ -354,6 +400,8 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
     setAttachments([]);
     setImportNotes("");
     setSubmitError(null);
+    setPniNoticeDismissed(false);
+    setPeriodTouched(false);
   };
 
   // ── Submit ───────────────────────────────────────────────────────────────
@@ -608,7 +656,7 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
       onOpenChange(false);
     },
     onError: (err) => {
-      setSubmitError(err.message || String(err));
+      setSubmitError(friendlyInvoiceSaveError(err));
     },
   });
 
@@ -656,12 +704,28 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <Label className="text-sm">Service Period Start</Label>
-                <Input type="date" className="mt-1" value={periodStart} onChange={e => setPeriodStart(e.target.value)} />
+                <Label className="text-sm">
+                  Service Period Start {!periodCheck.exempt && <span className="text-red-500">*</span>}
+                </Label>
+                <Input type="date" className="mt-1" value={periodStart} onChange={e => { setPeriodTouched(true); setPeriodStart(e.target.value); }} />
+                {periodCheck.periodStartError && (
+                  <p className={`text-xs mt-1 flex items-start gap-1 ${periodTouched ? "text-red-600 font-medium" : "text-muted-foreground"}`}>
+                    {periodTouched && <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />}
+                    <span>{periodCheck.periodStartError}</span>
+                  </p>
+                )}
               </div>
               <div>
-                <Label className="text-sm">Service Period End</Label>
-                <Input type="date" className="mt-1" value={periodEnd} onChange={e => setPeriodEnd(e.target.value)} />
+                <Label className="text-sm">
+                  Service Period End {!periodCheck.exempt && <span className="text-red-500">*</span>}
+                </Label>
+                <Input type="date" className="mt-1" value={periodEnd} onChange={e => { setPeriodTouched(true); setPeriodEnd(e.target.value); }} />
+                {periodCheck.periodEndError && (
+                  <p className={`text-xs mt-1 flex items-start gap-1 ${periodTouched ? "text-red-600 font-medium" : "text-muted-foreground"}`}>
+                    {periodTouched && <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />}
+                    <span>{periodCheck.periodEndError}</span>
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1021,6 +1085,15 @@ export default function CreateLegacyInvoiceDialog({ open, onOpenChange, resident
               <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
               <span>{submitError}</span>
             </div>
+          )}
+
+          {/* PNI advisory — prompt, never a block. Sits directly above Save. */}
+          {showPniNotice && (
+            <PniCategoryNotice
+              terms={pniScan.terms}
+              onRecordPni={handleRecordAsPni}
+              onDismiss={() => setPniNoticeDismissed(true)}
+            />
           )}
         </div>
 

@@ -36,6 +36,9 @@ const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|heic|heif)(\?|$)/i;
  *   onRecorded  — optional callback(mode) fired after an ADD is saved (used for
  *                 PNI statement auto-generation / reimbursement reset). Not fired
  *                 for edits.
+ *   prefill     — optional { amount, date, description } used ONLY in ADD mode,
+ *                 to seed the form from the invoice forms' "Record as PNI
+ *                 purchase" hand-off. Ignored when editEntry is present.
  *   editEntry   — optional existing PniTransaction row. When present the dialog
  *                 opens in EDIT mode: fields are prefilled and submit updates the
  *                 existing row instead of creating a new one. resident_id and the
@@ -44,7 +47,7 @@ const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|heic|heif)(\?|$)/i;
  * Balance is computed-on-read from the transaction list, so editing an amount
  * auto-corrects the running balance — there is no stored balance to adjust.
  */
-export default function PniTransactionDialog({ open, onOpenChange, mode, residentId, onRecorded, editEntry }) {
+export default function PniTransactionDialog({ open, onOpenChange, mode, residentId, onRecorded, editEntry, prefill }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const { actualUser } = useAuth();
@@ -114,11 +117,11 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
       setCashedByOther(derived.other);
       setAlloc({ rows: [], dirty: false, valid: true, manual: false });
     } else {
-      // ADD: clean slate.
+      // ADD: clean slate, or the hand-off prefill when one was passed.
       setTxnType(mode);
-      setAmount("");
-      setDate(format(new Date(), "yyyy-MM-dd"));
-      setDescription("");
+      setAmount(prefill?.amount ? String(prefill.amount) : "");
+      setDate(prefill?.date || format(new Date(), "yyyy-MM-dd"));
+      setDescription(prefill?.description || "");
       setNotes("");
       setSourceName("");
       setReferenceNumber("");
@@ -132,7 +135,7 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
       setCashedByOther("");
       setAlloc({ rows: [], dirty: false, valid: true, manual: false });
     }
-  }, [open, mode, editEntry]);
+  }, [open, mode, editEntry, prefill?.amount, prefill?.date, prefill?.description]);
 
   // Custody vs disposition, resolved exactly as the payment dialog does.
   const cashedByOpt = CASHED_BY_OPTIONS.find(o => o.value === cashedByChoice) || null;
