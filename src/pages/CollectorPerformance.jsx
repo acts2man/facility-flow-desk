@@ -1,289 +1,383 @@
-import React, { useState, useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
-import { format, startOfMonth, endOfMonth, startOfYear, parseISO, isWithinInterval, eachWeekOfInterval, endOfWeek } from "date-fns";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { LineChart, Line, PieChart, Pie, Cell, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
-import { Trophy, DollarSign, Target, CheckCircle, Clock, Download } from "lucide-react";
+import {
+  Tooltip as UiTooltip, TooltipContent, TooltipProvider, TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { LineChart, Line, PieChart, Pie, Cell, XAxis, YAxis, Tooltip, Legend, ResponsiveContainer } from "recharts";
+import { Trophy, DollarSign, Target, CheckCircle, Clock, AlarmClock, Info } from "lucide-react";
+import { todayLA } from "@/lib/dateLA";
+import { useCollectionsPerformance } from "@/hooks/useCollectionsPerformance";
+import {
+  PERIODS,
+  periodRange,
+  weeklySeries,
+  outcomeSlices,
+  pastCadenceTotals,
+  formatDayLabel,
+  UNATTRIBUTED,
+  UNATTRIBUTED_NOTE,
+} from "@/lib/collectionsPerformance";
 
-const OUTCOME_COLORS = {
-  paid: "#10b981", partial_payment: "#3b82f6", promise_to_pay: "#f59e0b",
-  no_contact: "#6b7280", dispute: "#ef4444", refused: "#991b1b", other: "#9ca3af"
-};
+/**
+ * Collections > Performance.
+ *
+ * EVERY FIGURE ON THIS SCREEN COMES FROM ONE POSTGRES CALL —
+ * `get_collections_performance(p_start, p_end, p_llc)`. Nothing is summed here.
+ *
+ * The previous version pulled 2,000 cases and 5,000 efforts into the browser and
+ * aggregated them by `collection_case.collector_id`, a column that is NULL on all
+ * 338 case rows and is written by nothing in the system. Consequently Total
+ * Recovered, Active Cases, Closed Cases and Outstanding Balance all read $0/0 on
+ * every date range, against 142 genuinely active cases and $792,917 actually
+ * outstanding, and the leaderboard could never populate at all.
+ *
+ * The leaderboard is now keyed on `collection_effort.performed_by` — a TEXT
+ * display name, the only attribution the data carries. It deliberately has NO
+ * "Total Recovered" or "Promise Kept %" column: there is no link from a payment
+ * to the person who chased it, and an always-empty column reads as a broken
+ * screen rather than as missing data.
+ *
+ * The "Collector" filter that used to sit next to Period and LLC is gone. It had
+ * nothing to populate from, and scoping only the leaderboard table while every
+ * other figure stayed company-wide would have invited exactly the misreading this
+ * rewrite exists to remove.
+ */
 
-const formatCurrency = (n) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(n || 0);
+const money = (n) =>
+  new Intl.NumberFormat("en-US", {
+    style: "currency", currency: "USD", minimumFractionDigits: 0, maximumFractionDigits: 0,
+  }).format(n || 0);
 
-function getDateRange(period) {
-  const today = new Date();
-  if (period === "ytd") return { start: format(startOfYear(today), "yyyy-MM-dd"), end: format(today, "yyyy-MM-dd") };
-  return { start: format(startOfMonth(today), "yyyy-MM-dd"), end: format(endOfMonth(today), "yyyy-MM-dd") };
-}
+const count = (n) => new Intl.NumberFormat("en-US").format(n || 0);
+
+const rankLabel = (i) => ["🥇", "🥈", "🥉"][i] || `${i + 1}`;
 
 export default function CollectorPerformance() {
-  const [selectedPeriod, setSelectedPeriod] = useState("mtd");
-  const [selectedLLC, setSelectedLLC] = useState("all");
-  const [selectedCollector, setSelectedCollector] = useState("all");
+  const [period, setPeriod] = useState("mtd");
+  // The TEXT llc code ("LLC-0012") the RPC filters on, or "all".
+  const [llcCode, setLlcCode] = useState("all");
 
-  const dateRange = getDateRange(selectedPeriod);
+  const today = todayLA();
+  const range = useMemo(() => periodRange(period, today), [period, today]);
 
-  const { data: cases = [] } = useQuery({ queryKey: ["collector-cases", dateRange], queryFn: () => base44.entities.CollectionCase.list("-created_date", 2000) });
-  const { data: efforts = [] } = useQuery({ queryKey: ["collector-efforts", dateRange], queryFn: () => base44.entities.CollectionEffort.list("-contact_date", 5000) });
-  const { data: staff = [] } = useQuery({ queryKey: ["collector-staff"], queryFn: () => base44.entities.Staff.filter({ status: "active" }) });
-  const { data: llcs = [] } = useQuery({ queryKey: ["collector-llcs"], queryFn: () => base44.entities.LLC.list() });
+  const { performance, isLoading, error } = useCollectionsPerformance({
+    start: range.start,
+    end: range.end,
+    llc: llcCode === "all" ? null : llcCode,
+  });
 
-  const inRange = (d) => {
-    try { return d >= dateRange.start && d <= dateRange.end; } catch { return false; }
-  };
+  // LLCs supply the filter's LABELS.
+  const { data: llcs = [] } = useQuery({
+    queryKey: ["llcs", "collections-performance"],
+    queryFn: () => base44.entities.LLC.list("name", 200),
+    staleTime: 10 * 60 * 1000,
+  });
 
-  const filteredCases = useMemo(() => cases.filter(c => {
-    const inDateRange = !c.created_date || inRange(c.created_date.substring(0, 10));
-    const inLLC = selectedLLC === "all" || c.llc_id === selectedLLC;
-    return inDateRange && inLLC;
-  }), [cases, selectedLLC, dateRange]);
+  const llcOptions = useMemo(
+    () =>
+      llcs
+        .filter((l) => l.llc_id && l.name)
+        .map((l) => ({ code: l.llc_id, name: l.name }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [llcs]
+  );
 
-  const filteredEfforts = useMemo(() => efforts.filter(e =>
-    (!e.contact_date || inRange(e.contact_date.substring(0, 10)))
-  ), [efforts, dateRange]);
+  // An LLC always reads as its NAME. A code ("LLC-0012") is a database key and
+  // is never shown; an unresolved code falls back to the all-LLCs wording rather
+  // than leaking one.
+  const scopeLabel =
+    llcCode === "all" ? "all LLCs" : llcOptions.find((o) => o.code === llcCode)?.name || "all LLCs";
 
-  const collectorMetrics = useMemo(() => {
-    const metrics = {};
-    staff.forEach(s => {
-      metrics[s.user_email || s.id] = {
-        id: s.user_email || s.id,
-        name: s.full_name || s.user_email || "Unknown",
-        email: s.user_email || "",
-        total_cases_assigned: 0, active_cases: 0, closed_cases: 0,
-        total_recovered: 0, current_outstanding: 0,
-        promises_made: 0, promises_kept: 0, efforts_count: 0,
-      };
+  // Rank counts ATTRIBUTED people only. "Unattributed" is a bucket, not a
+  // person: letting it consume a medal would demote a real collector by a place.
+  const leaderboardRows = useMemo(() => {
+    let rank = 0;
+    return performance.leaderboard.map((row) => {
+      const unattributed = row.person === UNATTRIBUTED;
+      return { ...row, unattributed, rank: unattributed ? null : rank++ };
     });
+  }, [performance]);
 
-    filteredCases.forEach(c => {
-      const key = c.collector_id;
-      if (!key) return;
-      if (!metrics[key]) metrics[key] = { id: key, name: key, email: "", total_cases_assigned: 0, active_cases: 0, closed_cases: 0, total_recovered: 0, current_outstanding: 0, promises_made: 0, promises_kept: 0, efforts_count: 0 };
-      const m = metrics[key];
-      m.total_cases_assigned++;
-      if (c.status === "closed") m.closed_cases++;
-      if (["active", "payment_plan"].includes(c.status)) { m.active_cases++; m.current_outstanding += c.balance_due || 0; }
-    });
+  const weekly = useMemo(() => weeklySeries(performance), [performance]);
+  const outcomes = useMemo(() => outcomeSlices(performance), [performance]);
+  const cadenceTotals = useMemo(() => pastCadenceTotals(performance), [performance]);
 
-    filteredEfforts.forEach(e => {
-      const key = e.collector_id;
-      if (!key || !metrics[key]) return;
-      const m = metrics[key];
-      m.efforts_count++;
-      m.total_recovered += e.amount_collected || 0;
-      if (e.outcome === "promise_to_pay") m.promises_made++;
-      if (["paid", "partial_payment"].includes(e.outcome)) m.promises_kept++;
-    });
-
-    return Object.values(metrics)
-      .filter(m => m.total_cases_assigned > 0 || m.efforts_count > 0)
-      .sort((a, b) => b.total_recovered - a.total_recovered);
-  }, [filteredCases, filteredEfforts, staff]);
-
-  const filteredCollectors = useMemo(() =>
-    selectedCollector === "all" ? collectorMetrics : collectorMetrics.filter(c => c.id === selectedCollector),
-  [collectorMetrics, selectedCollector]);
-
-  const totalRecovered = filteredCollectors.reduce((s, c) => s + c.total_recovered, 0);
-  const activeCases = filteredCollectors.reduce((s, c) => s + c.active_cases, 0);
-  const closedCases = filteredCollectors.reduce((s, c) => s + c.closed_cases, 0);
-  const outstanding = filteredCollectors.reduce((s, c) => s + c.current_outstanding, 0);
-
-  // Weekly trend
-  const weeklyTrend = useMemo(() => {
-    try {
-      const start = parseISO(dateRange.start);
-      const end = parseISO(dateRange.end);
-      const weeks = eachWeekOfInterval({ start, end });
-      return weeks.map(weekStart => {
-        const weekEnd = endOfWeek(weekStart);
-        const weekEfforts = filteredEfforts.filter(e => {
-          const d = e.contact_date ? parseISO(e.contact_date) : null;
-          return d && isWithinInterval(d, { start: weekStart, end: weekEnd });
-        });
-        return { week: format(weekStart, "MMM d"), recovered: weekEfforts.reduce((s, e) => s + (e.amount_collected || 0), 0) };
-      });
-    } catch { return []; }
-  }, [filteredEfforts, dateRange]);
-
-  // Outcome distribution
-  const outcomeDistribution = useMemo(() => {
-    const counts = {};
-    filteredEfforts.forEach(e => { if (e.outcome) counts[e.outcome] = (counts[e.outcome] || 0) + 1; });
-    return Object.entries(counts).map(([name, value]) => ({ name, value }));
-  }, [filteredEfforts]);
-
-  const rankEmoji = (i) => ["🥇","🥈","🥉"][i] || `${i + 1}`;
+  const kpis = [
+    { label: "Total Recovered", value: money(performance.total_recovered), icon: DollarSign, color: "text-green-600", bg: "bg-green-50",
+      note: "Payments received after the case opened" },
+    { label: "Active Cases", value: count(performance.active_cases), icon: Target, color: "text-blue-600", bg: "bg-blue-50" },
+    { label: "Closed Cases", value: count(performance.closed_cases), icon: CheckCircle, color: "text-gray-600", bg: "bg-gray-100" },
+    { label: "Outstanding Balance", value: money(performance.outstanding_balance), icon: Clock, color: "text-orange-600", bg: "bg-orange-50",
+      note: "Balance across all cases not yet closed" },
+  ];
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
-          <Trophy className="w-8 h-8 text-blue-600" /> Collector Performance Dashboard
-        </h1>
-        <Button variant="outline" className="gap-2">
-          <Download className="w-4 h-4" /> Export PDF Report
-        </Button>
-      </div>
-      <p className="text-sm text-gray-500 -mt-4">Monitor collector efficiency and recovery performance</p>
+    <TooltipProvider delayDuration={200}>
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
+            <Trophy className="w-7 h-7 text-blue-600" /> Collections Performance
+          </h1>
+          <p className="text-sm text-gray-500 mt-1">
+            Recovery, contact activity and cadence accountability for {scopeLabel}.
+          </p>
+        </div>
 
-      {/* Filters */}
-      <Card>
-        <CardContent className="p-4 grid grid-cols-2 md:grid-cols-4 gap-3 items-end">
-          <div className="space-y-1">
-            <p className="text-xs text-gray-500 font-medium">Period</p>
-            <Select value={selectedPeriod} onValueChange={setSelectedPeriod}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="mtd">Month to Date</SelectItem>
-                <SelectItem value="ytd">Year to Date</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1">
-            <p className="text-xs text-gray-500 font-medium">LLC</p>
-            <Select value={selectedLLC} onValueChange={setSelectedLLC}>
-              <SelectTrigger><SelectValue placeholder="All LLCs" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All LLCs</SelectItem>
-                {llcs.map(l => <SelectItem key={l.id} value={l.id}>{l.name}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1">
-            <p className="text-xs text-gray-500 font-medium">Collector</p>
-            <Select value={selectedCollector} onValueChange={setSelectedCollector}>
-              <SelectTrigger><SelectValue placeholder="All Collectors" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Collectors</SelectItem>
-                {collectorMetrics.map(c => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-1">
-            <p className="text-xs text-gray-500 font-medium">Date Range</p>
-            <div className="h-9 flex items-center px-3 border rounded-md bg-gray-50 text-sm text-gray-500">
-              {format(parseISO(dateRange.start), "MMM d")} – {format(parseISO(dateRange.end), "MMM d, yyyy")}
+        {/* Filters */}
+        <Card>
+          <CardContent className="p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+            <div className="space-y-1">
+              <p className="text-xs text-gray-500 font-medium">Period</p>
+              <Select value={period} onValueChange={setPeriod}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {PERIODS.map((p) => (
+                    <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Summary Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        {[
-          { label: "Total Recovered", value: formatCurrency(totalRecovered), icon: DollarSign, color: "text-green-600", bg: "bg-green-50" },
-          { label: "Active Cases", value: activeCases, icon: Target, color: "text-blue-600", bg: "bg-blue-50" },
-          { label: "Closed Cases", value: closedCases, icon: CheckCircle, color: "text-gray-600", bg: "bg-gray-100" },
-          { label: "Outstanding Balance", value: formatCurrency(outstanding), icon: Clock, color: "text-orange-600", bg: "bg-orange-50" },
-        ].map(c => (
-          <Card key={c.label}>
-            <CardContent className="p-5">
-              <div className="flex items-start justify-between">
-                <div>
-                  <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">{c.label}</p>
-                  <p className={`text-2xl font-bold mt-1 ${c.color}`}>{c.value}</p>
-                </div>
-                <div className={`p-2 rounded-lg ${c.bg}`}>
-                  <c.icon className={`w-5 h-5 ${c.color}`} />
-                </div>
+            <div className="space-y-1">
+              <p className="text-xs text-gray-500 font-medium">LLC</p>
+              <Select value={llcCode} onValueChange={setLlcCode}>
+                <SelectTrigger><SelectValue placeholder="All LLCs" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All LLCs</SelectItem>
+                  {llcOptions.map((o) => (
+                    <SelectItem key={o.code} value={o.code}>{o.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <p className="text-xs text-gray-500 font-medium">Date range</p>
+              <div className="h-9 flex items-center px-3 border rounded-md bg-gray-50 text-sm text-gray-600">
+                {formatDayLabel(range.start)} – {formatDayLabel(range.end, { withYear: true })}
               </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        {error && (
+          <div className="rounded-md border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+            Could not load collections performance: {error.message}
+          </div>
+        )}
+
+        {/* KPIs — read straight off the RPC */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          {kpis.map((c) => (
+            <Card key={c.label}>
+              <CardContent className="p-5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">{c.label}</p>
+                    <p className={`text-2xl font-bold mt-1 break-words ${c.color}`}>
+                      {isLoading ? "—" : c.value}
+                    </p>
+                    {c.note && <p className="text-[11px] text-gray-400 mt-1">{c.note}</p>}
+                  </div>
+                  <div className={`p-2 rounded-lg shrink-0 ${c.bg}`}>
+                    <c.icon className={`w-5 h-5 ${c.color}`} />
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+
+        {/* Past cadence — the accountability number, given KPI weight */}
+        <Card className="border-amber-200 bg-amber-50/40">
+          <CardContent className="p-5">
+            <div className="flex flex-col lg:flex-row lg:items-start gap-6">
+              <div className="lg:w-72 shrink-0">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-amber-800 uppercase tracking-wide">Past cadence</p>
+                    <p className="text-2xl font-bold mt-1 text-amber-900">
+                      {isLoading ? "—" : `${count(cadenceTotals.cases)} cases`}
+                    </p>
+                    <p className="text-lg font-semibold text-amber-800 break-words">
+                      {isLoading ? "" : money(cadenceTotals.balance)}
+                    </p>
+                  </div>
+                  <div className="p-2 rounded-lg bg-amber-100 shrink-0">
+                    <AlarmClock className="w-5 h-5 text-amber-700" />
+                  </div>
+                </div>
+                <p className="text-[11px] text-amber-800/80 mt-2">
+                  Open cases that have gone longer than their track's cadence without contact, and the
+                  balance sitting in them. Not scoped to the selected period — this is where the work is
+                  today.
+                </p>
+              </div>
+
+              <div className="flex-1 min-w-0">
+                {performance.past_cadence.length === 0 ? (
+                  <p className="text-sm text-amber-800/70 py-6">
+                    {isLoading ? "Loading…" : "Nothing past cadence — every open case has been contacted inside its track's interval."}
+                  </p>
+                ) : (
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-amber-200">
+                        {["Track", "Cases", "Balance"].map((h, i) => (
+                          <th
+                            key={h}
+                            className={`py-2 text-xs font-semibold text-amber-800 uppercase ${i === 0 ? "text-left" : "text-right"}`}
+                          >
+                            {h}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {performance.past_cadence.map((t) => (
+                        <tr key={t.track} className="border-b border-amber-100 last:border-0">
+                          <td className="py-2 font-medium text-amber-900">{t.track}</td>
+                          <td className="py-2 text-right tabular-nums text-amber-900">{count(t.cases)}</td>
+                          <td className="py-2 text-right tabular-nums font-semibold text-amber-900">{money(t.balance)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Charts */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base">Weekly Recovery Trend</CardTitle>
+              <p className="text-xs text-gray-500">Payments received after their case opened, by week.</p>
+            </CardHeader>
+            <CardContent>
+              {weekly.length === 0 ? (
+                <p className="text-sm text-gray-400 text-center py-12">
+                  {isLoading ? "Loading…" : "No payments recovered in this period"}
+                </p>
+              ) : (
+                <ResponsiveContainer width="100%" height={250}>
+                  <LineChart data={weekly}>
+                    <XAxis dataKey="week" tick={{ fontSize: 11 }} />
+                    <YAxis
+                      tickFormatter={(v) => (v >= 1000 ? `$${(v / 1000).toFixed(0)}k` : `$${v}`)}
+                      tick={{ fontSize: 11 }}
+                      width={56}
+                    />
+                    <Tooltip formatter={(v) => money(v)} labelFormatter={(l) => `Week of ${l}`} />
+                    <Line type="monotone" dataKey="amount" stroke="#10b981" strokeWidth={2} name="Recovered" dot={false} />
+                  </LineChart>
+                </ResponsiveContainer>
+              )}
             </CardContent>
           </Card>
-        ))}
-      </div>
 
-      {/* Charts */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <Card>
-          <CardHeader><CardTitle className="text-base">Weekly Recovery Trend</CardTitle></CardHeader>
-          <CardContent>
-            {weeklyTrend.length === 0 ? (
-              <p className="text-sm text-gray-400 text-center py-8">No data for selected period</p>
-            ) : (
-              <ResponsiveContainer width="100%" height={250}>
-                <LineChart data={weeklyTrend}>
-                  <XAxis dataKey="week" tick={{ fontSize: 11 }} />
-                  <YAxis tickFormatter={v => `$${v >= 1000 ? `${(v/1000).toFixed(0)}k` : v}`} tick={{ fontSize: 11 }} />
-                  <Tooltip formatter={v => formatCurrency(v)} />
-                  <Line type="monotone" dataKey="recovered" stroke="#10b981" strokeWidth={2} name="Amount Recovered" dot={false} />
-                </LineChart>
-              </ResponsiveContainer>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader><CardTitle className="text-base">Contact Outcome Distribution</CardTitle></CardHeader>
-          <CardContent>
-            {outcomeDistribution.length === 0 ? (
-              <p className="text-sm text-gray-400 text-center py-8">No effort data</p>
-            ) : (
-              <ResponsiveContainer width="100%" height={250}>
-                <PieChart>
-                  <Pie data={outcomeDistribution} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={90}
-                    label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`} labelLine={false} fontSize={10}>
-                    {outcomeDistribution.map((item) => (
-                      <Cell key={item.name} fill={OUTCOME_COLORS[item.name] || "#9ca3af"} />
-                    ))}
-                  </Pie>
-                  <Tooltip />
-                </PieChart>
-              </ResponsiveContainer>
-            )}
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Leaderboard Table */}
-      <Card>
-        <CardHeader><CardTitle className="text-base">Collector Leaderboard</CardTitle></CardHeader>
-        <CardContent className="p-0 overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-gray-200 bg-gray-50">
-                {["Rank","Collector","Total Recovered","Cases","Active","Closed","Promise Kept %","Outstanding"].map(h => (
-                  <th key={h} className="text-left py-3 px-3 text-xs font-semibold text-gray-500 uppercase whitespace-nowrap">{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {filteredCollectors.map((c, i) => {
-                const promiseRate = c.promises_made > 0 ? ((c.promises_kept / c.promises_made) * 100).toFixed(1) : "0.0";
-                const isTop3 = i < 3;
-                return (
-                  <tr key={c.id} className={`border-b border-gray-50 ${isTop3 ? "bg-green-50 hover:bg-green-100" : "hover:bg-gray-50"}`}>
-                    <td className="py-3 px-3 text-lg">{rankEmoji(i)}</td>
-                    <td className="py-3 px-3">
-                      <p className="font-medium text-gray-900">{c.name}</p>
-                      {c.email && <p className="text-xs text-gray-400">{c.email}</p>}
-                    </td>
-                    <td className="py-3 px-3 font-bold text-green-600">{formatCurrency(c.total_recovered)}</td>
-                    <td className="py-3 px-3">{c.total_cases_assigned}</td>
-                    <td className="py-3 px-3"><Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200 text-xs">{c.active_cases}</Badge></td>
-                    <td className="py-3 px-3"><Badge variant="outline" className="bg-green-50 text-green-700 border-green-200 text-xs">{c.closed_cases}</Badge></td>
-                    <td className="py-3 px-3">
-                      <Badge className={`border-0 text-xs ${parseFloat(promiseRate) >= 75 ? "bg-green-100 text-green-800" : parseFloat(promiseRate) >= 50 ? "bg-yellow-100 text-yellow-800" : "bg-red-100 text-red-800"}`}>
-                        {promiseRate}%
-                      </Badge>
-                    </td>
-                    <td className="py-3 px-3 font-mono text-orange-600 text-xs">{formatCurrency(c.current_outstanding)}</td>
-                  </tr>
-                );
-              })}
-              {filteredCollectors.length === 0 && (
-                <tr><td colSpan={8} className="py-10 text-center text-gray-400">No collector data for selected period</td></tr>
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base">Contact Outcome Distribution</CardTitle>
+              <p className="text-xs text-gray-500">
+                {isLoading
+                  ? " "
+                  : `${count(performance.total_efforts)} efforts logged across ${count(performance.cases_touched)} cases.`}
+              </p>
+            </CardHeader>
+            <CardContent>
+              {outcomes.length === 0 ? (
+                <p className="text-sm text-gray-400 text-center py-12">
+                  {isLoading ? "Loading…" : "No contact efforts logged in this period"}
+                </p>
+              ) : (
+                <ResponsiveContainer width="100%" height={250}>
+                  <PieChart>
+                    <Pie data={outcomes} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={80}>
+                      {outcomes.map((slice) => (
+                        <Cell key={slice.key} fill={slice.color} />
+                      ))}
+                    </Pie>
+                    <Tooltip formatter={(v, n) => [`${count(v)} efforts`, n]} />
+                    <Legend wrapperStyle={{ fontSize: 11 }} />
+                  </PieChart>
+                </ResponsiveContainer>
               )}
-            </tbody>
-          </table>
-        </CardContent>
-      </Card>
-    </div>
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* Leaderboard — keyed on collection_effort.performed_by */}
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base flex items-center gap-2">
+              Collector Leaderboard
+              <UiTooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex text-gray-400 cursor-help"><Info className="w-3.5 h-3.5" /></span>
+                </TooltipTrigger>
+                <TooltipContent className="max-w-xs">
+                  Ranked by contact efforts logged. Payments cannot be attributed to a person, so
+                  recovery is reported company-wide only.
+                </TooltipContent>
+              </UiTooltip>
+            </CardTitle>
+            <p className="text-xs text-gray-500">Contact activity in the selected period, by the person who logged it.</p>
+          </CardHeader>
+          <CardContent className="p-0 overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-gray-200 bg-gray-50">
+                  <th className="text-left py-3 px-3 text-xs font-semibold text-gray-500 uppercase whitespace-nowrap">Rank</th>
+                  <th className="text-left py-3 px-3 text-xs font-semibold text-gray-500 uppercase whitespace-nowrap">Person</th>
+                  {["Efforts", "Cases touched", "Calls", "Emails", "Promises"].map((h) => (
+                    <th key={h} className="text-right py-3 px-3 text-xs font-semibold text-gray-500 uppercase whitespace-nowrap">{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {leaderboardRows.map(({ unattributed, rank, ...row }) => (
+                    <tr
+                      key={row.person}
+                      className={`border-b border-gray-50 ${unattributed ? "bg-gray-50/60 text-gray-400" : "hover:bg-gray-50"}`}
+                    >
+                      <td className="py-3 px-3 text-lg">{unattributed ? "" : rankLabel(rank)}</td>
+                      <td className="py-3 px-3">
+                        {unattributed ? (
+                          <UiTooltip>
+                            <TooltipTrigger asChild>
+                              <span className="italic cursor-help border-b border-dotted border-gray-300">
+                                {row.person}
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent>{UNATTRIBUTED_NOTE}</TooltipContent>
+                          </UiTooltip>
+                        ) : (
+                          <span className="font-medium text-gray-900">{row.person}</span>
+                        )}
+                      </td>
+                      <td className={`py-3 px-3 text-right tabular-nums font-semibold ${unattributed ? "" : "text-gray-900"}`}>{count(row.efforts)}</td>
+                      <td className="py-3 px-3 text-right tabular-nums">{count(row.cases_touched)}</td>
+                      <td className="py-3 px-3 text-right tabular-nums">{count(row.calls)}</td>
+                      <td className="py-3 px-3 text-right tabular-nums">{count(row.emails)}</td>
+                      <td className="py-3 px-3 text-right tabular-nums">{count(row.promises)}</td>
+                    </tr>
+                ))}
+                {leaderboardRows.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="py-10 text-center text-gray-400">
+                      {isLoading ? "Loading…" : "No contact efforts logged in this period"}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </CardContent>
+        </Card>
+      </div>
+    </TooltipProvider>
   );
 }
