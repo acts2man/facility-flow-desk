@@ -24,6 +24,13 @@ export type LinkRow = {
   id?: string;
   status?: string | null;
   sent_at?: string | null;
+  // Written by enforce_timesheet_link_grace() on insert — the LATER of
+  // shift_end + 24 h and the open pay period's lock_at. It is the only recorded
+  // fact about when a link dies; nothing ever moves `status` to 'expired' (the
+  // whole table holds zero such rows), so a lapsed link sits at 'issued' for
+  // ever. Any predicate that wants to know whether a link still WORKS has to
+  // read this, not status. Callers must select it — see isUsableLink.
+  valid_until?: string | null;
 };
 
 // A row that was successfully minted and has not been explicitly taken away.
@@ -35,6 +42,39 @@ export type LinkRow = {
 // absent is precisely how the run-away began.
 export const isLiveLink = (l: LinkRow): boolean =>
   l?.status === "issued" || l?.status === "used" || l?.status === "expired";
+
+// A link the caregiver could ACTUALLY USE right now — status plus the clock.
+//
+// isLiveLink above answers a different question: "did this job already mint a
+// row here?" That is the right question for the unattended hourly sweep, and it
+// must stay date-blind, because a lapsed row is precisely what the sweep must
+// not re-mint sixteen times. It is the WRONG question for a human pressing
+// Resend, who is asking "does this caregiver hold a working link?" — and for
+// whom the honest answer to a link that died on Friday is no.
+//
+// The difference only bites in the gap between the open period's lock_at passing
+// and the period actually being closed. Before lock_at every link is genuinely
+// live; after the period closes the period_closed guard takes over. In between —
+// 114 rows sat here on 2026-09-02, and the current period's lock_at is Friday
+// 2026-09-06 06:59 PT — every link is dead, still reads 'issued', and the resend
+// that would fix it was refused as "a link was already issued for this shift".
+//
+// 'used' is usable regardless of the date: a submission happened, and the
+// already_submitted guard downstream owns that case. Saying "not usable" here
+// would hand a second link to somebody who already submitted.
+//
+// An ABSENT or UNPARSEABLE valid_until is treated as usable — today's exact
+// behaviour. This predicate only ever unblocks a send on a date it can positively
+// read as past, never on a date it failed to understand.
+export const isUsableLink = (l: LinkRow, nowIso: string): boolean => {
+  if (l?.status !== "issued" && l?.status !== "used") return false;
+  if (l.status === "used") return true;
+  if (!l.valid_until) return true;
+  const until = Date.parse(l.valid_until);
+  const now = Date.parse(nowIso);
+  if (Number.isNaN(until) || Number.isNaN(now)) return true;
+  return until > now;
+};
 
 // The signature of a FAILED SEND, in the shape production already stores it:
 // status 'revoked' with sent_at still NULL — 122 such rows exist. There is
@@ -69,16 +109,41 @@ export type IssueDecision =
 // call that actually delivered them. A human naming a single shift is the
 // recovery mechanism, so it is never fenced off by guards that exist to stop an
 // unattended loop.
+//
+// `nowIso` is the clock guard 1 reads on the HUMAN path, passed in rather than
+// taken from Date.now() inside so this function stays pure and the vitest suite
+// stays deterministic. It is optional only so that a caller with no opinion about
+// the clock keeps today's exact behaviour (see guard 1); the issuer always
+// passes it.
 export function decideIssue(
   rows: LinkRow[] | null | undefined,
-  opts: { automatic: boolean },
+  opts: { automatic: boolean; nowIso?: string },
 ): IssueDecision {
   const all = (rows ?? []).filter(Boolean) as LinkRow[];
 
-  // 1. A live row means this shift already has its link. Applies to EVERY path,
-  //    unattended or human — this is the original guard, now honest about
-  //    sent_at and about 'expired'.
-  const live = all.find(isLiveLink);
+  // 1. Does this shift already have its link? The two paths ask that question
+  //    differently ON PURPOSE, and the difference is the whole point of this
+  //    guard:
+  //
+  //      AUTOMATIC (hourly sweep) → isLiveLink, date-blind. A lapsed row still
+  //        blocks. It has to: a not-live row is exactly what let the issuer
+  //        re-mint 122 rows across eight shifts in August, and "the link died"
+  //        is never a reason for an unattended job to silently mint another.
+  //
+  //      HUMAN (targeted { assignment_id } / only_shift_ids) → isUsableLink,
+  //        which reads valid_until. A human pressing Resend for a caregiver
+  //        whose link lapsed is the REMEDY, and answering "a link was already
+  //        issued for this shift" refuses the one action that fixes the problem,
+  //        citing the problem.
+  //
+  //    Guards 2 and 3 below are unchanged, and remain automatic-only.
+  //
+  //    With no nowIso supplied there is no clock to judge a date against, so the
+  //    human path falls back to isLiveLink — today's behaviour exactly, never a
+  //    surprise unblock from a missing argument.
+  const live = (opts.automatic || !opts.nowIso)
+    ? all.find(isLiveLink)
+    : all.find((l) => isUsableLink(l, opts.nowIso as string));
   if (live) {
     return {
       ok: false,
