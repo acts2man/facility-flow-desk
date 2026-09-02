@@ -13,6 +13,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { X } from "lucide-react";
 import { format } from "date-fns";
 import { displayActor, resolveCurrentActor } from "@/lib/billingAudit";
+import { isPromise, ptpStatusLabel } from "@/lib/ptpStatus";
 
 const METHOD_LABELS = {
   phone: "Phone", text: "Text", email: "Email",
@@ -37,7 +38,10 @@ export default function InlineCollectionsPanel({ collectionCase, onClose }) {
     queryFn: () => base44.entities.PromiseToPay.filter({ collection_case_id: collectionCase.id }, "-created_date", 5),
     enabled: !!collectionCase.id,
   });
-  const existingPTP = existingPTPs[0] || null;
+  // The most recent ACTUAL promise. A `recorded` row is a remittance line the
+  // import wrote — nobody promised anything — so editing one here would rewrite
+  // a payment record into a commitment and reset its status to pending.
+  const existingPTP = existingPTPs.find((p) => isPromise(p)) || null;
 
   const [logForm, setLogForm] = useState({
     contact_date: format(new Date(), "yyyy-MM-dd"),
@@ -215,7 +219,7 @@ export default function InlineCollectionsPanel({ collectionCase, onClose }) {
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {existingPTP && (
             <div className="col-span-full text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1">
-              Editing existing PTP · current status: <strong>{existingPTP.status}</strong> · will reset to pending
+              Editing existing PTP · current status: <strong>{ptpStatusLabel(existingPTP.status)}</strong> · will reset to pending
             </div>
           )}
           <div>

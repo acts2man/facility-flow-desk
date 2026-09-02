@@ -177,6 +177,24 @@ describe("buildRecipientGroups — totals come from the members actually rendere
     expect(groups[0].neverContacted).toBe(2);
   });
 
+  it("counts the group's broken promises, so the grouped view can say so", () => {
+    // The grouped view renders no section headings, so a broken promise would
+    // otherwise stay invisible until somebody expanded the right recipient.
+    const withBroken = [
+      item({ id: "b1", section: "broken_promise" }),
+      item({ id: "b2", caseId: "c2", section: "overdue" }),
+      item({ id: "b3", caseId: "c3", section: "broken_promise" }),
+    ];
+    const { groups } = build(
+      [rpcRow({ worklist_item_ids: ["b1", "b2", "b3"], item_count: 3, total_amount: "3000" })],
+      withBroken
+    );
+    expect(groups[0].brokenPromiseCount).toBe(2);
+    // A group with nothing broken reads 0, not undefined — the badge is gated
+    // on a number, and undefined > 0 would never render but also never fail.
+    expect(build(rows, items).groups[0].brokenPromiseCount).toBe(0);
+  });
+
   it("splits open from done, and only reads done when EVERY child is done", () => {
     const { groups } = build(rows, items);
     expect(groups[0].openCount).toBe(2);

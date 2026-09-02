@@ -70,12 +70,21 @@ export const PAYMENT_STATUS_LABELS = {
 // ─── PTP Status ───────────────────────────────────────────────────────────────
 // Computed purely from data — do not trust the stored ptp.status field blindly.
 // Rules:
-//   kept    → a payment exists for this resident >= promised amount on/after promise date
-//   broken  → promise date has passed AND no qualifying payment found
-//   pending → promise date is in the future
+//   recorded  → NOT A PROMISE. Returned verbatim, before anything is computed.
+//   kept      → a payment exists for this resident >= promised amount on/before promise date
+//   kept_late / partial → money did arrive; the stored verdict is honored (see below)
+//   broken    → promise date has passed AND no qualifying payment found
+//   pending   → promise date is in the future
 
 export function computePTPStatus(ptp, paymentsForResident, asOf) {
   if (!ptp) return null;
+
+  // A `recorded` row is a remittance line the import wrote against an invoice.
+  // Nobody promised anything, so there is nothing to keep or break: computing a
+  // verdict over it would manufacture a broken promise the day after its date
+  // and put a resident on the collections list who never made a commitment.
+  if (ptp.status === "recorded") return "recorded";
+
   const ref = asOf ? parseISO(asOf) : new Date();
   const promiseDate = parseISO(ptp.promise_date);
   const promisedAmount = ptp.amount || 0;
@@ -100,6 +109,15 @@ export function computePTPStatus(ptp, paymentsForResident, asOf) {
   // Honor a collector's manual early "broken" mark. A stored 'kept' is intentionally
   // NOT honored — "kept" must always be computed from a real qualifying payment above.
   if (ptp.status === "broken") return "broken";
+  // 'kept_late' and 'partial' are honored where 'kept' is not, and the asymmetry
+  // is deliberate. Both describe money that arrived AFTER the promise date or
+  // fell SHORT of it — facts the qualifying-payment test above cannot see,
+  // because it only counts payments on or before the date and only at the full
+  // amount. Neither clears the account: the collector still sees a promise that
+  // did not land as agreed, so nothing is suppressed by trusting them. A stored
+  // 'kept', by contrast, would claim the debt is settled, which must be earned
+  // from a real payment.
+  if (ptp.status === "kept_late" || ptp.status === "partial") return ptp.status;
   // broken = promise date passed AND no qualifying payment
   if (ref > promiseDate) return "broken";
   return "pending";

@@ -3,6 +3,7 @@ import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
 import { ChevronDown, ChevronRight, DollarSign } from "lucide-react";
+import { PTP_STATUSES, ptpStatusBadgeClass, ptpStatusLabel, isPromise } from "@/lib/ptpStatus";
 
 /**
  * CollectionCasePTPList
@@ -20,6 +21,14 @@ import { ChevronDown, ChevronRight, DollarSign } from "lucide-react";
  * and rollup only. When some rows in a group are kept while others are broken,
  * the group header surfaces "X of N kept" instead of a single status badge.
  *
+ * STATUS COVERS ALL SIX VALUES. `promise_to_pay.status` is pending, kept,
+ * kept_late, partial, broken or recorded, and every one renders through
+ * lib/ptpStatus. `recorded` is the odd one: a remittance import writes it to
+ * record that money landed, so it is NOT a promise anybody made. Its card says
+ * "Payment recorded", is styled neutrally, and its date line reads "Recorded"
+ * rather than "Due" — calling it a promise, kept or broken, would be a lie about
+ * what the resident agreed to.
+ *
  * Invoice numbers in the expanded view come from the shared
  * ["accounting-invoices", "by-resident", residentId, "for-collections"]
  * cache — the same query AddPTPDialog and CollectionCaseInvoiceList already
@@ -27,19 +36,13 @@ import { ChevronDown, ChevronRight, DollarSign } from "lucide-react";
  * is cheap and benefits the other consumers via cache share.
  */
 
-const PTP_STATUS_BADGE = {
-  pending: "bg-amber-50 text-amber-700 border-amber-200",
-  kept:    "bg-emerald-50 text-emerald-700 border-emerald-200",
-  broken:  "bg-red-50 text-red-700 border-red-200",
-  partial: "bg-blue-50 text-blue-700 border-blue-200",
-};
-
-const STATUS_LABEL = {
-  pending: "Pending",
-  kept:    "Kept",
-  broken:  "Broken",
-  partial: "Partial",
-};
+/**
+ * Which status a MIXED group announces. A group whose rows disagree gets
+ * "X of N kept" rather than a single verdict, and this is the order that
+ * decides which tally is worth saying. Kept leads (money landing is the news
+ * an operator wants), then the failures, then the bookkeeping rows.
+ */
+const MIXED_PRIORITY = ["kept", "kept_late", "broken", "partial", "pending", "recorded"];
 
 /** Map a row to its grouping key. Rows lacking promise_group_id form their
  *  own single-element group (keyed by row id) — preserves legacy display. */
@@ -58,9 +61,9 @@ function groupPTPs(ptps) {
   return Array.from(map.entries()).map(([key, rows]) => ({ key, rows }));
 }
 
-/** Compute the group's display summary — total dollar amount + a single
- *  status label that collapses to "Pending" / "Kept" / "Broken" / "Partial"
- *  when every row agrees, else "X of N kept|broken|partial". */
+/** Compute the group's display summary — total dollar amount + a single status
+ *  label, which is the shared status when every row agrees and "X of N kept"
+ *  (or whichever tally MIXED_PRIORITY picks) when they do not. */
 function summarizeGroup(rows) {
   const total = rows.reduce((s, p) => s + (p.amount || 0), 0);
   const N = rows.length;
@@ -72,19 +75,24 @@ function summarizeGroup(rows) {
   // Single-row group — just use the row's status directly.
   if (N === 1) {
     const status = rows[0].status || "pending";
-    return { total, statusLabel: STATUS_LABEL[status] || status, statusKey: status };
+    return { total, statusLabel: ptpStatusLabel(status), statusKey: status };
   }
-  // All rows in the same status — unified label.
-  if (counts.pending === N) return { total, statusLabel: "Pending", statusKey: "pending" };
-  if (counts.kept === N)    return { total, statusLabel: "Kept",    statusKey: "kept" };
-  if (counts.broken === N)  return { total, statusLabel: "Broken",  statusKey: "broken" };
-  if (counts.partial === N) return { total, statusLabel: "Partial", statusKey: "partial" };
-  // Mixed — surface the most meaningful tally. Priority: kept > broken >
-  // partial. "X of N kept" reads better than "X of N pending" when some
-  // rows have landed.
-  if (counts.kept)    return { total, statusLabel: `${counts.kept} of ${N} kept`,    statusKey: "kept" };
-  if (counts.broken)  return { total, statusLabel: `${counts.broken} of ${N} broken`, statusKey: "broken" };
-  if (counts.partial) return { total, statusLabel: `${counts.partial} of ${N} partial`, statusKey: "partial" };
+  // All rows in the same status — unified label. Every status the column can
+  // hold is checked, so a group of kept_late or recorded rows reads as itself
+  // rather than falling through to "Mixed".
+  for (const status of PTP_STATUSES) {
+    if (counts[status] === N) return { total, statusLabel: ptpStatusLabel(status), statusKey: status };
+  }
+  // Mixed — surface the most meaningful tally.
+  for (const status of MIXED_PRIORITY) {
+    if (counts[status]) {
+      return {
+        total,
+        statusLabel: `${counts[status]} of ${N} ${ptpStatusLabel(status).toLowerCase()}`,
+        statusKey: status,
+      };
+    }
+  }
   return { total, statusLabel: "Mixed", statusKey: "pending" };
 }
 
@@ -125,7 +133,7 @@ function PTPGroupCard({ group, invoiceMap }) {
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-semibold">${fmt(summary.total)}</span>
-            <Badge variant="outline" className={`text-[10px] ${PTP_STATUS_BADGE[summary.statusKey] || ""}`}>
+            <Badge variant="outline" className={`text-[10px] ${ptpStatusBadgeClass(summary.statusKey)}`}>
               {summary.statusLabel}
             </Badge>
             {multi && (
@@ -134,8 +142,10 @@ function PTPGroupCard({ group, invoiceMap }) {
               </span>
             )}
           </div>
+          {/* A `recorded` row has a payment date, not a promised-by date. Saying
+              "Due" over a remittance line would invent a commitment. */}
           <p className="text-xs text-muted-foreground mt-0.5">
-            Due {rep.promise_date || "—"}
+            {isPromise(summary.statusKey) ? "Due" : "Recorded"} {rep.promise_date || "—"}
           </p>
           {rep.notes && (
             <p className="text-xs text-foreground mt-1 whitespace-pre-wrap">{rep.notes}</p>
@@ -155,12 +165,12 @@ function PTPGroupCard({ group, invoiceMap }) {
             const inv = invoiceMap[p.invoice_id];
             const number = inv?.number || (p.invoice_id ? `Invoice (${String(p.invoice_id).slice(0, 8)})` : "—");
             const rowStatus = p.status || "pending";
-            const rowLabel = STATUS_LABEL[rowStatus] || rowStatus;
+            const rowLabel = ptpStatusLabel(rowStatus);
             return (
               <div key={p.id} className="flex items-center justify-between gap-3 py-1.5 px-3 text-xs">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="font-medium truncate">{number}</span>
-                  <Badge variant="outline" className={`text-[10px] ${PTP_STATUS_BADGE[rowStatus] || ""}`}>
+                  <Badge variant="outline" className={`text-[10px] ${ptpStatusBadgeClass(rowStatus)}`}>
                     {rowLabel}
                   </Badge>
                 </div>

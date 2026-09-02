@@ -40,7 +40,7 @@ import {
  *     gets one conversation; a private-pay contact can receive six invoices in
  *     one morning. Expanding a group reveals the same per-case rows, unchanged.
  *   Flat list — the sweep's own sections, in its priority order:
- *     overdue → due_soon → mastercare → remittance.
+ *     broken_promise → overdue → due_now → due_soon → mastercare → remittance.
  * The choice, the sort and every filter live in the query string, so a refresh
  * or a shared link reproduces the view.
  *
@@ -97,7 +97,9 @@ export default function TodayWorklist({
   onViewAllCases,
 }) {
   const {
+    broken_promise: brokenPromise = [],
     overdue = [],
+    due_now: dueNow = [],
     due_soon: dueSoon = [],
     mastercare = [],
     remittance = [],
@@ -128,17 +130,23 @@ export default function TodayWorklist({
   const dropFilter = (field, value) => applyViewState({ filters: removeFilter(filters, field, value) });
 
   const bySection = useMemo(
-    () => ({ overdue, due_soon: dueSoon, mastercare, remittance }),
-    [overdue, dueSoon, mastercare, remittance]
+    () => ({
+      broken_promise: brokenPromise,
+      overdue,
+      due_now: dueNow,
+      due_soon: dueSoon,
+      mastercare,
+      remittance,
+    }),
+    [brokenPromise, overdue, dueNow, dueSoon, mastercare, remittance]
   );
 
   const [openSections, setOpenSections] = useState(() => {
     const busy = progress.remaining > 0;
     return {
-      overdue: busy,
-      due_soon: busy,
-      mastercare: busy,
-      remittance: busy,
+      // Every section the sweep can write, open while there is work left. A
+      // section missing from this map would render permanently collapsed.
+      ...Object.fromEntries(SECTION_ORDER.map((k) => [k, busy])),
       other: true,
       ungrouped: true,
       completed: false,
@@ -431,6 +439,8 @@ export default function TodayWorklist({
         description={key === "mastercare" && isMastercareDay ? "weekly batch day" : meta.description}
         count={list.length}
         countTone={meta.tone}
+        emphasis={meta.emphasis}
+        note={meta.note}
         amount={sumAmount(list)}
         muted={key === "mastercare" && !isMastercareDay}
         open={openSections[key]}

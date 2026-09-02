@@ -155,6 +155,14 @@ export default function WorklistGroupRow({
               <Users className="w-3 h-3" />
               {group.itemCount} items
             </Badge>
+            {/* The loudest badge on a group. A recipient who gave their word and
+                did not keep it is worked before anything else in the group. */}
+            {group.brokenPromiseCount > 0 && (
+              <Badge className="text-[10px] border-0 bg-red-600 text-white">
+                {group.brokenPromiseCount} broken promise
+                {group.brokenPromiseCount === 1 ? "" : "s"}
+              </Badge>
+            )}
             {group.neverContacted > 0 && (
               <Badge className="text-[10px] border-0 bg-red-100 text-red-700">
                 {group.neverContacted} never contacted
