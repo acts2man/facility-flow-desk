@@ -9,7 +9,9 @@ import {
   groupBySection,
   worklistProgress,
   rowIdsForCases,
+  compareWorklistItems,
 } from "@/lib/collectionsWorklist";
+import { buildRecipientGroups } from "@/lib/collectionsGroups";
 
 /**
  * useCollectionsWorklist — every read behind "Today in collections".
@@ -84,6 +86,34 @@ export function useCollectionsWorklist() {
   });
 
   const rows = useMemo(() => worklistQuery.data || [], [worklistQuery.data]);
+
+  // ── Recipient grouping ───────────────────────────────────────────────────
+  // `get_collections_worklist_groups()` resolves each open item's RECIPIENT —
+  // delivery email, then billing profile, then payer alias, with a known
+  // `billing_org` domain merging several addresses into one organisation — and
+  // returns the membership as `worklist_item_ids`.
+  //
+  // THE KEY IS THE SET OF ROW IDS, NOT THE ROWS. The RPC only returns
+  // `status = 'open'` items, so refetching it after a completion would drop the
+  // item just ticked OUT of its group: the group would silently shrink instead
+  // of reading "3 of 5 done", and a fully-worked group would vanish rather than
+  // showing as done. Membership therefore holds steady through the day and only
+  // changes when a new sweep writes different rows; the STATUSES come from the
+  // rows query above, which does refetch.
+  const rowIdKey = useMemo(() => rows.map((r) => r.id).sort().join(","), [rows]);
+
+  const groupsQuery = useQuery({
+    queryKey: ["collections-worklist-groups", today, rowIdKey],
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("get_collections_worklist_groups", {
+        p_work_date: today,
+      });
+      if (error) throw error;
+      return data || [];
+    },
+    enabled: rows.length > 0,
+    staleTime: 5 * 60 * 1000,
+  });
 
   // ── Supporting records ───────────────────────────────────────────────────
   const casesQuery = useQuery({
@@ -232,7 +262,24 @@ export function useCollectionsWorklist() {
 
   const sections = useMemo(() => groupBySection(items), [items]);
   const progress = useMemo(() => worklistProgress(items), [items]);
+
+  // Members are handed over in the flat list's own order, so expanding a group
+  // shows the same rows in the same order the ungrouped view would.
+  const orderedItems = useMemo(() => [...items].sort(compareWorklistItems), [items]);
+
+  const grouping = useMemo(
+    () => buildRecipientGroups(groupsQuery.data || [], orderedItems),
+    [groupsQuery.data, orderedItems]
+  );
+
+  // A done row is rendered inside its group, so listing it under "Completed
+  // today" as well would show the same unit of work twice. In grouped view that
+  // band carries only what no group claimed.
   const completedItems = useMemo(() => items.filter((i) => i.status === "done"), [items]);
+  const completedUngroupedItems = useMemo(
+    () => completedItems.filter((i) => !grouping.claimedIds.has(i.id)),
+    [completedItems, grouping]
+  );
   const deferredItems = useMemo(() => items.filter((i) => i.status === "deferred"), [items]);
 
   const mastercareCadence = cadenceByTrack[TRACK_MASTERCARE] || null;
@@ -348,8 +395,18 @@ export function useCollectionsWorklist() {
     sections,
     progress,
     completedItems,
+    completedUngroupedItems,
     deferredItems,
     hasRowsToday: rows.length > 0,
+    // Recipient groups. `groupsError` is deliberately NOT folded into `error`:
+    // a failed grouping call must not blank a worklist that loaded fine — the
+    // screen falls back to the flat list and says why.
+    recipientGroups: grouping.groups,
+    ungroupedItems: grouping.ungrouped,
+    groupsMergedAway: grouping.mergedAwayCount,
+    duplicateGroupClaims: grouping.duplicateClaimCount,
+    groupsLoading: rows.length > 0 && groupsQuery.isLoading,
+    groupsError: groupsQuery.error || null,
     // Completion
     markDone,
     markOpen,

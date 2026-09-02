@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useCallback } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -13,6 +13,7 @@ import MastercareRemittanceReview from "@/components/collections/MastercareRemit
 import TodayWorklist from "@/components/collections/TodayWorklist";
 import { splitCasesByDueness } from "@/lib/collectionsAging";
 import { useCollectionsWorklist } from "@/hooks/useCollectionsWorklist";
+import { parseFilterState, writeFilterState } from "@/lib/collectionsFilters";
 
 /**
  * Collections Workspace
@@ -59,6 +60,16 @@ export default function FinanceCollections() {
     setSearchParams(next, { replace: true });
   };
 
+  // The worklist's grouping, filters and sort live in the URL — a filtered
+  // worklist is something an accountant links a colleague to, and it has to
+  // survive a refresh. `writeFilterState` preserves ?tab= and ?view=, which
+  // belong to this page rather than to the filters.
+  const filters = useMemo(() => parseFilterState(searchParams), [searchParams]);
+  const setFilters = useCallback(
+    (next) => setSearchParams(writeFilterState(next, searchParams), { replace: true }),
+    [searchParams, setSearchParams]
+  );
+
   const {
     today,
     isLoading,
@@ -74,8 +85,14 @@ export default function FinanceCollections() {
     sections,
     progress,
     completedItems,
+    completedUngroupedItems,
     deferredItems,
     hasRowsToday,
+    recipientGroups,
+    ungroupedItems,
+    groupsMergedAway,
+    groupsLoading,
+    groupsError,
     markDone,
     markOpen,
     markDoneForCases,
@@ -261,8 +278,16 @@ export default function FinanceCollections() {
             sections={sections}
             progress={progress}
             completedItems={completedItems}
+            completedUngroupedItems={completedUngroupedItems}
             deferredItems={deferredItems}
             hasRowsToday={hasRowsToday}
+            filters={filters}
+            onFiltersChange={setFilters}
+            recipientGroups={recipientGroups}
+            ungroupedItems={ungroupedItems}
+            groupsMergedAway={groupsMergedAway}
+            groupsLoading={groupsLoading}
+            groupsError={groupsError}
             facilityMap={facilityMap}
             llcByCode={llcByCode}
             cadenceConfigured={cadenceConfigured}
