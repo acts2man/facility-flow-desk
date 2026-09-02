@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { detectIssues, topSeverity, issueSort, cellKey, ISSUE_TYPES, evaluateShiftHours } from '@/lib/schedulingIssues';
+import { detectIssues, topSeverity, issueSort, cellKey, ISSUE_TYPES, evaluateShiftHours, timesheetLinkKey } from '@/lib/schedulingIssues';
 
 // Small builders so each test reads as data, not plumbing.
 const day = (iso) => ({ iso });
@@ -471,23 +471,40 @@ describe('detectIssues — no_link_issued', () => {
     expect(issues.filter((i) => i.type === 'no_link_issued')).toHaveLength(0);
   });
 
-  it('does NOT flag when a live link already exists', () => {
+  // The link map is keyed by SHIFT AND PERSON (timesheetLinkKey): a link belongs
+  // to a caregiver, not to a shift, and a link left behind by whoever previously
+  // held the shift must not silence this flag. See
+  // src/lib/__tests__/timesheetLinkPersonScoped.test.js for that case in full.
+  it('does NOT flag when a live link already exists for the caregiver on the shift', () => {
     const now = at('2026-07-29T10:00:00Z');
     for (const link of [{ status: 'issued' }, { status: 'used' }, { status: 'sent' }, { status: 'revoked', sent_at: 'x' }]) {
       const a = shift();
       const { issues } = detectIssues({
         assignments: [a], staffById, facById: FAC, homes: HOMES, days,
-        staffWithPayRate: payRate, timesheetLinks: { [a.id]: link }, nowMs: now,
+        staffWithPayRate: payRate,
+        timesheetLinks: { [timesheetLinkKey(a.id, a.staff_id)]: link }, nowMs: now,
       });
       expect(issues.filter((i) => i.type === 'no_link_issued')).toHaveLength(0);
     }
+  });
+
+  it('DOES flag when the live link on the shift belongs to a different caregiver', () => {
+    const a = shift();
+    const { issues } = detectIssues({
+      assignments: [a], staffById, facById: FAC, homes: HOMES, days,
+      staffWithPayRate: payRate,
+      timesheetLinks: { [timesheetLinkKey(a.id, 'someone-else')]: { status: 'issued', sent_at: 'x' } },
+      nowMs: at('2026-07-29T10:00:00Z'),
+    });
+    expect(issues.filter((i) => i.type === 'no_link_issued')).toHaveLength(1);
   });
 
   it('DOES flag when the only link was revoked (a failed send is not a link)', () => {
     const a = shift();
     const { issues } = detectIssues({
       assignments: [a], staffById, facById: FAC, homes: HOMES, days,
-      staffWithPayRate: payRate, timesheetLinks: { [a.id]: { status: 'revoked' } },
+      staffWithPayRate: payRate,
+      timesheetLinks: { [timesheetLinkKey(a.id, a.staff_id)]: { status: 'revoked' } },
       nowMs: at('2026-07-29T10:00:00Z'),
     });
     expect(issues.filter((i) => i.type === 'no_link_issued')).toHaveLength(1);

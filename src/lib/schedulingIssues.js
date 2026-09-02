@@ -33,8 +33,11 @@
 //                          only in the message. See emailReachable().
 //   NO LINK ISSUED         shift starts within LINK_WINDOW_HOURS (or has already
 //                          started), the caregiver HAS an email, and there is no
-//                          timesheet_link row and no timecard — the caregiver has
-//                          no way to submit their hours AND a link would fix it.
+//                          timesheet_link row FOR THAT CAREGIVER and no timecard —
+//                          the caregiver has no way to submit their hours AND a
+//                          link would fix it. The link test is scoped to the person
+//                          on the board, never to the shift: a link belonging to
+//                          somebody swapped off the shift is not theirs.
 //                          A submitted timecard (nothing outstanding) and a
 //                          caregiver with no email (a link can never be sent —
 //                          NO EMAIL owns those shifts) are both excluded, so
@@ -127,7 +130,7 @@ export const ISSUE_EXPLAIN = {
   inactive_scheduled: 'A caregiver whose directory record is inactive is still on the schedule.',
   no_pay_rate: 'No pay rate on file for this caregiver — they would be paid nothing.',
   no_email: 'This caregiver can’t be sent a timesheet link — either no email is on file, or the address on file is bouncing (the mail provider is rejecting it, so nothing we send arrives). The cell message says which. Fix it by putting a working address on their staff profile; that also clears the bouncing flag automatically.',
-  no_link_issued: 'This shift starts within 15 hours (or has already started) and no link was ever issued for it — the automatic run had already passed when it was added. The caregiver cannot submit their hours until a link is sent. Only shifts a link would actually fix are counted: a shift whose hours are already in on a timecard is not listed, and a caregiver with no email on file appears under No email instead.',
+  no_link_issued: 'This shift starts within 15 hours (or has already started) and no link was ever issued to the caregiver now shown on it — either the automatic run had already passed when they were added, or the shift changed hands and the link that exists belongs to whoever held it before. The caregiver cannot submit their hours until a link is sent. Only shifts a link would actually fix are counted: a shift whose hours are already in on a timecard is not listed, and a caregiver with no email on file appears under No email instead.',
   non_standard_hours: 'Shift starts after 7:00 AM or ends before 6:59 AM the next day — the home is partly unstaffed. Live-in shifts run 7:00 AM to 6:59 AM the following day.',
   uncovered: 'A care home has no LIVE caregiver scheduled on this day. A trainee alone does not count — trainees are shadowing, not covering. Neither does a cancelled shift: if a home\u2019s only caregiver for the day was cancelled, that day is uncovered and says so.',
   long_stretch: 'Scheduled 14 or more days in a row without a day off.',
@@ -237,6 +240,29 @@ function hoursUntilInstant(ts, nowMs) {
 // treating it as issued would hide exactly the gap this rule exists to surface.
 export const linkIsLive = (link) => !!(link && (link.sent_at
   || link.status === 'issued' || link.status === 'used' || link.status === 'sent'));
+
+// ── THE LINK MAP IS KEYED BY SHIFT **AND** PERSON ───────────────────────────
+// timesheet_link carries its own staff_id, snapshotted when the link was minted,
+// and NOTHING retired those rows when a shift was later handed to somebody else.
+// So a shift can hold a live link belonging to a caregiver who is no longer on it.
+//
+// Keyed by assignment alone, this map answers "does this SHIFT have a link?" —
+// and that is the wrong question. Deaja Colline Malcolm's 08/31 shift at Legacy
+// Lane II held Shanice Downer's link (Shanice was swapped on, then off again);
+// the board read "link issued", Deaja got nothing, and Shanice submitted with the
+// stale link on 09/01. Measured on production 2026-09-01: 28 shifts since 07/01
+// carry a live link belonging to someone other than the person on the board, and
+// in 24 of them the person on the board never got one at all.
+//
+// The key is therefore the PAIR. A link that belongs to a different caregiver now
+// misses the lookup entirely, which is exactly right: as far as the person on the
+// board is concerned, it does not exist.
+export const timesheetLinkKey = (assignmentId, staffId) => `${assignmentId}|${staffId ?? ''}`;
+
+// The board's one-liner: does the caregiver CURRENTLY on this shift hold a live
+// link? `links` is the map from getPeriodTimesheetLinks (assignment|staff keyed).
+export const staffHasLiveLink = (links, assignment) =>
+  !!(links && assignment && linkIsLive(links[timesheetLinkKey(assignment.id, assignment.staff_id)]));
 
 // ── Timecard-vs-schedule support (BUILD 1 + 3) ──────────────────────────────
 // A timecard is keyed (staff_id, facility_id, work_date) — the same triple a
@@ -775,7 +801,10 @@ export function detectIssues({
   // entirely rather than flagging every shift on a board that never loaded links.
   if (timesheetLinks) {
     for (const a of staffed) {
-      if (linkIsLive(timesheetLinks[a.id])) continue;
+      // The PERSON on the board, not the shift. A live link belonging to a
+      // caregiver who was swapped off this shift is not this caregiver's link and
+      // must not silence this flag — see timesheetLinkKey above.
+      if (staffHasLiveLink(timesheetLinks, a)) continue;
       if (timecardKeys && timecardKeys.has(`${a.staff_id}|${a.facility_id}|${a.service_date}`)) continue;
       // No email → the issuer can only skip it (no_email). NO EMAIL owns this
       // shift; claiming a link was not "issued" would be asking for a send the

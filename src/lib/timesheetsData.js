@@ -734,6 +734,26 @@ function linkStamp(l) {
   const d = toDate(l?.used_at || l?.sent_at || l?.valid_from || l?.created_date || l?.created_at);
   return d ? d.getTime() : 0;
 }
+// ── AND ONLY THIS CAREGIVER'S LINKS ─────────────────────────────────────────
+// timesheet_link carries its OWN staff_id, snapshotted when the link was minted,
+// and nothing ever retired those rows when the shift changed hands. So the links
+// hanging off one schedule_assignment can belong to two different people.
+//
+// The Link column answers "did SHE get it?" — so the rows that are not hers must
+// be filtered out BEFORE pickLink ranks them, or the strongest row wins regardless
+// of whose it is. That is precisely the 08/31 Legacy Lane II case: Shanice
+// Downer's `used` link sat on Deaja Colline Malcolm's shift, so the screen read
+// "Opened" for a caregiver who had received nothing, and the shift never appeared
+// on any missing or past-due list. Measured 2026-09-01: 28 shifts since 07/01
+// carry a live link belonging to somebody other than the person on the board.
+//
+// A row with no caregiver resolved (an orphan card with no staff_id) claims no
+// links at all — asserting somebody else's link for it would be the same mistake.
+export function linksForStaff(links, staffId) {
+  if (!staffId) return [];
+  return (links || []).filter((l) => l && l.staff_id === staffId);
+}
+
 export function pickLink(links) {
   return (links || []).reduce((best, l) => {
     if (!l) return best;
@@ -935,7 +955,10 @@ export async function loadPeriod(periodStart, periodEnd) {
     const llcName = llcNameById[fac.llc_id] || null; // never fall back to a raw id / legal name
     const staffId = (tc ? tc.staff_id : shift?.staff_id) || null;
     const status = deriveStatus(tc);
-    const link = shift ? pickLink(linksByAssignment[shift.id]) : null;
+    // Scoped to THIS row's caregiver — see linksForStaff. Without that filter a
+    // link left on the shift by a caregiver who was swapped off it reads as this
+    // caregiver's, and their genuinely missing link disappears from the screen.
+    const link = shift ? pickLink(linksForStaff(linksByAssignment[shift.id], staffId)) : null;
     // DISPLAY: nothing on the schedule accounts for this row, so the Scheduled
     // column says "Not scheduled" instead of showing a blank span — or, worse,
     // the caregiver's own certified window, which reads like a planned shift.

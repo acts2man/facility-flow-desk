@@ -16,7 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/components/ui/use-toast";
 import { applyPartialDayHandover, getHandoverBlockers } from "@/lib/schedulingData";
 import { sendLinkNow, linkSkipMessage } from "@/lib/timesheetLinkSend";
-import { linkIsLive } from "@/lib/schedulingIssues";
+import { staffHasLiveLink } from "@/lib/schedulingIssues";
 import { breakCollisions } from "@/lib/breakStagger";
 import {
   handoverPlan, proposeBreaks, validateBreaks, validateHandoverTime, fmt12,
@@ -238,9 +238,12 @@ export default function PartialDayHandoverDialog({
 
   // Who has no live caregiver link yet. Gabriela had none — she was added after
   // the issuing window, which is precisely when this feature gets used.
+  // Scoped to the caregiver ON the row, not to the shift: a live link left behind
+  // by whoever previously held this shift is not theirs, and treating it as theirs
+  // is exactly the gap this dialog is used to close. See timesheetLinkKey.
   const missingLink = (row) => {
     if (!row?.staff_id || !timesheetLinks) return false;
-    return !linkIsLive(timesheetLinks[row.id]);
+    return !staffHasLiveLink(timesheetLinks, row);
   };
 
   const hardBlocked = !!(blockers && blockers.length);
