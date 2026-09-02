@@ -185,6 +185,15 @@ const KNOWN_TABLES = new Set([
   // empty set and says the cadence is unconfigured instead of inventing one).
   // int[] columns (pre_due_days / post_due_days) round-trip as JS arrays.
   "collections_cadence",
+  // Append-only audit trail for the table above, written by the
+  // log_collections_cadence_change() trigger on UPDATE. WHOLE-ROW snapshots:
+  // before_value / after_value are `to_jsonb(row) - 'updated_at'`, NOT a
+  // per-field delta — the Collections Cadence settings screen diffs them with
+  // diffCadenceSnapshot() to render "what changed / old / new". Read-only from
+  // the app (there is no INSERT policy); same finance-role RLS as the parent, so
+  // a non-finance reader gets [] rather than an error.
+  // CollectionsCadenceHistory snake_cases cleanly, so no ENTITY_ALIASES pin.
+  "collections_cadence_history",
   "staff",
   "staff_role_assignment",
   "timecard",

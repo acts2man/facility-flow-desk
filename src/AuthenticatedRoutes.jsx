@@ -123,6 +123,7 @@ import RatesAndFees from '@/pages/RatesAndFees';
 import PayerAliases from '@/pages/PayerAliases.jsx';
 import BillingFlagSettings from '@/pages/BillingFlagSettings';
 import IncomePathwaySettings from '@/pages/IncomePathwaySettings';
+import CollectionsCadenceSettings from '@/pages/CollectionsCadenceSettings';
 import BillingContactDirectory from '@/pages/BillingContactDirectory';
 import BillingProfileAudit from '@/pages/BillingProfileAudit';
 import BillingEntityAudit from '@/pages/BillingEntityAudit';
@@ -471,6 +472,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/payer-aliases" element={<PayerAliases />} />
         <Route path="/settings/billing-flags" element={<BillingFlagSettings />} />
         <Route path="/settings/income-pathways" element={<IncomePathwaySettings />} />
+        <Route path="/settings/collections-cadence" element={<CollectionsCadenceSettings />} />
         <Route path="/billing-profile-audit" element={<BillingProfileAudit />} />
         <Route path="/billing-entity-audit" element={<BillingEntityAudit />} />
         <Route path="/invoice-automation" element={<InvoiceAutomation />} />
