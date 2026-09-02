@@ -31,11 +31,25 @@ ALTER TABLE public.disbursement_entry
   ADD COLUMN IF NOT EXISTS payment_method              text,
   ADD COLUMN IF NOT EXISTS paid_date                   date,
   ADD COLUMN IF NOT EXISTS payment_reference           text,
-  ADD COLUMN IF NOT EXISTS payment_status              text DEFAULT 'pending',
+  -- NO DEFAULT HERE — see the separate SET DEFAULT below.
+  ADD COLUMN IF NOT EXISTS payment_status              text,
   ADD COLUMN IF NOT EXISTS paid_by                     uuid REFERENCES public.user_profile(id),
   ADD COLUMN IF NOT EXISTS paid_at                     timestamptz,
   ADD COLUMN IF NOT EXISTS matched_bank_transaction_id uuid REFERENCES public.bank_transaction(id),
   ADD COLUMN IF NOT EXISTS payment_note                text;
+
+-- The default is set in a SEPARATE statement, AFTER the column exists.
+--
+-- Adding the column WITH the default would have backfilled all 3,743 existing
+-- entries across 703 batches as 'pending' — asserting that contractors who were
+-- in fact paid, months ago, are awaiting payment. NULL is the honest value:
+-- this database has no record of how those payouts moved, because the old
+-- batches never recorded one.
+--
+-- Setting the default afterwards touches no existing row and still gives every
+-- NEW entry 'pending', which is what a freshly built payout run should say.
+ALTER TABLE public.disbursement_entry
+  ALTER COLUMN payment_status SET DEFAULT 'pending';
 
 COMMENT ON COLUMN public.disbursement_entry.payment_method IS
   'How this worker was paid for this run. Defaults in the UI from '
@@ -47,12 +61,13 @@ COMMENT ON COLUMN public.disbursement_entry.payment_reference IS
   'did you pay me for that day".';
 
 COMMENT ON COLUMN public.disbursement_entry.payment_status IS
-  'pending | sent | cleared | returned | voided. Every pre-existing row takes '
-  'the ''pending'' default, which reflects what this database actually knows '
-  'about them: the old batches never recorded a payment at all. It does NOT '
-  'mean those workers were never paid — see the note on disbursement_batch.status. '
-  'Nothing in the payout-run screens treats a legacy ''exported'' batch as an '
-  'unpaid queue.';
+  'pending | sent | cleared | returned | voided, defaulting to ''pending'' for '
+  'NEW entries only. NULL on all 3,743 pre-existing entries and that is '
+  'deliberate: those contractors were paid, but the old batches never recorded '
+  'how, so NULL says "unknown" rather than ''pending'' saying "still owed". '
+  'Every consumer reads it as coalesce(payment_status, ''pending'') for the '
+  'purpose of "is this run finished", and no screen treats a legacy '
+  '''exported'' batch as an unpaid queue.';
 
 COMMENT ON COLUMN public.disbursement_entry.matched_bank_transaction_id IS
   'Deliberately added now and left UNPOPULATED. The reconciliation matcher that '

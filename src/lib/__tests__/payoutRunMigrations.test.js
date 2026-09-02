@@ -52,6 +52,24 @@ describe('the payout entry can finally say how the money moved', () => {
     expect(code(FIELDS)).not.toMatch(/ADD COLUMN IF NOT EXISTS \w+[^,;]*NOT NULL/);
   });
 
+  it('sets the payment_status default SEPARATELY, so no existing row is backfilled', () => {
+    // ADD COLUMN ... DEFAULT 'pending' would stamp 'pending' on all 3,743
+    // existing entries across 703 batches — asserting that contractors paid
+    // months ago are awaiting payment. NULL is the honest value: the old
+    // batches never recorded how the money moved. A separate SET DEFAULT
+    // touches no existing row and still gives new entries 'pending'.
+    expect(code(FIELDS)).not.toMatch(/ADD COLUMN IF NOT EXISTS\s+payment_status[^,;]*DEFAULT/i);
+    expect(FIELDS).toContain('ALTER COLUMN payment_status SET DEFAULT');
+    // …and the SET DEFAULT comes after the column is added.
+    expect(FIELDS.indexOf('ALTER COLUMN payment_status SET DEFAULT'))
+      .toBeGreaterThan(FIELDS.indexOf('ADD COLUMN IF NOT EXISTS payment_status'));
+  });
+
+  it('backfills nothing at all', () => {
+    // No UPDATE of any kind in this migration — the whole file is DDL.
+    expect(code(FIELDS)).not.toMatch(/\bUPDATE\s+/i);
+  });
+
   it('constrains the two enumerated columns to exactly the documented values', () => {
     expect(FIELDS).toContain(
       "CHECK (payment_method IS NULL\n         OR payment_method IN ('direct_deposit','live_check','cash','zelle','other'))",
