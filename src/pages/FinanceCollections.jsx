@@ -20,9 +20,14 @@ import { useCollectionsWorklist } from "@/hooks/useCollectionsWorklist";
  * The default view is "Today in collections" — the daily worklist the DATABASE
  * built. `build_collections_worklist()` runs the per-track ladders in Postgres
  * and writes today's work to `collections_worklist_item`; the screen reads those
- * rows and renders them in the sweep's own sections (overdue, due soon,
- * MasterCare rolled up by LLC, remittance). Nothing is scored on the client, and
- * there is no fallback: an empty sweep means "You're done for the day."
+ * rows and renders them. Nothing is scored on the client, and there is no
+ * fallback: an empty sweep means "You're done for the day."
+ *
+ * That worklist has two views, toggled in the query string (`?group=flat`):
+ * grouped by RECIPIENT (the default, from `get_collections_worklist_groups()`,
+ * because collections work is done per recipient rather than per resident), and
+ * the flat list in the sweep's own section order. Filters and sort also live in
+ * the query string so a refresh or a shared link reproduces the view.
  *
  * The previous full case grid is NOT deleted — it is the "View all cases" view
  * (?view=all), still the two-pane list + detail workspace, and it remains the
@@ -71,11 +76,17 @@ export default function FinanceCollections() {
     llcByCode,
     cadenceConfigured,
     isMastercareDay,
+    items,
     sections,
     progress,
     completedItems,
     deferredItems,
     hasRowsToday,
+    groups,
+    groupByItemId,
+    ungroupedItems,
+    groupDuplicatesDropped,
+    groupsError,
     markDone,
     markOpen,
     markDoneForCases,
@@ -258,11 +269,17 @@ export default function FinanceCollections() {
         ) : (
           <TodayWorklist
             today={today}
+            items={items}
             sections={sections}
             progress={progress}
             completedItems={completedItems}
             deferredItems={deferredItems}
             hasRowsToday={hasRowsToday}
+            groups={groups}
+            groupByItemId={groupByItemId}
+            ungroupedItems={ungroupedItems}
+            groupDuplicatesDropped={groupDuplicatesDropped}
+            groupsError={groupsError}
             facilityMap={facilityMap}
             llcByCode={llcByCode}
             cadenceConfigured={cadenceConfigured}

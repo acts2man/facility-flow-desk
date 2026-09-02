@@ -1,4 +1,4 @@
-import { useMemo, useCallback } from "react";
+import { useMemo, useCallback, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
@@ -10,6 +10,11 @@ import {
   worklistProgress,
   rowIdsForCases,
 } from "@/lib/collectionsWorklist";
+import {
+  buildRecipientGroups,
+  ungroupedOpenItems,
+  groupsWithTotalMismatch,
+} from "@/lib/collectionsGroups";
 
 /**
  * useCollectionsWorklist — every read behind "Today in collections".
@@ -84,6 +89,48 @@ export function useCollectionsWorklist() {
   });
 
   const rows = useMemo(() => worklistQuery.data || [], [worklistQuery.data]);
+
+  // ── Recipient groups ─────────────────────────────────────────────────────
+  // The grouping rule lives in `get_collections_worklist_groups()`: by billing
+  // email where one resolves (deliberately across LLC boundaries — one inbox is
+  // one conversation), by PAYER where none does, matched case-insensitively.
+  // Nothing on the client re-derives any of that; this is a read.
+  //
+  // The RPC returns only rows with an open collection case, so batch actions and
+  // hand-delivered invoices with no case are absent by design and are surfaced
+  // separately as ungrouped work.
+  // MEMBERSHIP IS DELIBERATELY STABLE THROUGH THE DAY.
+  // The RPC only returns rows with `status = 'open'`, so refetching it after a
+  // completion would silently drop the item that was just ticked out of its
+  // group — the group would shrink instead of reading "3 of 5 done", and a
+  // fully-worked group would vanish rather than showing done. Item STATUS comes
+  // from the worklist-rows query above (which does refetch), so a group's
+  // members update live while the membership itself holds.
+  //
+  // The one thing that legitimately changes membership is the sweep writing new
+  // rows, which changes the set of row IDS — the effect below watches for
+  // exactly that and refetches then.
+  const groupsQuery = useQuery({
+    queryKey: ["collections-worklist-groups", today],
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("get_collections_worklist_groups", {
+        p_work_date: today,
+      });
+      if (error) throw error;
+      return data || [];
+    },
+    staleTime: 5 * 60 * 1000,
+    refetchOnWindowFocus: false,
+  });
+
+  const rowIdKey = useMemo(() => rows.map((r) => r.id).sort().join(","), [rows]);
+  const lastRowIdKey = useRef(null);
+  useEffect(() => {
+    if (lastRowIdKey.current !== null && lastRowIdKey.current !== rowIdKey) {
+      qc.invalidateQueries({ queryKey: ["collections-worklist-groups"] });
+    }
+    lastRowIdKey.current = rowIdKey;
+  }, [rowIdKey, qc]);
 
   // ── Supporting records ───────────────────────────────────────────────────
   const casesQuery = useQuery({
@@ -235,6 +282,28 @@ export function useCollectionsWorklist() {
   const completedItems = useMemo(() => items.filter((i) => i.status === "done"), [items]);
   const deferredItems = useMemo(() => items.filter((i) => i.status === "deferred"), [items]);
 
+  // Groups, reconciled against the items actually on the day's list. See
+  // lib/collectionsGroups: the RPC can place ONE item in two groups when a
+  // resident has two live billing_profile rows for one payer, so each item is
+  // claimed exactly once and every group total is recomputed from what it holds.
+  const grouping = useMemo(
+    () => buildRecipientGroups(groupsQuery.data || [], items, { llcByCode }),
+    [groupsQuery.data, items, llcByCode]
+  );
+  const ungrouped = useMemo(
+    () => ungroupedOpenItems(items, grouping.groupedItemIds),
+    [items, grouping.groupedItemIds]
+  );
+  const groupByItemId = useMemo(() => {
+    const map = {};
+    for (const g of grouping.groups) for (const id of g.itemIds) map[id] = g;
+    return map;
+  }, [grouping.groups]);
+  const groupTotalMismatches = useMemo(
+    () => groupsWithTotalMismatch(grouping.groups),
+    [grouping.groups]
+  );
+
   const mastercareCadence = cadenceByTrack[TRACK_MASTERCARE] || null;
   const isMastercareDay = isWeeklyReportDay(mastercareCadence, today);
 
@@ -275,6 +344,9 @@ export function useCollectionsWorklist() {
       return { updated };
     },
     onSuccess: () => {
+      // NOT the groups query: its membership is status-scoped server-side, so
+      // refetching here would drop the item just ticked out of its group. The
+      // rows query below carries the new status into the group's members.
       qc.invalidateQueries({ queryKey: ["collections-worklist"] });
     },
   });
@@ -309,6 +381,7 @@ export function useCollectionsWorklist() {
 
   const isLoading =
     worklistQuery.isLoading ||
+    groupsQuery.isLoading ||
     casesQuery.isLoading ||
     cadenceQuery.isLoading ||
     aliasQuery.isLoading ||
@@ -347,6 +420,14 @@ export function useCollectionsWorklist() {
     items,
     sections,
     progress,
+    // Recipient grouping
+    groups: grouping.groups,
+    groupByItemId,
+    ungroupedItems: ungrouped,
+    groupDuplicatesDropped: grouping.duplicatesDropped,
+    groupDuplicateItemIds: grouping.duplicateItemIds,
+    groupTotalMismatches,
+    groupsError: groupsQuery.error || null,
     completedItems,
     deferredItems,
     hasRowsToday: rows.length > 0,
