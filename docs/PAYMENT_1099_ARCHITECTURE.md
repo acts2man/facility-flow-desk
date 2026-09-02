@@ -159,7 +159,7 @@ CheckRegister.
 
 ---
 
-## 5. Deborah's forward-recording workflow (CheckRegister) (📐 DESIGNED — Phase 1b)
+## 5. Deborah's forward-recording workflow (CheckRegister) (🔶 PARTIAL — Phase 1b)
 
 The office manager (Deborah) cuts checks on payday before the bank statement exists. She
 records each check in the CRM at the moment she writes it:
@@ -177,6 +177,42 @@ records each check in the CRM at the moment she writes it:
 
 This makes paper-check reconciliation almost fully automatic. Without it, every CHECK
 row is a mystery payment.
+
+### Contractor payouts forward-record themselves (✅ BUILT)
+
+Steps 1–2 above no longer depend on someone remembering to type a contractor payment
+into the register. Marking a worker paid on **Payout Runs** (`/payout-runs`) writes
+the `CheckRegister` row automatically, inside the same transaction that stamps the
+`disbursement_entry`, writes the `contractor_payment` ledger row, and settles that
+worker's timecards to the batch. See
+`supabase/migrations/20260903120000_payout_run_writes_check_register.sql`.
+
+- **It happens behind an approval.** A payout run moves draft → approved → paid →
+  closed (PR #713), and payments can only be recorded once the amounts are approved,
+  so nothing reaches the register that nobody signed off. `payout_run_mark_paid()` is
+  the single entry point; it calls `mark_disbursement_entry_paid()` per worker.
+
+- **Every method, not just checks.** Live check, direct deposit/ACH, Zelle, cash and
+  other all produce a register row; `check_register.method` carries the distinction.
+  Recording only paper checks would leave the majority of outgoing contractor money
+  invisible to the reconciliation view that reads this table.
+- **The sacred quad is set on the write:** `vendor_id` (resolved through
+  `vendor.staff_id`), `llc_id` (entry → batch → facility), `category_id` (320 Contract
+  Labor unless overridden) and `amount` (the entry's NET).
+- **`check_number` is whatever identifies the payment at the bank** — a check number, an
+  ACH trace, a Zelle confirmation. It is never validated as numeric.
+- **A worker with no linked Vendor is still paid.** No Vendor is invented and the
+  payment is not skipped: the row is written with `vendor_id` null and the run surfaces
+  *"no vendor record — reconciliation will not match this one"*. This is the one place a
+  payment legitimately breaks rule 2 of §12, and it does so loudly rather than silently.
+- **The link runs both ways.** `disbursement_entry.check_register_id` and
+  `check_register.disbursement_entry_id`. Voiding either row voids the other with the
+  reason carried across (database triggers, not UI code), so a void typed into
+  `/check-register` behaves exactly like one issued from the payout run. Reissuing voids
+  both and writes a NEW pair; a voided row is never edited back to life.
+- **Still not built here:** steps 3–5 — nothing populates `matched_bank_transaction_id`
+  and no matching against `BankTransaction` is performed. The columns exist on both
+  tables so the matcher can be added without another migration.
 
 ---
 
@@ -373,7 +409,7 @@ cosmetic refactor with no functional benefit). If W-2 employees are ever added, 
 | 1a | Vendor master, /vendors, bulk setup, Staff↔Vendor link, audit log, PIN tax ID | ✅ BUILT |
 | 1.5 | W-9 upload/view/replace, EIN expiration, upload-at-create, PIN-gated view | ✅ BUILT (PR #144) |
 | W-9 Part 2 | Renewal alerts + missing-W-9 reminders | 📐 NEXT |
-| 1b | CheckRegister + auto-match (Deborah's workflow) + payee_vendor_id on payment records | 📐 DESIGNED |
+| 1b | CheckRegister + auto-match (Deborah's workflow) + payee_vendor_id on payment records | 🔶 PARTIAL — contractor payouts forward-record automatically from the Payout Run (§5); bank auto-match still 📐 |
 | — | Description-name matching for ACH/Zelle (three-state model) | 📐 DESIGNED |
 | 2 | Year-end 1099 report (NEC + MISC, per-LLC), IRIS-ready export, Staff payout view | 📐 DESIGNED |
 | Future | IRIS A2A direct integration; Stripe revenue reconciliation | 📐 LATER / OPTIONAL |

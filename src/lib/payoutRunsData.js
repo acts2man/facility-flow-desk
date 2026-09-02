@@ -51,11 +51,21 @@ export async function approvePayoutRun(batchId) {
 }
 
 /**
- * Record a payment against one or more workers on a run. This is what sets
- * timecard.status = 'paid' AND timecard.disbursement_batch_id.
+ * Record a payment against one or more workers on a run.
+ *
+ * This one call writes, in a single transaction: the entry's payment fields,
+ * the check_register row (every method, not just checks), the
+ * contractor_payment 1099 ledger row, and timecard.status = 'paid' with
+ * timecard.disbursement_batch_id. If any worker in the selection fails — an
+ * already-paid entry, a duplicate check number, a missing paying LLC — the
+ * whole call rolls back and nobody is half-paid.
+ *
+ * Returns per-worker `warnings` (notably "no vendor record") rather than
+ * skipping a payment.
  */
 export async function markPayoutRunPaid({
   batchId, entryIds, method, paidDate, reference, paymentStatus, note,
+  bankAccountId, categoryId,
 }) {
   const { data, error } = await supabase.rpc('payout_run_mark_paid', {
     p_batch_id: batchId,
@@ -65,6 +75,44 @@ export async function markPayoutRunPaid({
     p_reference: reference || null,
     p_payment_status: paymentStatus || 'sent',
     p_note: note || null,
+    p_bank_account_id: bankAccountId || null,
+    p_category_id: categoryId || null,
+  });
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * Void one recorded payment. The database trigger carries the void across to
+ * the check_register row and the contractor_payment ledger row, so a void
+ * issued here and a void typed straight into /check-register behave identically.
+ */
+export async function voidPayoutRunPayment({ entryId, reason }) {
+  const { data, error } = await supabase.rpc('void_disbursement_payment', {
+    p_entry_id: entryId,
+    p_reason: reason,
+  });
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * Void a payment and write a NEW one in its place. The voided entry keeps its
+ * history and the replacement points back at it through reissued_from_entry_id,
+ * so the year-end summary still sees exactly one live payout for the period.
+ */
+export async function reissuePayoutRunPayment({
+  entryId, reason, method, reference, paidDate, bankAccountId, categoryId, note,
+}) {
+  const { data, error } = await supabase.rpc('reissue_disbursement_payment', {
+    p_entry_id: entryId,
+    p_reason: reason,
+    p_payment_method: method,
+    p_payment_reference: reference || null,
+    p_paid_date: paidDate || null,
+    p_bank_account_id: bankAccountId || null,
+    p_category_id: categoryId || null,
+    p_memo_note: note || null,
   });
   if (error) throw error;
   return data;

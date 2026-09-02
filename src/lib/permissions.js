@@ -413,7 +413,9 @@ const PAYROLL_PATHS = new Set([
   "/contractor-disbursement-export",
   "/payout-preview",
   // Payout Runs records the actual contractor payments (method, date,
-  // reference) and settles timecards against them. Same pay-rate tier.
+  // reference), settles timecards against them, and writes the check-register
+  // and 1099-ledger rows behind them. Same pay-rate tier, and can_run_payout()
+  // re-checks it in Postgres so the RPCs are not reachable by a typed URL.
   "/payout-runs",
   "/contractors",
   // Year-end payout summary: per-person totals across the disbursement ledger

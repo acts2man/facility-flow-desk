@@ -110,6 +110,7 @@ export const SEARCHABLE_PAGES = [
   { label: "MasterCare Outstanding Report", path: "/mastercare-outstanding", section: "Reports", keywords: ["mastercare outstanding", "mastercare ar", "outstanding invoices", "recuperative", "long term", "aging"] },
   { label: "PNI Outstanding Report", path: "/reports/pni-outstanding", section: "Reports", keywords: ["pni", "personal needs", "incidentals", "pni outstanding", "resident trust", "statements needing send", "aging"] },
   { label: "Cash Not Deposited per Home", path: "/cash-not-deposited", section: "Reports", keywords: ["cash not deposited", "cash", "owner draw", "1099", "undeposited", "cashed check", "per home", "allocation", "allocated to"] },
+  { label: "Payout Runs", path: "/payout-runs", section: "Payroll", keywords: ["payout run", "payout runs", "mark paid", "pay caregivers", "check register", "ach", "zelle", "cash", "reissue", "void payment", "disbursement", "approve payout", "close period"] },
   { label: "Year-End Payout Summary", path: "/payout-summary", section: "Payroll", keywords: ["payout summary", "year end", "1099", "owner draw", "payouts", "class a", "class b", "recipient", "annual"] },
   { label: "Custom Rates", path: "/custom-rates", section: "Reports", keywords: ["custom rate", "custom rates", "rate exception", "approved discount", "negotiated rate", "off standard rate", "sba rate"] },
   { label: "Budget & Spending", path: "/finance-dashboard", section: "Reports", keywords: ["budget", "spending", "finance dashboard", "dashboard"] },

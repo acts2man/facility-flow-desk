@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/components/ui/use-toast";
 import MarkPaidDialog from "@/components/payroll/MarkPaidDialog";
+import VoidPaymentDialog from "@/components/payroll/VoidPaymentDialog";
 import { getPayoutPreview } from "@/lib/schedulingData";
 import {
   getPayoutRuns, getPayoutRunEntries, openPayoutRun, approvePayoutRun, closePayoutRun,
@@ -16,6 +17,7 @@ import {
   payoutRunStateLabel, isRunStarted, canRecordPayments, isAwaitingPayment,
   splitEntriesForPayment, paymentMethodLabel,
 } from "@/lib/payoutRunState";
+import { canVoid, isVoided, entryWarnings } from "@/lib/payoutRun";
 
 const money = (v) =>
   `$${(Number(v) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -50,7 +52,8 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
   const { toast } = useToast();
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState([]);      // entry ids ticked for payment
-  const [payDialog, setPayDialog] = useState(null);  // { entries, presetMethod }
+  const [payDialog, setPayDialog] = useState(null);   // { entries, presetMethod }
+  const [voidDialog, setVoidDialog] = useState(null); // { row, mode: 'void' | 'reissue' }
 
   const periodKey = [period?.period_start, period?.period_end];
 
@@ -262,9 +265,23 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
           selected={selected}
           onToggle={toggle}
           selectable={canRecordPayments(status)}
+          // A closed run is settled: nothing is voided or reissued out of it.
+          canUnwind={status !== "closed"}
+          onVoid={(row) => setVoidDialog({ row, mode: "void" })}
+          onReissue={(row) => setVoidDialog({ row, mode: "reissue" })}
         />
       ) : (
         <DraftTable rows={previewRows} />
+      )}
+
+      {voidDialog && (
+        <VoidPaymentDialog
+          row={voidDialog.row}
+          mode={voidDialog.mode}
+          companyName={companyName}
+          onClose={() => setVoidDialog(null)}
+          onDone={async () => { setVoidDialog(null); await refresh(); }}
+        />
       )}
 
       {payDialog && (
@@ -367,8 +384,13 @@ function DraftTable({ rows }) {
 }
 
 /** The run's own lines, once built, with how each worker was paid. */
-function RunEntriesTable({ entries, selected, onToggle, selectable }) {
-  const total = entries.reduce((a, e) => a + (Number(e.net_disbursement) || 0), 0);
+function RunEntriesTable({ entries, selected, onToggle, selectable, canUnwind, onVoid, onReissue }) {
+  // A voided payout is not a payout — it drops out of the run total exactly as
+  // it drops out of v_payout_summary.
+  const total = entries
+    .filter((e) => !isVoided(e))
+    .reduce((a, e) => a + (Number(e.net_disbursement) || 0), 0);
+  const showActions = canUnwind && entries.some(canVoid);
 
   return (
     <div className="overflow-x-auto rounded-lg border border-border">
@@ -384,6 +406,7 @@ function RunEntriesTable({ entries, selected, onToggle, selectable }) {
             <th className="p-2 text-right">Adjustments</th>
             <th className="p-2 text-right">Net</th>
             <th className="p-2">Paid</th>
+            {showActions && <th className="p-2" />}
           </tr>
         </thead>
         <tbody>
@@ -403,12 +426,22 @@ function RunEntriesTable({ entries, selected, onToggle, selectable }) {
                   </td>
                 )}
                 <td className="p-2">
-                  <div className="font-medium">{e.staff_name}</div>
+                  <div className={`font-medium ${isVoided(e) ? "line-through text-muted-foreground" : ""}`}>
+                    {e.staff_name}
+                  </div>
                   {/* Vendor linkage is SHOWN, never created or altered here. */}
                   {e.vendor_name ? (
                     <div className="text-xs text-muted-foreground">Vendor: {e.vendor_name}</div>
                   ) : (
                     <div className="text-xs text-muted-foreground">No linked vendor record</div>
+                  )}
+                  {/* Why this one will not reconcile — said before the money
+                      moves, not discovered in January. */}
+                  {awaiting && entryWarnings(e).map((w) => (
+                    <div key={w} className="text-xs text-amber-700 dark:text-amber-400">{w}</div>
+                  ))}
+                  {e.reissued_from_entry_id && (
+                    <div className="text-xs text-muted-foreground">Reissue of an earlier payment</div>
                   )}
                 </td>
                 <td className="p-2">{e.facility_name || "—"}</td>
@@ -427,14 +460,30 @@ function RunEntriesTable({ entries, selected, onToggle, selectable }) {
                       {e.paid_date ? ` · ${e.paid_date}` : ""}
                       {e.payment_reference ? ` · ${e.payment_reference}` : ""}
                       {e.paid_by_name ? ` · by ${e.paid_by_name}` : ""}
+                      {/* The register row this payout wrote. Its absence on a
+                          paid row means the payment predates this write path. */}
+                      {e.check_number ? ` · register ${e.check_number}` : ""}
                     </div>
                   )}
+                  {isVoided(e) && e.voided_reason && (
+                    <div className="mt-0.5 text-xs text-muted-foreground">Voided: {e.voided_reason}</div>
+                  )}
                 </td>
+                {showActions && (
+                  <td className="p-2 text-right whitespace-nowrap">
+                    {canVoid(e) && (
+                      <>
+                        <Button variant="ghost" size="sm" onClick={() => onVoid(e)}>Void</Button>
+                        <Button variant="ghost" size="sm" onClick={() => onReissue(e)}>Reissue</Button>
+                      </>
+                    )}
+                  </td>
+                )}
               </tr>
             );
           })}
           {entries.length === 0 && (
-            <tr><td colSpan={selectable ? 9 : 8} className="p-6 text-center text-muted-foreground">This run has no lines.</td></tr>
+            <tr><td colSpan={(selectable ? 9 : 8) + (showActions ? 1 : 0)} className="p-6 text-center text-muted-foreground">This run has no lines.</td></tr>
           )}
         </tbody>
         {entries.length > 0 && (
@@ -443,6 +492,7 @@ function RunEntriesTable({ entries, selected, onToggle, selectable }) {
               <td className="p-2" colSpan={selectable ? 7 : 6}>Run total</td>
               <td className="p-2 text-right">{money(total)}</td>
               <td className="p-2" />
+              {showActions && <td className="p-2" />}
             </tr>
           </tfoot>
         )}

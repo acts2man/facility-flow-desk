@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2, AlertTriangle } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/components/ui/use-toast";
 import { markPayoutRunPaid } from "@/lib/payoutRunsData";
 import { PAYMENT_METHODS, PAYMENT_STATUSES, defaultMethodForEntry } from "@/lib/payoutRunState";
+import { methodConfig, referenceRequiredFor, entryWarnings, REGISTER_METHOD } from "@/lib/payoutRun";
 import { todayLA } from "@/lib/dateLA";
 
 const money = (v) =>
@@ -47,8 +48,20 @@ export default function MarkPaidDialog({
     [entries],
   );
 
-  // A live check without its number is not a recorded payment.
-  const referenceRequired = method === "live_check";
+  // A live check without its number is not a recorded payment. Every other
+  // method may go in without one — see METHOD_REFERENCE in payoutRun.js.
+  const referenceRequired = referenceRequiredFor(method);
+  const refLabel = methodConfig(method).referenceLabel;
+
+  // What the operator should know BEFORE the money moves: a payment with no
+  // vendor row or no resolved bank account is still recorded, but it will not
+  // reconcile. Collected per worker so a 30-person batch names who.
+  const warnings = useMemo(
+    () => entries
+      .map((e) => ({ worker: e.staff_name, list: entryWarnings(e) }))
+      .filter((w) => w.list.length > 0),
+    [entries],
+  );
   const canSave =
     !!method && !!paidDate && entries.length > 0 && !submitting &&
     (!referenceRequired || reference.trim().length > 0);
@@ -69,6 +82,7 @@ export default function MarkPaidDialog({
       toast({
         title: `${result?.entries_paid ?? entries.length} payment${(result?.entries_paid ?? entries.length) === 1 ? "" : "s"} recorded`,
         description:
+          `${result?.payments?.length ?? 0} check-register row(s) written · ` +
           `${result?.timecards_settled ?? 0} time report day(s) settled to this run` +
           (result?.entries_awaiting_payment
             ? ` · ${result.entries_awaiting_payment} worker(s) still to pay`
@@ -99,6 +113,11 @@ export default function MarkPaidDialog({
           <div className="rounded-md border border-border bg-muted/40 p-3 text-sm">
             <div className="font-semibold">
               {entries.length} contractor{entries.length === 1 ? "" : "s"} · {money(total)}
+            </div>
+            <div className="mt-1 text-xs text-muted-foreground">
+              Recording this writes each worker&apos;s check-register row
+              {method ? ` as ${REGISTER_METHOD[method] || method}` : ""} and their
+              1099 ledger row, and settles their time reports to this run.
             </div>
             <div className="mt-1 max-h-32 overflow-y-auto text-muted-foreground">
               {entries.map((e) => (
@@ -134,15 +153,21 @@ export default function MarkPaidDialog({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <Label className="text-xs">
-                Reference {referenceRequired && <span className="text-red-600">*</span>}
+                {refLabel} {referenceRequired && <span className="text-red-600">*</span>}
               </Label>
               <Input
                 value={reference}
                 onChange={(e) => setReference(e.target.value)}
-                placeholder="Check number, ACH trace, confirmation"
+                placeholder={refLabel}
               />
               {referenceRequired && reference.trim().length === 0 && (
                 <p className="mt-1 text-xs text-red-600">A live check needs its check number.</p>
+              )}
+              {!referenceRequired && entries.length > 1 && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  One reference covers the whole group — an ACH batch trace is shared
+                  by every worker in it.
+                </p>
               )}
             </div>
             <div>
@@ -162,6 +187,24 @@ export default function MarkPaidDialog({
             <Label className="text-xs">Note (optional)</Label>
             <Textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} />
           </div>
+
+          {/* Warnings, never blocks. A payout that cannot reconcile is still a
+              payout that happened; refusing to record it would put the CRM
+              further from the truth, not closer. */}
+          {warnings.length > 0 && (
+            <div className="rounded-md border border-amber-400 bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+              <div className="flex items-center gap-1.5 font-semibold">
+                <AlertTriangle className="h-3.5 w-3.5" /> This will still be recorded, but:
+              </div>
+              <ul className="mt-1 list-disc pl-5">
+                {warnings.map((w) => (
+                  <li key={w.worker}>
+                    <span className="font-medium">{w.worker}</span> — {w.list.join("; ")}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
 
         <DialogFooter>
