@@ -98,6 +98,10 @@ const shortDate = (d: string) => new Intl.DateTimeFormat("en-US", { timeZone: "A
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
 
+  // Stamped before anything else so the run log records how long the handler
+  // actually took, not how long the last query took.
+  const runStartedAt = new Date().toISOString();
+
   let opts: any = {};
   try { opts = await req.json(); } catch { /* cron sends no body */ }
 
@@ -173,6 +177,39 @@ Deno.serve(async (req) => {
     return json({ ok: false, error: "only_shift_ids_required" }, 400);
 
   const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+
+  // ── THE DURABLE RUN LOG ─────────────────────────────────────────────────────
+  // Everything this function decides has, until now, existed only in the JSON body
+  // of its HTTP response. The hourly caller is pg_cron via net.http_post, and
+  // pg_net prunes net._http_response on a rolling window — measured at 6 hours on
+  // this database. So "why did the 21:00 sweep issue nothing for that shift?" has
+  // never had an answer available the next morning.
+  //
+  // One row per invocation, written immediately before every return that
+  // represents a completed run. See the timesheet_link_run migration.
+  //
+  // TWO RULES, BOTH LOAD-BEARING:
+  //   1. The HTTP RESPONSE BODY IS UNCHANGED, byte for byte. The frontend reads
+  //      it; this row is written alongside, never instead.
+  //   2. Logging can never fail a run. The insert is swallowed whole — a caregiver
+  //      losing a link because the log table was missing would be a worse bug than
+  //      the one this exists to diagnose.
+  const runMode = reissueRejected ? "reissue_rejected"
+    : targetedId ? "targeted"
+    : (Array.isArray(opts?.only_shift_ids) && opts.only_shift_ids.length > 0) ? "only_shift_ids"
+    : "cron";
+
+  const logRun = async (row: Record<string, unknown>) => {
+    try {
+      await supabase.from("timesheet_link_run").insert({
+        started_at: runStartedAt,
+        finished_at: new Date().toISOString(),
+        mode: runMode,
+        ...row,
+      });
+    } catch (_) { /* never let the log be the reason a run dies */ }
+  };
+
   const RESEND_KEY = Deno.env.get("RESEND_API_KEY");
   const FALLBACK_URL = Deno.env.get("TIMESHEET_PORTAL_URL") ?? "";
 
@@ -309,7 +346,10 @@ Deno.serve(async (req) => {
   else q = q.gte("shift_start", lo).lte("shift_start", hi);
   if (onlyStaff) q = q.in("staff_id", onlyStaff);
   const { data: shifts, error: shiftErr } = await q;
-  if (shiftErr) return json({ ok: false, error: shiftErr.message }, 500);
+  if (shiftErr) {
+    await logRun({ ok: false, error: shiftErr.message });
+    return json({ ok: false, error: shiftErr.message }, 500);
+  }
 
   const windowShifts = (shifts ?? []).map((s: any) => ({ ...s, _catch_up: false }));
 
@@ -322,6 +362,10 @@ Deno.serve(async (req) => {
     const { data: bare } = await supabase.from("schedule_assignment")
       .select("id, staff_id").eq("id", targetedId).maybeSingle();
     const reason = !bare ? "assignment_not_found" : "no_caregiver_linked";
+    // Logged too: the dispatch queue settles a row off this exact answer, so
+    // "the shift is gone" and "nobody is on it" must survive the run.
+    await logRun({ ok: true, considered: 0, catch_up_considered: 0, sent: 0, skipped: 1,
+      results: [{ shift: targetedId, skipped: reason }] });
     return json({ ok: true, sent: 0, skipped: 1, reason, sent_by: actorEmail ?? "cron",
       considered: 0, catch_up_considered: 0, results: [{ shift: targetedId, skipped: reason }] });
   }
@@ -389,7 +433,11 @@ Deno.serve(async (req) => {
     if (catchUpPeriod) cq = cq.gte("service_date", catchUpPeriod.period_start);
     if (onlyStaff) cq = cq.in("staff_id", onlyStaff);
     const { data: cData, error: cErr } = await cq;
-    if (cErr) return json({ ok: false, error: cErr.message }, 500);
+    if (cErr) {
+      await logRun({ ok: false, error: cErr.message, considered: windowShifts.length,
+        catch_up_floor: catchUpFloorIso, catch_up_floor_source: catchUpFloorSource });
+      return json({ ok: false, error: cErr.message }, 500);
+    }
 
     const candidates = (cData ?? []).filter((s: any) => !seen.has(s.id)); // Pass 1 covers these
     catchUpCandidates = candidates.length;
@@ -743,6 +791,26 @@ Deno.serve(async (req) => {
   // reasons, so this summary is a convenience, not the only record.
   const ceilingShifts = results.filter((r) => r.skipped === "link_ceiling_reached")
     .map((r) => ({ shift: r.shift, date: r.date, existing_rows: r.existing_rows }));
+
+  // The durable copy, written before the response goes out. Same numbers, one
+  // row per run, kept for 90 days — see the timesheet_link_run migration. The
+  // response object below is NOT built from this and is unchanged.
+  await logRun({
+    ok: true,
+    considered: allShifts.length,
+    catch_up_considered: catchUpShifts.length,
+    catch_up_candidates: catchUpCandidates,
+    catch_up_pruned_existing_link: catchUpPrunedLive,
+    catch_up_back_dated_considered: catchUpBackDated,
+    catch_up_back_dated_sent: catchUpBackDatedSent,
+    catch_up_sent: catchUpSent,
+    catch_up_cap_reached: catchUpCapHits,
+    catch_up_prune_failed: catchUpPruneFailed,
+    catch_up_floor: catchUpFloorIso,
+    catch_up_floor_source: catchUpFloorSource,
+    sent, skipped, send_failures: sendFailures, ceiling_hits: ceilingHits,
+    results,
+  });
 
   return json({ ok: true, dry_run: dryRun, sent_by: actorEmail ?? "cron",
     considered: allShifts.length, catch_up_considered: catchUpShifts.length, sent, skipped,

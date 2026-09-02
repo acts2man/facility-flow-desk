@@ -30,6 +30,9 @@ import { conflictingRowsFor, doubleBookedOverrideNote } from '@/lib/doubleBookin
 import { isUnavailabilityBlock, isOverrideDenied, isValidOverrideReason, MIN_REASON_LEN } from '@/lib/unavailabilityOverride';
 import { MAX_SLOTS } from '@/lib/schedulingConstants';
 import { isCancelledShift } from '@/lib/shiftStatus';
+// The shift|person key for the timesheet-link map. Defined next to the detection
+// rule that reads it (schedulingIssues is pure — no I/O — so this import is safe).
+import { timesheetLinkKey } from '@/lib/schedulingIssues';
 // Partial day / handover arithmetic — pure, no Supabase, unit-tested separately.
 import {
   hmToMinutes, minutesToHm, handoverPlan, handoverNoteLine, applyHandoverNote,
@@ -1391,10 +1394,18 @@ const earliestInstant = (list) => (list || []).filter(Boolean).sort((a, b) => (i
 const latestInstant = (list) => (list || []).filter(Boolean).sort((a, b) => (instantMs(b) ?? 0) - (instantMs(a) ?? 0))[0] || null;
 
 // ── Timesheet links for the visible range (BUILD 5) ─────────────────────────
-// Which shifts already had a timesheet link issued. Keyed by
-// schedule_assignment_id → the strongest status seen ('used' > 'issued'). Used to
-// paint the "no timesheet issued" marker on same-day shifts that slipped past the
-// 15-hour dispatch window. Best-effort: any failure degrades to an empty map.
+// Which caregiver already had a timesheet link issued for which shift. Keyed by
+// `${schedule_assignment_id}|${staff_id}` (timesheetLinkKey) → the strongest status
+// seen ('used' > 'issued'). Used to paint the "no timesheet issued" marker on
+// same-day shifts that slipped past the 15-hour dispatch window. Best-effort: any
+// failure degrades to an empty map.
+//
+// ⚠️ THE KEY INCLUDES staff_id, AND MUST. timesheet_link snapshots its own
+// staff_id and nothing ever retired those rows when a shift changed hands, so a
+// shift can hold a live link belonging to a caregiver who is no longer on it.
+// Keyed by assignment alone this map answered "does the SHIFT have a link?", which
+// is how Deaja Colline Malcolm's missing link stayed invisible behind Shanice
+// Downer's on the same 08/31 shift. See timesheetLinkKey in lib/schedulingIssues.
 export async function getPeriodTimesheetLinks(startISO, endISO) {
   try {
     // Links are stamped valid_from ≈ send time (~15h before the shift), so a
@@ -1403,21 +1414,22 @@ export async function getPeriodTimesheetLinks(startISO, endISO) {
     const hi = shiftDateDays(endISO, 1);
     const { data, error } = await supabase
       .from('timesheet_link')
-      .select('schedule_assignment_id,status,sent_at,valid_from')
+      .select('schedule_assignment_id,staff_id,status,sent_at,valid_from')
       .gte('valid_from', `${lo}T00:00:00Z`)
       .lte('valid_from', `${hi}T23:59:59Z`);
     if (error) throw error;
-    const byAssignment = {};
+    const byAssignmentStaff = {};
     (data || []).forEach((l) => {
       if (!l.schedule_assignment_id) return;
-      const prev = byAssignment[l.schedule_assignment_id];
+      const key = timesheetLinkKey(l.schedule_assignment_id, l.staff_id);
+      const prev = byAssignmentStaff[key];
       // 'used' beats 'issued' beats 'revoked'; keep the strongest.
       const rank = { used: 3, issued: 2, sent: 2, revoked: 1 };
       if (!prev || (rank[l.status] || 0) > (rank[prev.status] || 0)) {
-        byAssignment[l.schedule_assignment_id] = { status: l.status, sent_at: l.sent_at };
+        byAssignmentStaff[key] = { status: l.status, sent_at: l.sent_at, staff_id: l.staff_id };
       }
     });
-    return byAssignment;
+    return byAssignmentStaff;
   } catch (err) {
     console.error('[Scheduling] timesheet link read failed:', err);
     return {};
