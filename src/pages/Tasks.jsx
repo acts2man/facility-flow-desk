@@ -17,7 +17,15 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, CommandItem } from "@/components/ui/command";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
@@ -72,14 +80,19 @@ import CoveragePanel from "@/components/tasks/CoveragePanel";
 import { supabase } from "@/lib/supabaseClient";
 import {
   TASK_TYPE_APPROVAL,
-  APPROVAL_CATEGORIES,
+  APPROVAL_CATEGORY_GROUPS,
+  APPROVAL_RECURRENCES,
+  DEFAULT_RECURRENCE,
   approvalCategoryLabel,
+  recurrenceLabel,
   isApprovalRequest,
   parseApprovalAmount,
+  approvalAmountRequired,
   formatApprovalAmount,
   approvalFormValid,
   approvalAgeDays,
   execApprovers,
+  approvalRecipients,
   claimApprovalDecision,
   canCloseFromAssigneeSeat,
 } from "@/lib/taskApprovals";
@@ -353,6 +366,16 @@ export default function Tasks() {
     () => activeUsers.filter((u) => !u.exclude_from_task_assignment && vis.isAssignable(u)),
     [activeUsers, vis],
   );
+  // Who may be NAMED as the approver on a request — the exec tier, off the
+  // UNFILTERED active list and the RAW role resolver. Deliberately not
+  // `assignableUsers`: that set hides system roles, and app_manager is one, so
+  // reusing it would make half the tier un-nameable. This is the same list
+  // approvalRecipients routes the alert to, so the picker and the routing can
+  // never disagree about who counts as an executive.
+  const approverOptions = useMemo(
+    () => execApprovers(activeUsers, vis.roleFor),
+    [activeUsers, vis],
+  );
   // Task attribution shows a SPECIFIC user's role, so the per-user
   // display-only label override applies. `activeUsers` are user_profile rows
   // (the adapter selects *), so the override rides along on the existing read —
@@ -427,19 +450,29 @@ export default function Tasks() {
               task_type: TASK_TYPE_APPROVAL,
               approval_category: form.approval_category,
               approval_amount: parseApprovalAmount(form.approval_amount),
+              approval_recurrence: form.approval_recurrence || DEFAULT_RECURRENCE,
+              // "" from the Approver select means "any executive" — store NULL,
+              // never "", so the uuid column stays clean.
+              requested_approver_id: form.requested_approver_id || null,
             }
           : {}),
       });
 
       if (isApproval) {
-        // Fan out to EVERY exec — resolved live off functional_assignment via
-        // the same makeUserVisibility join the pickers use, never a hardcoded
-        // list. The requester is skipped when they are themselves an exec:
-        // alerting someone about their own request is noise, and they can see
-        // it on the Approvals tab regardless.
-        const execs = execApprovers(activeUsers, vis.roleFor).filter(
-          (u) => u.id && u.id !== user?.id,
-        );
+        // Who to alert — resolved live off functional_assignment via the same
+        // makeUserVisibility join the pickers use, never a hardcoded list.
+        // Naming an approver narrows this to that one person; leaving it on
+        // "Any executive" fans out to the whole tier. Either way the requester
+        // is skipped when they are themselves an exec, and every exec can still
+        // SEE and action the request on the Approvals tab — see
+        // approvalRecipients in src/lib/taskApprovals.js.
+        const targetedApproverId = form.requested_approver_id || null;
+        const execs = approvalRecipients({
+          users: activeUsers,
+          roleFor: vis.roleFor,
+          requestedApproverId: targetedApproverId,
+          requesterId: user?.id,
+        });
         for (const exec of execs) {
           await createTaskAlert(base44, {
             task: created,
@@ -452,14 +485,17 @@ export default function Tasks() {
             contextKeySuffix: exec.id,
           });
         }
+        // The audit line names the target when there is one, so the timeline
+        // records WHO the requester asked for — not just how many were told.
+        const targetedName = targetedApproverId ? nameFor(targetedApproverId) : null;
         await writeTaskEvent(base44, {
           taskId: created.id,
           event: "created",
           toStatus: "pending",
           actorId: user?.id,
-          detail: `approval requested — ${approvalCategoryLabel(created.approval_category)} ${formatApprovalAmount(created.approval_amount)} · ${execs.length} executive(s) notified`,
+          detail: `approval requested — ${approvalCategoryLabel(created.approval_category)} ${formatApprovalAmount(created.approval_amount, created.approval_recurrence)}${targetedName ? ` → ${targetedName}` : ""} · ${execs.length} executive(s) notified`,
         });
-        return { created, execCount: execs.length, isApproval };
+        return { created, execCount: execs.length, targetedName, isApproval };
       }
 
       await createTaskAlert(base44, {
@@ -489,8 +525,13 @@ export default function Tasks() {
         toast({
           title: "Approval request saved — nobody notified",
           description:
-            "No active user holds an executive_director or app_manager role, so no alert went out.",
+            "No executive was left to alert — either nobody active holds an executive_director or app_manager role, or you are the only one and named yourself. The request is still on the Approvals tab.",
           variant: "destructive",
+        });
+      } else if (res.targetedName) {
+        toast({
+          title: "Approval request sent",
+          description: `${res.targetedName} was notified — any executive can still action it, so it won't stall.`,
         });
       } else {
         toast({
@@ -1096,6 +1137,30 @@ export default function Tasks() {
             `amount ${formatApprovalAmount(task.approval_amount)} → ${formatApprovalAmount(nextAmount)}`,
           );
         }
+        // Recurrence and the named approver are the TERMS the request was
+        // routed on, so they freeze the moment it stops being pending: once a
+        // decision is recorded, changing them would rewrite what was approved
+        // and who it was aimed at, after the fact.
+        if (task.status === "pending") {
+          // A null recurrence on an older row reads as one-time, so compare
+          // through the same defaulting the UI shows — otherwise simply opening
+          // and saving a legacy request would log a phantom
+          // "One-time → One-time".
+          const nextRecurrence = form.approval_recurrence || DEFAULT_RECURRENCE;
+          if (nextRecurrence !== (task.approval_recurrence || DEFAULT_RECURRENCE)) {
+            patch.approval_recurrence = nextRecurrence;
+            parts.push(
+              `recurrence ${recurrenceLabel(task.approval_recurrence)} → ${recurrenceLabel(nextRecurrence)}`,
+            );
+          }
+          const nextApprover = form.requested_approver_id || null;
+          if (nextApprover !== (task.requested_approver_id || null)) {
+            patch.requested_approver_id = nextApprover;
+            parts.push(
+              `approver ${task.requested_approver_id ? nameFor(task.requested_approver_id) : "any executive"} → ${nextApprover ? nameFor(nextApprover) : "any executive"}`,
+            );
+          }
+        }
       }
 
       if (parts.length === 0) return { changed: false, assigneeChanged: false };
@@ -1211,14 +1276,25 @@ export default function Tasks() {
     [tasks, user?.id, coveredIds],
   );
 
-  // Every approval request still awaiting a decision, oldest first — the whole
-  // exec tier sees the SAME list, and the first one to act clears it for all.
+  // Every approval request still awaiting a decision — the whole exec tier sees
+  // the SAME list, and the first one to act clears it for all.
+  //
+  // A named approver changes the ORDER, never the membership: requests aimed at
+  // me float to the top so I see my own asks first, but every pending request
+  // stays visible to every exec. Filtering by requested_approver_id would strand
+  // a targeted request the moment that person is out — which is exactly what the
+  // "any exec can still act" rule exists to prevent.
   const pendingApprovals = useMemo(
     () =>
       tasks
         .filter((t) => isApprovalRequest(t) && t.status === "pending")
-        .sort((a, b) => String(a.created_at || "").localeCompare(String(b.created_at || ""))),
-    [tasks],
+        .sort((a, b) => {
+          const aMine = !!user?.id && a.requested_approver_id === user.id;
+          const bMine = !!user?.id && b.requested_approver_id === user.id;
+          if (aMine !== bMine) return aMine ? -1 : 1;
+          return String(a.created_at || "").localeCompare(String(b.created_at || ""));
+        }),
+    [tasks, user?.id],
   );
 
   // Whether this user may see the Approvals tab at all. Role-only: the exec tier
@@ -1442,6 +1518,7 @@ export default function Tasks() {
         onOpenChange={setCreateOpen}
         activeUsers={assignableUsers}
         roleFor={roleFor}
+        approverOptions={approverOptions}
         residents={residents}
         facilities={facilities}
         facilityForResident={facilityForResident}
@@ -1460,6 +1537,7 @@ export default function Tasks() {
         assignableUsers={assignableUsers}
         userMap={userMap}
         roleFor={roleFor}
+        approverOptions={approverOptions}
         residents={residents}
         facilities={facilities}
         facilityForResident={facilityForResident}
@@ -1564,7 +1642,8 @@ function ApprovalBadge({ task }) {
         <ShieldCheck className="w-3 h-3" /> Approval request
       </Badge>
       <Badge className="border-0 bg-purple-50 text-purple-700">
-        {approvalCategoryLabel(task.approval_category)} · {formatApprovalAmount(task.approval_amount)}
+        {approvalCategoryLabel(task.approval_category)} ·{" "}
+        {formatApprovalAmount(task.approval_amount, task.approval_recurrence)}
       </Badge>
     </>
   );
@@ -2049,6 +2128,7 @@ function ApprovalsQueue({ approvals, nameFor, focusTaskId, onOpen, onApprove, on
           key={t.id}
           task={t}
           requesterName={nameFor(t.assigned_to)}
+          targetedApproverName={t.requested_approver_id ? nameFor(t.requested_approver_id) : null}
           focused={t.id === focusTaskId}
           onOpen={() => onOpen?.(t.id)}
           onApprove={() => onApprove(t)}
@@ -2060,7 +2140,9 @@ function ApprovalsQueue({ approvals, nameFor, focusTaskId, onOpen, onApprove, on
   );
 }
 
-function ApprovalRequestCard({ task, requesterName, focused, onOpen, onApprove, onDecline, busy }) {
+function ApprovalRequestCard({
+  task, requesterName, targetedApproverName, focused, onOpen, onApprove, onDecline, busy,
+}) {
   const [declining, setDeclining] = useState(false);
   const [reason, setReason] = useState("");
   const age = approvalAgeDays(task);
@@ -2079,7 +2161,9 @@ function ApprovalRequestCard({ task, requesterName, focused, onOpen, onApprove, 
               <TaskLinkChips task={task} />
             </div>
 
-            <p className="text-2xl font-bold mt-2">{formatApprovalAmount(task.approval_amount)}</p>
+            <p className="text-2xl font-bold mt-2">
+              {formatApprovalAmount(task.approval_amount, task.approval_recurrence)}
+            </p>
 
             <p className="text-xs text-muted-foreground mt-1">
               {approvalCategoryLabel(task.approval_category)}
@@ -2088,6 +2172,14 @@ function ApprovalRequestCard({ task, requesterName, focused, onOpen, onApprove, 
               {age == null ? "" : ` · ${age === 0 ? "today" : `${age} day${age === 1 ? "" : "s"} old`}`}
               {task.due_date ? ` · needed by ${task.due_date}` : ""}
             </p>
+
+            {/* Who the requester asked for. The card is on EVERY exec's queue
+                either way — this says who was alerted, not who may decide. */}
+            {targetedApproverName && (
+              <p className="text-xs text-muted-foreground">
+                For: <span className="font-medium text-foreground">{targetedApproverName}</span>
+              </p>
+            )}
 
             {task.description ? (
               <p className="text-sm mt-2 whitespace-pre-wrap">{task.description}</p>
@@ -2339,9 +2431,12 @@ const EMPTY_TASK_FORM = {
   // Optional record links — "" means "not linked" and is stored as NULL.
   resident_id: "",
   facility_id: "",
-  // Approval requests only.
+  // Approval requests only. "" on requested_approver_id means "any executive"
+  // and is stored as NULL.
   approval_category: "",
   approval_amount: "",
+  approval_recurrence: DEFAULT_RECURRENCE,
+  requested_approver_id: "",
 };
 
 // Required for EVERY task: title, due date, acceptance criteria. The
@@ -2422,10 +2517,26 @@ function ResidentCombobox({ residents, value, onChange }) {
 // `lockTaskType` is set by the edit dialog: a task cannot become an approval
 // request (or stop being one) after it was created, because its routing and
 // alerts have already gone out to a different audience.
-function TaskFormFields({ form, set, activeUsers, roleFor, residents = [], facilities = [], facilityForResident, lockTaskType = false }) {
+function TaskFormFields({
+  form, set, activeUsers, roleFor, approverOptions = [],
+  residents = [], facilities = [], facilityForResident, lockTaskType = false,
+}) {
   const acCritEmpty = !form.acceptance_criteria.trim();
   const isApproval = form.task_type === TASK_TYPE_APPROVAL;
-  const amountInvalid = isApproval && parseApprovalAmount(form.approval_amount) === null;
+  // Two categories (policy exception, other) routinely have no dollar figure, so
+  // the Amount field's asterisk, red border and error text are all driven off
+  // the CATEGORY rather than being unconditional. When the amount is optional a
+  // blank is fine — but something typed and unparseable is still invalid, which
+  // is why this checks a non-empty value rather than just the required flag.
+  const amountRequired = approvalAmountRequired(form.approval_category);
+  const amountTyped = String(form.approval_amount ?? "").trim() !== "";
+  const amountUnusable = parseApprovalAmount(form.approval_amount) === null;
+  const amountInvalid =
+    isApproval && amountUnusable && (amountRequired || amountTyped);
+
+  // The person named as approver, for the note under Task type. "" means the
+  // whole tier.
+  const targetedApprover = approverOptions.find((u) => u.id === form.requested_approver_id);
 
   // Only residents who are still here can be newly linked — PLUS whoever is
   // already on the task, so editing a task whose resident has since been
@@ -2468,8 +2579,9 @@ function TaskFormFields({ form, set, activeUsers, roleFor, residents = [], facil
         </Select>
         {isApproval && (
           <p className="text-xs text-muted-foreground mt-1">
-            Goes to every executive at once — the first one to decide closes it.
-            You stay on it as the requester.
+            {targetedApprover
+              ? `Alerts ${displayName(targetedApprover)} — the rest of the executive tier can still see and decide it. The first decision closes it. You stay on it as the requester.`
+              : "Goes to every executive at once — the first one to decide closes it. You stay on it as the requester."}
           </p>
         )}
       </div>
@@ -2495,7 +2607,7 @@ function TaskFormFields({ form, set, activeUsers, roleFor, residents = [], facil
         </div>
       )}
 
-      {/* Category + Amount — required, approval requests only */}
+      {/* Category, Amount, Recurrence, Approver — approval requests only */}
       {isApproval && (
         <>
           <div>
@@ -2506,8 +2618,15 @@ function TaskFormFields({ form, set, activeUsers, roleFor, residents = [], facil
             >
               <SelectTrigger><SelectValue placeholder="What is being approved?" /></SelectTrigger>
               <SelectContent>
-                {APPROVAL_CATEGORIES.map((c) => (
-                  <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>
+                {/* Grouped so nineteen options read as four short sections
+                    instead of one wall. The values are unchanged. */}
+                {APPROVAL_CATEGORY_GROUPS.map((g) => (
+                  <SelectGroup key={g.group}>
+                    <SelectLabel>{g.group}</SelectLabel>
+                    {g.items.map((c) => (
+                      <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>
+                    ))}
+                  </SelectGroup>
                 ))}
               </SelectContent>
             </Select>
@@ -2515,7 +2634,12 @@ function TaskFormFields({ form, set, activeUsers, roleFor, residents = [], facil
           </div>
 
           <div>
-            <Label>Amount <span className="text-red-500">*</span></Label>
+            {/* A policy exception or a catch-all "other" ask often has no dollar
+                figure at all, so the asterisk and the error follow the category
+                rather than being permanent. */}
+            <Label>
+              Amount{amountRequired && <span className="text-red-500"> *</span>}
+            </Label>
             <Input
               type="number"
               min="0"
@@ -2526,11 +2650,64 @@ function TaskFormFields({ form, set, activeUsers, roleFor, residents = [], facil
               placeholder="0.00"
               className={amountInvalid ? "border-red-300 focus-visible:ring-red-400" : ""}
             />
-            {amountInvalid && (
+            {amountInvalid ? (
               <p className="text-xs text-red-500 mt-1">
-                Required — enter the dollar amount being approved.
+                {amountRequired
+                  ? "Required — enter the dollar amount being approved."
+                  : "Enter a usable dollar amount, or leave this blank."}
               </p>
+            ) : (
+              !amountRequired && (
+                <p className="text-xs text-muted-foreground mt-1">Optional for this category.</p>
+              )
             )}
+          </div>
+
+          <div>
+            <Label>Recurrence</Label>
+            <Select
+              value={form.approval_recurrence || DEFAULT_RECURRENCE}
+              onValueChange={(v) => set("approval_recurrence", v)}
+            >
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {APPROVAL_RECURRENCES.map((r) => (
+                  <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground mt-1">
+              How often this cost repeats. A $98/year membership is Annual.
+            </p>
+          </div>
+
+          <div>
+            {/* Only the exec tier is listed: nobody else can click Approve, so
+                nobody else is worth naming. The list is the live
+                functional-role join, never a hardcoded set of names. */}
+            <Label>Approver (optional)</Label>
+            <Select
+              value={form.requested_approver_id || "any"}
+              onValueChange={(v) => set("requested_approver_id", v === "any" ? "" : v)}
+            >
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="any">Any executive</SelectItem>
+                {approverOptions.map((u) => (
+                  <SelectItem key={u.id} value={u.id}>
+                    <div className="flex flex-col">
+                      <span>{displayName(u)}</span>
+                      <span className="text-xs text-muted-foreground">{roleFor(u)}</span>
+                    </div>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground mt-1">
+              Leave on Any executive to send it to the whole tier. Naming someone
+              alerts only them — every executive can still see and action it, so
+              nothing stalls if they are out.
+            </p>
           </div>
         </>
       )}
@@ -2654,7 +2831,7 @@ function TaskFormFields({ form, set, activeUsers, roleFor, residents = [], facil
 }
 
 function CreateTaskDialog({
-  open, onOpenChange, activeUsers, roleFor,
+  open, onOpenChange, activeUsers, roleFor, approverOptions,
   residents, facilities, facilityForResident, seed,
   onSubmit, submitting,
 }) {
@@ -2698,6 +2875,7 @@ function CreateTaskDialog({
           set={set}
           activeUsers={activeUsers}
           roleFor={roleFor}
+          approverOptions={approverOptions}
           residents={residents}
           facilities={facilities}
           facilityForResident={facilityForResident}
@@ -2720,7 +2898,7 @@ function CreateTaskDialog({
 // seeded from the task each time the dialog opens, so an abandoned edit never
 // leaks into the next one.
 function EditTaskDialog({
-  open, onOpenChange, task, activeUsers, userMap, roleFor,
+  open, onOpenChange, task, activeUsers, userMap, roleFor, approverOptions,
   residents, facilities, facilityForResident, onSave, saving,
 }) {
   const [form, setForm] = useState(EMPTY_TASK_FORM);
@@ -2742,6 +2920,10 @@ function EditTaskDialog({
       facility_id: task.facility_id || "",
       approval_category: task.approval_category || "",
       approval_amount: task.approval_amount == null ? "" : String(task.approval_amount),
+      // A row written before these columns existed has null recurrence, which
+      // reads as one-time — seed the select the same way the display does.
+      approval_recurrence: task.approval_recurrence || DEFAULT_RECURRENCE,
+      requested_approver_id: task.requested_approver_id || "",
     });
   }, [open, task?.id]);
 
@@ -2755,6 +2937,16 @@ function EditTaskDialog({
     }
     return list;
   }, [activeUsers, userMap, task?.assigned_to, task?.reviewer_id]);
+
+  // Same precedent as pickerUsers: the exec tier PLUS whoever is already named
+  // on the task. Without this, editing a request whose named approver has since
+  // left the tier would show "Any executive" while the stored id is still set.
+  const approverPickerOptions = useMemo(() => {
+    const list = [...(approverOptions || [])];
+    const id = task?.requested_approver_id;
+    if (id && userMap?.[id] && !list.some((u) => u.id === id)) list.push(userMap[id]);
+    return list;
+  }, [approverOptions, userMap, task?.requested_approver_id]);
 
   if (!task) return null;
   const canSave = taskFormValid(form) && !saving;
@@ -2771,6 +2963,7 @@ function EditTaskDialog({
           set={set}
           activeUsers={pickerUsers}
           roleFor={roleFor}
+          approverOptions={approverPickerOptions}
           residents={residents}
           facilities={facilities}
           facilityForResident={facilityForResident}
@@ -3026,7 +3219,7 @@ function eventLine(ev, nameOf) {
 
 function TaskDetailDialog({
   task, open, onOpenChange, currentUser, functionalRole, nameFor, assignableUsers, userMap,
-  roleFor, residents, facilities, facilityForResident,
+  roleFor, approverOptions, residents, facilities, facilityForResident,
   daysSinceActivity, coveredIds, onPostUpdate, onEditComment, onSubmit, onApprove, onSendBack,
   onAskQuestion, onRequestChange, onReopenTask, onEscalate,
   onAttachToTask, onEditTask, onCancelTask, onDeleteTask, busy,
@@ -3218,7 +3411,7 @@ function TaskDetailDialog({
         <div className="text-sm space-y-1">
           {approval && (
             <p className="text-lg font-bold">
-              {formatApprovalAmount(task.approval_amount)}
+              {formatApprovalAmount(task.approval_amount, task.approval_recurrence)}
               <span className="text-sm font-normal text-muted-foreground">
                 {" "}· {approvalCategoryLabel(task.approval_category)}
               </span>
@@ -3307,6 +3500,7 @@ function TaskDetailDialog({
             activeUsers={assignableUsers}
             userMap={userMap}
             roleFor={roleFor}
+            approverOptions={approverOptions}
             residents={residents}
             facilities={facilities}
             facilityForResident={facilityForResident}
