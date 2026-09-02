@@ -67,7 +67,6 @@ export default function BulkCollectionsUpdateDialog({
   selectedItems = [],
   /** Human-readable summary of HOW the selection was made (scope selector). */
   scopeLabel = "",
-  residentMap = {},
   onApplied,
 }) {
   const qc = useQueryClient();
@@ -92,13 +91,10 @@ export default function BulkCollectionsUpdateDialog({
 
   const count = selectedItems.length;
 
-  const residentNameOf = (item) => {
-    const r = residentMap[item?.collectionCase?.resident_id];
-    return r ? `${r.first_name || ""} ${r.last_name || ""}`.trim() || "Unknown resident" : "Unknown resident";
-  };
+  const residentNameOf = (item) => item?.residentName || "Unknown resident";
 
   const totalBalance = useMemo(
-    () => selectedItems.reduce((s, i) => s + (Number(i.balanceDue) || 0), 0),
+    () => selectedItems.reduce((s, i) => s + (Number(i.amount) || 0), 0),
     [selectedItems]
   );
 
@@ -129,7 +125,9 @@ export default function BulkCollectionsUpdateDialog({
 
       const results = await runBatched(attempting, async (item) => {
         const resp = await base44.functions.invoke("logCollectionEffort", {
-          collection_case_id: item.id,
+          // The worklist row's id is the WORKLIST row, not the case. The effort
+          // is written against the case the row points at.
+          collection_case_id: item.caseId,
           contact_method: "other",
           outcome: "spoke_to_rp",
           contact_name: toldToUsBy.trim(),
@@ -153,16 +151,20 @@ export default function BulkCollectionsUpdateDialog({
           name: residentNameOf(r.item),
           reason: r.reason?.message || String(r.reason),
         }));
+      // The items that actually took, so the caller can close out the worklist
+      // rows they came from. A failure must NOT close its row.
+      const succeededItems = results.filter((r) => r.status === "fulfilled").map((r) => r.item);
 
-      return { succeeded: results.length - failed.length, failed };
+      return { succeeded: succeededItems.length, succeededItems, failed };
     },
-    onSuccess: ({ succeeded, failed }) => {
+    onSuccess: ({ succeeded, succeededItems, failed }) => {
       qc.invalidateQueries({ queryKey: ["collection-cases"] });
       qc.invalidateQueries({ queryKey: ["all-ptps"] });
       qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
       // Prefix match — refreshes both the case timeline and the worklist row's
       // "last contact" note, which key off ["case-efforts", caseId, …].
       qc.invalidateQueries({ queryKey: ["case-efforts"] });
+      qc.invalidateQueries({ queryKey: ["collections-worklist"] });
 
       if (failed.length > 0) {
         // Keep the dialog open: some cases were NOT updated and the operator
@@ -173,7 +175,7 @@ export default function BulkCollectionsUpdateDialog({
           description: `${failed.length} failed — see the dialog for which.`,
           variant: "destructive",
         });
-        onApplied?.({ succeeded, failed });
+        onApplied?.({ succeeded, succeededItems, failed });
         return;
       }
 
@@ -181,7 +183,7 @@ export default function BulkCollectionsUpdateDialog({
         title: succeeded === 1 ? "Case updated" : `${succeeded} cases updated`,
         description: `Held until ${followUpDate}.`,
       });
-      onApplied?.({ succeeded, failed });
+      onApplied?.({ succeeded, succeededItems, failed });
       onOpenChange(false);
     },
     onError: (err) => setSubmitError(err.message || String(err)),

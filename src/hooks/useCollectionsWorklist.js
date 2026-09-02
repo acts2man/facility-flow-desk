@@ -1,33 +1,35 @@
-import { useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMemo, useCallback } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { todayLA } from "@/lib/dateLA";
+import { indexCadenceByTrack, isWeeklyReportDay, TRACK_MASTERCARE } from "@/lib/collectionsCadence";
 import {
-  buildWorklistItem,
-  indexCadenceByTrack,
-  partitionWorklist,
+  buildWorklistItems,
+  groupBySection,
   worklistProgress,
-  isWeeklyReportDay,
-  TRACK_MASTERCARE,
-} from "@/lib/collectionsCadence";
+  rowIdsForCases,
+} from "@/lib/collectionsWorklist";
 
 /**
- * useCollectionsWorklist — every read behind "Today in collections", assembled
- * once and shared by the worklist, the MasterCare rollup and the legacy grid.
+ * useCollectionsWorklist — every read behind "Today in collections".
  *
- * WHY ONE HOOK AND NOT A QUERY PER ROW
- * Deciding whether a case is due today needs its invoices' collections due
- * dates, which the `get_collection_case_invoices` RPC returns one case at a
- * time. ~150 open cases would mean ~150 round trips on every render of the
- * default screen. So the sectioning pass reads the unpaid invoices for all
- * worklist residents in ONE query and dates them with
- * `collectionsDueDateOf()`, which mirrors the RPC's own expression.
+ * THE LIST COMES FROM THE DATABASE, NOT FROM HERE
+ * `build_collections_worklist()` runs the ladders in Postgres and writes today's
+ * work into `collections_worklist_item`. This hook reads that table for
+ * `work_date = todayLA()` and resolves what each row points at. It does not
+ * score cases, does not compute cadence dates, and has NO fallback: if the sweep
+ * wrote nothing for today, the day is empty and the screen says so. (The
+ * previous client-side scoring pass disagreed with the sweep — 111 items against
+ * 54 — because it re-surfaced a case every day once it was past its cadence date
+ * and never released it.)
  *
- * The RPC is still the authority for what an operator SEES: expanding a row
- * loads that case's invoice list through useCollectionCaseInvoices, exactly as
- * the case-detail pane does. The bulk pass decides ordering; the RPC decides
- * the numbers on screen.
+ * WHAT IS STILL LOADED, AND WHY
+ * The worklist rows carry ids, not names. Cases, residents, payer aliases,
+ * facilities, LLCs and PTPs are loaded so a row can render a resident, a payer
+ * and a track label; `collections_cadence` supplies the track LABELS. The open
+ * case list is also what the legacy "View all cases" grid and the page KPIs read,
+ * so it is fetched once here and shared.
  *
  * Query keys are shared with the rest of the Collections workspace
  * (["collection-cases","all"], ["all-ptps"]) so a logged contact invalidating
@@ -43,15 +45,51 @@ function chunk(arr, size) {
   return out;
 }
 
+/** Fetch rows by id in batches, selecting `columns`. */
+async function fetchByIds(table, columns, ids) {
+  if (!ids.length) return [];
+  const rows = [];
+  for (const batch of chunk(ids, ID_BATCH)) {
+    const { data, error } = await supabase.from(table).select(columns).in("id", batch);
+    if (error) throw error;
+    rows.push(...(data || []));
+  }
+  return rows;
+}
+
 export function useCollectionsWorklist() {
   const today = todayLA();
+  const qc = useQueryClient();
 
+  // ── The day's work, exactly as the sweep wrote it ────────────────────────
+  // Every status is fetched, not just 'open': the progress bar counts done
+  // against total for today, and a completed row has to stay visible (and
+  // reversible) rather than vanishing the moment it is ticked.
+  const worklistQuery = useQuery({
+    queryKey: ["collections-worklist", today],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from("collections_worklist_item")
+        .select(
+          "id, work_date, collection_case_id, invoice_id, track, reason, reason_detail, days_offset, amount, section, status, completed_at, completed_by, created_at"
+        )
+        .eq("work_date", today)
+        .order("created_at", { ascending: true });
+      if (error) throw error;
+      return data || [];
+    },
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
+  });
+
+  const rows = useMemo(() => worklistQuery.data || [], [worklistQuery.data]);
+
+  // ── Supporting records ───────────────────────────────────────────────────
   const casesQuery = useQuery({
     queryKey: ["collection-cases", "all"],
     queryFn: () => base44.entities.CollectionCase.filter({}, "-last_activity_at", 500),
     staleTime: 30_000,
-    refetchInterval: 60_000,
-    refetchIntervalInBackground: false,
   });
 
   const openCases = useMemo(
@@ -59,10 +97,9 @@ export function useCollectionsWorklist() {
     [casesQuery.data]
   );
 
-  // Cadence configuration. RLS restricts this table to finance roles, so a
-  // reader without finance access gets [] rather than an error — the UI treats
-  // an empty cadence set as "unconfigured" and says so instead of silently
-  // scheduling everything on a made-up ladder.
+  // Cadence configuration — the source of the track LABELS ("MasterCare", not
+  // "mastercare"). RLS restricts this table to finance roles, so a reader
+  // without finance access gets [] and rows fall back to the raw track key.
   const cadenceQuery = useQuery({
     queryKey: ["collections-cadence"],
     queryFn: () => base44.entities.CollectionsCadence.list("sort_order", 50),
@@ -87,60 +124,61 @@ export function useCollectionsWorklist() {
     staleTime: 10 * 60 * 1000,
   });
 
-  const residentIds = useMemo(
-    () => Array.from(new Set(openCases.map((c) => c.resident_id).filter(Boolean))),
-    [openCases]
-  );
-
-  const residentQuery = useQuery({
-    queryKey: ["collections-residents", residentIds.length],
-    queryFn: async () => {
-      if (residentIds.length === 0) return [];
-      return base44.entities.Resident.filter({ id: { $in: residentIds } });
-    },
-    enabled: residentIds.length > 0,
-    staleTime: 5 * 60 * 1000,
-  });
-
   const ptpQuery = useQuery({
     queryKey: ["all-ptps"],
     queryFn: () => base44.entities.PromiseToPay.list("-promise_date", 1000),
     staleTime: 30_000,
-    refetchInterval: 60_000,
-    refetchIntervalInBackground: false,
   });
 
-  // Invoices carrying a balance for every resident on the worklist. Only the
-  // columns the cadence pass reads — this is a hot query on the default screen.
-  //
-  // `balance > 0` is the ONLY server-side narrowing. Status, credit memos, soft
-  // deletes and collections holds are all decided by isWorkableInvoice() so the
-  // predicate lives in exactly one place; a `not.in` on status would also drop
-  // any future NULL-status row, since NOT (null IN (...)) is null in SQL. The
-  // difference is a handful of rows (420 fetched vs 414 kept today).
-  //
-  // Batched by resident id: PostgREST caps a response at 1000 rows, and ~60
-  // residents' invoices is nowhere near it.
+  // Invoices named directly by a worklist row. `pre_due_manual` rows point at
+  // ONE hand-delivered invoice and may carry no case at all, so the invoice is
+  // the only place the resident can come from.
+  const rowInvoiceIds = useMemo(
+    () => Array.from(new Set(rows.map((r) => r.invoice_id).filter(Boolean))),
+    [rows]
+  );
+
   const invoiceQuery = useQuery({
-    queryKey: ["accounting-invoices", "collections-worklist", residentIds.length],
-    queryFn: async () => {
-      if (residentIds.length === 0) return [];
-      const rows = [];
-      for (const ids of chunk(residentIds, ID_BATCH)) {
-        const { data, error } = await supabase
-          .from("accounting_invoice")
-          .select(
-            "id, resident_id, payer_alias_id, number, date, due_date, period_start, period_end, balance, total, status, invoice_type, terms, is_soft_deleted, collections_hold_until"
-          )
-          .in("resident_id", ids)
-          .gt("balance", 0);
-        if (error) throw error;
-        rows.push(...(data || []));
-      }
-      return rows;
-    },
-    enabled: residentIds.length > 0,
+    queryKey: ["collections-worklist-invoices", today, rowInvoiceIds.join(",")],
+    queryFn: () =>
+      fetchByIds(
+        "accounting_invoice",
+        "id, resident_id, payer_alias_id, number, date, due_date, period_start, period_end, balance, total, status, invoice_type, terms, delivery_status",
+        rowInvoiceIds
+      ),
+    enabled: rowInvoiceIds.length > 0,
     staleTime: 60_000,
+  });
+
+  // Residents behind the day's rows, from either side of the join.
+  const caseById = useMemo(
+    () => Object.fromEntries((casesQuery.data || []).map((c) => [c.id, c])),
+    [casesQuery.data]
+  );
+  const invoiceById = useMemo(
+    () => Object.fromEntries((invoiceQuery.data || []).map((i) => [i.id, i])),
+    [invoiceQuery.data]
+  );
+
+  const residentIds = useMemo(() => {
+    const ids = new Set();
+    for (const r of rows) {
+      const rid =
+        (r.collection_case_id && caseById[r.collection_case_id]?.resident_id) ||
+        (r.invoice_id && invoiceById[r.invoice_id]?.resident_id) ||
+        null;
+      if (rid) ids.add(rid);
+    }
+    // The legacy grid lists every open case, so its residents are needed too.
+    for (const c of openCases) if (c.resident_id) ids.add(c.resident_id);
+    return Array.from(ids);
+  }, [rows, caseById, invoiceById, openCases]);
+
+  const residentQuery = useQuery({
+    queryKey: ["collections-residents", residentIds.length],
+    queryFn: () => base44.entities.Resident.filter({ id: { $in: residentIds } }),
+    enabled: residentIds.length > 0,
+    staleTime: 5 * 60 * 1000,
   });
 
   // ── Lookup maps ──────────────────────────────────────────────────────────
@@ -177,51 +215,119 @@ export function useCollectionsWorklist() {
     return map;
   }, [ptpQuery.data]);
 
-  const invoicesByResident = useMemo(() => {
-    const map = {};
-    for (const inv of invoiceQuery.data || []) {
-      if (!inv.resident_id) continue;
-      (map[inv.resident_id] ||= []).push(inv);
-    }
-    return map;
-  }, [invoiceQuery.data]);
-
   // ── Items + sections ─────────────────────────────────────────────────────
   const items = useMemo(
     () =>
-      openCases.map((c) =>
-        buildWorklistItem({
-          collectionCase: c,
-          aliasById,
-          cadenceByTrack,
-          invoices: invoicesByResident[c.resident_id] || [],
-          ptps: ptpsByCase[c.id] || [],
-          today,
-        })
-      ),
-    [openCases, aliasById, cadenceByTrack, invoicesByResident, ptpsByCase, today]
+      buildWorklistItems(rows, {
+        caseById,
+        invoiceById,
+        residentById: residentMap,
+        aliasById,
+        cadenceByTrack,
+        ptpsByCase,
+        today,
+      }),
+    [rows, caseById, invoiceById, residentMap, aliasById, cadenceByTrack, ptpsByCase, today]
   );
 
-  const sections = useMemo(() => partitionWorklist(items), [items]);
-  const progress = useMemo(() => worklistProgress(sections), [sections]);
+  const sections = useMemo(() => groupBySection(items), [items]);
+  const progress = useMemo(() => worklistProgress(items), [items]);
+  const completedItems = useMemo(() => items.filter((i) => i.status === "done"), [items]);
+  const deferredItems = useMemo(() => items.filter((i) => i.status === "deferred"), [items]);
 
   const mastercareCadence = cadenceByTrack[TRACK_MASTERCARE] || null;
   const isMastercareDay = isWeeklyReportDay(mastercareCadence, today);
 
+  // ── Completion ───────────────────────────────────────────────────────────
+  // One mutation for every completion control: a row's own checkbox, a section
+  // "mark all", and the close-out that follows a logged contact or a bulk
+  // update. `completed_by` is the auth uid, which is what the column stores.
+  const setStatus = useMutation({
+    mutationFn: async ({ rowIds, status }) => {
+      const ids = Array.from(new Set((rowIds || []).filter(Boolean)));
+      if (ids.length === 0) return { updated: 0 };
+
+      let completedBy = null;
+      if (status === "done") {
+        try {
+          const { data } = await supabase.auth.getUser();
+          completedBy = data?.user?.id ?? null;
+        } catch {
+          completedBy = null;
+        }
+      }
+
+      const patch =
+        status === "done"
+          ? { status: "done", completed_at: new Date().toISOString(), completed_by: completedBy }
+          : { status, completed_at: null, completed_by: null };
+
+      let updated = 0;
+      for (const batch of chunk(ids, ID_BATCH)) {
+        const { data, error } = await supabase
+          .from("collections_worklist_item")
+          .update(patch)
+          .in("id", batch)
+          .select("id");
+        if (error) throw error;
+        updated += (data || []).length;
+      }
+      return { updated };
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["collections-worklist"] });
+    },
+  });
+
+  // Every completion call resolves, never rejects: several call sites fire it
+  // without awaiting (a row checkbox, the auto-batch close-out) and a rejected
+  // promise there is an unhandled rejection, not a message anyone reads. The
+  // failure is reported through `completionError` instead, and the next refetch
+  // shows the row still open — which is the truth.
+  const runStatus = useCallback(
+    async (rowIds, status) => {
+      try {
+        return await setStatus.mutateAsync({ rowIds, status });
+      } catch (err) {
+        return { updated: 0, error: err };
+      }
+    },
+    [setStatus]
+  );
+
+  const markDone = useCallback((rowIds) => runStatus(rowIds, "done"), [runStatus]);
+  const markOpen = useCallback((rowIds) => runStatus(rowIds, "open"), [runStatus]);
+  /** Close out the open rows belonging to these collection cases. */
+  const markDoneForCases = useCallback(
+    (caseIds) => {
+      const ids = rowIdsForCases(items, caseIds);
+      if (ids.length === 0) return Promise.resolve({ updated: 0 });
+      return runStatus(ids, "done");
+    },
+    [items, runStatus]
+  );
+
   const isLoading =
+    worklistQuery.isLoading ||
     casesQuery.isLoading ||
-    aliasQuery.isLoading ||
     cadenceQuery.isLoading ||
-    (residentIds.length > 0 && (residentQuery.isLoading || invoiceQuery.isLoading));
+    aliasQuery.isLoading ||
+    (rowInvoiceIds.length > 0 && invoiceQuery.isLoading) ||
+    (residentIds.length > 0 && residentQuery.isLoading);
 
   const error =
-    casesQuery.error || aliasQuery.error || invoiceQuery.error || residentQuery.error || null;
+    worklistQuery.error ||
+    casesQuery.error ||
+    aliasQuery.error ||
+    invoiceQuery.error ||
+    residentQuery.error ||
+    null;
 
   return {
     today,
     isLoading,
     error,
-    // Raw collections, still needed by the legacy full-case grid.
+    // Raw collections, still needed by the legacy full-case grid and the KPIs.
     openCases,
     allPTPs: ptpQuery.data || [],
     ptpsByCase,
@@ -230,16 +336,25 @@ export function useCollectionsWorklist() {
     facilityMap,
     llcByCode,
     aliasById,
-    invoicesByResident,
-    // Cadence
+    // Cadence (labels only — the ladders live in Postgres)
     cadenceRows: cadenceQuery.data || [],
     cadenceByTrack,
     cadenceConfigured: Object.keys(cadenceByTrack).length > 0,
     mastercareCadence,
     isMastercareDay,
     // Worklist
+    rows,
     items,
     sections,
     progress,
+    completedItems,
+    deferredItems,
+    hasRowsToday: rows.length > 0,
+    // Completion
+    markDone,
+    markOpen,
+    markDoneForCases,
+    isSavingCompletion: setStatus.isPending,
+    completionError: setStatus.error || null,
   };
 }

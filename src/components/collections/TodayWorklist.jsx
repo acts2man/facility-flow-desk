@@ -3,61 +3,95 @@ import { format, parseISO } from "date-fns";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
-import { CheckCircle2, AlertTriangle, X, ListChecks } from "lucide-react";
+import { CheckCircle2, AlertTriangle, X, ListChecks, Check } from "lucide-react";
 import WorklistSection from "./WorklistSection";
 import WorklistRow from "./WorklistRow";
+import WorklistBatchRow from "./WorklistBatchRow";
 import MastercareRollup, { MC_SCOPES } from "./MastercareRollup";
 import BulkCollectionsUpdateDialog from "./BulkCollectionsUpdateDialog";
 import SendReminderDialog from "./SendReminderDialog";
 import LogContactDialog from "./LogContactDialog";
 import AddPTPDialog from "./AddPTPDialog";
+import { SECTION_ORDER, SECTION_META, sumAmount } from "@/lib/collectionsWorklist";
 
 /**
  * TodayWorklist — the Collections tab's default view.
  *
- * A worklist, not a data grid. It answers one question: what do I work right
- * now, and it is finished when the answer is "nothing" — which it says out
- * loud rather than rendering an empty table with a filter bar over it.
+ * IT RENDERS WHAT THE DATABASE PUT ON THE LIST, AND NOTHING ELSE.
+ * Every row is one `collections_worklist_item` for today, written by
+ * `build_collections_worklist()`. This component does not decide what appears,
+ * does not re-score anything, and has no client-side fallback: if the sweep
+ * wrote no rows for today, it says "You're done for the day."
  *
- * SECTION ORDER IS THE PRIORITY ORDER
- *   1. Overdue reminders — past their track's cadence date. Real work, now.
- *   2. Due soon          — private pay's 7/3/1 pre-due ladder, which exists to
- *                          stop a balance becoming delinquent at all.
- *   3. MasterCare        — rolled up by LLC, and de-emphasised except on its
- *                          weekly batch day.
+ * SECTION ORDER IS THE DATABASE'S PRIORITY ORDER
+ *   1. overdue     — past a cadence milestone. Real work, now.
+ *   2. due_soon    — the pre-due ladder, which exists to stop a balance
+ *                    becoming delinquent at all.
+ *   3. mastercare  — rolled up by LLC, and de-emphasised except on its weekly
+ *                    batch day.
+ *   4. remittance  — unmatched remittance lines, worked in Remittance Review.
+ *
+ * PROGRESS IS COMPLETION, NOT DISAPPEARANCE
+ * Each row carries a Done control that writes `status='done'` on that worklist
+ * row, and the bar counts done against today's total. Completed rows move to a
+ * "Completed today" band rather than vanishing, so a mis-click is reversible and
+ * the count is auditable. Logging a contact, sending a reminder and applying a
+ * bulk update all close out the rows they answered.
  *
  * SELECTION IS ONE MODEL FOR EVERYTHING
- * One Set of case ids, shared by individual rows, section select-all, and
- * MasterCare group checkboxes. Any non-empty selection raises the same action
- * bar and the same dialog, whether it holds one case or sixty-two. There is no
- * separate single-case update path — see BulkCollectionsUpdateDialog for why.
+ * One Set of worklist row ids, shared by individual rows, section select-all,
+ * and MasterCare group checkboxes. Any non-empty selection raises the same
+ * action bar and the same dialog. Only rows carrying a collection case can be
+ * selected — the bulk update writes a collection_effort, which needs one.
  */
 
 function fmtLong(iso) {
   try { return format(parseISO(iso), "EEEE, MMMM d, yyyy"); } catch { return iso; }
 }
 
+const money = (n) =>
+  `$${(Number(n) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
 export default function TodayWorklist({
   today,
   sections,
   progress,
-  residentMap,
-  facilityMap,
+  completedItems = [],
+  deferredItems = [],
+  hasRowsToday,
   llcByCode,
-  aliasById,
+  facilityMap,
   cadenceConfigured,
   isMastercareDay,
-  mastercareCadence,
+  markDone,
+  markOpen,
+  markDoneForCases,
+  completionError,
   onViewAllCases,
 }) {
-  const { overdue = [], dueSoon = [], mastercare = [], scheduled = [] } = sections;
+  const {
+    overdue = [],
+    due_soon: dueSoon = [],
+    mastercare = [],
+    remittance = [],
+    other = [],
+  } = sections;
 
-  // On a day with nothing due, the sections start collapsed — the answer to
-  // "what do I work now" is the empty state, and 62 standing MasterCare rows
-  // under it would contradict that. They are one click away.
+  const bySection = useMemo(
+    () => ({ overdue, due_soon: dueSoon, mastercare, remittance }),
+    [overdue, dueSoon, mastercare, remittance]
+  );
+
   const [openSections, setOpenSections] = useState(() => {
-    const busy = progress.needsActionCount > 0;
-    return { overdue: busy, dueSoon: busy, mastercare: busy };
+    const busy = progress.remaining > 0;
+    return {
+      overdue: busy,
+      due_soon: busy,
+      mastercare: busy,
+      remittance: busy,
+      other: true,
+      completed: false,
+    };
   });
   const [expandedIds, setExpandedIds] = useState(() => new Set());
   const [selectedIds, setSelectedIds] = useState(() => new Set());
@@ -74,23 +108,30 @@ export default function TodayWorklist({
   const [reminderOpen, setReminderOpen] = useState(false);
   const [ptpOpen, setPtpOpen] = useState(false);
 
-  const allItems = useMemo(
-    () => [...overdue, ...dueSoon, ...mastercare],
-    [overdue, dueSoon, mastercare]
+  const allOpenItems = useMemo(
+    () => [...overdue, ...dueSoon, ...mastercare, ...remittance, ...other],
+    [overdue, dueSoon, mastercare, remittance, other]
   );
   const itemById = useMemo(
-    () => Object.fromEntries(allItems.map((i) => [i.id, i])),
-    [allItems]
+    () => Object.fromEntries(allOpenItems.map((i) => [i.id, i])),
+    [allOpenItems]
   );
   // Flat render order — the basis for shift-click ranges across sections.
-  const orderedIds = useMemo(() => allItems.map((i) => i.id), [allItems]);
+  const orderedIds = useMemo(() => allOpenItems.map((i) => i.id), [allOpenItems]);
 
-  const residentNameOf = useCallback(
+  // ── Completion ───────────────────────────────────────────────────────────
+  const toggleDone = useCallback(
     (item) => {
-      const r = residentMap[item.collectionCase.resident_id];
-      return r ? `${r.first_name || ""} ${r.last_name || ""}`.trim() || "Unknown resident" : "Unknown resident";
+      if (item.isDone) return markOpen([item.rowId]);
+      return markDone([item.rowId]);
     },
-    [residentMap]
+    [markDone, markOpen]
+  );
+  const markItemDone = useCallback((item) => markDone([item.rowId]), [markDone]);
+
+  const markSectionDone = useCallback(
+    (items) => markDone(items.filter((i) => !i.isDone).map((i) => i.rowId)),
+    [markDone]
   );
 
   // ── Selection ────────────────────────────────────────────────────────────
@@ -107,7 +148,9 @@ export default function TodayWorklist({
           const [from, to] = a < b ? [a, b] : [b, a];
           setSelectedIds((prev) => {
             const next = new Set(prev);
-            for (let i = from; i <= to; i += 1) next.add(orderedIds[i]);
+            for (let i = from; i <= to; i += 1) {
+              if (itemById[orderedIds[i]]?.caseId) next.add(orderedIds[i]);
+            }
             return next;
           });
           anchorRef.current = id;
@@ -117,24 +160,28 @@ export default function TodayWorklist({
       setSelectedIds((prev) => {
         const next = new Set(prev);
         if (next.has(id)) next.delete(id);
-        else next.add(id);
+        else if (itemById[id]?.caseId) next.add(id);
         return next;
       });
       anchorRef.current = id;
     },
-    [orderedIds]
+    [orderedIds, itemById]
   );
 
-  const selectMany = useCallback((ids, on) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      for (const id of ids) {
-        if (on) next.add(id);
-        else next.delete(id);
-      }
-      return next;
-    });
-  }, []);
+  const selectMany = useCallback(
+    (ids, on) => {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) {
+          if (on) {
+            if (itemById[id]?.caseId) next.add(id);
+          } else next.delete(id);
+        }
+        return next;
+      });
+    },
+    [itemById]
+  );
 
   const clearSelection = useCallback(() => setSelectedIds(new Set()), []);
 
@@ -156,17 +203,18 @@ export default function TodayWorklist({
   // read-only scope box.
   const selectionScopeLabel = useMemo(() => {
     const parts = [];
-    const inOverdue = overdue.filter((i) => selectedIds.has(i.id)).length;
-    const inDueSoon = dueSoon.filter((i) => selectedIds.has(i.id)).length;
-    const inMC = mastercare.filter((i) => selectedIds.has(i.id)).length;
-    if (inOverdue) parts.push(`${inOverdue} overdue`);
-    if (inDueSoon) parts.push(`${inDueSoon} due soon`);
-    if (inMC) {
-      const scopeLabel = MC_SCOPES.find((s) => s.value === mcScope)?.label || "";
-      parts.push(`${inMC} MasterCare (${scopeLabel.toLowerCase()})`);
+    for (const key of SECTION_ORDER) {
+      const n = (bySection[key] || []).filter((i) => selectedIds.has(i.id)).length;
+      if (!n) continue;
+      if (key === "mastercare") {
+        const scopeLabel = MC_SCOPES.find((s) => s.value === mcScope)?.label || "";
+        parts.push(`${n} MasterCare (${scopeLabel.toLowerCase()})`);
+      } else {
+        parts.push(`${n} ${SECTION_META[key].title.toLowerCase()}`);
+      }
     }
     return parts.join(" · ");
-  }, [overdue, dueSoon, mastercare, selectedIds, mcScope]);
+  }, [bySection, selectedIds, mcScope]);
 
   // ── Actions ──────────────────────────────────────────────────────────────
   const handleRowAction = useCallback((action, item) => {
@@ -189,29 +237,83 @@ export default function TodayWorklist({
     setBulkOpen(true);
   }, [selectedItems, selectionScopeLabel]);
 
-  const sectionSelectAll = (items) => (on) => selectMany(items.map((i) => i.id), on);
+  const sectionSelectAll = (items) => (on) =>
+    selectMany(items.filter((i) => i.caseId).map((i) => i.id), on);
   const selectionState = (items) => {
-    const n = items.filter((i) => selectedIds.has(i.id)).length;
-    return { allSelected: n > 0 && n === items.length, someSelected: n > 0 && n < items.length };
+    const selectable = items.filter((i) => i.caseId);
+    const n = selectable.filter((i) => selectedIds.has(i.id)).length;
+    return {
+      allSelected: n > 0 && n === selectable.length,
+      someSelected: n > 0 && n < selectable.length,
+    };
   };
 
-  const renderRows = (items) =>
-    items.map((item) => (
+  const renderItem = (item) =>
+    item.isBatch ? (
+      <WorklistBatchRow
+        key={item.id}
+        item={item}
+        workDate={today}
+        onToggleDone={toggleDone}
+        onMarkDone={markItemDone}
+      />
+    ) : (
       <WorklistRow
         key={item.id}
         item={item}
-        residentName={residentNameOf(item)}
-        payerName={item.collectionCase.payer_name || aliasById[item.collectionCase.payer_alias_id]?.canonical || null}
         selected={selectedIds.has(item.id)}
         expanded={expandedIds.has(item.id)}
         onToggleSelect={toggleSelect}
         onToggleExpand={toggleExpand}
         onAction={handleRowAction}
+        onToggleDone={toggleDone}
         today={today}
       />
-    ));
+    );
 
-  const allClear = progress.needsActionCount === 0;
+  const allClear = progress.remaining === 0;
+
+  const sectionHeader = (key, items) => {
+    const meta = SECTION_META[key];
+    const mastercareDescription =
+      isMastercareDay ? "weekly batch day" : meta.description;
+    return (
+      <WorklistSection
+        key={key}
+        title={meta.title}
+        description={key === "mastercare" ? mastercareDescription : meta.description}
+        count={items.length}
+        countTone={meta.tone}
+        amount={sumAmount(items)}
+        muted={key === "mastercare" && !isMastercareDay}
+        open={openSections[key]}
+        onToggle={() => setOpenSections((s) => ({ ...s, [key]: !s[key] }))}
+        onSelectAll={items.some((i) => i.caseId) ? sectionSelectAll(items) : undefined}
+        onMarkAllDone={() => markSectionDone(items)}
+        {...selectionState(items)}
+      >
+        {key === "mastercare" ? (
+          <MastercareRollup
+            items={items}
+            scope={mcScope}
+            onScopeChange={setMcScope}
+            llcByCode={llcByCode}
+            facilityMap={facilityMap}
+            today={today}
+            selectedIds={selectedIds}
+            onToggleSelect={toggleSelect}
+            onSelectMany={selectMany}
+            expandedIds={expandedIds}
+            onToggleExpand={toggleExpand}
+            onAction={handleRowAction}
+            onToggleDone={toggleDone}
+          />
+        ) : (
+          items.map(renderItem)
+        )}
+      </WorklistSection>
+    );
+  };
 
   return (
     <div className="space-y-4 pb-24">
@@ -224,10 +326,10 @@ export default function TodayWorklist({
           </div>
           <div className="text-right">
             <p className={`text-2xl font-bold ${allClear ? "text-emerald-600" : ""}`}>
-              {progress.needsActionCount}
+              {progress.remaining}
             </p>
             <p className="text-[11px] text-muted-foreground uppercase tracking-wide">
-              need{progress.needsActionCount === 1 ? "s" : ""} action
+              left to work
             </p>
           </div>
         </div>
@@ -236,18 +338,29 @@ export default function TodayWorklist({
           <div className="flex items-center justify-between text-xs">
             <span className="text-muted-foreground">
               {progress.doneCount} of {progress.total} done
+              {progress.deferredCount > 0 ? ` · ${progress.deferredCount} deferred` : ""}
             </span>
             <span className="text-muted-foreground">{progress.pct}%</span>
           </div>
           <Progress value={progress.pct} className="h-2" />
         </div>
 
+        {completionError && (
+          <div className="mt-3 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 p-2.5 text-xs text-red-800">
+            <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+            <span>
+              Could not save a completion: {completionError.message || String(completionError)}. The
+              rows below are still open.
+            </span>
+          </div>
+        )}
+
         {!cadenceConfigured && (
           <div className="mt-3 flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
             <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
             <span>
-              No collections cadence is readable for your role, so nothing can be scheduled against a
-              ladder. Cases still appear, ordered by what is past due.
+              No collections cadence is readable for your role, so track names fall back to their
+              raw keys. The list itself is unaffected — it is built in the database.
             </span>
           </div>
         )}
@@ -259,99 +372,55 @@ export default function TodayWorklist({
           <CheckCircle2 className="w-10 h-10 text-emerald-500/60 mx-auto mb-3" />
           <p className="text-base font-semibold">You&apos;re done for the day.</p>
           <p className="text-sm text-muted-foreground mt-1">
-            Nothing is past its cadence date and nothing is coming due inside its pre-due window.
+            {hasRowsToday
+              ? `Every item on today's list is closed out — ${progress.doneCount} of ${progress.total}.`
+              : "Today's collections sweep found nothing to work."}
           </p>
-          {(scheduled.length > 0 || mastercare.length > 0) && (
-            <p className="text-xs text-muted-foreground mt-3">
-              {scheduled.length + mastercare.length} open case
-              {scheduled.length + mastercare.length === 1 ? " is" : "s are"} still open but not due today
-              {mastercare.length > 0 ? " — the MasterCare batch is below, collapsed." : "."}
-            </p>
-          )}
           <Button variant="outline" size="sm" className="mt-4" onClick={onViewAllCases}>
             View all cases
           </Button>
         </div>
       )}
 
-      {/* ── a) Overdue reminders ───────────────────────────────────────────── */}
-      {overdue.length > 0 && (
+      {/* ── Sections, in the database's order ──────────────────────────────── */}
+      {SECTION_ORDER.map((key) =>
+        (bySection[key] || []).length > 0 ? sectionHeader(key, bySection[key]) : null
+      )}
+
+      {/* A row the sweep tagged with a section this build does not know. Named,
+          never dropped — losing a unit of work is worse than an odd heading. */}
+      {other.length > 0 && (
         <WorklistSection
-          title="Overdue reminders"
-          description="past their track's cadence date"
-          count={overdue.length}
-          countTone="danger"
-          open={openSections.overdue}
-          onToggle={() => setOpenSections((s) => ({ ...s, overdue: !s.overdue }))}
-          onSelectAll={sectionSelectAll(overdue)}
-          {...selectionState(overdue)}
+          title="Other"
+          description="sections this build does not recognise"
+          count={other.length}
+          amount={sumAmount(other)}
+          open={openSections.other}
+          onToggle={() => setOpenSections((s) => ({ ...s, other: !s.other }))}
         >
-          {renderRows(overdue)}
+          {other.map(renderItem)}
         </WorklistSection>
       )}
 
-      {/* ── b) Due soon ────────────────────────────────────────────────────── */}
-      {dueSoon.length > 0 && (
+      {/* ── Completed today ────────────────────────────────────────────────── */}
+      {completedItems.length > 0 && (
         <WorklistSection
-          title="Due soon"
-          description="private pay pre-due ladder"
-          count={dueSoon.length}
-          countTone="warning"
-          open={openSections.dueSoon}
-          onToggle={() => setOpenSections((s) => ({ ...s, dueSoon: !s.dueSoon }))}
-          onSelectAll={sectionSelectAll(dueSoon)}
-          {...selectionState(dueSoon)}
+          title="Completed today"
+          description="closed out — reopen from the row"
+          count={completedItems.length}
+          amount={sumAmount(completedItems)}
+          muted
+          open={openSections.completed}
+          onToggle={() => setOpenSections((s) => ({ ...s, completed: !s.completed }))}
         >
-          {renderRows(dueSoon)}
+          {completedItems.map(renderItem)}
         </WorklistSection>
       )}
 
-      {/* ── c) MasterCare ──────────────────────────────────────────────────── */}
-      {mastercare.length > 0 && (
-        <WorklistSection
-          title="MasterCare"
-          description={
-            isMastercareDay
-              ? "weekly batch day"
-              : mastercareCadence?.weekly_report_dow === 5
-                ? "worked as a Friday batch"
-                : "worked as a weekly batch"
-          }
-          count={mastercare.length}
-          countTone="default"
-          muted={!isMastercareDay}
-          open={openSections.mastercare}
-          onToggle={() => setOpenSections((s) => ({ ...s, mastercare: !s.mastercare }))}
-          onSelectAll={sectionSelectAll(mastercare)}
-          {...selectionState(mastercare)}
-        >
-          <MastercareRollup
-            items={mastercare}
-            scope={mcScope}
-            onScopeChange={setMcScope}
-            llcByCode={llcByCode}
-            facilityMap={facilityMap}
-            residentMap={residentMap}
-            aliasById={aliasById}
-            today={today}
-            selectedIds={selectedIds}
-            onToggleSelect={toggleSelect}
-            onSelectMany={selectMany}
-            expandedIds={expandedIds}
-            onToggleExpand={toggleExpand}
-            onAction={handleRowAction}
-          />
-        </WorklistSection>
-      )}
-
-      {/* Held-back cases: named, not hidden, but not on today's list. */}
-      {scheduled.length > 0 && !allClear && (
+      {deferredItems.length > 0 && (
         <p className="text-xs text-muted-foreground px-1">
-          {scheduled.length} more open case{scheduled.length === 1 ? "" : "s"} scheduled for a later date —{" "}
-          <button type="button" onClick={onViewAllCases} className="text-primary hover:underline">
-            view all cases
-          </button>
-          .
+          {deferredItems.length} item{deferredItems.length === 1 ? " was" : "s were"} deferred off
+          today&apos;s list ({money(sumAmount(deferredItems))}).
         </p>
       )}
 
@@ -370,6 +439,16 @@ export default function TodayWorklist({
               <Button size="sm" variant="ghost" onClick={clearSelection}>
                 <X className="w-3.5 h-3.5 mr-1.5" />Clear
               </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={async () => {
+                  await markDone(selectedItems.filter((i) => !i.isDone).map((i) => i.rowId));
+                  clearSelection();
+                }}
+              >
+                <Check className="w-3.5 h-3.5 mr-1.5" />Mark done
+              </Button>
               <Button size="sm" onClick={openBulkForSelection}>Apply update</Button>
             </div>
           </div>
@@ -382,10 +461,12 @@ export default function TodayWorklist({
         onOpenChange={setBulkOpen}
         selectedItems={bulkItems}
         scopeLabel={bulkScopeLabel}
-        residentMap={residentMap}
-        onApplied={({ failed }) => {
-          // Keep failed cases selected so a retry from the bar is still armed;
-          // drop the rest.
+        onApplied={({ succeededItems, failed }) => {
+          // An applied update IS the work the row asked for, so the rows that
+          // took are closed out. The ones that failed stay open AND stay
+          // selected, so a retry from the bar is still armed.
+          const doneRowIds = (succeededItems || []).map((i) => i.rowId).filter(Boolean);
+          if (doneRowIds.length > 0) markDone(doneRowIds);
           if (!failed || failed.length === 0) clearSelection();
           else setSelectedIds(new Set(failed.map((f) => f.id)));
         }}
@@ -397,13 +478,15 @@ export default function TodayWorklist({
             open={logContactOpen}
             onOpenChange={setLogContactOpen}
             collectionCase={activeItem.collectionCase}
-            residentName={residentNameOf(activeItem)}
+            residentName={activeItem.residentName}
+            onLogged={() => markDoneForCases([activeItem.caseId])}
           />
           <SendReminderDialog
             open={reminderOpen}
             onOpenChange={setReminderOpen}
             collectionCase={activeItem.collectionCase}
-            residentName={residentNameOf(activeItem)}
+            residentName={activeItem.residentName}
+            onSent={() => markDoneForCases([activeItem.caseId])}
           />
           <AddPTPDialog
             open={ptpOpen}

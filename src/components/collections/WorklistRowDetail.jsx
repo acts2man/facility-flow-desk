@@ -9,17 +9,22 @@ import { Mail, Phone, User, ExternalLink, FileText, CalendarClock, DollarSign } 
 import { useCollectionCaseInvoices } from "@/hooks/useCollectionCaseInvoices";
 
 /**
- * WorklistRowDetail — everything needed to work a case, inline under its row.
+ * WorklistRowDetail — everything needed to work a row, inline under it.
  *
  * The point of the worklist is that nobody has to leave it. Expanding a row
  * shows who to call, what they owe, what happened last time, and when we said
  * we would come back — the four things an operator otherwise opened three
  * screens to assemble.
  *
- * Loads only when the row is actually open (`enabled` on every query), so 150
+ * Loads only when the row is actually open (`enabled` on every query), so fifty
  * collapsed rows cost nothing. The invoice list comes from
- * `get_collection_case_invoices` — the RPC, not the worklist's bulk pass — so
- * what the operator reads is the same authority the case-detail pane uses.
+ * `get_collection_case_invoices` — the RPC, not the worklist sweep — so what the
+ * operator reads is the same authority the case-detail pane uses.
+ *
+ * A ROW WITHOUT A CASE STILL WORKS. `pre_due_manual` rows name one
+ * hand-delivered invoice and may have no open collection case behind them (the
+ * sweep left-joins). Those rows show the invoice and the resident's billing
+ * contacts, and the case-only actions are withheld rather than throwing.
  */
 function fmtDate(v) {
   if (!v) return null;
@@ -31,9 +36,10 @@ const METHOD_LABELS = {
   in_person: "In person", mail: "Mail", other: "Other", system: "System",
 };
 
-export default function WorklistRowDetail({ item, residentName, onAction }) {
-  const caseId = item.id;
-  const residentId = item.collectionCase.resident_id;
+export default function WorklistRowDetail({ item, onAction }) {
+  const caseId = item.caseId;
+  const residentId = item.residentId;
+  const residentName = item.residentName;
 
   const { data: invoices = [], isLoading: invoicesLoading } = useCollectionCaseInvoices(
     caseId,
@@ -84,26 +90,31 @@ export default function WorklistRowDetail({ item, residentName, onAction }) {
     return out;
   }, [profiles, billingContacts]);
 
-  // The oldest past-due period is what a collections call is about. A row in
-  // "Due soon" has nothing past due yet, so it names the period that is about
-  // to come due instead — saying nothing there would read as "no invoices".
+  // What the call is actually about. An invoice-scoped row (hand-delivered
+  // pre-due) names THAT invoice; a case row names the oldest past-due date the
+  // case is anchored on. Saying nothing would read as "no invoices".
   const periodLine = useMemo(() => {
-    const span = (a, b) => (a && b ? `${fmtDate(a)} – ${fmtDate(b)}` : null);
-    const overdueSpan = span(item.oldestPeriodStart, item.oldestPeriodEnd);
-    if (overdueSpan) return { label: "Oldest past due", value: overdueSpan };
-    if (item.oldestCollectionsDue) {
-      return { label: "Oldest past due", value: `due ${fmtDate(item.oldestCollectionsDue)}` };
+    const inv = item.invoice;
+    if (inv) {
+      const span =
+        inv.period_start && inv.period_end
+          ? `${fmtDate(inv.period_start)} – ${fmtDate(inv.period_end)}`
+          : null;
+      return {
+        label: inv.number ? `Invoice ${inv.number}` : "Invoice",
+        value: span
+          ? `${span}${inv.due_date ? ` · due ${fmtDate(inv.due_date)}` : ""}`
+          : inv.due_date
+            ? `due ${fmtDate(inv.due_date)}`
+            : "—",
+      };
     }
-    const upcomingSpan = span(item.nextPeriodStart, item.nextPeriodEnd);
-    if (upcomingSpan) return { label: "Coming due", value: upcomingSpan };
-    if (item.nextUpcomingDue) return { label: "Coming due", value: fmtDate(item.nextUpcomingDue) };
+    const oldest = item.collectionCase?.oldest_due_date;
+    if (oldest) return { label: "Oldest past due", value: fmtDate(oldest) };
     return null;
-  }, [
-    item.oldestPeriodStart, item.oldestPeriodEnd, item.oldestCollectionsDue,
-    item.nextPeriodStart, item.nextPeriodEnd, item.nextUpcomingDue,
-  ]);
+  }, [item.invoice, item.collectionCase]);
 
-  const invoiceCount = invoicesLoading ? item.openInvoiceCount : invoices.length;
+  const invoiceCount = caseId ? (invoicesLoading ? null : invoices.length) : item.invoice ? 1 : 0;
 
   return (
     <div className="border-t bg-muted/20 px-4 py-3 space-y-3">
@@ -115,7 +126,7 @@ export default function WorklistRowDetail({ item, residentName, onAction }) {
           </p>
           {contacts.length === 0 ? (
             <p className="text-xs text-amber-700">
-              No billing contact on file — nobody to call. Add one on the resident's billing tab.
+              No billing contact on file — nobody to call. Add one on the resident&apos;s billing tab.
             </p>
           ) : (
             contacts.slice(0, 3).map((c) => (
@@ -149,7 +160,7 @@ export default function WorklistRowDetail({ item, residentName, onAction }) {
           </p>
           <p className="text-sm font-medium flex items-center gap-1.5">
             <FileText className="w-3.5 h-3.5 text-muted-foreground" />
-            {invoiceCount} invoice{invoiceCount === 1 ? "" : "s"}
+            {invoiceCount === null ? "…" : `${invoiceCount} invoice${invoiceCount === 1 ? "" : "s"}`}
             {invoicesLoading && <span className="text-xs text-muted-foreground">loading…</span>}
           </p>
           {periodLine && (
@@ -158,14 +169,16 @@ export default function WorklistRowDetail({ item, residentName, onAction }) {
             </p>
           )}
           <p className="text-xs text-muted-foreground">
-            ${(item.balanceDue || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })} on the case
+            ${(item.amount || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })} on this item
           </p>
-          <Link
-            to={`/residents/${residentId}?tab=billing`}
-            className="text-xs text-primary hover:underline inline-flex items-center gap-1"
-          >
-            Open resident billing <ExternalLink className="w-3 h-3" />
-          </Link>
+          {residentId && (
+            <Link
+              to={`/residents/${residentId}?tab=billing`}
+              className="text-xs text-primary hover:underline inline-flex items-center gap-1"
+            >
+              Open resident billing <ExternalLink className="w-3 h-3" />
+            </Link>
+          )}
         </div>
 
         {/* What happened, and what's next */}
@@ -173,7 +186,12 @@ export default function WorklistRowDetail({ item, residentName, onAction }) {
           <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
             Last contact
           </p>
-          {!item.lastAttemptDate ? (
+          {!caseId ? (
+            <p className="text-xs text-muted-foreground">
+              No open collection case — this invoice is not yet past due, so there is no contact
+              history to read.
+            </p>
+          ) : !item.lastAttemptDate ? (
             <p className="text-xs font-medium text-red-600">Never contacted</p>
           ) : (
             <div className="text-xs space-y-0.5">
@@ -182,7 +200,7 @@ export default function WorklistRowDetail({ item, residentName, onAction }) {
                 {item.lastAttemptMethod ? ` · ${METHOD_LABELS[item.lastAttemptMethod] || item.lastAttemptMethod}` : ""}
               </p>
               {lastEffort?.notes ? (
-                <p className="text-muted-foreground line-clamp-3">"{lastEffort.notes}"</p>
+                <p className="text-muted-foreground line-clamp-3">&quot;{lastEffort.notes}&quot;</p>
               ) : (
                 <p className="text-muted-foreground italic">No note recorded</p>
               )}
@@ -191,15 +209,15 @@ export default function WorklistRowDetail({ item, residentName, onAction }) {
               )}
             </div>
           )}
-          <p className="text-xs text-muted-foreground flex items-center gap-1.5 pt-1">
-            <CalendarClock className="w-3 h-3" />
-            Next follow-up:{" "}
-            <span className="font-medium text-foreground">
-              {item.collectionCase.next_follow_up_date
-                ? fmtDate(item.collectionCase.next_follow_up_date)
-                : "not set"}
-            </span>
-          </p>
+          {caseId && (
+            <p className="text-xs text-muted-foreground flex items-center gap-1.5 pt-1">
+              <CalendarClock className="w-3 h-3" />
+              Next follow-up:{" "}
+              <span className="font-medium text-foreground">
+                {item.nextFollowUpDate ? fmtDate(item.nextFollowUpDate) : "not set"}
+              </span>
+            </p>
+          )}
           {item.activePTP && (
             <Badge variant="outline" className="text-[10px] bg-blue-50 text-blue-700 border-blue-200 gap-1">
               <DollarSign className="w-3 h-3" />
@@ -213,23 +231,31 @@ export default function WorklistRowDetail({ item, residentName, onAction }) {
         </div>
       </div>
 
-      {/* Row actions — everything workable without leaving the list. */}
+      {/* Row actions — everything workable without leaving the list. Every one
+          of them writes a collection_effort, so they need a case. */}
       <div className="flex flex-wrap gap-2 pt-1">
-        <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onAction("log_call", item)}>
-          <Phone className="w-3 h-3 mr-1.5" />Log call
-        </Button>
-        <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onAction("send_reminder", item)}>
-          <Mail className="w-3 h-3 mr-1.5" />Send reminder
-        </Button>
-        <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onAction("ptp", item)}>
-          <DollarSign className="w-3 h-3 mr-1.5" />Promise to pay
-        </Button>
-        <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onAction("follow_up", item)}>
-          <CalendarClock className="w-3 h-3 mr-1.5" />Set follow-up
-        </Button>
-        <span className="text-[11px] text-muted-foreground self-center ml-auto">
-          {residentName}
-        </span>
+        {caseId ? (
+          <>
+            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onAction("log_call", item)}>
+              <Phone className="w-3 h-3 mr-1.5" />Log call
+            </Button>
+            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onAction("send_reminder", item)}>
+              <Mail className="w-3 h-3 mr-1.5" />Send reminder
+            </Button>
+            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onAction("ptp", item)}>
+              <DollarSign className="w-3 h-3 mr-1.5" />Promise to pay
+            </Button>
+            <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onAction("follow_up", item)}>
+              <CalendarClock className="w-3 h-3 mr-1.5" />Set follow-up
+            </Button>
+          </>
+        ) : (
+          <p className="text-[11px] text-muted-foreground">
+            No open collection case behind this row, so there is nothing to log a contact against.
+            Deliver the invoice and tick it done.
+          </p>
+        )}
+        <span className="text-[11px] text-muted-foreground self-center ml-auto">{residentName}</span>
       </div>
     </div>
   );

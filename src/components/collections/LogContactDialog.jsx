@@ -11,7 +11,6 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
 import { resolveLoggedEffort } from "@/lib/collectionEffort";
-import { format } from "date-fns";
 import { Paperclip, X, AlertTriangle } from "lucide-react";
 
 /**
@@ -71,7 +70,18 @@ const PAYMENT_METHODS = [
   { value: "money_order", label: "Money Order" },
 ];
 
-export default function LogContactDialog({ open, onOpenChange, collectionCase, residentName }) {
+export default function LogContactDialog({
+  open,
+  onOpenChange,
+  collectionCase,
+  residentName,
+  /**
+   * Fired after the effort is committed. The worklist uses it to close out the
+   * `collections_worklist_item` rows this case put on today's list — a logged
+   * contact IS the work the row was asking for.
+   */
+  onLogged,
+}) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const fileInputRef = useRef(null);
@@ -243,7 +253,9 @@ export default function LogContactDialog({ open, onOpenChange, collectionCase, r
       qc.invalidateQueries({ queryKey: ["case-ptps", collectionCase.id] });
       qc.invalidateQueries({ queryKey: ["report-ptps"] });
       qc.invalidateQueries({ queryKey: ["all-ptps"] });
+      qc.invalidateQueries({ queryKey: ["collections-worklist"] });
       toast({ title: "Contact logged" });
+      onLogged?.(collectionCase);
       onOpenChange(false);
     },
     onError: (err) => setSubmitError(err.message || String(err)),
