@@ -220,6 +220,9 @@ export const ROLE_NAV_ACCESS = {
     "/payer-aliases",
     "/settings/billing-flags",
     "/settings/income-pathways",
+    // Read-only for this seat — see canWriteCollectionsCadence (exec / app
+    // manager write; accounting_manager reads).
+    "/settings/collections-cadence",
     "/invoice-automation",
     "/transactions",
     "/bank-activity",
@@ -728,6 +731,57 @@ const AUDIT_LOG_PATHS = new Set([
  */
 export function canReadAuditLog(functionalRole) {
   return canAccessSecurity(functionalRole) || functionalRole === "compliance_manager";
+}
+
+// Collections Cadence (Billing > Collections Cadence) — the five `collections_cadence`
+// rows that decide when the CRM chases money.
+//
+// WHY A DENY-GUARD AND NOT JUST A ROLE_NAV_ACCESS ENTRY
+// The table's RLS grants SELECT to the three finance-facing roles OR
+// has_finance_access(), and UPDATE to executive_director / app_manager ONLY.
+// office_manager and compliance_manager carry BLANKET nav access in canAccess,
+// so without a guard ahead of those short-circuits they would reach a page the
+// database then returns zero rows for. Mirror the server, don't out-grant it.
+export const COLLECTIONS_CADENCE_PATH = "/settings/collections-cadence";
+const COLLECTIONS_CADENCE_PATHS = new Set([COLLECTIONS_CADENCE_PATH]);
+
+/**
+ * Whether this seat may READ the collections cadence.
+ *
+ * Mirrors `collections_cadence_read`: the three named functional roles, plus
+ * the standing half of has_finance_access() that is visible on the client
+ * (`user_profile.role = 'admin'`). The department and temporary-grant halves of
+ * has_finance_access() are NOT reproduced here — the client does not carry
+ * finance_access_grant — so a temporary grant holder is gated by their own
+ * role's allow-list, exactly as they are for every other finance page.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @param {string|null|undefined} platformRole  "admin" | "user"
+ */
+export function canReadCollectionsCadence(functionalRole, platformRole) {
+  return (
+    functionalRole === "executive_director" ||
+    functionalRole === "app_manager" ||
+    functionalRole === "accounting_manager" ||
+    platformRole === "admin"
+  );
+}
+
+/**
+ * Whether this seat may EDIT the collections cadence.
+ *
+ * Mirrors `collections_cadence_write` exactly: executive_director and
+ * app_manager, and nobody else. Accounting Manager reads these values but does
+ * not set them — changing the ladder changes when every payer in the system is
+ * chased. Platform 'admin' alone does NOT grant it: the RLS predicate is
+ * `_has_functional_role`, so the client must key off the functional role too.
+ *
+ * Everyone with read access and without this sees the values and no edit
+ * controls (there is no add or delete control for ANYONE — INSERT and DELETE
+ * are revoked on the table).
+ */
+export function canWriteCollectionsCadence(functionalRole) {
+  return functionalRole === "executive_director" || functionalRole === "app_manager";
 }
 
 /**
@@ -1386,6 +1440,14 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // before the blanket-grant checks below, because office_manager gets blanket
   // access there but is NOT in the audit-read tier.
   if (AUDIT_LOG_PATHS.has(path) && !canReadAuditLog(functionalRole)) return false;
+  // Block the collections cadence for everyone outside its read tier. Like the
+  // audit-log guard above, this MUST run before the blanket-grant checks:
+  // office_manager and compliance_manager return true there on functional role
+  // alone, and RLS would hand them an empty table.
+  if (
+    COLLECTIONS_CADENCE_PATHS.has(path) &&
+    !canReadCollectionsCadence(functionalRole, platformRole)
+  ) return false;
   // office_manager has access to system settings (same as executive_director)
   // Block bank-import paths for everyone except the explicitly-allowed finance roles.
   if (BANK_IMPORT_PATHS.has(path) && !canAccessBankImport(functionalRole)) return false;

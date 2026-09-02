@@ -91,6 +91,7 @@ export const SEARCHABLE_PAGES = [
   { label: "Expense Categories", path: "/expense-categories", section: "Setup", keywords: ["categories", "expense categories"] },
   { label: "Billing Flags", path: "/settings/billing-flags", section: "Setup", keywords: ["billing flags", "flags", "chips", "payment method", "who pays"] },
   { label: "Income Pathways", path: "/settings/income-pathways", section: "Setup", keywords: ["income pathways", "income establishment", "ceps", "ssi", "rep payee"] },
+  { label: "Collections Cadence", path: "/settings/collections-cadence", section: "Billing", keywords: ["collections cadence", "cadence", "dunning schedule", "pre-due", "post-due", "reminder ladder", "chase schedule", "auto-send"] },
   { label: "Vendor Rules", path: "/vendor-rules", section: "Setup", keywords: ["vendors", "rules"] },
   { label: "Vendors", path: "/vendors", section: "Setup", keywords: ["vendor", "payee", "1099", "contractor"] },
   { label: "Bulk Vendor Setup", path: "/bulk-vendor-setup", section: "Setup", keywords: ["bulk vendor", "vendor setup", "1099"] },

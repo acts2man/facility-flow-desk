@@ -22,7 +22,7 @@ import {
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
   GraduationCap, History, PauseCircle, LifeBuoy, Wallet, BadgeDollarSign,
-  Landmark, Tag,
+  Landmark, Tag, CalendarClock,
 } from "lucide-react";
 import {
   canAccess, canAccessSecurity, hasFullNavAccess, hasExplicitRouteAccess,
@@ -126,6 +126,9 @@ export const ALL_NAV_ITEMS = [
   { group: "Billing", label: "Manual Delivery Queue",  path: "/manual-delivery-queue",   icon: FileText, deliveryBadge: "manual_delivery_required" },
   { group: "Billing", label: "Invoice Automation",     path: "/invoice-automation",      icon: Zap },
   { group: "Billing", label: "Collections",            path: "/finance-collections",     icon: AlertTriangle },
+  // The control panel behind the Collections worklist: when each track gets
+  // chased. Route-gated to the cadence read tier (see canReadCollectionsCadence).
+  { group: "Billing", label: "Collections Cadence",    path: "/settings/collections-cadence", icon: CalendarClock },
   { group: "Billing", label: "Billing Profiles",       path: "/billing-profiles",        icon: Users },
   { group: "Billing", label: "Billing Contacts",       path: "/billing-contacts",        icon: Users },
   { group: "Billing", label: "Rates & Fees",           path: "/rates-and-fees",          icon: TrendingUp },
