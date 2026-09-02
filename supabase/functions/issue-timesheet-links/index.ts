@@ -596,13 +596,22 @@ Deno.serve(async (req) => {
       // so a shift already carrying sixteen revoked rows answered "no link here"
       // sixteen times in a row. One query now feeds all three guards; see
       // decideIssue in ../_shared/timesheetLinkGuards.ts for what each decides.
+      // valid_until is selected because guard 1 reads it on the human path — a
+      // lapsed 'issued' row must stop blocking a targeted resend. Nothing sets
+      // status to 'expired' (zero such rows exist), so this column is the ONLY
+      // record of whether a link still works. The bulk catch-up prune above
+      // deliberately does NOT select it: that path serves the automatic sweep,
+      // where isLiveLink semantics are unchanged.
       const { data: priorLinks, error: priorErr } = await supabase.from("timesheet_link")
-        .select("id, status, sent_at").eq("schedule_assignment_id", s.id);
+        .select("id, status, sent_at, valid_until").eq("schedule_assignment_id", s.id);
       // A failed lookup must never be read as "no links exist" — that is the
       // exact misreading that produced the run-away. Skip and say so.
       if (priorErr) { skip("link_lookup_failed", { detail: priorErr.message }); continue; }
 
-      const decision = decideIssue(priorLinks, { automatic: isAutomatic });
+      // nowIso is threaded in rather than read inside decideIssue so the guard
+      // stays pure and testable. It is the SAME nowIso stamped at the top of the
+      // run and written to valid_from, so every decision in one run reads one clock.
+      const decision = decideIssue(priorLinks, { automatic: isAutomatic, nowIso });
       if (!decision.ok) {
         if (decision.reason === "link_ceiling_reached") ceilingHits++;
         skip(decision.reason, decision.extra);
