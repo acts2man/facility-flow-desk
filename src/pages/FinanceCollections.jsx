@@ -1,35 +1,37 @@
 import React, { useState, useMemo } from "react";
 import { useSearchParams } from "react-router-dom";
-import { base44 } from "@/api/base44Client";
-import { useQuery } from "@tanstack/react-query";
-import { format } from "date-fns";
 import { Card, CardContent } from "@/components/ui/card";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Button } from "@/components/ui/button";
 import PageHeader from "@/components/PageHeader";
-import { ClipboardList, DollarSign, AlertTriangle, Clock } from "lucide-react";
+import { ClipboardList, DollarSign, AlertTriangle, Clock, ArrowLeft } from "lucide-react";
 import CollectionCaseList from "@/components/collections/CollectionCaseList";
 import CollectionCaseDetail from "@/components/collections/CollectionCaseDetail";
 import CollectorPerformance from "@/pages/CollectorPerformance";
 import MastercareRemittanceImport from "@/components/collections/MastercareRemittanceImport";
 import MastercareRemittanceReview from "@/components/collections/MastercareRemittanceReview";
+import TodayWorklist from "@/components/collections/TodayWorklist";
 import { splitCasesByDueness } from "@/lib/collectionsAging";
+import { useCollectionsWorklist } from "@/hooks/useCollectionsWorklist";
 
 /**
  * Collections Workspace
  *
- * Operator-facing daily worklist for the accounting manager. Replaces the
- * previous redirect-to-FinanceReports stub. The four collections REPORTS in
- * Financial Reports (Collections Activity, Follow-Up Required, Promise to Pay,
- * Broken Promises) are untouched.
+ * The default view is "Today in collections" — a daily worklist driven by each
+ * payer's `collections_cadence` track, NOT a data grid. It shows only what is
+ * actually workable today, in three sections (overdue reminders, due soon,
+ * MasterCare rolled up by LLC), and says "You're done for the day" rather than
+ * rendering an empty table.
  *
- * Layout: KPI row across the top, two-pane workspace below (case list on
- * the left, selected case detail on the right). All non-closed cases load
- * into the left rail; default sort surfaces follow-ups due / overdue first,
- * then broken PTPs, then never-contacted, then most-aged.
+ * The previous full case grid is NOT deleted — it is the "View all cases" view
+ * (?view=all), still the two-pane list + detail workspace, and it remains the
+ * place to go for a case that is not on today's list, for filtering by aging or
+ * priority, and for anything the worklist deliberately holds back.
+ *
+ * The four collections REPORTS in Financial Reports (Collections Activity,
+ * Follow-Up Required, Promise to Pay, Broken Promises) are untouched.
  */
 export default function FinanceCollections() {
-  const today = format(new Date(), "yyyy-MM-dd");
-
   // Tab state synced to the ?tab= query param so search can deep-link straight
   // to the merged Collector Performance view (/finance-collections?tab=performance),
   // to the weekly MasterCare remittance import (/finance-collections?tab=remittance),
@@ -42,64 +44,39 @@ export default function FinanceCollections() {
     const next = new URLSearchParams(searchParams);
     if (val === "worklist") next.delete("tab");
     else next.set("tab", val);
+    next.delete("view");
     setSearchParams(next, { replace: true });
   };
 
-  // ── Core data ────────────────────────────────────────────────────────────
-  const { data: allCases = [], isLoading: casesLoading } = useQuery({
-    queryKey: ["collection-cases", "all"],
-    queryFn: () => base44.entities.CollectionCase.filter({}, "-last_activity_at", 500),
-    staleTime: 30_000,
-    // Layered live-refresh: window-focus is already globally enabled in
-    // src/lib/query-client.js. This adds a 60s background poll that runs
-    // only while the tab is focused — combined with staleTime gating, most
-    // polls become silent no-ops, so the API load is minimal. The poll is
-    // the safety net; mutation invalidation from the payment dialogs is
-    // the primary refresh trigger.
-    refetchInterval: 60_000,
-    refetchIntervalInBackground: false,
-  });
+  // ?view=all switches the worklist tab to the legacy full case grid. Kept in
+  // the URL so it survives a refresh and can be linked to.
+  const legacyView = searchParams.get("view") === "all";
+  const setLegacyView = (on) => {
+    const next = new URLSearchParams(searchParams);
+    if (on) next.set("view", "all");
+    else next.delete("view");
+    setSearchParams(next, { replace: true });
+  };
 
-  const openCases = useMemo(() => allCases.filter(c => c.status !== "closed"), [allCases]);
+  const {
+    today,
+    isLoading,
+    error,
+    openCases,
+    allPTPs,
+    ptpsByCase,
+    residentMap,
+    facilityMap,
+    llcByCode,
+    aliasById,
+    cadenceConfigured,
+    mastercareCadence,
+    isMastercareDay,
+    sections,
+    progress,
+  } = useCollectionsWorklist();
 
-  // Resolve resident names for the rail + detail header
-  const residentIds = useMemo(
-    () => Array.from(new Set(openCases.map(c => c.resident_id).filter(Boolean))),
-    [openCases]
-  );
-  const { data: residentList = [] } = useQuery({
-    queryKey: ["collections-residents", residentIds.length],
-    queryFn: async () => {
-      if (residentIds.length === 0) return [];
-      return base44.entities.Resident.filter({ id: { $in: residentIds } });
-    },
-    enabled: residentIds.length > 0,
-    staleTime: 5 * 60 * 1000,
-  });
-  const residentMap = useMemo(
-    () => Object.fromEntries(residentList.map(r => [r.id, r])),
-    [residentList]
-  );
-
-  // PTPs across all open cases — used for "broken PTP" sort/filter and KPI
-  const { data: allPTPs = [] } = useQuery({
-    queryKey: ["all-ptps"],
-    queryFn: () => base44.entities.PromiseToPay.list("-promise_date", 1000),
-    staleTime: 30_000,
-    refetchInterval: 60_000,
-    refetchIntervalInBackground: false,
-  });
-  const ptpsByCase = useMemo(() => {
-    const map = {};
-    for (const p of allPTPs) {
-      if (!p.collection_case_id) continue;
-      if (!map[p.collection_case_id]) map[p.collection_case_id] = [];
-      map[p.collection_case_id].push(p);
-    }
-    return map;
-  }, [allPTPs]);
-
-  // ── Selection state ──────────────────────────────────────────────────────
+  // ── Selection state (legacy grid only) ───────────────────────────────────
   const [selectedCaseId, setSelectedCaseId] = useState(null);
   const selectedCase = useMemo(
     () => openCases.find(c => c.id === selectedCaseId) || null,
@@ -157,8 +134,15 @@ export default function FinanceCollections() {
         <div className="flex-1 min-h-0 overflow-auto px-4 pb-6">
           <MastercareRemittanceReview />
         </div>
-      ) : (
+      ) : legacyView ? (
       <>
+      {/* ── Legacy full case grid ─────────────────────────────────────────── */}
+      <div className="px-4 pb-2 shrink-0">
+        <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => setLegacyView(false)}>
+          <ArrowLeft className="w-3.5 h-3.5 mr-1.5" />Back to today's worklist
+        </Button>
+      </div>
+
       {/* KPI Row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 px-4 mb-4 shrink-0">
         <Card>
@@ -217,7 +201,7 @@ export default function FinanceCollections() {
       <div className="flex-1 min-h-0 flex border-t mx-4 rounded-md overflow-hidden border">
         {/* Left rail */}
         <div className="w-80 border-r bg-background shrink-0 flex flex-col">
-          {casesLoading ? (
+          {isLoading ? (
             <div className="flex justify-center py-8">
               <div className="w-5 h-5 border-2 border-primary border-t-transparent rounded-full animate-spin" />
             </div>
@@ -248,6 +232,39 @@ export default function FinanceCollections() {
         </div>
       </div>
       </>
+      ) : (
+      /* ── Today in collections (default) ──────────────────────────────────── */
+      <div className="flex-1 min-h-0 overflow-auto px-4 pb-6">
+        <div className="flex justify-end pb-2">
+          <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => setLegacyView(true)}>
+            View all cases
+          </Button>
+        </div>
+
+        {error ? (
+          <div className="rounded-md border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+            Could not load the worklist: {error.message}
+          </div>
+        ) : isLoading ? (
+          <div className="flex justify-center py-16">
+            <div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+          </div>
+        ) : (
+          <TodayWorklist
+            today={today}
+            sections={sections}
+            progress={progress}
+            residentMap={residentMap}
+            facilityMap={facilityMap}
+            llcByCode={llcByCode}
+            aliasById={aliasById}
+            cadenceConfigured={cadenceConfigured}
+            isMastercareDay={isMastercareDay}
+            mastercareCadence={mastercareCadence}
+            onViewAllCases={() => setLegacyView(true)}
+          />
+        )}
+      </div>
       )}
     </div>
   );

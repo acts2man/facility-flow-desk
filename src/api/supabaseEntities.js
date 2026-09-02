@@ -176,6 +176,15 @@ const KNOWN_TABLES = new Set([
   "vendor_rule",
   "collection_case",
   "collection_effort",
+  // Per-track collections cadence (one row per collections_track: private_pay,
+  // program_fast, program_slow, mastercare, excluded). CollectionsCadence
+  // snake_cases cleanly to collections_cadence, so no ENTITY_ALIASES pin is
+  // needed. READ-ONLY from the app — the worklist reads the ladders; edits go
+  // through the settings screen, and RLS restricts SELECT to finance roles, so
+  // a non-finance reader gets [] rather than an error (the worklist detects the
+  // empty set and says the cadence is unconfigured instead of inventing one).
+  // int[] columns (pre_due_days / post_due_days) round-trip as JS arrays.
+  "collections_cadence",
   "staff",
   "staff_role_assignment",
   "timecard",

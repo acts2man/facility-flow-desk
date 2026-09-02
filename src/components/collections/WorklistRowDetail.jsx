@@ -1,0 +1,236 @@
+import React, { useMemo } from "react";
+import { Link } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { base44 } from "@/api/base44Client";
+import { format, parseISO } from "date-fns";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Mail, Phone, User, ExternalLink, FileText, CalendarClock, DollarSign } from "lucide-react";
+import { useCollectionCaseInvoices } from "@/hooks/useCollectionCaseInvoices";
+
+/**
+ * WorklistRowDetail — everything needed to work a case, inline under its row.
+ *
+ * The point of the worklist is that nobody has to leave it. Expanding a row
+ * shows who to call, what they owe, what happened last time, and when we said
+ * we would come back — the four things an operator otherwise opened three
+ * screens to assemble.
+ *
+ * Loads only when the row is actually open (`enabled` on every query), so 150
+ * collapsed rows cost nothing. The invoice list comes from
+ * `get_collection_case_invoices` — the RPC, not the worklist's bulk pass — so
+ * what the operator reads is the same authority the case-detail pane uses.
+ */
+function fmtDate(v) {
+  if (!v) return null;
+  try { return format(parseISO(String(v).slice(0, 10)), "MMM d, yyyy"); } catch { return String(v); }
+}
+
+const METHOD_LABELS = {
+  phone: "Phone", text: "Text", email: "Email",
+  in_person: "In person", mail: "Mail", other: "Other", system: "System",
+};
+
+export default function WorklistRowDetail({ item, residentName, onAction }) {
+  const caseId = item.id;
+  const residentId = item.collectionCase.resident_id;
+
+  const { data: invoices = [], isLoading: invoicesLoading } = useCollectionCaseInvoices(
+    caseId,
+    "in_collections"
+  );
+
+  // Most recent effort — the "what happened last time" line. One row.
+  const { data: efforts = [] } = useQuery({
+    queryKey: ["case-efforts", caseId, "latest"],
+    queryFn: () =>
+      base44.entities.CollectionEffort.filter({ collection_case_id: caseId }, "-contact_date", 1),
+    enabled: !!caseId,
+    staleTime: 30_000,
+  });
+  const lastEffort = efforts[0] || null;
+
+  // Billing contacts for the resident, via their billing profiles. The profile
+  // carries denormalized contact fields AND may point at a billing_contact row;
+  // prefer the linked row when there is one, fall back to the profile's copy.
+  const { data: profiles = [] } = useQuery({
+    queryKey: ["billing-profiles", "by-resident", residentId],
+    queryFn: () => base44.entities.BillingProfile.filter({ resident_id: residentId }),
+    enabled: !!residentId,
+    staleTime: 60_000,
+  });
+  const { data: billingContacts = [] } = useQuery({
+    queryKey: ["billing-contacts", "active"],
+    queryFn: () => base44.entities.BillingContact.filter({ status: "active" }, "-updated_date", 500),
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const contacts = useMemo(() => {
+    const byId = Object.fromEntries(billingContacts.map((c) => [c.id, c]));
+    const seen = new Set();
+    const out = [];
+    for (const p of profiles) {
+      if (p.is_soft_deleted) continue;
+      const linked = p.billing_contact_id ? byId[p.billing_contact_id] : null;
+      const name = (linked?.name || p.billing_contact_name || "").trim();
+      const email = (linked?.email || p.billing_contact_email || p.payer_email || "").trim();
+      const phone = (linked?.phone || p.billing_contact_phone || "").trim();
+      if (!name && !email && !phone) continue;
+      const key = `${name}|${email}|${phone}`.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ key, name, email, phone, payer: p.payer_name || null });
+    }
+    return out;
+  }, [profiles, billingContacts]);
+
+  // The oldest past-due period is what a collections call is about. A row in
+  // "Due soon" has nothing past due yet, so it names the period that is about
+  // to come due instead — saying nothing there would read as "no invoices".
+  const periodLine = useMemo(() => {
+    const span = (a, b) => (a && b ? `${fmtDate(a)} – ${fmtDate(b)}` : null);
+    const overdueSpan = span(item.oldestPeriodStart, item.oldestPeriodEnd);
+    if (overdueSpan) return { label: "Oldest past due", value: overdueSpan };
+    if (item.oldestCollectionsDue) {
+      return { label: "Oldest past due", value: `due ${fmtDate(item.oldestCollectionsDue)}` };
+    }
+    const upcomingSpan = span(item.nextPeriodStart, item.nextPeriodEnd);
+    if (upcomingSpan) return { label: "Coming due", value: upcomingSpan };
+    if (item.nextUpcomingDue) return { label: "Coming due", value: fmtDate(item.nextUpcomingDue) };
+    return null;
+  }, [
+    item.oldestPeriodStart, item.oldestPeriodEnd, item.oldestCollectionsDue,
+    item.nextPeriodStart, item.nextPeriodEnd, item.nextUpcomingDue,
+  ]);
+
+  const invoiceCount = invoicesLoading ? item.openInvoiceCount : invoices.length;
+
+  return (
+    <div className="border-t bg-muted/20 px-4 py-3 space-y-3">
+      <div className="grid gap-3 md:grid-cols-3">
+        {/* Who to talk to */}
+        <div className="space-y-1.5">
+          <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+            Billing contact
+          </p>
+          {contacts.length === 0 ? (
+            <p className="text-xs text-amber-700">
+              No billing contact on file — nobody to call. Add one on the resident's billing tab.
+            </p>
+          ) : (
+            contacts.slice(0, 3).map((c) => (
+              <div key={c.key} className="text-xs space-y-0.5">
+                <p className="font-medium text-foreground flex items-center gap-1.5">
+                  <User className="w-3 h-3 text-muted-foreground" />
+                  {c.name || "(unnamed contact)"}
+                  {c.payer && <span className="text-muted-foreground font-normal">· {c.payer}</span>}
+                </p>
+                {c.email && (
+                  <p className="flex items-center gap-1.5 text-muted-foreground">
+                    <Mail className="w-3 h-3" />
+                    <a href={`mailto:${c.email}`} className="hover:underline">{c.email}</a>
+                  </p>
+                )}
+                {c.phone && (
+                  <p className="flex items-center gap-1.5 text-muted-foreground">
+                    <Phone className="w-3 h-3" />
+                    <a href={`tel:${c.phone}`} className="hover:underline">{c.phone}</a>
+                  </p>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* What they owe */}
+        <div className="space-y-1.5">
+          <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+            Open invoices
+          </p>
+          <p className="text-sm font-medium flex items-center gap-1.5">
+            <FileText className="w-3.5 h-3.5 text-muted-foreground" />
+            {invoiceCount} invoice{invoiceCount === 1 ? "" : "s"}
+            {invoicesLoading && <span className="text-xs text-muted-foreground">loading…</span>}
+          </p>
+          {periodLine && (
+            <p className="text-xs text-muted-foreground">
+              {periodLine.label}: {periodLine.value}
+            </p>
+          )}
+          <p className="text-xs text-muted-foreground">
+            ${(item.balanceDue || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })} on the case
+          </p>
+          <Link
+            to={`/residents/${residentId}?tab=billing`}
+            className="text-xs text-primary hover:underline inline-flex items-center gap-1"
+          >
+            Open resident billing <ExternalLink className="w-3 h-3" />
+          </Link>
+        </div>
+
+        {/* What happened, and what's next */}
+        <div className="space-y-1.5">
+          <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+            Last contact
+          </p>
+          {!item.lastAttemptDate ? (
+            <p className="text-xs font-medium text-red-600">Never contacted</p>
+          ) : (
+            <div className="text-xs space-y-0.5">
+              <p className="font-medium text-foreground">
+                {fmtDate(item.lastAttemptDate)}
+                {item.lastAttemptMethod ? ` · ${METHOD_LABELS[item.lastAttemptMethod] || item.lastAttemptMethod}` : ""}
+              </p>
+              {lastEffort?.notes ? (
+                <p className="text-muted-foreground line-clamp-3">"{lastEffort.notes}"</p>
+              ) : (
+                <p className="text-muted-foreground italic">No note recorded</p>
+              )}
+              {lastEffort?.contact_name && (
+                <p className="text-muted-foreground">Spoke with {lastEffort.contact_name}</p>
+              )}
+            </div>
+          )}
+          <p className="text-xs text-muted-foreground flex items-center gap-1.5 pt-1">
+            <CalendarClock className="w-3 h-3" />
+            Next follow-up:{" "}
+            <span className="font-medium text-foreground">
+              {item.collectionCase.next_follow_up_date
+                ? fmtDate(item.collectionCase.next_follow_up_date)
+                : "not set"}
+            </span>
+          </p>
+          {item.activePTP && (
+            <Badge variant="outline" className="text-[10px] bg-blue-50 text-blue-700 border-blue-200 gap-1">
+              <DollarSign className="w-3 h-3" />
+              Promised ${(Number(item.activePTP.amount) || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}
+              {item.activePTP.promise_date ? ` by ${fmtDate(item.activePTP.promise_date)}` : ""}
+            </Badge>
+          )}
+          {item.brokenPTP && (
+            <Badge className="text-[10px] border-0 bg-red-100 text-red-700">Broken promise on file</Badge>
+          )}
+        </div>
+      </div>
+
+      {/* Row actions — everything workable without leaving the list. */}
+      <div className="flex flex-wrap gap-2 pt-1">
+        <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onAction("log_call", item)}>
+          <Phone className="w-3 h-3 mr-1.5" />Log call
+        </Button>
+        <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onAction("send_reminder", item)}>
+          <Mail className="w-3 h-3 mr-1.5" />Send reminder
+        </Button>
+        <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onAction("ptp", item)}>
+          <DollarSign className="w-3 h-3 mr-1.5" />Promise to pay
+        </Button>
+        <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onAction("follow_up", item)}>
+          <CalendarClock className="w-3 h-3 mr-1.5" />Set follow-up
+        </Button>
+        <span className="text-[11px] text-muted-foreground self-center ml-auto">
+          {residentName}
+        </span>
+      </div>
+    </div>
+  );
+}
