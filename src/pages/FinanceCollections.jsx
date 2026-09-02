@@ -17,11 +17,12 @@ import { useCollectionsWorklist } from "@/hooks/useCollectionsWorklist";
 /**
  * Collections Workspace
  *
- * The default view is "Today in collections" — a daily worklist driven by each
- * payer's `collections_cadence` track, NOT a data grid. It shows only what is
- * actually workable today, in three sections (overdue reminders, due soon,
- * MasterCare rolled up by LLC), and says "You're done for the day" rather than
- * rendering an empty table.
+ * The default view is "Today in collections" — the daily worklist the DATABASE
+ * built. `build_collections_worklist()` runs the per-track ladders in Postgres
+ * and writes today's work to `collections_worklist_item`; the screen reads those
+ * rows and renders them in the sweep's own sections (overdue, due soon,
+ * MasterCare rolled up by LLC, remittance). Nothing is scored on the client, and
+ * there is no fallback: an empty sweep means "You're done for the day."
  *
  * The previous full case grid is NOT deleted — it is the "View all cases" view
  * (?view=all), still the two-pane list + detail workspace, and it remains the
@@ -68,12 +69,17 @@ export default function FinanceCollections() {
     residentMap,
     facilityMap,
     llcByCode,
-    aliasById,
     cadenceConfigured,
-    mastercareCadence,
     isMastercareDay,
     sections,
     progress,
+    completedItems,
+    deferredItems,
+    hasRowsToday,
+    markDone,
+    markOpen,
+    markDoneForCases,
+    completionError,
   } = useCollectionsWorklist();
 
   // ── Selection state (legacy grid only) ───────────────────────────────────
@@ -254,13 +260,17 @@ export default function FinanceCollections() {
             today={today}
             sections={sections}
             progress={progress}
-            residentMap={residentMap}
+            completedItems={completedItems}
+            deferredItems={deferredItems}
+            hasRowsToday={hasRowsToday}
             facilityMap={facilityMap}
             llcByCode={llcByCode}
-            aliasById={aliasById}
             cadenceConfigured={cadenceConfigured}
             isMastercareDay={isMastercareDay}
-            mastercareCadence={mastercareCadence}
+            markDone={markDone}
+            markOpen={markOpen}
+            markDoneForCases={markDoneForCases}
+            completionError={completionError}
             onViewAllCases={() => setLegacyView(true)}
           />
         )}

@@ -49,28 +49,23 @@ function fmtDate(v) {
  * Group MasterCare items by the chosen scope.
  * @returns {Array<{ key, label, sublabel, items, balance, lastTouch, daysSinceTouch }>}
  */
-export function groupMastercare(items, scope, { llcByCode, facilityMap, residentMap, today }) {
+export function groupMastercare(items, scope, { llcByCode, facilityMap, today }) {
   const keyOf = (item) => {
-    const c = item.collectionCase;
-    if (scope === "llc") return c.llc_id || "__none__";
-    if (scope === "home") return c.facility_id || "__none__";
-    if (scope === "resident") return c.resident_id || item.id;
+    if (scope === "llc") return item.llcId || "__none__";
+    if (scope === "home") return item.facilityId || "__none__";
+    if (scope === "resident") return item.residentId || item.id;
     return "__all__";
   };
 
   const labelOf = (item) => {
-    const c = item.collectionCase;
     if (scope === "llc") {
       // Never a bare code: name, or "Name (LLC-00XX)".
-      return c.llc_id ? llcDisplayLabel(c.llc_id, llcByCode) : "No LLC on the case";
+      return item.llcId ? llcDisplayLabel(item.llcId, llcByCode) : "No LLC on the case";
     }
     if (scope === "home") {
-      return c.facility_id ? facilityDisplayLabel(facilityMap[c.facility_id]) : "No home on the case";
+      return item.facilityId ? facilityDisplayLabel(facilityMap[item.facilityId]) : "No home on the case";
     }
-    if (scope === "resident") {
-      const r = residentMap[c.resident_id];
-      return r ? `${r.first_name || ""} ${r.last_name || ""}`.trim() || "Unknown resident" : "Unknown resident";
-    }
+    if (scope === "resident") return item.residentName || "Unknown resident";
     return "All MasterCare";
   };
 
@@ -82,7 +77,7 @@ export function groupMastercare(items, scope, { llcByCode, facilityMap, resident
     }
     const g = groups.get(key);
     g.items.push(item);
-    g.balance += Number(item.balanceDue) || 0;
+    g.balance += Number(item.amount) || 0;
     if (item.lastAttemptDate && (!g.lastTouch || item.lastAttemptDate > g.lastTouch)) {
       g.lastTouch = item.lastAttemptDate;
     }
@@ -119,8 +114,6 @@ export default function MastercareRollup({
   onScopeChange,
   llcByCode,
   facilityMap,
-  residentMap,
-  aliasById,
   today,
   selectedIds,
   onToggleSelect,
@@ -128,12 +121,13 @@ export default function MastercareRollup({
   expandedIds,
   onToggleExpand,
   onAction,
+  onToggleDone,
 }) {
   const [openGroups, setOpenGroups] = useState(() => new Set());
 
   const groups = useMemo(
-    () => groupMastercare(items, scope, { llcByCode, facilityMap, residentMap, today }),
-    [items, scope, llcByCode, facilityMap, residentMap, today]
+    () => groupMastercare(items, scope, { llcByCode, facilityMap, today }),
+    [items, scope, llcByCode, facilityMap, today]
   );
 
   const toggleGroup = (key) =>
@@ -211,27 +205,19 @@ export default function MastercareRollup({
 
               {isOpen && (
                 <div className="border-t bg-muted/10">
-                  {g.items.map((item) => {
-                    const r = residentMap[item.collectionCase.resident_id];
-                    const residentName = r
-                      ? `${r.first_name || ""} ${r.last_name || ""}`.trim() || "Unknown resident"
-                      : "Unknown resident";
-                    const alias = aliasById[item.collectionCase.payer_alias_id];
-                    return (
-                      <WorklistRow
-                        key={item.id}
-                        item={item}
-                        residentName={residentName}
-                        payerName={item.collectionCase.payer_name || alias?.canonical || null}
-                        selected={selectedIds.has(item.id)}
-                        expanded={expandedIds.has(item.id)}
-                        onToggleSelect={onToggleSelect}
-                        onToggleExpand={onToggleExpand}
-                        onAction={onAction}
-                        today={today}
-                      />
-                    );
-                  })}
+                  {g.items.map((item) => (
+                    <WorklistRow
+                      key={item.id}
+                      item={item}
+                      selected={selectedIds.has(item.id)}
+                      expanded={expandedIds.has(item.id)}
+                      onToggleSelect={onToggleSelect}
+                      onToggleExpand={onToggleExpand}
+                      onAction={onAction}
+                      onToggleDone={onToggleDone}
+                      today={today}
+                    />
+                  ))}
                 </div>
               )}
             </div>

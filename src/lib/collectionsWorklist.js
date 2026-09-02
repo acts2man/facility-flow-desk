@@ -1,0 +1,282 @@
+/**
+ * collectionsWorklist — shaping `collections_worklist_item` rows for the screen.
+ *
+ * THE DATABASE DECIDES WHAT IS ON THE LIST. NOTHING HERE DOES.
+ * `build_collections_worklist()` runs the ladders in Postgres and writes one row
+ * per unit of work into `collections_worklist_item` for a given `work_date`.
+ * Every function in this module is a pure transform of those rows: attach the
+ * case / invoice / resident each row points at, group by `section`, sort, count.
+ * There is no scoring, no re-derivation of due dates, and no fallback. If the
+ * sweep produced no rows for today, the day's work is empty — the screen says so
+ * rather than inventing a list (that divergence is exactly what this replaced:
+ * the old client-side rule showed 111 items against the sweep's 54).
+ *
+ * TWO KINDS OF ROW
+ *   Case rows      — `collection_case_id` and/or `invoice_id` set. One resident,
+ *                    worked individually. `pre_due_manual` rows carry an invoice
+ *                    and MAY carry no case (the sweep left-joins), so a row with
+ *                    an invoice but no case is still a resident row.
+ *   Batch rows     — BOTH ids null. Not a resident: one action covering many
+ *                    invoices ("send the emailed pre-due reminders") or a queue
+ *                    to go clear ("unmatched remittance lines").
+ *
+ * SECTIONS ARE THE DATABASE'S, IN ITS ORDER
+ * overdue → due_soon → mastercare → remittance. The section column says which;
+ * this module never re-buckets a row.
+ */
+
+import { trackLabel, agesByDueDate, diffDaysISO } from "@/lib/collectionsCadence";
+
+// ── Sections ────────────────────────────────────────────────────────────────
+
+export const SECTION_ORDER = ["overdue", "due_soon", "mastercare", "remittance"];
+
+export const SECTION_META = {
+  overdue: {
+    title: "Overdue",
+    description: "past a cadence milestone",
+    tone: "danger",
+  },
+  due_soon: {
+    title: "Due soon",
+    description: "invoices coming due inside the pre-due ladder",
+    tone: "warning",
+  },
+  mastercare: {
+    title: "MasterCare",
+    description: "worked as a weekly batch",
+    tone: "default",
+  },
+  remittance: {
+    title: "Remittance",
+    description: "lines the import could not match",
+    tone: "default",
+  },
+};
+
+// ── Reasons ─────────────────────────────────────────────────────────────────
+
+export const REASON_PRE_DUE_MANUAL = "pre_due_manual";
+export const REASON_PRE_DUE_EMAIL_BATCH = "pre_due_email_batch";
+export const REASON_PRE_DUE_EMAIL_AUTO = "pre_due_email_auto";
+export const REASON_POST_DUE = "post_due";
+export const REASON_REPEAT = "repeat";
+export const REASON_REMITTANCE_UNMATCHED = "remittance_unmatched";
+
+/** Short label for the kind of work, where `reason_detail` needs framing. */
+export const REASON_LABELS = {
+  [REASON_PRE_DUE_MANUAL]: "Hand-delivered",
+  [REASON_PRE_DUE_EMAIL_BATCH]: "Emailed reminders",
+  [REASON_PRE_DUE_EMAIL_AUTO]: "Emailed reminders",
+  [REASON_POST_DUE]: "Milestone",
+  [REASON_REPEAT]: "Follow-up",
+  [REASON_REMITTANCE_UNMATCHED]: "Remittance",
+};
+
+/**
+ * A row that is an ACTION, not a resident: both ids null.
+ *
+ * This is the whole test, deliberately. A `pre_due_manual` row whose left join
+ * found no open case has `collection_case_id` null but an `invoice_id` — it is
+ * still one resident's invoice and must render as a resident row.
+ */
+export function isBatchRow(row) {
+  return !row?.collection_case_id && !row?.invoice_id;
+}
+
+// ── Item building ───────────────────────────────────────────────────────────
+
+const nameOfResident = (r) =>
+  r ? `${r.first_name || ""} ${r.last_name || ""}`.trim() || "Unknown resident" : "Unknown resident";
+
+/**
+ * One worklist row + everything already loaded for it. Pure — nothing fetched.
+ *
+ * `id` is the WORKLIST ROW id, not the case id: it is what a completion writes
+ * back to, and it is the selection key. The case id lives on `caseId`.
+ */
+export function buildWorklistItem(row, ctx = {}) {
+  const {
+    caseById = {},
+    invoiceById = {},
+    residentById = {},
+    aliasById = {},
+    cadenceByTrack = {},
+    ptpsByCase = {},
+    today,
+  } = ctx;
+
+  const batch = isBatchRow(row);
+  const caseId = row.collection_case_id || null;
+  const invoiceId = row.invoice_id || null;
+  const collectionCase = caseId ? caseById[caseId] || null : null;
+  const invoice = invoiceId ? invoiceById[invoiceId] || null : null;
+
+  const residentId = collectionCase?.resident_id || invoice?.resident_id || null;
+  const resident = residentId ? residentById[residentId] || null : null;
+
+  const cadence = cadenceByTrack[row.track] || null;
+  const ptps = caseId ? ptpsByCase[caseId] || [] : [];
+
+  const lastAttemptDate = collectionCase?.last_attempt_date
+    ? String(collectionCase.last_attempt_date).slice(0, 10)
+    : null;
+
+  const aliasId = collectionCase?.payer_alias_id || invoice?.payer_alias_id || null;
+
+  return {
+    // Identity
+    id: row.id,
+    rowId: row.id,
+    workDate: row.work_date ? String(row.work_date).slice(0, 10) : null,
+    caseId,
+    invoiceId,
+    residentId,
+
+    // Completion
+    status: row.status || "open",
+    isDone: row.status === "done",
+    isDeferred: row.status === "deferred",
+    completedAt: row.completed_at || null,
+    completedBy: row.completed_by || null,
+
+    // What the database said, verbatim
+    section: row.section,
+    track: row.track,
+    trackLabel: trackLabel(row.track, cadenceByTrack),
+    reason: row.reason,
+    reasonLabel: REASON_LABELS[row.reason] || null,
+    // The row's own words for why it is here — "14 days past due",
+    // "Never contacted", "Hand-delivered - due in 3 days".
+    reasonDetail: row.reason_detail || null,
+    daysOffset: Number.isFinite(Number(row.days_offset)) ? Number(row.days_offset) : null,
+    amount: Number(row.amount) || 0,
+
+    // Shape
+    isBatch: batch,
+
+    // Resolved records
+    collectionCase,
+    invoice,
+    resident,
+    residentName: batch ? null : nameOfResident(resident),
+    payerName:
+      collectionCase?.payer_name ||
+      (aliasId ? aliasById[aliasId]?.canonical : null) ||
+      null,
+    llcId: collectionCase?.llc_id || null,
+    facilityId: collectionCase?.facility_id || null,
+
+    // Cadence presentation
+    cadence,
+    // MasterCare ages by remittance cycle, not by an 0-30/31-60 bucket. Read
+    // this flag before rendering an aging badge; never test the track name.
+    agesByDueDate: agesByDueDate(cadence),
+
+    // Case colour, where there is a case
+    balanceDue: Number(row.amount) || Number(collectionCase?.balance_due) || 0,
+    agingBucket: collectionCase?.aging_bucket || null,
+    priority: collectionCase?.priority || null,
+    lastAttemptDate,
+    lastAttemptMethod: collectionCase?.last_attempt_method || null,
+    daysSinceLastContact:
+      lastAttemptDate && today ? diffDaysISO(today, lastAttemptDate) : null,
+    nextFollowUpDate: collectionCase?.next_follow_up_date
+      ? String(collectionCase.next_follow_up_date).slice(0, 10)
+      : null,
+    activePTP: ptps.find((p) => p.status === "pending") || null,
+    brokenPTP: ptps.some((p) => p.status === "broken"),
+  };
+}
+
+export function buildWorklistItems(rows = [], ctx = {}) {
+  return rows.map((row) => buildWorklistItem(row, ctx));
+}
+
+// ── Ordering ────────────────────────────────────────────────────────────────
+
+/**
+ * Order inside a section.
+ *
+ *   1. Batch rows first — one click clears many invoices, so it is the cheapest
+ *      work on the section and should not be buried under thirty resident rows.
+ *   2. Never contacted before ever contacted. A case nobody has ever chased is
+ *      the actual failure mode.
+ *   3. Furthest past its milestone first (`days_offset` descending). Pre-due
+ *      offsets are NEGATIVE (-1 = due tomorrow), so descending also puts the
+ *      nearest due date first inside "Due soon".
+ *   4. Money, then name — stable and readable.
+ */
+export function compareWorklistItems(a, b) {
+  if (a.isBatch !== b.isBatch) return a.isBatch ? -1 : 1;
+  if (!a.isBatch && !!a.lastAttemptDate !== !!b.lastAttemptDate) {
+    return a.lastAttemptDate ? 1 : -1;
+  }
+  const da = a.daysOffset;
+  const db = b.daysOffset;
+  if (da !== db) {
+    if (da === null) return 1;
+    if (db === null) return -1;
+    return db - da;
+  }
+  if ((b.amount || 0) !== (a.amount || 0)) return (b.amount || 0) - (a.amount || 0);
+  return String(a.residentName || "").localeCompare(String(b.residentName || ""));
+}
+
+/**
+ * Split OPEN items into the four rendered sections, in the database's order.
+ * A row carrying an unrecognised section is kept in an `other` bucket rather
+ * than dropped — silently losing a unit of work is worse than an odd heading.
+ */
+export function groupBySection(items = []) {
+  const out = { overdue: [], due_soon: [], mastercare: [], remittance: [], other: [] };
+  for (const item of items) {
+    if (item.status !== "open") continue;
+    (out[item.section] || out.other).push(item);
+  }
+  for (const key of Object.keys(out)) out[key].sort(compareWorklistItems);
+  return out;
+}
+
+// ── Progress ────────────────────────────────────────────────────────────────
+
+/**
+ * Day progress, straight off the rows.
+ *
+ * The denominator is every row the sweep wrote for today MINUS the deferred
+ * ones — a deferred row was deliberately taken off today's list, and leaving it
+ * in the denominator would make 100% unreachable, which is the exact failure the
+ * old client-side worklist had.
+ */
+export function worklistProgress(items = []) {
+  const counted = items.filter((i) => i.status !== "deferred");
+  const doneCount = counted.filter((i) => i.status === "done").length;
+  const total = counted.length;
+  const remaining = total - doneCount;
+  return {
+    total,
+    doneCount,
+    remaining,
+    deferredCount: items.length - counted.length,
+    pct: total > 0 ? Math.round((doneCount / total) * 100) : 100,
+    // No rows at all is also "all clear" — the sweep found nothing to work.
+    allClear: remaining === 0,
+  };
+}
+
+/** Sum of `amount` over the items given (open work, or a whole section). */
+export function sumAmount(items = []) {
+  return Math.round(items.reduce((s, i) => s + (Number(i.amount) || 0), 0) * 100) / 100;
+}
+
+/**
+ * The worklist row ids covered by a set of collection case ids. Logging a
+ * contact or applying a bulk update closes out the rows those cases put on the
+ * list; this is how the caller finds them.
+ */
+export function rowIdsForCases(items = [], caseIds = []) {
+  const wanted = new Set((caseIds || []).filter(Boolean));
+  return items
+    .filter((i) => i.caseId && wanted.has(i.caseId) && i.status === "open")
+    .map((i) => i.rowId);
+}

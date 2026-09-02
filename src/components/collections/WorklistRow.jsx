@@ -1,22 +1,34 @@
 import React from "react";
 import { format, parseISO } from "date-fns";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { ChevronDown, ChevronRight, CalendarClock } from "lucide-react";
+import { ChevronDown, ChevronRight, Check, Undo2 } from "lucide-react";
 import { agingBucketBadgeClass, agingBucketLabel } from "@/lib/collectionsAging";
 import WorklistRowDetail from "./WorklistRowDetail";
 
 /**
- * WorklistRow — one case in "Today in collections".
+ * WorklistRow — one `collections_worklist_item` row for one resident.
+ *
+ * The row says what the DATABASE said. `reason_detail` is printed verbatim —
+ * "14 days past due", "Never contacted", "Hand-delivered - due in 3 days" —
+ * because the sweep already worked out why this row is on today's list and
+ * paraphrasing it on the client is how the two rules drifted apart last time.
  *
  * The collapsed row answers "should I pick this up, and how urgent is it";
  * expanding answers "what do I say". Nothing here navigates away.
  *
+ * TWO CONTROLS, TWO MEANINGS
+ *   Left checkbox  — SELECTION, for the bulk update. Only rows carrying a
+ *                    collection case can be selected: the bulk dialog writes a
+ *                    collection_effort, which needs a case.
+ *   Right "Done"   — COMPLETION. Writes status='done' on this worklist row and
+ *                    is what the progress bar counts. Reversible, because a
+ *                    mis-click that could not be undone would strand the row.
+ *
  * AGING BADGES ARE CONDITIONAL. `item.agesByDueDate` comes from the track's
  * `collections_cadence.age_by_due_date` — false for MasterCare, where a
- * 0-30/31-60/61-90 bucket is a category error (MasterCare is a weekly batch, not
- * an aging ladder). Those rows show days-since-last-follow-up instead. Read the
- * flag, never the track name.
+ * 0-30/31-60/61-90 bucket is a category error. Read the flag, never the track.
  */
 function fmtDate(v) {
   if (!v) return null;
@@ -30,62 +42,50 @@ const PRIORITY_BADGE = {
   critical: "bg-red-100 text-red-700 font-bold",
 };
 
-/** The 7/3/1 pre-due ladder, with the rung we have reached lit up. */
-function PreDueLadder({ preDue }) {
-  if (!preDue?.rungs?.length) return null;
-  return (
-    <span className="inline-flex items-center gap-1">
-      {preDue.rungs.map((r) => {
-        const reached = preDue.active && preDue.daysUntilDue !== null && preDue.daysUntilDue <= r;
-        const isCurrent = preDue.rung === r;
-        return (
-          <span
-            key={r}
-            title={`${r} days before due`}
-            className={`inline-flex h-4 min-w-[1.1rem] items-center justify-center rounded px-1 text-[10px] font-medium border ${
-              isCurrent
-                ? "bg-amber-100 text-amber-900 border-amber-300"
-                : reached
-                  ? "bg-amber-50 text-amber-700 border-amber-200"
-                  : "bg-muted text-muted-foreground border-transparent"
-            }`}
-          >
-            {r}
-          </span>
-        );
-      })}
-    </span>
-  );
+/** Past-due rows read red; pre-due (negative offset) rows read amber. */
+function reasonBadgeClass(item) {
+  if (item.section === "due_soon") return "bg-amber-50 text-amber-800 border-amber-200";
+  if (item.section === "overdue") return "bg-red-50 text-red-700 border-red-200";
+  return "bg-slate-50 text-slate-700 border-slate-200";
 }
 
 export default function WorklistRow({
   item,
-  residentName,
-  payerName,
   selected,
   expanded,
   onToggleSelect,
   onToggleExpand,
   onAction,
+  onToggleDone,
   today,
 }) {
-  const c = item.collectionCase;
-  const overdueByCadence = item.cadenceDue;
+  const done = item.isDone;
+  const selectable = !!item.caseId;
 
   return (
-    <div className={`border-b last:border-b-0 ${selected ? "bg-primary/5" : ""}`}>
+    <div
+      className={`border-b last:border-b-0 ${selected ? "bg-primary/5" : ""} ${
+        done ? "opacity-60" : ""
+      }`}
+    >
       <div className="flex items-start gap-3 px-3 py-2.5">
         <div className="pt-0.5 shrink-0">
           <Checkbox
             checked={selected}
-            aria-label={`Select ${residentName}`}
+            disabled={!selectable}
+            aria-label={`Select ${item.residentName}`}
+            title={
+              selectable
+                ? undefined
+                : "No open collection case behind this row — nothing for a bulk update to write to."
+            }
             // Selection is owned by the parent (one Set for the whole list), so
             // the click event — not onCheckedChange — is the handler: it is the
             // only one carrying shiftKey, which is what makes range-select work.
             // Suppressing the default on a shift-mousedown stops the browser
             // painting a text selection across the rows being ranged over.
             onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }}
-            onClick={(e) => onToggleSelect(item.id, e)}
+            onClick={(e) => { if (selectable) onToggleSelect(item.id, e); }}
             onCheckedChange={() => {}}
           />
         </div>
@@ -103,48 +103,37 @@ export default function WorklistRow({
               ) : (
                 <ChevronRight className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
               )}
-              <span className="text-sm font-medium truncate">{residentName}</span>
-              {payerName && (
-                <span className="text-xs text-muted-foreground truncate hidden sm:inline">· {payerName}</span>
+              <span className={`text-sm font-medium truncate ${done ? "line-through" : ""}`}>
+                {item.residentName}
+              </span>
+              {item.payerName && (
+                <span className="text-xs text-muted-foreground truncate hidden sm:inline">
+                  · {item.payerName}
+                </span>
               )}
             </span>
             <span className="text-sm font-semibold shrink-0">
-              ${(item.balanceDue || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}
+              ${(item.amount || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}
             </span>
           </div>
 
           <div className="flex items-center gap-1.5 flex-wrap mt-1">
-            {/* Why this row is here today. */}
-            {overdueByCadence ? (
-              <Badge
-                variant="outline"
-                className={`text-[10px] gap-1 ${
-                  item.cadenceSource === "manual"
-                    ? "bg-blue-50 text-blue-700 border-blue-200"
-                    : "bg-red-50 text-red-700 border-red-200"
-                }`}
-              >
-                <CalendarClock className="w-3 h-3" />
-                {item.cadenceSource === "manual" ? "Follow-up due" : "Cadence due"} {fmtDate(item.cadenceDate)}
+            {/* Why this row is here today — the sweep's own words. */}
+            {item.reasonDetail && (
+              <Badge variant="outline" className={`text-[10px] ${reasonBadgeClass(item)}`}>
+                {item.reasonDetail}
               </Badge>
-            ) : item.preDue?.active ? (
-              <Badge variant="outline" className="text-[10px] bg-amber-50 text-amber-800 border-amber-200">
-                Due in {item.preDue.daysUntilDue}d
-              </Badge>
-            ) : item.cadenceDate ? (
-              <Badge variant="outline" className="text-[10px] bg-slate-50 text-slate-600 border-slate-200">
-                Next {fmtDate(item.cadenceDate)}
-              </Badge>
-            ) : null}
+            )}
 
-            {/* Only where the pre-due ladder is actually the reason the row is
-                here. Greyed-out 7/3/1 pips on a 90-day-overdue case are noise. */}
-            {item.preDue?.active && <PreDueLadder preDue={item.preDue} />}
+            {/* Which ladder it came off, by its cadence label. */}
+            <Badge variant="outline" className="text-[10px] bg-slate-50 text-slate-600 border-slate-200">
+              {item.trackLabel}
+            </Badge>
 
             {/* Aging only where the track is actually aged by due date. */}
-            {item.agesByDueDate && c.aging_bucket && (
-              <Badge variant="outline" className={`text-[10px] ${agingBucketBadgeClass(c.aging_bucket)}`}>
-                {agingBucketLabel(c.aging_bucket)}
+            {item.agesByDueDate && item.agingBucket && (
+              <Badge variant="outline" className={`text-[10px] ${agingBucketBadgeClass(item.agingBucket)}`}>
+                {agingBucketLabel(item.agingBucket)}
               </Badge>
             )}
             {!item.agesByDueDate && (
@@ -155,39 +144,57 @@ export default function WorklistRow({
               </span>
             )}
 
-            {c.priority && c.priority !== "medium" && (
-              <Badge className={`text-[10px] border-0 ${PRIORITY_BADGE[c.priority] || "bg-gray-100"}`}>
-                {c.priority}
+            {item.priority && item.priority !== "medium" && (
+              <Badge className={`text-[10px] border-0 ${PRIORITY_BADGE[item.priority] || "bg-gray-100"}`}>
+                {item.priority}
               </Badge>
             )}
             {item.brokenPTP && (
               <Badge className="text-[10px] border-0 bg-red-100 text-red-700">Broken PTP</Badge>
             )}
-            {item.trackFallback && (
+            {!item.caseId && (
               <Badge variant="outline" className="text-[10px] bg-slate-100 text-slate-600 border-slate-200">
-                Track not set
+                No open case
               </Badge>
             )}
           </div>
 
           <div className="flex items-center justify-between text-[11px] text-muted-foreground mt-0.5">
-            <span className={item.lastAttemptDate ? "" : "text-red-600 font-medium"}>
-              {item.lastAttemptDate
-                ? item.lastAttemptDate === today
-                  ? "Contacted today"
-                  : `Last contact ${fmtDate(item.lastAttemptDate)}`
-                : "Never contacted"}
+            <span className={item.lastAttemptDate || !item.caseId ? "" : "text-red-600 font-medium"}>
+              {!item.caseId
+                ? item.invoice?.number
+                  ? `Invoice ${item.invoice.number}`
+                  : "Invoice only"
+                : item.lastAttemptDate
+                  ? item.lastAttemptDate === today
+                    ? "Contacted today"
+                    : `Last contact ${fmtDate(item.lastAttemptDate)}`
+                  : "Never contacted"}
             </span>
-            <span>
-              {item.openInvoiceCount} open invoice{item.openInvoiceCount === 1 ? "" : "s"}
-            </span>
+            {done && item.completedAt && <span>Done {fmtDate(item.completedAt)}</span>}
           </div>
         </button>
+
+        {/* Completion — what the progress bar counts. */}
+        <div className="pt-0.5 shrink-0">
+          <Button
+            size="sm"
+            variant={done ? "ghost" : "outline"}
+            className="h-7 text-xs"
+            onClick={() => onToggleDone?.(item)}
+            aria-pressed={done}
+            title={done ? "Reopen this item" : "Mark this item done for today"}
+          >
+            {done ? (
+              <><Undo2 className="w-3 h-3 mr-1.5" />Reopen</>
+            ) : (
+              <><Check className="w-3 h-3 mr-1.5" />Done</>
+            )}
+          </Button>
+        </div>
       </div>
 
-      {expanded && (
-        <WorklistRowDetail item={item} residentName={residentName} onAction={onAction} />
-      )}
+      {expanded && <WorklistRowDetail item={item} onAction={onAction} />}
     </div>
   );
 }
