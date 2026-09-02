@@ -412,6 +412,9 @@ const PAYROLL_PATHS = new Set([
   "/payroll-dashboard",
   "/contractor-disbursement-export",
   "/payout-preview",
+  // Payout Runs records the actual contractor payments (method, date,
+  // reference) and settles timecards against them. Same pay-rate tier.
+  "/payout-runs",
   "/contractors",
   // Year-end payout summary: per-person totals across the disbursement ledger
   // and the cash allocations. Same pay-rate tier as the rest of this group.
