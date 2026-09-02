@@ -2,13 +2,21 @@ import { describe, it, expect } from "vitest";
 import {
   TASK_TYPE_APPROVAL,
   APPROVAL_CATEGORIES,
+  APPROVAL_CATEGORY_GROUPS,
+  APPROVAL_RECURRENCES,
+  AMOUNT_OPTIONAL_CATEGORIES,
+  DEFAULT_RECURRENCE,
   approvalCategoryLabel,
+  recurrenceSuffix,
+  recurrenceLabel,
+  approvalAmountRequired,
   isApprovalRequest,
   parseApprovalAmount,
   formatApprovalAmount,
   approvalFormValid,
   approvalAgeDays,
   execApprovers,
+  approvalRecipients,
   canCloseFromAssigneeSeat,
 } from "@/lib/taskApprovals";
 import { canActOnApproval } from "@/lib/permissions";
@@ -18,10 +26,10 @@ import { canActOnApproval } from "@/lib/permissions";
 // The impure half (claimApprovalDecision) is a conditional UPDATE against
 // Supabase and is covered by the manual race test in the PR checklist, not here.
 
-describe("APPROVAL_CATEGORIES — the six allowed categories", () => {
+describe("APPROVAL_CATEGORIES — the nineteen allowed categories", () => {
   it("matches the task_approval_category_check constraint exactly", () => {
-    // If this list changes, the migration's CHECK must change with it or a save
-    // fails at the database.
+    // If this list changes, the CHECK on public.task must change with it or a
+    // save fails at the database. Order is display order.
     expect(APPROVAL_CATEGORIES.map((c) => c.value)).toEqual([
       "payment_plan",
       "write_off",
@@ -29,7 +37,40 @@ describe("APPROVAL_CATEGORIES — the six allowed categories", () => {
       "refund",
       "ap_disbursement",
       "rate_exception",
+      "subscription",
+      "software",
+      "equipment",
+      "supplies",
+      "vendor_contract",
+      "repair",
+      "marketing",
+      "travel",
+      "hiring",
+      "contractor_rate",
+      "bonus",
+      "policy_exception",
+      "other",
     ]);
+  });
+
+  it("is exactly the flattening of the grouped list the form renders", () => {
+    // The form reads the GROUPS and the constraint check reads the FLAT list.
+    // If those two ever diverge, an option the user can pick stops being an
+    // option the database accepts.
+    expect(APPROVAL_CATEGORIES).toEqual(
+      APPROVAL_CATEGORY_GROUPS.flatMap((g) => g.items),
+    );
+    expect(APPROVAL_CATEGORY_GROUPS.map((g) => g.group)).toEqual([
+      "Finance",
+      "Purchasing",
+      "People",
+      "Other",
+    ]);
+  });
+
+  it("has no duplicate values across groups", () => {
+    const values = APPROVAL_CATEGORIES.map((c) => c.value);
+    expect(new Set(values).size).toBe(values.length);
   });
 
   it("gives every category a friendly label", () => {
@@ -37,11 +78,74 @@ describe("APPROVAL_CATEGORIES — the six allowed categories", () => {
     expect(approvalCategoryLabel("write_off")).toBe("Write-off");
     expect(approvalCategoryLabel("ap_disbursement")).toBe("AP disbursement");
     expect(approvalCategoryLabel("rate_exception")).toBe("Rate exception");
+    expect(approvalCategoryLabel("subscription")).toBe("Subscription / membership");
+    expect(approvalCategoryLabel("contractor_rate")).toBe("Contractor pay rate change");
+    expect(approvalCategoryLabel("policy_exception")).toBe("Policy exception");
   });
 
   it("falls back to an em dash when there is no category", () => {
     expect(approvalCategoryLabel(null)).toBe("—");
     expect(approvalCategoryLabel("")).toBe("—");
+  });
+});
+
+describe("recurrence — how often the approved cost repeats", () => {
+  it("offers exactly the four values the column allows", () => {
+    expect(APPROVAL_RECURRENCES.map((r) => r.value)).toEqual([
+      "one_time",
+      "monthly",
+      "quarterly",
+      "annual",
+    ]);
+    expect(DEFAULT_RECURRENCE).toBe("one_time");
+  });
+
+  it("suffixes a repeating cost with its period", () => {
+    expect(recurrenceSuffix("monthly")).toBe(" / month");
+    expect(recurrenceSuffix("quarterly")).toBe(" / quarter");
+    expect(recurrenceSuffix("annual")).toBe(" / year");
+  });
+
+  it("returns '' for one-time, null and anything unrecognised", () => {
+    // Callers append this unconditionally, so the common case MUST be empty
+    // rather than something like " / once".
+    expect(recurrenceSuffix("one_time")).toBe("");
+    expect(recurrenceSuffix(null)).toBe("");
+    expect(recurrenceSuffix(undefined)).toBe("");
+    expect(recurrenceSuffix("")).toBe("");
+    expect(recurrenceSuffix("weekly")).toBe("");
+  });
+
+  it("labels a null recurrence as One-time — legacy rows predate the column", () => {
+    expect(recurrenceLabel(null)).toBe("One-time");
+    expect(recurrenceLabel(undefined)).toBe("One-time");
+    expect(recurrenceLabel("weekly")).toBe("One-time");
+    expect(recurrenceLabel("one_time")).toBe("One-time");
+    expect(recurrenceLabel("monthly")).toBe("Monthly");
+    expect(recurrenceLabel("annual")).toBe("Annual");
+  });
+});
+
+describe("approvalAmountRequired — two categories often have no dollar figure", () => {
+  it("is FALSE only for policy_exception and other", () => {
+    expect(AMOUNT_OPTIONAL_CATEGORIES).toEqual(["policy_exception", "other"]);
+    expect(approvalAmountRequired("policy_exception")).toBe(false);
+    expect(approvalAmountRequired("other")).toBe(false);
+  });
+
+  it("is TRUE for every spend category", () => {
+    for (const c of APPROVAL_CATEGORIES) {
+      const expected = !AMOUNT_OPTIONAL_CATEGORIES.includes(c.value);
+      expect(approvalAmountRequired(c.value)).toBe(expected);
+    }
+    expect(approvalAmountRequired("refund")).toBe(true);
+    expect(approvalAmountRequired("subscription")).toBe(true);
+  });
+
+  it("is TRUE for an empty category — the field starts out marked required", () => {
+    expect(approvalAmountRequired("")).toBe(true);
+    expect(approvalAmountRequired(null)).toBe(true);
+    expect(approvalAmountRequired(undefined)).toBe(true);
   });
 });
 
@@ -75,6 +179,27 @@ describe("parseApprovalAmount", () => {
   });
 });
 
+describe("formatApprovalAmount with a recurrence", () => {
+  it("appends the period to a repeating amount", () => {
+    expect(formatApprovalAmount(98, "annual")).toBe("$98.00 / year");
+    expect(formatApprovalAmount(1250.5, "monthly")).toBe("$1,250.50 / month");
+    expect(formatApprovalAmount(300, "quarterly")).toBe("$300.00 / quarter");
+  });
+
+  it("leaves a one-time amount exactly as the single-argument form renders it", () => {
+    expect(formatApprovalAmount(98, "one_time")).toBe(formatApprovalAmount(98));
+    expect(formatApprovalAmount(98, null)).toBe("$98.00");
+    expect(formatApprovalAmount(98, undefined)).toBe("$98.00");
+  });
+
+  it("does NOT suffix the em dash — '— / year' says nothing about a request with no figure", () => {
+    expect(formatApprovalAmount(null, "annual")).toBe("—");
+    expect(formatApprovalAmount("", "monthly")).toBe("—");
+    expect(formatApprovalAmount(undefined, "monthly")).toBe("—");
+    expect(formatApprovalAmount("abc", "annual")).toBe("—");
+  });
+});
+
 describe("formatApprovalAmount", () => {
   it("renders USD", () => {
     expect(formatApprovalAmount(1250)).toBe("$1,250.00");
@@ -84,6 +209,50 @@ describe("formatApprovalAmount", () => {
   it("falls back to an em dash when there is no amount", () => {
     expect(formatApprovalAmount(null)).toBe("—");
     expect(formatApprovalAmount("nope")).toBe("—");
+  });
+});
+
+describe("approvalFormValid — amount-optional categories", () => {
+  it("passes with a blank amount on policy_exception / other", () => {
+    expect(approvalFormValid({ approval_category: "policy_exception", approval_amount: "" })).toBe(true);
+    expect(approvalFormValid({ approval_category: "other", approval_amount: "" })).toBe(true);
+    expect(approvalFormValid({ approval_category: "other", approval_amount: null })).toBe(true);
+    expect(approvalFormValid({ approval_category: "other", approval_amount: "   " })).toBe(true);
+    expect(approvalFormValid({ approval_category: "other" })).toBe(true);
+  });
+
+  it("still accepts a usable amount on those categories", () => {
+    expect(approvalFormValid({ approval_category: "other", approval_amount: "40" })).toBe(true);
+  });
+
+  it("REJECTS a typed-but-unparseable amount even where the amount is optional", () => {
+    // A half-finished "12x" is a mistake to surface, not something to silently
+    // drop and save as null.
+    expect(approvalFormValid({ approval_category: "other", approval_amount: "12x" })).toBe(false);
+    expect(approvalFormValid({ approval_category: "policy_exception", approval_amount: "0" })).toBe(false);
+    expect(approvalFormValid({ approval_category: "other", approval_amount: "-5" })).toBe(false);
+  });
+
+  it("still REQUIRES an amount on every spend category", () => {
+    expect(approvalFormValid({ approval_category: "subscription", approval_amount: "" })).toBe(false);
+    expect(approvalFormValid({ approval_category: "travel", approval_amount: "" })).toBe(false);
+    expect(approvalFormValid({ approval_category: "travel", approval_amount: "800" })).toBe(true);
+  });
+
+  it("REQUIRES a category no matter what — a blank one is never amount-optional", () => {
+    expect(approvalFormValid({ approval_category: "", approval_amount: "" })).toBe(false);
+    expect(approvalFormValid({ approval_category: "", approval_amount: "500" })).toBe(false);
+  });
+
+  it("never requires a recurrence or a named approver", () => {
+    expect(
+      approvalFormValid({
+        approval_category: "software",
+        approval_amount: "120",
+        approval_recurrence: "",
+        requested_approver_id: "",
+      }),
+    ).toBe(true);
   });
 });
 
@@ -169,6 +338,93 @@ describe("execApprovers — resolved from functional roles, never hardcoded", ()
   it("survives an empty / missing user list", () => {
     expect(execApprovers([], roleFor)).toEqual([]);
     expect(execApprovers(null, roleFor)).toEqual([]);
+  });
+});
+
+describe("approvalRecipients — who is ALERTED when a request is raised", () => {
+  // Two execs (ed, am), plus non-execs. `users` is the live ACTIVE list, so a
+  // deactivated person is simply absent from it.
+  const users = [
+    { id: "u_ed", email: "ed@example.com" },
+    { id: "u_am", email: "am@example.com" },
+    { id: "u_acct", email: "acct@example.com" },
+  ];
+  const roles = {
+    u_ed: "executive_director",
+    u_am: "app_manager",
+    u_acct: "accounting_manager",
+  };
+  const roleFor = (u) => roles[u.id];
+  const ids = (r) => r.map((u) => u.id);
+
+  it("fans out to the whole exec tier when no approver is named", () => {
+    expect(
+      ids(approvalRecipients({
+        users, roleFor, requestedApproverId: null, requesterId: "u_acct",
+      })),
+    ).toEqual(["u_ed", "u_am"]);
+  });
+
+  it("alerts ONLY the named approver", () => {
+    expect(
+      ids(approvalRecipients({
+        users, roleFor, requestedApproverId: "u_am", requesterId: "u_acct",
+      })),
+    ).toEqual(["u_am"]);
+  });
+
+  it("FALLS BACK to the whole tier when the named approver is no longer exec tier", () => {
+    // Their role changed since the request named them. Alerting nobody would
+    // strand the request; the tier still gets it.
+    expect(
+      ids(approvalRecipients({
+        users, roleFor, requestedApproverId: "u_acct", requesterId: "u_ed",
+      })),
+    ).toEqual(["u_am"]);
+  });
+
+  it("FALLS BACK to the whole tier when the named approver has been deactivated", () => {
+    // A deactivated user is absent from the active list entirely.
+    expect(
+      ids(approvalRecipients({
+        users, roleFor, requestedApproverId: "u_gone", requesterId: "u_acct",
+      })),
+    ).toEqual(["u_ed", "u_am"]);
+  });
+
+  it("always filters the requester out — nobody is alerted about their own request", () => {
+    expect(
+      ids(approvalRecipients({
+        users, roleFor, requestedApproverId: null, requesterId: "u_ed",
+      })),
+    ).toEqual(["u_am"]);
+  });
+
+  it("returns nobody when an exec names THEMSELVES — the caller says so", () => {
+    // Not a fallback case: they ARE still exec tier, so the target stands and
+    // the requester filter then empties it. The page surfaces the zero-recipient
+    // state rather than emailing someone their own request.
+    expect(
+      ids(approvalRecipients({
+        users, roleFor, requestedApproverId: "u_ed", requesterId: "u_ed",
+      })),
+    ).toEqual([]);
+  });
+
+  it("returns nobody when no active user holds an exec role at all", () => {
+    expect(
+      approvalRecipients({
+        users: [{ id: "u_acct", email: "acct@example.com" }],
+        roleFor,
+        requestedApproverId: null,
+        requesterId: "u_x",
+      }),
+    ).toEqual([]);
+  });
+
+  it("survives an empty / missing user list", () => {
+    expect(approvalRecipients({ users: [], roleFor, requestedApproverId: null, requesterId: null })).toEqual([]);
+    expect(approvalRecipients({ users: null, roleFor, requestedApproverId: "u_ed", requesterId: null })).toEqual([]);
   });
 });
 
