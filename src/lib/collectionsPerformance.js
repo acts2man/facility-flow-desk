@@ -14,6 +14,14 @@
  * $792,917 genuinely outstanding. Re-deriving any of it here would put the same
  * disagreement back; the database is the authority.
  *
+ * PAST DUE vs NOT YET DUE
+ * `outstanding_balance` counts PAST-DUE cases only. It used to include the 24
+ * cases whose aging_bucket is 'current' — open balances whose invoices simply
+ * have not come due — which inflated it by $138,539 (21%) and made it useless
+ * for tracking whether collections was improving. Those cases are still real
+ * money and are reported alongside it as `not_yet_due_balance` /
+ * `not_yet_due_cases`, never folded back into one number.
+ *
  * WHAT SURVIVES HERE
  * Presentation only, over the jsonb the RPC returns: default the shape so a
  * partial payload cannot crash a chart, coerce numerics that arrive as strings,
@@ -29,11 +37,16 @@
  * person "Unattributed", which is real data and must be rendered, not dropped.
  */
 
+import { PAST_DUE_BUCKETS, isCurrentBucket, agingBucketLabel } from "@/lib/collectionsAging";
+
 /** The person bucket the RPC uses for efforts logged with no `performed_by`. */
 export const UNATTRIBUTED = "Unattributed";
 
 /** Tooltip shown against the Unattributed row. */
 export const UNATTRIBUTED_NOTE = "Logged before contact attribution was enforced";
+
+/** Bucket name for an aging row the RPC returns with no `bucket` value. */
+export const UNBUCKETED = "unbucketed";
 
 /** Empty payload — the shape every consumer can render without guarding. */
 export const EMPTY_PERFORMANCE = {
@@ -41,12 +54,15 @@ export const EMPTY_PERFORMANCE = {
   active_cases: 0,
   closed_cases: 0,
   outstanding_balance: 0,
+  not_yet_due_balance: 0,
+  not_yet_due_cases: 0,
   total_efforts: 0,
   cases_touched: 0,
   weekly_recovery: [],
   outcomes: [],
   leaderboard: [],
   past_cadence: [],
+  aging: [],
 };
 
 /** Number coercion that tolerates the strings Postgres numerics arrive as. */
@@ -72,6 +88,8 @@ export function normalizePerformance(raw) {
     active_cases: num(p.active_cases),
     closed_cases: num(p.closed_cases),
     outstanding_balance: num(p.outstanding_balance),
+    not_yet_due_balance: num(p.not_yet_due_balance),
+    not_yet_due_cases: num(p.not_yet_due_cases),
     total_efforts: num(p.total_efforts),
     cases_touched: num(p.cases_touched),
     weekly_recovery: arr(p.weekly_recovery).map((w) => ({
@@ -94,6 +112,11 @@ export function normalizePerformance(raw) {
       track: String(t?.track || "Unlabelled track"),
       cases: num(t?.cases),
       balance: num(t?.balance),
+    })),
+    aging: arr(p.aging).map((a) => ({
+      bucket: String(a?.bucket || UNBUCKETED),
+      cases: num(a?.cases),
+      balance: num(a?.balance),
     })),
   };
 }
@@ -180,6 +203,72 @@ export function outcomeSlices(perf) {
       value: num(o.count),
       color: OUTCOME_COLORS[o.outcome] || OUTCOME_COLORS.other,
     }));
+}
+
+// ── Aging ───────────────────────────────────────────────────────────────────
+// `outstanding_balance` is PAST DUE ONLY — the RPC excludes cases whose
+// aging_bucket is 'current'. Those are reported separately as
+// `not_yet_due_balance` / `not_yet_due_cases`, and the `aging` array carries the
+// per-bucket split. Never add the two together into one "outstanding" figure:
+// that is the 21% overstatement ($792,917 against a real $654,378) this split
+// exists to remove, and the same rule `splitCasesByDueness` enforces on the
+// worklist side.
+
+/**
+ * Bucket render order, youngest debt first: 0-30 → 120+.
+ *
+ * Derived from PAST_DUE_BUCKETS (which is worst-first, for sorting) so the two
+ * cannot drift apart. 'current' is deliberately absent — it is appended last by
+ * `agingRows` and rendered apart from the past-due buckets.
+ */
+export const AGING_DISPLAY_ORDER = [...PAST_DUE_BUCKETS].reverse();
+
+/**
+ * The `aging` array as ordered, labelled rows.
+ *
+ * Ordering is by AGING_DISPLAY_ORDER, then any bucket value the client does not
+ * know, then 'current' last. Buckets the RPC omitted are NOT filled in with
+ * zero rows — an absent bucket means the RPC reported nothing there, and
+ * inventing a $0 row would claim knowledge of a bucket the payload never
+ * mentioned. Rows carry `isCurrent` so the caller can separate the not-yet-due
+ * row visually instead of listing it as another stage of delinquency.
+ *
+ * @returns {Array<{bucket: string, label: string, cases: number, balance: number, isCurrent: boolean}>}
+ */
+export function agingRows(perf) {
+  const rows = arr(perf?.aging).map((a) => {
+    const bucket = String(a?.bucket || UNBUCKETED);
+    return {
+      bucket,
+      // Unknown bucket values render as themselves (agingBucketLabel's neutral
+      // fallback); only the sentinel for a bucket-less row gets a written label.
+      label: bucket === UNBUCKETED ? "Unbucketed" : agingBucketLabel(bucket) || "Unbucketed",
+      cases: num(a?.cases),
+      balance: num(a?.balance),
+      isCurrent: isCurrentBucket(bucket),
+    };
+  });
+
+  const rank = (row) => {
+    if (row.isCurrent) return AGING_DISPLAY_ORDER.length + 1;
+    const i = AGING_DISPLAY_ORDER.indexOf(row.bucket);
+    return i === -1 ? AGING_DISPLAY_ORDER.length : i;
+  };
+
+  return rows
+    .map((row, i) => ({ row, rank: rank(row), i }))
+    .sort((a, b) => a.rank - b.rank || a.i - b.i)
+    .map(({ row }) => row);
+}
+
+/** Cases + balance across the past-due buckets only ('current' excluded). */
+export function agingPastDueTotals(perf) {
+  return agingRows(perf)
+    .filter((r) => !r.isCurrent)
+    .reduce(
+      (acc, r) => ({ cases: acc.cases + r.cases, balance: acc.balance + r.balance }),
+      { cases: 0, balance: 0 }
+    );
 }
 
 /** Totals across the past-cadence tracks, for the tile's headline figures. */

@@ -7,7 +7,7 @@ import {
   Tooltip as UiTooltip, TooltipContent, TooltipProvider, TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { LineChart, Line, PieChart, Pie, Cell, XAxis, YAxis, Tooltip, Legend, ResponsiveContainer } from "recharts";
-import { Trophy, DollarSign, Target, CheckCircle, Clock, AlarmClock, Info } from "lucide-react";
+import { Trophy, DollarSign, Target, CheckCircle, Clock, AlarmClock, Info, CalendarClock } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
 import { useCollectionsPerformance } from "@/hooks/useCollectionsPerformance";
 import {
@@ -16,10 +16,13 @@ import {
   weeklySeries,
   outcomeSlices,
   pastCadenceTotals,
+  agingRows,
+  agingPastDueTotals,
   formatDayLabel,
   UNATTRIBUTED,
   UNATTRIBUTED_NOTE,
 } from "@/lib/collectionsPerformance";
+import { agingBucketBadgeClass } from "@/lib/collectionsAging";
 
 /**
  * Collections > Performance.
@@ -44,6 +47,14 @@ import {
  * nothing to populate from, and scoping only the leaderboard table while every
  * other figure stayed company-wide would have invited exactly the misreading this
  * rewrite exists to remove.
+ *
+ * PAST DUE IS NOT "OUTSTANDING". The fourth tile reads `outstanding_balance`,
+ * which the RPC now scopes to cases with an invoice actually past its due date.
+ * The 24 cases sitting in the 'current' bucket — open balances whose invoices
+ * have not come due — were inflating that tile by $138,539 (21%), which made it
+ * impossible to tell whether collections was gaining ground. They are real money
+ * and are still shown, as a muted companion line under the tile and as the last
+ * row of the aging breakdown, but they are never added back into the headline.
  */
 
 const money = (n) =>
@@ -104,14 +115,26 @@ export default function CollectorPerformance() {
   const weekly = useMemo(() => weeklySeries(performance), [performance]);
   const outcomes = useMemo(() => outcomeSlices(performance), [performance]);
   const cadenceTotals = useMemo(() => pastCadenceTotals(performance), [performance]);
+  const aging = useMemo(() => agingRows(performance), [performance]);
+
+  // 'current' is rendered as its own row, apart from the delinquency ladder —
+  // it is not a further stage of aging, it is money that simply is not due yet.
+  const pastDueAging = aging.filter((r) => !r.isCurrent);
+  const currentAging = aging.find((r) => r.isCurrent) || null;
+  const pastDueTotals = useMemo(() => agingPastDueTotals(performance), [performance]);
 
   const kpis = [
     { label: "Total Recovered", value: money(performance.total_recovered), icon: DollarSign, color: "text-green-600", bg: "bg-green-50",
       note: "Payments received after the case opened" },
     { label: "Active Cases", value: count(performance.active_cases), icon: Target, color: "text-blue-600", bg: "bg-blue-50" },
     { label: "Closed Cases", value: count(performance.closed_cases), icon: CheckCircle, color: "text-gray-600", bg: "bg-gray-100" },
-    { label: "Outstanding Balance", value: money(performance.outstanding_balance), icon: Clock, color: "text-orange-600", bg: "bg-orange-50",
-      note: "Balance across all cases not yet closed" },
+    // PAST DUE ONLY. `outstanding_balance` excludes the 'current' bucket; the
+    // not-yet-due money sits under it as sub-text and is never added in.
+    { label: "Past due", value: money(performance.outstanding_balance), icon: Clock, color: "text-orange-600", bg: "bg-orange-50",
+      note: "Balance on cases with an invoice past its due date",
+      sub: `Not yet due: ${money(performance.not_yet_due_balance)} across ${count(performance.not_yet_due_cases)} ${
+        performance.not_yet_due_cases === 1 ? "case" : "cases"
+      }` },
   ];
 
   return (
@@ -179,6 +202,11 @@ export default function CollectorPerformance() {
                       {isLoading ? "—" : c.value}
                     </p>
                     {c.note && <p className="text-[11px] text-gray-400 mt-1">{c.note}</p>}
+                    {c.sub && !isLoading && (
+                      <p className="text-[11px] text-gray-500 mt-2 pt-2 border-t border-gray-100 break-words">
+                        {c.sub}
+                      </p>
+                    )}
                   </div>
                   <div className={`p-2 rounded-lg shrink-0 ${c.bg}`}>
                     <c.icon className={`w-5 h-5 ${c.color}`} />
@@ -188,6 +216,78 @@ export default function CollectorPerformance() {
             </Card>
           ))}
         </div>
+
+        {/* Aging breakdown — what the "Past due" tile is made of.
+            Past-due buckets run youngest → oldest; 'current' is rendered last
+            and set apart, because it is not a further stage of delinquency. */}
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base flex items-center gap-2">
+              <CalendarClock className="w-4 h-4 text-gray-400" /> Aging Breakdown
+            </CardTitle>
+            <p className="text-xs text-gray-500">
+              Open cases by how far past due they are. Not scoped to the selected period.
+            </p>
+          </CardHeader>
+          <CardContent className="p-0 overflow-x-auto">
+            {aging.length === 0 ? (
+              <p className="text-sm text-gray-400 text-center py-10">
+                {isLoading ? "Loading…" : "No open cases to age"}
+              </p>
+            ) : (
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-gray-200 bg-gray-50">
+                    <th className="text-left py-3 px-4 text-xs font-semibold text-gray-500 uppercase whitespace-nowrap">Bucket</th>
+                    <th className="text-right py-3 px-4 text-xs font-semibold text-gray-500 uppercase whitespace-nowrap">Cases</th>
+                    <th className="text-right py-3 px-4 text-xs font-semibold text-gray-500 uppercase whitespace-nowrap">Balance</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pastDueAging.map((row) => (
+                    <tr key={row.bucket} className="border-b border-gray-50 hover:bg-gray-50">
+                      <td className="py-2.5 px-4">
+                        <span className={`inline-flex items-center rounded border px-2 py-0.5 text-xs font-medium ${agingBucketBadgeClass(row.bucket)}`}>
+                          {row.label}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-4 text-right tabular-nums text-gray-900">{count(row.cases)}</td>
+                      <td className="py-2.5 px-4 text-right tabular-nums font-semibold text-gray-900">{money(row.balance)}</td>
+                    </tr>
+                  ))}
+                  {pastDueAging.length > 0 && (
+                    /* Column totals of the rows above — the past-due buckets only.
+                       This is what the "Past due" tile reads; the 'current' row
+                       below is deliberately outside it. */
+                    <tr className="bg-orange-50/60 border-b border-gray-100">
+                      <td className="py-2.5 px-4 text-xs font-semibold text-orange-800 uppercase tracking-wide">Past due total</td>
+                      <td className="py-2.5 px-4 text-right tabular-nums font-semibold text-orange-900">
+                        {count(pastDueTotals.cases)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right tabular-nums font-bold text-orange-900">
+                        {money(pastDueTotals.balance)}
+                      </td>
+                    </tr>
+                  )}
+                  {currentAging && (
+                    /* Separated by a heavier rule and a neutral tone: this row is
+                       money that has not come due, not the next rung of the ladder. */
+                    <tr className="border-t-2 border-gray-200 bg-slate-50/60">
+                      <td className="py-2.5 px-4">
+                        <span className={`inline-flex items-center rounded border px-2 py-0.5 text-xs font-medium ${agingBucketBadgeClass(currentAging.bucket)}`}>
+                          {currentAging.label}
+                        </span>
+                        <span className="ml-2 text-xs text-gray-500">not yet due</span>
+                      </td>
+                      <td className="py-2.5 px-4 text-right tabular-nums text-gray-600">{count(currentAging.cases)}</td>
+                      <td className="py-2.5 px-4 text-right tabular-nums font-semibold text-gray-600">{money(currentAging.balance)}</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            )}
+          </CardContent>
+        </Card>
 
         {/* Past cadence — the accountability number, given KPI weight */}
         <Card className="border-amber-200 bg-amber-50/40">

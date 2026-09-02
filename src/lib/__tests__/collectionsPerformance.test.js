@@ -8,6 +8,9 @@ import {
   outcomeLabel,
   outcomeSlices,
   pastCadenceTotals,
+  agingRows,
+  agingPastDueTotals,
+  AGING_DISPLAY_ORDER,
   periodRange,
   UNATTRIBUTED,
 } from "@/lib/collectionsPerformance";
@@ -21,7 +24,12 @@ const PAYLOAD = {
   total_recovered: 3483930.48,
   active_cases: 142,
   closed_cases: 190,
-  outstanding_balance: 792916.88,
+  // PAST DUE ONLY — the RPC no longer counts the 'current' bucket here. The old
+  // figure was $792,916.88; the 24 not-yet-due cases worth $138,539.14 that made
+  // up the difference are reported separately below.
+  outstanding_balance: 654377.74,
+  not_yet_due_balance: 138539.14,
+  not_yet_due_cases: 24,
   total_efforts: 192,
   cases_touched: 125,
   weekly_recovery: [
@@ -40,15 +48,37 @@ const PAYLOAD = {
     { track: "MasterCare", cases: 36, balance: 298858.26 },
     { track: "Private Pay", cases: 37, balance: 98138.71 },
   ],
+  // Returned worst-first by the RPC, and NOT in the order the screen renders —
+  // the ordering is the client's job, so the fixture deliberately arrives shuffled.
+  aging: [
+    { bucket: "120+", cases: 41, balance: 402118.55 },
+    { bucket: "current", cases: 24, balance: 138539.14 },
+    { bucket: "0-30", cases: 30, balance: 92004.11 },
+    { bucket: "61-90", cases: 18, balance: 61250.4 },
+    { bucket: "31-60", cases: 22, balance: 74882.19 },
+    { bucket: "91-120", cases: 7, balance: 24122.49 },
+  ],
 };
 
 describe("normalizePerformance", () => {
   it("passes a real payload through intact", () => {
     const p = normalizePerformance(PAYLOAD);
     expect(p.active_cases).toBe(142);
-    expect(p.outstanding_balance).toBeCloseTo(792916.88, 2);
+    expect(p.outstanding_balance).toBeCloseTo(654377.74, 2);
     expect(p.leaderboard).toHaveLength(2);
     expect(p.past_cadence[0]).toEqual({ track: "MasterCare", cases: 36, balance: 298858.26 });
+    expect(p.aging).toHaveLength(6);
+  });
+
+  it("keeps past-due and not-yet-due money as two separate figures", () => {
+    // The whole point of the RPC change: outstanding_balance is past due only.
+    // Adding the not-yet-due side back in reproduces the old $792,916.88 that
+    // overstated collectible AR by 21%, so nothing here may combine them.
+    const p = normalizePerformance(PAYLOAD);
+    expect(p.outstanding_balance).toBeCloseTo(654377.74, 2);
+    expect(p.not_yet_due_balance).toBeCloseTo(138539.14, 2);
+    expect(p.not_yet_due_cases).toBe(24);
+    expect(p.outstanding_balance + p.not_yet_due_balance).toBeCloseTo(792916.88, 2);
   });
 
   it("returns the zeroed shape for null / non-object results", () => {
@@ -69,13 +99,28 @@ describe("normalizePerformance", () => {
     const p = normalizePerformance({
       total_recovered: "1234.50",
       outstanding_balance: "0",
+      not_yet_due_balance: "138539.14",
+      not_yet_due_cases: "24",
       leaderboard: [{ person: "A", efforts: "7", cases_touched: "5", calls: "4", emails: "3", promises: "1" }],
       past_cadence: [{ track: "MasterCare", cases: "2", balance: "10.25" }],
+      aging: [{ bucket: "0-30", cases: "3", balance: "45.75" }],
     });
     expect(p.total_recovered).toBe(1234.5);
     expect(p.outstanding_balance).toBe(0);
+    expect(p.not_yet_due_balance).toBe(138539.14);
+    expect(p.not_yet_due_cases).toBe(24);
     expect(p.leaderboard[0].efforts).toBe(7);
     expect(p.past_cadence[0].balance).toBe(10.25);
+    expect(p.aging[0]).toEqual({ bucket: "0-30", cases: 3, balance: 45.75 });
+  });
+
+  it("defaults the new aging keys on a payload that predates them", () => {
+    // A cached response from before the RPC change must render as zeros, not
+    // as undefined figures on the tile.
+    const p = normalizePerformance({ outstanding_balance: 500 });
+    expect(p.not_yet_due_balance).toBe(0);
+    expect(p.not_yet_due_cases).toBe(0);
+    expect(p.aging).toEqual([]);
   });
 
   it("keeps the Unattributed bucket — it is real data, not a gap to hide", () => {
@@ -156,6 +201,95 @@ describe("pastCadenceTotals", () => {
   it("is zeroed when nothing is past cadence", () => {
     expect(pastCadenceTotals({ past_cadence: [] })).toEqual({ cases: 0, balance: 0 });
     expect(pastCadenceTotals(null)).toEqual({ cases: 0, balance: 0 });
+  });
+});
+
+describe("agingRows", () => {
+  it("orders the buckets youngest debt first, with 'current' last", () => {
+    const rows = agingRows(normalizePerformance(PAYLOAD));
+    expect(rows.map((r) => r.bucket)).toEqual(["0-30", "31-60", "61-90", "91-120", "120+", "current"]);
+  });
+
+  it("orders past-due buckets by AGING_DISPLAY_ORDER, not by the RPC's order", () => {
+    // The fixture arrives worst-first; the display order is the reverse, and it
+    // is derived from PAST_DUE_BUCKETS so the two cannot drift apart.
+    expect(AGING_DISPLAY_ORDER).toEqual(["0-30", "31-60", "61-90", "91-120", "120+"]);
+    const rows = agingRows(normalizePerformance(PAYLOAD));
+    expect(rows.filter((r) => !r.isCurrent).map((r) => r.bucket)).toEqual(AGING_DISPLAY_ORDER);
+  });
+
+  it("flags the 'current' row so it can be rendered apart from the past-due ladder", () => {
+    const rows = agingRows(normalizePerformance(PAYLOAD));
+    expect(rows.filter((r) => r.isCurrent)).toHaveLength(1);
+    const current = rows.at(-1);
+    expect(current).toMatchObject({ bucket: "current", label: "Current", cases: 24, isCurrent: true });
+    expect(current.balance).toBeCloseTo(138539.14, 2);
+  });
+
+  it("carries the shared aging label for each bucket", () => {
+    const rows = agingRows(normalizePerformance(PAYLOAD));
+    expect(rows.map((r) => r.label)).toEqual(["0-30", "31-60", "61-90", "91-120", "120+", "Current"]);
+  });
+
+  it("keeps 'current' last even when it is the only bucket the RPC returned", () => {
+    const rows = agingRows(normalizePerformance({ aging: [{ bucket: "current", cases: 24, balance: 138539.14 }] }));
+    expect(rows).toHaveLength(1);
+    expect(rows[0].isCurrent).toBe(true);
+  });
+
+  it("does not invent zero rows for buckets the RPC omitted", () => {
+    // An absent bucket means the RPC reported nothing there; padding the table
+    // with $0 rows would claim knowledge the payload never carried.
+    const rows = agingRows(normalizePerformance({ aging: [{ bucket: "120+", cases: 3, balance: 900 }] }));
+    expect(rows.map((r) => r.bucket)).toEqual(["120+"]);
+  });
+
+  it("sorts an unrecognized bucket after the known ones but before 'current'", () => {
+    const rows = agingRows(
+      normalizePerformance({
+        aging: [
+          { bucket: "current", cases: 1, balance: 10 },
+          { bucket: "180+", cases: 2, balance: 20 },
+          { bucket: "0-30", cases: 3, balance: 30 },
+        ],
+      })
+    );
+    expect(rows.map((r) => r.bucket)).toEqual(["0-30", "180+", "current"]);
+    expect(rows[1].isCurrent).toBe(false);
+  });
+
+  it("labels a row the RPC returned with no bucket rather than rendering blank", () => {
+    const rows = agingRows(normalizePerformance({ aging: [{ cases: 2, balance: 5 }] }));
+    expect(rows[0]).toMatchObject({ bucket: "unbucketed", label: "Unbucketed", isCurrent: false });
+  });
+
+  it("is empty for a missing or malformed aging array", () => {
+    expect(agingRows(null)).toEqual([]);
+    expect(agingRows({})).toEqual([]);
+    expect(agingRows({ aging: "nope" })).toEqual([]);
+  });
+});
+
+describe("agingPastDueTotals", () => {
+  it("totals the past-due buckets and reconciles with outstanding_balance", () => {
+    const p = normalizePerformance(PAYLOAD);
+    const totals = agingPastDueTotals(p);
+    expect(totals.cases).toBe(118);
+    expect(totals.balance).toBeCloseTo(p.outstanding_balance, 2);
+  });
+
+  it("excludes 'current' — the not-yet-due money is never folded into past due", () => {
+    const p = normalizePerformance(PAYLOAD);
+    const totals = agingPastDueTotals(p);
+    expect(totals.cases).toBe(p.active_cases - p.not_yet_due_cases);
+    expect(totals.balance).not.toBeCloseTo(p.outstanding_balance + p.not_yet_due_balance, 2);
+  });
+
+  it("is zeroed when everything open is still current", () => {
+    const totals = agingPastDueTotals(
+      normalizePerformance({ aging: [{ bucket: "current", cases: 24, balance: 138539.14 }] })
+    );
+    expect(totals).toEqual({ cases: 0, balance: 0 });
   });
 });
 
