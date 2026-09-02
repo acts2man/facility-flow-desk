@@ -1,18 +1,28 @@
 import React, { useState, useMemo, useCallback, useRef } from "react";
+import { useSearchParams } from "react-router-dom";
 import { format, parseISO } from "date-fns";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
-import { CheckCircle2, AlertTriangle, X, ListChecks, Check } from "lucide-react";
+import { CheckCircle2, AlertTriangle, X, ListChecks, Check, SearchX } from "lucide-react";
 import WorklistSection from "./WorklistSection";
 import WorklistRow from "./WorklistRow";
 import WorklistBatchRow from "./WorklistBatchRow";
+import WorklistGroupRow from "./WorklistGroupRow";
+import WorklistFilterBar from "./WorklistFilterBar";
 import MastercareRollup, { MC_SCOPES } from "./MastercareRollup";
 import BulkCollectionsUpdateDialog from "./BulkCollectionsUpdateDialog";
 import SendReminderDialog from "./SendReminderDialog";
+import SendGroupReminderDialog from "./SendGroupReminderDialog";
 import LogContactDialog from "./LogContactDialog";
 import AddPTPDialog from "./AddPTPDialog";
 import { SECTION_ORDER, SECTION_META, sumAmount } from "@/lib/collectionsWorklist";
+import { sortGroups, DEFAULT_GROUP_SORT } from "@/lib/collectionsGroups";
+import {
+  VIEW_GROUPED, VIEW_FLAT, HAS_EMAIL_ANY, EMPTY_FILTERS,
+  readViewState, writeViewState, hasActiveFilters, removeFilter,
+  filterOptions, groupMatchesFilters, itemMatchesFilters, filterSections,
+} from "@/lib/collectionsFilters";
 
 /**
  * TodayWorklist — the Collections tab's default view.
@@ -23,26 +33,36 @@ import { SECTION_ORDER, SECTION_META, sumAmount } from "@/lib/collectionsWorklis
  * does not re-score anything, and has no client-side fallback: if the sweep
  * wrote no rows for today, it says "You're done for the day."
  *
- * SECTION ORDER IS THE DATABASE'S PRIORITY ORDER
- *   1. overdue     — past a cadence milestone. Real work, now.
- *   2. due_soon    — the pre-due ladder, which exists to stop a balance
- *                    becoming delinquent at all.
- *   3. mastercare  — rolled up by LLC, and de-emphasised except on its weekly
- *                    batch day.
- *   4. remittance  — unmatched remittance lines, worked in Remittance Review.
+ * TWO VIEWS OVER THE SAME ROWS
+ *   Group by recipient (default) — one parent row per RECIPIENT, from
+ *     `get_collections_worklist_groups()`. Collections work is done per
+ *     recipient, not per resident: ASC has four residents across four LLCs and
+ *     gets one conversation; a private-pay contact can receive six invoices in
+ *     one morning. Expanding a group reveals the same per-case rows, unchanged.
+ *   Flat list — the sweep's own sections, in its priority order:
+ *     overdue → due_soon → mastercare → remittance.
+ * The choice, the sort and every filter live in the query string, so a refresh
+ * or a shared link reproduces the view.
+ *
+ * FILTERS NEVER MOVE THE PROGRESS DENOMINATOR.
+ * The bar always counts every open item the sweep wrote for today. Filtering is
+ * reported separately as "showing 12 of 54". If a filter could shrink the
+ * denominator, an accountant could hide work and read 100% with the day half
+ * done.
  *
  * PROGRESS IS COMPLETION, NOT DISAPPEARANCE
  * Each row carries a Done control that writes `status='done'` on that worklist
- * row, and the bar counts done against today's total. Completed rows move to a
- * "Completed today" band rather than vanishing, so a mis-click is reversible and
- * the count is auditable. Logging a contact, sending a reminder and applying a
- * bulk update all close out the rows they answered.
+ * row. Completed rows move to a "Completed today" band rather than vanishing, so
+ * a mis-click is reversible and the count is auditable. A group reads done when
+ * every one of its children is done. Logging a contact, sending a reminder and
+ * applying a bulk update all close out the rows they answered.
  *
  * SELECTION IS ONE MODEL FOR EVERYTHING
  * One Set of worklist row ids, shared by individual rows, section select-all,
- * and MasterCare group checkboxes. Any non-empty selection raises the same
- * action bar and the same dialog. Only rows carrying a collection case can be
- * selected — the bulk update writes a collection_effort, which needs one.
+ * group headers and MasterCare group checkboxes. Any non-empty selection raises
+ * the same action bar and the SAME bulk dialog — there is no second path. Only
+ * rows carrying a collection case can be selected: the bulk update writes a
+ * collection_effort, which needs one.
  */
 
 function fmtLong(iso) {
@@ -54,6 +74,7 @@ const money = (n) =>
 
 export default function TodayWorklist({
   today,
+  items = [],
   sections,
   progress,
   completedItems = [],
@@ -63,6 +84,12 @@ export default function TodayWorklist({
   facilityMap,
   cadenceConfigured,
   isMastercareDay,
+  // Recipient grouping
+  groups = [],
+  groupByItemId = {},
+  ungroupedItems = [],
+  groupDuplicatesDropped = 0,
+  groupsError,
   markDone,
   markOpen,
   markDoneForCases,
@@ -77,6 +104,29 @@ export default function TodayWorklist({
     other = [],
   } = sections;
 
+  // ── View state, in the URL ───────────────────────────────────────────────
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { view, sort, filters } = useMemo(
+    () => readViewState(searchParams, DEFAULT_GROUP_SORT),
+    [searchParams]
+  );
+  const applyViewState = useCallback(
+    (patch) => {
+      const next = writeViewState(
+        searchParams,
+        { view, sort, filters, ...patch },
+        DEFAULT_GROUP_SORT
+      );
+      setSearchParams(next, { replace: true });
+    },
+    [searchParams, setSearchParams, view, sort, filters]
+  );
+  const setView = (v) => applyViewState({ view: v });
+  const setSort = (s) => applyViewState({ sort: s });
+  const setFilters = (f) => applyViewState({ filters: f });
+  const clearFilters = () => applyViewState({ filters: EMPTY_FILTERS });
+  const dropFilter = (field, value) => applyViewState({ filters: removeFilter(filters, field, value) });
+
   const bySection = useMemo(
     () => ({ overdue, due_soon: dueSoon, mastercare, remittance }),
     [overdue, dueSoon, mastercare, remittance]
@@ -90,10 +140,12 @@ export default function TodayWorklist({
       mastercare: busy,
       remittance: busy,
       other: true,
+      ungrouped: true,
       completed: false,
     };
   });
   const [expandedIds, setExpandedIds] = useState(() => new Set());
+  const [expandedGroupIds, setExpandedGroupIds] = useState(() => new Set());
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [mcScope, setMcScope] = useState("llc");
   const anchorRef = useRef(null);
@@ -107,17 +159,70 @@ export default function TodayWorklist({
   const [logContactOpen, setLogContactOpen] = useState(false);
   const [reminderOpen, setReminderOpen] = useState(false);
   const [ptpOpen, setPtpOpen] = useState(false);
+  const [groupEmailOpen, setGroupEmailOpen] = useState(false);
+  const [activeGroup, setActiveGroup] = useState(null);
 
-  const allOpenItems = useMemo(
-    () => [...overdue, ...dueSoon, ...mastercare, ...remittance, ...other],
-    [overdue, dueSoon, mastercare, remittance, other]
-  );
+  const allOpenItems = useMemo(() => items.filter((i) => i.status === "open"), [items]);
   const itemById = useMemo(
-    () => Object.fromEntries(allOpenItems.map((i) => [i.id, i])),
-    [allOpenItems]
+    () => Object.fromEntries(items.map((i) => [i.id, i])),
+    [items]
   );
-  // Flat render order — the basis for shift-click ranges across sections.
-  const orderedIds = useMemo(() => allOpenItems.map((i) => i.id), [allOpenItems]);
+
+  // ── Filtering ────────────────────────────────────────────────────────────
+  const filterCtx = useMemo(() => ({ llcByCode, groupByItemId }), [llcByCode, groupByItemId]);
+  const options = useMemo(
+    () => filterOptions({ groups, items: ungroupedItems, llcByCode }),
+    [groups, ungroupedItems, llcByCode]
+  );
+  const filtersActive = hasActiveFilters(filters);
+
+  const visibleGroups = useMemo(
+    () => sortGroups(groups.filter((g) => groupMatchesFilters(g, filters)), sort),
+    [groups, filters, sort]
+  );
+  const visibleUngrouped = useMemo(
+    () => ungroupedItems.filter((i) => itemMatchesFilters(i, filters, filterCtx)),
+    [ungroupedItems, filters, filterCtx]
+  );
+  const filteredSections = useMemo(
+    () => filterSections(bySection, filters, filterCtx),
+    [bySection, filters, filterCtx]
+  );
+  const filteredOther = useMemo(
+    () => other.filter((i) => itemMatchesFilters(i, filters, filterCtx)),
+    [other, filters, filterCtx]
+  );
+
+  // "Showing X of Y" counts OPEN ITEMS in both views, so the number means the
+  // same thing whichever view is on. Y is the day's open work, never filtered.
+  const totalOpenCount = allOpenItems.length;
+  const shownCount = useMemo(() => {
+    if (view === VIEW_GROUPED) {
+      return (
+        visibleGroups.reduce((s, g) => s + g.openCount, 0) +
+        visibleUngrouped.filter((i) => i.status === "open").length
+      );
+    }
+    return (
+      Object.values(filteredSections).reduce((s, list) => s + list.length, 0) + filteredOther.length
+    );
+  }, [view, visibleGroups, visibleUngrouped, filteredSections, filteredOther]);
+
+  // A completed item stays inside its group in grouped view (that is what makes
+  // "3 of 5 done" and a fully-done group possible), so the "Completed today"
+  // band must not render it a second time.
+  const completedElsewhere = useMemo(() => {
+    if (view !== VIEW_GROUPED) return completedItems;
+    return completedItems.filter((i) => !groupByItemId[i.id]);
+  }, [view, completedItems, groupByItemId]);
+
+  // An explicit has-email filter hides ungrouped work, which belongs to no
+  // recipient and therefore has no email either way. Say so rather than let the
+  // count silently shrink.
+  const emailFilterHidesUngrouped =
+    filters.hasEmail === HAS_EMAIL_ANY
+      ? 0
+      : ungroupedItems.filter((i) => i.status === "open").length;
 
   // ── Completion ───────────────────────────────────────────────────────────
   const toggleDone = useCallback(
@@ -130,17 +235,41 @@ export default function TodayWorklist({
   const markItemDone = useCallback((item) => markDone([item.rowId]), [markDone]);
 
   const markSectionDone = useCallback(
-    (items) => markDone(items.filter((i) => !i.isDone).map((i) => i.rowId)),
+    (list) => markDone(list.filter((i) => !i.isDone).map((i) => i.rowId)),
     [markDone]
   );
 
+  const toggleGroupDone = useCallback(
+    (group) => {
+      if (group.allDone) return markOpen(group.itemIds);
+      return markDone(group.items.filter((i) => !i.isDone).map((i) => i.rowId));
+    },
+    [markDone, markOpen]
+  );
+
   // ── Selection ────────────────────────────────────────────────────────────
+  // Flat render order — the basis for shift-click ranges. In grouped view that
+  // is the order the groups are rendered in, so a range still reads the way the
+  // screen does.
+  const orderedIds = useMemo(() => {
+    if (view === VIEW_GROUPED) {
+      return [
+        ...visibleGroups.flatMap((g) => g.items.map((i) => i.id)),
+        ...visibleUngrouped.map((i) => i.id),
+      ];
+    }
+    return [
+      ...SECTION_ORDER.flatMap((k) => (filteredSections[k] || []).map((i) => i.id)),
+      ...filteredOther.map((i) => i.id),
+    ];
+  }, [view, visibleGroups, visibleUngrouped, filteredSections, filteredOther]);
+
   const toggleSelect = useCallback(
     (id, event) => {
       // Shift-click extends the selection from the last row clicked to this one,
-      // across section boundaries — `orderedIds` is the flat render order of
-      // every row on screen. A range only ever ADDS, which is what makes
-      // "click the first, shift-click the last" behave the way a file list does.
+      // across group and section boundaries — `orderedIds` is the flat render
+      // order of every row on screen. A range only ever ADDS, which is what
+      // makes "click the first, shift-click the last" behave like a file list.
       if (event?.shiftKey && anchorRef.current && anchorRef.current !== id) {
         const a = orderedIds.indexOf(anchorRef.current);
         const b = orderedIds.indexOf(id);
@@ -194,6 +323,15 @@ export default function TodayWorklist({
     });
   }, []);
 
+  const toggleGroupExpand = useCallback((id) => {
+    setExpandedGroupIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
   const selectedItems = useMemo(
     () => orderedIds.filter((id) => selectedIds.has(id)).map((id) => itemById[id]).filter(Boolean),
     [orderedIds, selectedIds, itemById]
@@ -202,9 +340,15 @@ export default function TodayWorklist({
   // A truthful description of what the selection covers, for the dialog's
   // read-only scope box.
   const selectionScopeLabel = useMemo(() => {
+    if (view === VIEW_GROUPED) {
+      const touched = visibleGroups.filter((g) => g.itemIds.some((id) => selectedIds.has(id)));
+      if (touched.length === 0) return "";
+      if (touched.length === 1) return touched[0].label;
+      return `${touched.length} recipients`;
+    }
     const parts = [];
     for (const key of SECTION_ORDER) {
-      const n = (bySection[key] || []).filter((i) => selectedIds.has(i.id)).length;
+      const n = (filteredSections[key] || []).filter((i) => selectedIds.has(i.id)).length;
       if (!n) continue;
       if (key === "mastercare") {
         const scopeLabel = MC_SCOPES.find((s) => s.value === mcScope)?.label || "";
@@ -214,7 +358,7 @@ export default function TodayWorklist({
       }
     }
     return parts.join(" · ");
-  }, [bySection, selectedIds, mcScope]);
+  }, [view, visibleGroups, filteredSections, selectedIds, mcScope]);
 
   // ── Actions ──────────────────────────────────────────────────────────────
   const handleRowAction = useCallback((action, item) => {
@@ -237,10 +381,15 @@ export default function TodayWorklist({
     setBulkOpen(true);
   }, [selectedItems, selectionScopeLabel]);
 
-  const sectionSelectAll = (items) => (on) =>
-    selectMany(items.filter((i) => i.caseId).map((i) => i.id), on);
-  const selectionState = (items) => {
-    const selectable = items.filter((i) => i.caseId);
+  const openGroupEmail = useCallback((group) => {
+    setActiveGroup(group);
+    setGroupEmailOpen(true);
+  }, []);
+
+  const sectionSelectAll = (list) => (on) =>
+    selectMany(list.filter((i) => i.caseId).map((i) => i.id), on);
+  const selectionState = (list) => {
+    const selectable = list.filter((i) => i.caseId);
     const n = selectable.filter((i) => selectedIds.has(i.id)).length;
     return {
       allSelected: n > 0 && n === selectable.length,
@@ -273,28 +422,26 @@ export default function TodayWorklist({
 
   const allClear = progress.remaining === 0;
 
-  const sectionHeader = (key, items) => {
+  const sectionHeader = (key, list) => {
     const meta = SECTION_META[key];
-    const mastercareDescription =
-      isMastercareDay ? "weekly batch day" : meta.description;
     return (
       <WorklistSection
         key={key}
         title={meta.title}
-        description={key === "mastercare" ? mastercareDescription : meta.description}
-        count={items.length}
+        description={key === "mastercare" && isMastercareDay ? "weekly batch day" : meta.description}
+        count={list.length}
         countTone={meta.tone}
-        amount={sumAmount(items)}
+        amount={sumAmount(list)}
         muted={key === "mastercare" && !isMastercareDay}
         open={openSections[key]}
         onToggle={() => setOpenSections((s) => ({ ...s, [key]: !s[key] }))}
-        onSelectAll={items.some((i) => i.caseId) ? sectionSelectAll(items) : undefined}
-        onMarkAllDone={() => markSectionDone(items)}
-        {...selectionState(items)}
+        onSelectAll={list.some((i) => i.caseId) ? sectionSelectAll(list) : undefined}
+        onMarkAllDone={() => markSectionDone(list)}
+        {...selectionState(list)}
       >
         {key === "mastercare" ? (
           <MastercareRollup
-            items={items}
+            items={list}
             scope={mcScope}
             onScopeChange={setMcScope}
             llcByCode={llcByCode}
@@ -309,7 +456,7 @@ export default function TodayWorklist({
             onToggleDone={toggleDone}
           />
         ) : (
-          items.map(renderItem)
+          list.map(renderItem)
         )}
       </WorklistSection>
     );
@@ -334,6 +481,7 @@ export default function TodayWorklist({
           </div>
         </div>
 
+        {/* The bar counts the whole day, never the filtered view. */}
         <div className="mt-3 space-y-1">
           <div className="flex items-center justify-between text-xs">
             <span className="text-muted-foreground">
@@ -343,6 +491,11 @@ export default function TodayWorklist({
             <span className="text-muted-foreground">{progress.pct}%</span>
           </div>
           <Progress value={progress.pct} className="h-2" />
+          {filtersActive && (
+            <p className="text-[11px] text-muted-foreground">
+              Filters change what is listed below, never this bar — it always counts the whole day.
+            </p>
+          )}
         </div>
 
         {completionError && (
@@ -351,6 +504,28 @@ export default function TodayWorklist({
             <span>
               Could not save a completion: {completionError.message || String(completionError)}. The
               rows below are still open.
+            </span>
+          </div>
+        )}
+
+        {groupsError && (
+          <div className="mt-3 flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
+            <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+            <span>
+              Recipient grouping could not load ({groupsError.message || String(groupsError)}). The
+              flat list below is unaffected.
+            </span>
+          </div>
+        )}
+
+        {groupDuplicatesDropped > 0 && (
+          <div className="mt-3 flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
+            <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+            <span>
+              {groupDuplicatesDropped} recipient group{groupDuplicatesDropped === 1 ? " was" : "s were"}{" "}
+              merged away because the same item appeared in more than one — a resident with two live
+              billing profiles for one payer. Each item is shown once, under the recipient that has an
+              email on file. Deduplicating those billing profiles will clear this.
             </span>
           </div>
         )}
@@ -382,38 +557,126 @@ export default function TodayWorklist({
         </div>
       )}
 
-      {/* ── Sections, in the database's order ──────────────────────────────── */}
-      {SECTION_ORDER.map((key) =>
-        (bySection[key] || []).length > 0 ? sectionHeader(key, bySection[key]) : null
+      {/* ── View toggle, filters, count ────────────────────────────────────── */}
+      {!allClear && (
+        <WorklistFilterBar
+          view={view}
+          onViewChange={setView}
+          sort={sort}
+          onSortChange={setSort}
+          filters={filters}
+          onFiltersChange={setFilters}
+          onRemoveFilter={dropFilter}
+          onClearFilters={clearFilters}
+          options={options}
+          shownCount={shownCount}
+          totalCount={totalOpenCount}
+          emailFilterHidesUngrouped={emailFilterHidesUngrouped}
+        />
       )}
 
-      {/* A row the sweep tagged with a section this build does not know. Named,
-          never dropped — losing a unit of work is worse than an odd heading. */}
-      {other.length > 0 && (
-        <WorklistSection
-          title="Other"
-          description="sections this build does not recognise"
-          count={other.length}
-          amount={sumAmount(other)}
-          open={openSections.other}
-          onToggle={() => setOpenSections((s) => ({ ...s, other: !s.other }))}
-        >
-          {other.map(renderItem)}
-        </WorklistSection>
+      {/* Nothing survived the filters — say so, and offer the way back. */}
+      {!allClear && shownCount === 0 && filtersActive && (
+        <div className="rounded-md border border-dashed p-8 text-center">
+          <SearchX className="w-8 h-8 text-muted-foreground/40 mx-auto mb-3" />
+          <p className="text-sm font-medium">No items match these filters.</p>
+          <p className="text-xs text-muted-foreground mt-1">
+            {totalOpenCount} item{totalOpenCount === 1 ? " is" : "s are"} still open today.
+          </p>
+          <Button variant="outline" size="sm" className="mt-4" onClick={clearFilters}>
+            Clear all filters
+          </Button>
+        </div>
+      )}
+
+      {/* ── a) Grouped by recipient (default) ──────────────────────────────── */}
+      {!allClear && view === VIEW_GROUPED && (
+        <div className="space-y-3">
+          {visibleGroups.map((group) => (
+            <WorklistGroupRow
+              key={group.id}
+              group={group}
+              expanded={expandedGroupIds.has(group.id)}
+              onToggleExpand={toggleGroupExpand}
+              selectedIds={selectedIds}
+              onToggleSelect={toggleSelect}
+              onSelectMany={selectMany}
+              expandedIds={expandedIds}
+              onToggleItemExpand={toggleExpand}
+              onAction={handleRowAction}
+              onToggleDone={toggleDone}
+              onMarkGroupDone={toggleGroupDone}
+              onEmailGroup={openGroupEmail}
+              today={today}
+            />
+          ))}
+
+          {/* Work the grouping RPC cannot place: batch actions and invoices with
+              no open case. Named, never dropped. */}
+          {visibleUngrouped.length > 0 && (
+            <WorklistSection
+              title="Not in a recipient group"
+              description="batch actions and invoices with no open case"
+              count={visibleUngrouped.length}
+              amount={sumAmount(visibleUngrouped)}
+              open={openSections.ungrouped}
+              onToggle={() => setOpenSections((s) => ({ ...s, ungrouped: !s.ungrouped }))}
+              onSelectAll={
+                visibleUngrouped.some((i) => i.caseId) ? sectionSelectAll(visibleUngrouped) : undefined
+              }
+              onMarkAllDone={() => markSectionDone(visibleUngrouped)}
+              {...selectionState(visibleUngrouped)}
+            >
+              {visibleUngrouped.map(renderItem)}
+            </WorklistSection>
+          )}
+        </div>
+      )}
+
+      {/* ── b) Flat list — the sweep's own sections, in its order ──────────── */}
+      {!allClear && view === VIEW_FLAT && (
+        <>
+          {SECTION_ORDER.map((key) =>
+            (filteredSections[key] || []).length > 0 ? sectionHeader(key, filteredSections[key]) : null
+          )}
+
+          {/* A row the sweep tagged with a section this build does not know.
+              Named, never dropped — losing work is worse than an odd heading. */}
+          {filteredOther.length > 0 && (
+            <WorklistSection
+              title="Other"
+              description="sections this build does not recognise"
+              count={filteredOther.length}
+              amount={sumAmount(filteredOther)}
+              open={openSections.other}
+              onToggle={() => setOpenSections((s) => ({ ...s, other: !s.other }))}
+            >
+              {filteredOther.map(renderItem)}
+            </WorklistSection>
+          )}
+        </>
       )}
 
       {/* ── Completed today ────────────────────────────────────────────────── */}
-      {completedItems.length > 0 && (
+      {/* In grouped view a completed item stays visible INSIDE its group, struck
+          through, so the group can read "3 of 5 done". Repeating it here would
+          render the same row twice, so this band carries only what no group
+          holds. In flat view it carries everything completed. */}
+      {completedElsewhere.length > 0 && (
         <WorklistSection
           title="Completed today"
-          description="closed out — reopen from the row"
-          count={completedItems.length}
-          amount={sumAmount(completedItems)}
+          description={
+            view === VIEW_GROUPED
+              ? "closed out, and not inside a recipient group above"
+              : "closed out — reopen from the row"
+          }
+          count={completedElsewhere.length}
+          amount={sumAmount(completedElsewhere)}
           muted
           open={openSections.completed}
           onToggle={() => setOpenSections((s) => ({ ...s, completed: !s.completed }))}
         >
-          {completedItems.map(renderItem)}
+          {completedElsewhere.map(renderItem)}
         </WorklistSection>
       )}
 
@@ -433,7 +696,9 @@ export default function TodayWorklist({
               {selectedItems.length} selected
             </Badge>
             {selectionScopeLabel && (
-              <span className="text-xs text-muted-foreground hidden sm:inline">{selectionScopeLabel}</span>
+              <span className="text-xs text-muted-foreground hidden sm:inline truncate max-w-xs">
+                {selectionScopeLabel}
+              </span>
             )}
             <div className="ml-auto flex items-center gap-2">
               <Button size="sm" variant="ghost" onClick={clearSelection}>
@@ -469,6 +734,17 @@ export default function TodayWorklist({
           if (doneRowIds.length > 0) markDone(doneRowIds);
           if (!failed || failed.length === 0) clearSelection();
           else setSelectedIds(new Set(failed.map((f) => f.id)));
+        }}
+      />
+
+      <SendGroupReminderDialog
+        open={groupEmailOpen}
+        onOpenChange={setGroupEmailOpen}
+        group={activeGroup}
+        onSent={({ loggedCaseIds }) => {
+          // Only the cases that actually sent AND logged are closed out; a case
+          // whose sends failed stays on the list.
+          if (loggedCaseIds?.length) markDoneForCases(loggedCaseIds);
         }}
       />
 
