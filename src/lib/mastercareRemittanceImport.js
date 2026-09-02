@@ -9,22 +9,40 @@
  *   2. Processed lines get expected_arrival_date = process_date + 5 days.
  *      Scheduled lines are left null (MasterCare has not sent the money yet).
  *   3. Call the existing public.match_mastercare_remittance() RPC.
- *   4. Create promise_to_pay rows for the lines that matched an invoice.
+ *   4. Record the matched lines as promise_to_pay rows with status
+ *      'recorded' — payments on record, NOT promises (see below).
  *
  * This module does NOT touch the billing engine, invoice generation, or the
  * MasterCare Outstanding Report — it only reads accounting_invoice /
- * collection_case / payer_alias to attribute the promises it writes.
+ * collection_case / payer_alias to attribute the rows it writes.
  *
- * Promise status is ALWAYS 'pending'. The Collections UI only understands
- * pending / kept / broken; writing 'processed' or 'scheduled' into `status`
- * renders the promise as broken. The MasterCare state lives in
- * `mc_remit_status` instead.
+ * WHAT THESE ROWS ARE. A remittance line is money MasterCare has ALREADY SENT.
+ * Nobody committed to anything, so nobody can keep or break it: it is a payment
+ * record, not a promise. Every row this module writes therefore carries
+ * status 'recorded' — the vocabulary the promise_to_pay_status_check constraint
+ * enforces (pending | kept | kept_late | partial | broken | recorded) and the
+ * one value `isPromise()` in lib/ptpStatus returns false for. Writing 'pending'
+ * here is what produced 232 phantom promises worth $1,188,744 and reported
+ * outstanding promises as $1.6M against a real figure of $6,339.
+ *
+ * MasterCare's own state ('Processed' / 'Scheduled') still never goes into
+ * `status`; it lives in `mc_remit_status`.
  */
 
 import { supabase } from "@/lib/supabaseClient";
 import { addDaysISO } from "@/lib/mastercareRemittanceParse";
 
 export const REMITTANCE_CREATED_BY = "mastercare_remittance_import";
+
+/**
+ * The promise_to_pay.status every remittance-sourced row carries.
+ *
+ * 'recorded' is the constraint's word for "this is a payment on record, not a
+ * commitment". `isPromise()` excludes it, so these rows never reach a promise
+ * list, count or report. Shared with mastercareRemittanceReview so the manual
+ * path can never drift from the import path.
+ */
+export const REMITTANCE_PTP_STATUS = "recorded";
 
 // MasterCare pays roughly 5 calendar days after it marks a line Processed.
 export const PROCESSED_ARRIVAL_DAYS = 5;
@@ -80,7 +98,7 @@ export function remittanceKey(row) {
 }
 
 /**
- * Pick the collection case a remittance promise belongs to.
+ * Pick the collection case a remittance record belongs to.
  *
  * Preference order (per spec): the resident's case whose payer matches the
  * matched invoice's payer exactly, else any of the resident's MasterCare
@@ -118,7 +136,7 @@ export function promiseGuardKey(invoiceId, amount) {
  * Build the promise_to_pay rows for the matched remittance lines.
  *
  * Skips a line when: it has no matched invoice, the invoice could not be
- * loaded, or a promise for that invoice + amount already exists under
+ * loaded, or a row for that invoice + amount already exists under
  * created_by = 'mastercare_remittance_import' (either from a previous import
  * or from an earlier line in this same run).
  */
@@ -155,9 +173,9 @@ export function buildPromiseRows(remitRows, { invoiceById, cases, mcAliasIds, al
       amount,
       promise_date: r.process_date || null,
       expected_arrival_date: r.expected_arrival_date || null,
-      // Always 'pending' — see the module note. MasterCare's own state goes
-      // to mc_remit_status.
-      status: "pending",
+      // Always 'recorded' — see the module note. This is money already sent,
+      // not a promise. MasterCare's own state goes to mc_remit_status.
+      status: REMITTANCE_PTP_STATUS,
       mc_remit_status: r.mc_status ? String(r.mc_status).toLowerCase() : null,
       promise_group_id: `MC-REMIT-${r.batch_ref}`,
       created_by: REMITTANCE_CREATED_BY,

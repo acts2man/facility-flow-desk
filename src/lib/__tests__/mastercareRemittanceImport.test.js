@@ -6,8 +6,10 @@ import {
   pickCollectionCaseId,
   promiseGuardKey,
   REMITTANCE_CREATED_BY,
+  REMITTANCE_PTP_STATUS,
   toRemittanceInsert,
 } from "@/lib/mastercareRemittanceImport";
+import { isPromise } from "@/lib/ptpStatus";
 
 const MC_LONG = "alias-mc-long";
 const MC_RECUP = "alias-mc-recup";
@@ -140,7 +142,7 @@ describe("buildPromiseRows", () => {
 
   const ctx = { invoiceById, cases, mcAliasIds, aliasNameById, existingKeys: new Set() };
 
-  it("builds a pending promise carrying the invoice's resident/payer/LLC", () => {
+  it("builds a recorded row carrying the invoice's resident/payer/LLC", () => {
     const { rows } = buildPromiseRows([remit()], ctx);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toEqual({
@@ -153,7 +155,7 @@ describe("buildPromiseRows", () => {
       amount: 7200,
       promise_date: "2026-08-04",
       expected_arrival_date: "2026-08-09",
-      status: "pending",
+      status: "recorded",
       mc_remit_status: "processed",
       promise_group_id: "MC-REMIT-P26080402",
       created_by: REMITTANCE_CREATED_BY,
@@ -161,10 +163,31 @@ describe("buildPromiseRows", () => {
     });
   });
 
-  it("never writes the MasterCare state into status — the Collections UI would read it as broken", () => {
+  it("never writes the MasterCare state into status — it belongs in mc_remit_status", () => {
     const { rows } = buildPromiseRows([remit({ mc_status: "Scheduled" })], ctx);
-    expect(rows[0].status).toBe("pending");
+    expect(rows[0].status).toBe(REMITTANCE_PTP_STATUS);
     expect(rows[0].mc_remit_status).toBe("scheduled");
+  });
+
+  // The phantom-promise bug: 'pending' here made 232 remittance lines worth
+  // $1,188,744 read as live promises nobody made, reporting $1.6M outstanding
+  // against a real figure of $6,339.
+  it("writes 'recorded', never 'pending' — a remittance line is money already sent", () => {
+    expect(REMITTANCE_PTP_STATUS).toBe("recorded");
+    const { rows } = buildPromiseRows(
+      [remit(), remit({ mc_status: "Scheduled", confirmation_no: "4001460", amount: 1 })],
+      { ...ctx, existingKeys: new Set() }
+    );
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.status).toBe("recorded");
+      expect(row.status).not.toBe("pending");
+    }
+  });
+
+  it("writes rows that isPromise() rejects, so no promise list or count can pick them up", () => {
+    const { rows } = buildPromiseRows([remit()], { ...ctx, existingKeys: new Set() });
+    expect(rows.map(isPromise)).toEqual([false]);
   });
 
   it("leaves collection_case_id null when the resident has no MasterCare case", () => {

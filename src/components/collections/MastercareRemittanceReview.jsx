@@ -46,9 +46,12 @@ import {
  * returns, or declare the line already-paid / duplicate / unidentifiable so it
  * stops asking.
  *
- * Confirming a picked invoice creates the promise_to_pay exactly the way the
- * import does (same shape, same duplicate guard, always status 'pending').
- * The two "no promise" outcomes only stamp the remittance row.
+ * Confirming a picked invoice writes the promise_to_pay row exactly the way
+ * the import does (same shape, same duplicate guard, always status
+ * 'recorded'). A remittance line is money MasterCare has ALREADY SENT, so the
+ * copy on this screen says the payment is APPLIED to an invoice — it never
+ * calls it a promise, because nobody promised anything and nobody can break
+ * it. The two "no match" outcomes only stamp the remittance row.
  *
  * Posting the cash is Screen 3, a later PR. Nothing here touches the billing
  * engine, invoice generation, or the report engine.
@@ -157,9 +160,9 @@ export default function MastercareRemittanceReview() {
       toast({
         title: "Line matched",
         description: res.promiseCreated
-          ? `Matched to ${res.invoice?.number || "the chosen invoice"} · promise to pay created` +
+          ? `Payment applied to ${res.invoice?.number || "the chosen invoice"}` +
             (res.caseLinked === false ? " (not linked to a collection case)" : "")
-          : `Matched to ${res.invoice?.number || "the chosen invoice"} · a promise for this invoice and amount already existed, so none was created`,
+          : `Matched to ${res.invoice?.number || "the chosen invoice"} · this payment was already recorded against it, so nothing was written`,
       });
     },
     onError: (err) =>
@@ -170,7 +173,7 @@ export default function MastercareRemittanceReview() {
     mutationFn: ({ line, reason }) => dismissRemittanceLine({ line, reason, userLabel }),
     onSuccess: (_res, vars) => {
       invalidateAfterWrite();
-      toast({ title: "Line cleared", description: `${vars.reason} — no promise to pay was created.` });
+      toast({ title: "Line cleared", description: `${vars.reason} — nothing was applied to an invoice.` });
     },
     onError: (err) =>
       toast({ title: "Could not clear the line", description: err?.message || String(err), variant: "destructive" }),
@@ -180,7 +183,7 @@ export default function MastercareRemittanceReview() {
     mutationFn: ({ line }) => parkRemittanceLine({ line }),
     onSuccess: () => {
       invalidateAfterWrite();
-      toast({ title: "Line parked", description: "Marked unidentified — no promise to pay was created." });
+      toast({ title: "Line parked", description: "Marked unidentified — nothing was applied to an invoice." });
     },
     onError: (err) =>
       toast({ title: "Could not park the line", description: err?.message || String(err), variant: "destructive" }),
@@ -198,7 +201,7 @@ export default function MastercareRemittanceReview() {
           <CardTitle className="text-base">MasterCare remittance review</CardTitle>
           <p className="text-sm text-muted-foreground">
             Remittance lines the weekly import could not settle on its own. Match one to an invoice and the
-            promise to pay is created for you; clear it and nothing is written but the reason.
+            payment is applied to it for you; clear it and nothing is written but the reason.
           </p>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -378,6 +381,12 @@ function RemittanceLineRow({ line, busy, disabled, onConfirm, onDismiss, onPark 
     staleTime: 60_000,
   });
 
+  // The invoice number behind the picked radio, for the confirm copy. Falls
+  // back to a generic phrase when the RPC returned a candidate without one.
+  const pickedInvoiceNumber = picked
+    ? candidates.find((c) => c.invoice_id === picked)?.invoice_number || null
+    : null;
+
   const run = async (fn) => {
     setActing(true);
     try {
@@ -488,7 +497,7 @@ function RemittanceLineRow({ line, busy, disabled, onConfirm, onDismiss, onPark 
           <Button size="sm" variant="ghost" onClick={() => setShowReason(false)} disabled={locked}>
             Cancel
           </Button>
-          <span className="text-xs text-muted-foreground">No promise to pay is created.</span>
+          <span className="text-xs text-muted-foreground">Nothing is applied to an invoice.</span>
         </div>
       )}
 
@@ -499,9 +508,9 @@ function RemittanceLineRow({ line, busy, disabled, onConfirm, onDismiss, onPark 
             <Alert>
               <Info className="w-4 h-4" />
               <AlertDescription className="text-xs">
-                This line is already matched and its promise to pay exists. Confirming a{" "}
-                <strong>different</strong> invoice writes a second promise — void the first one on the
-                collection case if you are correcting a mis-pick.
+                This line is already matched and its payment is already recorded. Confirming a{" "}
+                <strong>different</strong> invoice records the same money twice — void the first record on
+                the collection case if you are correcting a mis-pick.
               </AlertDescription>
             </Alert>
           )}
@@ -595,10 +604,15 @@ function RemittanceLineRow({ line, busy, disabled, onConfirm, onDismiss, onPark 
                 <Button size="sm" variant="ghost" onClick={() => { setExpanded(false); setPicked(null); }} disabled={locked}>
                   Cancel
                 </Button>
+                {/* Say what confirming actually does. This is money MasterCare
+                    has already sent, so it is applied to an invoice — calling
+                    it a "pending promise to pay" described a commitment that
+                    never existed and nobody could keep or break. */}
                 <span className="text-xs text-muted-foreground flex items-center gap-1">
                   <Info className="w-3 h-3" />
-                  Confirming creates a pending promise to pay for {money(line.amount)} against the chosen
-                  invoice.
+                  {picked
+                    ? `Applies this payment to invoice ${pickedInvoiceNumber || "the chosen invoice"}.`
+                    : "Pick an invoice to apply this payment to."}
                 </span>
               </div>
             </>

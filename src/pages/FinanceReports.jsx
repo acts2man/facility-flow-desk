@@ -13,7 +13,7 @@ import {
   getPaymentStatus, computePTPStatus, getLastActivity,
   PAYMENT_STATUS_COLORS, PAYMENT_STATUS_LABELS,
 } from "@/lib/reportLogic";
-import { ptpStatusBadgeClass, ptpStatusLabel } from "@/lib/ptpStatus";
+import { ptpStatusBadgeClass, ptpStatusLabel, isPromise } from "@/lib/ptpStatus";
 import InvoiceDrawer from "@/components/finance/InvoiceDrawer";
 import { isCollectibleInvoice } from "@/lib/collectionsPredicate";
 import { calculateDueDate } from "@/lib/invoiceDueDate";
@@ -673,26 +673,37 @@ function FinanceReportsInner() {
     }
     return m;
   }, [collectionCases]);
-  // PTPs indexed by collection_case_id AND by resident_id as fallback
+  // Only ACTUAL promises feed the PTP column and the Promise to Pay / Broken
+  // Promises reports. A `recorded` row is a MasterCare remittance line — money
+  // already sent, which nobody promised and nobody can break — so counting one
+  // as a promise is what made this report read $1.6M outstanding against a real
+  // figure of $6,339. `isPromise` is the single guard (lib/ptpStatus).
+  //
+  // Filtering here, before the indexes, also stops a recent remittance row from
+  // SHADOWING an older real promise: "most recent per case" would otherwise
+  // hand back the remittance line and hide a broken promise behind it.
+  const promises = useMemo(() => ptps.filter(isPromise), [ptps]);
+
+  // Promises indexed by collection_case_id AND by resident_id as fallback
   // (PTPs created from the resident UI may have null collection_case_id)
   const ptpByCase = useMemo(() => {
     const m = {};
-    for (const p of ptps) {
+    for (const p of promises) {
       if (p.collection_case_id) {
         if (!m[p.collection_case_id] || p.created_date > m[p.collection_case_id].created_date) m[p.collection_case_id] = p;
       }
     }
     return m;
-  }, [ptps]);
+  }, [promises]);
 
-  // Fallback: most recent PTP per resident (catches PTPs without a case_id)
+  // Fallback: most recent promise per resident (catches PTPs without a case_id)
   const ptpByResident = useMemo(() => {
     const m = {};
-    for (const p of ptps) {
+    for (const p of promises) {
       if (!m[p.resident_id] || p.created_date > m[p.resident_id].created_date) m[p.resident_id] = p;
     }
     return m;
-  }, [ptps]);
+  }, [promises]);
 
   // efforts grouped by collection_case_id
   const effortsByCase = useMemo(() => {

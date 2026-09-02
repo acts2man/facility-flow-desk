@@ -6,23 +6,27 @@
  *   - match_status 'review'     — matched, but more than one candidate fit
  *   - match_status 'unmatched'  — nothing matched on name + amount + month
  *   - match_status 'none'       — a human already decided this line gets no
- *                                 promise (dismissed or parked, here)
+ *                                 record (dismissed or parked, here)
  *
  * This module owns the read + write path for resolving those lines. It does
  * NOT touch the billing engine, invoice generation, or the MasterCare
  * Outstanding Report — it reads accounting_invoice / collection_case /
- * payer_alias only to attribute the promises it writes, exactly the way the
+ * payer_alias only to attribute the rows it writes, exactly the way the
  * import does.
  *
- * Promise status is ALWAYS 'pending'. The Collections UI only understands
- * pending / kept / broken; writing 'processed' or 'scheduled' into `status`
- * renders the promise as broken. MasterCare's own state lives in
- * `mc_remit_status`. (Same rule as mastercareRemittanceImport.js.)
+ * Confirming a match records money MasterCare has ALREADY SENT. That is not a
+ * promise anybody made, so the promise_to_pay row carries
+ * REMITTANCE_PTP_STATUS ('recorded') — the same status the import writes, from
+ * the same constant, so the two paths cannot drift. `isPromise()` in
+ * lib/ptpStatus returns false for it, which keeps these rows out of every
+ * promise list, count and report. MasterCare's own state ('Processed' /
+ * 'Scheduled') still lives in `mc_remit_status`, never in `status`.
  */
 
 import { supabase } from "@/lib/supabaseClient";
 import {
   REMITTANCE_CREATED_BY,
+  REMITTANCE_PTP_STATUS,
   pickCollectionCaseId,
   promiseGuardKey,
 } from "@/lib/mastercareRemittanceImport";
@@ -154,7 +158,7 @@ export function buildManualMatchUpdate({ invoiceId, userLabel }) {
 }
 
 /**
- * "Already paid / duplicate". Creates no promise.
+ * "Already paid / duplicate". Writes nothing to promise_to_pay.
  *
  * matched_invoice_id is deliberately left alone: match_status 'none' is the
  * gate downstream, and keeping the invoice the matcher had guessed preserves
@@ -172,8 +176,8 @@ export function buildParkUpdate() {
 }
 
 /**
- * The promise_to_pay row for a manually matched line — same shape the import
- * writes, with notes that say a human picked it.
+ * The promise_to_pay row for a manually matched line — same shape and same
+ * 'recorded' status the import writes, with notes that say a human picked it.
  */
 export function buildManualPromiseRow({ line, invoice, cases, mcAliasIds, aliasNameById }) {
   return {
@@ -186,8 +190,9 @@ export function buildManualPromiseRow({ line, invoice, cases, mcAliasIds, aliasN
     amount: round2(line.amount),
     promise_date: line.process_date || null,
     expected_arrival_date: line.expected_arrival_date || null,
-    // Always 'pending' — see the module note.
-    status: "pending",
+    // Always 'recorded' — see the module note. Confirming a match records a
+    // payment that already left MasterCare; it promises nothing.
+    status: REMITTANCE_PTP_STATUS,
     mc_remit_status: line.mc_status ? String(line.mc_status).toLowerCase() : null,
     promise_group_id: `MC-REMIT-${line.batch_ref}`,
     created_by: REMITTANCE_CREATED_BY,
@@ -269,12 +274,12 @@ export async function fetchRemittanceLine(id) {
 /**
  * Confirm a manually picked invoice for one remittance line.
  *
- * Order is deliberate: the promise is written BEFORE the remittance row is
- * flipped to 'manual'. If the second write fails the line stays in the review
- * queue and a retry is safe — the duplicate guard (invoice + amount +
- * created_by) makes the promise insert a no-op the second time. The reverse
- * order would strand a 'manual' line with no promise and no way back into
- * the queue.
+ * Order is deliberate: the promise_to_pay row is written BEFORE the remittance
+ * row is flipped to 'manual'. If the second write fails the line stays in the
+ * review queue and a retry is safe — the duplicate guard (invoice + amount +
+ * created_by) makes the insert a no-op the second time. The reverse order
+ * would strand a 'manual' line with no record and no way back into the
+ * queue.
  *
  * Returns { line, promiseCreated, skipReason, caseLinked }.
  */
@@ -293,7 +298,7 @@ export async function confirmManualMatch({ line, invoiceId, userLabel }) {
   const amount = round2(line.amount);
 
   // Duplicate guard: has the import (or an earlier manual match) already
-  // promised this invoice for this amount?
+  // recorded this invoice for this amount?
   const { data: existing, error: existingError } = await supabase
     .from("promise_to_pay")
     .select("invoice_id, amount")
@@ -308,7 +313,7 @@ export async function confirmManualMatch({ line, invoiceId, userLabel }) {
   let promiseCreated = false;
 
   if (!alreadyPromised) {
-    // No resident on the invoice means there is no case to hang the promise
+    // No resident on the invoice means there is no case to hang the record
     // on; pickCollectionCaseId returns null for an empty list anyway, so skip
     // the round-trip rather than querying for a resident_id of null.
     const casesPromise = invoice.resident_id
@@ -341,7 +346,7 @@ export async function confirmManualMatch({ line, invoiceId, userLabel }) {
     });
 
     const { error: insertError } = await supabase.from("promise_to_pay").insert(promiseRow);
-    throwIf(insertError, "Creating the promise to pay failed");
+    throwIf(insertError, "Recording the remittance payment failed");
     promiseCreated = true;
   }
 
@@ -360,7 +365,7 @@ export async function confirmManualMatch({ line, invoiceId, userLabel }) {
   };
 }
 
-/** "Already paid / duplicate" — resolves the line, writes no promise. */
+/** "Already paid / duplicate" — resolves the line, records nothing. */
 export async function dismissRemittanceLine({ line, reason, userLabel }) {
   if (!line?.id) throw new Error("No remittance line to update.");
   const { error } = await supabase
@@ -371,7 +376,7 @@ export async function dismissRemittanceLine({ line, reason, userLabel }) {
   return { line: await fetchRemittanceLine(line.id) };
 }
 
-/** "Can't identify — park" — resolves the line, writes no promise. */
+/** "Can't identify — park" — resolves the line, records nothing. */
 export async function parkRemittanceLine({ line }) {
   if (!line?.id) throw new Error("No remittance line to update.");
   const { error } = await supabase

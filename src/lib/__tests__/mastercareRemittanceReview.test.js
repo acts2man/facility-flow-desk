@@ -15,7 +15,8 @@ import {
   matchesSearch,
   summarizeReviewLines,
 } from "@/lib/mastercareRemittanceReview";
-import { REMITTANCE_CREATED_BY } from "@/lib/mastercareRemittanceImport";
+import { REMITTANCE_CREATED_BY, REMITTANCE_PTP_STATUS } from "@/lib/mastercareRemittanceImport";
+import { isPromise } from "@/lib/ptpStatus";
 
 const line = (over = {}) => ({
   id: "remit-1",
@@ -243,7 +244,7 @@ describe("buildManualPromiseRow", () => {
       amount: 7200,
       promise_date: "2026-08-04",
       expected_arrival_date: "2026-08-09",
-      status: "pending",
+      status: "recorded",
       mc_remit_status: "processed",
       promise_group_id: "MC-REMIT-P26080402",
       created_by: REMITTANCE_CREATED_BY,
@@ -251,10 +252,18 @@ describe("buildManualPromiseRow", () => {
     });
   });
 
-  it("never writes MasterCare's own state into `status` — the UI only reads pending/kept/broken", () => {
-    expect(build({ mc_status: "Scheduled" }).status).toBe("pending");
+  it("never writes MasterCare's own state into `status` — it belongs in mc_remit_status", () => {
+    expect(build({ mc_status: "Scheduled" }).status).toBe(REMITTANCE_PTP_STATUS);
     expect(build({ mc_status: "Scheduled" }).mc_remit_status).toBe("scheduled");
-    expect(build({ mc_status: "Processed" }).status).toBe("pending");
+    expect(build({ mc_status: "Processed" }).status).toBe(REMITTANCE_PTP_STATUS);
+  });
+
+  // Confirming in Remittance Review must not recreate the phantom promises the
+  // import used to write: the money is already sent, so there is nothing to keep.
+  it("writes 'recorded', never 'pending', and isPromise() rejects the row", () => {
+    expect(build().status).toBe("recorded");
+    expect(build().status).not.toBe("pending");
+    expect(isPromise(build())).toBe(false);
   });
 
   it("says 'Manually matched', not 'Auto-imported', so the promise records who decided", () => {
