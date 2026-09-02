@@ -21,13 +21,16 @@ import { PTP_STATUSES, ptpStatusBadgeClass, ptpStatusLabel, isPromise } from "@/
  * and rollup only. When some rows in a group are kept while others are broken,
  * the group header surfaces "X of N kept" instead of a single status badge.
  *
- * STATUS COVERS ALL SIX VALUES. `promise_to_pay.status` is pending, kept,
- * kept_late, partial, broken or recorded, and every one renders through
- * lib/ptpStatus. `recorded` is the odd one: a remittance import writes it to
- * record that money landed, so it is NOT a promise anybody made. Its card says
- * "Payment recorded", is styled neutrally, and its date line reads "Recorded"
- * rather than "Due" — calling it a promise, kept or broken, would be a lie about
- * what the resident agreed to.
+ * `recorded` ROWS ARE NOT LISTED HERE. A remittance import writes one to record
+ * that MasterCare already sent money; nobody promised anything, so it does not
+ * belong on a card headed "promises to pay". `isPromise()` (lib/ptpStatus) is
+ * the guard, applied once at the top of the component so no caller has to
+ * remember. The remittance record itself lives on the Remittance Import /
+ * Review screens.
+ *
+ * The other five values — pending, kept, kept_late, partial, broken — all
+ * render through lib/ptpStatus, so a status this build has not met yet shows
+ * as itself rather than silently reading "Pending".
  *
  * Invoice numbers in the expanded view come from the shared
  * ["accounting-invoices", "by-resident", residentId, "for-collections"]
@@ -190,6 +193,9 @@ function PTPGroupCard({ group, invoiceMap }) {
 }
 
 export default function CollectionCasePTPList({ ptps, residentId }) {
+  // Drop remittance records before anything groups, sums or counts them.
+  const promises = useMemo(() => (ptps || []).filter(isPromise), [ptps]);
+
   // Subscribe to the resident's invoice query for number resolution. Same
   // key as CollectionCaseInvoiceList / AddPTPDialog so the cache is shared.
   const { data: invoices = [] } = useQuery({
@@ -208,7 +214,7 @@ export default function CollectionCasePTPList({ ptps, residentId }) {
   // Group + sort: latest-created group first. For groups, take the max
   // created_date across rows as the group's representative timestamp.
   const groups = useMemo(() => {
-    const grouped = groupPTPs(ptps);
+    const grouped = groupPTPs(promises);
     return grouped
       .map(g => {
         const maxCreated = g.rows.reduce((acc, p) => {
@@ -218,7 +224,7 @@ export default function CollectionCasePTPList({ ptps, residentId }) {
         return { ...g, maxCreated };
       })
       .sort((a, b) => (a.maxCreated > b.maxCreated ? -1 : a.maxCreated < b.maxCreated ? 1 : 0));
-  }, [ptps]);
+  }, [promises]);
 
   if (!groups.length) {
     return <div className="text-xs text-muted-foreground py-4">No promises to pay on this case yet.</div>;

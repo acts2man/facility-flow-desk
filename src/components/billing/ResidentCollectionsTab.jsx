@@ -392,16 +392,23 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
     return efforts.filter(e => caseIds.has(e.collection_case_id));
   }, [efforts, filteredCases, selectedPayerId]);
 
-  // Payer-filtered PTPs. Unattributed promises (no payer_alias_id) are KEPT when
-  // a specific payer is selected: they belong to this resident but we genuinely
-  // don't know which payer they're against, so dropping them would understate
-  // Active / Broken Promises. They render with a "Not attributed" label so it's
-  // visible why they're in the list.
+  // Actual promises only. A `recorded` row is a MasterCare remittance line —
+  // money already sent — so it belongs to neither the "Promises to Pay" card
+  // nor the Active / Broken counts, and its Edit button would have rewritten a
+  // payment record into a pending commitment. `isPromise` is the single guard
+  // (lib/ptpStatus).
+  const realPromises = useMemo(() => ptps.filter(isPromise), [ptps]);
+
+  // Payer-filtered promises. Unattributed promises (no payer_alias_id) are KEPT
+  // when a specific payer is selected: they belong to this resident but we
+  // genuinely don't know which payer they're against, so dropping them would
+  // understate Active / Broken Promises. They render with a "Not attributed"
+  // label so it's visible why they're in the list.
   const filteredPTPs = useMemo(() =>
     selectedPayerId === "all"
-      ? ptps
-      : ptps.filter(p => p.payer_alias_id === selectedPayerId || isUnattributedPayer(p)),
-    [ptps, selectedPayerId]
+      ? realPromises
+      : realPromises.filter(p => p.payer_alias_id === selectedPayerId || isUnattributedPayer(p)),
+    [realPromises, selectedPayerId]
   );
 
   // Summary stats. PTP status goes through computePTPStatus rather than the

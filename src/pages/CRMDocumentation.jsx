@@ -466,8 +466,12 @@ Entities
 - CollectionEffort — individual contact attempts: date, method, outcome, amount_collected
 - PromiseToPay (PTP) — a commitment to pay by a certain date with a certain amount
   status is one of: pending, kept, kept_late, partial, broken, recorded.
-  'recorded' is NOT a promise — it is a remittance record, shown as "Payment
-  recorded" and styled neutrally everywhere in the UI (see src/lib/ptpStatus.js).
+  'recorded' is NOT a promise — it is a remittance record. The MasterCare
+  remittance import and Remittance Review both write it (money MasterCare has
+  already sent, which nobody promised and nobody can break), and every promise
+  list, count and report excludes it via isPromise() in src/lib/ptpStatus.js.
+  Where a 'recorded' row can still reach a status cell it reads "Payment
+  recorded" and is styled neutrally.
   Note: computePTPStatus() derives the displayed status from payment records and
         does NOT trust a stored 'kept' blindly. It returns 'recorded' verbatim
         (nothing was promised, so nothing can be kept or broken) and honors a
