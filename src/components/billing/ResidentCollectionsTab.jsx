@@ -7,7 +7,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { differenceInDays, parseISO, format, isPast } from "date-fns";
 import {
   Phone, Mail, MessageSquare, Users, Plus, AlertCircle,
-  CheckCircle2, Clock, XCircle, FileText, DollarSign, Calendar
+  CheckCircle2, Clock, XCircle, FileText, DollarSign, Calendar, HandCoins
 } from "lucide-react";
 import BillingFiltersBar from "./BillingFiltersBar";
 import { Building2 } from "lucide-react";
@@ -261,6 +261,62 @@ function PTPDialog({ residentId, payerAliases, existingPTP, onClose }) {
   );
 }
 
+/**
+ * ChooseArrangementCaseDialog — which payer's balance is the arrangement against?
+ *
+ * An arrangement is PAYER-SCOPED, and the scoping is the case: the plan row
+ * hangs off `collection_case_id`, and the case is what carries the payer. A
+ * resident can hold more than one open case (49 of 179 open cases involve two
+ * or more payers), so taking the first one silently would file "$25 a month"
+ * against the wrong balance — and there is one active plan per case, so the
+ * mistake is not one a second arrangement could paper over.
+ *
+ * So it is asked, plainly, and only when there is genuinely a choice. One open
+ * case goes straight to the form.
+ */
+function ChooseArrangementCaseDialog({ cases, residentName, aliasNameById, onPick, onClose }) {
+  return (
+    <Dialog open onOpenChange={onClose}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>Which payer is this arrangement with?</DialogTitle>
+        </DialogHeader>
+        <p className="text-xs text-muted-foreground">
+          {residentName || "This resident"} has more than one open collection case. An arrangement is
+          recorded against one payer's balance, so pick the payer who agreed to it.
+        </p>
+        <div className="space-y-2">
+          {cases.map(c => {
+            const label = payerNameLabel(c.payer_name || aliasNameById[c.payer_alias_id] || "");
+            return (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => onPick(c)}
+                className="w-full text-left rounded-md border px-3 py-2.5 transition-colors hover:border-blue-400 hover:bg-blue-50/60"
+              >
+                <span className="flex items-center justify-between gap-2">
+                  <span className={`font-medium text-sm ${isUnattributedPayer(c) ? "text-muted-foreground italic" : ""}`}>
+                    {label}
+                  </span>
+                  <span className="text-xs font-semibold text-red-700 shrink-0">{fmt(c.balance_due)}</span>
+                </span>
+                <span className="block text-xs text-muted-foreground mt-0.5">
+                  Case opened {c.created_date ? format(parseISO(c.created_date), "MMM d, yyyy") : "—"}
+                  {c.next_follow_up_date && <> · Follow-up {format(parseISO(c.next_follow_up_date), "MMM d")}</>}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" size="sm" onClick={onClose}>Cancel</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function EditFollowUpDialog({ activeCase, onClose }) {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -309,6 +365,10 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
   const [editingPTP, setEditingPTP] = useState(null); // null = create, ptp obj = edit
   const [editFollowUpOpen, setEditFollowUpOpen] = useState(false);
   const [arrangementOpen, setArrangementOpen] = useState(false);
+  // The case the arrangement is being recorded against — chosen, not assumed,
+  // when the resident holds more than one open case.
+  const [arrangementCase, setArrangementCase] = useState(null);
+  const [choosePayerOpen, setChoosePayerOpen] = useState(false);
   const [selectedCase, setSelectedCase] = useState(null);
 
   // Auto-open dialogs when triggered from InvoiceList
@@ -425,8 +485,15 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
   const overdueAmount = overdueInvoices.reduce((s, i) => s + (i.balance || 0), 0);
   const activePTPs = filteredPTPs.filter(p => computePTPStatus(p, payments, today) === "pending");
   const brokenPTPs = filteredPTPs.filter(p => computePTPStatus(p, payments, today) === "broken");
-  const activeCase = filteredCases.find(c => c.status !== "closed");
+  const openCases = useMemo(() => filteredCases.filter(c => c.status !== "closed"), [filteredCases]);
+  const activeCase = openCases[0] || null;
   const nextFollowUp = activeCase?.next_follow_up_date;
+
+  // collection_case carries payer_name, but not always — fall back to the alias.
+  const aliasNameById = useMemo(
+    () => Object.fromEntries(payerAliases.map(a => [a.id, a.alias])),
+    [payerAliases]
+  );
 
   // The resident's payment arrangement, found through their open cases. The
   // period verdict is payment_plan_period_status() — the same function the
@@ -437,6 +504,33 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
     isLoading: arrangementLoading,
   } = useResidentArrangement(residentId);
   const { cancel: cancelArrangement } = useArrangementMutations();
+
+  const residentName = resident
+    ? `${resident.first_name || ""} ${resident.last_name || ""}`.trim()
+    : "";
+
+  /**
+   * Open the arrangement form on the right case.
+   *
+   * A plan attaches to a case and the case is what carries the payer, so one
+   * open case goes straight through and several become a question. Never a
+   * guess: the residents who most need an arrangement are the ones with two
+   * payers pulling at the same balance.
+   */
+  const startRecordArrangement = () => {
+    if (openCases.length === 0) return;
+    if (openCases.length === 1) {
+      setArrangementCase(openCases[0]);
+      setArrangementOpen(true);
+      return;
+    }
+    setChoosePayerOpen(true);
+  };
+
+  // The offer to record one is withdrawn while a plan is on file (the card is
+  // then the whole story, and the database allows one active plan per case) and
+  // while we do not yet know whether there is one.
+  const canOfferArrangement = openCases.length > 0 && !arrangement && !arrangementLoading;
 
   const updatePTPStatus = useMutation({
     mutationFn: ({ id, status }) => base44.entities.PromiseToPay.update(id, { status }),
@@ -488,6 +582,13 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
         <Button size="sm" variant="outline" onClick={() => { setEditFollowUpOpen(true); }}>
           <Calendar className="w-3.5 h-3.5 mr-1.5" />{nextFollowUp ? "Edit Follow-Up" : "Set Follow-Up"}
         </Button>
+        {/* The residents who need an arrangement are usually the ones NOT in
+            today's queue, so it cannot only be reachable from the queue. */}
+        {canOfferArrangement && (
+          <Button size="sm" variant="outline" onClick={startRecordArrangement}>
+            <HandCoins className="w-3.5 h-3.5 mr-1.5" />Record arrangement
+          </Button>
+        )}
         {nextFollowUp && (
           <div className={`flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md border ${isPast(parseISO(nextFollowUp)) ? "bg-red-50 border-red-200 text-red-700" : "bg-amber-50 border-amber-200 text-amber-700"}`}>
             <Calendar className="w-3.5 h-3.5" />
@@ -503,7 +604,7 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
         plan={arrangement}
         status={arrangementStatus}
         isLoading={arrangementLoading}
-        onRecord={activeCase ? () => setArrangementOpen(true) : undefined}
+        onRecord={openCases.length > 0 ? startRecordArrangement : undefined}
         onCancel={() => {
           if (window.confirm("Cancel this arrangement? The account returns to the normal collections ladder.")) {
             cancelArrangement.mutate(
@@ -516,7 +617,7 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
           }
         }}
       />
-      {!arrangement && !activeCase && (
+      {!arrangement && openCases.length === 0 && (
         <p className="text-xs text-muted-foreground -mt-2">
           An arrangement is recorded against a collection case, and this resident has no open one.
           Log a collections activity above to open one first.
@@ -676,12 +777,21 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
           onClose={() => setEditFollowUpOpen(false)}
         />
       )}
-      {activeCase && (
+      {choosePayerOpen && (
+        <ChooseArrangementCaseDialog
+          cases={openCases}
+          residentName={residentName}
+          aliasNameById={aliasNameById}
+          onPick={(c) => { setChoosePayerOpen(false); setArrangementCase(c); setArrangementOpen(true); }}
+          onClose={() => setChoosePayerOpen(false)}
+        />
+      )}
+      {arrangementCase && (
         <RecordArrangementDialog
           open={arrangementOpen}
-          onOpenChange={setArrangementOpen}
-          collectionCase={activeCase}
-          residentName={resident ? `${resident.first_name || ""} ${resident.last_name || ""}`.trim() : ""}
+          onOpenChange={(next) => { setArrangementOpen(next); if (!next) setArrangementCase(null); }}
+          collectionCase={arrangementCase}
+          residentName={residentName}
         />
       )}
     </div>
