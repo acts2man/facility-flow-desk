@@ -27,8 +27,8 @@ export { PAY_LINK_ROLES, canGeneratePayLink } from "@/lib/invoicePayLink";
  * different ways.
  *
  * NOTE what is NOT checked here: the recipient email. A missing email is not an
- * ineligibility — it is a prompt (see the button), because the RPC will save one
- * the caller types and mint on the spot.
+ * ineligibility and not a gate — the RPC mints regardless and reports
+ * `needs_email`, which the button turns into an optional nudge under the link.
  *
  * @param {object} row - one get_pni_outstanding row (owed, llc_id)
  * @param {boolean|null|undefined} hostedCheckoutEnabled - that LLC's flag; pass
@@ -65,14 +65,21 @@ export function getPniPayLinkEligibility(row, hostedCheckoutEnabled) {
  * Call the mint/reuse endpoint for one resident.
  *
  * Normalizes every shape the RPC can return into one object:
- *   { ok: true,  token, url, reused, residentName, owed, recipientEmail }
- *   { ok: false, needsEmail: true }        — prompt for an address, then retry
+ *   { ok: true,  token, url, reused, residentName, owed, recipientEmail,
+ *                needsEmail, emailSaved }
  *   { ok: false, reason }
+ *
+ * THERE IS NO "MISSING EMAIL" FAILURE. The RPC used to return
+ * {error:'no_recipient_email'} and mint nothing for a resident with no address
+ * on file; it no longer does, and that branch has been removed here rather than
+ * left as unreachable code. A missing email now comes back on a SUCCESSFUL
+ * response as needsEmail:true, alongside a perfectly usable link.
  *
  * @param {object} base44         the client (passed in so this stays cycle-free)
  * @param {string} residentId
  * @param {string|null} recipientEmail - only sent when the caller just typed one;
- *   the RPC saves it to resident.responsible_party_email and mints.
+ *   the RPC saves it to resident.responsible_party_email and returns
+ *   emailSaved:true. Omitted on every ordinary call.
  */
 export async function fetchPniPayLink(base44, residentId, recipientEmail = null) {
   const res = await base44.functions.invoke("getPniPayLink", {
@@ -83,9 +90,6 @@ export async function fetchPniPayLink(base44, residentId, recipientEmail = null)
 
   if (data.error === "not_authorized") {
     return { ok: false, reason: "You do not have permission to generate pay links." };
-  }
-  if (data.error === "no_recipient_email") {
-    return { ok: false, needsEmail: true };
   }
   if (data.eligible === false) {
     return { ok: false, reason: data.reason || "This resident is not eligible for a pay link." };
@@ -102,6 +106,43 @@ export async function fetchPniPayLink(base44, residentId, recipientEmail = null)
     residentName: data.resident_name || "",
     owed: Number(data.owed || 0),
     recipientEmail: data.recipient_email || "",
+    // Still worth asking for an address — but only after the link is on screen.
+    needsEmail: data.needs_email === true,
     emailSaved: data.email_saved === true,
   };
+}
+
+/**
+ * The STATEMENT path: get a resident's pay URL to print inside a PNI statement
+ * PDF, or null.
+ *
+ * WHAT MAKES THIS DIFFERENT FROM THE BUTTON'S CALL: IT NEVER THROWS AND NEVER
+ * REJECTS. A pay link is a convenience on a document whose actual job is to say
+ * what is owed. If the resident has no active placement, or the LLC is not
+ * enabled for online payment, or the balance settled a second ago, or the RPC is
+ * briefly unreachable, the statement still has to come out — silently, with no
+ * link. Every failure funnels to null here so the caller has nothing to handle
+ * and no way to accidentally make the link load-bearing.
+ *
+ * It needs no special "mint without an email" mode: the RPC already mints for a
+ * resident with no address on file, which is exactly the case a printed PDF
+ * cares about (Lindsay Crabb owes $299.41 with an empty recipient_email).
+ *
+ * The URL is stable across statements: the RPC reuses the resident's existing
+ * live token and mints only when there is none, so September's statement and
+ * March's carry the SAME link rather than two live URLs for one account.
+ *
+ * @returns {Promise<string|null>} the /pay-pni/<token> URL, or null.
+ */
+export async function fetchPniPayLinkForStatement(base44, residentId) {
+  if (!residentId) return null;
+  try {
+    const res = await fetchPniPayLink(base44, residentId);
+    return res.ok ? res.url : null;
+  } catch (err) {
+    // Logged, not surfaced: nothing about this is worth a toast on a statement
+    // that generated fine.
+    console.warn("[pni statement] pay link unavailable, generating without one:", err);
+    return null;
+  }
 }
