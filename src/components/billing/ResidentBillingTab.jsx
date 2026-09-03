@@ -17,6 +17,7 @@ import BillingAuditTrail from "./BillingAuditTrail";
 import RecoupDaysPanel from "./RecoupDaysPanel";
 import HoldHistory from "./HoldHistory.jsx";
 import WrapPacketSection from "./WrapPacketSection";
+import SbaReceivedDateSection from "./SbaReceivedDateSection";
 import IncomeSetupSection from "./IncomeSetupSection";
 import DischargePendingBanner from "./DischargePendingBanner";
 import ResidentCollectionsTab from "./ResidentCollectionsTab";
@@ -282,6 +283,16 @@ export default function ResidentBillingTab({ resident, focusSubTab, onFocusSubTa
           </p>
         </div>
       </div>
+
+      {/* SBA received date — self-gates to MasterCare residents. Sits outside
+          WrapPacketSection on purpose: that card collapses once the packet is
+          resolved, which is exactly when this date needs correcting after a
+          transfer. */}
+      <SbaReceivedDateSection
+        resident={resident}
+        primaryAlias={primaryAlias}
+        onResidentUpdated={() => qc.invalidateQueries({ queryKey: ["residents"] })}
+      />
 
       {/* Wrap Packet section — MasterCare residents (Recup OR Long-Term) */}
       {isMCWrapPacket && (
