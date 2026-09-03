@@ -17,6 +17,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import PageHeader from "@/components/PageHeader";
+import GetPniPayLinkButton from "@/components/billing/GetPniPayLinkButton";
 import { formatCurrency, safeFormat } from "@/lib/financeUtils";
 import {
   groupPniRows,
@@ -265,6 +266,9 @@ export default function PniOutstandingReport() {
             </TableHead>
             <TableHead>Statement Status</TableHead>
             <TableHead>Recipient Email</TableHead>
+            {/* Copy-only, role-gated, and it renders nothing at all for a user
+                who may not mint links — see GetPniPayLinkButton. */}
+            <TableHead className="text-right">Pay Link</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -297,13 +301,19 @@ export default function PniOutstandingReport() {
                     <span className="text-sm">{r.recipient_email}</span>
                   )}
                 </TableCell>
+                {/* A missing email does NOT disable this button: the popover
+                    asks for one and the RPC saves it to the resident, which
+                    un-blocks the statement that was stuck on the same gap. */}
+                <TableCell className="text-right">
+                  <GetPniPayLinkButton row={r} />
+                </TableCell>
               </TableRow>
             );
           })}
           <TableRow className="bg-muted/20">
             <TableCell colSpan={2} className="font-medium text-right">Subtotal:</TableCell>
             <TableCell className="text-right font-semibold">{formatCurrency(home.owed)}</TableCell>
-            <TableCell colSpan={6} />
+            <TableCell colSpan={7} />
           </TableRow>
         </TableBody>
       </Table>

@@ -60,6 +60,17 @@
 // no scheduler here and no off-session confirm. PR2 owns the recurring charge;
 // PR3 owns decline handling. This file only SAVES methods and RECORDS consent.
 //
+// ── PNI ACTIONS (a second payable: the personal-needs running account) ──────
+//   pni_quote    { token }                                    (pni token)
+//   pni_prepare  { token, confirmation_token_id, amount_to_pay_cents? }
+//   pni_pay      { token, confirmation_token_id, amount_to_pay_cents }
+//              -> the same three-step flow against a resident's PNI balance
+//                 instead of an invoice. The token resolves through
+//                 pni_pay_link, the amount comes from get_pni_outstanding
+//                 (never recomputed), and there is NO autopay on this rail.
+//                 Dispatched before loadContext so the two payables cannot
+//                 reach each other's code. See handlePniAction.
+//
 // ── WHAT THIS FUNCTION DOES *NOT* DO ────────────────────────────────────────
 // It records NO payment. accounting_payment rows are written by stripe-webhook
 // when money actually settles — an ACH debit is only "processing" here, and a
@@ -1069,6 +1080,15 @@ Deno.serve(async (req) => {
     return await handleEnrollAction(supabase, action, body);
   }
 
+  // ── PNI-token actions ─────────────────────────────────────────────────────
+  // Also dispatched BEFORE loadContext, and for the same reason: these tokens
+  // resolve through pni_pay_link against a running personal-needs balance, not
+  // through an invoice. Distinct action names keep the two rails from ever
+  // reaching each other's code. See handlePniAction.
+  if (PNI_ACTIONS.has(action)) {
+    return await handlePniAction(supabase, action, body);
+  }
+
   const resolved = await loadContext(supabase, body?.token);
   if (!resolved.ok) return resolved.response;
   const ctx = resolved.ctx;
@@ -1794,6 +1814,386 @@ async function handleEnrollAction(
     }
 
     return json({ ok: true, status: String(intent?.status ?? ""), autopay });
+  }
+
+  return json({ ok: false, error: "unknown_action" }, 400);
+}
+
+// ── PNI (personal needs / incidentals) ───────────────────────────────────────
+// A SECOND PAYABLE, NOT A SECOND CHECKOUT. Everything below reuses the pieces
+// the invoice rail already proved — computeFee, readConfirmationToken,
+// resolveAmount, findOrCreateCustomer, the double-submit claim, the two-element
+// payment_method_types list — and differs only in WHAT is owed and WHERE the
+// settlement lands.
+//
+// ── WHAT PNI IS ─────────────────────────────────────────────────────────────
+// A running account, not an invoice: the home buys things for a resident
+// (purchases), the family puts money in (deposits), and owed = purchases -
+// deposits. So there is no invoice number, no due date, and no snapshot. The
+// link quotes the LIVE owed amount at page load, because by the time a family
+// opens a statement a new purchase may have posted.
+//
+// ── THE BALANCE IS NEVER RECOMPUTED HERE ────────────────────────────────────
+// get_pni_outstanding() is the single source of truth and this function only
+// READS it. Note the RPC filters to owed >= p_min_owed, so "no row for this
+// resident" IS "nothing owed" — that is the token's real expiry, checked live
+// on every request, exactly the way loadContext checks an invoice balance.
+//
+// ── NO AUTOPAY ──────────────────────────────────────────────────────────────
+// Deliberately absent, not forgotten. PNI amounts vary month to month and there
+// is no billing_profile to bind an authorization to, so there is nothing an
+// enrollment row could name. The pay page renders no checkbox and this lane
+// reads no autopay fields.
+const PNI_ACTIONS = new Set(["pni_quote", "pni_prepare", "pni_pay"]);
+
+interface PniContext {
+  link: Record<string, any>;
+  residentId: string;
+  llcCode: string;
+  stripeKey: string;
+  publishableKey: string;
+  facilityName: string;
+  billerName: string;
+  residentName: string;
+  owedCents: number;
+  payerEmail: string | null;
+}
+
+type PniCtx = { ok: true; ctx: PniContext } | { ok: false; response: Response };
+
+/**
+ * Token → everything, for the PNI payable. The mirror of loadContext, and the
+ * same contract: every PNI action calls this first and none of them may bypass
+ * it, because this is where the link, the revocation, the live balance, the
+ * pilot flag and the Stripe keys are all proven at once against live rows.
+ */
+async function loadPniContext(
+  supabase: ReturnType<typeof createClient>,
+  token: unknown,
+): Promise<PniCtx> {
+  const fail = (error: string, message: string, status = 404) =>
+    ({ ok: false as const, response: json({ ok: false, error, message }, status) });
+
+  if (!isToken(token)) return fail("invalid_link", "This payment link isn't valid. Please use the link you were sent.");
+
+  const { data: link, error: linkErr } = await supabase
+    .from("pni_pay_link")
+    .select("id, token, resident_id, llc_id, status, expires_at, stripe_customer_id, pay_in_flight_at, used_at, revoked_at")
+    .eq("token", token)
+    .maybeSingle();
+  if (linkErr) return fail("lookup_failed", "We couldn't open this payment link. Please try again.", 500);
+  if (!link) return fail("invalid_link", "This payment link isn't valid. Please use the link you were sent.");
+  if (link.status === "revoked" || link.revoked_at) {
+    return fail("link_revoked", "This payment link has been cancelled. Please contact the billing office.", 410);
+  }
+  // expires_at is NULL on every minted row and NULL means NEVER EXPIRES — these
+  // links get printed inside statement PDFs that families open months later, so
+  // age is not a stop condition. The column exists as a manual kill switch, and
+  // this is the null-tolerant test used everywhere the token is validated.
+  if (link.expires_at && new Date(link.expires_at).getTime() <= Date.now()) {
+    return fail("link_expired", "This payment link has expired. Please contact the billing office for a new one.", 410);
+  }
+
+  const residentId = String(link.resident_id ?? "");
+
+  // ── The live balance ──────────────────────────────────────────────────────
+  // One read of the one function that owns this arithmetic. No filter argument
+  // beyond the default minimum, and no re-derivation of purchases - deposits
+  // anywhere in this file.
+  const { data: outstanding, error: owedErr } = await supabase
+    .rpc("get_pni_outstanding", { p_min_owed: 0.01 });
+  if (owedErr) return fail("lookup_failed", "We couldn't open this account. Please try again.", 500);
+  const row = (outstanding ?? []).find((r: any) => String(r?.resident_id) === residentId);
+  if (!row) {
+    return fail("pni_paid", "This account is paid in full. Nothing is due.", 410);
+  }
+
+  const owedCents = centsOf(row.owed);
+  if (owedCents <= 0) {
+    return fail("pni_paid", "This account is paid in full. Nothing is due.", 410);
+  }
+
+  // llc_id comes from the LIVE balance row (which derives it from the placement
+  // chain), never from the stale copy on the link: a resident who transferred to
+  // another LLC's home must have the payment land on the LLC that now holds the
+  // account, not on the one that held it when the link was minted.
+  const llcCode = String(row.llc_id ?? "");
+  const { data: llc } = await supabase
+    .from("llc")
+    .select("llc_id, name, dba_name, hosted_checkout_enabled")
+    .eq("llc_id", llcCode)
+    .maybeSingle();
+  if (!llc?.hosted_checkout_enabled) {
+    // Same kill switch as the invoice rail: flipping the flag off disables every
+    // outstanding link for that LLC instantly.
+    return fail("hosted_checkout_disabled", "Online payment isn't available for this account. Please contact the billing office.", 403);
+  }
+
+  const stripeKey = resolveStripeKey(llcCode);
+  const publishableKey = resolveStripePublishableKey(llcCode);
+  if (!stripeKey || !publishableKey) {
+    return fail("stripe_unavailable", "Online payment isn't available right now. Please contact the billing office.", 503);
+  }
+
+  const { data: resident } = await supabase
+    .from("resident")
+    .select("id, first_name, last_name, responsible_party_email")
+    .eq("id", residentId)
+    .maybeSingle();
+
+  const payerEmail = String(resident?.responsible_party_email ?? "").trim() || null;
+
+  return {
+    ok: true,
+    ctx: {
+      link,
+      residentId,
+      llcCode,
+      stripeKey,
+      publishableKey,
+      // Same external-facing rule as the invoice page: the "#NN " prefix is a
+      // CRM label and never appears on a family's screen.
+      facilityName: cleanFacilityName(row.facility_name),
+      billerName: String(llc.dba_name ?? "").trim() || String(llc.name ?? "").trim(),
+      // First initial + last name, the same privacy posture the invoice page
+      // uses — this URL is a bearer token that may be forwarded or printed.
+      residentName: residentLabel(resident?.first_name, resident?.last_name),
+      owedCents,
+      payerEmail,
+    },
+  };
+}
+
+/**
+ * pni_quote / pni_prepare / pni_pay.
+ *
+ * Dispatched BEFORE loadContext, so an invoice token can never reach this code
+ * and a PNI token can never reach the invoice code. The two rails share helpers
+ * and share nothing else.
+ */
+async function handlePniAction(
+  supabase: ReturnType<typeof createClient>,
+  action: string,
+  body: any,
+): Promise<Response> {
+  const resolved = await loadPniContext(supabase, body?.token);
+  if (!resolved.ok) return resolved.response;
+  const ctx = resolved.ctx;
+
+  // ── pni_quote ─────────────────────────────────────────────────────────────
+  // Screen 1. The live owed amount and the fee POLICY — never a fee number, for
+  // the same reason the invoice rail can't give one yet: the fee depends on
+  // whether the card is credit, which is unknowable until a method is entered.
+  if (action === "pni_quote") {
+    return json({
+      ok: true,
+      payable_type: "pni",
+      facility_clean_name: ctx.facilityName,
+      biller_name: ctx.billerName,
+      resident_initial_lastname: ctx.residentName,
+      care_amount_cents: ctx.owedCents,   // default: pay it all
+      balance_cents: ctx.owedCents,
+      min_payment_cents: MIN_PAYMENT_CENTS,
+      currency: "usd",
+      fee_policy_text: FEE_POLICY_TEXT,
+      publishable_key: ctx.publishableKey,
+      // No autopay keys. See the header — there is nothing to bind one to.
+    });
+  }
+
+  // ── pni_prepare ───────────────────────────────────────────────────────────
+  // Screen 2. Read the ConfirmationToken from Stripe, compute the exact fee for
+  // THIS method, charge nothing.
+  if (action === "pni_prepare") {
+    const amount = resolveAmount(body?.amount_to_pay_cents, ctx.owedCents);
+    if ("error" in amount) return amount.error;
+
+    const method = await readConfirmationToken(ctx.stripeKey, body?.confirmation_token_id);
+    if ("error" in method) return method.error;
+
+    const fee = computeFee(amount.cents, method.methodType, method.cardFunding);
+    return json({
+      ok: true,
+      care_amount_cents: amount.cents,
+      fee_cents: fee.fee_cents,
+      fee_kind: fee.fee_kind,
+      fee_label: fee.fee_label,
+      fee_basis_points: fee.fee_basis_points,
+      total_cents: fee.total_cents,
+      method_type: method.methodType,
+      card_funding: method.cardFunding,
+      method_label: methodLabel(method),
+      no_fee_reason: fee.fee_cents > 0
+        ? null
+        : method.methodType === "us_bank_account"
+          ? "No fee — bank account"
+          : `No fee — ${method.cardFunding === "debit" ? "debit" : method.cardFunding === "prepaid" ? "prepaid" : ""} card`.replace(/\s+/g, " ").trim(),
+    });
+  }
+
+  // ── pni_pay ───────────────────────────────────────────────────────────────
+  // The charge. Everything is recomputed from scratch: the amount is re-checked
+  // against the LIVE owed figure, the ConfirmationToken is re-read from Stripe,
+  // and the fee is recomputed from that read. Nothing the browser returned from
+  // pni_prepare is trusted.
+  if (action === "pni_pay") {
+    const amount = resolveAmount(body?.amount_to_pay_cents, ctx.owedCents);
+    if ("error" in amount) return amount.error;
+
+    // Double-submit guard, the same compare-and-swap the invoice rail uses: one
+    // concurrent request wins, and a claim older than the stale window belonged
+    // to a crashed request and is reclaimable.
+    const staleIso = new Date(Date.now() - IN_FLIGHT_STALE_MS).toISOString();
+    const { data: claimed } = await supabase
+      .from("pni_pay_link")
+      .update({ pay_in_flight_at: new Date().toISOString() })
+      .eq("id", ctx.link.id)
+      .or(`pay_in_flight_at.is.null,pay_in_flight_at.lt.${staleIso}`)
+      .select("id");
+    if (!claimed || claimed.length === 0) {
+      return json({ ok: false, error: "already_in_flight", message: "We're still processing your payment. Please wait a moment before trying again." }, 409);
+    }
+    const release = () => supabase.from("pni_pay_link").update({ pay_in_flight_at: null }).eq("id", ctx.link.id);
+
+    const method = await readConfirmationToken(ctx.stripeKey, body?.confirmation_token_id);
+    if ("error" in method) { await release(); return method.error; }
+
+    const fee = computeFee(amount.cents, method.methodType, method.cardFunding);
+
+    const customerId = await findOrCreateCustomer(supabase, ctx.stripeKey, ctx.llcCode, ctx.payerEmail, {
+      residentName: ctx.residentName,
+      residentId: ctx.residentId,
+    });
+
+    const form = new URLSearchParams();
+    form.set("amount", String(fee.total_cents));
+    form.set("currency", "usd");
+    form.set("confirm", "true");
+    form.set("confirmation_token", method.id);
+    // BOTH types, matching the Elements group PniPayPage mounts. Stripe stamps
+    // the group's payment_method_types onto the ConfirmationToken and then
+    // requires the PaymentIntent to declare the SAME list — narrowing to the
+    // one selected type is rejected before the charge is attempted. That is the
+    // Aug 27 2026 ACH outage (fixed in PR #692). Do not narrow this.
+    form.set("payment_method_types[0]", "card");
+    form.set("payment_method_types[1]", "us_bank_account");
+    form.set("return_url", `${PORTAL_BASE}/pay-pni/${ctx.link.token}`);
+    form.set("description", `Personal needs account — ${ctx.residentName}`);
+    if (customerId) form.set("customer", customerId);
+    // There is no autopay on PNI, so nothing here ASKS to save a method. This
+    // line exists only because Stripe requires the intent's setup_future_usage
+    // to match the token's, and a token is immutable: if one ever arrives
+    // carrying off_session the intent must agree or the payment 402s. The
+    // method ends up attached to the Customer and inert — no autopay row is
+    // written on this rail, and nothing can charge it.
+    if (method.setupFutureUsage === "off_session") form.set("setup_future_usage", "off_session");
+
+    // ── The metadata contract with stripe-webhook ─────────────────────────
+    // payable_type is what routes the settlement into the PNI lane, and
+    // care_amount_cents is what that lane deposits. The webhook READS the split
+    // and never re-derives it — one fee implementation, and it already ran.
+    form.set("metadata[payable_type]", "pni");
+    form.set("metadata[resident_id]", ctx.residentId);
+    form.set("metadata[llc_id]", ctx.llcCode);
+    form.set("metadata[pni_pay_link_id]", String(ctx.link.id));
+    form.set("metadata[pay_token_id]", ctx.link.token);
+    form.set("metadata[care_amount_cents]", String(amount.cents));
+    form.set("metadata[fee_cents]", String(fee.fee_cents));
+    form.set("metadata[fee_kind]", fee.fee_kind);
+    form.set("metadata[fee_basis_points]", String(fee.fee_basis_points));
+    form.set("metadata[card_funding]", method.cardFunding ?? "");
+
+    const idemKey = `pni:${ctx.link.token}:${method.id}:${fee.total_cents}`;
+    const pi = await stripePost(ctx.stripeKey, "payment_intents", form, idemKey);
+    const intent = (pi.body as any) ?? {};
+
+    if (!pi.ok) {
+      await release();
+      const err = intent?.error ?? {};
+      logStripeFailure("payment_intents.create", ctx.llcCode, method.methodType, pi.status, err);
+      return json({
+        ok: false,
+        error: "payment_failed",
+        message: err?.message ?? "We couldn't complete that payment. Please check your details or try another payment method.",
+        decline_code: err?.decline_code ?? null,
+        stripe_code: err?.code ?? null,
+      }, 402);
+    }
+
+    const status = String(intent?.status ?? "");
+
+    // ── The fee record, written at CREATE time ────────────────────────────
+    // Not at settlement: the fee is money Stripe is collecting right now, and
+    // this row is also the settlement's idempotency key (payment_intent_id is
+    // UNIQUE). Best-effort in the same sense recordPendingPayment is —
+    // the payment has already been accepted by Stripe and nothing here may
+    // undo it, so a failure is logged and swallowed. stripe-webhook inserts
+    // the row itself if it is missing, so a swallowed failure here cannot lose
+    // the fee.
+    if (intent?.id) {
+      const { error: payErr } = await supabase.from("pni_payment").insert({
+        resident_id: ctx.residentId,
+        llc_id: ctx.llcCode,
+        payment_intent_id: String(intent.id),
+        care_amount_cents: amount.cents,
+        fee_cents: fee.fee_cents,
+        method_kind: method.methodType,
+        status: status === "succeeded" ? "succeeded" : "processing",
+      });
+      if (payErr) console.error(`[pay-portal] pni_payment insert failed: ${payErr.message}`);
+    }
+
+    // 3DS / bank verification — hand back the client_secret and release the
+    // claim, because the family is about to act again.
+    if (status === "requires_action" || status === "requires_confirmation") {
+      await release();
+      return json({
+        ok: true,
+        status,
+        requires_action: true,
+        client_secret: intent?.client_secret ?? null,
+        payment_intent_id: intent?.id ?? null,
+        care_amount_cents: amount.cents,
+        fee_cents: fee.fee_cents,
+        fee_kind: fee.fee_kind,
+        total_cents: fee.total_cents,
+      });
+    }
+
+    const accepted = status === "succeeded" || status === "processing";
+    if (!accepted) {
+      await release();
+      return json({ ok: false, error: "payment_not_completed", status, message: "That payment didn't go through. Please try again or use another payment method." }, 402);
+    }
+
+    // Stamp the link. status stays 'issued' ON PURPOSE — this is a running
+    // account, so the link must keep working for the next balance as well as
+    // this one. used_at records the first successful use, not the death of the
+    // token.
+    await supabase.from("pni_pay_link").update({
+      pay_in_flight_at: null,
+      used_at: ctx.link.used_at ?? new Date().toISOString(),
+      last_payment_intent_id: intent?.id ?? null,
+      stripe_customer_id: customerId ?? ctx.link.stripe_customer_id ?? null,
+    }).eq("id", ctx.link.id);
+
+    return json({
+      ok: true,
+      status,
+      requires_action: false,
+      payment_intent_id: intent?.id ?? null,
+      care_amount_cents: amount.cents,
+      fee_cents: fee.fee_cents,
+      fee_kind: fee.fee_kind,
+      fee_label: fee.fee_label,
+      total_cents: fee.total_cents,
+      method_label: methodLabel(method),
+      facility_clean_name: ctx.facilityName,
+      resident_initial_lastname: ctx.residentName,
+      settlement_note: method.methodType === "us_bank_account"
+        ? "Bank payments take 3–5 business days to clear. We'll apply it to the account once it settles."
+        : null,
+    });
   }
 
   return json({ ok: false, error: "unknown_action" }, 400);
