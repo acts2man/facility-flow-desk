@@ -103,6 +103,12 @@ function imageFormat(dataUrl) {
  * Build the PNI reimbursement statement PDF. Returns { doc, blob }.
  * Best-effort embeds each purchase's image receipt as an appended page; any
  * receipt that isn't an image or fails to fetch is listed as "receipt on file".
+ *
+ * @param {string|null} [payUrl] - the resident's /pay-pni/<token> URL, printed
+ *   directly beneath Total Amount Owed. OPTIONAL IN THE STRICT SENSE: pass null
+ *   (or nothing) and the statement renders exactly as it did before. A pay link
+ *   is never allowed to block a statement, so the caller mints best-effort and
+ *   hands over null on any failure — see fetchPniPayLinkForStatement.
  */
 export async function buildPniStatementPdf({
   resident,
@@ -112,6 +118,7 @@ export async function buildPniStatementPdf({
   statementDate,
   recipientEmail,
   recipientName,
+  payUrl = null,
 }) {
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "letter" });
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -198,6 +205,14 @@ export async function buildPniStatementPdf({
     y += 5;
   }
 
+  // Keep the closing block whole. Total + pay link + footer is ~30mm and the
+  // purchases loop only breaks pages for its own next row, so a statement whose
+  // itemization happens to end near the bottom margin used to run the footer off
+  // the page — and now has a pay link to lose as well. The one thing on this
+  // document a family must not fail to see is how much they owe and how to pay
+  // it, so it moves to a fresh page rather than being clipped.
+  if (y > pageHeight - margin - 30) { doc.addPage(); y = margin; }
+
   y += 2;
   doc.setDrawColor(180);
   doc.line(margin, y, margin + contentWidth, y);
@@ -211,6 +226,39 @@ export async function buildPniStatementPdf({
   doc.text(USD(owed), margin + contentWidth - 2, y, { align: "right" });
   doc.setTextColor(0, 0, 0);
   y += 10;
+
+  // PAY ONLINE — deliberately here, directly under the figure it settles,
+  // rather than in the footer with the contact addresses. A family reading this
+  // document has just been told what they owe; the way to pay it belongs in the
+  // same glance, not eight lines down past the receipts.
+  //
+  // THE URL IS PRINTED AS TEXT, not only as a clickable annotation. These
+  // statements get printed on paper and handed over — a link that exists only
+  // as a PDF hyperlink is invisible to somebody holding a sheet of paper and
+  // typing it into a phone. The text IS the deliverable; the annotation on top
+  // of it is a convenience for whoever opens the PDF on a screen.
+  if (payUrl) {
+    doc.setFont(undefined, "bold");
+    doc.setFontSize(9);
+    doc.text("Pay online:", margin + 2, y);
+    const labelWidth = doc.getTextWidth("Pay online: ");
+    doc.setFont(undefined, "normal");
+    doc.setTextColor(0, 51, 153);
+    doc.text(payUrl, margin + 2 + labelWidth, y);
+    // Clickable region over the text we just drew, for on-screen readers.
+    doc.link(margin + 2 + labelWidth, y - 3, doc.getTextWidth(payUrl), 4, { url: payUrl });
+    doc.setTextColor(0, 0, 0);
+    y += 5;
+    doc.setFontSize(8);
+    doc.setTextColor(90, 90, 90);
+    doc.text(
+      "Card or bank payment. The page shows the balance owed at the time you open it.",
+      margin + 2,
+      y,
+    );
+    doc.setTextColor(0, 0, 0);
+    y += 7;
+  }
 
   doc.setFont(undefined, "normal");
   doc.setFontSize(8);

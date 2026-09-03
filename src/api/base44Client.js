@@ -531,15 +531,19 @@ const FUNCTION_ROUTES = {
   // there is none, and those tokens never expire — they get printed into
   // statement PDFs families open months later.
   //
-  // p_recipient_email is the ONE write besides the token: when the resident has
-  // no email on file the RPC returns { error: 'no_recipient_email' } so the UI
-  // can prompt, and passing one back saves it to
-  // resident.responsible_party_email (the column get_pni_outstanding reads) and
-  // mints in the same call.
+  // EMAIL IS OPTIONAL, NOT A GATE. The RPC used to return
+  // { error: 'no_recipient_email' } and refuse to mint for a resident with none
+  // on file; it no longer does, because a link that gets texted, handed over or
+  // printed into a statement PDF needs no address to be useful. It always mints
+  // and reports `needs_email` so the UI can NUDGE rather than block.
+  //
+  // p_recipient_email remains the ONE write besides the token: passing one saves
+  // it to resident.responsible_party_email (the column get_pni_outstanding reads
+  // as recipient_email), which also un-blocks that resident's PNI statement.
   //
   // Returns { eligible:true, token, url, reused, resident_name, facility_name,
-  // llc_id, llc_name, owed, recipient_email, email_saved } |
-  // { eligible:false, reason } | { error:'not_authorized' | 'no_recipient_email' }.
+  // llc_id, llc_name, owed, recipient_email, needs_email, email_saved } |
+  // { eligible:false, reason } | { error:'not_authorized' }.
   getPniPayLink: {
     rpc: 'get_pni_pay_link',
     args: (p = {}) => ({

@@ -1,7 +1,7 @@
 /**
- * GetPniPayLinkButton — "Pay Link" on the PNI Outstanding report, the staff-
- * facing copy-only control that hands back a resident's personal-needs checkout
- * URL (https://sacseniorcarecrm.com/pay-pni/<token>).
+ * GetPniPayLinkButton — the staff-facing, copy-only control that hands back a
+ * resident's personal-needs checkout URL (https://sacseniorcarecrm.com/pay-pni/
+ * <token>). Lives on the PNI Outstanding report and on the resident's PNI tab.
  *
  * The sibling of GetPayLinkButton and deliberately the same shape: same role
  * gate, same popover, same copy-only promise — it emails nobody, texts nobody,
@@ -15,16 +15,20 @@
  *    the account, and the link does not expire — these get printed into
  *    statement PDFs that are opened months later.
  *
- * 2. THE EMAIL PROMPT. Several residents who owe money have no recipient email
- *    on file — the same gap that blocks their statement. The RPC returns
- *    'no_recipient_email' rather than minting a link nobody can be sent; this
- *    component then asks for one and retries, and the RPC saves it to
- *    resident.responsible_party_email, un-blocking the statement too.
+ * 2. THE EMAIL IS A NUDGE, NOT A GATE. This used to be a blocking prompt: the
+ *    RPC returned 'no_recipient_email' for a resident with no address on file
+ *    and minted nothing, so the link was unreachable for exactly the families
+ *    hardest to contact. The RPC now always mints and reports `needs_email`
+ *    instead. The link and its Copy button therefore appear IMMEDIATELY, and
+ *    the ask for an address sits underneath as one dismissible line. It stays
+ *    because capturing an address is still worth something — it is the same
+ *    column that un-blocks the resident's PNI statement — but the link is
+ *    fully usable whether or not anyone ever answers it.
  */
 import React, { useState, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
-import { Link2, Copy, Check, Loader2, Mail } from "lucide-react";
+import { Link2, Copy, Check, Loader2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -38,16 +42,39 @@ import {
 } from "@/lib/invoicePayLink";
 import { getPniPayLinkEligibility, fetchPniPayLink } from "@/lib/pniPayLink";
 
-export default function GetPniPayLinkButton({ row }) {
+/**
+ * @param {object} row - one get_pni_outstanding row (resident_id, resident_name,
+ *   owed, llc_id).
+ * @param {string} [triggerVariant] @param {string} [triggerClassName]
+ * @param {string} [iconClassName] - the trigger's look. Defaults reproduce the
+ *   PNI Outstanding report's compact table-cell button EXACTLY; the resident PNI
+ *   tab passes its own header-row styling so the button matches its neighbours
+ *   rather than importing the report's table styling into a card header.
+ * @param {function} [onEmailSaved] - fired after an address is captured, so a
+ *   host holding its own copy of the resident can refresh it.
+ */
+export default function GetPniPayLinkButton({
+  row,
+  triggerVariant = "ghost",
+  triggerClassName = "h-7 text-xs gap-1 px-2",
+  iconClassName = "w-3 h-3",
+  onEmailSaved,
+}) {
   const { toast } = useToast();
   const { actualUser, actualFunctionalRole } = useAuth();
 
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState(null);     // { url, reused, ... }
-  const [needsEmail, setNeedsEmail] = useState(false);
-  const [emailInput, setEmailInput] = useState("");
+  const [result, setResult] = useState(null);     // { url, reused, needsEmail, ... }
   const [copied, setCopied] = useState(false);
+
+  // Nudge state. All three are about the OPTIONAL line under the link and none
+  // of them can stop the link from rendering.
+  const [emailOpen, setEmailOpen] = useState(false);   // input expanded
+  const [emailInput, setEmailInput] = useState("");
+  const [savingEmail, setSavingEmail] = useState(false);
+  const [nudgeDismissed, setNudgeDismissed] = useState(false);
+  const [savedEmail, setSavedEmail] = useState(null);  // brief confirmation
 
   // llc is a ~20-row table readable by `authenticated`. Shares the invoice
   // button's query key so one cached list serves every row on the page.
@@ -67,50 +94,62 @@ export default function GetPniPayLinkButton({ row }) {
   // the authority on whether this resident still owes anything, and a balance
   // settled in another tab must not hand out a live-looking link.
   const load = useCallback(async (email) => {
-    setLoading(true);
+    const isSave = !!email;
+    if (isSave) setSavingEmail(true); else setLoading(true);
     try {
       const res = await fetchPniPayLink(base44, row.resident_id, email ?? null);
-      if (res.needsEmail) {
-        setNeedsEmail(true);
-        setResult(null);
-        return;
-      }
       if (!res.ok) {
+        // A save that fails (a typo caught by the RPC's shape check) must not
+        // throw away a link that is already on screen and already valid.
+        if (isSave) {
+          toast({ title: "Email not saved", description: res.reason, variant: "destructive" });
+          return;
+        }
         setOpen(false);
         toast({ title: "No pay link", description: res.reason, variant: "destructive" });
         return;
       }
-      setNeedsEmail(false);
       setResult(res);
       if (res.emailSaved) {
+        setSavedEmail(res.recipientEmail);
+        setEmailOpen(false);
+        setEmailInput("");
+        onEmailSaved?.(res.recipientEmail);
         toast({
           title: "Email saved",
           description: `${res.recipientEmail} is now on file for ${res.residentName}.`,
         });
       }
     } catch (err) {
-      setOpen(false);
       console.error("[get pni pay link] failed:", err);
+      if (isSave) {
+        toast({ title: "Email not saved", description: err?.message || "Unexpected error", variant: "destructive" });
+        return;
+      }
+      setOpen(false);
       toast({
         title: "Could not get pay link",
         description: err?.message || "Unexpected error",
         variant: "destructive",
       });
     } finally {
-      setLoading(false);
+      if (isSave) setSavingEmail(false); else setLoading(false);
     }
-  }, [row?.resident_id, toast]);
+  }, [row?.resident_id, toast, onEmailSaved]);
 
   const handleOpen = useCallback(async (nextOpen) => {
     setOpen(nextOpen);
     if (!nextOpen) {
       setCopied(false);
-      setNeedsEmail(false);
+      setEmailOpen(false);
       setEmailInput("");
+      setNudgeDismissed(false);
+      setSavedEmail(null);
       setResult(null);
       return;
     }
     setResult(null);
+    setSavedEmail(null);
     await load(null);
   }, [load]);
 
@@ -134,8 +173,8 @@ export default function GetPniPayLinkButton({ row }) {
   if (!allowed) return null;
 
   const trigger = (
-    <Button variant="ghost" size="sm" className="h-7 text-xs gap-1 px-2" disabled={!eligible}>
-      <Link2 className="w-3 h-3" />
+    <Button variant={triggerVariant} size="sm" className={triggerClassName} disabled={!eligible}>
+      <Link2 className={iconClassName} />
       Pay Link
     </Button>
   );
@@ -154,6 +193,8 @@ export default function GetPniPayLinkButton({ row }) {
       </TooltipProvider>
     );
   }
+
+  const showNudge = !!result?.needsEmail && !nudgeDismissed;
 
   return (
     <Popover open={open} onOpenChange={handleOpen}>
@@ -176,44 +217,10 @@ export default function GetPniPayLinkButton({ row }) {
             </div>
           )}
 
-          {/* The email prompt. Not an error — it is the missing fact, asked for
-              once. Saving it also un-blocks this resident's PNI statement,
-              which reads the same column. */}
-          {!loading && needsEmail && (
-            <form
-              className="space-y-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const value = emailInput.trim();
-                if (value) load(value);
-              }}
-            >
-              <div className="flex gap-2 rounded-md border border-amber-200 bg-amber-50 p-2">
-                <Mail className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                <p className="text-[11px] leading-snug text-amber-900">
-                  No recipient email on file for this resident. Add one and we'll save it
-                  to their record — it also un-blocks their PNI statement.
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <Input
-                  type="email"
-                  required
-                  autoFocus
-                  placeholder="family@example.com"
-                  value={emailInput}
-                  onChange={(e) => setEmailInput(e.target.value)}
-                  className="h-8 text-xs"
-                />
-                <Button type="submit" size="sm" className="h-8 shrink-0" disabled={!emailInput.trim()}>
-                  Save &amp; get link
-                </Button>
-              </div>
-            </form>
-          )}
-
           {!loading && result && (
             <>
+              {/* THE LINK COMES FIRST AND UNCONDITIONALLY. Nothing below can
+                  hide it, disable it, or make it wait on an answer. */}
               <div className="flex items-center gap-2">
                 <Input
                   readOnly
@@ -241,6 +248,81 @@ export default function GetPniPayLinkButton({ row }) {
                 moment the family opens it, so this link stays correct as purchases and
                 deposits post. It does not expire.
               </p>
+
+              {/* THE NUDGE. Optional, dismissible, and underneath — an address
+                  is useful (it un-blocks this resident's PNI statement, which
+                  reads the same column) but the link above works without one. */}
+              {showNudge && !emailOpen && (
+                <div className="flex items-center justify-between gap-2 rounded-md border border-dashed border-amber-200 bg-amber-50/60 px-2 py-1.5">
+                  <p className="text-[11px] leading-snug text-amber-900">
+                    No email on file —{" "}
+                    <button
+                      type="button"
+                      className="underline underline-offset-2 font-medium hover:text-amber-950"
+                      onClick={() => setEmailOpen(true)}
+                    >
+                      add one?
+                    </button>
+                  </p>
+                  <button
+                    type="button"
+                    aria-label="Dismiss"
+                    className="text-amber-700/70 hover:text-amber-900 shrink-0"
+                    onClick={() => setNudgeDismissed(true)}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+
+              {showNudge && emailOpen && (
+                <form
+                  className="space-y-1.5"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const value = emailInput.trim();
+                    if (value) load(value);
+                  }}
+                >
+                  <div className="flex items-center gap-2">
+                    <Input
+                      type="email"
+                      required
+                      autoFocus
+                      placeholder="family@example.com"
+                      value={emailInput}
+                      onChange={(e) => setEmailInput(e.target.value)}
+                      className="h-8 text-xs"
+                    />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      className="h-8 shrink-0"
+                      disabled={!emailInput.trim() || savingEmail}
+                    >
+                      {savingEmail ? <Loader2 className="w-3 h-3 animate-spin" /> : "Save"}
+                    </Button>
+                    <button
+                      type="button"
+                      aria-label="Cancel"
+                      className="text-muted-foreground hover:text-foreground shrink-0"
+                      onClick={() => { setEmailOpen(false); setEmailInput(""); }}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <p className="text-[11px] leading-snug text-muted-foreground">
+                    Saved to the resident's record — it also un-blocks their PNI statement.
+                  </p>
+                </form>
+              )}
+
+              {savedEmail && (
+                <p className="text-[11px] leading-snug text-emerald-700 flex items-center gap-1">
+                  <Check className="w-3 h-3 shrink-0" />
+                  {savedEmail} saved to this resident.
+                </p>
+              )}
             </>
           )}
         </div>

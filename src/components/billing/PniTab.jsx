@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useCallback, useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -11,6 +12,8 @@ import { format, parseISO } from "date-fns";
 import { Wallet, ArrowDownCircle, ArrowUpCircle, ExternalLink, Loader2, FileText, AlertCircle, Ban, Pencil, Trash2, Landmark, Clock } from "lucide-react";
 import { isPrivatePay, aliasForProfile } from "@/lib/payerCanonical";
 import { computeOwedCycle, buildPniStatementPdf, buildPniLedgerPdf, uploadPniStatementPdf } from "@/lib/pniStatement";
+import { fetchPniPayLinkForStatement } from "@/lib/pniPayLink";
+import GetPniPayLinkButton from "./GetPniPayLinkButton";
 import BillingFlagsSection from "./BillingFlagsSection";
 import PniTransactionDialog from "./PniTransactionDialog";
 import PniRemoveEntryDialog from "./PniRemoveEntryDialog";
@@ -136,6 +139,26 @@ export default function PniTab({ residentId, resident }) {
     enabled: !!resident?.assigned_facility_id,
   });
 
+  // The resident's row from get_pni_outstanding — the SAME source get_pni_pay_link
+  // reads, so the button's client-side eligibility mirror can never disagree with
+  // the server about the balance or the LLC. Deliberately NOT assembled from
+  // `facility` above: that comes off resident.assigned_facility_id, a denormalized
+  // convenience copy, whereas get_pni_outstanding derives llc_id from the
+  // placement chain (CLAUDE.md rule #3).
+  //
+  // The RPC filters to owed >= 0.01, so a resident who owes nothing simply has no
+  // row — which is the same condition that hides the button below.
+  const { data: pniOutstandingRow = null, refetch: refetchPniRow } = useQuery({
+    queryKey: ["pni-outstanding-row", residentId],
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("get_pni_outstanding");
+      if (error) throw error;
+      return (Array.isArray(data) ? data : []).find(r => r.resident_id === residentId) || null;
+    },
+    enabled: !!residentId,
+    staleTime: 30000,
+  });
+
   const { totalDeposited, totalSpent, balance } = useMemo(() => {
     let dep = 0, spent = 0;
     for (const t of transactions) {
@@ -199,6 +222,20 @@ export default function PniTab({ residentId, resident }) {
   const generateStatement = useCallback(async (txns, owedAmount, trigger) => {
     const { cyclePurchases, cycleTransactionIds } = computeOwedCycle(txns);
     const statementDate = format(new Date(), "yyyy-MM-dd");
+    // The pay URL printed on the statement. Best-effort and never awaited for
+    // its failure: fetchPniPayLinkForStatement resolves to null rather than
+    // throwing when the resident has no placement, the LLC is not enabled for
+    // online payment, or the RPC is unreachable — so a missing link costs the
+    // statement a line, never the statement itself.
+    //
+    // It also mints for a resident with NO EMAIL on file, which is the case that
+    // matters here: a printed PDF needs no address to carry a URL, and Lindsay
+    // Crabb owes $299.41 with an empty recipient_email.
+    //
+    // The token is reused, not re-minted, so every statement this resident ever
+    // receives carries the SAME URL. Two live links for one running account
+    // would be two things for a family to get wrong.
+    const payUrl = await fetchPniPayLinkForStatement(base44, residentId);
     const { blob } = await buildPniStatementPdf({
       resident,
       facility,
@@ -207,6 +244,7 @@ export default function PniTab({ residentId, resident }) {
       statementDate,
       recipientEmail: recipient.email,
       recipientName: recipient.name,
+      payUrl,
     });
     const pdf_url = await uploadPniStatementPdf(blob, { residentId, resident });
     await base44.entities.PniStatement.create({
@@ -496,6 +534,28 @@ export default function PniTab({ residentId, resident }) {
                     ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Generating...</>
                     : <><FileText className="w-3.5 h-3.5 mr-1.5" />View PNI Ledger</>}
                 </Button>
+              )}
+              {/* Pay Link — the same component the PNI Outstanding report uses,
+                  with the same role gate and the same copy-only behaviour, just
+                  wearing this row's styling instead of the report's table-cell
+                  styling. Shown on exactly the same condition as "Generate PNI
+                  Statement" above (owed > 0), and only once the outstanding row
+                  has loaded, so it never flashes a wrong disabled reason while
+                  the LLC is still unknown. */}
+              {owed > 0 && pniOutstandingRow && (
+                <GetPniPayLinkButton
+                  row={pniOutstandingRow}
+                  triggerVariant="outline"
+                  triggerClassName="text-indigo-700 border-indigo-200 hover:bg-indigo-50"
+                  iconClassName="w-3.5 h-3.5 mr-1.5"
+                  onEmailSaved={() => {
+                    // recipient_email lives on the resident row the RPC reads;
+                    // re-pull so the nudge stops asking and any statement
+                    // generated next carries the address.
+                    refetchPniRow();
+                    qc.invalidateQueries({ queryKey: ["billing-profiles", residentId] });
+                  }}
+                />
               )}
               {owed > 0 && (
                 <Button size="sm" variant="outline" onClick={handleWriteOffAll} className="text-slate-700 border-slate-300 hover:bg-slate-50">
