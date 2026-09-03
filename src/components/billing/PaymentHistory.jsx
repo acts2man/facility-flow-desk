@@ -27,6 +27,14 @@ import PostPaymentSplitDialog from "./PostPaymentSplitDialog";
 import EditPaymentDialog from "./EditPaymentDialog";
 import VoidPaymentDialog from "./VoidPaymentDialog";
 import { isCarePayment } from "@/lib/paymentKind";
+import { usePaymentCascade } from "@/hooks/usePaymentCascade";
+import {
+  CASCADE_SAME_MONEY_NOTE,
+  cascadeFromLabel,
+  cascadeToSummary,
+  isCascadedRow,
+  paymentAnchorId,
+} from "@/lib/paymentCascade";
 
 const METHOD_LABELS = {
   check: "Check", ach: "ACH", wire: "Wire", credit_card: "Credit Card", cash: "Cash", other: "Other",
@@ -230,7 +238,18 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
   // Split-check grouping (display only): rows sharing a meaningful
   // reference_number + payment_date + resident collapse into one visual group;
   // everything else stays a single row. Each row is still its own record.
+  //
+  // A CASCADE GROUPS ITSELF, WHICH IS EXACTLY RIGHT. `cascade_payment_to_oldest`
+  // copies the parent's reference_number and payment_date onto every row it
+  // creates, so a $650 cheque that cleared a $600 invoice and put $50 against an
+  // older one renders as ONE $650 group over two rows — which is what the bank
+  // deposit reconciles to. Where the payment has no usable reference (cash), the
+  // rows stand alone and each one says on its face where it came from.
   const groupedItems = useMemo(() => groupResidentPayments(filteredPayments), [filteredPayments]);
+
+  // Both ends of any cascade among these rows. Read-only: the cascade itself is
+  // the database's, and nothing here may write cascaded_from_payment_id.
+  const { parentById, childrenByParentId } = usePaymentCascade(visiblePayments);
 
   const handlePostPayment = (invoice = null) => {
     setSplitPrefillInvoice(invoice || openInvoices[0] || null);
@@ -315,6 +334,12 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                         <span>{item.payment_date ? safeFmtDate(item.payment_date, "MMM d, yyyy") : "—"}</span>
                         {item.posted_by_email && <span>Posted by {resolvePosterName(item.posted_by_email, posterNameByEmail)}</span>}
                         <span>Split across {item.payments.length} invoices</span>
+                        {/* A group whose rows the CASCADE produced was not split
+                            by hand. The header total is still the one figure the
+                            deposit reconciles to. */}
+                        {item.payments.some(isCascadedRow) && (
+                          <span className="text-blue-700">Remainder applied automatically to older invoices</span>
+                        )}
                       </div>
                       {(() => {
                         // One physical check, one set of images: the posting flow
@@ -355,12 +380,20 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                   {/* Child rows — each still its own editable/voidable record. */}
                   <div className="divide-y">
                     {item.payments.map(p => (
-                      <div key={p.id} className="flex items-center gap-3 py-2 pl-9 pr-3 hover:bg-muted/20 transition-colors">
+                      <div key={p.id} id={paymentAnchorId(p.id)} className="flex items-center gap-3 py-2 pl-9 pr-3 hover:bg-muted/20 transition-colors">
                         <span className="text-sm font-semibold text-emerald-700 shrink-0">
                           ${(p.amount || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}
                         </span>
-                        <div className="flex-1 min-w-0">
+                        <div className="flex-1 min-w-0 flex items-center gap-1.5 flex-wrap">
                           <InvoiceChip invoiceNumber={invoiceById[p.invoice_id]?.number} />
+                          {/* A row the cascade created, not one anybody posted.
+                              Same money as the header total — the group already
+                              shows it once. */}
+                          {isCascadedRow(p) && (
+                            <Badge variant="outline" className="text-[10px] bg-blue-50 text-blue-700 border-blue-200">
+                              Applied to the oldest open invoice
+                            </Badge>
+                          )}
                         </div>
                         <EditVoidActions payment={p} onEdit={setEditPayment} onVoid={setVoidPayment} />
                       </div>
@@ -371,8 +404,13 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                 (() => {
                   const p = item.payment;
                   const ref = displayReference(p.reference_number);
+                  // Where this row came from, or where its remainder went. Only
+                  // one of the two can apply: a cascaded row never cascades again
+                  // (cascade_payment_to_oldest refuses to re-enter on a child).
+                  const cascadedFrom = isCascadedRow(p) ? parentById[p.cascaded_from_payment_id] || null : null;
+                  const cascadedTo = isCascadedRow(p) ? null : cascadeToSummary(childrenByParentId[p.id]);
                   return (
-                    <div key={item.key} className="flex items-start gap-3 py-2.5 px-3 rounded-lg border hover:bg-muted/30 transition-colors">
+                    <div key={item.key} id={paymentAnchorId(p.id)} className="flex items-start gap-3 py-2.5 px-3 rounded-lg border hover:bg-muted/30 transition-colors">
                       <DollarSign className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -390,6 +428,35 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                           {ref && <span>Ref: {ref}</span>}
                           {p.posted_by_email && <span>Posted by {resolvePosterName(p.posted_by_email, posterNameByEmail)}</span>}
                         </div>
+                        {/* A cascaded row is the REMAINDER of another payment, not
+                            a second one the payer made. Saying so is the whole
+                            point: the deposit still reconciles to one figure. */}
+                        {isCascadedRow(p) && (
+                          <p className="text-xs text-blue-700 mt-0.5">
+                            {cascadeFromLabel(cascadedFrom)}
+                            {cascadedFrom?.id && (
+                              <a href={`#${paymentAnchorId(cascadedFrom.id)}`} className="ml-1.5 underline hover:no-underline">
+                                see that payment
+                              </a>
+                            )}
+                            <span className="block text-muted-foreground">{CASCADE_SAME_MONEY_NOTE}</span>
+                          </p>
+                        )}
+                        {cascadedTo && (
+                          <p className="text-xs text-blue-700 mt-0.5">
+                            {cascadedTo.text}
+                            {(childrenByParentId[p.id] || []).map((c) => (
+                              <a
+                                key={c.id}
+                                href={`#${paymentAnchorId(c.id)}`}
+                                className="ml-1.5 underline hover:no-underline"
+                              >
+                                {invoiceById[c.invoice_id]?.number || "older invoice"}
+                              </a>
+                            ))}
+                            <span className="block text-muted-foreground">{CASCADE_SAME_MONEY_NOTE}</span>
+                          </p>
+                        )}
                         {p.notes && <p className="text-xs text-muted-foreground mt-0.5 truncate">{p.notes}</p>}
                         {p.attachment_urls?.length > 0 && (
                           <div className="mt-1.5">

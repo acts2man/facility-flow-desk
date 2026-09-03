@@ -4,6 +4,12 @@
 // confined to two contained regions inside the per-invoice loop:
 //   1) the "Stripe Pay Online link" try/catch block (before `const html =`)
 //   2) the gold Pay Online button inserted into the email after the amount-due line
+//   3) the past-due ("WHAT IS OWED") block from ../_shared/invoiceArrears.ts,
+//      inserted after the Pay Online button. It renders ONLY where the resident
+//      has older unpaid invoices for this payer, so an email for an account with
+//      nothing behind it is unchanged. It is PRESENTATION: it names no new
+//      charge, and any instalment it quotes is collected by
+//      cascade_payment_to_oldest(), not by anything this function writes.
 // Nothing else changed — sandbox logic, recipients, PDF, Resend call, and status
 // updates are untouched. Graceful no-op for any LLC without a Stripe key set.
 //
@@ -27,6 +33,7 @@
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { resolveStripeKey } from "../_shared/resolveStripeKey.ts";
+import { loadArrearsBlock, arrearsBlockHtml } from "../_shared/invoiceArrears.ts";
 
 // CORS — the app calls this function from the browser via supabase.functions
 // .invoke(). Without these headers on the RESPONSE, the browser blocks the body
@@ -486,10 +493,19 @@ Deno.serve(async (req) => {
         }
         // ── end Stripe Pay Online link ───────────────────────────────────────────
 
+        // ── Past-due block ──────────────────────────────────────────────────────
+        // The PDF carries the same block (render-invoice-pdf). It is repeated in
+        // the email body because plenty of payers read the message and never open
+        // the attachment, and the arrears are the one thing they cannot work out
+        // for themselves. Returns null — and renders nothing — where the account
+        // has no older unpaid invoices.
+        const arrearsBlock = await loadArrearsBlock(supa, inv);
+
         const html =
           `<p>Please find attached invoice <b>${inv.number}</b> for ${residentName}.</p>` +
           `<p>Amount due: <b>$${Number(inv.balance ?? inv.total ?? 0).toFixed(2)}</b> &middot; Due ${inv.due_date ?? ""}</p>` +
           (payUrl ? `<p style="margin:18px 0;"><a href="${payUrl}" target="_blank" style="display:inline-block;background:#C9A24B;color:#ffffff;font-family:Arial,sans-serif;font-size:15px;font-weight:bold;text-decoration:none;padding:12px 28px;border-radius:6px;">Pay Online (card or bank)</a></p>` : "") +
+          arrearsBlockHtml(arrearsBlock) +
           (effectiveSandbox ? `<hr><p style="color:#888">SANDBOX — in production this would go to: ${realTo.join(", ") || "(no email on file)"}</p>` : "");
 
         const payload: any = {

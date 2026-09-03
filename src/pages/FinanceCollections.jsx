@@ -11,6 +11,7 @@ import CollectorPerformance from "@/pages/CollectorPerformance";
 import MastercareRemittanceImport from "@/components/collections/MastercareRemittanceImport";
 import MastercareRemittanceReview from "@/components/collections/MastercareRemittanceReview";
 import TodayWorklist from "@/components/collections/TodayWorklist";
+import ArrangementsList from "@/components/collections/ArrangementsList";
 import { splitCasesByDueness } from "@/lib/collectionsAging";
 import { useCollectionsWorklist } from "@/hooks/useCollectionsWorklist";
 
@@ -34,6 +35,14 @@ import { useCollectionsWorklist } from "@/hooks/useCollectionsWorklist";
  * place to go for a case that is not on today's list, for filtering by aging or
  * priority, and for anything the worklist deliberately holds back.
  *
+ * The ARRANGEMENTS tab (?tab=arrangements) lists everyone we have agreed
+ * something with — of what kind, what was agreed, this period's status and, for
+ * a pay-down, how many months it will take to clear. A case on a current
+ * arrangement is absent from the worklist entirely (the sweep stands it down via
+ * `collections_case_stood_down()`), which is the point: it stops being chased.
+ * That is exactly why it needs somewhere to be visible, or an arrangement is
+ * simply an account nobody looks at any more.
+ *
  * The four collections REPORTS in Financial Reports (Collections Activity,
  * Follow-Up Required, Promise to Pay, Broken Promises) are untouched.
  */
@@ -44,7 +53,7 @@ export default function FinanceCollections() {
   // or to the review queue for the lines it could not match
   // (/finance-collections?tab=remittance-review).
   const [searchParams, setSearchParams] = useSearchParams();
-  const TABS = ["performance", "remittance", "remittance-review"];
+  const TABS = ["arrangements", "performance", "remittance", "remittance-review"];
   const activeTab = TABS.includes(searchParams.get("tab")) ? searchParams.get("tab") : "worklist";
   const setActiveTab = (val) => {
     const next = new URLSearchParams(searchParams);
@@ -132,6 +141,7 @@ export default function FinanceCollections() {
         <Tabs value={activeTab} onValueChange={setActiveTab} className="mt-3">
           <TabsList>
             <TabsTrigger value="worklist">Worklist</TabsTrigger>
+            <TabsTrigger value="arrangements">Arrangements</TabsTrigger>
             <TabsTrigger value="performance">Performance</TabsTrigger>
             <TabsTrigger value="remittance">Remittance</TabsTrigger>
             <TabsTrigger value="remittance-review">Remittance Review</TabsTrigger>
@@ -139,7 +149,11 @@ export default function FinanceCollections() {
         </Tabs>
       </div>
 
-      {activeTab === "performance" ? (
+      {activeTab === "arrangements" ? (
+        <div className="flex-1 min-h-0 overflow-auto px-4 pb-6">
+          <ArrangementsList />
+        </div>
+      ) : activeTab === "performance" ? (
         <div className="flex-1 min-h-0 overflow-auto px-4 pb-6">
           <CollectorPerformance />
         </div>

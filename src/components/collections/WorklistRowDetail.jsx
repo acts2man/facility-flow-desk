@@ -5,8 +5,10 @@ import { base44 } from "@/api/base44Client";
 import { format, parseISO } from "date-fns";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Mail, Phone, User, ExternalLink, FileText, CalendarClock, DollarSign } from "lucide-react";
+import { Mail, Phone, User, ExternalLink, FileText, CalendarClock, DollarSign, HandCoins } from "lucide-react";
 import { useCollectionCaseInvoices } from "@/hooks/useCollectionCaseInvoices";
+import { useCaseArrangement } from "@/hooks/usePaymentArrangements";
+import ArrangementCard from "./ArrangementCard";
 import { ptpStatusBadgeClass, ptpStatusLabel } from "@/lib/ptpStatus";
 
 /**
@@ -31,6 +33,13 @@ import { ptpStatusBadgeClass, ptpStatusLabel } from "@/lib/ptpStatus";
  * from lib/ptpStatus so every screen says "Kept late" and "Payment recorded"
  * the same way — and so a `recorded` row (a remittance line, never a promise
  * anyone made) can never be painted as one.
+ *
+ * AN ARRANGEMENT IS SHOWN WHERE IT MATTERS MOST. A case on a current
+ * arrangement is not on this list at all — the sweep stands it down. So the
+ * arrangement card here is either the explanation for a `plan_missed` row (what
+ * was agreed, and what has landed against it this month) or the record on a
+ * case whose arrangement has since ended. Where there is none, the action is
+ * offered: the whole failure this replaces was an agreement nobody wrote down.
  */
 function fmtDate(v) {
   if (!v) return null;
@@ -51,6 +60,10 @@ export default function WorklistRowDetail({ item, onAction }) {
     caseId,
     "in_collections"
   );
+
+  // The arrangement, if this case is on one. Both reads are the database's:
+  // the plan row, and payment_plan_period_status() for this period's verdict.
+  const { plan: arrangement, status: arrangementStatus } = useCaseArrangement(caseId);
 
   // Most recent effort — the "what happened last time" line. One row.
   const { data: efforts = [] } = useQuery({
@@ -252,8 +265,16 @@ export default function WorklistRowDetail({ item, onAction }) {
         </div>
       </div>
 
+      {/* What was agreed. Only where there IS an agreement — the offer to record
+          one lives in the action row below, so an empty card never takes space
+          on the forty rows that have nothing to show. */}
+      {arrangement && (
+        <ArrangementCard plan={arrangement} status={arrangementStatus} />
+      )}
+
       {/* Row actions — everything workable without leaving the list. Every one
-          of them writes a collection_effort, so they need a case. */}
+          of them writes a collection_effort, so they need a case — except
+          "Record arrangement", which writes only the arrangement itself. */}
       <div className="flex flex-wrap gap-2 pt-1">
         {caseId ? (
           <>
@@ -269,6 +290,11 @@ export default function WorklistRowDetail({ item, onAction }) {
             <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onAction("follow_up", item)}>
               <CalendarClock className="w-3 h-3 mr-1.5" />Set follow-up
             </Button>
+            {!arrangement && (
+              <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onAction("arrangement", item)}>
+                <HandCoins className="w-3 h-3 mr-1.5" />Record arrangement
+              </Button>
+            )}
           </>
         ) : (
           <p className="text-[11px] text-muted-foreground">

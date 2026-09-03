@@ -64,7 +64,7 @@ export const SECTION_META = {
     description: "Committed to pay and did not",
     tone: "danger",
     emphasis: "strong",
-    note: "A promise was made, the date passed, and nothing arrived. Work these first — the sweep brings a broken promise back every 7 days, not daily.",
+    note: "A promise was made, the date passed, and nothing arrived. Work these first — the sweep brings a broken promise back every 7 days, not daily. A missed payment ARRANGEMENT lands here too, labelled as such: that one is a conversation, not another dunning letter.",
   },
   overdue: {
     title: "Overdue",
@@ -103,6 +103,19 @@ export const REASON_PRE_DUE_EMAIL_AUTO = "pre_due_email_auto";
 export const REASON_POST_DUE = "post_due";
 export const REASON_REPEAT = "repeat";
 export const REASON_REMITTANCE_UNMATCHED = "remittance_unmatched";
+export const REASON_BROKEN_PROMISE = "broken_promise";
+/**
+ * An ARRANGEMENT that stopped being honoured — not a broken promise.
+ *
+ * The sweep files these in the `broken_promise` SECTION, because an arrangement
+ * going quiet ranks with a broken word rather than with an unanswered invoice.
+ * But it is a different event and must never be labelled as one: nobody
+ * promised a payment on a date and then failed to send it. Somebody agreed a
+ * standing arrangement, and this month it did not happen — which is a
+ * conversation, not another dunning letter. A row that reads "broken promise"
+ * over a payment plan invites the wrong call.
+ */
+export const REASON_PLAN_MISSED = "plan_missed";
 
 /** Short label for the kind of work, where `reason_detail` needs framing. */
 export const REASON_LABELS = {
@@ -112,6 +125,8 @@ export const REASON_LABELS = {
   [REASON_POST_DUE]: "Milestone",
   [REASON_REPEAT]: "Follow-up",
   [REASON_REMITTANCE_UNMATCHED]: "Remittance",
+  [REASON_BROKEN_PROMISE]: "Broken promise",
+  [REASON_PLAN_MISSED]: "Missed payment plan",
 };
 
 /**
@@ -261,6 +276,10 @@ export function buildWorklistItem(row, ctx = {}) {
     trackLabel: trackLabel(row.track, cadenceByTrack),
     reason: row.reason,
     reasonLabel: REASON_LABELS[row.reason] || null,
+    // A missed ARRANGEMENT, filed in the broken_promise section by the sweep.
+    // Read this flag rather than the section: the section is about weight, the
+    // reason is about what actually happened, and the row has to say the second.
+    isPlanMissed: row.reason === REASON_PLAN_MISSED,
     // The row's own words for why it is here — "14 days past due",
     // "Never contacted", "Hand-delivered - due in 3 days". Stored verbatim,
     // carry trail and all, because it is what the database wrote.

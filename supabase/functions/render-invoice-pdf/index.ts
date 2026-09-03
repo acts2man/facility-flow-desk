@@ -9,9 +9,17 @@
 //   2) Corrected-invoice banner driven off the existing accounting_invoice
 //      .correction_note text column: renders only when the column is non-empty,
 //      using its exact contents as the banner text. Normal invoices unaffected.
-// Nothing else changed — data fetches, layout coordinates, upload, and status
-// update are untouched. facility_type='main' invoices render byte-for-byte as
-// before (the masked names collapse back to the original fromName/fromAddr).
+//   3) Past-due ("WHAT IS OWED") section, from ../_shared/invoiceArrears.ts.
+//      Renders ONLY when this resident/payer has older unpaid invoices; an
+//      invoice with nothing behind it is byte-for-byte unchanged. It is
+//      PRESENTATION: it adds no line item, does not touch subtotal/total/
+//      balance, and creates no second receivable. Any instalment it names is
+//      collected by cascade_payment_to_oldest(), not by a charge invented here.
+// Nothing else changed — the existing data fetches, layout coordinates, upload,
+// and status update are untouched (addition 3 adds ONE read of the resident's
+// other invoices and, where one exists, their arrangement). facility_type='main'
+// invoices with nothing past due render byte-for-byte as before (the masked
+// names collapse back to the original fromName/fromAddr).
 //
 // ⚠️ Reconcile this against the deployed render-invoice-pdf before
 // `supabase functions deploy render-invoice-pdf` (this file is committed from a
@@ -19,6 +27,7 @@
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { PDFDocument, StandardFonts, rgb } from "https://esm.sh/pdf-lib@1.17.1";
+import { loadArrearsBlock, money as arrearsMoney } from "../_shared/invoiceArrears.ts";
 
 const GREEN = rgb(0.176, 0.424, 0.302);
 const DARK  = rgb(0.13, 0.13, 0.13);
@@ -103,12 +112,31 @@ Deno.serve(async (req) => {
     const isSutter     = pa?.canonical === "sutter";
 
     const pdf  = await PDFDocument.create();
-    const page = pdf.addPage([612, 792]);
+    // `page` is mutable ONLY so the past-due section can spill onto a second
+    // sheet when a resident is many invoices behind. Everything above it still
+    // draws on the first page, in the same coordinates as before.
+    let   page = pdf.addPage([612, 792]);
     const font = await pdf.embedFont(StandardFonts.Helvetica);
     const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
     const W = 612, M = 50;
     const t = (s: string, x: number, y: number, size = 10, f = font, color = DARK) =>
       page.drawText(String(s ?? ""), { x, y, size, font: f, color });
+    /** Start a fresh sheet and return the y to carry on from. */
+    const nextPage = () => { page = pdf.addPage([612, 792]); return 742; };
+    /** Wrap `text` to `width` at `size`, using the real glyph widths. */
+    const wrap = (text: string, width: number, size: number, f = font): string[] => {
+      const words = String(text ?? "").split(/\s+/).filter(Boolean);
+      const lines: string[] = [];
+      let line = "";
+      for (const word of words) {
+        const candidate = line ? line + " " + word : word;
+        if (f.widthOfTextAtSize(candidate, size) <= width) { line = candidate; continue; }
+        if (line) lines.push(line);
+        line = word;
+      }
+      if (line) lines.push(line);
+      return lines;
+    };
 
     page.drawRectangle({ x: 0, y: 742, width: W, height: 50, color: GREEN });
     t(letterheadName, M, 760, 16, bold, rgb(1, 1, 1));
@@ -185,6 +213,58 @@ Deno.serve(async (req) => {
       t("PO #: " + (prof?.purchase_order_number ?? "—"), M, y, 9, font, GRAY); y -= 13;
     }
 
+    // ── WHAT IS OWED — the past-due section ───────────────────────────────────
+    // Renders only where this resident has OLDER unpaid invoices for this payer.
+    // Three figures the payer cannot otherwise reconcile: what this period is,
+    // what is behind, and what is expected now. Nothing here changes the totals
+    // block above — an instalment named here is collected by
+    // cascade_payment_to_oldest(), never by a charge on this invoice.
+    const arrears = await loadArrearsBlock(supa, inv);
+    if (arrears) {
+      const COL_R = W - M;
+      const need = 60 + arrears.rows.length * 15 + (arrears.totalRow ? 20 : 0)
+                 + arrears.invoices.length * 12;
+      y -= 16;
+      if (y - need < 70) y = nextPage() - 30;
+
+      t(arrears.heading, M, y, 8, bold, GRAY); y -= 6;
+      page.drawLine({ start: { x: M, y }, end: { x: COL_R, y }, thickness: 0.5, color: GRAY });
+      y -= 15;
+
+      for (const r of arrears.rows) {
+        t(r.label, M, y, 9, font, DARK);
+        const v = r.amount == null ? "—" : arrearsMoney(r.amount);
+        t(v, COL_R - font.widthOfTextAtSize(v, 9), y, 9, font, DARK);
+        y -= 15;
+      }
+      if (arrears.totalRow) {
+        y += 2;
+        page.drawLine({ start: { x: M + 260, y: y + 8 }, end: { x: COL_R, y: y + 8 }, thickness: 0.5, color: GRAY });
+        t(arrears.totalRow.label, M, y, 11, bold, GREEN);
+        const tv = arrears.totalRow.amount == null ? "—" : arrearsMoney(arrears.totalRow.amount);
+        t(tv, COL_R - bold.widthOfTextAtSize(tv, 11), y, 11, bold, GREEN);
+        y -= 18;
+      }
+
+      for (const line of wrap(arrears.note, W - 2 * M, 8.5)) {
+        if (y < 70) y = nextPage() - 30;
+        t(line, M, y, 8.5, font, GRAY); y -= 11;
+      }
+
+      y -= 6;
+      if (y < 90) y = nextPage() - 30;
+      t("PAST DUE INVOICES", M, y, 8, bold, GRAY); y -= 13;
+      for (const pd of arrears.invoices) {
+        if (y < 70) y = nextPage() - 30;
+        t(pd.number, M, y, 9, font, DARK);
+        t(pd.period, M + 140, y, 8.5, font, GRAY);
+        const bv = arrearsMoney(pd.balance);
+        t(bv, COL_R - font.widthOfTextAtSize(bv, 9), y, 9, font, DARK);
+        y -= 12;
+      }
+      y -= 4;
+    }
+
     // Payee name + mailing address for check payments. Address comes from
     // llc.remit_to_address and NEVER llc.principal_address (licensee/legal
     // address; a private residence for several LLCs). Umbrella masking is
@@ -195,7 +275,11 @@ Deno.serve(async (req) => {
     const remitNote   = String(llc?.remit_instructions ?? "").trim();
 
     y -= 18;
-    if (y < 108) y = 108;
+    // Without a past-due section the clamp is the original one, so an invoice
+    // with nothing behind it lays out exactly as before. WITH one, clamping
+    // upward would draw the remit block on top of rows already on the page, so
+    // it carries to a fresh sheet instead.
+    if (y < 108) y = arrears ? nextPage() - 30 : 108;
     page.drawLine({ start: { x: M, y: y + 12 }, end: { x: M + 220, y: y + 12 }, thickness: 0.5, color: GRAY });
     t("REMIT PAYMENT TO", M, y, 8, bold, GRAY); y -= 14;
     t(remitToName, M, y, 10, bold, DARK); y -= 13;

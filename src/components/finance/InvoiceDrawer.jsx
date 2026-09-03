@@ -3,8 +3,17 @@
  * Inline expandable row drawer — shows line items, payment history,
  * and collection activity for a single invoice / resident.
  * Rendered as a full-width table row below the parent row.
+ *
+ * CASCADED PAYMENTS SAY WHERE THEY CAME FROM.
+ * `cascade_payment_to_oldest()` writes a row against an older invoice when a
+ * payment exceeded the one it was posted to. Unlabelled, that row reads as a
+ * second payment somebody made — so it says "Applied from the $650.00 payment
+ * on Oct 3" and links to the payment it came out of, and a parent row says how
+ * much of it went elsewhere. Both carry the same warning: it is one deposit
+ * seen twice, not extra money received.
  */
 import React, { useState } from "react";
+import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { X, CreditCard, FileText, Phone, AlertCircle, Receipt, Loader2, ChevronDown, Eye, Mail } from "lucide-react";
@@ -23,6 +32,15 @@ import { displayReference } from "@/lib/paymentDisplay";
 import { isCarePayment } from "@/lib/paymentKind";
 import { sumPendingCareCents, PENDING_CLEARING_NOTE } from "@/lib/pendingPayments";
 import { laDateOf } from "@/lib/dateLA";
+import { usePaymentCascade } from "@/hooks/usePaymentCascade";
+import {
+  CASCADE_SAME_MONEY_NOTE,
+  cascadeFromLabel,
+  cascadeToSummary,
+  isCascadedRow,
+  paymentAnchorHref,
+  paymentAnchorId,
+} from "@/lib/paymentCascade";
 
 const METHOD_LABELS = {
   phone: "Phone", text: "Text", email: "Email",
@@ -105,6 +123,10 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
     queryFn: () => base44.entities.VInvoicePendingPayment.filter({ invoice_id: invoice.id }),
     enabled: !!invoice.id,
   });
+
+  // Both ends of any cascade in that list: the payment a cascaded row came from,
+  // and the rows a parent payment produced. Read-only — nothing here cascades.
+  const { parentById, childrenByParentId, invoiceById } = usePaymentCascade(payments);
 
   // Collection efforts for this case
   const { data: efforts = [] } = useQuery({
@@ -262,12 +284,40 @@ export default function InvoiceDrawer({ invoice, residentId, collectionCase, onC
                     // Suppress junk/method reference values (e.g. "cash", "check")
                     // — display filtering only; the stored value is untouched.
                     const ref = displayReference(p.reference_number);
+                    const cascadedFrom = isCascadedRow(p) ? parentById[p.cascaded_from_payment_id] || null : null;
+                    const cascadedTo = isCascadedRow(p) ? null : cascadeToSummary(childrenByParentId[p.id]);
+                    const parentHref = isCascadedRow(p)
+                      ? paymentAnchorHref(residentId, p.cascaded_from_payment_id)
+                      : null;
                     return (
-                      <div key={p.id} className="flex items-center justify-between gap-2 text-xs py-1 border-b last:border-0">
+                      <div key={p.id} id={paymentAnchorId(p.id)} className="flex items-start justify-between gap-2 text-xs py-1 border-b last:border-0">
                         <div>
                           <span className="font-medium">{safeFormat(p.payment_date)}</span>
                           <span className="text-muted-foreground ml-1.5">{p.method || "—"}</span>
                           {ref && <span className="text-muted-foreground ml-1">#{ref}</span>}
+                          {/* Where this row came from — it is not a payment the
+                              payer made on this date, it is the remainder of one. */}
+                          {isCascadedRow(p) && (
+                            <p className="text-[11px] text-blue-700 mt-0.5">
+                              {parentHref ? (
+                                <Link to={parentHref} className="hover:underline">{cascadeFromLabel(cascadedFrom)}</Link>
+                              ) : (
+                                cascadeFromLabel(cascadedFrom)
+                              )}
+                              <span className="block text-muted-foreground">{CASCADE_SAME_MONEY_NOTE}</span>
+                            </p>
+                          )}
+                          {/* Where this payment's remainder went. */}
+                          {cascadedTo && (
+                            <p className="text-[11px] text-blue-700 mt-0.5">
+                              {cascadedTo.text}
+                              {": "}
+                              {(childrenByParentId[p.id] || [])
+                                .map((c) => invoiceById[c.invoice_id]?.number || "an older invoice")
+                                .join(", ")}
+                              <span className="block text-muted-foreground">{CASCADE_SAME_MONEY_NOTE}</span>
+                            </p>
+                          )}
                         </div>
                         <div className="flex items-center gap-2">
                           <span className={`font-mono font-semibold ${p.status === "completed" ? "text-emerald-600" : "text-muted-foreground"}`}>
