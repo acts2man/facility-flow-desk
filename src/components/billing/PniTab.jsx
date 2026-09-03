@@ -17,6 +17,7 @@ import GetPniPayLinkButton from "./GetPniPayLinkButton";
 import BillingFlagsSection from "./BillingFlagsSection";
 import PniTransactionDialog from "./PniTransactionDialog";
 import PniRemoveEntryDialog from "./PniRemoveEntryDialog";
+import { pniDepositBankState } from "@/lib/pniDepositState";
 
 // A voided or soft-deleted entry is removed from the account entirely — it never
 // counts toward any balance/owed total or lands on a statement.
@@ -600,6 +601,8 @@ export default function PniTab({ residentId, resident }) {
                     const writtenOff = t.reimbursable === false;
                     // Voided or written-off entries render struck-through / greyed.
                     const struck = voided || writtenOff;
+                    // "none" | "cash_kept" | "reconciled" | "electronic" | "pending"
+                    const bankState = pniDepositBankState(t);
                     return (
                       <tr key={t.id} className={`border-b last:border-0 align-top ${voided ? "opacity-60" : ""}`}>
                         <td className="py-2 pr-3 whitespace-nowrap">{fmtDate(t.transaction_date)}</td>
@@ -654,11 +657,14 @@ export default function PniTab({ residentId, resident }) {
                           {t.runningBalance == null ? <span className="text-muted-foreground">—</span> : USD.format(t.runningBalance)}
                         </td>
                         {/* Bank state — deposits only. A purchase is money out of
-                            the PNI account and never reconciles to a bank credit. */}
+                            the PNI account and never reconciles to a bank credit.
+                            Driven by pniDepositBankState so an online settlement
+                            and cash that was kept stop masquerading as cash still
+                            waiting to be carried to the bank. */}
                         <td className="py-2 pr-3">
-                          {!isDeposit || voided ? (
+                          {bankState === "none" ? (
                             <span className="text-muted-foreground text-xs">—</span>
-                          ) : t.bank_transaction_id ? (
+                          ) : bankState === "reconciled" ? (
                             <Badge
                               variant="outline"
                               className="text-xs bg-emerald-50 text-emerald-700 border-emerald-200 whitespace-nowrap"
@@ -669,6 +675,24 @@ export default function PniTab({ residentId, resident }) {
                               {bankTxById[t.bank_transaction_id]?.transaction_date
                                 ? ` ${fmtDate(bankTxById[t.bank_transaction_id].transaction_date)}`
                                 : ""}
+                            </Badge>
+                          ) : bankState === "electronic" ? (
+                            <Badge
+                              variant="outline"
+                              className="text-xs bg-emerald-50 text-emerald-700 border-emerald-200 whitespace-nowrap"
+                              title="Paid online — settled electronically into the LLC's account. No cash was handled, so there is nothing to deposit."
+                            >
+                              <Landmark className="w-3 h-3 mr-1" />
+                              Deposited electronically
+                            </Badge>
+                          ) : bankState === "cash_kept" ? (
+                            <Badge
+                              variant="outline"
+                              className="text-xs bg-slate-100 text-slate-600 border-slate-300 whitespace-nowrap"
+                              title="Cash was cashed and kept — it never reaches the bank. Tracked on the Cash Not Deposited report, not awaiting a deposit."
+                            >
+                              <Ban className="w-3 h-3 mr-1" />
+                              Cash — not deposited
                             </Badge>
                           ) : (
                             <Badge
