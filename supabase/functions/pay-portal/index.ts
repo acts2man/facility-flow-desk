@@ -25,10 +25,11 @@
 //
 // ── ACTIONS ─────────────────────────────────────────────────────────────────
 //   quote    { token }
-//              -> what to show the family before they type anything.
-//   prepare  { token, confirmation_token_id, amount_to_pay_cents? }
+//              -> what to show the family before they type anything, including
+//                 every open invoice on the account (see TWO MODES below).
+//   prepare  { token, confirmation_token_id, amount_to_pay_cents? | allocations? }
 //              -> the fee for THIS method and THIS amount. Charges nothing.
-//   pay      { token, confirmation_token_id, amount_to_pay_cents }
+//   pay      { token, confirmation_token_id, amount_to_pay_cents | allocations }
 //              -> recompute the fee from scratch, create/find the Stripe
 //                 Customer, create + confirm the PaymentIntent.
 //   receipt  { token, payment_intent_id }
@@ -70,6 +71,34 @@
 //                 (never recomputed), and there is NO autopay on this rail.
 //                 Dispatched before loadContext so the two payables cannot
 //                 reach each other's code. See handlePniAction.
+//
+// ── TWO MODES, AND TWO PLACES MONEY LANDS ───────────────────────────────────
+// A link is issued for ONE invoice, but the payer usually owes more than that
+// invoice, and the cap used to be that invoice's balance. `quote` now answers
+// with the whole ACCOUNT — every open invoice for the SAME resident and the
+// SAME payer alias, which is exactly the set `cascade_payment_to_oldest()` can
+// reach — and both paying actions accept either:
+//
+//   SIMPLE   { amount_to_pay_cents }  — one amount, from $1 up to the ACCOUNT
+//     balance. Recorded against the link's invoice and NOTHING here splits it:
+//     the database's own cascade applies the surplus to the resident's oldest
+//     unpaid invoices for that payer, oldest first, one linked row each. The
+//     cap is the account balance rather than infinity because past that line an
+//     amount is a typo, not a payment — "150000" in an uncapped box is a
+//     $150,000 card charge with nowhere to land.
+//
+//   CHOSEN   { allocations: [{ invoice_id, amount_cents }] } — the payer picked
+//     invoices and amounts, so there is nothing for the cascade to infer. The
+//     selection is validated here AND by `record_portal_payment(p_dry_run =>
+//     true)` before Stripe is called at all, travels on the PaymentIntent, and
+//     is written by stripe-webhook through that same RPC in ONE transaction:
+//     every invoice credited or none.
+//
+// The client STILL never names an invoice it was not handed. `allocations` may
+// only reference invoices from the account `quote` returned for this token —
+// resolveSelection refuses anything else without saying whether the id exists —
+// so rule 1 above is intact: the token, not the browser, decides the reachable
+// set.
 //
 // ── WHAT THIS FUNCTION DOES *NOT* DO ────────────────────────────────────────
 // It records NO payment. accounting_payment rows are written by stripe-webhook
@@ -115,6 +144,21 @@ import {
   parseChargeDay,
 } from "../_shared/autopay.ts";
 import { invoiceAutopayBinding } from "../_shared/autopayBinding.ts";
+import {
+  type Account,
+  type AllocationMode,
+  type AllocationRow,
+  ALLOCATION_KEY_PREFIX,
+  ALLOCATION_MODE_KEY,
+  allocationsForRpc,
+  buildAccount,
+  cascadableExcessCents,
+  decodeAllocation,
+  encodeAllocation,
+  previewCascade,
+  resolveSelection,
+  skippedOlderInvoice,
+} from "../_shared/accountPayment.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -167,6 +211,22 @@ const residentLabel = (first: unknown, last: unknown): string => {
 };
 
 const centsOf = (numeric: unknown): number => Math.round(Number(numeric ?? 0) * 100);
+
+/**
+ * Today's calendar date in America/Los_Angeles as 'YYYY-MM-DD'.
+ *
+ * Deno runs in UTC, so `new Date().toISOString().slice(0,10)` is "tomorrow"
+ * between ~4pm PT and midnight — which would age an invoice a day early on the
+ * payer's screen. Mirrors todayLA() in src/lib/dateLA.js and the same helper in
+ * stripe-webhook. See CLAUDE.md timezone rule.
+ */
+const todayLA = (): string =>
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Los_Angeles",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
 
 // ── Stripe REST helpers ──────────────────────────────────────────────────────
 // No SDK: every other Stripe call in this codebase is raw fetch + urlencoded
@@ -262,9 +322,174 @@ interface PayContext {
    * lives in ../_shared/autopayBinding.ts and is enforced on the row, not here.
    */
   autopayEligible: boolean;
+  /**
+   * THE WHOLE ACCOUNT, not just the invoice on the link.
+   *
+   * Every open invoice for the SAME resident and the SAME payer alias, in the
+   * order `cascade_payment_to_oldest()` credits them — which is both the set a
+   * payer may choose from and the ceiling on what they may send. Resolved on
+   * this one path so `quote`, `prepare` and `pay` cannot disagree about either.
+   *
+   * The payer scope is the safety rule, not a nicety: a Kaiser balance must
+   * never surface on a Private Pay link, `record_portal_payment` refuses a
+   * selection spanning two payers, and the cascade would not credit one.
+   *
+   * See ../_shared/accountPayment.ts.
+   */
+  account: Account;
 }
 
 type Ctx = { ok: true; ctx: PayContext } | { ok: false; response: Response };
+
+/**
+ * The account behind one pay link.
+ *
+ * ── BEST-EFFORT, LIKE readPendingCents ────────────────────────────────────
+ * Any failure — no resident, no payer alias, a read error — degrades to an
+ * account of exactly this one invoice, which is byte-for-byte the behaviour
+ * that shipped before this existed: pay this invoice, capped at its balance.
+ * Paying more is a courtesy and it must never be able to stop someone paying
+ * the invoice they came here for.
+ *
+ * An invoice with no resident_id or no payer_alias_id is not an error to log:
+ * the cascade and the RPC both key on BOTH, so there is no account to widen to
+ * and no query worth making.
+ */
+async function loadAccount(
+  supabase: ReturnType<typeof createClient>,
+  invoice: Record<string, any>,
+  balanceCents: number,
+): Promise<Account> {
+  const alone: Account = {
+    invoices: [],
+    targets: [],
+    totalCents: balanceCents,
+    invoiceCount: 1,
+  };
+  if (!invoice?.resident_id || !invoice?.payer_alias_id) return alone;
+  try {
+    const { data, error } = await supabase
+      .from("accounting_invoice")
+      .select("id, number, period_start, period_end, due_date, created_at, balance, status, is_soft_deleted, voided_at")
+      .eq("resident_id", invoice.resident_id)
+      .eq("payer_alias_id", invoice.payer_alias_id)
+      .limit(300);
+    if (error) {
+      console.error(`[pay-portal] account read failed: ${error.message}`);
+      return alone;
+    }
+    return buildAccount(invoice as any, (data ?? []) as any[], balanceCents, todayLA());
+  } catch (e) {
+    console.error(`[pay-portal] account read threw: ${(e as Error)?.message}`);
+    return alone;
+  }
+}
+
+/** The account as the wire shape the hosted page's invoice chooser reads. */
+const accountInvoicesJson = (account: Account) =>
+  account.invoices.map((inv) => ({
+    invoice_id: inv.id,
+    number: inv.number,
+    period: inv.periodLabel,
+    due_date: inv.dueDate,
+    balance_cents: inv.balanceCents,
+    days_overdue: inv.daysOverdue,
+    is_link_invoice: inv.isLinkInvoice,
+  }));
+
+/**
+ * A short, deterministic digest of an allocation, for the Stripe idempotency
+ * key. Not a security boundary — it only has to differ when the selection
+ * differs, so a 32-bit FNV-1a over "id:cents|id:cents" is enough and keeps the
+ * key inside Stripe's 255-character limit.
+ */
+function allocationFingerprint(rows: AllocationRow[]): string {
+  const s = rows.map((r) => `${r.invoiceId}:${r.amountCents}`).join("|");
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(36);
+}
+
+/**
+ * ── WHAT THE RECEIPT SAYS THE PAYMENT COVERED ────────────────────────────────
+ * Read from the accounting_payment rows themselves whenever they exist, so the
+ * receipt states what the database DID, not what this function predicted it
+ * would do. Both write paths produce the same shape — one parent row carrying
+ * the PaymentIntent id, and every other row pointing at it through
+ * `cascaded_from_payment_id` — whether the rows came from
+ * `cascade_payment_to_oldest()` or from `record_portal_payment()`.
+ *
+ * `settled: false` is the ACH case and it is not a failure: an ACH debit sits
+ * at 'processing' for 3-5 business days and NO payment row exists until
+ * stripe-webhook sees it succeed. There the allocation carried on the intent is
+ * the honest answer, and the receipt says "will be applied to" rather than
+ * claiming money has already moved.
+ */
+async function appliedInvoices(
+  supabase: ReturnType<typeof createClient>,
+  paymentIntentId: string,
+  metadata: Record<string, unknown> | null | undefined,
+): Promise<{ rows: AllocationRow[]; settled: boolean }> {
+  const fromMetadata = async (): Promise<{ rows: AllocationRow[]; settled: boolean }> => {
+    const planned = decodeAllocation(metadata);
+    if (planned.length === 0) return { rows: [], settled: false };
+    const { data } = await supabase
+      .from("accounting_invoice")
+      .select("id, number")
+      .in("id", planned.map((r) => r.invoiceId));
+    const numbers = new Map<string, string>((data ?? []).map((i: any) => [String(i.id), String(i.number ?? "") || "(unnumbered)"] as [string, string]));
+    return {
+      rows: planned.map((r) => ({
+        invoiceId: r.invoiceId,
+        number: numbers.get(r.invoiceId) ?? "(unnumbered)",
+        amountCents: r.amountCents,
+      })),
+      settled: false,
+    };
+  };
+
+  try {
+    const { data: parent } = await supabase
+      .from("accounting_payment")
+      .select("id, invoice_id, amount, is_soft_deleted")
+      .eq("transaction_id", paymentIntentId)
+      .limit(1)
+      .maybeSingle();
+    if (!parent || parent.is_soft_deleted) return await fromMetadata();
+
+    const { data: children } = await supabase
+      .from("accounting_payment")
+      .select("id, invoice_id, amount, is_soft_deleted, created_at")
+      .eq("cascaded_from_payment_id", parent.id)
+      .order("created_at");
+
+    const rowsRaw = [parent, ...(children ?? [])].filter((r: any) => r && !r.is_soft_deleted);
+    const { data: invoices } = await supabase
+      .from("accounting_invoice")
+      .select("id, number")
+      .in("id", Array.from(new Set(rowsRaw.map((r: any) => String(r.invoice_id)).filter(Boolean))));
+    const numbers = new Map<string, string>((invoices ?? []).map((i: any) => [String(i.id), String(i.number ?? "") || "(unnumbered)"] as [string, string]));
+
+    return {
+      rows: rowsRaw.map((r: any) => ({
+        invoiceId: String(r.invoice_id),
+        number: numbers.get(String(r.invoice_id)) ?? "(unnumbered)",
+        amountCents: centsOf(r.amount),
+      })),
+      settled: true,
+    };
+  } catch (e) {
+    console.error(`[pay-portal] applied-invoice read failed for ${paymentIntentId}: ${(e as Error)?.message}`);
+    return await fromMetadata();
+  }
+}
+
+/** An allocation as the wire shape the page and the receipt read. */
+const allocationJson = (rows: AllocationRow[]) =>
+  rows.map((r) => ({ invoice_id: r.invoiceId, invoice_number: r.number, amount_cents: r.amountCents }));
 
 async function loadContext(
   supabase: ReturnType<typeof createClient>,
@@ -291,7 +516,7 @@ async function loadContext(
 
   const { data: invoice, error: invErr } = await supabase
     .from("accounting_invoice")
-    .select("id, number, status, balance, total, llc_id, facility_id, resident_id, billing_profile_id, payer_alias_id, delivery_email, due_date")
+    .select("id, number, status, balance, total, amount_paid, period_start, period_end, created_at, llc_id, facility_id, resident_id, billing_profile_id, payer_alias_id, delivery_email, due_date")
     .eq("id", link.invoice_id)
     .maybeSingle();
   if (invErr) return fail("lookup_failed", "We couldn't open this invoice. Please try again.", 500);
@@ -344,6 +569,10 @@ async function loadContext(
   // than each deciding for itself.
   const autopayEligible = invoiceAutopayBinding(invoice) !== null;
 
+  // What this payer actually owes, across every invoice one payment from this
+  // link could reach. Never wider than one resident and one payer alias.
+  const account = await loadAccount(supabase, invoice, balanceCents);
+
   return {
     ok: true,
     ctx: {
@@ -360,24 +589,149 @@ async function loadContext(
       billerName: String(llc.dba_name ?? "").trim() || String(llc.name ?? "").trim(),
       residentName: residentLabel(resident?.first_name, resident?.last_name),
       balanceCents,
+      account,
     },
   };
 }
 
 /**
- * Validate the amount the family chose. Partial payments are allowed — any
- * amount from $1 up to the CURRENT balance — and the percentage fee is computed
- * on whatever they picked, not on the invoice total.
+ * Validate a single amount (SIMPLE mode).
+ *
+ * ── THE CAP IS THE ACCOUNT, NOT THE INVOICE — AND NOT INFINITY ─────────────
+ * Any amount from $1 up to everything this payer owes on this account. Above
+ * the link's own invoice the surplus is not refused, because
+ * `cascade_payment_to_oldest()` applies it to the resident's oldest unpaid
+ * invoices for the same payer; capping at one invoice's balance was actively
+ * preventing payers from clearing arrears their own statement shows them.
+ *
+ * Above the WHOLE account balance is still refused, deliberately. Past that
+ * line an amount is not a payment, it is a typo: "150000" typed into a box with
+ * no ceiling is a $150,000 card charge, and the money would have nowhere to
+ * land — the cascade would exhaust every open invoice and leave the rest
+ * sitting as an overpayment credit.
+ *
+ * `balanceCents` remains the DEFAULT (an omitted amount pays this invoice), and
+ * the percentage fee is still computed on whatever they picked.
  */
-function resolveAmount(raw: unknown, balanceCents: number): { cents: number } | { error: Response } {
+function resolveAmount(
+  raw: unknown,
+  balanceCents: number,
+  accountBalanceCents: number,
+): { cents: number } | { error: Response } {
+  // Never below the invoice balance: an account read that failed or came back
+  // short must not narrow what a payer may pay for the invoice in front of them.
+  const capCents = Math.max(balanceCents, accountBalanceCents);
   const cents = raw === undefined || raw === null ? balanceCents : Number(raw);
   if (!Number.isInteger(cents) || cents < MIN_PAYMENT_CENTS) {
     return { error: json({ ok: false, error: "amount_too_small", message: `The smallest payment we can take is ${dollars(MIN_PAYMENT_CENTS)}.` }, 400) };
   }
-  if (cents > balanceCents) {
-    return { error: json({ ok: false, error: "amount_exceeds_balance", message: `That's more than the ${dollars(balanceCents)} currently due on this invoice.`, balance_cents: balanceCents }, 400) };
+  if (cents > capCents) {
+    return { error: json({ ok: false, error: "amount_exceeds_balance", message: `That's more than the ${dollars(capCents)} owed on this account.`, balance_cents: balanceCents, account_balance_cents: capCents }, 400) };
   }
   return { cents };
+}
+
+/**
+ * ── ONE REQUEST, ONE ANSWER, TWO MODES ──────────────────────────────────────
+ * The single place a request body becomes "this much money, against these
+ * invoices". `prepare` and `pay` both go through it, so the fee the payer is
+ * shown and the charge they authorise cannot be built from different readings
+ * of the same body.
+ *
+ * `allocations` present -> CHOSEN. The payer picked invoices and amounts; the
+ *   list is validated against the account this token resolves to, and the
+ *   charge is their sum. `record_portal_payment` writes it verbatim later.
+ * otherwise            -> SIMPLE. One amount against the link's invoice, and
+ *   the rows past the first are what the database's cascade will add. Those
+ *   rows are a PREDICTION for display; nothing acts on them.
+ */
+interface PaymentRequest {
+  cents: number;
+  mode: AllocationMode;
+  allocation: AllocationRow[];
+}
+
+function resolvePaymentRequest(ctx: PayContext, body: any): PaymentRequest | { error: Response } {
+  if (body?.allocations !== undefined && body?.allocations !== null) {
+    const selection = resolveSelection(body.allocations, ctx.account);
+    if (!selection.ok) {
+      return { error: json({ ok: false, error: selection.error, message: selection.message }, 400) };
+    }
+    if (selection.totalCents < MIN_PAYMENT_CENTS) {
+      return { error: json({ ok: false, error: "amount_too_small", message: `The smallest payment we can take is ${dollars(MIN_PAYMENT_CENTS)}.` }, 400) };
+    }
+    return { cents: selection.totalCents, mode: "chosen", allocation: selection.rows };
+  }
+
+  const amount = resolveAmount(body?.amount_to_pay_cents, ctx.balanceCents, ctx.account.totalCents);
+  if ("error" in amount) return { error: amount.error };
+
+  return {
+    cents: amount.cents,
+    mode: "cascade",
+    allocation: previewCascade({
+      linkInvoiceId: String(ctx.invoice.id),
+      linkInvoiceNumber: String(ctx.invoice.number ?? ""),
+      amountCents: amount.cents,
+      excessCents: cascadableExcessCents({
+        amountCents: amount.cents,
+        invoiceTotalCents: centsOf(ctx.invoice.total),
+        invoiceAmountPaidCents: centsOf(ctx.invoice.amount_paid),
+      }),
+      targets: ctx.account.targets,
+    }),
+  };
+}
+
+/**
+ * Ask the DATABASE whether a chosen selection is payable, before Stripe is
+ * touched.
+ *
+ * `record_portal_payment(p_dry_run => true)` runs the identical validation the
+ * writing call will run — void invoices, amounts above a balance, a total that
+ * does not match the charge, a selection spanning two payers — against balances
+ * as they are right now, and writes nothing. Its exception messages are written
+ * for a payer to read, so they are passed through rather than replaced.
+ *
+ * A dry run that cannot be reached is NOT treated as a failure: the same
+ * validation runs again inside the transaction that writes the rows, so a
+ * transient RPC error here would only stop a payment the database would have
+ * accepted. It is logged and the charge proceeds.
+ */
+async function dryRunSelection(
+  supabase: ReturnType<typeof createClient>,
+  rows: AllocationRow[],
+  totalCents: number,
+  methodType: string,
+): Promise<{ error: Response } | null> {
+  const { error } = await supabase.rpc("record_portal_payment", {
+    p_allocations: allocationsForRpc(rows),
+    p_total: totalCents / 100,
+    p_method: methodType === "us_bank_account" ? "ach" : "card",
+    p_reference: null,
+    p_payment_date: null,
+    p_notes: null,
+    p_dry_run: true,
+  });
+  if (!error) return null;
+
+  // Postgres raise-exception messages arrive as `message`. They are payer-safe
+  // by construction (they name invoice numbers and amounts, nothing else), and
+  // a generic replacement would hide the one fact the payer needs: which
+  // invoice moved and by how much.
+  const detail = String(error.message ?? "").trim();
+  const looksLikeGuard = /invoice|payer|resident|amount|selected|paid/i.test(detail);
+  if (!looksLikeGuard) {
+    console.error(`[pay-portal] record_portal_payment dry run unavailable: ${detail}`);
+    return null;
+  }
+  return {
+    error: json({
+      ok: false,
+      error: "selection_rejected",
+      message: `${detail.replace(/\s+/g, " ")} Please reload the page and try again.`,
+    }, 400),
+  };
 }
 
 /**
@@ -1123,6 +1477,24 @@ Deno.serve(async (req) => {
       pending_cents: pendingCents,
       remaining_cents: Math.max(0, ctx.balanceCents - pendingCents),
       min_payment_cents: MIN_PAYMENT_CENTS,
+      // ── What is owed on the ACCOUNT ──────────────────────────────────────
+      // The invoice on the link is one of these. account_balance_cents is the
+      // lot, scoped to this resident AND this payer alias and never wider, and
+      // it is also the server's cap — max_payment_cents carries the same figure
+      // under the name the page's amount field validates against, so the page
+      // and the server refuse the same numbers.
+      account_balance_cents: ctx.account.totalCents,
+      account_invoice_count: ctx.account.invoiceCount,
+      max_payment_cents: Math.max(ctx.balanceCents, ctx.account.totalCents),
+      // Every open invoice, oldest first — what "Choose which invoices to pay"
+      // lists, and the ONLY set an `allocations` request may name.
+      account_invoices: accountInvoicesJson(ctx.account),
+      // Said BEFORE they pay, and composed here so the sentence the payer reads
+      // and the behaviour the database performs cannot drift apart. Null when
+      // this invoice is the whole account and there is nothing extra to explain.
+      cascade_note: ctx.account.totalCents > ctx.balanceCents
+        ? `Anything above ${dollars(ctx.balanceCents)} is applied to your oldest unpaid invoices.`
+        : null,
       due_date: ctx.invoice.due_date ?? null,
       currency: "usd",
       fee_policy_text: FEE_POLICY_TEXT,
@@ -1147,16 +1519,28 @@ Deno.serve(async (req) => {
   // finally knowable. Compute and RETURN the fee — and charge nothing. The
   // family confirms (or switches method) after seeing this.
   if (action === "prepare") {
-    const amount = resolveAmount(body?.amount_to_pay_cents, ctx.balanceCents);
-    if ("error" in amount) return amount.error;
+    const request = resolvePaymentRequest(ctx, body);
+    if ("error" in request) return request.error;
 
     const method = await readConfirmationToken(ctx.stripeKey, body?.confirmation_token_id);
     if ("error" in method) return method.error;
 
-    const fee = computeFee(amount.cents, method.methodType, method.cardFunding);
+    // A chosen selection is put to the database before the review screen, not
+    // only before the charge: a balance that moved since `quote` should surface
+    // here, where the payer can still change it, rather than at confirm time.
+    if (request.mode === "chosen") {
+      const rejected = await dryRunSelection(supabase, request.allocation, request.cents, method.methodType);
+      if (rejected) return rejected.error;
+    }
+
+    const fee = computeFee(request.cents, method.methodType, method.cardFunding);
     return json({
       ok: true,
-      care_amount_cents: amount.cents,
+      care_amount_cents: request.cents,
+      // Which invoices this amount covers — named on the LAST screen before the
+      // charge, not only afterwards on the receipt.
+      allocation_mode: request.mode,
+      applied_invoices: allocationJson(request.allocation),
       fee_cents: fee.fee_cents,
       fee_kind: fee.fee_kind,
       fee_label: fee.fee_label,
@@ -1181,8 +1565,11 @@ Deno.serve(async (req) => {
   // Stripe, and the fee is recomputed from that read. Nothing the browser
   // returned from `prepare` is trusted or reused.
   if (action === "pay") {
-    const amount = resolveAmount(body?.amount_to_pay_cents, ctx.balanceCents);
-    if ("error" in amount) return amount.error;
+    const request = resolvePaymentRequest(ctx, body);
+    if ("error" in request) return request.error;
+    // The charge, in cents — one figure whichever mode produced it, so every
+    // line below this reads exactly as it did before the two modes existed.
+    const amount = { cents: request.cents };
 
     // ── Double-submit guard (compare-and-swap) ────────────────────────────
     // Claim the link before any Stripe call. Postgres row locking makes the
@@ -1207,6 +1594,24 @@ Deno.serve(async (req) => {
     if ("error" in method) { await release(); return method.error; }
 
     const fee = computeFee(amount.cents, method.methodType, method.cardFunding);
+
+    // ── THE SELECTION, PUT TO THE DATABASE BEFORE STRIPE ──────────────────
+    // A chosen allocation is validated by `record_portal_payment(p_dry_run =>
+    // true)` against live balances BEFORE the charge, so a selection the
+    // writing call would refuse never becomes money we then have to refund.
+    if (request.mode === "chosen") {
+      const rejected = await dryRunSelection(supabase, request.allocation, amount.cents, method.methodType);
+      if (rejected) { await release(); return rejected.error; }
+    }
+
+    // ── WHERE THIS MONEY LANDS — CARRIED, NEVER PERFORMED ─────────────────
+    // Nothing here writes a payment row or splits anything. In CHOSEN mode this
+    // list is the instruction stripe-webhook hands to `record_portal_payment`
+    // once the money settles; in SIMPLE mode it is a prediction of what the
+    // database's own cascade will do, carried only so a receipt requested
+    // before an ACH debit clears can still name the invoices. One place decides
+    // where money lands, and it is the database.
+    const allocation = request.allocation;
 
     // Optional and strictly secondary to the payment. A malformed autopay
     // request is silently no autopay — it never blocks the charge the family
@@ -1258,7 +1663,12 @@ Deno.serve(async (req) => {
     form.set("payment_method_types[0]", "card");
     form.set("payment_method_types[1]", "us_bank_account");
     form.set("return_url", `${PORTAL_BASE}/pay/${ctx.link.token}`);
-    form.set("description", `Invoice ${ctx.invoice.number ?? ctx.invoice.id} — ${ctx.residentName}`);
+    const alsoCovers = Math.max(0, allocation.length - 1);
+    form.set(
+      "description",
+      `Invoice ${ctx.invoice.number ?? ctx.invoice.id} — ${ctx.residentName}`
+        + (alsoCovers > 0 ? ` (+${alsoCovers} more invoice${alsoCovers === 1 ? "" : "s"})` : ""),
+    );
     if (customerId) form.set("customer", customerId);
 
     // ── THE SAVE ──────────────────────────────────────────────────────────
@@ -1322,6 +1732,23 @@ Deno.serve(async (req) => {
     form.set("metadata[fee_basis_points]", String(fee.fee_basis_points));
     form.set("metadata[card_funding]", method.cardFunding ?? "");
 
+    // ── The allocation rides on the intent ────────────────────────────────
+    // stripe-webhook needs the CHOSEN list to post it, and a receipt requested
+    // before an ACH debit settles has no payment rows to read yet. Both get it
+    // from here, which is where this codebase already carries the care/fee
+    // split. Chunked across numbered keys rather than truncated: Stripe caps a
+    // metadata VALUE at 500 characters, and a half-written allocation is not
+    // something the webhook may act on.
+    //
+    // alloc_mode is what the webhook branches on. 'cascade' means "post the one
+    // row and let the database's trigger do the rest" — the pre-existing path,
+    // and what every legacy Payment Link gets by carrying no such key at all.
+    form.set(`metadata[${ALLOCATION_MODE_KEY}]`, request.mode);
+    form.set("metadata[account_balance_cents]", String(ctx.account.totalCents));
+    encodeAllocation(allocation).forEach((chunk, i) => {
+      form.set(`metadata[${ALLOCATION_KEY_PREFIX}${i}]`, chunk);
+    });
+
     // Idempotency-Key: a retried POST (double tap, flaky network) returns the
     // SAME PaymentIntent instead of charging twice. Keyed on token +
     // confirmation token + amount, so a genuine second payment on the same link
@@ -1341,7 +1768,13 @@ Deno.serve(async (req) => {
     // collapse two requests that would build different intents. The flag now
     // separates only "an enrollment was also recorded", which is a real
     // difference in what the request did and worth keeping distinct.
-    const idemKey = `pay:${ctx.link.token}:${method.id}:${fee.total_cents}${savingForAutopay ? ":ap" : ""}`;
+    // The allocation is part of the key because it changes what the payment
+    // DOES: $1,500 across invoices A+B and $1,500 across A+C are different
+    // instructions to record_portal_payment, and collapsing them onto one
+    // intent would credit the wrong invoice. It is a deterministic digest of
+    // the selection, so identical selections still collapse onto one charge —
+    // which is the double-tap case the key exists for.
+    const idemKey = `pay:${ctx.link.token}:${method.id}:${fee.total_cents}:${allocationFingerprint(allocation)}${savingForAutopay ? ":ap" : ""}`;
     const pi = await stripePost(ctx.stripeKey, "payment_intents", form, idemKey);
     const intent = (pi.body as any) ?? {};
 
@@ -1372,6 +1805,8 @@ Deno.serve(async (req) => {
         client_secret: intent?.client_secret ?? null,
         payment_intent_id: intent?.id ?? null,
         care_amount_cents: amount.cents,
+        allocation_mode: request.mode,
+        applied_invoices: allocationJson(allocation),
         fee_cents: fee.fee_cents,
         fee_kind: fee.fee_kind,
         total_cents: fee.total_cents,
@@ -1397,12 +1832,18 @@ Deno.serve(async (req) => {
     //
     // This writes NO accounting row and moves NO balance — see
     // recordPendingPayment, and note it cannot throw.
-    if (status === "processing" && intent?.id) {
+    //
+    // The pending figure is THIS INVOICE'S share of the payment, not the whole
+    // charge: a chosen allocation may put most of it on other invoices, or none
+    // of it here at all, and recording the full amount would tell the next
+    // visitor this invoice was covered when it was not.
+    const pendingHere = allocation.find((row) => row.invoiceId === String(ctx.invoice.id))?.amountCents ?? 0;
+    if (status === "processing" && intent?.id && pendingHere > 0) {
       await recordPendingPayment(supabase, {
         invoiceId: String(ctx.invoice.id),
         paymentIntentId: String(intent.id),
         llcCode: ctx.llcCode,
-        careAmountCents: amount.cents,
+        careAmountCents: pendingHere,
         feeCents: fee.fee_cents,
         methodKind: method.methodType,
       });
@@ -1466,6 +1907,11 @@ Deno.serve(async (req) => {
       requires_action: false,
       payment_intent_id: intent?.id ?? null,
       care_amount_cents: amount.cents,
+      // Every invoice this payment covers, oldest first — whether the payer
+      // chose them or the cascade will. A payer who sent more than the invoice
+      // asked for is owed an account of where it went.
+      allocation_mode: request.mode,
+      applied_invoices: allocationJson(allocation),
       fee_cents: fee.fee_cents,
       fee_kind: fee.fee_kind,
       fee_label: fee.fee_label,
@@ -1570,6 +2016,11 @@ Deno.serve(async (req) => {
     const feeKind = String(intent?.metadata?.fee_kind ?? "none") as keyof typeof FEE_LABELS;
     const totalCents = Number(intent?.amount ?? careCents + feeCents);
 
+    // ── EVERY invoice this payment covered, not just the one on the link ──
+    // Read from the payment rows themselves wherever they exist, so a receipt
+    // states what the database DID rather than what we predicted it would do.
+    const applied = await appliedInvoices(supabase, String(intent.id), intent?.metadata);
+
     const pdfBase64 = await renderReceiptPdf({
       llcName: ctx.llcCode,
       invoiceNumber: String(ctx.invoice.number ?? ""),
@@ -1582,12 +2033,16 @@ Deno.serve(async (req) => {
       feeLabel: FEE_LABELS[feeKind] ?? FEE_LABELS.none,
       totalCents,
       status: String(intent?.status ?? ""),
+      applied: applied.rows,
+      appliedSettled: applied.settled,
     });
 
     return json({
       ok: true,
       pdf_base64: pdfBase64,
       filename: `receipt-${ctx.invoice.number || intent.id}.pdf`,
+      applied_invoices: allocationJson(applied.rows),
+      applied_settled: applied.settled,
     });
   }
 
@@ -2005,7 +2460,11 @@ async function handlePniAction(
   // Screen 2. Read the ConfirmationToken from Stripe, compute the exact fee for
   // THIS method, charge nothing.
   if (action === "pni_prepare") {
-    const amount = resolveAmount(body?.amount_to_pay_cents, ctx.owedCents);
+    // A PNI running account has no invoices behind it and no cascade to reach
+    // them, so the cap is what is owed — unchanged by the account-balance work
+    // on the invoice rail. Passed explicitly rather than defaulted so a future
+    // reader cannot mistake it for an oversight.
+    const amount = resolveAmount(body?.amount_to_pay_cents, ctx.owedCents, ctx.owedCents);
     if ("error" in amount) return amount.error;
 
     const method = await readConfirmationToken(ctx.stripeKey, body?.confirmation_token_id);
@@ -2037,7 +2496,11 @@ async function handlePniAction(
   // and the fee is recomputed from that read. Nothing the browser returned from
   // pni_prepare is trusted.
   if (action === "pni_pay") {
-    const amount = resolveAmount(body?.amount_to_pay_cents, ctx.owedCents);
+    // A PNI running account has no invoices behind it and no cascade to reach
+    // them, so the cap is what is owed — unchanged by the account-balance work
+    // on the invoice rail. Passed explicitly rather than defaulted so a future
+    // reader cannot mistake it for an oversight.
+    const amount = resolveAmount(body?.amount_to_pay_cents, ctx.owedCents, ctx.owedCents);
     if ("error" in amount) return amount.error;
 
     // Double-submit guard, the same compare-and-swap the invoice rail uses: one
@@ -2216,6 +2679,10 @@ async function renderReceiptPdf(r: {
   feeLabel: string;
   totalCents: number;
   status: string;
+  /** Every invoice this payment covered, oldest first. May be empty. */
+  applied?: AllocationRow[];
+  /** True when read from posted payment rows; false when still in flight. */
+  appliedSettled?: boolean;
 }): Promise<string> {
   const { PDFDocument, StandardFonts, rgb } = await import("https://esm.sh/pdf-lib@1.17.1");
 
@@ -2280,6 +2747,42 @@ async function renderReceiptPdf(r: {
   y -= 22;
   text("Total charged", 54, y, 12, bold);
   right(dollars(r.totalCents), 558, y, 12, bold);
+
+  // ── WHAT THIS PAYMENT COVERED ───────────────────────────────────────────
+  // One payment can settle several invoices — the payer may have chosen them,
+  // or `cascade_payment_to_oldest()` may have applied the surplus to the oldest
+  // unpaid ones. Either way the receipt names each invoice and the amount
+  // against it, because "Invoice LLC0011-INV-2026-0023 ... $15,850.00" on its
+  // own tells a payer nothing about where their money went.
+  //
+  // ⚠️ SAME MONEY, SEEN TWICE. These lines are the ONE total above, broken up —
+  // not additional payments. Said in as many words, because a reconciler
+  // reading a receipt that lists 14 amounts will otherwise go hunting for
+  // deposits that never existed.
+  const applied = r.applied ?? [];
+  if (applied.length > 1) {
+    y -= 34;
+    text(r.appliedSettled === false ? "WILL BE APPLIED TO" : "APPLIED TO", 54, y, 9, bold, GRAY);
+    y -= 16;
+    for (const row of applied) {
+      // A page holds ~30 of these; anything beyond that is summarised rather
+      // than drawn off the bottom edge.
+      if (y < 90) {
+        text(`… and ${applied.length - applied.indexOf(row)} more invoice(s).`, 54, y, 9, font, GRAY);
+        y -= 14;
+        break;
+      }
+      text(`Invoice ${row.number}`, 66, y, 10);
+      right(dollars(row.amountCents), 558, y, 10);
+      y -= 15;
+    }
+    y -= 4;
+    text(
+      "Same money, applied across invoices — not an additional payment received.",
+      54, y, 8.5, font, GRAY,
+    );
+    y -= 6;
+  }
 
   y -= 40;
   if (r.status === "processing") {

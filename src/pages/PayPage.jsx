@@ -22,6 +22,25 @@
 //             back to change method
 //   Screen 3  success, with a receipt whose surcharge is its own line
 //
+// ── TWO WAYS TO SAY HOW MUCH (screen 1) ─────────────────────────────────────
+// The link is issued for ONE invoice, but the payer usually owes more than that
+// invoice — and the page used to cap them at it. It now shows the whole account
+// and offers both routes:
+//
+//   SIMPLE (the default)  pay this invoice, pay the account balance, or type an
+//     amount. Anything above this invoice is applied by the DATABASE to the
+//     oldest unpaid invoices for the same payer; the page splits nothing. The
+//     typed amount is capped at the account balance rather than left open,
+//     because past that line an amount is a typo — "150000" in an uncapped box
+//     is a $150,000 card charge.
+//
+//   CHOOSE INVOICES  a checkbox and an editable amount per invoice, for the
+//     payer who needs to name the months. That selection is sent as
+//     `allocations` and written by `record_portal_payment` in one transaction.
+//
+// Every figure and every rule here is re-derived server-side from the token on
+// every action. Nothing on this page can widen what may be charged.
+//
 // The browser never computes the fee and never sends one. It sends a
 // ConfirmationToken id; the server retrieves that token from Stripe, reads the
 // funding type off Stripe's response, and computes the fee itself — twice, once
@@ -44,7 +63,18 @@ import { loadStripe } from '@stripe/stripe-js';
 import { Elements, PaymentElement, useElements, useStripe } from '@stripe/react-stripe-js';
 import { callPortal, money } from '@/lib/payPortalClient';
 import AutopayOptIn, { EMPTY_AUTOPAY } from '@/components/hostedpay/AutopayOptIn';
+import InvoiceChooser from '@/components/hostedpay/InvoiceChooser';
 import { paySummary, PENDING_CLEARING_NOTE } from '@/lib/pendingPayments';
+import {
+  accountInvoices,
+  accountSummary,
+  allocationsPayload,
+  appliedInvoicesSentence,
+  initialSelection,
+  SAME_MONEY_NOTE,
+  selectionError,
+  selectionTotalCents,
+} from '@/lib/payAccount';
 
 /** The token is the whole identity: /pay/<40 hex chars>. */
 function tokenFromPath() {
@@ -112,6 +142,12 @@ function Notice({ tone = 'error', title, children }) {
 // labels, no zero row — so the block is byte-for-byte what it was before.
 function InvoiceSummary({ quote }) {
   const { pendingCents, remainingCents } = paySummary(quote);
+  // What is owed across the WHOLE account, not just this invoice. Shown
+  // whenever there is more than this invoice behind it, because a payer who
+  // cannot see their arrears will not pay them — the same reasoning as the
+  // arrears block on the invoice itself (supabase/functions/_shared/
+  // invoiceArrears.ts). Scoped by the server to this resident and this payer.
+  const { accountCents, invoiceCount, hasArrears } = accountSummary(quote);
   return (
     <dl className="rounded-lg bg-slate-50 ring-1 ring-slate-200 px-4 py-3 text-sm">
       <div className="flex justify-between py-1">
@@ -145,7 +181,47 @@ function InvoiceSummary({ quote }) {
           </div>
         </>
       ) : null}
+      {hasArrears ? (
+        <div className="flex justify-between py-1 gap-3 border-t border-slate-200 mt-1 pt-2">
+          <dt className="text-slate-500">
+            Total owed on this account
+            <span className="block text-xs text-slate-400">
+              {invoiceCount} invoice{invoiceCount === 1 ? '' : 's'}
+            </span>
+          </dt>
+          <dd className="font-semibold text-slate-900 whitespace-nowrap">{money(accountCents)}</dd>
+        </div>
+      ) : null}
     </dl>
+  );
+}
+
+// ── Where a payment lands ───────────────────────────────────────────────────
+// One payment can settle several invoices — the payer chose them, or the
+// database's cascade applied the surplus to the oldest unpaid ones. Naming each
+// one is the whole point: "you paid $15,850" tells a payer nothing about which
+// months are now clear.
+//
+// ⚠️ The lines are ONE total broken up, not several payments received. Said in
+// as many words, because somebody reconciling a bank deposit against this list
+// would otherwise go hunting for money that never arrived separately.
+function AppliedInvoices({ rows, settled = true }) {
+  if (!Array.isArray(rows) || rows.length < 2) return null;
+  return (
+    <div className="rounded-lg bg-slate-50 ring-1 ring-slate-200 px-4 py-3">
+      <p className="text-xs font-semibold text-slate-600 mb-2">
+        {settled ? 'Applied to' : 'Will be applied to'}
+      </p>
+      <dl className="text-sm">
+        {rows.map((row, i) => (
+          <div key={`${row.invoice_id || row.invoice_number}-${i}`} className="flex justify-between gap-3 py-0.5">
+            <dt className="text-slate-600 break-all">{row.invoice_number || '(unnumbered)'}</dt>
+            <dd className="font-medium text-slate-900 whitespace-nowrap">{money(row.amount_cents)}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="mt-2 text-xs text-slate-500">{SAME_MONEY_NOTE}</p>
+    </div>
   );
 }
 
@@ -196,6 +272,31 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
   const [amountInput, setAmountInput] = useState(() => (fullyCovered ? '' : (remainingCents / 100).toFixed(2)));
   const [payingFull, setPayingFull] = useState(!fullyCovered);
 
+  // ── The account, and the two modes ──────────────────────────────────────
+  // `hasArrears` is the whole switch: with nothing behind this invoice there is
+  // no account balance to offer and nothing to choose between, so the page
+  // renders exactly what it rendered before any of this existed.
+  const { accountCents, maxPaymentCents, hasArrears } = useMemo(
+    () => accountSummary(quote), [quote],
+  );
+  const invoices = useMemo(() => accountInvoices(quote), [quote]);
+  // 'simple'  — one amount; the database places anything above this invoice
+  // 'choose'  — the payer names the invoices and the amounts
+  const [mode, setMode] = useState('simple');
+  const [selection, setSelection] = useState(() => initialSelection(accountInvoices(quote), quote));
+  const choosing = mode === 'choose' && invoices.length > 1;
+  const selectionCents = selectionTotalCents(selection);
+  const chooserError = useMemo(
+    () => (choosing ? selectionError(selection, invoices, quote.min_payment_cents) : null),
+    [choosing, selection, invoices, quote.min_payment_cents],
+  );
+
+  // The chooser drives the charge while it is open, so the amount the Elements
+  // group is told and the amount the server is sent stay one number.
+  useEffect(() => {
+    if (choosing) setAmountCents(selectionCents);
+  }, [choosing, selectionCents, setAmountCents]);
+
   // Elements is mounted in deferred mode, so it has to be told the amount for
   // payment-method eligibility. This is DISPLAY ONLY — the amount that is
   // actually charged is recomputed server-side from the live invoice balance.
@@ -232,12 +333,19 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
     if (Number.isFinite(parsed)) setAmountCents(parsed);
   }, [setAmountCents]);
 
+  // ── The cap is the ACCOUNT, not the invoice — and not infinity ──────────
+  // Anything above this invoice is fine: the database applies it to the oldest
+  // unpaid invoices for this payer. Anything above the whole account balance is
+  // a typo, and an uncapped box turns "150000" into a $150,000 card charge. The
+  // server enforces the same ceiling (pay-portal's resolveAmount) — this is the
+  // copy that lets the payer see it before a round trip.
   const amountError = useMemo(() => {
+    if (choosing) return chooserError;
     if (!Number.isFinite(amountCents)) return 'Enter an amount.';
     if (amountCents < quote.min_payment_cents) return `The smallest payment we can take is ${money(quote.min_payment_cents)}.`;
-    if (amountCents > quote.balance_cents) return `That's more than the ${money(quote.balance_cents)} due on this invoice.`;
+    if (amountCents > maxPaymentCents) return `That's more than the ${money(maxPaymentCents)} owed on this account.`;
     return null;
-  }, [amountCents, quote.min_payment_cents, quote.balance_cents]);
+  }, [choosing, chooserError, amountCents, quote.min_payment_cents, maxPaymentCents]);
 
   // ── Entry → review ────────────────────────────────────────────────────────
   // elements.submit() validates and tokenizes what the family typed;
@@ -259,10 +367,15 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
         setError(ctError?.message || 'We could not read your payment details. Please try again.');
         return;
       }
+      // ONE of the two shapes, never both. `allocations` present is what puts
+      // the server on the chosen path; without it the server takes the amount
+      // and lets the database's cascade place anything above this invoice.
       const result = await callPortal('prepare', {
         token,
         confirmation_token_id: confirmationToken.id,
-        amount_to_pay_cents: amountCents,
+        ...(choosing
+          ? { allocations: allocationsPayload(selection) }
+          : { amount_to_pay_cents: amountCents }),
       });
       if (!result.ok) {
         setError(result.message || 'We could not work out the fee for that payment method. Please try another.');
@@ -286,7 +399,9 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
       const result = await callPortal('pay', {
         token,
         confirmation_token_id: prepared.confirmation_token_id,
-        amount_to_pay_cents: amountCents,
+        ...(choosing
+          ? { allocations: allocationsPayload(selection) }
+          : { amount_to_pay_cents: amountCents }),
         // Optional extras. The server validates all three and ignores the set
         // entirely if any is missing or malformed — it never guesses a day and
         // never enrols without wording behind the tick.
@@ -386,6 +501,12 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
           </div>
         </div>
 
+        {/* Where this money lands, on the LAST screen before it moves — not
+            only afterwards on the receipt. A payer sending more than the
+            invoice asked for should see which months it clears while they can
+            still change their mind. */}
+        <AppliedInvoices rows={prepared.applied_invoices} />
+
         <p className="text-xs text-slate-500">
           Paying with {prepared.method_label}.
           {hasFee && prepared.fee_kind === 'card_surcharge'
@@ -479,47 +600,106 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
       <InvoiceSummary quote={quote} />
 
       <div>
-        <span className="block text-sm font-medium text-slate-700 mb-2">How much would you like to pay?</span>
-        {/* No "pay in full" toggle when the pending payment already covers the
-            invoice — there is no full amount left to offer, and a button
-            reading "Pay in full ($0.00)" is not a choice. The free-text field
-            below stands alone in that case. */}
-        {!fullyCovered ? (
-        <div className="flex gap-2 mb-3">
+        <span className="block text-sm font-medium text-slate-700 mb-2">
+          {choosing ? 'Which invoices would you like to pay?' : 'How much would you like to pay?'}
+        </span>
+
+        {choosing ? (
+          <InvoiceChooser
+            invoices={invoices}
+            selection={selection}
+            onChange={setSelection}
+            error={chooserError}
+            disabled={busy}
+          />
+        ) : (
+          <>
+            {/* No "pay this invoice" button when the pending payment already
+                covers it — there is no full amount left to offer, and a button
+                reading "Pay this invoice ($0.00)" is not a choice. The
+                free-text field below stands alone in that case. */}
+            {!fullyCovered ? (
+              // Stacked rather than side by side once there are three: on a
+              // phone, three buttons in a row is three unreadable buttons.
+              <div className={`mb-3 gap-2 ${hasArrears ? 'flex flex-col' : 'flex'}`}>
+                <button
+                  type="button"
+                  onClick={() => applyAmount((remainingCents / 100).toFixed(2), true)}
+                  className={`flex-1 rounded-lg px-3 py-2 text-sm font-medium ring-1 ${payingFull && amountCents === remainingCents ? 'bg-[#2D6C4D] text-white ring-[#2D6C4D]' : 'bg-white text-slate-700 ring-slate-300'}`}
+                >
+                  {/* remainingCents === balance_cents when nothing is pending,
+                      so with no arrears this reads exactly as it did before. */}
+                  {hasArrears ? 'Pay this invoice' : 'Pay in full'} ({money(remainingCents)})
+                </button>
+                {/* The one the whole change exists for. Only offered when there
+                    IS something behind this invoice. */}
+                {hasArrears ? (
+                  <button
+                    type="button"
+                    onClick={() => applyAmount((accountCents / 100).toFixed(2), true)}
+                    className={`flex-1 rounded-lg px-3 py-2 text-sm font-medium ring-1 ${payingFull && amountCents === accountCents ? 'bg-[#2D6C4D] text-white ring-[#2D6C4D]' : 'bg-white text-slate-700 ring-slate-300'}`}
+                  >
+                    Pay account balance ({money(accountCents)})
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => applyAmount(amountInput, false)}
+                  className={`flex-1 rounded-lg px-3 py-2 text-sm font-medium ring-1 ${payingFull ? 'bg-white text-slate-700 ring-slate-300' : 'bg-[#2D6C4D] text-white ring-[#2D6C4D]'}`}
+                >
+                  Pay another amount
+                </button>
+              </div>
+            ) : null}
+            {!payingFull ? (
+              <div>
+                <label htmlFor="pay-amount" className="sr-only">Amount to pay</label>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500">$</span>
+                  <input
+                    id="pay-amount"
+                    type="text"
+                    inputMode="decimal"
+                    value={amountInput}
+                    onChange={(e) => applyAmount(e.target.value, false)}
+                    className="w-full rounded-lg border border-slate-300 py-2.5 pl-7 pr-3 text-slate-900"
+                  />
+                </div>
+                {/* Said BEFORE they pay, and composed by the server so the
+                    sentence the payer reads and the behaviour the database
+                    performs cannot drift apart. Someone paying more than the
+                    amount shown deserves to know where the extra goes. */}
+                {quote.cascade_note ? (
+                  <p className="mt-1 text-xs text-slate-500">{quote.cascade_note}</p>
+                ) : null}
+                {amountError ? <p className="mt-1 text-xs text-red-600">{amountError}</p> : null}
+              </div>
+            ) : null}
+          </>
+        )}
+
+        {/* The way between the two modes. Only offered when there is more than
+            one invoice to choose between. */}
+        {invoices.length > 1 ? (
           <button
             type="button"
-            onClick={() => applyAmount((remainingCents / 100).toFixed(2), true)}
-            className={`flex-1 rounded-lg px-3 py-2 text-sm font-medium ring-1 ${payingFull ? 'bg-[#2D6C4D] text-white ring-[#2D6C4D]' : 'bg-white text-slate-700 ring-slate-300'}`}
+            disabled={busy}
+            onClick={() => {
+              const next = choosing ? 'simple' : 'choose';
+              setMode(next);
+              if (next === 'choose') {
+                // Start from the link's own invoice every time the chooser is
+                // opened, rather than inheriting a typed amount that has no
+                // per-invoice meaning.
+                setSelection(initialSelection(invoices, quote));
+              } else {
+                applyAmount((remainingCents / 100).toFixed(2), true);
+              }
+            }}
+            className="mt-3 text-sm font-medium text-[#2D6C4D] underline disabled:opacity-60"
           >
-            {/* remainingCents === balance_cents when nothing is pending, so this
-                reads exactly as it did before. */}
-            Pay in full ({money(remainingCents)})
+            {choosing ? 'Back to a single amount' : 'Choose which invoices to pay'}
           </button>
-          <button
-            type="button"
-            onClick={() => applyAmount(amountInput, false)}
-            className={`flex-1 rounded-lg px-3 py-2 text-sm font-medium ring-1 ${payingFull ? 'bg-white text-slate-700 ring-slate-300' : 'bg-[#2D6C4D] text-white ring-[#2D6C4D]'}`}
-          >
-            Pay another amount
-          </button>
-        </div>
-        ) : null}
-        {!payingFull ? (
-          <div>
-            <label htmlFor="pay-amount" className="sr-only">Amount to pay</label>
-            <div className="relative">
-              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500">$</span>
-              <input
-                id="pay-amount"
-                type="text"
-                inputMode="decimal"
-                value={amountInput}
-                onChange={(e) => applyAmount(e.target.value, false)}
-                className="w-full rounded-lg border border-slate-300 py-2.5 pl-7 pr-3 text-slate-900"
-              />
-            </div>
-            {amountError ? <p className="mt-1 text-xs text-red-600">{amountError}</p> : null}
-          </div>
         ) : null}
       </div>
 
@@ -611,6 +791,15 @@ function AutopayOutcome({ autopay }) {
 function SuccessPanel({ token, quote, receipt }) {
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState(null);
+  // What the payment covered. `pay` answers with the list it carried onto the
+  // PaymentIntent; the receipt call answers with what the database actually
+  // did, which is better, so it replaces this the moment it comes back.
+  const [applied, setApplied] = useState({
+    rows: receipt.applied_invoices || [],
+    // A card payment settles immediately; an ACH debit is still clearing and
+    // the rows are what WILL be applied, not what has been.
+    settled: receipt.status !== 'processing',
+  });
 
   const downloadReceipt = async () => {
     setDownloading(true);
@@ -623,6 +812,11 @@ function SuccessPanel({ token, quote, receipt }) {
       if (!result.ok || !result.pdf_base64) {
         setError('We could not build your receipt. Please contact the billing office.');
         return;
+      }
+      // The server read this off the posted payment rows where they exist, so
+      // it is what happened rather than what we predicted would happen.
+      if (Array.isArray(result.applied_invoices) && result.applied_invoices.length > 0) {
+        setApplied({ rows: result.applied_invoices, settled: Boolean(result.applied_settled) });
       }
       const bytes = Uint8Array.from(atob(result.pdf_base64), (c) => c.charCodeAt(0));
       const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
@@ -656,6 +850,14 @@ function SuccessPanel({ token, quote, receipt }) {
         <p className="text-sm text-slate-500">
           Invoice {receipt.invoice_number || quote.invoice_number} · {receipt.facility_clean_name || quote.facility_clean_name}
         </p>
+        {/* The one-line version of the same fact the list below spells out, so
+            a payer who screenshots the top of this page still has it. */}
+        {applied.rows.length > 1 ? (
+          <p className="mt-1 text-sm text-slate-600">
+            {money(receipt.care_amount_cents)} {applied.settled ? 'applied to' : 'will be applied to'}{' '}
+            {appliedInvoicesSentence(applied.rows)}
+          </p>
+        ) : null}
       </div>
 
       <div className="rounded-lg ring-1 ring-slate-200 divide-y divide-slate-200">
@@ -672,6 +874,12 @@ function SuccessPanel({ token, quote, receipt }) {
           <span className="font-semibold text-slate-900">{money(receipt.total_cents)}</span>
         </div>
       </div>
+
+      {/* EVERY invoice this payment covered, not only the one the link was
+          issued for. A payer who cleared four months should be told which four.
+          Rendered only when there is more than one — a single-invoice payment
+          already says everything above. */}
+      <AppliedInvoices rows={applied.rows} settled={applied.settled} />
 
       {receipt.settlement_note ? <Notice tone="info">{receipt.settlement_note}</Notice> : null}
 
@@ -757,7 +965,10 @@ export default function PayPage() {
         options={{
           mode: 'payment',
           currency: 'usd',
-          amount: Math.max(quote.min_payment_cents, quote.balance_cents),
+          // The largest charge this page can produce, so payment-method
+          // eligibility is computed for it. Display only — the amount actually
+          // charged is re-derived server-side from live balances.
+          amount: Math.max(quote.min_payment_cents, accountSummary(quote).maxPaymentCents),
           // Explicit rather than automatic: these are the only two methods the
           // fee rules cover, and pay-portal refuses anything else outright.
           paymentMethodTypes: ['card', 'us_bank_account'],
