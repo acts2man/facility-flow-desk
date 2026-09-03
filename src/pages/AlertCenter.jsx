@@ -15,6 +15,8 @@ import { useToast } from "@/components/ui/use-toast";
 import { safeFormat } from "@/lib/financeUtils";
 import { roleDisplayName } from "@/lib/permissions";
 import CollectionCaseActionModal from "@/components/alerts/CollectionCaseActionModal";
+import RevisedSbaResolveDialog from "@/components/alerts/RevisedSbaResolveDialog";
+import { REVISED_SBA_ALERT_TYPE } from "@/lib/revisedSba";
 import {
   filterVisibleAlerts,
   canSeeAlertCategory,
@@ -57,6 +59,10 @@ export default function AlertCenter() {
   const [pendingResolveAlert, setPendingResolveAlert] = useState(null);
   const [confirmClearAllOpen, setConfirmClearAllOpen] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
+  // 'revised_sba_needed' can't be closed by stamping resolved_at alone — see
+  // openResolveFlow below.
+  const [revisedSbaOpen, setRevisedSbaOpen] = useState(false);
+  const [revisedSbaAlert, setRevisedSbaAlert] = useState(null);
 
   // Sync URL param with filter state. A restricted role (Home Director / Team
   // Lead) can never land on a hidden category (billing / finance / placement) —
@@ -292,8 +298,7 @@ export default function AlertCenter() {
       navigate(dest);
       return;
     }
-    setPendingResolveAlert(alert);
-    setConfirmResolveOpen(true);
+    openResolveFlow(alert);
   };
 
   const handleClearAll = async () => {
@@ -317,6 +322,25 @@ export default function AlertCenter() {
       setClearingAll(false);
       setConfirmClearAllOpen(false);
     }
+  };
+
+  // Which Resolve experience an alert gets.
+  //
+  // Most alerts are pure bookkeeping: the condition that raised them is already
+  // gone and stamping resolved_at is the whole job. 'revised_sba_needed' is
+  // not. It is re-derived every morning by sync_revised_sba_alerts() from
+  // `resident.sba_received_at` vs the resident's last move_history.move_in_date,
+  // so an alert resolved without updating the resident comes straight back —
+  // which is exactly what staff have been hitting. Route it to a dialog that
+  // records the revised SBA date on the resident first.
+  const openResolveFlow = (alert) => {
+    if (alert?.alert_type === REVISED_SBA_ALERT_TYPE && alert?.resident_id) {
+      setRevisedSbaAlert(alert);
+      setRevisedSbaOpen(true);
+      return;
+    }
+    setPendingResolveAlert(alert);
+    setConfirmResolveOpen(true);
   };
 
   const handleConfirmResolve = () => {
@@ -368,8 +392,10 @@ export default function AlertCenter() {
               {typeAlerts.map((alert) => {
                 const resident = alert.resident_id ? residentMap[alert.resident_id] : null;
                 // Whole row deep-links to the source (getAlertDestination);
-                // Resolve is a secondary action that always opens the
-                // mark-resolved confirm dialog.
+                // Resolve is a secondary action that opens the mark-resolved
+                // confirm dialog — or, for alert types that need a record
+                // change to actually close (revised_sba_needed), the dialog
+                // openResolveFlow routes them to.
                 return (
                   <div
                     key={alert.id || `recup-${alert.resident_id}`}
@@ -402,8 +428,7 @@ export default function AlertCenter() {
                           // click from bubbling to the row's deep-link handler.
                           e.stopPropagation();
                           e.preventDefault();
-                          setPendingResolveAlert(alert);
-                          setConfirmResolveOpen(true);
+                          openResolveFlow(alert);
                         }}
                         disabled={resolveMutation.isPending}
                       >
@@ -802,6 +827,25 @@ export default function AlertCenter() {
         collectionCase={selectedCollectionCase}
         resident={selectedCollectionCase ? residentMap[selectedCollectionCase.resident_id] : null}
         outstandingBalance={selectedCollectionCase?.balance_due}
+      />
+
+      {/* Revised SBA — records the date on the resident, THEN resolves. */}
+      <RevisedSbaResolveDialog
+        open={revisedSbaOpen}
+        // The alert is deliberately NOT cleared on close: Radix animates the
+        // dialog out, and blanking it here would flash an empty body mid-exit.
+        // openResolveFlow replaces it on the next open, and the dialog resets
+        // its form off `open`.
+        onOpenChange={setRevisedSbaOpen}
+        alert={revisedSbaAlert}
+        resident={revisedSbaAlert?.resident_id ? residentMap[revisedSbaAlert.resident_id] : null}
+        userEmail={user?.email}
+        onResolved={() => {
+          qc.invalidateQueries({ queryKey: ["system-alerts-full"] });
+          qc.invalidateQueries({ queryKey: ["system-alerts"] });
+          qc.invalidateQueries({ queryKey: ["residents"] });
+          toast({ title: "Alert resolved" });
+        }}
       />
 
       {/* Clear All Confirmation Dialog */}
