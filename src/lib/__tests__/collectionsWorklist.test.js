@@ -12,6 +12,8 @@ import {
   rowIdsForCases,
   SECTION_ORDER,
   SECTION_META,
+  REASON_LABELS,
+  REASON_PLAN_MISSED,
 } from "@/lib/collectionsWorklist";
 import { indexCadenceByTrack } from "@/lib/collectionsCadence";
 
@@ -527,5 +529,49 @@ describe("sumAmount / rowIdsForCases", () => {
     expect(rowIdsForCases(items, ["case-1"])).toEqual(["a"]);
     expect(rowIdsForCases(items, ["case-1", "case-2"])).toEqual(["a", "b"]);
     expect(rowIdsForCases(items, [])).toEqual([]);
+  });
+});
+
+describe("a missed payment plan is not a broken promise", () => {
+  // The sweep files `plan_missed` in the broken_promise SECTION — an
+  // arrangement going quiet ranks with a broken word — but it is a different
+  // event. Nobody promised a payment on a date; a standing arrangement did not
+  // happen this month, and calling it a broken promise invites the wrong call.
+  const planRow = (over = {}) =>
+    row({
+      collection_case_id: "case-1",
+      reason: REASON_PLAN_MISSED,
+      section: "broken_promise",
+      reason_detail: "Payment plan - $25.00 expected by Sep 25, $0.00 received",
+      ...over,
+    });
+
+  it("labels the reason as a missed payment plan", () => {
+    expect(REASON_LABELS[REASON_PLAN_MISSED]).toBe("Missed payment plan");
+    expect(REASON_LABELS[REASON_PLAN_MISSED]).not.toMatch(/broken/i);
+  });
+
+  it("flags the item so the row can say so without reading the section", () => {
+    const item = buildWorklistItem(planRow(), CTX);
+    expect(item.isPlanMissed).toBe(true);
+    expect(item.reasonLabel).toBe("Missed payment plan");
+    // The section is still the sweep's — the flag changes the words, not the rank.
+    expect(item.section).toBe("broken_promise");
+  });
+
+  it("is false on an actual broken promise in the same section", () => {
+    const item = buildWorklistItem(
+      planRow({ reason: "broken_promise", reason_detail: "Promised $2,400.00 by Aug 14 - not received" }),
+      CTX
+    );
+    expect(item.isPlanMissed).toBe(false);
+    expect(item.reasonLabel).toBe("Broken promise");
+  });
+
+  it("still resolves the case's unrelated broken promise, for the row to ignore", () => {
+    // case-1 has a broken PTP on file. The item carries it, as it always has;
+    // suppressing it is the ROW's job, so this stays a fact rather than a lie.
+    const item = buildWorklistItem(planRow(), CTX);
+    expect(item.brokenPTP).toBe(true);
   });
 });

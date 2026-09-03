@@ -16,6 +16,7 @@ import SendReminderDialog from "./SendReminderDialog";
 import SendGroupReminderDialog from "./SendGroupReminderDialog";
 import LogContactDialog from "./LogContactDialog";
 import AddPTPDialog from "./AddPTPDialog";
+import RecordArrangementDialog from "./RecordArrangementDialog";
 import { SECTION_ORDER, SECTION_META, sumAmount, CARRY_STALE_DAYS } from "@/lib/collectionsWorklist";
 import { sortGroups, DEFAULT_GROUP_SORT } from "@/lib/collectionsGroups";
 import {
@@ -167,6 +168,7 @@ export default function TodayWorklist({
   const [logContactOpen, setLogContactOpen] = useState(false);
   const [reminderOpen, setReminderOpen] = useState(false);
   const [ptpOpen, setPtpOpen] = useState(false);
+  const [arrangementOpen, setArrangementOpen] = useState(false);
   const [groupEmailOpen, setGroupEmailOpen] = useState(false);
   const [activeGroup, setActiveGroup] = useState(null);
 
@@ -374,6 +376,10 @@ export default function TodayWorklist({
     if (action === "log_call") setLogContactOpen(true);
     else if (action === "send_reminder") setReminderOpen(true);
     else if (action === "ptp") setPtpOpen(true);
+    // Recording an arrangement is NOT a contact, so it does not close the row
+    // out — the sweep will stop raising the case from tomorrow, and nothing here
+    // writes a collection_effort to credit somebody for an agreement.
+    else if (action === "arrangement") setArrangementOpen(true);
     else if (action === "follow_up") {
       // Deliberately the SAME dialog the action bar opens. A one-case defer has
       // to carry a date, who told us, and what they said, exactly like a batch.
@@ -792,6 +798,12 @@ export default function TodayWorklist({
             open={ptpOpen}
             onOpenChange={setPtpOpen}
             collectionCase={activeItem.collectionCase}
+          />
+          <RecordArrangementDialog
+            open={arrangementOpen}
+            onOpenChange={setArrangementOpen}
+            collectionCase={activeItem.collectionCase}
+            residentName={activeItem.residentName}
           />
         </>
       )}

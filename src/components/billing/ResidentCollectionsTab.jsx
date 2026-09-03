@@ -22,6 +22,9 @@ import { useToast } from "@/components/ui/use-toast";
 import { displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { resolveLoggedEffort } from "@/lib/collectionEffort";
 import { ptpStatusBadgeClass, ptpStatusLabel, isPromise } from "@/lib/ptpStatus";
+import ArrangementCard from "@/components/collections/ArrangementCard";
+import RecordArrangementDialog from "@/components/collections/RecordArrangementDialog";
+import { useResidentArrangement, useArrangementMutations } from "@/hooks/usePaymentArrangements";
 
 const METHOD_LABELS = { phone: "Phone", text: "Text", email: "Email", in_person: "In Person", mail: "Mail", other: "Other" };
 const OUTCOME_LABELS = {
@@ -305,6 +308,7 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
   const [ptpDialogOpen, setPtpDialogOpen] = useState(false);
   const [editingPTP, setEditingPTP] = useState(null); // null = create, ptp obj = edit
   const [editFollowUpOpen, setEditFollowUpOpen] = useState(false);
+  const [arrangementOpen, setArrangementOpen] = useState(false);
   const [selectedCase, setSelectedCase] = useState(null);
 
   // Auto-open dialogs when triggered from InvoiceList
@@ -424,6 +428,16 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
   const activeCase = filteredCases.find(c => c.status !== "closed");
   const nextFollowUp = activeCase?.next_follow_up_date;
 
+  // The resident's payment arrangement, found through their open cases. The
+  // period verdict is payment_plan_period_status() — the same function the
+  // collections sweep runs — so this card and the daily queue cannot disagree.
+  const {
+    plan: arrangement,
+    status: arrangementStatus,
+    isLoading: arrangementLoading,
+  } = useResidentArrangement(residentId);
+  const { cancel: cancelArrangement } = useArrangementMutations();
+
   const updatePTPStatus = useMutation({
     mutationFn: ({ id, status }) => base44.entities.PromiseToPay.update(id, { status }),
     onSuccess: () => {
@@ -481,6 +495,33 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
           </div>
         )}
       </div>
+
+      {/* Payment arrangement. Above the invoices deliberately: it is the thing
+          that explains why this account behaves the way it does, and it used to
+          live nowhere but the accountant's memory. */}
+      <ArrangementCard
+        plan={arrangement}
+        status={arrangementStatus}
+        isLoading={arrangementLoading}
+        onRecord={activeCase ? () => setArrangementOpen(true) : undefined}
+        onCancel={() => {
+          if (window.confirm("Cancel this arrangement? The account returns to the normal collections ladder.")) {
+            cancelArrangement.mutate(
+              { planId: arrangement.id },
+              {
+                onSuccess: () => toast({ title: "Arrangement cancelled" }),
+                onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+              }
+            );
+          }
+        }}
+      />
+      {!arrangement && !activeCase && (
+        <p className="text-xs text-muted-foreground -mt-2">
+          An arrangement is recorded against a collection case, and this resident has no open one.
+          Log a collections activity above to open one first.
+        </p>
+      )}
 
       <div className="grid lg:grid-cols-2 gap-4">
         {/* Open Invoices */}
@@ -633,6 +674,14 @@ export default function ResidentCollectionsTab({ residentId, resident, payerFilt
         <EditFollowUpDialog
           activeCase={activeCase}
           onClose={() => setEditFollowUpOpen(false)}
+        />
+      )}
+      {activeCase && (
+        <RecordArrangementDialog
+          open={arrangementOpen}
+          onOpenChange={setArrangementOpen}
+          collectionCase={activeCase}
+          residentName={resident ? `${resident.first_name || ""} ${resident.last_name || ""}`.trim() : ""}
         />
       )}
     </div>

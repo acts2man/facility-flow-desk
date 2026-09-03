@@ -20,6 +20,9 @@ import LogContactDialog from "./LogContactDialog";
 import LogEscalationDialog from "./LogEscalationDialog";
 import AddPTPDialog from "./AddPTPDialog";
 import EditFollowUpDialog from "./EditFollowUpDialog";
+import RecordArrangementDialog from "./RecordArrangementDialog";
+import ArrangementCard from "./ArrangementCard";
+import { useCaseArrangement, useArrangementMutations } from "@/hooks/usePaymentArrangements";
 
 const STATUS_LABELS = {
   active: "Active",
@@ -53,11 +56,22 @@ export default function CollectionCaseDetail({ collectionCase, resident }) {
   const [escalateOpen, setEscalateOpen] = useState(false);
   const [ptpOpen, setPtpOpen] = useState(false);
   const [editFollowUpOpen, setEditFollowUpOpen] = useState(false);
+  const [arrangementOpen, setArrangementOpen] = useState(false);
   const [activeTab, setActiveTab] = useState("invoices");
 
   const residentName = resident
     ? `${resident.first_name || ""} ${resident.last_name || ""}`.trim() || "Unknown resident"
     : "Unknown resident";
+
+  // The arrangement on this case, if any. `payment_plan_period_status()` — the
+  // same function the worklist sweep runs — decides whether this period is met,
+  // so the card here and the queue can never disagree about the same person.
+  const {
+    plan: arrangement,
+    status: arrangementStatus,
+    isLoading: arrangementLoading,
+  } = useCaseArrangement(collectionCase.id);
+  const { cancel: cancelArrangement } = useArrangementMutations();
 
   // Per-case data loads
   const { data: ptps = [] } = useQuery({
@@ -193,6 +207,27 @@ export default function CollectionCaseDetail({ collectionCase, resident }) {
             </Button>
           )}
         </div>
+
+        {/* What was agreed. Sits with the case's own facts rather than behind a
+            tab: an arrangement is the reason this case behaves differently from
+            every other one on the list, and it was invisible before. */}
+        <ArrangementCard
+          plan={arrangement}
+          status={arrangementStatus}
+          isLoading={arrangementLoading}
+          onRecord={() => setArrangementOpen(true)}
+          onCancel={() => {
+            if (window.confirm("Cancel this arrangement? The case returns to the normal collections ladder.")) {
+              cancelArrangement.mutate(
+                { planId: arrangement.id },
+                {
+                  onSuccess: () => toast({ title: "Arrangement cancelled" }),
+                  onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+                }
+              );
+            }
+          }}
+        />
       </div>
 
       {/* ── Tabs ───────────────────────────────────────────────────────────── */}
@@ -277,6 +312,12 @@ export default function CollectionCaseDetail({ collectionCase, resident }) {
       <LogEscalationDialog open={escalateOpen} onOpenChange={setEscalateOpen} collectionCase={collectionCase} residentName={residentName} />
       <AddPTPDialog open={ptpOpen} onOpenChange={setPtpOpen} collectionCase={collectionCase} />
       <EditFollowUpDialog open={editFollowUpOpen} onOpenChange={setEditFollowUpOpen} collectionCase={collectionCase} />
+      <RecordArrangementDialog
+        open={arrangementOpen}
+        onOpenChange={setArrangementOpen}
+        collectionCase={collectionCase}
+        residentName={residentName}
+      />
     </div>
   );
 }

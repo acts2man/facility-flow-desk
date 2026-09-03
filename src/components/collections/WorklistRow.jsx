@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ChevronDown, ChevronRight, Check, Undo2, HandCoins, History } from "lucide-react";
+import { REASON_PLAN_MISSED } from "@/lib/collectionsWorklist";
 import { agingBucketBadgeClass, agingBucketLabel } from "@/lib/collectionsAging";
 import WorklistRowDetail from "./WorklistRowDetail";
 
@@ -37,6 +38,15 @@ import WorklistRowDetail from "./WorklistRowDetail";
  * type. At CARRY_STALE_DAYS hops it stops being muted: three mornings asked and
  * not answered is something being skipped, and the row says so in amber.
  *
+ * A MISSED ARRANGEMENT IS NOT A BROKEN PROMISE
+ * The sweep files `plan_missed` in the broken_promise SECTION — an arrangement
+ * going quiet ranks with a broken word — but it is a different event, and the
+ * row says so: "Missed payment plan", never "broken promise". Nobody committed
+ * to a payment on a date here; a standing arrangement did not happen this
+ * month, which is a conversation rather than another dunning letter. The
+ * promise line is suppressed on those rows for the same reason: an unrelated
+ * broken PTP on the same case is not what this row is about.
+ *
  * THE SECTION SETS THE ROW'S WEIGHT
  * A `broken_promise` row carries a red edge and prints the promise itself —
  * what was committed, by when, how long ago that was, and what (if anything)
@@ -65,6 +75,9 @@ const PRIORITY_BADGE = {
  * in grace) and `due_soon` the softest (not due yet).
  */
 function reasonBadgeClass(item) {
+  // A missed arrangement is serious but it is not a broken word — amber, not
+  // the strongest red on the page.
+  if (item.reason === REASON_PLAN_MISSED) return "bg-amber-100 text-amber-900 border-amber-300 font-semibold";
   if (item.section === "broken_promise") return "bg-red-100 text-red-900 border-red-300 font-semibold";
   if (item.section === "overdue") return "bg-red-50 text-red-700 border-red-200";
   if (item.section === "due_now") return "bg-amber-100 text-amber-900 border-amber-300";
@@ -74,6 +87,7 @@ function reasonBadgeClass(item) {
 
 /** The row's left edge — the section's weight, carried down onto the row. */
 function rowAccentClass(item) {
+  if (item.reason === REASON_PLAN_MISSED) return "border-l-4 border-l-amber-500 bg-amber-50/40";
   if (item.section === "broken_promise") return "border-l-4 border-l-red-500 bg-red-50/40";
   if (item.section === "due_now") return "border-l-4 border-l-amber-400";
   return "";
@@ -91,6 +105,9 @@ const money2 = (n) =>
  * itself through `reason_detail`, which is always printed.
  */
 function BrokenPromiseLine({ item }) {
+  // Never on a missed-arrangement row: that row is about an arrangement, and a
+  // separate broken PTP on the same case would read as the reason it is here.
+  if (item.reason === REASON_PLAN_MISSED) return null;
   if (item.section !== "broken_promise" || !item.brokenPromise) return null;
   const late = item.promiseDaysLate;
   return (
@@ -220,6 +237,14 @@ export default function WorklistRow({
           <div className="flex items-center gap-1.5 flex-wrap mt-1">
             {/* Why this row is here today — the sweep's own words, without the
                 carry trail. The trail is rendered next, as provenance. */}
+            {/* A missed arrangement names itself before its detail. The
+                section heading says "Broken promise"; this row must not. */}
+            {item.reason === REASON_PLAN_MISSED && (
+              <Badge className="text-[10px] border-0 bg-amber-500 text-white gap-1">
+                <HandCoins className="w-3 h-3" aria-hidden="true" />
+                Missed payment plan
+              </Badge>
+            )}
             {(item.reasonDetailBase || item.reasonDetail) && (
               <Badge variant="outline" className={`text-[10px] ${reasonBadgeClass(item)}`}>
                 {item.reasonDetailBase || item.reasonDetail}
@@ -256,7 +281,7 @@ export default function WorklistRow({
             {/* A broken promise on a row that is NOT in the broken-promise
                 section — an overdue case that also has one on file. On a
                 broken_promise row the line above already says it, in figures. */}
-            {item.brokenPTP && item.section !== "broken_promise" && (
+            {item.brokenPTP && item.section !== "broken_promise" && item.reason !== REASON_PLAN_MISSED && (
               <Badge className="text-[10px] border-0 bg-red-100 text-red-700">Broken PTP</Badge>
             )}
             {!item.caseId && (
