@@ -22,6 +22,7 @@
 
 import { TASK_ALERT_TYPES } from "./taskAlerts";
 import { sendTaskAlertEmail } from "./taskAlertEmails";
+import { CLEAR_SNOOZE } from "./taskSnooze";
 
 // How long after posting an author may still edit their own comment.
 export const COMMENT_EDIT_WINDOW_MS = 15 * 60 * 1000;
@@ -100,11 +101,18 @@ export async function editTaskComment(base44, { comment, body, userId }) {
 /**
  * Stamp task.last_activity_at = now(). Called on comment, submit, approve, and
  * send-back. Best-effort: a failure here must not fail the surrounding action.
+ *
+ * Activity also CANCELS any outstanding snooze (CLEAR_SNOOZE). Someone talking
+ * on the thread is someone working the task now — leaving it hidden behind a
+ * stale snoozed_until would bury live work. See src/lib/taskSnooze.js.
  */
 export async function stampActivity(base44, taskId) {
   if (!taskId) return;
   try {
-    await base44.entities.Task.update(taskId, { last_activity_at: new Date().toISOString() });
+    await base44.entities.Task.update(taskId, {
+      last_activity_at: new Date().toISOString(),
+      ...CLEAR_SNOOZE,
+    });
   } catch (e) {
     console.warn("[taskComments] stampActivity failed (non-blocking)", e);
   }

@@ -10,6 +10,7 @@ import { computeActivationScore } from "@/lib/computeActivationScore";
 import { persistResidentDocsIdempotent } from "@/lib/residentDocs";
 import ErrorBoundary from "@/components/ui/ErrorBoundary";
 import { allDatesPassValidation, validateYearInRange, currentYearPT } from "@/lib/dateValidation";
+import { authorizationPolicy, validateAuthorizationDates } from "@/lib/authorizationPolicy";
 import {
   isMCRecup as aliasIsMCRecup,
   isMCLongTerm as aliasIsMCLongTerm,
@@ -99,6 +100,9 @@ function ActivationWizardBody() {
   const [fallbackResidentId, setFallbackResidentId] = useState(null);
   const [showDepositDialog, setShowDepositDialog] = useState(false);
   const [showStep5Errors, setShowStep5Errors] = useState(false);
+  // Step 2 authorization-window errors — surfaced only once the operator has
+  // tried to advance, matching the showStep5Errors pattern.
+  const [showStep2Errors, setShowStep2Errors] = useState(false);
 
   // Fetch resident
   const { data: resident } = useQuery({
@@ -425,7 +429,13 @@ function ActivationWizardBody() {
         hold_services: (isMCLongTerm || isMCRecup || selectedAlias?.hold_services) ? true : false,
         authorization_required: selectedAlias?.authorization_required || isMCLongTerm || isMCRecup || false,
         authorization_start_date: draft?.authorization_start_date || draft?.auth_start_date || null,
-        authorization_exp_date: draft?.authorization_exp_date || draft?.auth_end_date || null,
+        // An SBA has no expiration date, so an SBA-authorized payer never
+        // carries one — the wizard no longer derives a 12-month expiry for
+        // MasterCare Long-Term (see AuthorizationFields in ActivationSteps).
+        authorization_exp_date: authorizationPolicy(selectedAlias).showEnd
+          ? (draft?.authorization_exp_date || draft?.auth_end_date || null)
+          : null,
+        loa_reference_number: draft?.loa_reference_number || draft?.auth_number || null,
         status: "active",
         billing_active: true,
         is_primary: true,
@@ -1038,7 +1048,7 @@ function ActivationWizardBody() {
               <Step1PlacementDetails resident={resident} assignment={assignment} room={room} facility={facility} bed={bed} inPersonAssessment={inPersonAssessment} onNeedConvert={() => setConvertDialogOpen(true)} />
             )}
             {currentStep === 2 && (
-              <Step2BillingSetup residentId={residentId} moveInDate={moveInDate} inPersonAssessment={inPersonAssessment} draft={draft} onDraftChange={handleDraftChange} payerAliases={payerAliases} resident={resident} />
+              <Step2BillingSetup residentId={residentId} moveInDate={moveInDate} inPersonAssessment={inPersonAssessment} draft={draft} onDraftChange={handleDraftChange} payerAliases={payerAliases} resident={resident} showErrors={showStep2Errors} />
             )}
             {currentStep === 3 && (
               <Step3BillingContact draft={draft} onDraftChange={handleDraftChange} inPersonAssessment={inPersonAssessment} selectedAlias={selectedAlias} />
@@ -1081,6 +1091,26 @@ function ActivationWizardBody() {
                       toast({ title: "Medi-Cal/CIN Number Required", description: "MasterCare Recuperative and Long-Term require a Medi-Cal/CIN number.", variant: "destructive" });
                       return;
                     }
+                    // Authorization window. Payers that authorize a fixed period
+                    // (ILS / ASC / CalAIM / Alta / Kaiser / Sutter / MC
+                    // Recuperative) stop paying the day it lapses, so the dates
+                    // are captured here rather than discovered on a rejected
+                    // invoice. The same validator gates the billing-profile
+                    // editor — see src/lib/authorizationPolicy.js.
+                    const authErrors = validateAuthorizationDates(
+                      draft || {},
+                      authorizationPolicy(selectedAlias),
+                    );
+                    if (Object.keys(authErrors).length > 0) {
+                      setShowStep2Errors(true);
+                      toast({
+                        title: "Authorization dates required",
+                        description: Object.values(authErrors).join(" "),
+                        variant: "destructive",
+                      });
+                      return;
+                    }
+                    setShowStep2Errors(false);
                   }
                   // Step documents validation
                   if ((isMCRecup && currentStep === 5) || (!isMCRecup && currentStep === 4)) {

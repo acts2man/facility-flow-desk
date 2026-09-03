@@ -9,6 +9,8 @@ import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { STATUS_BADGE, statusLabelFor } from "@/lib/taskDisplay";
 import { todayLA } from "@/lib/dateLA";
+import { filterSnoozed, snoozedCount } from "@/lib/taskSnooze";
+import { SnoozedBadge } from "@/components/tasks/SnoozeMenu";
 
 const userDisplayName = (u) =>
   u?.display_name || [u?.first_name, u?.last_name].filter(Boolean).join(" ") || u?.email || "Unassigned";
@@ -29,7 +31,10 @@ const isOverdue = (t) =>
  * already filled in.
  */
 export default function ResidentTasksTab({ residentId }) {
-  const { data: tasks = [], isLoading } = useQuery({
+  // Same rule as /tasks: a snoozed task is hidden until its date passes, or
+  // until the viewer asks to see them. See src/lib/taskSnooze.js.
+  const [showSnoozed, setShowSnoozed] = React.useState(false);
+  const { data: allTasks = [], isLoading } = useQuery({
     queryKey: ["resident-tasks", residentId],
     queryFn: async () => {
       const rows = await base44.entities.Task.filter(
@@ -59,6 +64,12 @@ export default function ResidentTasksTab({ residentId }) {
     [activeUsers],
   );
 
+  const tasks = useMemo(
+    () => filterSnoozed(allTasks, { showSnoozed }),
+    [allTasks, showSnoozed],
+  );
+  const hiddenSnoozed = showSnoozed ? 0 : snoozedCount(allTasks);
+
   const newTaskHref = `/tasks?new=1&resident=${residentId}`;
 
   if (isLoading) {
@@ -71,12 +82,22 @@ export default function ResidentTasksTab({ residentId }) {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
         <p className="text-sm text-muted-foreground">
           {tasks.length === 0
             ? "No tasks are linked to this resident yet."
             : `${tasks.length} task${tasks.length === 1 ? "" : "s"} linked to this resident.`}
         </p>
+        <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+          <input
+            type="checkbox"
+            className="w-3.5 h-3.5"
+            checked={showSnoozed}
+            onChange={(e) => setShowSnoozed(e.target.checked)}
+          />
+          Show snoozed
+          {hiddenSnoozed > 0 && <span>({hiddenSnoozed} hidden)</span>}
+        </label>
         <Button asChild size="sm" className="gap-1.5 flex-shrink-0">
           <Link to={newTaskHref}>
             <Plus className="w-4 h-4" /> New task for this resident
@@ -89,7 +110,9 @@ export default function ResidentTasksTab({ residentId }) {
           <CardContent className="p-8 text-center">
             <ListChecks className="w-9 h-9 text-muted-foreground/50 mx-auto mb-2" />
             <p className="text-sm text-muted-foreground">
-              Tasks raised for this resident will appear here.
+              {hiddenSnoozed > 0
+                ? `${hiddenSnoozed} snoozed task${hiddenSnoozed === 1 ? " is" : "s are"} hidden — switch "Show snoozed" on to see ${hiddenSnoozed === 1 ? "it" : "them"}.`
+                : "Tasks raised for this resident will appear here."}
             </p>
           </CardContent>
         </Card>
@@ -120,6 +143,7 @@ export default function ResidentTasksTab({ residentId }) {
                           {t.acceptance_criteria}
                         </div>
                       )}
+                      <SnoozedBadge task={t} />
                     </TableCell>
                     <TableCell className="text-sm">
                       {t.assigned_to ? userDisplayName(userMap[t.assigned_to]) : "—"}

@@ -39,6 +39,12 @@ export default function ResidentBillingTab({ resident, focusSubTab, onFocusSubTa
   // chooses which existing sub-tab is initially visible.
   const [searchParams] = useSearchParams();
   const subParam = searchParams.get("sub");
+  // ?focus=<checklist key> opens one editor inside the Billing Profiles
+  // sub-tab. It is the same mechanism the billing checklist uses; the query
+  // param exists so a link from elsewhere in the app can land on the field it
+  // is asking about — an auth_renewal task's "Enter new authorization dates"
+  // button is the first caller (?focus=authorization).
+  const focusParam = searchParams.get("focus");
   const [activeTab, setActiveTab] = useState(() => searchParams.get("sub") || "profiles");
   // Billing-checklist item click → jump to the Billing Profiles sub-tab and tell
   // BillingProfileSection which editor to open/scroll to.
@@ -67,6 +73,14 @@ export default function ResidentBillingTab({ resident, focusSubTab, onFocusSubTa
   useEffect(() => {
     if (subParam) setActiveTab(subParam);
   }, [subParam]);
+  // Consume ?focus once per value. BillingProfileSection clears focusTarget
+  // through onFocusHandled after acting on it, so this must not re-fire on
+  // every render — hence the effect keys on focusParam alone.
+  useEffect(() => {
+    if (!focusParam) return;
+    setActiveTab("profiles");
+    setFocusTarget(focusParam);
+  }, [focusParam]);
   const [ictOpen, setIctOpen] = useState(false);
   const [pendingLogInvoice, setPendingLogInvoice] = useState(null);
   const [pendingPTPInvoice, setPendingPTPInvoice] = useState(null);

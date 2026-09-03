@@ -68,6 +68,19 @@ import {
 } from "@/lib/taskComments";
 import { todayLA } from "@/lib/dateLA";
 import {
+  CLEAR_SNOOZE,
+  filterSnoozed,
+  isSnoozed,
+  snoozedCount,
+  formatSnoozeDate,
+} from "@/lib/taskSnooze";
+import SnoozeMenu, { SnoozedBadge } from "@/components/tasks/SnoozeMenu";
+import AuthRenewalPanel from "@/components/tasks/AuthRenewalPanel";
+import {
+  billingAuthorizationHref,
+  isAuthRenewalTask,
+} from "@/lib/authRenewalTasks";
+import {
   activeCoverageFor,
   coveredUserIds,
   coveringDetail,
@@ -219,6 +232,10 @@ export default function Tasks() {
   // Which task's detail/timeline dialog is open. A ?task=<id> deep link (from a
   // task alert email) opens it straight away.
   const [detailTaskId, setDetailTaskId] = useState(focusTaskId || null);
+  // Snoozed tasks are hidden from every list on this page until this is on.
+  // One switch for the whole page, so a task cannot be visible on one tab and
+  // invisible on the next.
+  const [showSnoozed, setShowSnoozed] = useState(false);
 
   // ── Data ────────────────────────────────────────────────────────────────
   const { data: tasks = [], isLoading: tasksLoading } = useQuery({
@@ -573,6 +590,7 @@ export default function Tasks() {
           submitted_at: nowIso,
           last_activity_at: nowIso,
           ...firstSubmit,
+          ...CLEAR_SNOOZE,
         });
         await writeTaskEvent(base44, {
           taskId: task.id, event: "submitted",
@@ -607,6 +625,7 @@ export default function Tasks() {
           closed_at: nowIso,
           last_activity_at: nowIso,
           ...firstSubmit,
+          ...CLEAR_SNOOZE,
         });
         await writeTaskEvent(base44, {
           taskId: task.id, event: "submitted",
@@ -636,6 +655,7 @@ export default function Tasks() {
         reviewed_at: nowIso,
         closed_at: nowIso,
         last_activity_at: nowIso,
+        ...CLEAR_SNOOZE,
       });
       await writeTaskEvent(base44, {
         taskId: task.id, event: "approved",
@@ -662,6 +682,7 @@ export default function Tasks() {
         reviewed_at: nowIso,
         last_activity_at: nowIso,
         rework_count: (task.rework_count || 0) + 1,
+        ...CLEAR_SNOOZE,
       });
       await writeTaskEvent(base44, {
         taskId: task.id, event: "sent_back",
@@ -715,6 +736,7 @@ export default function Tasks() {
         status: "pending",
         last_activity_at: nowIso,
         reviewed_at: nowIso,
+        ...CLEAR_SNOOZE,
         // Deliberately absent: rework_count (never incremented by a question)
         // and review_note (a question is not a rejection note).
       });
@@ -805,6 +827,7 @@ export default function Tasks() {
         closed_at: null,
         reviewed_at: null,
         last_activity_at: nowIso,
+        ...CLEAR_SNOOZE,
         // Reopening an APPROVAL REQUEST revokes the decision, so the grant must
         // go with it: leaving approved_by set would leave a live, undecided
         // request still naming an approver — a record of an approval that no
@@ -864,6 +887,7 @@ export default function Tasks() {
         escalated_at: nowIso,
         escalated_to: target,
         last_activity_at: nowIso,
+        ...CLEAR_SNOOZE,
       });
       await writeTaskEvent(base44, {
         taskId: task.id, event: "escalated", actorId: user?.id, detail: "manual",
@@ -912,6 +936,7 @@ export default function Tasks() {
           closed_at: nowIso,
           reviewed_at: nowIso,
           last_activity_at: nowIso,
+          ...CLEAR_SNOOZE,
         },
       });
       if (!claimed) return { claimed: false };
@@ -962,6 +987,7 @@ export default function Tasks() {
           review_note: reason,
           reviewed_at: nowIso,
           last_activity_at: nowIso,
+          ...CLEAR_SNOOZE,
         },
       });
       if (!claimed) return { claimed: false };
@@ -1007,7 +1033,7 @@ export default function Tasks() {
           uploaded_by: user?.email,
         },
       ];
-      await base44.entities.Task.update(task.id, { attachments: next });
+      await base44.entities.Task.update(task.id, { attachments: next, ...CLEAR_SNOOZE });
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["tasks"] });
@@ -1180,7 +1206,7 @@ export default function Tasks() {
 
       if (parts.length === 0) return { changed: false, assigneeChanged: false };
 
-      await base44.entities.Task.update(task.id, { ...patch, last_activity_at: nowIso });
+      await base44.entities.Task.update(task.id, { ...patch, last_activity_at: nowIso, ...CLEAR_SNOOZE });
       await writeTaskEvent(base44, {
         taskId: task.id,
         event: "edited",
@@ -1224,6 +1250,39 @@ export default function Tasks() {
     onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
 
+  // ── Snooze ────────────────────────────────────────────────────────────────
+  // "Not now" — NOT "done". It writes ONE column, snoozed_until, and touches
+  // nothing else: not the status, not the due date, not the assignee, not
+  // last_activity_at (a snooze is the absence of activity, and stamping it
+  // would hide the task from the silence marker too).
+  //
+  // The task stays open and stays owed; it is only hidden from the lists until
+  // the date passes, and "Show snoozed" reveals it at any time. Every other
+  // mutation on this page spreads CLEAR_SNOOZE, so the first real action on a
+  // task cancels its snooze — see src/lib/taskSnooze.js.
+  const snoozeMutation = useMutation({
+    mutationFn: async ({ task, until }) => {
+      await base44.entities.Task.update(task.id, { snoozed_until: until || null });
+      await writeTaskEvent(base44, {
+        taskId: task.id,
+        event: until ? "snoozed" : "unsnoozed",
+        actorId: user?.id,
+        detail: until ? `hidden until ${until}` : "snooze cleared",
+      });
+    },
+    onSuccess: (_d, { task, until }) => {
+      invalidateAll();
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
+      toast({
+        title: until ? `Snoozed until ${formatSnoozeDate(until)}` : "Snooze cleared",
+        description: until
+          ? "It is still open and still due — just out of your queue until then."
+          : undefined,
+      });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
   // Cancel = the soft, preferred close. History is kept; no email goes out.
   const cancelMutation = useMutation({
     mutationFn: async ({ task, reason }) => {
@@ -1232,6 +1291,7 @@ export default function Tasks() {
         status: "cancelled",
         closed_at: nowIso,
         last_activity_at: nowIso,
+        ...CLEAR_SNOOZE,
       });
       await writeTaskEvent(base44, {
         taskId: task.id, event: "cancelled",
@@ -1272,7 +1332,7 @@ export default function Tasks() {
   // My Queue and Review Inbox both widen by exactly one clause: a task whose
   // assignee (resp. reviewer) is someone I am actively covering for. The task
   // itself is untouched — it still belongs to them.
-  const myQueue = useMemo(
+  const myQueueAll = useMemo(
     () =>
       tasks.filter(
         (t) =>
@@ -1281,7 +1341,7 @@ export default function Tasks() {
       ),
     [tasks, user?.id, coveredIds],
   );
-  const reviewInbox = useMemo(
+  const reviewInboxAll = useMemo(
     () =>
       tasks.filter(
         (t) =>
@@ -1289,6 +1349,21 @@ export default function Tasks() {
           t.status === "submitted",
       ),
     [tasks, user?.id, coveredIds],
+  );
+  // A snoozed task is hidden — from the lists, from the counts, and from the
+  // tab badges — until its date passes or "Show snoozed" is switched on. It is
+  // never dropped from the underlying data, so nothing can be lost behind one.
+  const myQueue = useMemo(
+    () => filterSnoozed(myQueueAll, { showSnoozed }),
+    [myQueueAll, showSnoozed],
+  );
+  const reviewInbox = useMemo(
+    () => filterSnoozed(reviewInboxAll, { showSnoozed }),
+    [reviewInboxAll, showSnoozed],
+  );
+  const hiddenSnoozedCount = useMemo(
+    () => (showSnoozed ? 0 : snoozedCount(myQueueAll) + snoozedCount(reviewInboxAll)),
+    [myQueueAll, reviewInboxAll, showSnoozed],
   );
 
   // Is this user in the GENERAL tier — the people who work the whole pending
@@ -1357,13 +1432,16 @@ export default function Tasks() {
   // reviews or assigned. View only.
   const overseenOverdue = useMemo(
     () =>
-      tasks.filter(
-        (t) =>
-          (t.reviewer_id === user?.id || t.assigned_by === user?.id) &&
-          t.assigned_to !== user?.id &&
-          isOverdue(t),
+      filterSnoozed(
+        tasks.filter(
+          (t) =>
+            (t.reviewer_id === user?.id || t.assigned_by === user?.id) &&
+            t.assigned_to !== user?.id &&
+            isOverdue(t),
+        ),
+        { showSnoozed },
       ),
-    [tasks, user?.id],
+    [tasks, user?.id, showSnoozed],
   );
 
   if (tasksLoading) {
@@ -1419,6 +1497,24 @@ export default function Tasks() {
         </button>
       )}
 
+      {/* One switch for the whole page. Off (the default), a snoozed task is
+          hidden from every list, count and badge here; on, it comes back with a
+          "Snoozed until …" mark so it is obvious why it is in the list. */}
+      <div className="flex items-center justify-end gap-2 mt-2">
+        <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+          <input
+            type="checkbox"
+            className="w-3.5 h-3.5"
+            checked={showSnoozed}
+            onChange={(e) => setShowSnoozed(e.target.checked)}
+          />
+          Show snoozed
+          {hiddenSnoozedCount > 0 && (
+            <span className="text-muted-foreground">({hiddenSnoozedCount} hidden)</span>
+          )}
+        </label>
+      </div>
+
       <Tabs value={tab} onValueChange={setTab} className="mt-2">
         <TabsList>
           <TabsTrigger value="queue" className="gap-1.5">
@@ -1471,8 +1567,9 @@ export default function Tasks() {
                   daysSinceActivity={daysSinceActivityByTask[t.id]}
                   onSubmit={() => submitMutation.mutate(t)}
                   onAttach={(file) => attachMutation.mutate({ task: t, file })}
+                  onSnooze={(until) => snoozeMutation.mutate({ task: t, until })}
                   onOpen={() => setDetailTaskId(t.id)}
-                  busy={submitMutation.isPending || attachMutation.isPending}
+                  busy={submitMutation.isPending || attachMutation.isPending || snoozeMutation.isPending}
                 />
               ))}
             </div>
@@ -1536,6 +1633,8 @@ export default function Tasks() {
             focusTaskId={focusTaskId}
             daysSinceActivityByTask={daysSinceActivityByTask}
             onOpen={(id) => setDetailTaskId(id)}
+            showSnoozed={showSnoozed}
+            onShowSnoozedChange={setShowSnoozed}
           />
         </TabsContent>
 
@@ -1610,6 +1709,9 @@ export default function Tasks() {
         }
         onReopenTask={() => reopenMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
         onEscalate={() => escalateMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
+        onSnooze={(until) =>
+          snoozeMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), until })
+        }
         onAttachToTask={(file) =>
           attachMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), file })
         }
@@ -1630,6 +1732,7 @@ export default function Tasks() {
           requestChangeMutation.isPending ||
           reopenMutation.isPending ||
           escalateMutation.isPending ||
+          snoozeMutation.isPending ||
           attachMutation.isPending ||
           editMutation.isPending ||
           cancelMutation.isPending ||
@@ -1720,36 +1823,51 @@ function PriorityBadge({ priority }) {
 }
 
 // Route to view a single source record, or null when the app has no
-// id-addressable route for that entity type yet. Today there is no per-timecard
-// record route (/timecard-approval is a review queue, not a single-timecard
-// view), so this returns null and the chip renders as a plain label. Wire the
-// mapping here once such a route exists — the chip picks it up automatically.
-// (_type/_id are reserved for that future route mapping.)
-function sourceEntityRoute(_type, _id) {
+// id-addressable route for that entity type yet.
+//
+//  • billing_profile — a billing profile has no route of its own; it lives on
+//    the resident's billing tab. The link therefore needs the TASK (for
+//    resident_id), not just the source id, and it opens the authorization
+//    editor directly so an auth_renewal task is one click from the field it is
+//    asking someone to fill in.
+//  • timecard — there is still no per-timecard record route
+//    (/timecard-approval is a review queue, not a single-timecard view), so
+//    this returns null and the chip renders as a plain label.
+function sourceEntityRoute(type, _id, task) {
+  if (type === "billing_profile") return billingAuthorizationHref(task?.resident_id);
   return null;
 }
 
-// Display-only "From timecard" chip for source-linked tasks (Step 2 scope).
-// Only source_entity_type === 'timecard' renders a chip; any other or null type
-// shows nothing. This surfaces the linkage the migration adds — it does NOT
-// create source-linked tasks (that flow lives in the origin lane).
+// Display-only chip naming where a source-linked task came from. It surfaces
+// the linkage the migration adds — it does NOT create source-linked tasks (that
+// flow lives in the origin lane).
+const SOURCE_CHIP_LABEL = {
+  timecard: { label: "From timecard", linked: "Open the source timecard", plain: "Raised from a timecard" },
+  billing_profile: {
+    label: "From billing profile",
+    linked: "Open this resident's billing profile authorization",
+    plain: "Raised from a billing profile",
+  },
+};
+
 function SourceChip({ task }) {
-  if (task?.source_entity_type !== "timecard") return null;
-  const to = sourceEntityRoute(task.source_entity_type, task.source_entity_id);
+  const copy = SOURCE_CHIP_LABEL[task?.source_entity_type];
+  if (!copy) return null;
+  const to = sourceEntityRoute(task.source_entity_type, task.source_entity_id, task);
   const cls = "border-0 bg-violet-100 text-violet-700 gap-1 inline-flex items-center";
   const inner = (
     <>
-      <Link2 className="w-3 h-3" /> From timecard
+      <Link2 className="w-3 h-3" /> {copy.label}
     </>
   );
   if (to) {
     return (
-      <Link to={to} className="no-underline">
-        <Badge className={`${cls} hover:bg-violet-200`} title="Open the source timecard">{inner}</Badge>
+      <Link to={to} className="no-underline" onClick={(e) => e.stopPropagation()}>
+        <Badge className={`${cls} hover:bg-violet-200`} title={copy.linked}>{inner}</Badge>
       </Link>
     );
   }
-  return <Badge className={cls} title="Raised from a timecard">{inner}</Badge>;
+  return <Badge className={cls} title={copy.plain}>{inner}</Badge>;
 }
 
 // Humanise a detector's alert_type for the "Auto" chip tooltip:
@@ -1869,8 +1987,9 @@ function SilenceMarker({ status, daysSinceActivity }) {
   );
 }
 
-// Card footer: attach a file to the task + open the discussion thread.
-function CardFooterActions({ onAttach, onOpen, busy }) {
+// Card footer: attach a file, open the discussion thread, and put the task down
+// until a date (snooze). Snooze is offered only where a handler is passed.
+function CardFooterActions({ task, onAttach, onOpen, onSnooze, busy }) {
   return (
     <div className="flex flex-wrap items-center gap-3 mt-3">
       <label className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer text-muted-foreground hover:text-foreground">
@@ -1893,6 +2012,7 @@ function CardFooterActions({ onAttach, onOpen, busy }) {
       >
         <MessageSquare className="w-3.5 h-3.5" /> Open thread / post update
       </button>
+      {onSnooze && <SnoozeMenu task={task} onSnooze={onSnooze} busy={busy} variant="link" />}
     </div>
   );
 }
@@ -1911,7 +2031,7 @@ function CoveringBadge({ coveringFor }) {
   );
 }
 
-function QueueCard({ task, coveringFor, focused, daysSinceActivity, onSubmit, onAttach, onOpen, busy }) {
+function QueueCard({ task, coveringFor, focused, daysSinceActivity, onSubmit, onAttach, onSnooze, onOpen, busy }) {
   const overdue = isOverdue(task);
   // An approval request has no reviewer, and submitMutation treats "no reviewer"
   // as self-close — so an unguarded button here would set status='approved' with
@@ -1939,6 +2059,7 @@ function QueueCard({ task, coveringFor, focused, daysSinceActivity, onSubmit, on
               <AutoChip task={task} />
               <TaskLinkChips task={task} />
               <CoveringBadge coveringFor={coveringFor} />
+              <SnoozedBadge task={task} />
               {overdue && (
                 <Badge className="bg-red-100 text-red-700 border-0 gap-1">
                   <Clock className="w-3 h-3" /> Overdue
@@ -1982,7 +2103,13 @@ function QueueCard({ task, coveringFor, focused, daysSinceActivity, onSubmit, on
             </Button>
           )}
         </div>
-        <CardFooterActions onAttach={onAttach} onOpen={onOpen} busy={busy} />
+        <CardFooterActions
+          task={task}
+          onAttach={onAttach}
+          onOpen={onOpen}
+          onSnooze={onSnooze}
+          busy={busy}
+        />
       </CardContent>
     </Card>
   );
@@ -2016,6 +2143,7 @@ function ReviewCard({
               <AutoChip task={task} />
               <TaskLinkChips task={task} />
               <CoveringBadge coveringFor={coveringFor} />
+              <SnoozedBadge task={task} />
               {task.rework_count > 0 && (
                 <Badge className="bg-amber-100 text-amber-700 border-0">rework ×{task.rework_count}</Badge>
               )}
@@ -2346,7 +2474,7 @@ function ApprovalRequestCard({
   );
 }
 
-function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics = [], focusTaskId, daysSinceActivityByTask = {}, onOpen }) {
+function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics = [], focusTaskId, daysSinceActivityByTask = {}, onOpen, showSnoozed, onShowSnoozedChange }) {
   // Same rule as the chips: the Resident cell is a link only for a viewer whose
   // role can actually open /residents/:id.
   const { canOpenResident } = React.useContext(TaskLinkNames);
@@ -2367,8 +2495,13 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [tasks, residentNameFor]);
 
+  const hiddenSnoozed = showSnoozed ? 0 : snoozedCount(tasks);
+
   const rows = useMemo(() => {
-    let r = [...tasks];
+    // Snoozed tasks are hidden here exactly as they are on the queue tabs —
+    // one rule, one switch, so the same task cannot be visible on one tab and
+    // missing from another.
+    let r = filterSnoozed(tasks, { showSnoozed });
     if (assigneeFilter !== "all") r = r.filter((t) => t.assigned_to === assigneeFilter);
     if (statusFilter !== "all") r = r.filter((t) => t.status === statusFilter);
     if (residentFilter === "none") r = r.filter((t) => !t.resident_id);
@@ -2382,7 +2515,7 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
       return sortDir === "asc" ? cmp : -cmp;
     });
     return r;
-  }, [tasks, assigneeFilter, statusFilter, residentFilter, residentNameFor, sortBy, sortDir]);
+  }, [tasks, showSnoozed, assigneeFilter, statusFilter, residentFilter, residentNameFor, sortBy, sortDir]);
 
   const toggleSort = (col) => {
     if (sortBy === col) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
@@ -2439,6 +2572,16 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
             </SelectContent>
           </Select>
         </div>
+        <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+          <input
+            type="checkbox"
+            className="w-3.5 h-3.5"
+            checked={!!showSnoozed}
+            onChange={(e) => onShowSnoozedChange?.(e.target.checked)}
+          />
+          Show snoozed
+          {hiddenSnoozed > 0 && <span>({hiddenSnoozed} hidden)</span>}
+        </label>
       </div>
 
       <Card>
@@ -2472,9 +2615,10 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
                       {t.title}
                     </button>
                     <div className="text-xs text-muted-foreground line-clamp-1">{t.acceptance_criteria}</div>
-                    {isApprovalRequest(t) && (
+                    {(isApprovalRequest(t) || isSnoozed(t)) && (
                       <div className="flex items-center gap-1.5 flex-wrap mt-1">
                         <ApprovalBadge task={t} />
+                        <SnoozedBadge task={t} />
                       </div>
                     )}
                     <ApprovedByLine task={t} nameFor={nameFor} />
@@ -3310,6 +3454,10 @@ function eventLine(ev, nameOf) {
     case "reminded": return `Reminder sent${ev.detail ? ` (${ev.detail})` : ""}`;
     case "escalated": return `Escalated${ev.detail ? ` (${ev.detail})` : ""}`;
     case "cancelled": return `${who} cancelled this task`;
+    // A snooze is not a status change — the wording says "put down", never
+    // "closed", because the task is still open and still owed.
+    case "snoozed": return `${who} snoozed this task${detail ? ` — ${detail}` : ""}`;
+    case "unsnoozed": return `${who} brought this task back into the queue`;
     default: return `${who} · ${ev.event}`;
   }
 }
@@ -3318,7 +3466,7 @@ function TaskDetailDialog({
   task, open, onOpenChange, currentUser, functionalRole, nameFor, assignableUsers, userMap,
   roleFor, approverOptions, residents, facilities, facilityForResident,
   daysSinceActivity, coveredIds, onPostUpdate, onEditComment, onSubmit, onApprove, onSendBack,
-  onAskQuestion, onRequestChange, onReopenTask, onEscalate,
+  onAskQuestion, onRequestChange, onReopenTask, onEscalate, onSnooze,
   onAttachToTask, onEditTask, onCancelTask, onDeleteTask, busy,
 }) {
   const qc = useQueryClient();
@@ -3428,6 +3576,16 @@ function TaskDetailDialog({
   // tiers (canEscalateTask / canDeleteTask), unchanged by coverage.
   const mayRequestChange = !terminal && !!(isAssignee || coveringAssignee);
 
+  // Who may snooze: anyone with a seat on live work — the assignee, the
+  // reviewer, either of their backups, or the edit tier (creator / task admin).
+  // It is deliberately wider than Edit: a snooze changes no task content, and
+  // the person who has to look at the task every morning is the one who knows
+  // it cannot be moved this week. Terminal tasks are never snoozed — there is
+  // nothing left to hide.
+  const maySnooze =
+    !terminal &&
+    !!(isAssignee || coveringAssignee || isReviewer || coveringReviewer || mayEdit);
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
@@ -3441,6 +3599,7 @@ function TaskDetailDialog({
             <AutoChip task={task} />
             <TaskLinkChips task={task} />
             <CoveringBadge coveringFor={coveringFor} />
+            <SnoozedBadge task={task} />
             {isOverdue(task) && (
               <Badge className="bg-red-100 text-red-700 border-0 gap-1">
                 <Clock className="w-3 h-3" /> Overdue
@@ -3448,8 +3607,11 @@ function TaskDetailDialog({
             )}
             <SilenceMarker status={task.status} daysSinceActivity={daysSinceActivity} />
           </DialogTitle>
-          {(mayEdit || mayCancel || mayDelete || mayReopen || mayEscalate) && (
+          {(mayEdit || mayCancel || mayDelete || mayReopen || mayEscalate || maySnooze) && (
             <div className="flex flex-wrap items-center gap-1 pt-1">
+              {maySnooze && onSnooze && (
+                <SnoozeMenu task={task} onSnooze={onSnooze} busy={busy} />
+              )}
               {mayEdit && (
                 <Button
                   size="sm" variant="ghost" disabled={busy}
@@ -3533,6 +3695,14 @@ function TaskDetailDialog({
             <p className="text-xs font-medium text-red-600">Declined: {task.review_note}</p>
           )}
           <AttachmentsRow task={task} />
+          {/* auth_renewal tasks get the authorization's current end date and a
+              shortcut straight to the editor. Closing one is the nightly sync's
+              job, never a button here — see src/lib/authRenewalTasks.js. */}
+          {isAuthRenewalTask(task) && (
+            <div className="pt-2">
+              <AuthRenewalPanel task={task} />
+            </div>
+          )}
         </div>
 
         {/* Unified timeline */}
