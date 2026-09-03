@@ -6,6 +6,10 @@ import {
   groupsWithTotalMismatch,
   GROUP_SORTS,
   DEFAULT_GROUP_SORT,
+  contactChannelOf,
+  CHANNEL_EMAIL,
+  CHANNEL_PORTAL,
+  CHANNEL_NONE,
 } from "@/lib/collectionsGroups";
 
 const LLC_BY_CODE = {
@@ -43,6 +47,9 @@ const rpcRow = (over = {}) => ({
   group_label: "ap@example.org",
   recipient_email: "ap@example.org",
   has_email: true,
+  contact_channel: "email",
+  portal_url: null,
+  portal_label: null,
   payer_names: ["ASC"],
   llc_names: ["Abounding Peace LLC"],
   residents: ["Ada Lovelace"],
@@ -282,5 +289,79 @@ describe("groupsWithTotalMismatch", () => {
       [item({ id: "i1" })]
     );
     expect(groupsWithTotalMismatch(groups)).toHaveLength(1);
+  });
+});
+
+describe("contactChannelOf — portal is not a missing email", () => {
+  it("takes the RPC's verdict verbatim", () => {
+    expect(contactChannelOf({ contact_channel: "email", has_email: true })).toBe(CHANNEL_EMAIL);
+    expect(contactChannelOf({ contact_channel: "portal", has_email: false })).toBe(CHANNEL_PORTAL);
+    expect(contactChannelOf({ contact_channel: "none", has_email: false })).toBe(CHANNEL_NONE);
+  });
+
+  it("normalises case and whitespace rather than falling through", () => {
+    expect(contactChannelOf({ contact_channel: " Portal ", has_email: false })).toBe(CHANNEL_PORTAL);
+  });
+
+  // An older build of get_collections_worklist_groups has no contact_channel.
+  // has_email still separates email from not-email; a portal payer then reads
+  // as 'none', which is exactly the behaviour that existed before.
+  it("falls back to has_email where the column is absent", () => {
+    expect(contactChannelOf({ has_email: true })).toBe(CHANNEL_EMAIL);
+    expect(contactChannelOf({ has_email: false })).toBe(CHANNEL_NONE);
+    expect(contactChannelOf(undefined)).toBe(CHANNEL_NONE);
+  });
+});
+
+describe("buildRecipientGroups — contact channel and carried work", () => {
+  it("carries the channel and the portal details onto the group", () => {
+    const { groups } = build(
+      [
+        rpcRow({
+          group_key: "payer:kaiser",
+          group_label: "Kaiser - portal submission",
+          recipient_email: null,
+          has_email: false,
+          contact_channel: "portal",
+          portal_url: "https://portal.example.org",
+          portal_label: "Kaiser provider portal",
+        }),
+      ],
+      [item({ id: "i1" })]
+    );
+    expect(groups[0]).toMatchObject({
+      contactChannel: CHANNEL_PORTAL,
+      hasEmail: false,
+      portalUrl: "https://portal.example.org",
+      portalLabel: "Kaiser provider portal",
+    });
+  });
+
+  it("keeps 'none' distinct from 'portal' — only one of them is a problem", () => {
+    const { groups } = build(
+      [
+        rpcRow({
+          group_key: "payer:unknown",
+          group_label: "Alta - no email on file",
+          recipient_email: null,
+          has_email: false,
+          contact_channel: "none",
+        }),
+      ],
+      [item({ id: "i1" })]
+    );
+    expect(groups[0].contactChannel).toBe(CHANNEL_NONE);
+  });
+
+  it("counts carried and stale members so a collapsed group can say so", () => {
+    const { groups } = build(
+      [rpcRow({ worklist_item_ids: ["i1", "i2", "i3"], item_count: 3 })],
+      [
+        item({ id: "i1", isCarried: false, isStale: false, carriedDays: 0 }),
+        item({ id: "i2", caseId: "c2", isCarried: true, isStale: false, carriedDays: 1 }),
+        item({ id: "i3", caseId: "c3", isCarried: true, isStale: true, carriedDays: 4 }),
+      ]
+    );
+    expect(groups[0]).toMatchObject({ carriedCount: 2, staleCount: 1, maxCarriedDays: 4 });
   });
 });

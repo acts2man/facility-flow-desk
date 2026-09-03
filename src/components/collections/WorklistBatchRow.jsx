@@ -165,7 +165,7 @@ export default function WorklistBatchRow({ item, workDate, onToggleDone, onMarkD
         <div className="flex-1 min-w-0 space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <span className={`text-sm font-medium ${done ? "line-through" : ""}`}>
-              {item.reasonDetail || item.reasonLabel || "Batch action"}
+              {item.reasonDetailBase || item.reasonDetail || item.reasonLabel || "Batch action"}
             </span>
             <span className="text-sm font-semibold shrink-0">{money(item.amount)}</span>
           </div>

@@ -125,6 +125,63 @@ export function isBatchRow(row) {
   return !row?.collection_case_id && !row?.invoice_id;
 }
 
+// ── Carried-forward provenance ──────────────────────────────────────────────
+
+/**
+ * An item is CARRIED when nobody worked it and the morning sweep rolled it on.
+ *
+ * `carry_forward_collections_worklist()` (cron, 7:44am PT) copies yesterday's
+ * still-open rows onto today's `work_date` and APPENDS
+ * `" (carried from Mon DD)"` to `reason_detail`. It appends rather than
+ * replaces, so a row nobody has touched for three mornings reads:
+ *
+ *   "14 days past due (carried from Sep 01) (carried from Sep 02) (carried from Sep 03)"
+ *
+ * That trail is PROVENANCE, not the reason. The reason is still "14 days past
+ * due"; the suffixes say how long the row has been asked and not answered. This
+ * splits the two so a row can print the reason at full weight and render the
+ * trail quietly beside it, and counts the hops — one suffix is one morning the
+ * item went unworked.
+ *
+ * The FIRST suffix carries the date the row originally landed on the list; the
+ * suffixes are appended oldest-first, so stripping from the right and unshifting
+ * puts them back in chronological order.
+ */
+const CARRIED_SUFFIX = /\s*\(carried from ([^()]+)\)\s*$/;
+
+/**
+ * Hops at which a carried item is called out rather than merely noted. Three
+ * mornings asked and not answered is not a busy day — it is something being
+ * skipped, and it is the one thing this screen exists to make visible.
+ */
+export const CARRY_STALE_DAYS = 3;
+
+/**
+ * Split a `reason_detail` into the sweep's own reason and its carry trail.
+ *
+ * @param {string|null} reasonDetail
+ * @returns {{ base: string|null, carriedFrom: string|null, carriedDates: string[],
+ *             carriedDays: number, isCarried: boolean, isStale: boolean }}
+ */
+export function parseCarriedDetail(reasonDetail) {
+  let base = String(reasonDetail ?? "").trim();
+  const carriedDates = [];
+  for (;;) {
+    const m = base.match(CARRIED_SUFFIX);
+    if (!m) break;
+    carriedDates.unshift(m[1].trim());
+    base = base.slice(0, m.index).trim();
+  }
+  return {
+    base: base || null,
+    carriedFrom: carriedDates[0] || null,
+    carriedDates,
+    carriedDays: carriedDates.length,
+    isCarried: carriedDates.length > 0,
+    isStale: carriedDates.length >= CARRY_STALE_DAYS,
+  };
+}
+
 // ── Item building ───────────────────────────────────────────────────────────
 
 const nameOfResident = (r) =>
@@ -158,6 +215,7 @@ export function buildWorklistItem(row, ctx = {}) {
 
   const cadence = cadenceByTrack[row.track] || null;
   const ptps = caseId ? ptpsByCase[caseId] || [] : [];
+  const carry = parseCarriedDetail(row.reason_detail);
 
   const lastAttemptDate = collectionCase?.last_attempt_date
     ? String(collectionCase.last_attempt_date).slice(0, 10)
@@ -204,8 +262,19 @@ export function buildWorklistItem(row, ctx = {}) {
     reason: row.reason,
     reasonLabel: REASON_LABELS[row.reason] || null,
     // The row's own words for why it is here — "14 days past due",
-    // "Never contacted", "Hand-delivered - due in 3 days".
+    // "Never contacted", "Hand-delivered - due in 3 days". Stored verbatim,
+    // carry trail and all, because it is what the database wrote.
     reasonDetail: row.reason_detail || null,
+    // The same sentence with the carry trail taken off, plus the trail itself.
+    // The reason is what the row SAYS; the trail is how long it has been saying
+    // it. Rendering them at the same weight reads as one long reason and buries
+    // the fact that nobody has answered it.
+    reasonDetailBase: carry.base,
+    carriedFrom: carry.carriedFrom,
+    carriedDates: carry.carriedDates,
+    carriedDays: carry.carriedDays,
+    isCarried: carry.isCarried,
+    isStale: carry.isStale,
     daysOffset: Number.isFinite(Number(row.days_offset)) ? Number(row.days_offset) : null,
     amount: Number(row.amount) || 0,
 
@@ -310,10 +379,18 @@ export function groupBySection(items = []) {
 /**
  * Day progress, straight off the rows.
  *
- * The denominator is every row the sweep wrote for today MINUS the deferred
- * ones — a deferred row was deliberately taken off today's list, and leaving it
- * in the denominator would make 100% unreachable, which is the exact failure the
- * old client-side worklist had.
+ * THE DENOMINATOR IS EVERY THING THAT NEEDS ANSWERING TODAY.
+ * That means every row carrying today's `work_date` — the ones the sweep raised
+ * this morning AND the ones `carry_forward_collections_worklist()` rolled on
+ * from a previous day, which are written as ordinary rows dated today. "0 of 49
+ * done" has to mean 49 things need an answer today, not 49 things that happen
+ * to qualify today: a carried item is the oldest work on the list, and dropping
+ * it out of the count would make the day look smaller the longer it is ignored.
+ *
+ * The one exclusion is `deferred` — a stood-down row, taken off the list on
+ * purpose because its case is closed or its follow-up date is still in the
+ * future. Leaving those in would make 100% unreachable, which is the exact
+ * failure the old client-side worklist had.
  */
 export function worklistProgress(items = []) {
   const counted = items.filter((i) => i.status !== "deferred");
@@ -325,6 +402,14 @@ export function worklistProgress(items = []) {
     doneCount,
     remaining,
     deferredCount: items.length - counted.length,
+    // How much of today's list is work that already went unanswered at least
+    // once, and how much of it has been skipped CARRY_STALE_DAYS mornings or
+    // more. Both are inside `total`; they are reported so the bar can say what
+    // the number is made of, never to shrink it.
+    carriedCount: counted.filter((i) => i.isCarried).length,
+    carriedRemaining: counted.filter((i) => i.isCarried && i.status !== "done").length,
+    staleCount: counted.filter((i) => i.isStale).length,
+    staleRemaining: counted.filter((i) => i.isStale && i.status !== "done").length,
     pct: total > 0 ? Math.round((doneCount / total) * 100) : 100,
     // No rows at all is also "all clear" — the sweep found nothing to work.
     allClear: remaining === 0,

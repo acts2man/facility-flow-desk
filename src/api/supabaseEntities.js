@@ -194,6 +194,17 @@ const KNOWN_TABLES = new Set([
   // a non-finance reader gets [] rather than an error.
   // CollectionsCadenceHistory snake_cases cleanly, so no ENTITY_ALIASES pin.
   "collections_cadence_history",
+  // The follow-up cadence policy: (outcome, contact_method, payer_kind) ->
+  // days_until_next, plus the flags that close a case or escalate it. Applied
+  // SERVER-SIDE by the apply_collection_effort_followup() trigger the moment a
+  // collection_effort lands, so nothing here decides a follow-up date — the app
+  // reads these rows only to say WHICH rule produced the date it fetched back
+  // ("3 days — left a message"). READ-ONLY from the app: RLS grants SELECT to
+  // finance roles and INSERT/UPDATE only to executive_director / app_manager, so
+  // a non-finance reader gets [] and the date is shown without a rule name
+  // rather than erroring. CollectionsFollowupRule snake_cases cleanly, so no
+  // ENTITY_ALIASES pin is needed.
+  "collections_followup_rule",
   "staff",
   "staff_role_assignment",
   "timecard",

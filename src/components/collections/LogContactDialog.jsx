@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { BUCKETS } from "@/lib/supabaseStorageClient";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,17 +11,32 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
 import { resolveLoggedEffort } from "@/lib/collectionEffort";
-import { Paperclip, X, AlertTriangle } from "lucide-react";
+import { describeFollowup, fmtFollowUpDate } from "@/lib/collectionsFollowup";
+import { todayLA } from "@/lib/dateLA";
+import { Paperclip, X, AlertTriangle, CalendarClock, CheckCircle2 } from "lucide-react";
 
 /**
  * LogContactDialog
  *
  * Logs a CollectionEffort for a case. Routed through the logCollectionEffort
  * backend function so the case-counter side effects (last_attempt_date,
- * attempt_count, next_follow_up_date, last_activity_at) and dispute-alert
- * auto-creation all run server-side. After the effort is created, we patch
- * any fields the backend doesn't accept (attachment_urls, exact contact_method
- * when method=text, contact_relationship) with a follow-up update.
+ * attempt_count, last_activity_at) and dispute-alert auto-creation all run
+ * server-side.
+ *
+ * THE FOLLOW-UP DATE IS NOT ASKED FOR. IT IS REPORTED.
+ * `collections_followup_rule` holds the cadence policy and the AFTER INSERT
+ * trigger `apply_collection_effort_followup()` applies it the moment the effort
+ * lands: a voicemail comes back in 3 days, an emailed family contact in 2, an
+ * emailed organisation in 5, a promise the day BEFORE the promised date, a
+ * payment closes the case outright. A date field here would ask the operator to
+ * re-derive a rule the database has already run, and every hand-typed date that
+ * disagrees with it is the cadence quietly drifting.
+ *
+ * So the form has no follow-up date. The save commits, the dialog READS THE
+ * CASE BACK, and says what the database decided — "Next follow-up: Sep 5
+ * (3 days — left a message)" — with the rule's own note underneath. The
+ * operator can still override it from that panel, which is the difference
+ * between a default they can change and a question they must answer.
  *
  * Disposition list maps each user-facing label to the backend's
  * (action_type, outcome, contact_method, relationship hint) tuple. Some
@@ -34,6 +49,14 @@ import { Paperclip, X, AlertTriangle } from "lucide-react";
  * Attachments upload directly to Supabase Storage (billing-documents) → public URL,
  * stored on attachment_urls and rendered later via direct <a href> (the
  * invoice-attachment / LOA-document pattern).
+ *
+ * CAVEAT — `collection_effort` IS APPEND-ONLY. The `collection_effort_no_update`
+ * trigger raises 42501 on any UPDATE, so the attachment_urls patch below cannot
+ * land and is reported as a warning instead of failing the whole save: the
+ * effort itself is already committed by then, and throwing would leave the
+ * operator retrying and double-logging a contact that was recorded. Storing
+ * attachments needs them written on the INSERT, which is a change to
+ * log_collection_effort() and out of scope here.
  */
 
 const DISPOSITIONS = [
@@ -94,7 +117,6 @@ export default function LogContactDialog({
     contact_phone: "",
     contact_email: "",
     notes: "",
-    follow_up_date: "",
     amount_promised: "",
     promise_date: "",
     amount_collected: "",
@@ -104,6 +126,23 @@ export default function LogContactDialog({
   });
   const [attachments, setAttachments] = useState([]); // [{file, name, uploading, url}]
   const [submitError, setSubmitError] = useState(null);
+
+  // What the database decided, read back after the effort committed. While this
+  // is null the dialog is a form; once it is set the dialog is a receipt.
+  const [result, setResult] = useState(null);
+  // The operator's override of the date the rule chose, typed into the receipt.
+  const [overrideDate, setOverrideDate] = useState("");
+  const [overrideError, setOverrideError] = useState(null);
+
+  // The cadence policy, read only so the receipt can NAME the rule that fired.
+  // RLS restricts this table to finance roles; a reader without access gets []
+  // and the receipt shows the date with no rule name rather than erroring.
+  const rulesQuery = useQuery({
+    queryKey: ["collections-followup-rules"],
+    queryFn: () => base44.entities.CollectionsFollowupRule.list("sort_order", 100),
+    staleTime: 10 * 60 * 1000,
+    enabled: open,
+  });
 
   useEffect(() => {
     if (open) {
@@ -115,7 +154,6 @@ export default function LogContactDialog({
         contact_phone: "",
         contact_email: "",
         notes: "",
-        follow_up_date: "",
         amount_promised: "",
         promise_date: "",
         amount_collected: "",
@@ -125,6 +163,9 @@ export default function LogContactDialog({
       });
       setAttachments([]);
       setSubmitError(null);
+      setResult(null);
+      setOverrideDate("");
+      setOverrideError(null);
     }
   }, [open]);
 
@@ -176,22 +217,67 @@ export default function LogContactDialog({
         if (!form.amount_collected || parseFloat(form.amount_collected) <= 0) throw new Error("Payment amount is required");
       }
 
+      // The contact date, pinned in PACIFIC TIME and sent explicitly. The RPC
+      // would otherwise derive its own `(now() at time zone 'America/Los_Angeles')`,
+      // which agrees with this — but the receipt below measures the follow-up
+      // gap against this value, and a client/server disagreement would show the
+      // operator a day count that is off by one.
+      const contactDate = todayLA();
+
       // 1. Upload attachments first (so we have URLs to patch onto the effort)
       const attachmentUrls = attachments.length > 0 ? await uploadAttachments() : [];
 
-      // 2. Route through logCollectionEffort backend so case counters update
-      //    and dispute alerts auto-fire. Backend signature: action_type maps
-      //    to contact_method via mapActionToMethod; pass the matching value.
+      // 2. Record the promise BEFORE the effort, not after.
+      //    apply_collection_effort_followup() fires on the effort INSERT, and a
+      //    'payment_promised' rule carries `also_day_after_promise`: it reads
+      //    `min(promise_date) from promise_to_pay where status='pending'` and
+      //    schedules the day BEFORE it. Created afterwards, the promise is not
+      //    there to be found and the case comes back with NO follow-up date at
+      //    all — on the one disposition where the date matters most.
+      if (disposition.promptsPTP) {
+        // Payer left null: this dialog never captures a specific invoice, and
+        // the case's payer is only whoever owned its oldest overdue invoice —
+        // copying it would invent an attribution. Null renders as "Not
+        // attributed". Same rule log_collection_effort applies server-side.
+        await base44.entities.PromiseToPay.create({
+          collection_case_id: collectionCase.id,
+          resident_id: collectionCase.resident_id,
+          payer_alias_id: null,
+          payer_name: null,
+          llc_id: collectionCase.llc_id,
+          amount: parseFloat(form.amount_promised),
+          promise_date: form.promise_date,
+          status: "pending",
+          notes: form.notes || undefined,
+        });
+      }
+
+      // 3. Route through logCollectionEffort backend so case counters update
+      //    and dispute alerts auto-fire.
+      //
+      //    `contact_method` is sent explicitly and takes precedence over
+      //    action_type in the RPC's argument mapping. It has to: the operator
+      //    can override the method dropdown (picking "Text" on a disposition
+      //    that defaults to phone), and the RPC's own normaliser accepts
+      //    'text' — where action_type alone would have stored 'other'. Getting
+      //    it right on the INSERT also matters because the follow-up rule the
+      //    trigger picks is keyed on (outcome, contact_method).
+      //
+      //    NO `follow_up_date`. Left null, log_collection_effort's closing
+      //    `coalesce(p_follow_up_date, next_follow_up_date)` preserves whatever
+      //    apply_collection_effort_followup() just derived from the cadence
+      //    rules. Passing a date here would silently overwrite the rule.
       const payload = {
         collection_case_id: collectionCase.id,
         action_type: disposition.actionType,
+        contact_method: form.contact_method,
+        contact_date: contactDate,
         contact_name: form.contact_name || undefined,
         contact_relationship: form.contact_relationship || undefined,
         contact_phone: form.contact_phone || undefined,
         contact_email: form.contact_email || undefined,
         outcome: disposition.outcome,
         notes: form.notes || undefined,
-        follow_up_date: form.follow_up_date || undefined,
       };
       if (disposition.promptsPTP) {
         payload.amount_promised = parseFloat(form.amount_promised);
@@ -212,54 +298,111 @@ export default function LogContactDialog({
       payload.dry_run = false;
 
       const resp = await base44.functions.invoke("logCollectionEffort", payload);
-      const { effortId, effort } = resolveLoggedEffort(resp);
+      const { effortId } = resolveLoggedEffort(resp);
 
-      // 3. Patch fields the backend doesn't take directly. attachment_urls is
-      //    schema-new (PR-1); contact_method override is needed when the
-      //    operator picked a value that doesn't map cleanly from action_type
-      //    (e.g. "text" — mapActionToMethod has no entry, so the backend
-      //    would have stored "other").
-      const patch = {};
-      if (attachmentUrls.length > 0) patch.attachment_urls = attachmentUrls;
-      if (effort.contact_method !== form.contact_method) patch.contact_method = form.contact_method;
-      if (Object.keys(patch).length > 0) {
-        await base44.entities.CollectionEffort.update(effortId, patch);
+      // 4. Attach the uploaded evidence. `collection_effort` is append-only
+      //    (the collection_effort_no_update trigger raises 42501), so this can
+      //    fail — and by now the effort is COMMITTED and the case counters have
+      //    moved. Throwing would send the operator round again and log the same
+      //    contact twice, so the failure is carried into the receipt as a
+      //    warning naming the files that are in storage but not linked.
+      let attachmentWarning = null;
+      if (attachmentUrls.length > 0) {
+        try {
+          await base44.entities.CollectionEffort.update(effortId, {
+            attachment_urls: attachmentUrls,
+          });
+        } catch (err) {
+          attachmentWarning =
+            `${attachmentUrls.length} attachment${attachmentUrls.length === 1 ? "" : "s"} ` +
+            `uploaded but could not be linked to this entry (${err?.message || String(err)}). ` +
+            `The contact itself is logged.`;
+        }
       }
 
-      // 4. If disposition implies a PTP, create one (mirrors InlineCollectionsPanel's PTP path)
+      // 5. Case status → payment_plan (same convention as InlineCollectionsPanel).
+      //    After the RPC, which sets it to 'promise_to_pay'.
       if (disposition.promptsPTP) {
-        // Payer left null: this dialog never captures a specific invoice, and
-        // the case's payer is only whoever owned its oldest overdue invoice —
-        // copying it would invent an attribution. Null renders as "Not
-        // attributed". Same rule log_collection_effort applies server-side.
-        await base44.entities.PromiseToPay.create({
-          collection_case_id: collectionCase.id,
-          resident_id: collectionCase.resident_id,
-          payer_alias_id: null,
-          payer_name: null,
-          llc_id: collectionCase.llc_id,
-          amount: parseFloat(form.amount_promised),
-          promise_date: form.promise_date,
-          status: "pending",
-          notes: form.notes || undefined,
-        });
-        // Case status → payment_plan (same convention as InlineCollectionsPanel)
         await base44.entities.CollectionCase.update(collectionCase.id, { status: "payment_plan" });
       }
+
+      // 6. Read back what the database decided. This is the whole point of the
+      //    receipt: the date is FETCHED, never computed here, so what the
+      //    operator is shown is the row the cadence rules actually wrote.
+      //
+      //    A failed read is NOT a failed save. Everything above has committed
+      //    by now, so throwing here would put the operator back on a live form
+      //    and invite them to log the same contact twice. The receipt says the
+      //    date could not be read and offers the override instead.
+      const { data: after, error: readErr } = await supabase
+        .from("collection_case")
+        .select("next_follow_up_date, status")
+        .eq("id", collectionCase.id)
+        .maybeSingle();
+
+      return {
+        caseClosed: !readErr && after?.status === "closed",
+        nextFollowUpDate:
+          !readErr && after?.next_follow_up_date
+            ? String(after.next_follow_up_date).slice(0, 10)
+            : null,
+        readError: readErr ? readErr.message || String(readErr) : null,
+        contactDate,
+        outcome: disposition.outcome,
+        contactMethod: form.contact_method,
+        attachmentWarning,
+      };
     },
-    onSuccess: () => {
+    // The dialog does NOT close here. The save is committed and the worklist
+    // row is closed out immediately — but the follow-up date the rules chose is
+    // news the operator has to actually see, and news that vanishes with the
+    // dialog is news nobody read. The receipt below is the closing step.
+    onSuccess: (info) => {
       qc.invalidateQueries({ queryKey: ["collection-cases"] });
       qc.invalidateQueries({ queryKey: ["case-efforts", collectionCase.id] });
       qc.invalidateQueries({ queryKey: ["case-ptps", collectionCase.id] });
       qc.invalidateQueries({ queryKey: ["report-ptps"] });
       qc.invalidateQueries({ queryKey: ["all-ptps"] });
       qc.invalidateQueries({ queryKey: ["collections-worklist"] });
+      setResult(info);
+      setOverrideDate(info.nextFollowUpDate || "");
       toast({ title: "Contact logged" });
       onLogged?.(collectionCase);
-      onOpenChange(false);
     },
     onError: (err) => setSubmitError(err.message || String(err)),
   });
+
+  // The operator's override. A hand-set date beats the rule — the rule is a
+  // default that saves typing, not a decision the screen refuses to revisit.
+  const overrideMutation = useMutation({
+    mutationFn: async () => {
+      setOverrideError(null);
+      await base44.entities.CollectionCase.update(collectionCase.id, {
+        next_follow_up_date: overrideDate || null,
+      });
+      return overrideDate || null;
+    },
+    onSuccess: (saved) => {
+      qc.invalidateQueries({ queryKey: ["collection-cases"] });
+      qc.invalidateQueries({ queryKey: ["collections-worklist"] });
+      setResult((r) => (r ? { ...r, nextFollowUpDate: saved, overridden: true } : r));
+      toast({ title: saved ? "Follow-up date updated" : "Follow-up date cleared" });
+    },
+    onError: (err) => setOverrideError(err.message || String(err)),
+  });
+
+  // What to tell the operator: the fetched date, plus the rule that produced it.
+  const followup = result
+    ? describeFollowup({
+        nextDate: result.nextFollowUpDate,
+        contactDate: result.contactDate,
+        rules: rulesQuery.data || [],
+        outcome: result.outcome,
+        contactMethod: result.contactMethod,
+        caseClosed: result.caseClosed,
+      })
+    : null;
+  const dateChanged = !!result && (overrideDate || "") !== (result.nextFollowUpDate || "");
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -268,6 +411,10 @@ export default function LogContactDialog({
           <DialogTitle>Log Contact{residentName ? ` — ${residentName}` : ""}</DialogTitle>
         </DialogHeader>
 
+        {/* Before the save this is a form; after it, a receipt. Both never show
+            at once — a committed effort cannot be edited (collection_effort is
+            append-only), so leaving the form live would invite a second one. */}
+        {!result && (
         <div className="space-y-3 py-1">
           {/* Disposition */}
           <div>
@@ -366,11 +513,15 @@ export default function LogContactDialog({
             <Textarea rows={3} className="mt-1" value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} placeholder="What was discussed? Commitments, blockers, etc." />
           </div>
 
-          {/* Follow-up */}
-          <div>
-            <Label className="text-sm">Next follow-up date</Label>
-            <Input type="date" className="mt-1 w-48" value={form.follow_up_date} onChange={e => setForm({ ...form, follow_up_date: e.target.value })} />
-            <p className="text-xs text-muted-foreground mt-1">Updates the case's next follow-up.</p>
+          {/* Follow-up — NOT a field. The cadence rules set it on save; this
+              says so up front, so the receipt afterwards is not a surprise. */}
+          <div className="flex items-start gap-2 rounded-md border bg-muted/30 px-2.5 py-2 text-xs text-muted-foreground">
+            <CalendarClock className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+            <span>
+              The next follow-up date is set from the disposition when you save — a voicemail
+              comes back sooner than an emailed organisation, and a promise comes back the day
+              before it is due. You&apos;ll see the date it chose, and can change it.
+            </span>
           </div>
 
           {/* Attachments */}
@@ -402,12 +553,94 @@ export default function LogContactDialog({
             </div>
           )}
         </div>
+        )}
+
+        {/* ── The receipt: what the database decided ────────────────────── */}
+        {result && (
+          <div className="space-y-3 py-1">
+            <div className="flex items-start gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm text-emerald-900">
+              <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
+              <span>Contact logged{residentName ? ` for ${residentName}` : ""}.</span>
+            </div>
+
+            <div className="rounded-md border p-3">
+              <p className="flex items-start gap-2 text-sm font-medium">
+                <CalendarClock className="w-4 h-4 mt-0.5 shrink-0 text-muted-foreground" />
+                <span>
+                  {result.readError
+                    ? "Could not read the follow-up date back from the case."
+                    : result.overridden
+                      ? `Next follow-up: ${
+                          fmtFollowUpDate(result.nextFollowUpDate) || "cleared"
+                        } (set by you)`
+                      : followup.headline}
+                </span>
+              </p>
+              {result.readError ? (
+                <p className="text-xs text-muted-foreground mt-1 pl-6">
+                  The contact is logged and the cadence rules have run; only this read-back
+                  failed ({result.readError}). Set a date below if you need one now.
+                </p>
+              ) : (
+                !result.overridden &&
+                followup.detail && (
+                  <p className="text-xs text-muted-foreground mt-1 pl-6">{followup.detail}</p>
+                )
+              )}
+
+              {!result.caseClosed && (
+                <div className="mt-3 pl-6">
+                  <Label className="text-xs text-muted-foreground">Override</Label>
+                  <div className="flex items-center gap-2 mt-1">
+                    <Input
+                      type="date"
+                      className="w-48"
+                      value={overrideDate}
+                      onChange={(e) => setOverrideDate(e.target.value)}
+                    />
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!dateChanged || overrideMutation.isPending}
+                      onClick={() => overrideMutation.mutate()}
+                    >
+                      {overrideMutation.isPending ? "Saving…" : "Use this date"}
+                    </Button>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-1">
+                    Leave it alone to keep what the cadence chose. Blank clears the follow-up.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {result.attachmentWarning && (
+              <div className="flex items-start gap-2 p-3 bg-amber-50 border border-amber-200 rounded text-sm text-amber-900">
+                <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+                <span>{result.attachmentWarning}</span>
+              </div>
+            )}
+
+            {overrideError && (
+              <div className="flex items-start gap-2 p-3 bg-red-50 border border-red-200 rounded text-sm text-red-800">
+                <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+                <span>{overrideError}</span>
+              </div>
+            )}
+          </div>
+        )}
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>
-            {saveMutation.isPending ? "Logging…" : "Log Contact"}
-          </Button>
+          {result ? (
+            <Button onClick={() => onOpenChange(false)}>Done</Button>
+          ) : (
+            <>
+              <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+              <Button onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>
+                {saveMutation.isPending ? "Logging…" : "Log Contact"}
+              </Button>
+            </>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

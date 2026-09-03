@@ -34,7 +34,16 @@
  *
  * Group totals are then recomputed from the claimed members, so what is counted
  * is exactly what is rendered. Identity — group_key, group_label,
- * recipient_email, has_email — is always the RPC's.
+ * recipient_email, has_email, contact_channel — is always the RPC's.
+ *
+ * HOW A RECIPIENT IS REACHED IS A THREE-WAY FACT, NOT A BOOLEAN.
+ * `contact_channel` is the RPC's own verdict: 'email' (an address resolved),
+ * 'portal' (the payer alias is flagged `requires_manual_portal_upload` — Kaiser,
+ * ILS, ASC, CalAIM submit through a portal and have no billing email BY
+ * DESIGN), or 'none' (nobody knows how to reach them, which is a real problem).
+ * `has_email` alone cannot tell 'portal' from 'none', and treating the two the
+ * same is what put an amber "no billing email" warning on four payers that are
+ * working exactly as configured.
  */
 
 import { llcDisplayName } from "@/lib/llcLabel";
@@ -49,6 +58,27 @@ export const GROUP_SORTS = [
 ];
 
 export const DEFAULT_GROUP_SORT = "item_count";
+
+// ── Contact channel ─────────────────────────────────────────────────────────
+
+/** An address resolved — the recipient can be emailed. */
+export const CHANNEL_EMAIL = "email";
+/** Submitted through a payer portal. No billing email, and none is wanted. */
+export const CHANNEL_PORTAL = "portal";
+/** Nothing resolved at all. This one IS a problem worth warning about. */
+export const CHANNEL_NONE = "none";
+
+/**
+ * The RPC's `contact_channel`, defended against an older build of the function.
+ * Where the column is absent, `has_email` still tells email from not-email; a
+ * portal payer then reads as 'none', which is the pre-existing behaviour and no
+ * worse than it was.
+ */
+export function contactChannelOf(row) {
+  const raw = String(row?.contact_channel || "").trim().toLowerCase();
+  if (raw === CHANNEL_EMAIL || raw === CHANNEL_PORTAL || raw === CHANNEL_NONE) return raw;
+  return row?.has_email ? CHANNEL_EMAIL : CHANNEL_NONE;
+}
 
 /** Uniq, non-empty, sorted — for the display arrays on a group. */
 function uniqSorted(values) {
@@ -116,6 +146,10 @@ export function buildRecipientGroups(rpcRows = [], items = [], ctx = {}) {
       label: row.group_label,
       recipientEmail: row.recipient_email || null,
       hasEmail: !!row.has_email,
+      // 'email' | 'portal' | 'none' — see contactChannelOf above.
+      contactChannel: contactChannelOf(row),
+      portalUrl: row.portal_url || null,
+      portalLabel: row.portal_label || null,
 
       // Membership — the RPC's ids, minus anything already claimed.
       items: members,
@@ -133,6 +167,12 @@ export function buildRecipientGroups(rpcRows = [], items = [], ctx = {}) {
       totalAmount:
         Math.round(members.reduce((s, m) => s + (Number(m.amount) || 0), 0) * 100) / 100,
       neverContacted: members.filter((m) => m.caseId && !m.lastAttemptDate).length,
+      // Carried work inside the group. In the default (grouped) view the member
+      // rows are collapsed, so without this the fact that a recipient is sitting
+      // on three-day-old work is invisible until somebody expands them.
+      carriedCount: members.filter((m) => m.isCarried).length,
+      staleCount: members.filter((m) => m.isStale).length,
+      maxCarriedDays: members.reduce((n, m) => Math.max(n, m.carriedDays || 0), 0),
       // Broken promises inside the group. In the default (grouped) view the
       // section headings are not rendered, so without this the hardest news on
       // the page would be hidden until somebody expanded the right group.
