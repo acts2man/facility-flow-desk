@@ -122,6 +122,12 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 import { resolveStripeWebhookSecret } from "../_shared/resolveStripeWebhookSecret.ts";
 import { resolveStripeKey } from "../_shared/resolveStripeKey.ts";
 import { recomputeInvoiceBalance } from "../_shared/recomputeInvoiceBalance.ts";
+import { sumCarePayments } from "../_shared/paymentKind.ts";
+import {
+  ALLOCATION_MODE_KEY,
+  allocationsForRpc,
+  decodeAllocation,
+} from "../_shared/accountPayment.ts";
 
 // Stripe's default signature freshness tolerance (seconds). Retries are re-signed
 // with a fresh timestamp, so this never rejects legitimate retries.
@@ -378,6 +384,24 @@ Deno.serve(async (req) => {
       });
     }
 
+    // ── CHOSEN-ALLOCATION LANE — branched here, and it returns ───────────────
+    // A payment made through the pay portal's "Choose which invoices to pay"
+    // carries metadata.alloc_mode='chosen' and an allocation the PAYER decided.
+    // There is nothing for the cascade to infer and nothing for the
+    // single-invoice path below to guess: the invoice on the link may not even
+    // be in the selection, so resolveInvoice could return an invoice that is
+    // not being paid and the closed-invoice guard could skip a real settlement.
+    //
+    // So it branches before that, exactly like the PNI lane, and writes through
+    // `record_portal_payment()` — one transaction, every invoice credited or
+    // none. Nothing below is modified for it.
+    //
+    // Any other value, and the absent key every legacy buy.stripe.com Payment
+    // Link carries, falls through to the pre-existing single-invoice path.
+    if (String(obj?.metadata?.[ALLOCATION_MODE_KEY] ?? "") === "chosen") {
+      return await handleChosenAllocation(supabase, { eventId, eventType, obj, settlement, llcCode });
+    }
+
     // ── Map the settlement back to an invoice ────────────────────────────────
     const invoice = await resolveInvoice(supabase, settlement, llcCode);
     if (!invoice) {
@@ -493,6 +517,14 @@ Deno.serve(async (req) => {
       })
       .eq("id", invoice.id);
     if (invErr) throw new Error(`invoice update failed: ${invErr.message}`);
+
+    // ── The invoices the CASCADE just credited ────────────────────────────────
+    // `cascade_payment_to_oldest()` ran inside the insert above and wrote a
+    // payment row against each older invoice it credited — but payment rows
+    // only. Their balances are brought into line here; without it an
+    // overpayment posts money to invoices that go on showing what they showed
+    // before it. Best-effort and idempotent: it cannot fail this settlement.
+    const cascaded = payment?.id ? await syncCascadedInvoices(supabase, String(payment.id)) : [];
 
     // ── Billing audit ─────────────────────────────────────────────────────────
     await supabase.from("billing_audit_log").insert({
@@ -965,6 +997,299 @@ async function fetchInvoice(
     .maybeSingle();
   if (error) throw new Error(`invoice lookup by ${column} failed: ${error.message}`);
   return data ?? null;
+}
+
+/**
+ * ── THE CHOSEN-ALLOCATION LANE ───────────────────────────────────────────────
+ * A pay-portal payment where the PAYER picked the invoices and the amounts.
+ *
+ * WHY THIS IS NOT THE SINGLE-INVOICE PATH
+ * That path posts one row against the invoice the link resolves to and lets
+ * `cascade_payment_to_oldest()` place any surplus. Neither half is right here:
+ * the payer already said where the money goes, and the link's own invoice may
+ * not even be in the selection — so resolveInvoice could hand back an invoice
+ * that is not being paid, and the closed-invoice guard could skip a settlement
+ * that is entirely valid.
+ *
+ * WHY record_portal_payment AND NOT INSERTS FROM HERE
+ * It is ONE transaction: every invoice credited or none. It re-validates the
+ * whole selection against balances as they are at write time — a void invoice,
+ * an amount above what an invoice owes, a total that does not match the charge,
+ * a selection straddling two payers — and refuses the lot rather than leaving a
+ * half-applied payment behind. pay-portal ran the same call with p_dry_run =>
+ * true before charging; this is the same guard, at the only moment that counts.
+ *
+ * WHAT IT DOES NOT DO is move the invoices' balances — it writes
+ * accounting_payment rows only — so syncInvoiceFromPayments follows it.
+ *
+ * The fee is untouched by all of this: `care_amount_cents` is the allocation's
+ * sum, and bookFeeRow below still books the surcharge as its own row against
+ * the LINK's invoice, coded to 550 and applied to nobody's balance.
+ */
+async function handleChosenAllocation(
+  supabase: ReturnType<typeof createClient>,
+  args: {
+    eventId: string;
+    eventType: string;
+    obj: Record<string, any>;
+    settlement: ExtractedSettlement;
+    llcCode: string;
+  },
+): Promise<Response> {
+  const { eventId, eventType, obj, settlement, llcCode } = args;
+  const metadata = (obj?.metadata ?? {}) as Record<string, string>;
+  const piId = settlement.paymentIntentId;
+
+  const allocation = decodeAllocation(metadata);
+  if (!piId || allocation.length === 0) {
+    // The mode says "chosen" but the allocation is missing or unreadable, so
+    // there is nothing to honour and guessing would credit the wrong invoice.
+    // Flagged rather than silently reinterpreted as a cascade payment.
+    await markEvent(supabase, eventId, "skipped", "chosen_allocation_unreadable");
+    return json({ received: true, skipped: "chosen_allocation_unreadable", event_id: eventId });
+  }
+
+  // ── Idempotency ───────────────────────────────────────────────────────────
+  // The event-id claim upstream stops a plain retry. This stops the narrower
+  // case it cannot: a retry AFTER a prior attempt wrote the rows and then
+  // failed, which upstream deliberately allows through to be reprocessed. The
+  // parent row carries the PaymentIntent id (stamped below), so its presence is
+  // proof the allocation is already posted. Same posture as surface 2 on the
+  // single-invoice path.
+  const { data: already } = await supabase
+    .from("accounting_payment")
+    .select("id")
+    .eq("transaction_id", piId)
+    .limit(1)
+    .maybeSingle();
+  if (already) {
+    await markEvent(supabase, eventId, "skipped", "duplicate_payment_intent");
+    return json({ received: true, skipped: "duplicate_payment_intent", event_id: eventId });
+  }
+
+  // ── The care/fee split, READ and never re-derived ─────────────────────────
+  const careCents = Number(metadata?.care_amount_cents);
+  const settledCents = Math.round((settlement.amountDollars ?? 0) * 100);
+  const allocatedCents = allocation.reduce((sum, row) => sum + row.amountCents, 0);
+  if (!Number.isInteger(careCents) || careCents <= 0 || careCents > settledCents) {
+    await markEvent(supabase, eventId, "skipped", "chosen_allocation_no_care_split");
+    return json({ received: true, skipped: "chosen_allocation_no_care_split", event_id: eventId });
+  }
+  // The allocation must account for the care money exactly. A mismatch means
+  // the intent and its metadata disagree, and posting either figure would put
+  // an unreconciled payment on somebody's invoice.
+  if (allocatedCents !== careCents) {
+    await markEvent(
+      supabase,
+      eventId,
+      "error",
+      `chosen_allocation_mismatch:allocated=${allocatedCents}!=care=${careCents}`,
+    );
+    return json({ received: true, skipped: "chosen_allocation_mismatch", event_id: eventId });
+  }
+
+  // ── The write: one transaction, every invoice or none ─────────────────────
+  const { data: result, error: rpcErr } = await supabase.rpc("record_portal_payment", {
+    p_allocations: allocationsForRpc(allocation),
+    p_total: round2(careCents / 100),
+    p_method: settlement.method === "ach" ? "ach" : "card",
+    // CLAUDE.md rule 9: rows belonging to one payment event share a reference.
+    p_reference: piId,
+    p_payment_date: todayLA(),
+    p_notes: null,
+    p_dry_run: false,
+  });
+  if (rpcErr) {
+    // A 500 here is correct: nothing was written (the RPC is all-or-nothing),
+    // and Stripe retrying is exactly what we want for a transient failure.
+    await markEvent(supabase, eventId, "error", `record_portal_payment:${rpcErr.message}`);
+    throw new Error(`record_portal_payment failed: ${rpcErr.message}`);
+  }
+
+  const parentPaymentId = (result as any)?.parent_payment_id ?? null;
+  const written = ((result as any)?.allocations ?? []) as Array<Record<string, any>>;
+
+  // Stamp the PaymentIntent id on the parent row. This is what makes the
+  // duplicate check above work on the NEXT delivery, and it puts these rows on
+  // the same unique index (transaction_id) that guards the single-invoice path.
+  if (parentPaymentId) {
+    const { error: stampErr } = await supabase
+      .from("accounting_payment")
+      .update({ transaction_id: piId })
+      .eq("id", parentPaymentId);
+    if (stampErr) {
+      console.error(`[stripe-webhook] transaction_id stamp failed for ${parentPaymentId}: ${stampErr.message}`);
+    }
+  }
+
+  // ── Balances ──────────────────────────────────────────────────────────────
+  // record_portal_payment writes payment rows and nothing else, so every
+  // credited invoice is re-derived from its own rows here. Idempotent, and it
+  // cannot fail a payment that has already settled.
+  const synced: Array<{ invoice_id: string; number?: string | null; balance?: number }> = [];
+  for (const row of allocation) {
+    const out = await syncInvoiceFromPayments(supabase, row.invoiceId);
+    if (out.ok) synced.push({ invoice_id: row.invoiceId, number: out.number, balance: out.balance });
+  }
+
+  // ── The fee, exactly as the single-invoice path books it ──────────────────
+  // Attributed to the invoice the LINK was issued for, which is where the
+  // charge was raised. It is coded to 550 and applied to no balance, so which
+  // of the chosen invoices carries the attribution changes no resident's money.
+  const linkInvoiceId = String(metadata?.invoice_id ?? "");
+  const feeInvoice = linkInvoiceId
+    ? await fetchInvoice(supabase, "id", linkInvoiceId)
+    : null;
+  const feeResult = feeInvoice
+    ? await bookFeeRow(supabase, {
+        invoice: feeInvoice,
+        metadata,
+        paymentIntentId: piId,
+        careCents,
+        settledCents,
+        hasCareSplit: true,
+      })
+    : { ok: true, reason: "no_link_invoice_for_fee" };
+
+  await supabase.from("billing_audit_log").insert({
+    resident_id: feeInvoice?.resident_id ? String(feeInvoice.resident_id) : null,
+    entity_type: "Payment",
+    entity_id: parentPaymentId ? String(parentPaymentId) : null,
+    action: "payment_posted",
+    notes: `Stripe settlement (${eventType}): $${(careCents / 100).toFixed(2)} via ${settlement.method}, `
+      + `applied across ${allocation.length} invoice(s) chosen by the payer. PI ${piId}. `
+      + written.map((w) => `${w?.invoice_number ?? w?.invoice_id}: $${Number(w?.amount ?? 0).toFixed(2)}`).join("; ")
+      + ". Same money, applied across invoices — not additional payments received."
+      + (careCents !== settledCents
+        ? ` Fee of $${((settledCents - careCents) / 100).toFixed(2)} was collected on top and is NOT applied to any invoice.`
+        : ""),
+    performed_by: "stripe-webhook@system",
+    performed_at: new Date().toISOString(),
+  });
+
+  await markEvent(
+    supabase,
+    eventId,
+    feeResult.ok ? "processed" : `processed_fee_unbooked:${feeResult.reason}`,
+    null,
+    linkInvoiceId || null,
+  );
+
+  return json({
+    received: true,
+    mode: "chosen",
+    llc_id: llcCode,
+    payment_intent_id: piId,
+    parent_payment_id: parentPaymentId,
+    invoices_credited: allocation.length,
+    balances_synced: synced.length,
+    fee_booked: feeResult.ok,
+  });
+}
+
+/**
+ * Re-derive one invoice's stored balance FROM ITS PAYMENT ROWS.
+ *
+ * ── WHY SUM, NOT DELTA ──────────────────────────────────────────────────────
+ * The single-invoice path above bumps `amount_paid` by the amount it just
+ * posted, which is correct there because it runs exactly once per PaymentIntent
+ * (three idempotency surfaces guarantee it). The rows this function exists for
+ * are not written by this function and cannot be counted the same way:
+ *
+ *   • `cascade_payment_to_oldest()` writes them inside the database, on INSERT
+ *     of the parent row, and does NOT move the balances of the invoices it
+ *     credits — it only writes accounting_payment rows.
+ *   • `record_portal_payment()` does the same for a payer-chosen allocation.
+ *
+ * Deriving `amount_paid` by summing the invoice's own care rows makes this
+ * idempotent and self-correcting: a webhook retry after a partial failure lands
+ * on the same figure instead of double-counting, which a delta could not
+ * promise. Fee rows are excluded through sumCarePayments — a surcharge is money
+ * collected on top, never money the resident owes (see _shared/paymentKind.ts).
+ *
+ * BEST-EFFORT, ALWAYS. The money has already settled by the time this runs and
+ * nothing here may fail it. Every failure is logged and swallowed; the worst
+ * case is a stale balance the next payment or a reconciliation pass corrects,
+ * which is strictly better than a 500 that makes Stripe retry a settled charge.
+ */
+async function syncInvoiceFromPayments(
+  supabase: ReturnType<typeof createClient>,
+  invoiceId: string,
+): Promise<{ ok: boolean; number?: string | null; balance?: number }> {
+  try {
+    const { data: inv } = await supabase
+      .from("accounting_invoice")
+      .select("id, number, total, credits_applied, write_offs_applied, status")
+      .eq("id", invoiceId)
+      .maybeSingle();
+    if (!inv) return { ok: false };
+    // A terminal invoice is authoritative and is never re-derived — see
+    // recomputeInvoiceBalance. Payments against one are a data problem for the
+    // billing office, not something a webhook should quietly resolve.
+    if (["void", "write_off"].includes(String(inv.status))) return { ok: false };
+
+    const { data: rows } = await supabase
+      .from("accounting_payment")
+      .select("amount, payment_kind, is_soft_deleted")
+      .eq("invoice_id", invoiceId);
+    const live = (rows ?? []).filter((r: any) => !r?.is_soft_deleted);
+    const amountPaid = sumCarePayments(live as any[]);
+
+    const { balance, status } = recomputeInvoiceBalance({ ...inv, amount_paid: amountPaid });
+    const { error } = await supabase
+      .from("accounting_invoice")
+      .update({ amount_paid: amountPaid, balance, status })
+      .eq("id", invoiceId);
+    if (error) {
+      console.error(`[stripe-webhook] balance sync failed for invoice ${invoiceId}: ${error.message}`);
+      return { ok: false };
+    }
+    return { ok: true, number: inv.number, balance };
+  } catch (e) {
+    console.error(`[stripe-webhook] balance sync threw for invoice ${invoiceId}: ${(e as Error)?.message}`);
+    return { ok: false };
+  }
+}
+
+/**
+ * The invoices `cascade_payment_to_oldest()` just credited, brought into line.
+ *
+ * The cascade fires inside the database on INSERT of the payment row above and
+ * writes one child row per invoice it credits — but it writes payment rows
+ * ONLY. Without this, an overpayment through the pay portal would post money to
+ * a payer's older invoices while those invoices went on showing their full
+ * balance: the pay link would stay live, AR would overstate, and collections
+ * would keep chasing a balance that had been paid.
+ *
+ * Best-effort and idempotent, per syncInvoiceFromPayments.
+ */
+async function syncCascadedInvoices(
+  supabase: ReturnType<typeof createClient>,
+  parentPaymentId: string,
+): Promise<Array<{ invoice_id: string; number?: string | null; balance?: number }>> {
+  try {
+    const { data: children } = await supabase
+      .from("accounting_payment")
+      .select("invoice_id, is_soft_deleted")
+      .eq("cascaded_from_payment_id", parentPaymentId);
+    const ids = Array.from(
+      new Set<string>(
+        (children ?? [])
+          .filter((c: any) => !c?.is_soft_deleted)
+          .map((c: any) => String(c.invoice_id))
+          .filter((id: string) => Boolean(id) && id !== "null"),
+      ),
+    );
+    const out: Array<{ invoice_id: string; number?: string | null; balance?: number }> = [];
+    for (const id of ids) {
+      const synced = await syncInvoiceFromPayments(supabase, id);
+      if (synced.ok) out.push({ invoice_id: id, number: synced.number, balance: synced.balance });
+    }
+    return out;
+  } catch (e) {
+    console.error(`[stripe-webhook] cascade sync threw for payment ${parentPaymentId}: ${(e as Error)?.message}`);
+    return [];
+  }
 }
 
 async function markEvent(
