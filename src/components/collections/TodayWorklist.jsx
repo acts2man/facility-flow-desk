@@ -4,7 +4,7 @@ import { format, parseISO } from "date-fns";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
-import { CheckCircle2, AlertTriangle, X, ListChecks, Check, SearchX } from "lucide-react";
+import { CheckCircle2, AlertTriangle, X, ListChecks, Check, SearchX, History } from "lucide-react";
 import WorklistSection from "./WorklistSection";
 import WorklistRow from "./WorklistRow";
 import WorklistBatchRow from "./WorklistBatchRow";
@@ -16,7 +16,7 @@ import SendReminderDialog from "./SendReminderDialog";
 import SendGroupReminderDialog from "./SendGroupReminderDialog";
 import LogContactDialog from "./LogContactDialog";
 import AddPTPDialog from "./AddPTPDialog";
-import { SECTION_ORDER, SECTION_META, sumAmount } from "@/lib/collectionsWorklist";
+import { SECTION_ORDER, SECTION_META, sumAmount, CARRY_STALE_DAYS } from "@/lib/collectionsWorklist";
 import { sortGroups, DEFAULT_GROUP_SORT } from "@/lib/collectionsGroups";
 import {
   VIEW_GROUPED, VIEW_FLAT, HAS_EMAIL_ANY, EMPTY_FILTERS,
@@ -491,16 +491,30 @@ export default function TodayWorklist({
           </div>
         </div>
 
-        {/* The bar counts the whole day, never the filtered view. */}
+        {/* The bar counts the whole day, never the filtered view.
+            "N of 54 done" means 54 things need answering today: everything the
+            sweep raised this morning PLUS everything carried forward from a
+            previous day, which the carry-forward writes as ordinary rows dated
+            today. Carried work is the OLDEST work on the list — counting it out
+            would make the day look smaller the longer it went ignored. Only
+            `deferred` rows, stood down on purpose, are outside the number. */}
         <div className="mt-3 space-y-1">
           <div className="flex items-center justify-between text-xs">
             <span className="text-muted-foreground">
               {progress.doneCount} of {progress.total} done
+              {progress.carriedCount > 0 ? ` · ${progress.carriedCount} carried over` : ""}
               {progress.deferredCount > 0 ? ` · ${progress.deferredCount} deferred` : ""}
             </span>
             <span className="text-muted-foreground">{progress.pct}%</span>
           </div>
           <Progress value={progress.pct} className="h-2" />
+          {progress.staleRemaining > 0 && (
+            <p className="flex items-center gap-1.5 text-[11px] text-amber-800">
+              <History className="w-3 h-3 shrink-0" aria-hidden="true" />
+              {progress.staleRemaining} item{progress.staleRemaining === 1 ? " has" : "s have"} now
+              been carried forward {CARRY_STALE_DAYS} mornings or more without being worked.
+            </p>
+          )}
           {filtersActive && (
             <p className="text-[11px] text-muted-foreground">
               Filters change what is listed below, never this bar — it always counts the whole day.

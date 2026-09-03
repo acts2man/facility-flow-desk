@@ -6,6 +6,8 @@ import {
   compareWorklistItems,
   groupBySection,
   worklistProgress,
+  parseCarriedDetail,
+  CARRY_STALE_DAYS,
   sumAmount,
   rowIdsForCases,
   SECTION_ORDER,
@@ -353,6 +355,153 @@ describe("worklistProgress", () => {
 
   it("an empty sweep is all clear at 100%, not 0%", () => {
     expect(worklistProgress([])).toMatchObject({ total: 0, pct: 100, allClear: true });
+  });
+
+  // The whole point of the denominator: 49 has to mean 49 things need
+  // answering today. A carried row is the OLDEST work on the list — counting it
+  // out would make the day look smaller the longer it went ignored.
+  it("counts carried-forward rows in the denominator, not beside it", () => {
+    const p = worklistProgress(
+      buildWorklistItems(
+        [
+          row({ id: "fresh-1", reason_detail: "14 days past due" }),
+          row({ id: "fresh-2", reason_detail: "Never contacted" }),
+          row({ id: "carried", reason_detail: "14 days past due (carried from Sep 01)" }),
+        ],
+        CTX
+      )
+    );
+    expect(p).toMatchObject({ total: 3, doneCount: 0, remaining: 3, carriedCount: 1 });
+  });
+
+  it("reports how much of the day is carried and how much has gone stale", () => {
+    const p = worklistProgress(
+      buildWorklistItems(
+        [
+          row({ id: "a", reason_detail: "14 days past due" }),
+          row({ id: "b", reason_detail: "Never contacted (carried from Sep 01)" }),
+          row({
+            id: "c",
+            reason_detail:
+              "Never contacted (carried from Aug 29) (carried from Aug 30) (carried from Sep 01)",
+          }),
+          row({
+            id: "d",
+            status: "done",
+            reason_detail:
+              "Never contacted (carried from Aug 29) (carried from Aug 30) (carried from Sep 01)",
+          }),
+        ],
+        CTX
+      )
+    );
+    expect(p).toMatchObject({
+      total: 4,
+      carriedCount: 3,
+      carriedRemaining: 2,
+      staleCount: 2,
+      staleRemaining: 1,
+    });
+  });
+
+  it("keeps a deferred carried row out of every count", () => {
+    const p = worklistProgress(
+      buildWorklistItems(
+        [
+          row({ id: "a", reason_detail: "14 days past due" }),
+          row({
+            id: "b",
+            status: "deferred",
+            reason_detail: "Never contacted (carried from Sep 01)",
+          }),
+        ],
+        CTX
+      )
+    );
+    expect(p).toMatchObject({ total: 1, deferredCount: 1, carriedCount: 0, staleCount: 0 });
+  });
+});
+
+describe("parseCarriedDetail", () => {
+  it("leaves an uncarried reason exactly as the sweep wrote it", () => {
+    expect(parseCarriedDetail("14 days past due")).toMatchObject({
+      base: "14 days past due",
+      carriedFrom: null,
+      carriedDays: 0,
+      isCarried: false,
+      isStale: false,
+    });
+  });
+
+  it("splits one carry off the reason", () => {
+    expect(parseCarriedDetail("14 days past due (carried from Sep 01)")).toMatchObject({
+      base: "14 days past due",
+      carriedFrom: "Sep 01",
+      carriedDates: ["Sep 01"],
+      carriedDays: 1,
+      isCarried: true,
+      isStale: false,
+    });
+  });
+
+  // carry_forward_collections_worklist() APPENDS rather than replaces, so the
+  // trail accumulates one suffix per morning and the FIRST one is the day the
+  // row originally landed.
+  it("reads the whole trail and reports the day it first landed", () => {
+    const parsed = parseCarriedDetail(
+      "Never contacted (carried from Aug 29) (carried from Aug 30) (carried from Sep 01)"
+    );
+    expect(parsed).toMatchObject({
+      base: "Never contacted",
+      carriedFrom: "Aug 29",
+      carriedDates: ["Aug 29", "Aug 30", "Sep 01"],
+      carriedDays: 3,
+      isCarried: true,
+      isStale: true,
+    });
+  });
+
+  it("marks stale at exactly CARRY_STALE_DAYS hops, not before", () => {
+    const trail = (n) =>
+      "Never contacted" + " (carried from Sep 01)".repeat(n);
+    expect(parseCarriedDetail(trail(CARRY_STALE_DAYS - 1)).isStale).toBe(false);
+    expect(parseCarriedDetail(trail(CARRY_STALE_DAYS)).isStale).toBe(true);
+  });
+
+  it("survives a null or empty reason_detail", () => {
+    expect(parseCarriedDetail(null)).toMatchObject({ base: null, carriedDays: 0, isCarried: false });
+    expect(parseCarriedDetail("")).toMatchObject({ base: null, carriedDays: 0 });
+  });
+
+  it("does not mistake ordinary parentheses in a reason for a carry", () => {
+    expect(parseCarriedDetail("Promised $1,200.00 by Aug 14 - not received")).toMatchObject({
+      base: "Promised $1,200.00 by Aug 14 - not received",
+      isCarried: false,
+    });
+  });
+});
+
+describe("buildWorklistItem — carried provenance", () => {
+  it("prints the reason without the trail, and carries the trail separately", () => {
+    const [item] = buildWorklistItems(
+      [
+        row({
+          id: "r1",
+          collection_case_id: "case-1",
+          reason_detail: "14 days past due (carried from Sep 01) (carried from Sep 02)",
+        }),
+      ],
+      CTX
+    );
+    // reasonDetail stays verbatim — it is what the database wrote.
+    expect(item.reasonDetail).toBe(
+      "14 days past due (carried from Sep 01) (carried from Sep 02)"
+    );
+    expect(item.reasonDetailBase).toBe("14 days past due");
+    expect(item.carriedFrom).toBe("Sep 01");
+    expect(item.carriedDays).toBe(2);
+    expect(item.isCarried).toBe(true);
+    expect(item.isStale).toBe(false);
   });
 });
 

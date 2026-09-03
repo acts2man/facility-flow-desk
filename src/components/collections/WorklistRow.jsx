@@ -3,7 +3,7 @@ import { format, parseISO } from "date-fns";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { ChevronDown, ChevronRight, Check, Undo2, HandCoins } from "lucide-react";
+import { ChevronDown, ChevronRight, Check, Undo2, HandCoins, History } from "lucide-react";
 import { agingBucketBadgeClass, agingBucketLabel } from "@/lib/collectionsAging";
 import WorklistRowDetail from "./WorklistRowDetail";
 
@@ -29,6 +29,13 @@ import WorklistRowDetail from "./WorklistRowDetail";
  * AGING BADGES ARE CONDITIONAL. `item.agesByDueDate` comes from the track's
  * `collections_cadence.age_by_due_date` — false for MasterCare, where a
  * 0-30/31-60/61-90 bucket is a category error. Read the flag, never the track.
+ *
+ * A CARRIED ROW SAYS SO QUIETLY, UNTIL IT SHOULDN'T
+ * The morning carry-forward appends "(carried from Sep 01)" to `reason_detail`,
+ * once per morning nobody worked it. That is provenance, not the reason, so the
+ * reason badge prints `reasonDetailBase` and the trail rides beside it in muted
+ * type. At CARRY_STALE_DAYS hops it stops being muted: three mornings asked and
+ * not answered is something being skipped, and the row says so in amber.
  *
  * THE SECTION SETS THE ROW'S WEIGHT
  * A `broken_promise` row carries a red edge and prints the promise itself —
@@ -106,6 +113,39 @@ function BrokenPromiseLine({ item }) {
   );
 }
 
+/**
+ * The carry trail, as provenance rather than reason.
+ *
+ * Below the stale threshold it is muted grey text that does not compete with
+ * the reason badge. At or above it, it is an amber badge saying how many
+ * mornings the row has been rolled forward — the point at which "still on the
+ * list" stops being ordinary and starts being a thing nobody is doing.
+ */
+function CarriedNote({ item }) {
+  if (!item.isCarried) return null;
+  const days = item.carriedDays;
+  const since = item.carriedFrom ? ` since ${item.carriedFrom}` : "";
+  if (item.isStale) {
+    return (
+      <Badge
+        className="text-[10px] border-0 bg-amber-100 text-amber-900 gap-1"
+        title={`Rolled onto the list ${days} mornings running without being worked${
+          item.carriedFrom ? `, starting ${item.carriedFrom}` : ""
+        }.`}
+      >
+        <History className="w-3 h-3" aria-hidden="true" />
+        Carried {days} days{since}
+      </Badge>
+    );
+  }
+  return (
+    <span className="text-[10px] text-muted-foreground">
+      carried from {item.carriedFrom}
+      {days > 1 ? ` · ${days} days` : ""}
+    </span>
+  );
+}
+
 export default function WorklistRow({
   item,
   selected,
@@ -178,12 +218,16 @@ export default function WorklistRow({
           <BrokenPromiseLine item={item} />
 
           <div className="flex items-center gap-1.5 flex-wrap mt-1">
-            {/* Why this row is here today — the sweep's own words. */}
-            {item.reasonDetail && (
+            {/* Why this row is here today — the sweep's own words, without the
+                carry trail. The trail is rendered next, as provenance. */}
+            {(item.reasonDetailBase || item.reasonDetail) && (
               <Badge variant="outline" className={`text-[10px] ${reasonBadgeClass(item)}`}>
-                {item.reasonDetail}
+                {item.reasonDetailBase || item.reasonDetail}
               </Badge>
             )}
+
+            {/* How long this has been asked and not answered. */}
+            <CarriedNote item={item} />
 
             {/* Which ladder it came off, by its cadence label. */}
             <Badge variant="outline" className="text-[10px] bg-slate-50 text-slate-600 border-slate-200">
