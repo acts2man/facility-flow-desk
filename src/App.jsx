@@ -24,19 +24,27 @@ import PreAuthBoot from '@/PreAuthBoot';
 // Same posture, same reasoning, its own lazy chunk: a resident enrolling in
 // automatic payments has no CRM login either, and the two pages are reached by
 // different people at different times, so they do not share a bundle.
+//
+// ── /pay-pni/<token> — the same, for a personal-needs balance ───────────────
+// Third public route, same posture, its own lazy chunk. The prefix is distinct
+// from '/pay/' rather than nested under it, so a PNI token can never be routed
+// to the invoice page (and the '/pay/' test below is unchanged — '/pay-pni/'
+// does not start with '/pay/').
 const path = typeof window !== 'undefined' ? window.location.pathname : '';
 const IS_PAY_ROUTE = path.startsWith('/pay/');
+const IS_PNI_PAY_ROUTE = path.startsWith('/pay-pni/');
 const IS_ENROLL_ROUTE = path.startsWith('/enroll/');
 
 const PayPage = React.lazy(() => import('@/pages/PayPage'));
+const PniPayPage = React.lazy(() => import('@/pages/PniPayPage'));
 const EnrollAutopayPage = React.lazy(() => import('@/pages/EnrollAutopayPage'));
 
 export default function App() {
-  if (!IS_PAY_ROUTE && !IS_ENROLL_ROUTE) return <PreAuthBoot />;
+  if (!IS_PAY_ROUTE && !IS_PNI_PAY_ROUTE && !IS_ENROLL_ROUTE) return <PreAuthBoot />;
 
   return (
     <Suspense fallback={<div style={{ minHeight: '100vh', background: '#f8fafc' }} />}>
-      {IS_PAY_ROUTE ? <PayPage /> : <EnrollAutopayPage />}
+      {IS_PAY_ROUTE ? <PayPage /> : IS_PNI_PAY_ROUTE ? <PniPayPage /> : <EnrollAutopayPage />}
     </Suspense>
   );
 }

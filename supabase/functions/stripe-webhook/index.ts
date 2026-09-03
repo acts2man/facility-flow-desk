@@ -86,6 +86,14 @@
  *      catches and treats as "already recorded" → 200, not 500. Dedup therefore
  *      holds at the storage layer even if surface 2 is raced past.
  *
+ * ── TWO PAYABLES, ONE WEBHOOK ────────────────────────────────────────────────
+ * An event whose PaymentIntent carries metadata.payable_type='pni' is a payment
+ * against a resident's personal-needs running account, not an invoice. It is
+ * branched off FIRST, inside the try block, and returns — see
+ * handlePniSettlement. That lane writes a pni_transaction deposit and a
+ * pni_payment row and touches accounting_invoice / accounting_payment not at
+ * all; the invoice path below it is unchanged and unreachable for those events.
+ *
  * ── GUARDS ───────────────────────────────────────────────────────────────────
  * Never touch a void / write_off / already-paid invoice.
  *
@@ -349,6 +357,27 @@ Deno.serve(async (req) => {
   }
 
   try {
+    // ── PNI LANE — branched FIRST, and it returns ────────────────────────────
+    // A payment raised against a resident's personal-needs (PNI) running
+    // account carries metadata.payable_type='pni' and has NO invoice behind it.
+    // Everything below this block is the invoice path and must stay unreachable
+    // for these events: resolveInvoice would find nothing, the event would be
+    // marked 'invoice_not_found', and the deposit would never post.
+    //
+    // Nothing in the invoice path is modified by this feature. This is one
+    // guarded branch with an early return, and it reads the SAME
+    // metadata.care_amount_cents the invoice path reads — it never re-derives
+    // the care/fee split either.
+    if (String(obj?.metadata?.payable_type ?? "") === "pni") {
+      return await handlePniSettlement(supabase, {
+        eventId,
+        eventType,
+        obj,
+        settlement,
+        llcCode,
+      });
+    }
+
     // ── Map the settlement back to an invoice ────────────────────────────────
     const invoice = await resolveInvoice(supabase, settlement, llcCode);
     if (!invoice) {
@@ -516,6 +545,184 @@ Deno.serve(async (req) => {
     return json({ error: "processing_error", detail: message }, 500);
   }
 });
+
+// ── PNI settlement ────────────────────────────────────────────────────────────
+// The whole of the PNI lane. Nothing here touches accounting_invoice,
+// accounting_payment, or any function the invoice path uses.
+//
+// ── WHAT A SETTLEMENT DOES ───────────────────────────────────────────────────
+// It inserts ONE pni_transaction row of txn_type='deposit' for the CARE amount.
+// owed = purchases - deposits, so the resident's balance drops out of the
+// arithmetic that was already there. There is no new balance logic — that is
+// the entire design, and it is why nothing here reads or writes a total.
+//
+// ── THE FEE IS NOT RESIDENT MONEY ────────────────────────────────────────────
+// The surcharge / processing fee is recorded on pni_payment and is NEVER
+// written to pni_transaction. A fee row in that ledger would count as a
+// `purchase` and make the family owe us the cost of paying us.
+//
+// ── IDEMPOTENCY ──────────────────────────────────────────────────────────────
+// pni_payment.payment_intent_id is UNIQUE, and that column is the whole guard.
+// A replayed webhook cannot double-credit because only the request that
+// successfully CLAIMS the row (flips it to settled, or wins the unique index by
+// inserting it) goes on to write the deposit. The duplicate path still repairs
+// a missing deposit — a crash between the claim and the insert would otherwise
+// strand the family's money — and cannot double-write it, because it checks for
+// the deposit by the PaymentIntent id it is stamped with.
+async function handlePniSettlement(
+  supabase: ReturnType<typeof createClient>,
+  args: {
+    eventId: string;
+    eventType: string;
+    obj: Record<string, any>;
+    settlement: ExtractedSettlement;
+    llcCode: string;
+  },
+): Promise<Response> {
+  const { eventId, eventType, obj, settlement, llcCode } = args;
+  const metadata = (obj?.metadata ?? {}) as Record<string, string>;
+
+  const paymentIntentId = settlement.paymentIntentId;
+  if (!paymentIntentId) {
+    await markEvent(supabase, eventId, "skipped", "pni_no_payment_intent");
+    return json({ received: true, skipped: "pni_no_payment_intent", event_id: eventId });
+  }
+
+  const residentId = String(metadata?.resident_id ?? "").trim();
+  if (!residentId) {
+    await markEvent(supabase, eventId, "skipped", "pni_no_resident");
+    return json({ received: true, skipped: "pni_no_resident", event_id: eventId });
+  }
+  // The LLC on the intent, falling back to the routing param. Both are the same
+  // value in every case pay-portal produces.
+  const pniLlc = String(metadata?.llc_id ?? "").trim() || llcCode;
+
+  // ── THE SPLIT IS READ, NEVER RE-DERIVED ────────────────────────────────────
+  // Exactly as the invoice path does it. pay-portal computed the fee from
+  // Stripe's own card-funding data at charge time; recomputing here would be a
+  // second fee implementation that can disagree with the one the family saw.
+  const careCentsRaw = Number(metadata?.care_amount_cents);
+  const settledCents = Math.round((settlement.amountDollars ?? 0) * 100);
+  if (!Number.isInteger(careCentsRaw) || careCentsRaw <= 0 || careCentsRaw > settledCents) {
+    // Refusing is the safe direction: a deposit for a made-up amount would
+    // silently forgive part of a real balance.
+    await markEvent(supabase, eventId, "skipped", "pni_bad_care_split");
+    return json({ received: true, skipped: "pni_bad_care_split", event_id: eventId });
+  }
+  const feeCents = settledCents - careCentsRaw;
+  const nowIso = new Date().toISOString();
+
+  const { data: existing, error: readErr } = await supabase
+    .from("pni_payment")
+    .select("id, status, method_kind")
+    .eq("payment_intent_id", paymentIntentId)
+    .maybeSingle();
+  if (readErr) throw new Error(`pni_payment read failed: ${readErr.message}`);
+
+  // PREFER WHAT PAY-PORTAL RECORDED. It read the method type straight off the
+  // ConfirmationToken at charge time and knows it exactly. Deriving it from the
+  // event is the fallback, and a lossy one: our intents are created with BOTH
+  // method types, so paymentMethodTypeOf() can only answer when the charge
+  // object came expanded, and defaults to card otherwise.
+  const methodKind =
+    String(existing?.method_kind ?? "").trim() ||
+    paymentMethodTypeOf(obj) ||
+    (settlement.method === "ach" ? "us_bank_account" : "card");
+
+  // ── Claim ──────────────────────────────────────────────────────────────────
+  // Exactly one invocation may go on to write the deposit.
+  let claimed = false;
+
+  if (existing) {
+    // Flip to settled ONLY if it is not settled already. The condition lives in
+    // the UPDATE, not in the read above, so it is atomic under Postgres row
+    // locking and a concurrent replay loses.
+    const { data: flipped, error: flipErr } = await supabase
+      .from("pni_payment")
+      .update({ status: "settled", settled_at: nowIso })
+      .eq("payment_intent_id", paymentIntentId)
+      .neq("status", "settled")
+      .select("id");
+    if (flipErr) throw new Error(`pni_payment claim failed: ${flipErr.message}`);
+    claimed = (flipped ?? []).length > 0;
+  } else {
+    // No row at all: the webhook beat pay-portal's best-effort insert, or the
+    // intent was raised outside the portal. Insert it settled — the UNIQUE index
+    // on payment_intent_id arbitrates the race, and 23505 means another
+    // invocation already owns this settlement.
+    const { error: insErr } = await supabase.from("pni_payment").insert({
+      resident_id: residentId,
+      llc_id: pniLlc,
+      payment_intent_id: paymentIntentId,
+      care_amount_cents: careCentsRaw,
+      fee_cents: feeCents,
+      method_kind: methodKind,
+      status: "settled",
+      settled_at: nowIso,
+    });
+    if (insErr && insErr.code !== "23505") {
+      throw new Error(`pni_payment insert failed: ${insErr.message}`);
+    }
+    claimed = !insErr;
+  }
+
+  // ── The deposit ────────────────────────────────────────────────────────────
+  // Written by the claimer. The duplicate path still checks whether the deposit
+  // exists, so a crash between the claim and this insert self-heals on Stripe's
+  // next retry instead of stranding the money.
+  if (!claimed) {
+    const { data: already } = await supabase
+      .from("pni_transaction")
+      .select("id")
+      .eq("reference_number", paymentIntentId)
+      .eq("txn_type", "deposit")
+      .is("deleted_at", null)
+      .limit(1)
+      .maybeSingle();
+    if (already) {
+      await markEvent(supabase, eventId, "skipped", "pni_duplicate_payment_intent");
+      return json({ received: true, skipped: "pni_duplicate_payment_intent", payment_intent_id: paymentIntentId });
+    }
+    // Settled row, no deposit — a previous attempt died in between. Fall through
+    // and write it.
+  }
+
+  const { data: deposit, error: depErr } = await supabase
+    .from("pni_transaction")
+    .insert({
+      resident_id: residentId,
+      llc_id: pniLlc,
+      txn_type: "deposit",
+      // DOLLARS, to match every other row in this ledger. The CARE amount only.
+      amount: round2(careCentsRaw / 100),
+      // Pacific calendar date of settlement, per CLAUDE.md rule #3.10 — this
+      // function runs in UTC and a bare toISOString() slice would post an
+      // evening payment to tomorrow.
+      transaction_date: todayLA(),
+      description: "Online payment",
+      reference_number: paymentIntentId,
+      payment_method: methodKind === "us_bank_account" ? "ach" : "card",
+      created_by_email: "system",
+      notes: `Stripe ${methodKind === "us_bank_account" ? "ACH" : "card"} settlement (${eventType}) for PI ${paymentIntentId}.`
+        + (feeCents > 0
+          ? ` Charged $${(settledCents / 100).toFixed(2)} = $${(careCentsRaw / 100).toFixed(2)} to the account + $${(feeCents / 100).toFixed(2)} ${metadata?.fee_kind === "ach_processing" ? "processing fee" : "surcharge"}. The fee is recorded on pni_payment and is NOT part of this ledger.`
+          : ""),
+    })
+    .select("id")
+    .single();
+  if (depErr) throw new Error(`pni deposit insert failed: ${depErr.message}`);
+
+  await markEvent(supabase, eventId, "processed", null);
+  return json({
+    ok: true,
+    payable_type: "pni",
+    resident_id: residentId,
+    pni_transaction_id: deposit?.id ?? null,
+    payment_intent_id: paymentIntentId,
+    care_amount_cents: careCentsRaw,
+    fee_cents: feeCents,
+  });
+}
 
 // ── Fee booking (PR2) ─────────────────────────────────────────────────────────
 // PR1 charged care + fee as ONE PaymentIntent and posted only the care portion,

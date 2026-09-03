@@ -516,6 +516,38 @@ const FUNCTION_ROUTES = {
   // EVERY PAYER TYPE MINTS. The category rule that shipped alongside the
   // binding ('private' only) is gone — MasterCare, CalAIM, Kaiser, ILS, ASC,
   // Alta, Sutter, Private Pay and Charity all enroll.
+  // get_pni_pay_link(p_resident_id uuid, p_recipient_email text) returns jsonb —
+  // the staff-facing "Get Pay Link" button on the PNI Outstanding report. Same
+  // pattern and same reasoning as getInvoicePayLink above (SECURITY DEFINER over
+  // pni_pay_link, which is RLS-enabled with zero policies), for the OTHER
+  // payable: a resident's personal-needs running account rather than an invoice.
+  //
+  // The balance is never computed here or in the RPC — get_pni_pay_link reads
+  // get_pni_outstanding, which is the single source of truth for
+  // purchases-minus-deposits and derives llc_id off the placement chain.
+  //
+  // COPY-ONLY: returns a URL (https://sacseniorcarecrm.com/pay-pni/<token>),
+  // sends no email. Reuses the resident's existing live token; mints only when
+  // there is none, and those tokens never expire — they get printed into
+  // statement PDFs families open months later.
+  //
+  // p_recipient_email is the ONE write besides the token: when the resident has
+  // no email on file the RPC returns { error: 'no_recipient_email' } so the UI
+  // can prompt, and passing one back saves it to
+  // resident.responsible_party_email (the column get_pni_outstanding reads) and
+  // mints in the same call.
+  //
+  // Returns { eligible:true, token, url, reused, resident_name, facility_name,
+  // llc_id, llc_name, owed, recipient_email, email_saved } |
+  // { eligible:false, reason } | { error:'not_authorized' | 'no_recipient_email' }.
+  getPniPayLink: {
+    rpc: 'get_pni_pay_link',
+    args: (p = {}) => ({
+      p_resident_id: p.resident_id,
+      p_recipient_email: p.recipient_email ?? null,
+    }),
+  },
+
   mintAutopayEnrollLink: {
     rpc: 'mint_autopay_enroll_link',
     args: (p = {}) => ({
