@@ -9,7 +9,7 @@ import {
   Inbox, ListChecks, Loader2, MessageSquare, Pencil, X, Link2, Ban, Trash2,
   ArrowUpCircle, RotateCcw, HelpCircle,
   User, Home, Check, ChevronsUpDown,
-  UserCheck, ShieldCheck, ThumbsDown,
+  UserCheck, ShieldCheck, ThumbsDown, Bot,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -1752,6 +1752,40 @@ function SourceChip({ task }) {
   return <Badge className={cls} title="Raised from a timecard">{inner}</Badge>;
 }
 
+// Humanise a detector's alert_type for the "Auto" chip tooltip:
+// 'ach_enrollment_gap' -> 'ACH enrollment gap'. Generic on purpose — a detector
+// added later gets a readable tooltip without anyone editing this file.
+const DETECTOR_ACRONYMS = { ach: "ACH", llc: "LLC", pcp: "PCP", sba: "SBA" };
+export function humaniseAlertType(alertType) {
+  const raw = String(alertType || "").trim();
+  if (!raw) return "";
+  const words = raw.split("_").filter(Boolean).map((w) => DETECTOR_ACRONYMS[w.toLowerCase()] || w);
+  if (words.length === 0) return "";
+  const [first, ...rest] = words;
+  const head = DETECTOR_ACRONYMS[first.toLowerCase()] ? first : first.charAt(0).toUpperCase() + first.slice(1);
+  return [head, ...rest].join(" ");
+}
+
+// "Auto" chip for a task the system raised from a system_alert, rather than a
+// person typing it in. The detector's alert_type rides along on task_type (set by
+// promote_alerts_to_tasks), so naming the detector costs no extra query.
+//
+// Why it matters on screen: these tasks appear in someone's list overnight with
+// nobody's name attached to the decision. The chip is the answer to "where did
+// this come from?", and the tooltip says which check produced it.
+function AutoChip({ task }) {
+  if (task?.source !== "system_alert") return null;
+  const detector = humaniseAlertType(task?.task_type);
+  return (
+    <Badge
+      className="border-0 bg-amber-100 text-amber-800 gap-1 inline-flex items-center"
+      title={detector ? `Raised automatically by the ${detector} check` : "Raised automatically by a system check"}
+    >
+      <Bot className="w-3 h-3" /> Auto
+    </Badge>
+  );
+}
+
 // Linked-record chips for a task's optional resident_id / facility_id. Each
 // navigates to the record it names. A home is shown by NAME ("Golden
 // Residence") — never "#21", never its LLC code. Names come from the page-level
@@ -1902,6 +1936,7 @@ function QueueCard({ task, coveringFor, focused, daysSinceActivity, onSubmit, on
               <StatusBadge task={task} />
               <ApprovalBadge task={task} />
               <SourceChip task={task} />
+              <AutoChip task={task} />
               <TaskLinkChips task={task} />
               <CoveringBadge coveringFor={coveringFor} />
               {overdue && (
@@ -1978,6 +2013,7 @@ function ReviewCard({
               </button>
               <PriorityBadge priority={task.priority} />
               <SourceChip task={task} />
+              <AutoChip task={task} />
               <TaskLinkChips task={task} />
               <CoveringBadge coveringFor={coveringFor} />
               {task.rework_count > 0 && (
@@ -3402,6 +3438,7 @@ function TaskDetailDialog({
             <StatusBadge task={task} />
             <ApprovalBadge task={task} />
             <SourceChip task={task} />
+            <AutoChip task={task} />
             <TaskLinkChips task={task} />
             <CoveringBadge coveringFor={coveringFor} />
             {isOverdue(task) && (
