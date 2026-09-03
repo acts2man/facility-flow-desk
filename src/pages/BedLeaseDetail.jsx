@@ -2,7 +2,7 @@ import React, { useCallback, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
-import { ArrowLeft, Building2, MapPin, Phone, User, Mail, FileText, BadgeCheck, Users, Receipt, DollarSign, ChevronDown, ChevronRight, Download, Printer, Repeat, UserPlus, StopCircle } from "lucide-react";
+import { ArrowLeft, Building2, MapPin, Phone, User, Mail, FileText, BadgeCheck, Users, Receipt, DollarSign, ChevronDown, ChevronRight, Download, Printer, Repeat, UserPlus, StopCircle, Pencil } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -12,6 +12,7 @@ import RecordPayoutModal from "@/components/bedlease/RecordPayoutModal";
 import WrapResidentModal from "@/components/bedlease/WrapResidentModal";
 import PlacementModal from "@/components/bedlease/PlacementModal";
 import StopPayoutModal from "@/components/bedlease/StopPayoutModal";
+import EditHomeDialog from "@/components/bedlease/EditHomeDialog";
 
 // Mirror the outreach_status badge colors used on the Bed Lease list page.
 const STATUS_COLORS = {
@@ -334,6 +335,8 @@ export default function BedLeaseDetail() {
 
   const [recordOpen, setRecordOpen] = useState(false);
   const [placementOpen, setPlacementOpen] = useState(false);
+  // Edit dialog for this home's contact info + payout notes.
+  const [editOpen, setEditOpen] = useState(false);
   // Resident being wrapped ({ id, name }), or null when the modal is closed.
   const [wrapResident, setWrapResident] = useState(null);
   // Resident whose payouts are being stopped ({ id, name, rate }), or null.
@@ -489,6 +492,14 @@ export default function BedLeaseDetail() {
               )}
             </div>
             <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setEditOpen(true)}
+                title="Edit this home's contact info and payout notes"
+              >
+                <Pencil className="w-3.5 h-3.5 mr-1" /> Edit
+              </Button>
               <Button
                 size="sm"
                 onClick={() => setPlacementOpen(true)}
@@ -870,17 +881,24 @@ export default function BedLeaseDetail() {
         </CardContent>
       </Card>
 
-      {/* Notes — only when present */}
+      {/* Payout notes — only when present. Edited via the header's Edit button. */}
       {facility.notes && (
         <Card className="mt-4">
           <CardContent className="p-6">
             <div className="flex items-center gap-2 mb-2">
               <FileText className="w-4 h-4 text-muted-foreground" />
-              <p className="text-sm font-semibold">Notes</p>
+              <p className="text-sm font-semibold">Payout notes</p>
             </div>
             <p className="text-sm text-muted-foreground whitespace-pre-wrap">{facility.notes}</p>
           </CardContent>
         </Card>
+      )}
+
+      {editOpen && (
+        <EditHomeDialog
+          facility={facility}
+          onClose={() => setEditOpen(false)}
+        />
       )}
 
       {recordOpen && (
