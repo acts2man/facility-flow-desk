@@ -4,6 +4,7 @@ import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
 import { Badge } from "@/components/ui/badge";
 import { coveredUserIds } from "@/lib/coverage";
+import { isSnoozed } from "@/lib/taskSnooze";
 
 /**
  * TasksNavBadge
@@ -56,12 +57,16 @@ export default function TasksNavBadge() {
   // Same widening the Tasks page applies to My Queue / Review Inbox.
   const covered = React.useMemo(() => coveredUserIds(coverageRows, uid), [coverageRows, uid]);
 
+  // A snoozed task is not waiting on anyone today — it is deliberately out of
+  // the queue until its date — so it must not keep the badge lit. Same
+  // predicate the Tasks page filters its lists with (src/lib/taskSnooze.js).
   const count = uid
     ? tasks.filter(
         (t) =>
-          ((t.assigned_to === uid || covered.has(t.assigned_to)) &&
+          !isSnoozed(t) &&
+          (((t.assigned_to === uid || covered.has(t.assigned_to)) &&
             ["pending", "rework"].includes(t.status)) ||
-          ((t.reviewer_id === uid || covered.has(t.reviewer_id)) && t.status === "submitted"),
+            ((t.reviewer_id === uid || covered.has(t.reviewer_id)) && t.status === "submitted")),
       ).length
     : 0;
 

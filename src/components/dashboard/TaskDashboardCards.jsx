@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import {
   ClipboardList, AlertTriangle, Users, ChevronRight, CheckCircle2,
 } from "lucide-react";
+import { isSnoozed } from "@/lib/taskSnooze";
 
 /**
  * Dashboard task cards — display only.
@@ -196,12 +197,37 @@ export default function TaskDashboardCards({ className = "" }) {
   const { user } = useAuth();
   const userId = user?.id;
 
-  const { data: metrics = [], isLoading } = useQuery({
+  const { data: rawMetrics = [], isLoading } = useQuery({
     queryKey: ["task-metrics"],
     queryFn: () => base44.entities.VTaskMetrics.list(),
     staleTime: 60_000,
     enabled: !!userId,
   });
+
+  // Snoozed tasks are hidden here for the same reason they are hidden on
+  // /tasks: a snooze is "not now", and a dashboard tile that keeps counting one
+  // makes the switch pointless. v_task_metrics carries no snoozed_until, so the
+  // flag comes off the task rows themselves — read through the EXACT query key
+  // and shape the Tasks page uses, so this is normally served from cache rather
+  // than re-fetched. There is no "Show snoozed" here: the dashboard is a
+  // summary, and /tasks is where the toggle lives.
+  const { data: taskRows = [] } = useQuery({
+    queryKey: ["tasks"],
+    queryFn: async () => {
+      const rows = await base44.entities.Task.list("-created_at", 2000);
+      return Array.isArray(rows) ? rows : [];
+    },
+    staleTime: 5000,
+    enabled: !!userId,
+  });
+  const snoozedIds = useMemo(
+    () => new Set(taskRows.filter((t) => isSnoozed(t)).map((t) => t.id)),
+    [taskRows],
+  );
+  const metrics = useMemo(
+    () => rawMetrics.filter((r) => !snoozedIds.has(r.task_id)),
+    [rawMetrics, snoozedIds],
+  );
 
   // Reuse the exact query key/shape the Tasks page uses so the cache is shared.
   const { data: activeUsers = [] } = useQuery({

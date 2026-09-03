@@ -41,6 +41,10 @@ import {
   getCanonical,
 } from "@/lib/payerCanonical";
 import {
+  authorizationPolicy,
+  validateAuthorizationDates,
+} from "@/lib/authorizationPolicy";
+import {
   isMCWrapPacketResident,
   allWrapDocsPresentInDraft,
   wrapDocsFromDraft,
@@ -287,7 +291,83 @@ function SecondaryProfileSection({ draft, onDraftChange }) {
   );
 }
 
-export function Step2BillingSetup({ residentId, moveInDate, inPersonAssessment, draft, onDraftChange, payerAliases, resident }) {
+// ── Payer authorization window ───────────────────────────────────────────────
+// One field group for EVERY payer. Which fields appear, which are required, and
+// what they are called come from authorizationPolicy(alias) — the same policy
+// the resident-detail billing editor renders, so the wizard and the editor can
+// never disagree about what a payer needs:
+//
+//   • Private Pay / Charity   → nothing shown (no authorization concept)
+//   • MasterCare Long-Term    → SBA start date only. An SBA has no expiration
+//                               and is never renewed.
+//   • MC Recuperative, ILS,
+//     ASC, CalAIM, Alta,
+//     Kaiser, Sutter          → start + end, BOTH REQUIRED before Step 2 passes
+//
+// No date here is ever auto-derived from a renewal period: authorization terms
+// vary by payer and by resident and are copied off the authorization letter.
+function AuthorizationFields({ alias, draft, onDraftChange, showErrors }) {
+  const policy = authorizationPolicy(alias);
+  if (!alias || (!policy.showStart && !policy.showEnd)) return null;
+  const errors = validateAuthorizationDates(draft || {}, policy);
+
+  return (
+    <div className="border border-blue-200 bg-blue-50 rounded-lg p-3 space-y-3">
+      <p className="text-xs font-semibold text-blue-800 uppercase tracking-wide">Payer Authorization</p>
+      {policy.showReference && (
+        <div>
+          <Label>
+            {policy.referenceLabel}{" "}
+            <span className="text-xs text-muted-foreground font-normal">(optional)</span>
+          </Label>
+          <Input
+            className="mt-1"
+            value={draft?.loa_reference_number || ""}
+            onChange={e => onDraftChange({ loa_reference_number: e.target.value })}
+            placeholder="e.g. LOA-2025-12345"
+          />
+        </div>
+      )}
+      <div className={policy.showEnd ? "grid grid-cols-2 gap-3" : ""}>
+        {policy.showStart && (
+          <div>
+            <Label>
+              {policy.startLabel}
+              {policy.startRequired && <span className="text-destructive"> *</span>}
+            </Label>
+            <ValidatedDateInput
+              value={draft?.authorization_start_date || ""}
+              onChange={e => onDraftChange({ authorization_start_date: e.target.value })}
+              className="mt-1"
+            />
+            {showErrors && errors.authorization_start_date && (
+              <p className="text-xs text-destructive mt-0.5">{errors.authorization_start_date}</p>
+            )}
+          </div>
+        )}
+        {policy.showEnd && (
+          <div>
+            <Label>
+              {policy.endLabel}
+              {policy.endRequired && <span className="text-destructive"> *</span>}
+            </Label>
+            <ValidatedDateInput
+              value={draft?.authorization_exp_date || ""}
+              onChange={e => onDraftChange({ authorization_exp_date: e.target.value })}
+              className="mt-1"
+            />
+            {showErrors && errors.authorization_exp_date && (
+              <p className="text-xs text-destructive mt-0.5">{errors.authorization_exp_date}</p>
+            )}
+          </div>
+        )}
+      </div>
+      {policy.note && <p className="text-xs text-blue-700">{policy.note}</p>}
+    </div>
+  );
+}
+
+export function Step2BillingSetup({ residentId, moveInDate, inPersonAssessment, draft, onDraftChange, payerAliases, resident, showErrors }) {
   const [selectedPayer, setSelectedPayer] = useState(draft?.payer_alias_id || "");
   const selectedAlias = payerAliases.find(a => a.id === selectedPayer);
   const [showRateWarning, setShowRateWarning] = useState(false);
@@ -363,7 +443,12 @@ export function Step2BillingSetup({ residentId, moveInDate, inPersonAssessment, 
       pay_terms: null,
       payment_terms_days: alias.payment_terms_days || 30,
       billing_type: CANONICAL_TO_BILLING_TYPE[alias.canonical] ?? alias.billing_type,
-      authorization_required: alias.requires_secondary_profile || false,
+      // The alias's OWN authorization flag — NOT requires_secondary_profile.
+      // Those are unrelated: MasterCare Long-Term needs a resident's-portion
+      // profile but is authorized by a non-expiring SBA, and conflating the
+      // two put every MC Long-Term profile behind an expiry countdown it
+      // does not have.
+      authorization_required: alias.authorization_required || false,
       proration_allowed: alias.proration_allowed,
     };
     if (alias.rate_type) updates.rate_type = alias.rate_type === "flat_period" ? "monthly" : alias.rate_type;
@@ -423,20 +508,11 @@ export function Step2BillingSetup({ residentId, moveInDate, inPersonAssessment, 
             <Label>Monthly Rate (MasterCare Portion) *</Label>
             <Input type="number" min="0" step="0.01" value={draft?.rate_amount || inPersonAssessment?.placement_rate_agreed || ""} onChange={e => onDraftChange({ rate_amount: parseFloat(e.target.value) || 0 })} onWheel={e => e.target.blur()} className="mt-1" />
           </div>
-          <div>
-            <Label>Auth Start Date</Label>
-            <ValidatedDateInput value={draft?.auth_start_date || ""} onChange={e => {
-              const start = e.target.value;
-              let expDate = "";
-              // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
-              if (start) { const d = new Date(start + "T00:00:00"); d.setFullYear(d.getFullYear() + 1); expDate = d.toISOString().split("T")[0]; }
-              onDraftChange({ auth_start_date: start, auth_end_date: expDate });
-            }} className="mt-1" />
-          </div>
-          <div>
-            <Label>Auth Exp Date <span className="text-xs text-muted-foreground font-normal">(auto: 12 months from start)</span></Label>
-            <ValidatedDateInput value={draft?.auth_end_date || ""} onChange={e => onDraftChange({ auth_end_date: e.target.value })} className="mt-1" />
-          </div>
+          {/* Authorization dates for EVERY payer — including MasterCare — are
+              collected once by <AuthorizationFields> below. MasterCare
+              Long-Term is authorized by an SBA, which has no expiration date
+              and is never renewed, so the 12-month "Auth Exp Date" that used
+              to be auto-derived here has been removed outright. */}
         </div>
       );
     }
@@ -627,32 +703,7 @@ export function Step2BillingSetup({ residentId, moveInDate, inPersonAssessment, 
             <Label>Medi-Cal / CIN # {draft?.activation_mode === 'existing_resident_import' ? <span className="text-xs text-muted-foreground font-normal">(optional — saved to resident record)</span> : <span className="text-xs text-muted-foreground font-normal">(saved to resident record)</span>}</Label>
             <Input placeholder="e.g. 12345678A" value={draft?.cin_number || ""} onChange={e => onDraftChange({ cin_number: e.target.value })} className="mt-1 font-mono" />
           </div>
-          {selectedAlias?.authorization_required && !isMasterCare(selectedAlias) && (
-            <div className="border border-blue-200 bg-blue-50 rounded-lg p-3 space-y-3">
-              <p className="text-xs font-semibold text-blue-800 uppercase tracking-wide">Payer Authorization</p>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <Label>Authorization Start Date</Label>
-                  <ValidatedDateInput value={draft?.authorization_start_date || ""} onChange={e => {
-                    const start = e.target.value;
-                    let endDate = draft?.authorization_exp_date || "";
-                    if (start && selectedAlias?.renewal_period_months) {
-                      const d = new Date(start + "T00:00:00");
-                      d.setMonth(d.getMonth() + selectedAlias.renewal_period_months);
-                      // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
-                      endDate = d.toISOString().split("T")[0];
-                    }
-                    onDraftChange({ authorization_start_date: start, authorization_exp_date: endDate });
-                  }} className="mt-1" />
-                </div>
-                <div>
-                  <Label>Authorization End Date</Label>
-                  <ValidatedDateInput value={draft?.authorization_exp_date || ""} onChange={e => onDraftChange({ authorization_exp_date: e.target.value })} className="mt-1" />
-                  {selectedAlias?.renewal_period_months && <p className="text-xs text-blue-700 mt-0.5">Auto: {selectedAlias.renewal_period_months}mo from start</p>}
-                </div>
-              </div>
-            </div>
-          )}
+          <AuthorizationFields alias={selectedAlias} draft={draft} onDraftChange={onDraftChange} showErrors={showErrors} />
           {renderPayerFields()}
           {/* Optional secondary ("Resident's Portion") profile — shown for any
               insurance-type primary (everything except a standalone Private Pay
@@ -1545,6 +1596,48 @@ function WizardWrapPacketSend({ resident, draft, selectedAlias }) {
 }
 
 // ─── Step 6: Summary ──────────────────────────────────────────────────────────
+// Authorization block on the activation summary. Shows only the dates the
+// payer actually has — an SBA-authorized MasterCare Long-Term placement gets a
+// start date and no "Expires" line, because an SBA does not expire.
+function AuthorizationSummaryCard({ selectedAlias, draft }) {
+  const policy = authorizationPolicy(selectedAlias);
+  // auth_start_date / auth_end_date are legacy wizard draft keys, still read so
+  // a draft saved before this change still renders.
+  const start = draft?.authorization_start_date || draft?.auth_start_date || "";
+  const end = draft?.authorization_exp_date || draft?.auth_end_date || "";
+  const showEnd = policy.showEnd && !!end;
+  if (!policy.showStart && !policy.showEnd) return null;
+  if (!start && !showEnd && !draft?.auth_number && !draft?.loa_reference_number) return null;
+
+  const reference = draft?.loa_reference_number || draft?.auth_number;
+  return (
+    <Card>
+      <CardContent className="p-6 space-y-3 text-sm">
+        <p className="font-semibold text-base mb-2">Authorization</p>
+        {reference && (
+          <div className="flex justify-between">
+            <span className="text-muted-foreground">Auth #</span>
+            <span className="font-mono font-semibold">{reference}</span>
+          </div>
+        )}
+        {policy.showStart && start && (
+          <div className="flex justify-between border-t pt-3">
+            <span className="text-muted-foreground">{policy.startLabel}</span>
+            <span className="font-semibold">{safeFormat(start)}</span>
+          </div>
+        )}
+        {showEnd && (
+          <div className="flex justify-between border-t pt-3">
+            <span className="text-muted-foreground">{policy.endLabel}</span>
+            <span className="font-semibold">{safeFormat(end)}</span>
+          </div>
+        )}
+        {policy.note && <p className="text-xs text-muted-foreground pt-1">{policy.note}</p>}
+      </CardContent>
+    </Card>
+  );
+}
+
 export function Step6Summary({ resident, facility, selectedAlias, draft, moveInDate }) {
   const activationMode = draft?.activation_mode === 'existing_resident_import'
     ? 'existing_resident_import'
@@ -1622,15 +1715,7 @@ export function Step6Summary({ resident, facility, selectedAlias, draft, moveInD
           )}
         </CardContent>
       </Card>
-      {draft?.auth_end_date && (
-        <Card>
-          <CardContent className="p-6 space-y-3 text-sm">
-            <p className="font-semibold text-base mb-2">Authorization</p>
-            {draft.auth_number && <div className="flex justify-between"><span className="text-muted-foreground">Auth #</span><span className="font-mono font-semibold">{draft.auth_number}</span></div>}
-            <div className="flex justify-between border-t pt-3"><span className="text-muted-foreground">Expires</span><span className="font-semibold">{safeFormat(draft.auth_end_date)}</span></div>
-          </CardContent>
-        </Card>
-      )}
+      <AuthorizationSummaryCard selectedAlias={selectedAlias} draft={draft} />
       <WizardWrapPacketSend resident={resident} draft={draft} selectedAlias={selectedAlias} />
     </div>
   );

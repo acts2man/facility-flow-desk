@@ -36,7 +36,12 @@ import {
   applyAliasDefaults,
   computeNextInvoiceDateFromStart,
 } from "@/lib/billingProfileDefaults";
-import { rateTypeForAlias, isMCRecup, isILS } from "@/lib/payerCanonical";
+import { rateTypeForAlias, isMCRecup } from "@/lib/payerCanonical";
+import {
+  authorizationPolicy,
+  requiresAuthorizationDates,
+  validateAuthorizationDates,
+} from "@/lib/authorizationPolicy";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import ValidatedDateInput from "@/components/ui/ValidatedDateInput";
 import { useAuth } from "@/lib/AuthContext";
@@ -149,15 +154,26 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved, autoOp
   const [renewing, setRenewing] = useState(false);
 
   const alias = payerAliases.find(a => a.id === profile.payer_alias_id);
-  const renewalMonths = alias?.renewal_period_months || 12;
+  // What this payer's authorization looks like. MasterCare Long-Term is
+  // authorized by an SBA, which HAS NO EXPIRATION AND IS NEVER RENEWED — so for
+  // it `policy.showEnd` is false and every expiry/renewal affordance below
+  // (the countdown badge, the Renew button, the renewal history) is suppressed.
+  // Nothing here auto-derives an end date from a renewal period: authorization
+  // terms vary per payer and per resident, and are copied off the letter.
+  const policy = authorizationPolicy(alias);
+  const showExpiry = policy.showEnd;
 
-  const expDate = profile.authorization_exp_date ? new Date(profile.authorization_exp_date + "T00:00:00") : null;
+  const expDate = showExpiry && profile.authorization_exp_date ? new Date(profile.authorization_exp_date + "T00:00:00") : null;
   const today = new Date(); today.setHours(0,0,0,0);
   const daysLeft = expDate ? Math.round((expDate - today) / 86400000) : null;
   const isExpired = daysLeft !== null && daysLeft < 0;
   const isExpiringSoon = daysLeft !== null && daysLeft >= 0 && daysLeft <= 45;
 
-  const statusBadge = isExpired
+  const statusBadge = !showExpiry
+    ? (profile.authorization_start_date
+        ? <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">On file</span>
+        : <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-gray-100 text-gray-500">Not set</span>)
+    : isExpired
     ? <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-red-100 text-red-700">Expired</span>
     : isExpiringSoon
     ? <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-700">Expiring in {daysLeft}d</span>
@@ -167,11 +183,22 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved, autoOp
 
   const history = Array.isArray(profile.loa_history) ? profile.loa_history : [];
 
+  // Blocking validation on the inline editor, same rules as the profile form.
+  const editErrors = Object.values(
+    validateAuthorizationDates(
+      { authorization_start_date: startDate, authorization_exp_date: endDate },
+      policy,
+    ),
+  );
+
   const handleSave = async () => {
+    if (editErrors.length > 0) return;
     setSaving(true);
     await base44.entities.BillingProfile.update(profile.id, {
       authorization_start_date: startDate || null,
-      authorization_exp_date: endDate || null,
+      // An SBA-authorized payer has no expiration field on screen, so the
+      // editor must not write one back either.
+      ...(showExpiry ? { authorization_exp_date: endDate || null } : {}),
     });
     qc.invalidateQueries({ queryKey: ["billing-profiles", profile.resident_id] });
     setSaving(false);
@@ -191,13 +218,11 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved, autoOp
       // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
       defEff = new Date().toISOString().split("T")[0];
     }
-    const e2 = new Date(defEff + "T00:00:00");
-    e2.setMonth(e2.getMonth() + renewalMonths);
-    // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
-    const defExp = e2.toISOString().split("T")[0];
+    // The new expiration is NOT guessed from a renewal period — it is typed in
+    // from the renewed authorization letter.
     setRenewForm({
       effective_date: defEff,
-      expiration_date: defExp,
+      expiration_date: "",
       reference_number: "",
       file: null,
       notes: "",
@@ -206,16 +231,7 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved, autoOp
   };
 
   const handleEffectiveChange = (val) => {
-    setRenewForm(f => {
-      const next = { ...f, effective_date: val };
-      if (val && renewalMonths) {
-        const d = new Date(val + "T00:00:00");
-        d.setMonth(d.getMonth() + renewalMonths);
-        // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
-        next.expiration_date = d.toISOString().split("T")[0];
-      }
-      return next;
-    });
+    setRenewForm(f => ({ ...f, effective_date: val }));
   };
 
   const submitRenewal = async () => {
@@ -363,18 +379,13 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved, autoOp
     }
   };
 
-  // Auto-calc end date when start changes. Re-derive on every complete start
-  // date (no "only if end empty" freeze) — with the masked input `val` only
-  // arrives as a full YYYY-MM-DD, so the year is never a partial value.
-  const handleStartChange = (val) => {
-    setStartDate(val);
-    if (val) {
-      const d = new Date(val + "T00:00:00");
-      d.setMonth(d.getMonth() + renewalMonths);
-      // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
-      setEndDate(d.toISOString().split("T")[0]);
-    }
-  };
+  // The end date is never derived from the start date. Authorization terms vary
+  // by payer and by resident, so a guessed expiry is a wrong expiry — it is
+  // entered from the authorization letter.
+  const handleStartChange = (val) => setStartDate(val);
+
+  // Private Pay / Charity have no authorization concept — no card, no fields.
+  if (!policy.showStart && !policy.showEnd) return null;
 
   return (
     <div className={`text-xs rounded-lg px-3 py-2.5 border mt-2 space-y-2 ${isExpired ? "bg-red-50 border-red-200" : isExpiringSoon ? "bg-amber-50 border-amber-200" : "bg-blue-50 border-blue-100"}`}>
@@ -382,7 +393,9 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved, autoOp
         <span className="font-semibold text-foreground">Authorization</span>
         <div className="flex items-center gap-1.5">
           {statusBadge}
-          <button onClick={handleRenew} className="text-xs text-blue-700 underline hover:text-blue-900">Renew</button>
+          {showExpiry && (
+            <button onClick={handleRenew} className="text-xs text-blue-700 underline hover:text-blue-900">Renew</button>
+          )}
           <button onClick={() => setEditing(e => !e)} className="text-xs text-muted-foreground underline hover:text-foreground">Edit</button>
         </div>
       </div>
@@ -400,7 +413,7 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved, autoOp
         <div className="space-y-1.5">
           <div className="flex flex-wrap gap-x-4 gap-y-1">
             {profile.authorization_start_date && <span>Start: <strong>{format(parseISO(profile.authorization_start_date), "MMM d, yyyy")}</strong></span>}
-            {profile.authorization_exp_date && <span>End: <strong>{format(parseISO(profile.authorization_exp_date), "MMM d, yyyy")}</strong></span>}
+            {showExpiry && profile.authorization_exp_date && <span>End: <strong>{format(parseISO(profile.authorization_exp_date), "MMM d, yyyy")}</strong></span>}
             {profile.loa_reference_number && (
               <span>Ref #: <strong className="font-mono">{profile.loa_reference_number}</strong></span>
             )}
@@ -409,9 +422,10 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved, autoOp
                 Document
               </a>
             )}
-            {!profile.authorization_start_date && !profile.authorization_exp_date && <span className="text-muted-foreground italic">No dates set — click Edit to add.</span>}
+            {!profile.authorization_start_date && (!showExpiry || !profile.authorization_exp_date) && <span className="text-muted-foreground italic">No dates set — click Edit to add.</span>}
           </div>
-          {history.length > 0 && (
+          {policy.note && <p className="text-muted-foreground">{policy.note}</p>}
+          {showExpiry && history.length > 0 && (
             <div className="pt-1">
               <button
                 onClick={() => setHistoryOpen(o => !o)}
@@ -447,22 +461,26 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved, autoOp
 
       {editing && (
         <div className="space-y-2 pt-1">
-          <div className="grid grid-cols-2 gap-2">
+          <div className={showExpiry ? "grid grid-cols-2 gap-2" : ""}>
             <div>
-              <label className="text-xs text-muted-foreground block mb-0.5">Start Date</label>
+              <label className="text-xs text-muted-foreground block mb-0.5">{policy.startLabel}</label>
               <ValidatedDateInput value={startDate} onChange={e => handleStartChange(e.target.value)}
                 className="h-7 text-xs" />
             </div>
-            <div>
-              <label className="text-xs text-muted-foreground block mb-0.5">Authorization End Date</label>
-              <ValidatedDateInput value={endDate} onChange={e => setEndDate(e.target.value)}
-                className="h-7 text-xs" />
-              {renewalMonths && <p className="text-xs text-muted-foreground mt-0.5">Auto: {renewalMonths}mo from start</p>}
-            </div>
+            {showExpiry && (
+              <div>
+                <label className="text-xs text-muted-foreground block mb-0.5">{policy.endLabel}</label>
+                <ValidatedDateInput value={endDate} onChange={e => setEndDate(e.target.value)}
+                  className="h-7 text-xs" />
+              </div>
+            )}
           </div>
+          {editErrors.length > 0 && (
+            <p className="text-xs text-destructive">{editErrors.join(" ")}</p>
+          )}
           <div className="flex gap-2 justify-end">
             <button onClick={() => setEditing(false)} className="text-xs text-muted-foreground underline">Cancel</button>
-            <button onClick={handleSave} disabled={saving} className="text-xs bg-primary text-primary-foreground px-2.5 py-1 rounded hover:bg-primary/90 disabled:opacity-50">
+            <button onClick={handleSave} disabled={saving || editErrors.length > 0} className="text-xs bg-primary text-primary-foreground px-2.5 py-1 rounded hover:bg-primary/90 disabled:opacity-50">
               {saving ? "Saving..." : "Save"}
             </button>
           </div>
@@ -501,9 +519,6 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved, autoOp
                   value={renewForm.expiration_date}
                   onChange={e => setRenewForm(f => ({ ...f, expiration_date: e.target.value }))}
                 />
-                {renewalMonths && (
-                  <p className="text-xs text-muted-foreground mt-0.5">Auto: {renewalMonths}mo from effective</p>
-                )}
               </div>
             </div>
             <div>
@@ -683,12 +698,17 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
       const alias = findAlias(data.payer_name, payerAliases);
       const payer_alias_id = alias?.id || data.payer_alias_id;
 
-      // ILS-only "Authorization (LOA)" handling. Resolve the alias being saved
-      // and treat it as ILS by canonical (app-standard predicate) OR alias name
-      // containing "ILS" (case-insensitive), consistent with how the editor
-      // gates the LOA section.
+      // Authorization period. The same policy the editor renders decides what
+      // this payer must carry, so no call path can save a windowed payer
+      // (ILS / ASC / CalAIM / Alta / Kaiser / Sutter / MC Recuperative) with a
+      // missing or inverted authorization window. The editor blocks Save on the
+      // identical check — reaching here means something bypassed the form.
       const savingAlias = alias || (payer_alias_id ? payerAliases.find(a => a.id === payer_alias_id) : null);
-      const savingILS = !!savingAlias && (isILS(savingAlias) || (savingAlias.alias || "").toLowerCase().includes("ils"));
+      const savingAuthPolicy = authorizationPolicy(savingAlias);
+      const savingAuthErrors = validateAuthorizationDates(data, savingAuthPolicy);
+      if (Object.keys(savingAuthErrors).length > 0) {
+        throw new Error(Object.values(savingAuthErrors).join(" "));
+      }
 
       // Validate payer alias mapping before saving
       if (payer_alias_id) {
@@ -793,7 +813,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
         approver_name: data.approver_name || null,
         purchase_order_number: data.purchase_order_number || null,
         is_primary: !!data.is_primary,
-        authorization_required: !!data.authorization_required,
+        // authorization_required is derived below, after the alias policy is known.
         hold_services: !!data.hold_services,
         recurring_enabled: !!data.recurring_enabled,
       };
@@ -832,14 +852,18 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
         delete payload.rate_exception_reason;
       }
 
-      // ILS LOA rule: when saving an ILS profile and ANY of the three LOA fields
-      // carries a value, mark authorization_required. For non-ILS payers the
-      // flag is left as the operator set it (the generic "Auth Required" toggle) —
-      // never force it off, since other payers may legitimately use it.
-      if (savingILS) {
-        const hasAnyLoa = !!(data.loa_reference_number || data.authorization_start_date || data.authorization_exp_date);
-        if (hasAnyLoa) payload.authorization_required = true;
-      }
+      // authorization_required is DERIVED, never a checkbox the operator has to
+      // remember: a payer whose policy demands an authorization window requires
+      // one, and so does any profile that actually carries authorization data.
+      // It is never forced OFF here — an existing flag is left standing.
+      const hasAnyAuthValue = !!(
+        data.loa_reference_number || data.authorization_start_date || data.authorization_exp_date
+      );
+      payload.authorization_required =
+        !!data.authorization_required ||
+        savingAuthPolicy.startRequired ||
+        savingAuthPolicy.endRequired ||
+        hasAnyAuthValue;
 
       // Auto-disable recurring if profile is being closed.
       // Only force-off when status is inactive/paused, or end_date is already in the past.
@@ -1105,15 +1129,16 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
   // Resolve form alias: payer_alias_id is now primary (set directly from PayerAlias dropdown)
   // Fall back to findAlias for legacy profiles that predate this change
   const formAlias = payerAliases.find(a => a.id === form.payer_alias_id) || findAlias(form.payer_name, payerAliases, form.payer_type);
-  // ILS gate for the "Authorization (LOA)" section: canonical predicate (app
-  // standard) OR alias name containing "ILS" (case-insensitive).
-  const isILSPayer = !!formAlias && (isILS(formAlias) || (formAlias.alias || "").toLowerCase().includes("ils"));
-  // Inline (non-blocking) validation: exp date earlier than start date.
-  // Both are YYYY-MM-DD strings, so lexicographic comparison is date-correct.
-  const authExpBeforeStart = isILSPayer
-    && form.authorization_start_date
-    && form.authorization_exp_date
-    && form.authorization_exp_date < form.authorization_start_date;
+  // ── Authorization period ──────────────────────────────────────────────────
+  // Which auth fields this payer has, which are required, and what they are
+  // called — all from the canonical, never a substring match on the alias name.
+  // The errors are BLOCKING: a payer that authorizes a fixed window cannot be
+  // saved without its dates, because the first anyone would otherwise hear of
+  // an expiry is a rejected invoice.
+  const authPolicy = authorizationPolicy(formAlias);
+  const authDatesRequired = authPolicy.startRequired || authPolicy.endRequired;
+  const authErrors = validateAuthorizationDates(form, authPolicy);
+  const authInvalid = Object.keys(authErrors).length > 0;
   const formExpectedTerms = formAlias ? termsFromDays(formAlias.payment_terms_days) : null;
   const termsDrift = formExpectedTerms && form.pay_terms !== formExpectedTerms;
   // payer_alias_id is required — block save and billing_active if missing
@@ -1199,6 +1224,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
     missing_start_date: !form.start_date,
     formPayerMissing,
     rate_exception_invalid: rateExceptionInvalid,
+    authorization_invalid: authInvalid,
     saveMutation_isPending: saveMutation.isPending,
   } : null;
   if (saveDisabledReasons && Object.values(saveDisabledReasons).some(Boolean)) {
@@ -1503,10 +1529,20 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                       </div>
                     )}
 
-                    {/* Authorization section — shown for any profile where authorization_required = true on the alias */}
+                    {/* Authorization section — shown for any payer that HAS an
+                        authorization period: one whose policy requires the dates
+                        (ILS / ASC / CalAIM / Alta / Kaiser / Sutter / MC
+                        Recuperative / MC Long-Term's SBA start date), or one
+                        flagged authorization_required on the alias or profile.
+                        The section itself renders nothing for Private Pay and
+                        Charity. */}
                     {(() => {
                       const alias = payerAliases.find(a => a.id === profile.payer_alias_id);
-                      if (!alias?.authorization_required && !profile.authorization_required) return null;
+                      if (
+                        !alias?.authorization_required &&
+                        !profile.authorization_required &&
+                        !requiresAuthorizationDates(alias)
+                      ) return null;
                       return (
                         <AuthorizationSection
                           profile={profile}
@@ -2063,93 +2099,88 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
               )}
             </div>
 
-            {/* Authorization — generic (non-ILS) payers. ILS payers use the
-                dedicated "Authorization (LOA)" section below instead, so the
-                auth date fields aren't rendered twice against the same form
-                state. */}
-            {!isILSPayer && (
-              <div className="space-y-3">
-                <div className="flex items-center gap-2">
-                  <input type="checkbox" id="auth_required" checked={form.authorization_required}
-                    onChange={e => setForm({ ...form, authorization_required: e.target.checked })} className="w-4 h-4" />
-                  <Label htmlFor="auth_required" className="cursor-pointer">Auth Required</Label>
-                </div>
-                {form.authorization_required && (
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <Label>Auth Start Date</Label>
-                      <ValidatedDateInput value={form.authorization_start_date} onChange={e => {
-                        const start = e.target.value;
-                        // Re-derive the exp date whenever a complete start date is
-                        // entered. (No "only if exp empty" freeze: with the masked
-                        // input `start` only arrives as a full YYYY-MM-DD, so the
-                        // year is never a partial value like 0002 — the source of
-                        // the 0003-05-01 corruption.)
-                        let expDate = form.authorization_exp_date;
-                        if (start) {
-                          const d = new Date(start + "T00:00:00");
-                          d.setFullYear(d.getFullYear() + 1);
-                          // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
-                          expDate = d.toISOString().split("T")[0];
-                        }
-                        setForm({ ...form, authorization_start_date: start, authorization_exp_date: expDate });
-                      }} />
-                    </div>
-                    <div>
-                      <Label>Auth Exp Date</Label>
-                      <ValidatedDateInput value={form.authorization_exp_date} onChange={e => setForm({ ...form, authorization_exp_date: e.target.value })} />
-                      <p className="text-xs text-muted-foreground mt-0.5">Auto-set to 12 months from start</p>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
+            {/* ── Authorization ──────────────────────────────────────────────
+                ONE editor for every payer. Which fields appear, and which are
+                required, is decided by authorizationPolicy(alias) — see
+                src/lib/authorizationPolicy.js:
 
-            {/* Authorization (LOA) — ILS only. Edits loa_reference_number /
-                authorization_start_date / authorization_exp_date. Saving with any
-                value set flips authorization_required=true (handled in the save
-                mutation). The 30-day expiry alert is generated separately in SQL. */}
-            {isILSPayer && (
+                  • Private Pay / Charity        → no authorization at all
+                  • MasterCare Long-Term         → SBA start date only. AN SBA
+                    HAS NO EXPIRATION AND IS NEVER RENEWED, so there is no end
+                    date, no expiry badge and no renewal prompt.
+                  • MasterCare Recuperative, ILS,
+                    ASC, CalAIM, Alta, Kaiser,
+                    Sutter                       → start + end, BOTH REQUIRED.
+                    (On Recuperative the end date is the 90-day recuperative
+                    stop date read by recuperative_stop_date() — not an expiry.)
+
+                Save is blocked on authErrors; saving with any authorization
+                value set flips authorization_required=true in the mutation. */}
+            {(authPolicy.showStart || authPolicy.showEnd) && (
               <div className="border border-indigo-200 bg-indigo-50 rounded-lg p-3 space-y-3">
-                <p className="text-xs font-semibold text-indigo-700 uppercase tracking-wide">Authorization (LOA)</p>
-                <div>
-                  <Label className="text-xs">Authorization #</Label>
-                  <Input
-                    className="mt-1"
-                    value={form.loa_reference_number}
-                    onChange={e => setForm({ ...form, loa_reference_number: e.target.value })}
-                    placeholder="e.g. LOA-2025-12345"
-                  />
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <p className="text-xs font-semibold text-indigo-700 uppercase tracking-wide">Authorization</p>
+                  {authDatesRequired && (
+                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
+                      Required for {formAlias?.alias || "this payer"}
+                    </span>
+                  )}
                 </div>
-                <div className="grid grid-cols-2 gap-3">
+
+                {authPolicy.showReference && (
                   <div>
-                    <Label className="text-xs">Authorization Start Date</Label>
-                    {/* ILS terms vary (often 6 months) — do NOT auto-derive the
-                        exp date. This onChange sets ONLY the start date. */}
-                    <ValidatedDateInput
+                    <Label className="text-xs">
+                      {authPolicy.referenceLabel}{" "}
+                      <span className="font-normal text-muted-foreground">(optional)</span>
+                    </Label>
+                    <Input
                       className="mt-1"
-                      value={form.authorization_start_date}
-                      onChange={e => setForm({ ...form, authorization_start_date: e.target.value })}
+                      value={form.loa_reference_number}
+                      onChange={e => setForm({ ...form, loa_reference_number: e.target.value })}
+                      placeholder="e.g. LOA-2025-12345"
                     />
-                  </div>
-                  <div>
-                    <Label className="text-xs">Authorization Exp Date</Label>
-                    <ValidatedDateInput
-                      className="mt-1"
-                      value={form.authorization_exp_date}
-                      onChange={e => setForm({ ...form, authorization_exp_date: e.target.value })}
-                    />
-                  </div>
-                </div>
-                {authExpBeforeStart && (
-                  <div className="flex items-start gap-2 text-xs text-amber-800">
-                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                    <span>Exp Date is earlier than Start Date — please double-check the authorization dates.</span>
                   </div>
                 )}
-                <p className="text-xs text-muted-foreground">
-                  Enter the current LOA reference number and its valid dates. You'll be alerted 30 days before expiry to obtain a renewed LOA.
-                </p>
+
+                <div className={authPolicy.showEnd ? "grid grid-cols-2 gap-3" : ""}>
+                  {authPolicy.showStart && (
+                    <div>
+                      <Label className="text-xs">
+                        {authPolicy.startLabel}
+                        {authPolicy.startRequired && <span className="text-destructive"> *</span>}
+                      </Label>
+                      <ValidatedDateInput
+                        className="mt-1"
+                        value={form.authorization_start_date}
+                        onChange={e => setForm({ ...form, authorization_start_date: e.target.value })}
+                      />
+                      {authErrors.authorization_start_date && (
+                        <p className="text-xs text-destructive mt-1">{authErrors.authorization_start_date}</p>
+                      )}
+                    </div>
+                  )}
+                  {authPolicy.showEnd && (
+                    <div>
+                      <Label className="text-xs">
+                        {authPolicy.endLabel}
+                        {authPolicy.endRequired && <span className="text-destructive"> *</span>}
+                      </Label>
+                      {/* Authorization terms vary by payer and by resident — the
+                          dates come off the authorization letter itself and are
+                          NEVER auto-derived from a renewal period. */}
+                      <ValidatedDateInput
+                        className="mt-1"
+                        value={form.authorization_exp_date}
+                        onChange={e => setForm({ ...form, authorization_exp_date: e.target.value })}
+                      />
+                      {authErrors.authorization_exp_date && (
+                        <p className="text-xs text-destructive mt-1">{authErrors.authorization_exp_date}</p>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {authPolicy.note && <p className="text-xs text-muted-foreground">{authPolicy.note}</p>}
               </div>
             )}
 
@@ -2274,7 +2305,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
             <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
             <Button
               onClick={handleSaveClick}
-              disabled={!form.payer_type || (!form.rate_amount && !formAlias?.rate_locked) || !form.start_date || formPayerMissing || rateExceptionInvalid || saveMutation.isPending}
+              disabled={!form.payer_type || (!form.rate_amount && !formAlias?.rate_locked) || !form.start_date || formPayerMissing || rateExceptionInvalid || authInvalid || saveMutation.isPending}
               title={
                 formPayerMissing
                   ? "A valid PayerAlias must be linked before saving"
