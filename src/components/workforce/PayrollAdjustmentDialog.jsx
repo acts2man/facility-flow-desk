@@ -20,6 +20,19 @@
 // dollar figure appearing at any point. This component therefore never computes
 // an amount from days, and never asks for one back.
 //
+// DIRECTION IS STATED, NOT INFERRED
+// Every mode carries the words for which way the money moves, and a live preview
+// names the resulting figure before save ("... will receive $50.00 more on this
+// check"). This is not decoration: a gas reimbursement was once filed as a
+// DEDUCTION of -$50, which would have taken the fuel money off the check instead
+// of adding it — a $100 swing against the caregiver, caught in the database
+// before payout. The words come from adj.ADJUSTMENT_MODES so the buttons, the
+// preview and the tests cannot drift apart.
+//
+// Gas / Transportation is a REASON under Reimbursement, not a fifth type — see
+// the payrollAdjustments.js header for why a new adjustment_type would have been
+// the dangerous way to do it.
+//
 // Deliberate omissions:
 //   • No taxable_1099 control. It is derived from the type in the database
 //     (addition -> true, deduction/reimbursement -> false) and no UI may set it.
@@ -44,7 +57,8 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import {
-  AlertTriangle, CalendarPlus, CheckCircle2, Loader2, Minus, Plus, Receipt, Wallet,
+  AlertTriangle, ArrowDownCircle, ArrowUpCircle, CalendarPlus, CheckCircle2, Loader2,
+  Minus, Plus, Receipt, Wallet,
 } from 'lucide-react';
 import * as adj from '@/lib/payrollAdjustments';
 import { fmtDate } from '@/lib/timesheetsData';
@@ -77,28 +91,18 @@ function adjustmentFigure(a) {
   return '—';
 }
 
-// The four choices, in order. `type` is the adjustment_type actually written;
-// 'extra_days' and 'bonus' both write 'addition' but take different code paths.
-const MODES = [
-  {
-    key: 'deduction', type: 'deduction', label: 'Deduction', icon: Minus,
-    help: 'Recovers money SSC advanced. Reduces the check, not their earnings — it stays off the 1099.',
-  },
-  {
-    key: 'reimbursement', type: 'reimbursement', label: 'Reimbursement', icon: Receipt,
-    help: 'Pays back something they bought for the home. Not earnings — it stays off the 1099.',
-  },
-  {
-    key: 'bonus', type: 'addition', label: 'Bonus (dollars)', icon: Plus,
-    help: 'Extra pay entered as a dollar figure. Counts as contractor income and goes on the 1099.',
-  },
-  {
-    key: 'extra_days', type: 'addition', label: 'Extra Days Payout', icon: CalendarPlus,
-    help: 'Discretionary compensation for days they did not work. Enter DAYS — the system applies their daily rate. Counts as contractor income and goes on the 1099.',
-  },
-];
+// The four choices, in order, with an icon each. Everything that carries meaning
+// — the type written, the direction of the money, the wording — lives in
+// adj.ADJUSTMENT_MODES; only the icon is a view concern.
+const MODE_ICONS = {
+  deduction: Minus,
+  reimbursement: Receipt,
+  bonus: Plus,
+  extra_days: CalendarPlus,
+};
 
-const modeMeta = (key) => MODES.find(m => m.key === key) || MODES[0];
+const MODES = adj.ADJUSTMENT_MODES;
+const modeMeta = adj.modeByKey;
 
 /**
  * @param {object}   row       a Timesheets/TimecardApproval row (staffId, caregiverName, llcId)
@@ -167,11 +171,16 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
   // unchanged for the two modes it always applied to. It does NOT fire once the
   // user has deliberately chosen Reimbursement or Extra Days: reimbursing a TB
   // test fee must not silently become a deduction for it.
+  //
+  // Gas / Transportation is the reason this mapping had to widen: it implies
+  // 'reimbursement', which the old two-way mapping (deduction | bonus) had no way
+  // to express, so it would have landed on Bonus — the right direction, but
+  // taxable income on the 1099 for what is a repaid expense.
   const onReasonChange = (v) => {
     setReason(v);
     if (mode === 'reimbursement' || mode === 'extra_days') return;
-    const meta = adj.ADJUSTMENT_REASONS.find(r => r.value === v);
-    if (meta?.type) setMode(meta.type === 'deduction' ? 'deduction' : 'bonus');
+    const implied = adj.modeForReason(v);
+    if (implied) setMode(implied);
   };
 
   const onModeChange = (key) => {
@@ -180,11 +189,20 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
   };
 
   const noteText = note.trim();
-  const otherNeedsText = reason === 'other' && !noteText;
+  const isGas = !isDays && reason === adj.GAS_REASON;
+  // "Other" has no meaning without a description; Gas / Transportation has no
+  // paper trail without the trip and the approver. Same gate, different reason.
+  const reasonNeedsText = !isDays && adj.reasonRequiresNote(reason) && !noteText;
   // Blocks the save from the moment the mode is chosen; only SHOWN once they
   // have started filling the form, so switching to Extra Days does not greet
   // them with an error about a field they have not reached yet.
   const daysNeedsNote = isDays && !noteText;
+
+  // The one combination that recreates the original defect: gas money filed as a
+  // deduction takes the fuel off their check. Reachable only by choosing the
+  // reason and THEN clicking Deduction, so it is refused loudly rather than
+  // silently re-flipping the type under the user.
+  const gasWrongDirection = reason === adj.GAS_REASON && type === 'deduction';
 
   const amountNum = Number(amount);
   const amountValid = Number.isFinite(amountNum) && amountNum > 0;
@@ -200,7 +218,7 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
     !saving && !isReadOnly && !!staffId && !!period && !!llcId && (
       isDays
         ? daysValid && !daysNeedsNote
-        : amountValid && !!reason && !otherNeedsText
+        : amountValid && !!reason && !reasonNeedsText && !gasWrongDirection
     );
 
   // Two totals, because a days row may have no amount in this browser at all.
@@ -256,8 +274,9 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
       toast({
         title: `${modeMeta(mode).label.replace(' (dollars)', '')} added`,
         description:
-          `${row.caregiverName} · ${money(amountNum)} at ${llcOptions.find(o => o.llcId === llcId)?.llcName || llcId}. ` +
-          `Applies to their net payout on the next batch for that LLC — their gross (and 1099) is unchanged.`,
+          `${adj.previewLine({ name: row.caregiverName, mode, amount: amountNum })} ` +
+          `Paid from ${llcOptions.find(o => o.llcId === llcId)?.llcName || llcId} on the next batch for that LLC — ` +
+          `their gross (and 1099) is unchanged.`,
       });
       onSaved?.();
     } catch (e) {
@@ -268,6 +287,14 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
   };
 
   const llcName = llcOptions.find(o => o.llcId === llcId)?.llcName || llcId;
+
+  // The sentence that makes a wrong direction visible BEFORE it is committed,
+  // rather than in the database afterwards. Null until there is a real figure to
+  // talk about — "$0.00 more" would be worse than saying nothing.
+  const preview = gasWrongDirection
+    ? null
+    : adj.previewLine({ name: row?.caregiverName, mode, amount, days });
+  const previewIsDown = modeMeta(mode).direction === 'less';
 
   // ── Success state for the day path ────────────────────────────────────────
   // Deliberately replaces the form instead of toasting: result.message is the
@@ -369,17 +396,31 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
         <div className="space-y-3">
           <div>
             <Label className="text-xs">Type</Label>
+            {/* Every option states which way the money moves, not just the
+                selected one — the choice is made by reading the four together,
+                and "Reimbursement" on its own tells an office user nothing. */}
             <div className="grid grid-cols-2 gap-2 mt-1">
               {MODES.map(m => {
-                const Icon = m.icon;
+                const Icon = MODE_ICONS[m.key];
+                const selected = mode === m.key;
                 return (
                   <Button
-                    key={m.key} type="button" size="sm"
-                    variant={mode === m.key ? 'default' : 'outline'}
-                    className="justify-start" onClick={() => onModeChange(m.key)}
+                    key={m.key} type="button"
+                    variant={selected ? 'default' : 'outline'}
+                    className="h-auto py-2 px-2.5 justify-start items-start text-left whitespace-normal"
+                    onClick={() => onModeChange(m.key)}
                   >
-                    <Icon className="w-3.5 h-3.5 mr-1 shrink-0" />
-                    <span className="truncate">{m.label}</span>
+                    <Icon className="w-3.5 h-3.5 mr-1.5 mt-0.5 shrink-0" />
+                    <span className="flex flex-col gap-0.5 min-w-0">
+                      <span className="text-xs font-medium leading-tight">{m.label}</span>
+                      <span
+                        className={`text-[10px] leading-tight ${
+                          selected ? 'opacity-90' : 'text-muted-foreground'
+                        }`}
+                      >
+                        {m.directionText}
+                      </span>
+                    </span>
                   </Button>
                 );
               })}
@@ -418,11 +459,78 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
                   aria-label="Adjustment amount"
                 />
               </div>
-              {amountValid && (
-                <p className="mt-1 text-[11px] text-muted-foreground">
-                  Stored as <span className="tabular-nums font-medium">{type === 'deduction' ? '−' : '+'}{money(amountNum)}</span>.
-                </p>
+              {/* A HINT, not a menu. Gas is usually $50 or $65 and often
+                  neither — the field stays free text, and these only prefill
+                  it. Hard-coding the amount would be wrong more often than the
+                  office would notice. */}
+              {isGas && (
+                <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[11px] text-muted-foreground">Usually</span>
+                  {adj.GAS_SUGGESTED_AMOUNTS.map(v => (
+                    <Button
+                      key={v} type="button" size="sm" variant="outline"
+                      className="h-6 px-2 text-[11px] tabular-nums"
+                      onClick={() => setAmount(String(v))}
+                    >
+                      ${v}
+                    </Button>
+                  ))}
+                  <span className="text-[11px] text-muted-foreground">
+                    — but type whatever the trip actually cost.
+                  </span>
+                </div>
               )}
+            </div>
+          )}
+
+          {/* Live direction preview — the countermeasure to a reimbursement
+              filed as a deduction. Shown for all four modes; on the day path it
+              names DAYS, never a dollar figure, because the seats that record
+              those payouts may not see a rate. */}
+          {preview && (
+            <div
+              className={
+                previewIsDown
+                  ? 'flex items-start gap-2 rounded-md border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 px-3 py-2'
+                  : 'flex items-start gap-2 rounded-md border border-emerald-300 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/30 px-3 py-2'
+              }
+            >
+              {previewIsDown
+                ? <ArrowDownCircle className="w-4 h-4 mt-0.5 shrink-0 text-red-700 dark:text-red-400" />
+                : <ArrowUpCircle className="w-4 h-4 mt-0.5 shrink-0 text-emerald-700 dark:text-emerald-400" />}
+              <div className="min-w-0">
+                <p
+                  className={
+                    previewIsDown
+                      ? 'text-sm font-medium text-red-900 dark:text-red-200'
+                      : 'text-sm font-medium text-emerald-900 dark:text-emerald-200'
+                  }
+                >
+                  {preview}
+                </p>
+                {!isDays && amountValid && (
+                  <p
+                    className={
+                      previewIsDown
+                        ? 'text-[11px] text-red-800 dark:text-red-300'
+                        : 'text-[11px] text-emerald-800 dark:text-emerald-300'
+                    }
+                  >
+                    Stored as{' '}
+                    <span className="tabular-nums font-medium">
+                      {type === 'deduction' ? '−' : '+'}{money(amountNum)}
+                    </span>
+                    {' '}on their net payout at {llcName}.
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {gasWrongDirection && (
+            <div className="rounded-md border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 px-3 py-2 text-xs text-red-800 dark:text-red-300">
+              Gas / Transportation is money SSC owes them, so it cannot be a Deduction — that would take the fuel money
+              off their check instead of paying it back. Choose Reimbursement, or pick a different reason.
             </div>
           )}
 
@@ -474,9 +582,10 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
 
           <div>
             <Label className="text-xs">
-              {isDays
-                ? 'Note (required)'
-                : reason === 'other' ? 'Describe the reason (required)' : 'Note (optional)'}
+              {isDays ? 'Note (required)'
+                : isGas ? 'Trip and approver (required)'
+                : reason === 'other' ? 'Describe the reason (required)'
+                : 'Note (optional)'}
             </Label>
             <Textarea
               className="mt-1" rows={2} value={note}
@@ -484,12 +593,22 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
               placeholder={
                 isDays
                   ? 'Why — e.g. Weekend off, covered two homes last period.'
-                  : reason === 'other' ? 'What is this adjustment for?' : 'e.g. ride on 7/12, check #2213'
+                  : isGas
+                    ? 'Where they drove and who approved it — e.g. Took Mr. R to his cardiology appointment 8/14, approved by Mark.'
+                    : reason === 'other' ? 'What is this adjustment for?' : 'e.g. ride on 7/12, check #2213'
               }
             />
-            {otherNeedsText && (
+            {isGas && (
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                Name the trip and the person who approved it. This note is the whole record of the expense — it is what
+                makes the payment defensible months later.
+              </p>
+            )}
+            {reasonNeedsText && (
               <p className="mt-1 text-[11px] text-red-700 dark:text-red-400">
-                &quot;Other&quot; needs a description.
+                {isGas
+                  ? 'Say what the trip was and who approved it.'
+                  : '"Other" needs a description.'}
               </p>
             )}
             {daysNeedsNote && days !== '' && (
