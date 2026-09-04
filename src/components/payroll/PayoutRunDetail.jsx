@@ -1,26 +1,41 @@
 import React, { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ArrowLeft, Loader2, AlertTriangle, CheckCircle2, Clock, Lock, Banknote, Archive,
+  ArrowLeft, Loader2, AlertTriangle, CheckCircle2, Clock, Lock, Banknote, Archive, Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/components/ui/use-toast";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import MarkPaidDialog from "@/components/payroll/MarkPaidDialog";
 import VoidPaymentDialog from "@/components/payroll/VoidPaymentDialog";
+import DiscardDraftRunDialog from "@/components/payroll/DiscardDraftRunDialog";
+import RecordPaymentDialog from "@/components/payments/RecordPaymentDialog";
 import { getPayoutPreview } from "@/lib/schedulingData";
 import {
   getPayoutRuns, getPayoutRunEntries, openPayoutRun, approvePayoutRun, closePayoutRun,
 } from "@/lib/payoutRunsData";
 import {
   payoutRunStateLabel, isRunStarted, canRecordPayments, isAwaitingPayment,
-  splitEntriesForPayment, paymentMethodLabel,
+  splitEntriesForPayment, paymentMethodLabel, defaultMethodForEntry,
 } from "@/lib/payoutRunState";
-import { canVoid, isVoided, entryWarnings } from "@/lib/payoutRun";
+import {
+  canVoid, isVoided, entryWarnings, canMarkPaid,
+  runDayShortfall, openDaysByEntry, isBulkSelectable,
+} from "@/lib/payoutRun";
 
 const money = (v) =>
   `$${(Number(v) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+// A calendar date, formatted from the string Postgres sent. Never parsed into a
+// Date: `new Date('2026-08-24')` is UTC midnight, which renders as the 23rd in
+// Pacific time, and these dates are the whole point of the tooltip.
+const fmtDay = (iso) => {
+  if (!iso) return "—";
+  const [, m, d] = String(iso).split("-");
+  return m && d ? `${Number(m)}/${Number(d)}` : String(iso);
+};
 
 // Mirrors the Payout Preview badges: 'schedule' means NO time report stands
 // behind the day, so it is a projection rather than a confirmed amount.
@@ -52,8 +67,10 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
   const { toast } = useToast();
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState([]);      // entry ids ticked for payment
-  const [payDialog, setPayDialog] = useState(null);   // { entries, presetMethod }
+  const [payDialog, setPayDialog] = useState(null);   // { entries, presetMethod } — the BULK dialog
+  const [rowPayDialog, setRowPayDialog] = useState(null); // one entry, its own payment
   const [voidDialog, setVoidDialog] = useState(null); // { row, mode: 'void' | 'reissue' }
+  const [discardDialog, setDiscardDialog] = useState(false);
 
   const periodKey = [period?.period_start, period?.period_end];
 
@@ -89,6 +106,36 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
   const entries = useMemo(() => entriesQ.data || [], [entriesQ.data]);
 
   const { awaiting, directDeposit } = useMemo(() => splitEntriesForPayment(entries), [entries]);
+
+  // ── WHAT THE DRAFT LEFT OUT ────────────────────────────────────────────────
+  // The run pays approved days; the preview counted scheduled ones too. Both
+  // numbers are read straight off get_period_payout_preview's open_days /
+  // open_dates — nothing here recomputes what is open.
+  const shortfall = useMemo(
+    () => runDayShortfall(entries, previewRows),
+    [entries, previewRows],
+  );
+  const openByEntry = useMemo(
+    () => openDaysByEntry(entries, previewRows),
+    [entries, previewRows],
+  );
+
+  // Only entries the operator could legitimately tick. A worker with open days
+  // is deliberately absent from this — see isBulkSelectable.
+  const bulkable = useMemo(
+    () => awaiting.filter((e) => isBulkSelectable(e, openByEntry[e.entry_id])),
+    [awaiting, openByEntry],
+  );
+  const bulkableDirectDeposit = useMemo(
+    () => bulkable.filter((e) => directDeposit.some((d) => d.entry_id === e.entry_id)),
+    [bulkable, directDeposit],
+  );
+  // A tick that stopped being legal — the row got paid in another tab, or its
+  // worker picked up an open day — must not survive into a payment.
+  const selectedEntries = useMemo(
+    () => bulkable.filter((e) => selected.includes(e.entry_id)),
+    [bulkable, selected],
+  );
 
   const dayStats = useMemo(() => {
     const s = { total: 0, confirmed: 0, projected: 0, mixed: 0 };
@@ -168,6 +215,7 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
   const loading = runsQ.isLoading || previewQ.isLoading || (!!run?.batch_id && entriesQ.isLoading);
 
   return (
+    <TooltipProvider delayDuration={150}>
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-3">
         <Button variant="ghost" size="sm" onClick={onBack}>
@@ -201,6 +249,23 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
             {run.unapproved_reports} time report{Number(run.unapproved_reports) === 1 ? "" : "s"} still waiting on approval
           </span>
         )}
+        {/* §2 — the days the build dropped. Correct to drop them; not correct to
+            drop them silently. An operator seeing 1 day for somebody who worked
+            4 has no way to tell whether the schedule, the rate, or the approval
+            queue is what is wrong. */}
+        {started && shortfall.totalMissing > 0 && (
+          <span className="flex items-center gap-1.5 font-medium text-amber-800 dark:text-amber-300">
+            <AlertTriangle className="h-4 w-4" />
+            {shortfall.totalMissing} day{shortfall.totalMissing === 1 ? "" : "s"} excluded from this
+            run — no signed timesheet yet.
+            {shortfall.absentWorkers.length > 0 && (
+              <span className="font-normal">
+                {" "}({shortfall.absentWorkers.map((w) => w.worker).join(", ")}{" "}
+                {shortfall.absentWorkers.length === 1 ? "has" : "have"} no line on this run at all.)
+              </span>
+            )}
+          </span>
+        )}
         {Number(run?.llc_unassigned_rows) > 0 && (
           <span className="flex items-center gap-1.5 text-amber-800 dark:text-amber-300">
             <AlertTriangle className="h-4 w-4" />
@@ -219,28 +284,55 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
           </Button>
         )}
         {status === "draft" && (
-          <Button onClick={handleApprove} disabled={busy}>
-            <Lock className="mr-2 h-4 w-4" /> Approve amounts
-          </Button>
+          <>
+            <Button onClick={handleApprove} disabled={busy}>
+              <Lock className="mr-2 h-4 w-4" /> Approve amounts
+            </Button>
+            {/* §4 — the undo a draft never had. Offered on a DRAFT and nowhere
+                else: an approved, paid or closed run unwinds one payment at a
+                time through the void path, which knows how to reverse a ledger
+                row. This does not, and must not pretend to. */}
+            <Button variant="outline" onClick={() => setDiscardDialog(true)} disabled={busy}>
+              <Trash2 className="mr-2 h-4 w-4" /> Discard draft
+            </Button>
+          </>
         )}
+        {/* §3 — the bulk action is OPT-IN. There is no longer a button that
+            pays a whole company in one click with nothing ticked: that is how
+            somebody approves twelve payments having made eight in the bank.
+            "Select direct deposit" TICKS BOXES; it does not pay anyone. */}
         {canRecordPayments(status) && (
           <>
             <Button
-              onClick={() => setPayDialog({ entries: directDeposit, presetMethod: "direct_deposit" })}
-              disabled={busy || directDeposit.length === 0}
+              variant="outline"
+              onClick={() => setSelected(bulkableDirectDeposit.map((e) => e.entry_id))}
+              disabled={busy || bulkableDirectDeposit.length === 0}
             >
               <Banknote className="mr-2 h-4 w-4" />
-              Mark {directDeposit.length} direct-deposit worker{directDeposit.length === 1 ? "" : "s"} paid
+              Select {bulkableDirectDeposit.length} direct-deposit worker
+              {bulkableDirectDeposit.length === 1 ? "" : "s"}
             </Button>
             <Button
-              variant="outline"
-              onClick={() =>
-                setPayDialog({ entries: awaiting.filter((e) => selected.includes(e.entry_id)) })
-              }
-              disabled={busy || selected.length === 0}
+              onClick={() => setPayDialog({
+                entries: selectedEntries,
+                // Preselect the method only when the whole selection agrees on
+                // one. A mixed selection leaves it blank rather than guessing,
+                // because guessing is what puts a live check in an ACH batch.
+                presetMethod: selectedEntries.length > 1
+                  && selectedEntries.every((e) =>
+                    defaultMethodForEntry(e) === defaultMethodForEntry(selectedEntries[0]))
+                  ? defaultMethodForEntry(selectedEntries[0])
+                  : undefined,
+              })}
+              disabled={busy || selectedEntries.length === 0}
             >
-              Record payment for {selected.length} selected
+              Record payment for {selectedEntries.length} selected
             </Button>
+            {selected.length > 0 && (
+              <Button variant="ghost" size="sm" onClick={() => setSelected([])} disabled={busy}>
+                Clear selection
+              </Button>
+            )}
           </>
         )}
         {status === "paid" && (
@@ -265,6 +357,9 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
           selected={selected}
           onToggle={toggle}
           selectable={canRecordPayments(status)}
+          shortfallByEntry={shortfall.byEntry}
+          openByEntry={openByEntry}
+          onPayRow={(row) => setRowPayDialog(row)}
           // A closed run is settled: nothing is voided or reissued out of it.
           canUnwind={status !== "closed"}
           onVoid={(row) => setVoidDialog({ row, mode: "void" })}
@@ -272,6 +367,44 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
         />
       ) : (
         <DraftTable rows={previewRows} />
+      )}
+
+      {discardDialog && run?.batch_id && (
+        <DiscardDraftRunDialog
+          batchId={run.batch_id}
+          companyName={companyName}
+          onClose={() => setDiscardDialog(false)}
+          onDiscarded={async () => {
+            setDiscardDialog(false);
+            setSelected([]);
+            await refresh();
+            // The run no longer exists, so there is nothing left on this screen
+            // to look at. Back to the company list, where it can be rebuilt.
+            onBack?.();
+          }}
+        />
+      )}
+
+      {/* §3 — one worker, their own payment, the same dialog /payments uses. */}
+      {rowPayDialog && run?.batch_id && (
+        <RecordPaymentDialog
+          key={rowPayDialog.entry_id}
+          payoutRun={{
+            batchId: run.batch_id,
+            companyName,
+            llcId,
+            periodStart: period.period_start,
+            periodEnd: period.period_end,
+          }}
+          entry={rowPayDialog}
+          openDays={openByEntry[rowPayDialog.entry_id] || null}
+          onClose={() => setRowPayDialog(null)}
+          onRecorded={async () => {
+            setRowPayDialog(null);
+            setSelected((prev) => prev.filter((x) => x !== rowPayDialog.entry_id));
+            await refresh();
+          }}
+        />
       )}
 
       {voidDialog && (
@@ -299,6 +432,7 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
         />
       )}
     </div>
+    </TooltipProvider>
   );
 }
 
@@ -383,8 +517,21 @@ function DraftTable({ rows }) {
   );
 }
 
-/** The run's own lines, once built, with how each worker was paid. */
-function RunEntriesTable({ entries, selected, onToggle, selectable, canUnwind, onVoid, onReissue }) {
+/**
+ * The run's own lines, once built, with how each worker was paid.
+ *
+ * Three things the operator can act on live in this table:
+ *   • the AMBER CHIP on a row the build counted fewer days for than the preview
+ *     did, naming the dates and why (§2);
+ *   • that row's OWN Record payment button, so a run is paid one person at a
+ *     time (§3);
+ *   • the checkbox, which is opt-in and refuses a worker with open days (§3).
+ */
+function RunEntriesTable({
+  entries, selected, onToggle, selectable,
+  shortfallByEntry = {}, openByEntry = {}, onPayRow,
+  canUnwind, onVoid, onReissue,
+}) {
   // A voided payout is not a payout — it drops out of the run total exactly as
   // it drops out of v_payout_summary.
   const total = entries
@@ -413,16 +560,38 @@ function RunEntriesTable({ entries, selected, onToggle, selectable, canUnwind, o
           {entries.map((e) => {
             const awaiting = isAwaitingPayment(e);
             const tone = PAYMENT_STATUS_TONE[e.payment_status] || PAYMENT_STATUS_TONE.pending;
+            const missing = shortfallByEntry[e.entry_id] || null;
+            const open = openByEntry[e.entry_id] || null;
+            const bulkOk = isBulkSelectable(e, open);
             return (
               <tr key={e.entry_id} className="border-t border-border">
                 {selectable && (
                   <td className="p-2">
-                    <Checkbox
-                      checked={selected.includes(e.entry_id)}
-                      onCheckedChange={() => onToggle(e.entry_id)}
-                      disabled={!awaiting}
-                      aria-label={`Select ${e.staff_name}`}
-                    />
+                    {/* A worker with open days is not selectable for bulk — the
+                        same house rule /payments enforces on Outstanding. Their
+                        own button still works, behind a confirm step. */}
+                    {open && awaiting ? (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span className="inline-block cursor-help">
+                            <Checkbox checked={false} disabled aria-label={`${e.staff_name} is not selectable`} />
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent className="max-w-xs">
+                          <p className="font-semibold">
+                            {open.n} scheduled day{open.n === 1 ? "" : "s"} still open
+                          </p>
+                          <p>Not payable in a group. Use this row's own Record payment button.</p>
+                        </TooltipContent>
+                      </Tooltip>
+                    ) : (
+                      <Checkbox
+                        checked={selected.includes(e.entry_id)}
+                        onCheckedChange={() => onToggle(e.entry_id)}
+                        disabled={!bulkOk}
+                        aria-label={`Select ${e.staff_name}`}
+                      />
+                    )}
                   </td>
                 )}
                 <td className="p-2">
@@ -445,7 +614,33 @@ function RunEntriesTable({ entries, selected, onToggle, selectable, canUnwind, o
                   )}
                 </td>
                 <td className="p-2">{e.facility_name || "—"}</td>
-                <td className="p-2 text-right">{e.days_worked ?? "—"}</td>
+                <td className="p-2 text-right">
+                  <div>{e.days_worked ?? "—"}</div>
+                  {missing && (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span className="mt-0.5 inline-flex cursor-help items-center rounded border border-amber-400 bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:bg-amber-950 dark:text-amber-300">
+                          {missing.missing} day{missing.missing === 1 ? "" : "s"} not counted
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent className="max-w-xs">
+                        <p className="font-semibold">
+                          The preview counted {missing.previewDays}; this run pays {missing.runDays}.
+                        </p>
+                        <p className="mt-1">
+                          {missing.dates.length > 0
+                            ? missing.dates.map(fmtDay).join(", ")
+                            : "The excluded days are not on the schedule board."}
+                        </p>
+                        <p className="mt-1">
+                          No approved or paid timecard stands behind
+                          {missing.missing === 1 ? " it" : " them"}, so the run cannot pay for
+                          {missing.missing === 1 ? " it" : " them"}.
+                        </p>
+                      </TooltipContent>
+                    </Tooltip>
+                  )}
+                </td>
                 <td className="p-2 text-right">{e.rate == null ? "—" : money(e.rate)}</td>
                 <td className="p-2 text-right">{money(e.gross_disbursement)}</td>
                 <td className="p-2 text-right">{money(e.adjustments_total)}</td>
@@ -454,6 +649,25 @@ function RunEntriesTable({ entries, selected, onToggle, selectable, canUnwind, o
                   <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${tone}`}>
                     {e.payment_status}
                   </span>
+                  {/* §3 — this row's own payment. A row already paid shows how
+                      the money went out instead, below. */}
+                  {awaiting && selectable && (
+                    <div className="mt-1">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!canMarkPaid(e)}
+                        onClick={() => onPayRow?.(e)}
+                      >
+                        Record payment
+                      </Button>
+                      {open && (
+                        <div className="mt-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-400">
+                          {open.n} open day{open.n === 1 ? "" : "s"} — you will be asked to confirm
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {!awaiting && (
                     <div className="mt-0.5 text-xs text-muted-foreground">
                       {paymentMethodLabel(e.payment_method)}

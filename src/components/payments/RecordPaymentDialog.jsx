@@ -15,6 +15,20 @@ import {
   getLlcs, getBankAccounts, getUnappliedAdjustments, getStaffLoans,
   getPaymentsForPeriod, getActiveStaff, recordContractorPayment,
 } from "@/lib/paymentsData";
+// The payout run speaks its own vocabulary — 'live_check' where the ledger says
+// 'check' — and its own method/status lists are the ones
+// disbursement_entry's CHECK constraints allow. Aliased rather than merged:
+// the two really are different enumerations and collapsing them is how a
+// payment gets recorded under a value the constraint rejects.
+import {
+  PAYMENT_METHODS as PAYOUT_METHODS,
+  PAYMENT_STATUSES as PAYOUT_STATUSES,
+  defaultMethodForEntry, paymentMethodLabel,
+} from "@/lib/payoutRunState";
+import {
+  methodConfig as payoutMethodConfig, entryWarnings, REGISTER_METHOD,
+} from "@/lib/payoutRun";
+import { markPayoutRunPaid } from "@/lib/payoutRunsData";
 
 const money = (v) =>
   `$${(Number(v) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -36,20 +50,42 @@ function signedAmount(adj) {
 }
 
 /**
- * Record one contractor payment.
+ * Record one payment to one contractor.
  *
- * Opened from the Payments screen (Outstanding row or bulk), from the Payout
- * Preview grid, and from the staff profile next to Payout History. When it is
- * opened from a row the worker, company and period are prefilled and the worker
- * is LOCKED — a row is a statement about one person, and letting the picker
- * drift off it is how the wrong person gets paid.
+ * TWO MODES, one dialog, so the operator meets the same screen wherever they
+ * start from:
+ *
+ *   • the LEDGER mode (default) — opened from the Payments screen's Outstanding
+ *     tab, from the Payout Preview grid, and from the staff profile next to
+ *     Payout History. It writes through record_contractor_payment.
+ *
+ *   • the PAYOUT-RUN mode — opened from one row of an approved payout run. The
+ *     amounts on a run are already locked by the approval, so nothing about the
+ *     money is editable here; what the operator is recording is HOW it went
+ *     out. It writes through payout_run_mark_paid with exactly one entry id.
+ *
+ * They are split at the component boundary rather than branched inside one
+ * body: the ledger form is unchanged by this, down to the hook order.
+ */
+export default function RecordPaymentDialog(props) {
+  return props.payoutRun
+    ? <PayoutRunEntryPayment {...props} />
+    : <ContractorPaymentForm {...props} />;
+}
+
+/**
+ * LEDGER MODE — record one contractor payment against the 1099 ledger.
+ *
+ * When it is opened from a row the worker, company and period are prefilled and
+ * the worker is LOCKED — a row is a statement about one person, and letting the
+ * picker drift off it is how the wrong person gets paid.
  *
  * Every save is TWO calls to record_contractor_payment: the first with
  * p_dry_run true, whose result is rendered as the confirm step, then the same
  * arguments with p_dry_run false. The operator confirms the numbers Postgres
  * computed, not the numbers this component computed.
  */
-export default function RecordPaymentDialog({ row, staffId, staffName, onClose, onRecorded }) {
+function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded }) {
   const { toast } = useToast();
 
   // Locked to the row it was opened from, when there is one.
@@ -553,6 +589,321 @@ export default function RecordPaymentDialog({ row, staffId, staffName, onClose, 
                 {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Review
               </Button>
+            </>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/* ─────────────────────── PAYOUT-RUN MODE ─────────────────────── */
+
+/**
+ * Record the payment for ONE worker on an approved payout run.
+ *
+ * ── WHY THIS EXISTS ─────────────────────────────────────────────────────────
+ * payout_run_mark_paid has always accepted `p_entry_ids uuid[]`, so paying one
+ * person has been supported at the database layer since the run was built. The
+ * screen only ever offered the whole group: one button that marked every
+ * direct-deposit worker on the run paid, with nothing selected and nothing
+ * confirmed. That is how somebody approves twelve payments having made eight in
+ * the bank.
+ *
+ * ── WHAT IS AND IS NOT EDITABLE ─────────────────────────────────────────────
+ * Nothing about the money. The gross, the adjustments and the net were locked
+ * when the run was approved, and re-deriving them here would let the screen
+ * disagree with the run it belongs to. What is editable is how the money went
+ * out: method, reference, bank account, date, status, note — exactly
+ * payout_run_mark_paid's arguments and nothing besides.
+ *
+ * ── THE CONFIRM STEP ────────────────────────────────────────────────────────
+ * The ledger mode's confirm step renders a Postgres DRY RUN.
+ * payout_run_mark_paid has no dry run, so this one is built from the run's own
+ * locked line — and says so. It is a re-read of what is about to be written,
+ * not an independent calculation.
+ *
+ * When the worker still has OPEN days for the period, the confirm step names
+ * the dates and will not enable the button until they are acknowledged. That is
+ * the same house rule /payments enforces on its Outstanding tab; here it slows
+ * the decision down rather than removing it, because a worker occasionally does
+ * have to be paid before a timesheet lands, and that is a judgement made one
+ * person at a time.
+ */
+function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded }) {
+  const { toast } = useToast();
+  const [method, setMethod] = useState(() => defaultMethodForEntry(entry) || "");
+  const [paidDate, setPaidDate] = useState(() => todayLA());
+  const [reference, setReference] = useState("");
+  const [paymentStatus, setPaymentStatus] = useState("sent");
+  const [bankAccountId, setBankAccountId] = useState(() => entry?.bank_account_id || "");
+  const [note, setNote] = useState("");
+  const [confirming, setConfirming] = useState(false);
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const cfg = payoutMethodConfig(method);
+  const referenceMissing = cfg.referenceRequired && reference.trim().length === 0;
+  const warnings = useMemo(() => entryWarnings(entry), [entry]);
+  const accounts = useMemo(
+    () => (Array.isArray(entry?.bank_accounts) ? entry.bank_accounts : []),
+    [entry],
+  );
+  const open = Number(openDays?.n) > 0 ? openDays : null;
+  const openDateList = (open?.dates || []).map(fmtDate).join(", ");
+
+  const canReview = !!method && !!paidDate && !referenceMissing && !busy;
+  const canRecord = canReview && (!open || acknowledged);
+
+  async function commit() {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await markPayoutRunPaid({
+        batchId: payoutRun.batchId,
+        // ONE entry. The whole point.
+        entryIds: [entry.entry_id],
+        method,
+        paidDate,
+        reference: reference.trim(),
+        paymentStatus,
+        note: note.trim(),
+        bankAccountId: bankAccountId || null,
+      });
+      toast({
+        title: `Payment recorded · ${money(entry.net_disbursement)}`,
+        description:
+          `${entry.staff_name} · ${payoutRun.companyName} · ${cfg.referenceLabel}`
+          + `${reference.trim() ? ` ${reference.trim()}` : ""}`
+          + ` — ${res?.timecards_settled ?? 0} time report day(s) settled`
+          + (res?.entries_awaiting_payment
+            ? `, ${res.entries_awaiting_payment} worker(s) still to pay on this run`
+            : ", every worker on this run is now paid"),
+      });
+      await onRecorded?.(res);
+      onClose?.();
+    } catch (e) {
+      setError(e?.message || String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o) onClose?.(); }}>
+      <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>
+            {confirming ? "Confirm this payment" : "Record payment"} · {entry?.staff_name}
+          </DialogTitle>
+        </DialogHeader>
+
+        {/* The locked line. Identical in both steps — the amount never moves,
+            so there is no reason to show it two different ways. */}
+        <div className="rounded-md border border-border bg-muted/40 p-4">
+          <div className="text-2xl font-semibold tabular-nums">{money(entry?.net_disbursement)}</div>
+          <div className="text-sm text-muted-foreground">
+            {payoutRun.companyName} · {entry?.facility_name || "no home"} ·{" "}
+            {fmtDate(payoutRun.periodStart)} – {fmtDate(payoutRun.periodEnd)}
+          </div>
+          <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-1 text-sm">
+            <dt className="text-muted-foreground">Days × rate</dt>
+            <dd className="text-right tabular-nums">
+              {entry?.days_worked ?? "—"} × {entry?.rate == null ? "—" : money(entry.rate)}
+            </dd>
+            <dt className="text-muted-foreground">Gross</dt>
+            <dd className="text-right tabular-nums">{money(entry?.gross_disbursement)}</dd>
+            <dt className="text-muted-foreground">Adjustments</dt>
+            <dd className="text-right tabular-nums">{money(entry?.adjustments_total)}</dd>
+          </dl>
+          <p className="mt-2 text-xs text-muted-foreground">
+            Locked when this run was approved. Change an amount by voiding the run's approval, not
+            here.
+          </p>
+        </div>
+
+        {confirming ? (
+          <div className="mt-4 space-y-4">
+            <div className="rounded-md border border-border p-3 text-sm">
+              <div className="mb-1 font-medium">Recording this will:</div>
+              <ul className="list-disc space-y-0.5 pl-5 text-muted-foreground">
+                <li>
+                  pay <span className="font-medium text-foreground">{entry?.staff_name}</span>{" "}
+                  {money(entry?.net_disbursement)} by {paymentMethodLabel(method)}
+                  {reference.trim() ? ` (${reference.trim()})` : ""} on {fmtDate(paidDate)}
+                </li>
+                <li>
+                  write the check-register row as{" "}
+                  <span className="font-medium text-foreground">{REGISTER_METHOD[method] || method}</span>{" "}
+                  and the matching 1099 ledger row
+                </li>
+                <li>settle this worker's approved time reports for the period to this run</li>
+                <li>leave every other worker on this run exactly as they are</li>
+              </ul>
+              <p className="mt-2 text-xs text-muted-foreground">
+                These numbers are the run's own locked line read back — payout_run_mark_paid has no
+                dry run to check them against.
+              </p>
+            </div>
+
+            {open && (
+              <div className="rounded-md border border-amber-400 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <AlertTriangle className="h-4 w-4" />
+                  {entry?.staff_name} still has {open.n} scheduled day{open.n === 1 ? "" : "s"} open
+                  for this period
+                </div>
+                <p className="mt-1">{openDateList || "—"}</p>
+                <p className="mt-1">
+                  No approved or paid timecard stands behind {open.n === 1 ? "that day" : "those days"}.
+                  Paying now means a second payment if {open.n === 1 ? "it turns" : "they turn"} up on
+                  a timecard later.
+                </p>
+                <label className="mt-2 flex cursor-pointer items-start gap-2 font-medium">
+                  <Checkbox
+                    checked={acknowledged}
+                    onCheckedChange={(on) => setAcknowledged(on === true)}
+                  />
+                  <span>Pay {entry?.staff_name} anyway — I know these days are unsettled.</span>
+                </label>
+              </div>
+            )}
+
+            {warnings.length > 0 && (
+              <div className="rounded-md border border-amber-400 bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <AlertTriangle className="h-3.5 w-3.5" /> This will still be recorded, but:
+                </div>
+                <ul className="mt-1 list-disc pl-5">
+                  {warnings.map((w) => <li key={w}>{w}</li>)}
+                </ul>
+              </div>
+            )}
+
+            {error && (
+              <div className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-800 dark:bg-red-950/40 dark:text-red-200">
+                {error}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="mt-4 space-y-4">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label className="text-xs">Method</Label>
+                <Select value={method} onValueChange={setMethod}>
+                  <SelectTrigger><SelectValue placeholder="Choose a method" /></SelectTrigger>
+                  <SelectContent>
+                    {PAYOUT_METHODS.map((m) => (
+                      <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Defaults from the worker's file; override it when the money went out another way.
+                </p>
+              </div>
+              <div>
+                <Label className="text-xs">Date paid</Label>
+                <Input type="date" value={paidDate} onChange={(e) => setPaidDate(e.target.value)} />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label className="text-xs">
+                  {cfg.referenceLabel}{cfg.referenceRequired && <span className="text-red-600"> *</span>}
+                </Label>
+                <Input
+                  value={reference}
+                  onChange={(e) => setReference(e.target.value)}
+                  placeholder={cfg.referenceLabel}
+                />
+                {referenceMissing && (
+                  <p className="mt-1 text-xs text-red-600">A live check needs its check number.</p>
+                )}
+              </div>
+              <div>
+                <Label className="text-xs">Status</Label>
+                <Select value={paymentStatus} onValueChange={setPaymentStatus}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {PAYOUT_STATUSES
+                      // 'pending' is not a payment and 'voided' is reached by
+                      // voiding — mark_disbursement_entry_paid refuses both.
+                      .filter((s) => s.value !== "pending" && s.value !== "voided")
+                      .map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div>
+              <Label className="text-xs">Bank account</Label>
+              <Select value={bankAccountId} onValueChange={setBankAccountId}>
+                <SelectTrigger>
+                  <SelectValue placeholder={
+                    accounts.length ? "Choose" : `No active account on ${payoutRun.companyName}`
+                  } />
+                </SelectTrigger>
+                <SelectContent>
+                  {accounts.map((b) => (
+                    <SelectItem key={b.id} value={b.id}>{b.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Only accounts belonging to {payoutRun.companyName}. Left blank, the run resolves the
+                company's single active account.
+              </p>
+            </div>
+
+            <div>
+              <Label className="text-xs">Note (optional)</Label>
+              <Textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} />
+            </div>
+
+            {open && (
+              <div className="rounded-md border border-amber-400 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <AlertTriangle className="h-4 w-4" />
+                  {open.n} scheduled day{open.n === 1 ? "" : "s"} still open for this period
+                </div>
+                <p className="mt-1">{openDateList || "—"}</p>
+                <p className="mt-1">
+                  You will be asked to confirm this on the next step.
+                </p>
+              </div>
+            )}
+
+            {error && (
+              <div className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-800 dark:bg-red-950/40 dark:text-red-200">
+                {error}
+              </div>
+            )}
+          </div>
+        )}
+
+        <DialogFooter>
+          {confirming ? (
+            <>
+              <Button
+                variant="outline"
+                onClick={() => { setConfirming(false); setError(null); }}
+                disabled={busy}
+              >
+                <ArrowLeft className="mr-2 h-4 w-4" /> Back
+              </Button>
+              <Button onClick={commit} disabled={!canRecord}>
+                {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Record {money(entry?.net_disbursement)}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
+              <Button onClick={() => setConfirming(true)} disabled={!canReview}>Review</Button>
             </>
           )}
         </DialogFooter>

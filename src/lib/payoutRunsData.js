@@ -129,6 +129,32 @@ export async function closePayoutRun(batchId) {
   return data;
 }
 
+/**
+ * Throw away a DRAFT payout run — its entries and the batch row.
+ *
+ * DRY RUN BY DEFAULT, exactly as the RPC is: `payout_run_discard` refuses
+ * anything that is not a draft, refuses a draft with any recorded payment on
+ * it, and returns what it WOULD delete when p_dry_run is true. The dialog shows
+ * that result and only then calls again with dryRun false.
+ *
+ * An approved, paid or closed run is NOT discarded here. Those unwind one
+ * payment at a time through void_disbursement_payment / void_contractor_payment,
+ * which already handle the ledger, the register and the timecards.
+ *
+ * The reason is required and is written to audit_log — the batch row is gone
+ * afterwards, so the append-only trail is the only place a discard can still be
+ * read from.
+ */
+export async function discardPayoutRun({ batchId, reason, dryRun = true }) {
+  const { data, error } = await supabase.rpc('payout_run_discard', {
+    p_batch_id: batchId,
+    p_reason: reason,
+    p_dry_run: dryRun,
+  });
+  if (error) throw error;
+  return data;
+}
+
 /** PART 4 — one worker's payout entries, newest first. Read-only. */
 export async function getStaffPayoutEntries(staffId) {
   const { data, error } = await supabase.rpc('get_staff_payout_entries', {
