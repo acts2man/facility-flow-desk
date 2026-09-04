@@ -61,6 +61,20 @@ export default function PinPromptDialog({
         </DialogHeader>
         <div className="space-y-3">
           <p className="text-sm text-muted-foreground">{description}</p>
+          {/*
+            Keep this field out of browser/extension password managers. It stays
+            type="password" so the PIN is masked, but a bare password input makes
+            Chrome offer "Save password?" and silently autofill a saved credential
+            — invisible either way, since the field renders as dots.
+
+            autoComplete="one-time-code" marks it a transient code rather than a
+            reusable credential, which suppresses BOTH the save prompt and autofill
+            in Chrome and Safari. Do NOT use autoComplete="off" — Chrome ignores it
+            on password-type inputs. The name is deliberately neither "password"
+            nor "pin" so heuristic matchers do not claim it. data-lpignore is
+            LastPass, data-1p-ignore is 1Password, data-form-type="other" is
+            Dashlane.
+          */}
           <Input
             type="password"
             inputMode="numeric"
@@ -70,6 +84,12 @@ export default function PinPromptDialog({
             onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
             onKeyDown={(e) => e.key === "Enter" && submit()}
             className="font-mono text-center text-lg tracking-widest"
+            name="ssc-pin-entry"
+            autoComplete="one-time-code"
+            spellCheck={false}
+            data-form-type="other"
+            data-lpignore="true"
+            data-1p-ignore
             autoFocus
           />
           {children}
