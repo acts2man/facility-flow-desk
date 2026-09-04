@@ -1,10 +1,13 @@
 import React, { useMemo, useState, useEffect } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, Loader2, AlertTriangle, CheckCircle2, Clock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
+import { Checkbox } from "@/components/ui/checkbox";
 import { MultiSelect } from "@/components/ui/multi-select";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import RecordPaymentDialog from "@/components/payments/RecordPaymentDialog";
 import { getPayoutPreview } from "@/lib/schedulingData";
 import { exportCSV } from "@/lib/reportExporters";
 import { workedAtLlc } from "@/lib/schedulingValidation";
@@ -25,9 +28,47 @@ function homeTokens(workedAt) {
     .filter(Boolean);
 }
 
-// FIX 6 — day_source drives a per-row badge. 'schedule' means NO timecard exists
-// behind the day: it is a projection, not a payable amount, so it reads as a
-// warning; 'mixed' is part-confirmed; 'timecard' is fully confirmed.
+// The confirmation badge. It is NOT day_source any more.
+//
+// day_source answers "where did this row's counted days come from?", and that
+// turned out to be the wrong question in both directions. A pay period still in
+// flight has scheduled days that have not happened yet — they cannot have a
+// timecard, and they dragged 454 of 524 days to "Mixed", which made the whole
+// screen read as untrustworthy. Meanwhile a day whose timecard exists but is
+// still PENDING is in neither branch of the function's union, so it vanished
+// from the count and left the row reading "Confirmed" while it was open.
+//
+// open_days answers the question the operator is actually asking: is there a
+// day in this period, at a home this company pays for, that has ALREADY PASSED
+// and still has no approved or paid timecard? Zero means Confirmed, whatever
+// the counted days were sourced from. It is the same test the Payments screen
+// uses for its "Not ready" chip, so the two screens cannot disagree.
+//
+// day_source is still shown, as the Source column, because "these amounts are
+// projected off the board" is genuinely different information from "something
+// is still open" — and get_payout_runs still reads it.
+function confirmState(row) {
+  const open = Number(row?.open_days) || 0;
+  if (open > 0) return row?.day_source === "schedule" ? "projected" : "mixed";
+  return "confirmed";
+}
+
+const CONFIRM_META = {
+  confirmed: {
+    label: "Confirmed",
+    cls: "bg-green-100 text-green-800 border-green-300 dark:bg-green-950 dark:text-green-300",
+  },
+  projected: {
+    label: "Projected",
+    cls: "bg-amber-100 text-amber-800 border-amber-400 dark:bg-amber-950 dark:text-amber-300",
+  },
+  mixed: {
+    label: "Mixed",
+    cls: "bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/50 dark:text-amber-300",
+  },
+};
+
+// Where a row's counted days came from — the Source COLUMN, unchanged.
 const DAY_SOURCE_META = {
   timecard: {
     label: "Confirmed",
@@ -52,6 +93,53 @@ function DaySourceBadge({ source }) {
   );
 }
 
+const fmtDate = (iso) => {
+  if (!iso) return "";
+  const [y, m, d] = String(iso).split("-");
+  return `${m}/${d}/${y}`;
+};
+
+// The confirmation badge, with the open days NAMED on hover. "2 days open"
+// leaves the operator to go hunting; the dates tell them where to look.
+function ConfirmBadge({ row }) {
+  const state = confirmState(row);
+  const meta = CONFIRM_META[state];
+  const chip = (
+    <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.cls}`}>
+      {meta.label}
+    </span>
+  );
+  if (state === "confirmed") return chip;
+  const dates = (row.open_dates || []).map(fmtDate).filter(Boolean);
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild><span className="cursor-help">{chip}</span></TooltipTrigger>
+      <TooltipContent className="max-w-xs">
+        <p className="font-semibold">
+          {row.open_days} scheduled day{row.open_days === 1 ? "" : "s"} already past with no approved
+          timecard:
+        </p>
+        <p>{dates.join(", ") || "—"}</p>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+// One header-cell dropdown filter. Same MultiSelect the LLC and Home filters
+// already use — empty selection means "all" — just rendered inside the header
+// row instead of above the table, so the control sits on the column it filters.
+function ColumnFilter({ label, options, value, onChange }) {
+  return (
+    <MultiSelect
+      options={options}
+      value={value}
+      onChange={onChange}
+      allLabel={label}
+      className="mt-1 h-7 w-full min-w-[110px] px-2 text-xs font-normal"
+    />
+  );
+}
+
 /**
  * Payout preview (step 6). Renders get_period_payout_preview() grouped by
  * paying LLC with per-LLC subtotals and a grand total, flags rate_missing rows,
@@ -60,8 +148,20 @@ function DaySourceBadge({ source }) {
  * FIX 5 — multi-select LLC + Home filters; subtotals recalc to the selection.
  * FIX 6 — each row is badged by day_source and a header summary reports how many
  *          days are timecard-confirmed vs projected from the schedule.
+ *
+ * The Confirmed badge now reads open_days, not day_source — see confirmState
+ * above for why. Worker, Worked At, Source and Pay Method carry dropdown
+ * filters in the HEADER ROW, using the same MultiSelect ("all" = empty
+ * selection) the LLC and Home filters already used, so there is one filter
+ * pattern on this screen rather than two. The paying-LLC filter stays in the
+ * toolbar because paying LLC is the GROUP HEADING here, not a column — there is
+ * no header cell to hang it on.
+ *
+ * Each row can open RecordPaymentDialog prefilled, so a payout can be recorded
+ * from the screen the operator is already reading it on.
  */
 export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
+  const qc = useQueryClient();
   const enabled = !!period?.period_start && !!period?.period_end;
   const q = useQuery({
     queryKey: ["sched-payout", period?.period_start, period?.period_end],
@@ -74,9 +174,18 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
   // ── Filters (FIX 5) ─────────────────────────────────────────────────────────
   const [llcSel, setLlcSel] = useState([]);   // selected paying_llc codes; [] = all
   const [homeSel, setHomeSel] = useState([]); // selected home tokens; [] = all
+  // Header-row column filters. Same shape as the two above: [] means "all".
+  const [workerSel, setWorkerSel] = useState([]);
+  const [sourceSel, setSourceSel] = useState([]);
+  const [methodSel, setMethodSel] = useState([]);
+  const [confirmedOnly, setConfirmedOnly] = useState(false);
+  const [paymentRow, setPaymentRow] = useState(null);
   // Reset the filters whenever the period changes so a stale selection can't hide
   // the new period's rows.
-  useEffect(() => { setLlcSel([]); setHomeSel([]); }, [period?.period_start, period?.period_end]);
+  useEffect(() => {
+    setLlcSel([]); setHomeSel([]); setWorkerSel([]); setSourceSel([]);
+    setMethodSel([]); setConfirmedOnly(false);
+  }, [period?.period_start, period?.period_end]);
 
   const llcOptions = useMemo(() => {
     const seen = new Map();
@@ -90,17 +199,49 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
     return Array.from(seen).sort().map((t) => ({ value: t, label: t }));
   }, [rows]);
 
+  const workerOptions = useMemo(() => {
+    const seen = new Set();
+    rows.forEach((r) => { if (r.worker) seen.add(r.worker); });
+    return Array.from(seen).sort().map((w) => ({ value: w, label: w }));
+  }, [rows]);
+
+  const sourceOptions = useMemo(() => {
+    const seen = new Set();
+    rows.forEach((r) => { if (r.day_source) seen.add(r.day_source); });
+    return Array.from(seen).sort()
+      .map((v) => ({ value: v, label: DAY_SOURCE_META[v]?.label || v }));
+  }, [rows]);
+
+  const methodOptions = useMemo(() => {
+    const seen = new Set();
+    rows.forEach((r) => { if (r.payment_method) seen.add(r.payment_method); });
+    return Array.from(seen).sort().map((v) => ({ value: v, label: prettyMethod(v) }));
+  }, [rows]);
+
   const filteredRows = useMemo(() => {
     const llcSet = new Set(llcSel);
     const homeSet = new Set(homeSel);
+    const workerSet = new Set(workerSel);
+    const sourceSet = new Set(sourceSel);
+    const methodSet = new Set(methodSel);
     return rows.filter((r) => {
       if (llcSet.size && !llcSet.has(r.paying_llc)) return false;
       if (homeSet.size && !homeTokens(r.worked_at).some((t) => homeSet.has(t))) return false;
+      if (workerSet.size && !workerSet.has(r.worker)) return false;
+      if (sourceSet.size && !sourceSet.has(r.day_source)) return false;
+      if (methodSet.size && !methodSet.has(r.payment_method)) return false;
+      if (confirmedOnly && confirmState(r) !== "confirmed") return false;
       return true;
     });
-  }, [rows, llcSel, homeSel]);
+  }, [rows, llcSel, homeSel, workerSel, sourceSel, methodSel, confirmedOnly]);
 
-  const filtersActive = llcSel.length > 0 || homeSel.length > 0;
+  const filtersActive = llcSel.length > 0 || homeSel.length > 0 || workerSel.length > 0
+    || sourceSel.length > 0 || methodSel.length > 0 || confirmedOnly;
+
+  const clearFilters = () => {
+    setLlcSel([]); setHomeSel([]); setWorkerSel([]); setSourceSel([]);
+    setMethodSel([]); setConfirmedOnly(false);
+  };
 
   // Group filtered rows by paying_llc, preserving first-seen order. Subtotals and
   // the grand total are computed from the FILTERED set (FIX 5).
@@ -143,16 +284,19 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
     [groups],
   );
 
-  // FIX 6 — day-confirmation summary over the filtered rows. Days are bucketed by
-  // the row's day_source; a fully-projected preview (no approved timecards)
-  // reports 0 confirmed, which is exactly the signal that was missing.
+  // Day-confirmation summary over the filtered rows, bucketed by the SAME rule
+  // the row badges use — a row with nothing open counts as confirmed however its
+  // days were sourced. Counting these one way and badging rows another is how a
+  // summary line and the table under it end up contradicting each other.
   const dayStats = useMemo(() => {
-    const s = { total: 0, confirmed: 0, projected: 0, mixed: 0 };
+    const s = { total: 0, confirmed: 0, projected: 0, mixed: 0, openDays: 0 };
     filteredRows.forEach((r) => {
       const d = Number(r.days) || 0;
       s.total += d;
-      if (r.day_source === "timecard") s.confirmed += d;
-      else if (r.day_source === "mixed") s.mixed += d;
+      s.openDays += Number(r.open_days) || 0;
+      const state = confirmState(r);
+      if (state === "confirmed") s.confirmed += d;
+      else if (state === "mixed") s.mixed += d;
       else s.projected += d;
     });
     return s;
@@ -161,9 +305,12 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
   const missingCount = filteredRows.filter((r) => r.rate_missing).length;
 
   const handleExport = () => {
+    // The export mirrors the table, so it carries the Status column and the open
+    // dates behind it. A CSV that says "Mixed" without naming which days are
+    // open sends the reader straight back to the screen.
     const headers = [
-      "Paying LLC", "Worker", "Worked At", "Days", "Day Source", "Rate",
-      "Gross", "Loan", "Adjustments", "Net", "Pay Method", "Flag",
+      "Paying LLC", "Worker", "Worked At", "Days", "Day Source", "Status",
+      "Open Days", "Rate", "Gross", "Loan", "Adjustments", "Net", "Pay Method", "Flag",
     ];
     const out = [];
     groups.forEach((g) => {
@@ -174,6 +321,8 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
           r.worked_at || "",
           r.days ?? "",
           (DAY_SOURCE_META[r.day_source]?.label || r.day_source || ""),
+          CONFIRM_META[confirmState(r)].label,
+          (r.open_dates || []).map(fmtDate).join(" ") || "",
           r.rate ?? "",
           Number(r.gross) || 0,
           Number(r.loan_deduction) || 0,
@@ -183,9 +332,9 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
           r.rate_missing ? "NO PAY RATE" : "",
         ]);
       });
-      out.push([`${g.label} subtotal`, "", "", "", "", "", g.subtotal.gross, g.subtotal.loan, g.subtotal.adj, g.subtotal.net, "", ""]);
+      out.push([`${g.label} subtotal`, "", "", "", "", "", "", "", g.subtotal.gross, g.subtotal.loan, g.subtotal.adj, g.subtotal.net, "", ""]);
     });
-    out.push(["GRAND TOTAL", "", "", "", "", "", grand.gross, grand.loan, grand.adj, grand.net, "", ""]);
+    out.push(["GRAND TOTAL", "", "", "", "", "", "", "", grand.gross, grand.loan, grand.adj, grand.net, "", ""]);
     exportCSV({
       filename: `payout_preview_${period.period_start}_to_${period.period_end}`,
       headers,
@@ -212,6 +361,7 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
   const pctConfirmed = dayStats.total ? Math.round((dayStats.confirmed / dayStats.total) * 100) : 0;
 
   return (
+    <TooltipProvider delayDuration={150}>
     <div className="space-y-3">
       {/* FIX 6 — confirmed-vs-projected summary. */}
       <div
@@ -223,12 +373,12 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
       >
         <span className="flex items-center gap-1.5 font-semibold">
           <CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400" />
-          {dayStats.confirmed} of {dayStats.total} days confirmed by timecard
+          {dayStats.confirmed} of {dayStats.total} days on fully-settled rows
         </span>
         <span className="flex items-center gap-1.5 text-muted-foreground">
           <Clock className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-          {dayStats.projected} day{dayStats.projected === 1 ? "" : "s"} projected from schedule
-          {dayStats.mixed > 0 ? ` · ${dayStats.mixed} mixed` : ""}
+          {dayStats.openDays} scheduled day{dayStats.openDays === 1 ? "" : "s"} already past with no
+          approved timecard
         </span>
         <span className="text-xs text-muted-foreground">({pctConfirmed}% confirmed)</span>
         {dayStats.total > 0 && dayStats.confirmed === 0 && (
@@ -261,8 +411,12 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
             className="w-[200px]"
           />
         </div>
+        <label className="flex cursor-pointer items-center gap-2 pb-2 text-sm">
+          <Checkbox checked={confirmedOnly} onCheckedChange={(v) => setConfirmedOnly(!!v)} />
+          Confirmed only
+        </label>
         {filtersActive && (
-          <Button variant="ghost" size="sm" onClick={() => { setLlcSel([]); setHomeSel([]); }}>
+          <Button variant="ghost" size="sm" onClick={clearFilters}>
             Clear filters
           </Button>
         )}
@@ -288,24 +442,42 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
       <div className="overflow-x-auto rounded-lg border border-border">
         <table className="w-full border-collapse text-sm">
           <thead>
-            <tr className="bg-muted/60 text-left">
-              <th className="p-2">Worker</th>
-              <th className="p-2">Worked At</th>
+            <tr className="bg-muted/60 text-left align-top">
+              <th className="p-2">
+                Worker
+                <ColumnFilter label="All workers" options={workerOptions}
+                  value={workerSel} onChange={setWorkerSel} />
+              </th>
+              <th className="p-2">
+                Worked At
+                <ColumnFilter label="All homes" options={homeOptions}
+                  value={homeSel} onChange={setHomeSel} />
+              </th>
               <th className="p-2 text-right">Days</th>
-              <th className="p-2">Source</th>
+              <th className="p-2">
+                Source
+                <ColumnFilter label="All sources" options={sourceOptions}
+                  value={sourceSel} onChange={setSourceSel} />
+              </th>
+              <th className="p-2">Status</th>
               <th className="p-2 text-right">Rate</th>
               <th className="p-2 text-right">Gross</th>
               <th className="p-2 text-right">Loan</th>
               <th className="p-2 text-right">Adjustments</th>
               <th className="p-2 text-right">Net</th>
-              <th className="p-2">Pay Method</th>
+              <th className="p-2">
+                Pay Method
+                <ColumnFilter label="All methods" options={methodOptions}
+                  value={methodSel} onChange={setMethodSel} />
+              </th>
+              <th className="p-2" />
             </tr>
           </thead>
           <tbody>
             {groups.map((g) => (
               <React.Fragment key={g.llc}>
                 <tr className="bg-muted/40">
-                  <td colSpan={10} className="p-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <td colSpan={12} className="p-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                     {g.label} <span className="font-normal normal-case">({g.llc})</span>
                   </td>
                 </tr>
@@ -337,28 +509,50 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
                       </td>
                       <td className="p-2 text-right">{r.days}</td>
                       <td className="p-2"><DaySourceBadge source={r.day_source} /></td>
+                      <td className="p-2"><ConfirmBadge row={r} /></td>
                       <td className="p-2 text-right">{r.rate_missing ? "—" : money(r.rate)}</td>
                       <td className="p-2 text-right">{money(r.gross)}</td>
                       <td className="p-2 text-right">{money(r.loan_deduction)}</td>
                       <td className="p-2 text-right">{money(r.adjustments)}</td>
                       <td className="p-2 text-right font-medium">{money(r.net_payout)}</td>
                       <td className="p-2">{prettyMethod(r.payment_method)}</td>
+                      <td className="p-2 text-right">
+                        {/* Prefilled from this row, but the amount is NOT taken on
+                            trust: the dialog dry-runs it through Postgres and the
+                            operator confirms the net the database computed. */}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={r.rate_missing}
+                          onClick={() => setPaymentRow({
+                            staff_id: r.out_staff_id || r.staff_id,
+                            worker: r.worker,
+                            llc_id: r.paying_llc,
+                            period_start: period?.period_start,
+                            period_end: period?.period_end,
+                            gross: r.gross,
+                            payment_method: r.payment_method,
+                          })}
+                        >
+                          Record payment
+                        </Button>
+                      </td>
                     </tr>
                   );
                 })}
                 <tr className="border-t border-border bg-muted/20 font-medium">
-                  <td className="p-2" colSpan={5}>{g.label} subtotal</td>
+                  <td className="p-2" colSpan={6}>{g.label} subtotal</td>
                   <td className="p-2 text-right">{money(g.subtotal.gross)}</td>
                   <td className="p-2 text-right">{money(g.subtotal.loan)}</td>
                   <td className="p-2 text-right">{money(g.subtotal.adj)}</td>
                   <td className="p-2 text-right">{money(g.subtotal.net)}</td>
-                  <td className="p-2" />
+                  <td className="p-2" colSpan={2} />
                 </tr>
               </React.Fragment>
             ))}
             {filteredRows.length === 0 && (
               <tr>
-                <td colSpan={10} className="p-6 text-center text-muted-foreground">
+                <td colSpan={12} className="p-6 text-center text-muted-foreground">
                   {rows.length === 0 ? "No payout rows for this period." : "No rows match the current filters."}
                 </td>
               </tr>
@@ -367,17 +561,33 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
           {filteredRows.length > 0 && (
             <tfoot>
               <tr className="border-t-2 border-border bg-muted/60 font-semibold">
-                <td className="p-2" colSpan={5}>Grand total</td>
+                <td className="p-2" colSpan={6}>Grand total</td>
                 <td className="p-2 text-right">{money(grand.gross)}</td>
                 <td className="p-2 text-right">{money(grand.loan)}</td>
                 <td className="p-2 text-right">{money(grand.adj)}</td>
                 <td className="p-2 text-right">{money(grand.net)}</td>
-                <td className="p-2" />
+                <td className="p-2" colSpan={2} />
               </tr>
             </tfoot>
           )}
         </table>
       </div>
+
+      {paymentRow && (
+        <RecordPaymentDialog
+          row={paymentRow}
+          onClose={() => setPaymentRow(null)}
+          onRecorded={() => {
+            // The preview is derived from approved timecards and unapplied
+            // adjustments, both of which the payment just changed. Refetch
+            // rather than leave the row saying money is still owed.
+            qc.invalidateQueries({ queryKey: ["sched-payout"] });
+            qc.invalidateQueries({ queryKey: ["outstanding-payouts"] });
+            qc.invalidateQueries({ queryKey: ["payment-history"] });
+          }}
+        />
+      )}
     </div>
+    </TooltipProvider>
   );
 }

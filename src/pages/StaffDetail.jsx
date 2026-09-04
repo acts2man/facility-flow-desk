@@ -22,6 +22,8 @@ import ClockInOutButton from "@/components/workforce/ClockInOutButton";
 import ShiftFormDialog from "@/components/workforce/ShiftFormDialog";
 import StaffDocumentsTab from "@/components/workforce/StaffDocumentsTab";
 import StaffPayoutRunsCard from "@/components/payroll/StaffPayoutRunsCard";
+import StaffLoansCard from "@/components/payments/StaffLoansCard";
+import RecordPaymentDialog from "@/components/payments/RecordPaymentDialog";
 import TimecardDetailModal from "@/components/timesheets/TimecardDetailModal";
 import { akaList } from "@/lib/staffAka";
 import { loadStaffTimecards } from "@/lib/timesheetsData";
@@ -255,6 +257,11 @@ export default function StaffDetail() {
   const recentLogs = [...timeLogs].sort((a, b) => new Date(b.clock_in_time) - new Date(a.clock_in_time)).slice(0, 10);
   const akaNames = akaList(staff);
   const caregiverFullName = `${staff?.first_name || ""} ${staff?.last_name || ""}`.trim();
+  // "Record payment" from the profile opens the SAME dialog the Payments
+  // screen uses. It arrives with the worker locked and everything else blank —
+  // there is no row behind it, so the company, period and gross are chosen in
+  // the dialog rather than prefilled from a payout that may not exist.
+  const [recordingPayment, setRecordingPayment] = useState(false);
 
   const hoursWorked = (log) => {
     if (!log.clock_out_time) return "—";
@@ -446,7 +453,12 @@ export default function StaffDetail() {
           get_staff_payment_history. */}
       {showPayroll && (
         <Card className="mb-4">
-          <CardHeader className="pb-3"><CardTitle className="text-sm text-muted-foreground">Payout History</CardTitle></CardHeader>
+          <CardHeader className="pb-3 flex flex-row items-center justify-between">
+            <CardTitle className="text-sm text-muted-foreground">Payout History</CardTitle>
+            <Button size="sm" variant="outline" onClick={() => setRecordingPayment(true)}>
+              Record payment
+            </Button>
+          </CardHeader>
           <CardContent className="p-0">
             {payoutHistory.rows.length === 0 ? (
               <p className="text-sm text-muted-foreground text-center py-6">No payouts recorded.</p>
@@ -519,6 +531,26 @@ export default function StaffDetail() {
             )}
           </CardContent>
         </Card>
+      )}
+
+      {/* Loans — repayable advances and the installments already taken against
+          them. Payroll-restricted, beside Payout History because the two are
+          read together: what went out, and what is still owed back. */}
+      {showPayroll && <StaffLoansCard staffId={id} staffName={caregiverFullName} />}
+
+      {showPayroll && recordingPayment && (
+        <RecordPaymentDialog
+          staffId={id}
+          staffName={caregiverFullName}
+          onClose={() => setRecordingPayment(false)}
+          onRecorded={() => {
+            qc.invalidateQueries({ queryKey: ["staff-payment-history", id] });
+            qc.invalidateQueries({ queryKey: ["staff-1099-totals", id] });
+            qc.invalidateQueries({ queryKey: ["staff-loans", id] });
+            qc.invalidateQueries({ queryKey: ["staff-timecards", id] });
+            qc.invalidateQueries({ queryKey: ["outstanding-payouts"] });
+          }}
+        />
       )}
 
       {/* Contractor Payment Statement — payroll-restricted, read-only. One row
