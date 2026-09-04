@@ -17,8 +17,41 @@ import { akaList } from "@/lib/staffAka";
 import { findSimilarNames } from "@/lib/nameSimilarity";
 import SimilarNameWarning from "@/components/common/SimilarNameWarning";
 import SSNField from "@/components/security/SSNField";
+import PinPromptDialog from "@/components/security/PinPromptDialog";
 
 const SSN_LIKE_TYPES = new Set(["ssn", "itin"]);
+
+// Every tax id — SSN, ITIN and EIN alike — is exactly 9 digits.
+const TAX_ID_DIGITS = 9;
+
+// Shown both in the failure toast and inline next to the checkbox it refers to.
+const VENDOR_REQUIRED_MSG =
+  "Create the linked Vendor record first — the encrypted number is stored there.";
+
+/**
+ * Turn a save_staff_tax_id() business error into something a human can act on.
+ *
+ * The RPC returns its failures INSIDE data (never thrown), so both tax-id entry
+ * paths in this dialog branch on res.data.error and run it through here.
+ */
+function taxIdErrorMessage(payload = {}) {
+  switch (payload.error) {
+    case "not_authorized":
+      return "You are not authorized to save tax IDs.";
+    case "PIN_NOT_SET":
+      return "Set your SSN access PIN in your profile before saving a tax ID.";
+    case "LOCKED":
+      return "Locked after too many failed PIN attempts. Try again in 15 minutes.";
+    case "INVALID_PIN":
+      return `Incorrect PIN. ${payload.attempts_remaining ?? 0} attempts remaining.`;
+    case "tax_id_type_required":
+      return "Select an ID type before saving a tax ID.";
+    case "no_linked_vendor":
+      return VENDOR_REQUIRED_MSG;
+    default:
+      return payload.error || "The tax ID could not be saved.";
+  }
+}
 
 // Stable client-side group keys (UI only — never persisted).
 let _groupSeq = 0;
@@ -48,6 +81,15 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
   const [showTaxId, setShowTaxId] = useState(false);
   const [taxIdChanged, setTaxIdChanged] = useState(false);
   const [alsoVendor, setAlsoVendor] = useState(false);
+  // PIN gate for the FIRST-TIME tax id input. The SSNField "Update" path runs its
+  // own PIN prompt; this makes entering a brand-new number gated identically
+  // instead of slipping through unauthenticated.
+  const [taxPinOpen, setTaxPinOpen] = useState(false);
+  const [taxPinError, setTaxPinError] = useState("");
+  const [taxPinChecking, setTaxPinChecking] = useState(false);
+  // Set when save_staff_tax_id() answered 'no_linked_vendor', so the dialog can
+  // point at the "Also add as Vendor" checkbox that fixes it.
+  const [needsVendorForTaxId, setNeedsVendorForTaxId] = useState(false);
   // HR job-title assignments, grouped by role. Each group = one role + many
   // facilities; on save each group expands to one StaffRoleAssignment row per
   // facility. `loadedRows` holds the rows fetched for this staff so we can diff.
@@ -111,6 +153,9 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
       setTaxIdChanged(false);
       setShowTaxId(false);
       setAlsoVendor(false);
+      setTaxPinOpen(false);
+      setTaxPinError("");
+      setNeedsVendorForTaxId(false);
     }
   }, [staff, open]);
 
@@ -231,7 +276,21 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
   const lastNameError = form.last_name?.trim() ? "" : "Last name is required.";
 
   const mutation = useMutation({
-    mutationFn: async (data) => {
+    // `data` is the form; `taxPin` is present ONLY when a brand-new tax id was
+    // typed into the first-time input and the PIN prompt was answered.
+    mutationFn: async ({ data, taxPin }) => {
+      // A newly typed tax id, validated BEFORE anything is written so a bad
+      // entry can never leave a half-saved record behind.
+      const newTaxIdDigits =
+        taxIdChanged && taxIdInput.trim() ? taxIdInput.replace(/\D/g, "") : "";
+      if (newTaxIdDigits) {
+        if (!data.tax_id_type) throw new Error("Select an ID type before saving a tax ID.");
+        if (newTaxIdDigits.length !== TAX_ID_DIGITS) {
+          throw new Error(`Tax ID must be exactly ${TAX_ID_DIGITS} digits.`);
+        }
+        if (!taxPin) throw new Error("A PIN is required to save a tax ID.");
+      }
+
       // DO NOT REHIRE hard block: a flagged staff member cannot be reactivated
       // through this form. Setting status to anything other than inactive/
       // terminated is refused here with a clear message, and the DB trigger
@@ -284,29 +343,23 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
         role: primaryGroup?.staff_role || data.role || null,
         assigned_facility_id: primaryFacilityId, // uuid or null — never ""
       };
-      // tax_id_type / tax_id_last4 are real staff columns; only touch type when set.
+      // tax_id_type is a real staff column, so a type-only change (no new
+      // number) still persists. tax_id_last4 is NOT set here — save_staff_tax_id()
+      // owns it and writes it alongside the ciphertext.
       if (data.tax_id_type) staffPayload.tax_id_type = data.tax_id_type;
 
-      // Encrypt a newly entered tax id. The last4 mirrors to staff; the ENCRYPTED
-      // full value goes to the vendor only (staff has no tax_id_encrypted column).
-      let newEncrypted = null;
-      let newLast4 = null;
-      if (taxIdChanged && taxIdInput.trim()) {
-        const digits = taxIdInput.replace(/\D/g, "");
-        const res = await base44.functions.invoke("encryptSSN", { ssn: digits });
-        if (res.data?.encrypted) {
-          newEncrypted = res.data.encrypted;
-          newLast4 = digits.slice(-4);
-          staffPayload.tax_id_last4 = newLast4;
-        }
-      }
+      // The tax id is NOT written here. staff has no tax_id_encrypted column, and
+      // the ciphertext + both last4 mirrors have to land together — that is what
+      // save_staff_tax_id() does, PIN-gated and audited, further down. (The old
+      // code called an "encryptSSN" function that has no route and always
+      // throws; nothing here may depend on it.)
 
       const saved = staff
         ? await base44.entities.Staff.update(staff.id, staffPayload)
         : await base44.entities.Staff.create(staffPayload);
       const staffId = saved?.id || staff?.id;
 
-      // ── Address (+ encrypted tax id) live on the linked vendor, not staff ───
+      // ── Address lives on the linked vendor, not on staff ───────────────────
       const addr = {
         address_street: (data.address_street || "").trim() || null,
         address_city: (data.address_city || "").trim() || null,
@@ -317,25 +370,20 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
 
       let vendorProvisioned = false;
       if (linkedVendor) {
-        // Update the existing linked vendor with the address (+ encrypted tax id).
-        const vpatch = { ...addr };
-        if (newEncrypted) {
-          vpatch.tax_id_encrypted = newEncrypted;
-          vpatch.tax_id_last4 = newLast4;
-          if (data.tax_id_type) vpatch.tax_id_type = data.tax_id_type;
-        }
-        await base44.entities.Vendor.update(linkedVendor.id, vpatch);
+        // Address only — the encrypted tax id is written by the RPC below, which
+        // owns that column and is the only thing allowed to set it.
+        await base44.entities.Vendor.update(linkedVendor.id, { ...addr });
       } else if (alsoVendor) {
-        // Create a linked 1099 vendor, carrying address + tax onto the new record.
-        // The helper is idempotent (never duplicates an existing link).
+        // Create a linked 1099 vendor, carrying the address onto the new record.
+        // The helper is idempotent (never duplicates an existing link). It must
+        // run BEFORE the tax-id RPC, which needs a vendor row to write into.
         const staffRecord = {
           ...(saved || {}),
           id: staffId,
           first_name: staffPayload.first_name,
           last_name: staffPayload.last_name,
           tax_id_type: data.tax_id_type || saved?.tax_id_type,
-          tax_id_last4: newLast4 || staffPayload.tax_id_last4 || saved?.tax_id_last4,
-          tax_id_encrypted: newEncrypted || undefined,
+          tax_id_last4: staffPayload.tax_id_last4 || saved?.tax_id_last4,
           ...addr,
         };
         const { created } = await provisionVendorFromStaff(staffRecord);
@@ -348,6 +396,32 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
           description: 'Address is stored on the linked Vendor record. Check "Also add as Vendor" to save it.',
           variant: "destructive",
         });
+      }
+
+      // ── Tax ID: PIN-gated, written server-side by save_staff_tax_id() ──────
+      // Runs AFTER the staff row and any vendor exist, because the RPC writes
+      // vendor.tax_id_encrypted / last4 / type AND staff.tax_id_last4 / type in
+      // one transaction and needs both rows. Failure is surfaced loudly: the
+      // staff record is already saved, so reporting a plain success here would
+      // be the exact lie this dialog used to tell.
+      let taxIdLast4 = null;
+      if (newTaxIdDigits) {
+        const res = await base44.functions.invoke("saveStaffTaxId", {
+          pin: taxPin,
+          staff_id: staffId,
+          tax_id: newTaxIdDigits,
+          tax_id_type: data.tax_id_type,
+        });
+        const payload = res?.data || {};
+        if (payload.error) {
+          setNeedsVendorForTaxId(payload.error === "no_linked_vendor");
+          throw new Error(
+            `Staff "${staffPayload.first_name} ${staffPayload.last_name}" was saved, ` +
+            `but the tax ID was NOT: ${taxIdErrorMessage(payload)}`,
+          );
+        }
+        setNeedsVendorForTaxId(false);
+        taxIdLast4 = payload.last4;
       }
 
       // ── Expand role groups -> one StaffRoleAssignment per (group, facility) ─
@@ -403,9 +477,9 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
         );
       }
 
-      return { saved, vendorProvisioned };
+      return { saved, vendorProvisioned, taxIdLast4 };
     },
-    onSuccess: ({ vendorProvisioned }) => {
+    onSuccess: ({ vendorProvisioned, taxIdLast4 }) => {
       qc.invalidateQueries({ queryKey: ["staff"] });
       qc.invalidateQueries({ queryKey: ["staff-role-assignments"] });
       qc.invalidateQueries({ queryKey: ["vendor-for-staff"] });
@@ -415,6 +489,8 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
         title: staff ? "Staff member updated" : "Staff member added",
         description: vendorProvisioned ? "Also added as a Vendor (1099 contractor)." : undefined,
       });
+      // Confirm the tax id separately, and only when the RPC actually wrote one.
+      if (taxIdLast4) toast({ title: `Tax ID saved (···-··-${taxIdLast4})` });
     },
     // Never fail silently: log the full error object and surface the real message.
     onError: (err) => {
@@ -442,6 +518,61 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
 
   const taxIdPlaceholder = form.tax_id_type === "ein" ? "XX-XXXXXXX" : "XXX-XX-XXXX";
   const taxIdLabel = { ssn: "Social Security Number (SSN)", itin: "Individual Taxpayer ID (ITIN)", ein: "Employer Identification Number (EIN)" };
+
+  // A brand-new number typed into the first-time input (as opposed to the
+  // SSNField "Update" path, which runs its own PIN prompt and RPC call).
+  const taxIdDigits = taxIdInput.replace(/\D/g, "");
+  const enteringNewTaxId = taxIdChanged && taxIdDigits.length > 0;
+
+  // Mirrors SSNField.openPinDialog: check the PIN's state before prompting, so
+  // "no PIN set" / "locked out" is said up front instead of after a staff write.
+  const openTaxIdPin = async () => {
+    setTaxPinError("");
+    setTaxPinChecking(true);
+    try {
+      const res = await base44.functions.invoke("getSSNPinStatus", {});
+      const status = res?.data;
+      if (!status?.can_access) {
+        toast({ title: "Not authorized", description: "You are not authorized to save tax IDs.", variant: "destructive" });
+        return;
+      }
+      if (!status.has_pin) {
+        toast({
+          title: "PIN required",
+          description: "Set your SSN access PIN in your profile before saving a tax ID.",
+          variant: "destructive",
+        });
+        return;
+      }
+      if (status.locked) {
+        const until = new Date(status.locked_until).toLocaleTimeString();
+        toast({ title: "PIN locked", description: `Try again at ${until}.`, variant: "destructive" });
+        return;
+      }
+      setTaxPinOpen(true);
+    } catch (err) {
+      toast({ title: "Could not check PIN status", description: err?.message || "Try again.", variant: "destructive" });
+    } finally {
+      setTaxPinChecking(false);
+    }
+  };
+
+  // Entering a tax id is PIN-gated exactly like editing one: no PIN, no save.
+  const handleSubmit = () => {
+    if (!enteringNewTaxId) {
+      mutation.mutate({ data: form });
+      return;
+    }
+    if (!form.tax_id_type) {
+      toast({ title: "Select an ID type first", variant: "destructive" });
+      return;
+    }
+    if (taxIdDigits.length !== TAX_ID_DIGITS) {
+      toast({ title: `Tax ID must be exactly ${TAX_ID_DIGITS} digits`, variant: "destructive" });
+      return;
+    }
+    openTaxIdPin();
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -721,69 +852,88 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
               </Select>
             </div>
 
-            {form.tax_id_type && (
-              <div>
-                <Label>{taxIdLabel[form.tax_id_type]}</Label>
-                {staff?.tax_id_last4 && !taxIdChanged && SSN_LIKE_TYPES.has(form.tax_id_type) ? (
-                  <SSNField
-                    encrypted={linkedVendor?.tax_id_encrypted || staff.tax_id_encrypted}
-                    last4={staff.tax_id_last4}
-                    staffId={staff.id}
-                    label={form.tax_id_type === "itin" ? "ITIN" : "SSN"}
-                    onSave={async ({ encrypted, last4 }) => {
-                      // last4 -> staff (real column). The ENCRYPTED full value has
-                      // no staff column; it lives on the linked vendor (1099).
-                      await base44.entities.Staff.update(staff.id, { tax_id_last4: last4 });
-                      if (linkedVendor) {
-                        await base44.entities.Vendor.update(linkedVendor.id, {
-                          tax_id_encrypted: encrypted,
-                          tax_id_last4: last4,
-                          ...(form.tax_id_type ? { tax_id_type: form.tax_id_type } : {}),
-                        });
-                      }
-                      qc.invalidateQueries({ queryKey: ["staff"] });
-                      qc.invalidateQueries({ queryKey: ["vendor-for-staff"] });
+            {/* The number can never be typed before an ID type is chosen: the RPC
+                rejects a missing type, and a disabled input says so first. */}
+            <div>
+              <Label>{form.tax_id_type ? taxIdLabel[form.tax_id_type] : "Tax ID Number"}</Label>
+              {!form.tax_id_type ? (
+                <Input disabled className="font-mono mt-1" placeholder="Select an ID type first" />
+              ) : staff?.tax_id_last4 && !taxIdChanged && SSN_LIKE_TYPES.has(form.tax_id_type) ? (
+                <SSNField
+                  encrypted={linkedVendor?.tax_id_encrypted || staff.tax_id_encrypted}
+                  last4={staff.tax_id_last4}
+                  staffId={staff.id}
+                  label={form.tax_id_type === "itin" ? "ITIN" : "SSN"}
+                  onSave={async ({ ssn, pin }) => {
+                    // save_staff_tax_id() is the ONLY thing that persists a tax
+                    // id: it re-verifies the PIN, encrypts, and writes the
+                    // vendor ciphertext + both last4 mirrors in one
+                    // transaction. Throwing here is what stops SSNField from
+                    // toasting "SSN updated" over a write that did not happen.
+                    const res = await base44.functions.invoke("saveStaffTaxId", {
+                      pin,
+                      staff_id: staff.id,
+                      tax_id: ssn,
+                      tax_id_type: form.tax_id_type,
+                    });
+                    const payload = res?.data || {};
+                    if (payload.error) {
+                      setNeedsVendorForTaxId(payload.error === "no_linked_vendor");
+                      throw new Error(taxIdErrorMessage(payload));
+                    }
+                    setNeedsVendorForTaxId(false);
+                    qc.invalidateQueries({ queryKey: ["staff"] });
+                    qc.invalidateQueries({ queryKey: ["vendor-for-staff"] });
+                    toast({ title: `Tax ID saved (···-··-${payload.last4})` });
+                  }}
+                />
+              ) : staff?.tax_id_last4 && !taxIdChanged ? (
+                <div className="flex items-center gap-2 mt-1">
+                  <div className="flex-1 p-2 border rounded-md bg-muted text-sm font-mono">
+                    ···-··-{staff.tax_id_last4}
+                  </div>
+                  <Button size="sm" variant="outline" onClick={() => { setTaxIdChanged(true); setTaxIdInput(""); }}>
+                    Update
+                  </Button>
+                </div>
+              ) : (
+                <div className="relative mt-1">
+                  <Input
+                    type={showTaxId ? "text" : "password"}
+                    value={taxIdInput}
+                    onChange={e => {
+                      const formatted = formatTaxIdDisplay(e.target.value);
+                      setTaxIdInput(formatted);
+                      setTaxIdChanged(true);
                     }}
+                    placeholder={taxIdPlaceholder}
+                    className="pr-10 font-mono"
+                    maxLength={form.tax_id_type === "ein" ? 10 : 11}
                   />
-                ) : staff?.tax_id_last4 && !taxIdChanged ? (
-                  <div className="flex items-center gap-2 mt-1">
-                    <div className="flex-1 p-2 border rounded-md bg-muted text-sm font-mono">
-                      ···-··-{staff.tax_id_last4}
-                    </div>
-                    <Button size="sm" variant="outline" onClick={() => { setTaxIdChanged(true); setTaxIdInput(""); }}>
-                      Update
-                    </Button>
-                  </div>
-                ) : (
-                  <div className="relative mt-1">
-                    <Input
-                      type={showTaxId ? "text" : "password"}
-                      value={taxIdInput}
-                      onChange={e => {
-                        const formatted = formatTaxIdDisplay(e.target.value);
-                        setTaxIdInput(formatted);
-                        setTaxIdChanged(true);
-                      }}
-                      placeholder={taxIdPlaceholder}
-                      className="pr-10 font-mono"
-                      maxLength={form.tax_id_type === "ein" ? 10 : 11}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowTaxId(p => !p)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                    >
-                      {showTaxId ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                )}
-              </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowTaxId(p => !p)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  >
+                    {showTaxId ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* save_staff_tax_id() stores the ciphertext on the linked VENDOR
+                row, so without one there is nowhere to put it. Point at the
+                checkbox that creates it rather than leaving a bare error. */}
+            {needsVendorForTaxId && (
+              <p className="text-xs text-destructive">
+                {VENDOR_REQUIRED_MSG} Check &quot;Also add as Vendor&quot; below, then save again.
+              </p>
             )}
           </div>}
 
           {/* Also add as Vendor — payroll-restricted (exec / OM / app mgr) */}
           {showPayroll && (
-            <div className="border rounded-lg p-4 bg-muted/30">
+            <div className={`border rounded-lg p-4 bg-muted/30 ${needsVendorForTaxId ? "border-destructive ring-1 ring-destructive" : ""}`}>
               <div className="flex items-start gap-2">
                 <Checkbox
                   id="also-vendor"
@@ -807,12 +957,34 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
-            disabled={!!firstNameError || !!lastNameError || mutation.isPending}
-            onClick={() => mutation.mutate(form)}
+            disabled={!!firstNameError || !!lastNameError || mutation.isPending || taxPinChecking}
+            onClick={handleSubmit}
           >
             {mutation.isPending ? "Saving…" : staff ? "Save Changes" : "Add Staff"}
           </Button>
         </DialogFooter>
+
+        {/* First-time tax-id entry is gated by the same 4-digit PIN as an edit.
+            The PIN is never held in this component's state — PinPromptDialog
+            owns it and hands it straight to the mutation, which passes it to
+            the RPC. */}
+        <PinPromptDialog
+          open={taxPinOpen}
+          onOpenChange={() => { setTaxPinOpen(false); setTaxPinError(""); }}
+          description="Enter your PIN to save this tax ID."
+          error={taxPinError}
+          submitting={mutation.isPending}
+          submitLabel="Save"
+          busyLabel="Saving..."
+          onSubmit={(pin) => {
+            if (!/^\d{4}$/.test(pin)) {
+              setTaxPinError("PIN must be 4 digits");
+              return;
+            }
+            setTaxPinOpen(false);
+            mutation.mutate({ data: form, taxPin: pin });
+          }}
+        />
       </DialogContent>
     </Dialog>
   );

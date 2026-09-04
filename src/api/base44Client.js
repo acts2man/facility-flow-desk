@@ -1040,8 +1040,9 @@ const FUNCTION_ROUTES = {
   // UI reads res.data.can_access / has_pin / locked / locked_until / error /
   // attempts_remaining. A business { error: 'INVALID_PIN' | 'LOCKED' |
   // 'PIN_NOT_SET' } comes back inside data and is NOT thrown.
-  // (revealSSN / editSSN are now routed to the deployed SSN-vault RPCs below;
-  // encryptSSN remains UNROUTED — unused.)
+  // (revealSSN / editSSN / saveStaffTaxId are routed to the deployed SSN-vault
+  // RPCs below; encryptSSN remains UNROUTED — every call to it throws, so no
+  // call site may depend on it.)
   getSSNPinStatus: {
     rpc: 'get_ssn_pin_status',
     args: () => ({}),
@@ -1088,6 +1089,27 @@ const FUNCTION_ROUTES = {
       p_resident_id: p.resident_id ?? null,
       p_policy_id: p.policy_id ?? null,
       p_staff_id: p.staff_id ?? null,
+    }),
+  },
+  // The SAVING counterpart to editSSN. edit_ssn() only ENCRYPTS and hands the
+  // ciphertext back — it writes nothing — so a caller that trusts it alone
+  // reports success while the number never lands anywhere. save_staff_tax_id()
+  // is the one that PERSISTS: it verifies the PIN (same 3-strike lockout),
+  // requires p_tax_id_type in ssn|itin|ein and exactly 9 digits, encrypts, and
+  // writes vendor.tax_id_encrypted / tax_id_last4 / tax_id_type PLUS
+  // staff.tax_id_last4 / tax_id_type in ONE transaction, logging to
+  // ssn_access_log. Returns { success, last4, vendor_id, tax_id_type } or a
+  // business { error: 'not_authorized' | 'PIN_NOT_SET' | 'LOCKED' |
+  // 'INVALID_PIN' (with attempts_remaining) | 'tax_id_type_required' |
+  // 'no_linked_vendor' | 'Tax ID must be exactly 9 digits' } INSIDE data —
+  // not thrown — so the caller MUST branch on res.data.error.
+  saveStaffTaxId: {
+    rpc: 'save_staff_tax_id',
+    args: (p = {}) => ({
+      p_pin: p.pin,
+      p_staff_id: p.staff_id,
+      p_new_tax_id: p.tax_id,
+      p_tax_id_type: p.tax_id_type,
     }),
   },
 

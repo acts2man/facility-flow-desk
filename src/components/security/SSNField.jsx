@@ -26,8 +26,13 @@ function formatSSN(digits) {
  *    (executive_director / resident_services_coordinator / app_manager / platform admin).
  *  - Default mask: ●●●-●●-XXXX (last 4 from `last4` prop).
  *  - Reveal button → PIN modal → shows full SSN for 60s.
- *  - Edit button → PIN modal → 60s editable input → onSave(newEncrypted, newLast4).
+ *  - Edit button → PIN modal → 60s editable input → onSave({ encrypted, last4, ssn, pin }).
  *  - All access events are logged server-side via revealSSN/editSSN.
+ *
+ * IMPORTANT — this component NEVER persists anything itself. edit_ssn() only
+ * encrypts and returns; the caller's `onSave` is what writes. So `onSave` is
+ * MANDATORY to use the Edit flow: without it there is nothing to save to, and
+ * the field refuses rather than reporting a success that never happened.
  *
  * Props:
  *   encrypted   — current ssn_encrypted string (or null)
@@ -35,8 +40,14 @@ function formatSSN(digits) {
  *   residentId  — optional, for audit log
  *   policyId    — optional, for audit log
  *   staffId     — optional, for audit log
- *   onSave      — async ({ encrypted, last4 }) => void.  Called after a successful edit.
- *                 If omitted, the field is read-only (no Edit button).
+ *   onSave      — async ({ encrypted, last4, ssn, pin }) => void.  REQUIRED to
+ *                 persist an edit; if omitted the Edit button is not rendered
+ *                 and the field is read-only.
+ *                 `encrypted`/`last4` come back from edit_ssn(); `ssn` (raw 9
+ *                 digits) and `pin` are also handed over so a caller whose write
+ *                 goes through a PIN-gated, server-side RPC (e.g.
+ *                 save_staff_tax_id) can re-authenticate that write. Must THROW
+ *                 on failure — a resolved promise is taken as "saved".
  *   label       — optional label text (default "SSN")
  *   compact     — bool, render compact inline form
  */
@@ -171,6 +182,19 @@ export default function SSNField({
   };
 
   const handleSaveEdit = async () => {
+    // A save handler is REQUIRED. editSSN only encrypts and returns the
+    // ciphertext — it persists NOTHING — so without an onSave there is nowhere
+    // for the number to go. The old code called `onSave?.(...)` and then toasted
+    // "SSN updated" unconditionally, which told the user a missing handler had
+    // saved. Refuse up front instead, before the edit even reaches the backend.
+    if (typeof onSave !== "function") {
+      toast({
+        title: "Cannot save",
+        description: "This field is read-only here.",
+        variant: "destructive",
+      });
+      return;
+    }
     const cleaned = editValue.replace(/\D/g, "");
     if (cleaned.length !== 9) {
       toast({ title: "SSN must be 9 digits", variant: "destructive" });
@@ -186,7 +210,16 @@ export default function SSNField({
         staff_id: staffId,
       });
       if (res.data.error) throw new Error(res.data.error);
-      await onSave?.({ encrypted: res.data.encrypted, last4: res.data.last4 });
+      // The ONLY path to "SSN updated": onSave resolved, i.e. the caller's write
+      // actually went through. If it throws we fall into the catch below and the
+      // user is told the save failed. `ssn`/`pin` let a caller re-authenticate a
+      // PIN-gated server-side write; both stay inside this browser tab.
+      await onSave({
+        encrypted: res.data.encrypted,
+        last4: res.data.last4,
+        ssn: cleaned,
+        pin: editPin,
+      });
       setEditing(false);
       setEditValue("");
       setEditPin("");
