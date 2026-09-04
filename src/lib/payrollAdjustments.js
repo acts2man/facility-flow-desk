@@ -28,6 +28,21 @@
 //     the rate must never reach the browser — not in a response, not to be
 //     multiplied here. This module therefore sends days and reads back a
 //     message; it never computes, requests, or receives an amount.
+//
+// GAS / TRANSPORTATION IS A PRESET, NOT A TYPE
+//   Caregivers sometimes drive a resident to an appointment in their own car and
+//   SSC pays them for the fuel. That is a REIMBURSEMENT — SSC repaying a business
+//   expense, correctly off the 1099 — so it is a REASON under the existing
+//   reimbursement type, never a fifth adjustment_type. Adding a type would mean
+//   extending spa_derive_taxable_1099 and its CHECK constraint, i.e. risking the
+//   tax treatment of every row, to name something the type system already covers.
+//
+//   It exists because the dialog made the wrong choice the easy one: with no
+//   labelled option, one was filed as a DEDUCTION of -$50 ("...approved by Mark
+//   for $50 gas money"), which would have taken $50 off the check instead of
+//   adding $50 to it — a $100 swing against the caregiver, caught in the database
+//   before payout. Hence also ADJUSTMENT_MODES.direction and previewLine(), which
+//   put the direction of the money in front of the user before they save.
 // ============================================================================
 
 import { base44 } from '@/api/base44Client';
@@ -35,9 +50,22 @@ import { supabase } from '@/lib/supabaseClient';
 import { todayLA } from '@/lib/dateLA';
 import { pickDefaultPeriod } from '@/lib/timesheetsData';
 
+/**
+ * The gas-money preset. A REASON, filed under adjustment_type 'reimbursement'.
+ * Named here so the form, the guards and the tests all point at one string.
+ */
+export const GAS_REASON = 'gas_transportation';
+
+/**
+ * Amounts that come up most often for a gas reimbursement. A HINT the user can
+ * take or ignore — the amount field stays free text, because the figure follows
+ * the trip and varies every time. Never render these as the only choices.
+ */
+export const GAS_SUGGESTED_AMOUNTS = [50, 65];
+
 // The reason list. Free text is only reachable through "Other", so the common
 // cases stay consistent enough to report on later.
-// `type` pre-selects Bonus vs Deduction; null means "either, ask the user".
+// `type` pre-selects the matching mode; null means "either, ask the user".
 export const ADJUSTMENT_REASONS = [
   { value: 'lyft_uber_ride',     label: 'Lyft/Uber ride',      type: 'deduction' },
   { value: 'tb_test_fee',        label: 'TB test fee',         type: 'deduction' },
@@ -45,12 +73,26 @@ export const ADJUSTMENT_REASONS = [
   { value: 'cpr_training_fee',   label: 'CPR training fee',    type: 'deduction' },
   { value: 'equipment',          label: 'Equipment',           type: 'deduction' },
   { value: 'overpayment_recovery', label: 'Overpayment recovery', type: 'deduction' },
+  { value: GAS_REASON,           label: 'Gas / Transportation', type: 'reimbursement' },
   { value: 'bonus',              label: 'Bonus',               type: 'addition'  },
   { value: 'other',              label: 'Other',               type: null        },
 ];
 
 export function reasonLabel(value) {
   return ADJUSTMENT_REASONS.find(r => r.value === value)?.label || value || '';
+}
+
+/**
+ * Reasons that cannot be filed on a bare label.
+ *
+ * "Other" has no meaning without one. Gas / Transportation has a different
+ * problem: months later somebody has to justify a cash payment to a contractor
+ * as a business expense, and "Gas / Transportation — $50" justifies nothing. The
+ * trip and the person who approved it are what make it defensible, so the form
+ * asks for them rather than hoping.
+ */
+export function reasonRequiresNote(value) {
+  return value === 'other' || value === GAS_REASON;
 }
 
 // Day-entry bounds. These MIRROR the RPC's own checks (> 0, <= 14) so the form
@@ -75,6 +117,89 @@ export function daysLabel(value) {
 /** True when this adjustment row was entered as days rather than dollars. */
 export function isDaysBased(row) {
   return row?.days_count !== null && row?.days_count !== undefined;
+}
+
+// ── The four modes, and which way each one moves the money ──────────────────
+//
+// `type` is the adjustment_type actually written; 'extra_days' and 'bonus' both
+// write 'addition' but take different code paths (RPC vs direct insert).
+//
+// `direction` is 'more' or 'less' — what happens to the CHECK. It lives here
+// rather than in the dialog so the words on the buttons, the sentence in the
+// preview and the tests all read from one table and cannot drift apart. This is
+// the whole countermeasure to the -$50 gas entry: nothing about "reimbursement"
+// tells an office user which way the money goes, so the table says it outright.
+export const ADJUSTMENT_MODES = [
+  {
+    key: 'deduction',
+    type: 'deduction',
+    label: 'Deduction',
+    direction: 'less',
+    directionText: 'Takes money OFF their check',
+    help: 'Recovers money SSC advanced. Reduces the check, not their earnings — it stays off the 1099.',
+  },
+  {
+    key: 'reimbursement',
+    type: 'reimbursement',
+    label: 'Reimbursement',
+    direction: 'more',
+    directionText: 'ADDS money to their check',
+    help: 'Repays what they spent for SSC — supplies for the home, gas for a resident trip. Not earnings, so it stays off the 1099.',
+  },
+  {
+    key: 'bonus',
+    type: 'addition',
+    label: 'Bonus (dollars)',
+    direction: 'more',
+    directionText: 'ADDS money — and it IS on their 1099',
+    help: 'Extra pay entered as a dollar figure. Counts as contractor income and goes on the 1099.',
+  },
+  {
+    key: 'extra_days',
+    type: 'addition',
+    label: 'Extra Days Payout',
+    direction: 'more',
+    directionText: 'ADDS days × their rate — and it IS on their 1099',
+    help: 'Discretionary compensation for days they did not work. Enter DAYS — the system applies their daily rate. Counts as contractor income and goes on the 1099.',
+  },
+];
+
+/** One mode by key, falling back to the first (Deduction) for an unknown key. */
+export function modeByKey(key) {
+  return ADJUSTMENT_MODES.find(m => m.key === key) || ADJUSTMENT_MODES[0];
+}
+
+/** The mode a reason implies, or null when the reason does not pick one. */
+export function modeForReason(value) {
+  const type = ADJUSTMENT_REASONS.find(r => r.value === value)?.type;
+  if (!type) return null;
+  // 'addition' is ambiguous between the two addition modes; a reason only ever
+  // means the DOLLAR one, since the day path has no reason list.
+  if (type === 'addition') return 'bonus';
+  return ADJUSTMENT_MODES.find(m => m.key === type)?.key || null;
+}
+
+/**
+ * The sentence shown before save: which way the money moves, in dollars (or in
+ * days on the day path, where no dollar figure may reach this browser).
+ *
+ * Returns null while the figure is missing or invalid — there is nothing
+ * truthful to say yet, and a preview that says "$0.00 more" is worse than none.
+ */
+export function previewLine({ name, mode, amount, days }) {
+  const meta = modeByKey(mode);
+  const who = (name || '').trim() || 'This caregiver';
+
+  if (meta.key === 'extra_days') {
+    const n = Number(days);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return `${who} will receive ${daysLabel(n)} at their daily rate more on this check.`;
+  }
+
+  const n = Number(amount);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const figure = `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `${who} will receive ${figure} ${meta.direction} on this check.`;
 }
 
 /**
@@ -191,6 +316,25 @@ export async function createAdjustment({
 
   const magnitude = Math.abs(Number(amount));
   if (!Number.isFinite(magnitude) || magnitude <= 0) throw new Error('Enter an amount greater than zero.');
+
+  // Gas money is SSC paying the caregiver back. Filed as a deduction it takes
+  // the fuel money OFF the check instead of adding it — the exact -$50 entry
+  // this preset exists to prevent — so the write refuses it outright rather
+  // than trusting the form to have got the direction right.
+  if (reason === GAS_REASON && type !== 'reimbursement') {
+    throw new Error(
+      'Gas / Transportation is money SSC owes them, so it must be a Reimbursement. ' +
+      'Choose Reimbursement, or pick a different reason.',
+    );
+  }
+
+  if (reasonRequiresNote(reason) && !(note || '').trim()) {
+    throw new Error(
+      reason === GAS_REASON
+        ? 'Say what the trip was and who approved it — that note is the record of the expense.'
+        : 'A description is required.',
+    );
+  }
 
   const reasonText = reason === 'other' ? (note || '').trim() : reasonLabel(reason);
   if (!reasonText) throw new Error('A reason is required.');
