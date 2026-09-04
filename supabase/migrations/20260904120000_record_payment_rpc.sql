@@ -881,6 +881,82 @@ COMMENT ON FUNCTION public.get_outstanding_payouts(text, uuid) IS
   'unsettled_dates are appended after the columns the screen reads by name.';
 
 -- ---------------------------------------------------------------------------
+-- 6. get_contractor_payments — the History tab's reader
+-- ---------------------------------------------------------------------------
+-- contractor_payment is FINANCE-ONLY at the RLS layer
+-- (contractor_payment_finance_only USING has_finance_access()). The Payments
+-- screen is gated on the PAYROLL tier instead, and the two sets are not the
+-- same: can_run_payout() admits app_manager, executive_director and
+-- office_manager, while has_finance_access() wants the admin role, the
+-- accounting department or a finance grant.
+--
+-- So an office_manager can record a payment through the RPC above — it is
+-- SECURITY DEFINER — and then see an EMPTY History tab. Not an error, not a
+-- permission message: an empty table, which reads as "no payments have been
+-- recorded". That is worse than a refusal.
+--
+-- SECURITY DEFINER, gated explicitly on the two tiers that legitimately read
+-- this data, is the same answer get_staff_payment_history gives for the staff
+-- file. It does not widen access — it stops the payroll tier being shown a
+-- silent lie — and it RAISES for anyone outside both tiers rather than handing
+-- back an empty list that means something else.
+--
+-- The optional filters also serve the dialog's duplicate-period warning, which
+-- reads the same table and would otherwise fail open: no rows back means no
+-- warning shown, and the warning silently disappearing is precisely the case it
+-- exists to catch.
+CREATE OR REPLACE FUNCTION public.get_contractor_payments(
+  p_staff_id     uuid    DEFAULT NULL,
+  p_llc_id       text    DEFAULT NULL,
+  p_period_start date    DEFAULT NULL,
+  p_period_end   date    DEFAULT NULL,
+  p_include_voided boolean DEFAULT true,
+  p_limit        int     DEFAULT 500
+) RETURNS TABLE (
+  id uuid, staff_id uuid, worker text, llc_id text, llc_name text,
+  facility_name text, period_start date, period_end date, pay_date date,
+  method text, reference text, days numeric, rate numeric, gross numeric,
+  adjustments_total numeric, loan_deduction numeric, net_amount numeric,
+  payment_type text, taxable_1099 boolean, status text, source text,
+  notes text, entered_by text
+)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path TO 'public'
+AS $function$
+BEGIN
+  IF NOT (public.can_run_payout() OR public.has_finance_access()) THEN
+    RAISE EXCEPTION 'Not authorized to read contractor payments';
+  END IF;
+
+  RETURN QUERY
+  SELECT cp.id, cp.staff_id,
+         btrim(COALESCE(st.first_name, '') || ' ' || COALESCE(st.last_name, '')),
+         cp.llc_id, public.payout_llc_label(cp.llc_id), f.name,
+         cp.period_start, cp.period_end, cp.pay_date, cp.method, cp.reference,
+         cp.days, cp.rate, cp.gross, cp.adjustments_total, cp.loan_deduction,
+         cp.net_amount, cp.payment_type, cp.taxable_1099, cp.status, cp.source,
+         cp.notes, cp.entered_by
+    FROM contractor_payment cp
+    LEFT JOIN staff st   ON st.id = cp.staff_id
+    LEFT JOIN facility f ON f.id = cp.facility_id
+   WHERE (p_staff_id     IS NULL OR cp.staff_id = p_staff_id)
+     AND (p_llc_id       IS NULL OR cp.llc_id = p_llc_id)
+     AND (p_period_start IS NULL OR cp.period_start = p_period_start)
+     AND (p_period_end   IS NULL OR cp.period_end = p_period_end)
+     AND (p_include_voided OR cp.status <> 'voided')
+   ORDER BY cp.pay_date DESC, cp.created_at DESC
+   LIMIT GREATEST(COALESCE(p_limit, 500), 1);
+END;
+$function$;
+
+COMMENT ON FUNCTION public.get_contractor_payments(uuid, text, date, date, boolean, int) IS
+  'Reader for the Payments screen''s History tab and the record dialog''s '
+  'duplicate-period warning. SECURITY DEFINER because contractor_payment is '
+  'finance-only at the RLS layer while the screen is gated on the payroll tier — '
+  'without it an office_manager sees an empty table rather than the payments '
+  'they just recorded. Raises for anyone outside both tiers instead of returning '
+  'an empty list that would mean something else.';
+
+-- ---------------------------------------------------------------------------
 -- 6. Grants
 -- ---------------------------------------------------------------------------
 -- The two write RPCs must not be reachable with the anon key that ships inside
@@ -894,5 +970,9 @@ REVOKE EXECUTE ON FUNCTION public.get_outstanding_payouts(text, uuid) FROM publi
 GRANT EXECUTE ON FUNCTION public.record_contractor_payment(uuid, text, date, date, date, text, text, uuid, numeric, uuid[], uuid, numeric, text, text, text, boolean, boolean) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.void_contractor_payment(uuid, text, boolean) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.get_outstanding_payouts(text, uuid) TO authenticated;
+
+-- Read-only, and it checks the caller's tier itself.
+REVOKE EXECUTE ON FUNCTION public.get_contractor_payments(uuid, text, date, date, boolean, int) FROM public, anon;
+GRANT EXECUTE ON FUNCTION public.get_contractor_payments(uuid, text, date, date, boolean, int) TO authenticated;
 
 NOTIFY pgrst, 'reload schema';

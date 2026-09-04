@@ -121,33 +121,22 @@ export async function voidContractorPayment(paymentId, reason, { dryRun = true }
 }
 
 /**
- * The payment history table on the Payments screen. Reads contractor_payment
- * directly (finance-only RLS) with the LLC and worker names resolved — the
- * staff file's get_staff_payment_history is per-person and cannot serve this.
+ * The payment history table on the Payments screen.
  *
- * The LLC name is joined CLIENT-SIDE, not embedded: contractor_payment.llc_id
- * is a bare text column with no foreign key to llc, so PostgREST has no
- * relationship to traverse and an embed would 400.
+ * Goes through get_contractor_payments rather than reading the table, because
+ * contractor_payment is FINANCE-ONLY at the RLS layer while this screen is
+ * gated on the payroll tier. A direct select would hand an office_manager an
+ * empty table — not an error — which reads as "nothing has been paid". The
+ * function is SECURITY DEFINER, checks the caller's tier itself, and resolves
+ * the worker, company and home names server-side.
  */
 export async function getPaymentHistory({ limit = 500 } = {}) {
-  const [{ data, error }, llcs] = await Promise.all([
-    supabase
-      .from('contractor_payment')
-      .select('id, staff_id, llc_id, facility_id, period_start, period_end, pay_date, '
-        + 'method, reference, days, rate, gross, adjustments_total, loan_deduction, '
-        + 'net_amount, payment_type, taxable_1099, status, source, notes, entered_by, '
-        + 'staff:staff_id (first_name, last_name)')
-      .order('pay_date', { ascending: false })
-      .order('created_at', { ascending: false })
-      .limit(limit),
-    getLlcs(),
-  ]);
+  const { data, error } = await supabase.rpc('get_contractor_payments', { p_limit: limit });
   if (error) throw error;
-  const llcName = new Map(llcs.map((l) => [l.llc_id, l.name]));
   return (data || []).map((r) => ({
     ...r,
-    worker: r.staff ? `${r.staff.first_name || ''} ${r.staff.last_name || ''}`.trim() : '—',
-    llcName: llcName.get(r.llc_id) || r.llc_id,
+    worker: r.worker || '—',
+    llcName: r.llc_name || r.llc_id,
   }));
 }
 
@@ -250,15 +239,16 @@ export async function addStaffLoan({
  */
 export async function getPaymentsForPeriod({ staffId, llcId, periodStart, periodEnd }) {
   if (!staffId || !llcId || !periodStart || !periodEnd) return [];
-  const { data, error } = await supabase
-    .from('contractor_payment')
-    .select('id, pay_date, method, reference, net_amount, status')
-    .eq('staff_id', staffId)
-    .eq('llc_id', llcId)
-    .eq('period_start', periodStart)
-    .eq('period_end', periodEnd)
-    .neq('status', 'voided')
-    .order('pay_date', { ascending: false });
+  // Same reader as the History tab, and for the same reason: a direct select
+  // against finance-only RLS returns no rows for a payroll-tier caller, so the
+  // warning would silently vanish for exactly the people it is meant to stop.
+  const { data, error } = await supabase.rpc('get_contractor_payments', {
+    p_staff_id: staffId,
+    p_llc_id: llcId,
+    p_period_start: periodStart,
+    p_period_end: periodEnd,
+    p_include_voided: false,
+  });
   if (error) throw error;
   return data || [];
 }
