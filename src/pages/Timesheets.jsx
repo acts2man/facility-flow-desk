@@ -34,7 +34,7 @@ import {
 // whenever that link is still live, and mints a new one (through the same
 // targeted-send wrapper both scheduling boards use — one module owns the invoke,
 // the auth and the skip vocabulary) only when there is nothing usable.
-import { resendTimesheetLink } from '@/lib/timesheetLinkResend';
+import { resendTimesheetLink, rowHasReusableLink, notDueYetRefusalMessage } from '@/lib/timesheetLinkResend';
 import { canApproveDoubleShift } from '@/lib/permissions';
 import { useAdjustmentScope } from '@/lib/useAdjustmentScope';
 import DoubleShiftBadge from '@/components/workforce/DoubleShiftBadge';
@@ -1367,17 +1367,25 @@ export default function Timesheets() {
       });
       return;
     }
-    // Never hand-issue a link for a shift that has not started. Links go out
-    // automatically ~15 hours ahead, so a manual send here fills no gap: at best
-    // it duplicates the email the scheduled run is about to send, at worst it
-    // mints a second token for a shift that has one coming. The Past due tab
-    // cannot reach this, so this is the guard for the row rendered anywhere else
-    // on the page. (resendTimesheetLink re-checks it against the live
-    // schedule_assignment, which is what catches a row the screen has cached.)
-    if (api.shiftDueState(row, Date.now()) === api.DUE_NOT_YET) {
+    // Never MINT a link for a shift that has not started. Links go out
+    // automatically ~15 hours ahead, so minting here fills no gap: it hands the
+    // caregiver a token the scheduled run then supersedes, and she is left with
+    // a dead email — the exact confusion this line of work removes.
+    //
+    // RE-SENDING one she already holds is a different act with none of that
+    // exposure: it writes nothing, mints nothing and revokes nothing, so it
+    // cannot collide with the cron whatever the clock says. The gate is
+    // therefore on whether a reusable token exists, not on how far off the shift
+    // is — which is what lets the office answer "my 4 PM email never arrived"
+    // on a shift that is happening right now.
+    //
+    // The screen's copy of the answer can be stale, so it only shapes the
+    // refusal MESSAGE; resendTimesheetLink asks the same question again against
+    // the live rows and is the one that decides.
+    if (!rowHasReusableLink(row) && api.shiftDueState(row, Date.now()) === api.DUE_NOT_YET) {
       toast({
-        title: 'This shift has not started yet',
-        description: `Her link is issued automatically about 15 hours before the shift begins${row.scheduledStart ? ` (starts ${api.fmtDayTime(row.scheduledStart)})` : ''}.`,
+        title: 'No link has been issued for this shift yet',
+        description: notDueYetRefusalMessage(row.scheduledStart),
         variant: 'destructive',
       });
       return;
@@ -1663,6 +1671,7 @@ export default function Timesheets() {
             onDownloadPeriod={downloadPeriod} dlPeriod={dlPeriod}
             canDoubleShift={canDoubleShift} onDoubleShift={setDsRow}
             canAdjustRow={canAdjustRow} onAdjust={setAdjRow}
+            onResendLink={doResendLink} resending={resending} resentOk={resentOk}
           />
         </TabsContent>
 
@@ -1784,8 +1793,6 @@ export default function Timesheets() {
                         {/* Caregiver, LLC, Date, Scheduled, Link, Actions. */}
                         <HomeHeadingRow group={g} colSpan={6} />
                         {g.rows.map(r => {
-                          const sending = resending.has(r.assignmentId);
-                          const alreadySent = resentOk.has(r.assignmentId);
                           // missingRows already excludes cancelled shifts, so this is
                           // belt and braces — but the failure it prevents is paying a
                           // caregiver twice for one day, so the button is gated on the
@@ -1809,21 +1816,16 @@ export default function Timesheets() {
                                 {/* Latched OFF after a CONFIRMED send, to stop one
                                     row being mailed twice in a burst. A resend now
                                     re-sends the live token and revokes nothing, so
-                                    the caregiver's earlier email keeps working. */}
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  disabled={sending || alreadySent || blocked}
-                                  onClick={() => doResendLink(r)}
-                                  title={blocked ? 'This shift was cancelled — no timesheet is owed, so no link will be sent' : alreadySent ? 'Link sent — refresh the page if you need to send it again' : 'Re-send this caregiver their link for this shift — the one they already have keeps working'}
-                                >
-                                  {sending
-                                    ? <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
-                                    : alreadySent
-                                      ? <MailCheck className="w-3.5 h-3.5 mr-1" />
-                                      : <Send className="w-3.5 h-3.5 mr-1" />}
-                                  {alreadySent ? 'Link sent' : sending ? 'Sending…' : 'Resend link'}
-                                </Button>
+                                    the caregiver's earlier email keeps working.
+                                    Same component as the All shifts tab — the two
+                                    tabs must never offer two different buttons. */}
+                                <ResendLinkButton
+                                  row={r}
+                                  resending={resending}
+                                  resentOk={resentOk}
+                                  onResend={doResendLink}
+                                  className=""
+                                />
                               </TableCell>
                             </TableRow>
                           );
@@ -1909,6 +1911,62 @@ const LINK_TONE = {
   ok: 'text-foreground',
   muted: 'text-muted-foreground',
 };
+
+// ── "Resend link", one component, two tabs ──────────────────────────────────
+//
+// The Past due tab has always had this button. The office also needs it on the
+// shift that is HAPPENING — a caregiver rings to say yesterday's 4 PM email
+// never arrived, and until now the only answer was a developer running SQL,
+// which revokes her live link and mints a replacement she has no reason to
+// trust. So the same button now renders on the All shifts tab for in-progress
+// and not-due rows.
+//
+// It is ONE component precisely so the two tabs cannot drift: same label, same
+// latch, same refusals, same handler. What it never does is decide anything the
+// send does not re-decide — the row is a cached snapshot, so this only shapes
+// the affordance and its tooltip.
+//
+// The not-due row keeps its button ENABLED even when the screen can see no
+// reusable token. A disabled control explains itself only on hover; the toast is
+// what the office actually reads, and the honest answer — a link is coming, at
+// roughly this time — is worth a press.
+function ResendLinkButton({ row, resending, resentOk, onResend, className = 'mr-1' }) {
+  const sending = resending?.has(row.assignmentId);
+  const alreadySent = resentOk?.has(row.assignmentId);
+  // Belt and braces against the render list: a cancelled shift is a closed
+  // duplicate of a day already paid once, and a link invites a second
+  // submission for it. Gated here AND in doResendLink.
+  const blocked = !!row.cancelled;
+  const willExplainWait = !blocked
+    && !rowHasReusableLink(row)
+    && api.shiftDueState(row, Date.now()) === api.DUE_NOT_YET;
+
+  const title = blocked
+    ? 'This shift was cancelled — no timesheet is owed, so no link will be sent'
+    : alreadySent
+      ? 'Link sent — refresh the page if you need to send it again'
+      : willExplainWait
+        ? notDueYetRefusalMessage(row.scheduledStart)
+        : 'Re-send this caregiver their link for this shift — the one they already have keeps working';
+
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      className={className}
+      disabled={sending || alreadySent || blocked}
+      onClick={() => onResend(row)}
+      title={title}
+    >
+      {sending
+        ? <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" />
+        : alreadySent
+          ? <MailCheck className="w-3.5 h-3.5 mr-1" />
+          : <Send className="w-3.5 h-3.5 mr-1" />}
+      {alreadySent ? 'Link sent' : sending ? 'Sending…' : 'Resend link'}
+    </Button>
+  );
+}
 
 function LinkCell({ row }) {
   const s = row.linkState;
@@ -2011,7 +2069,7 @@ function ScheduledCell({ row }) {
 // tiles, the tab counts and these badges must all describe the same moment. A
 // row reading "Past due" under a tile that still says the shift is in progress is
 // the same class of contradiction this whole change exists to remove.
-function GridTable({ rows, isLoading, now = Date.now(), selectable, selected, onToggleRow, onToggleAll, selectableRows, sort, onSort, recapByKey = {}, onApprove, onReject, onOpenPreview, onEnter, onEdit, onDownloadDaily, dlDaily, onDownloadPeriod, dlPeriod, canDoubleShift, onDoubleShift, canAdjustRow, onAdjust }) {
+function GridTable({ rows, isLoading, now = Date.now(), selectable, selected, onToggleRow, onToggleAll, selectableRows, sort, onSort, recapByKey = {}, onApprove, onReject, onOpenPreview, onEnter, onEdit, onDownloadDaily, dlDaily, onDownloadPeriod, dlPeriod, canDoubleShift, onDoubleShift, canAdjustRow, onAdjust, onResendLink, resending, resentOk }) {
   if (isLoading) return <div className="text-center text-sm text-muted-foreground py-12">Loading timesheets…</div>;
   if (!rows.length) return <EmptyState text="No shifts match the current filters." />;
   // Caregiver, LLC, Date, Scheduled, Submitted, Breaks, Status, Link, Recap,
@@ -2134,6 +2192,19 @@ function GridTable({ rows, isLoading, now = Date.now(), selectable, selected, on
                           a claim about work nobody has performed. */}
                       {!r.tc && !r.cancelled && api.shiftDueState(r, now) !== api.DUE_NOT_YET
                         && <Button size="sm" variant="outline" onClick={() => onEnter(r)}><UserPlus className="w-3.5 h-3.5 mr-1" />Enter</Button>}
+                      {/* Resend link, for the rows the Past due tab cannot show.
+                          A shift IN PROGRESS is the case the office rings about —
+                          "my email from yesterday never arrived", on a shift that
+                          is happening now and is therefore not past due. A NOT-DUE
+                          row is offered it too: if its link is already minted and
+                          unused, re-sending reuses that same token; if it is not
+                          minted yet, pressing it says when the automatic send
+                          happens instead of leaving the office guessing.
+                          Past-due rows are deliberately NOT duplicated here — the
+                          Past due tab is where that chase is worked. */}
+                      {onResendLink && !r.tc && !r.cancelled && !r.noShift && r.assignmentId
+                        && api.shiftDueState(r, now) !== api.DUE_PAST
+                        && <ResendLinkButton row={r} resending={resending} resentOk={resentOk} onResend={onResendLink} className="" />}
                       {tcId && <>
                         <Button size="sm" variant="ghost" className="text-green-700 dark:text-green-400" onClick={() => onApprove(tcId)}><CheckCircle2 className="w-4 h-4" /></Button>
                         <Button size="sm" variant="ghost" className="text-red-700 dark:text-red-400" onClick={() => onReject(tcId)}><XCircle className="w-4 h-4" /></Button>

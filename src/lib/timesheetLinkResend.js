@@ -52,6 +52,30 @@
 // case it was. It never touches a live row belonging to the caregiver being sent
 // to: that is a reuse, and reuse writes nothing. See classifyMintBlockers.
 //
+// ── AND WHY A SHIFT THAT HAS NOT ENDED CAN BE RE-SENT ───────────────────────
+// The refusal on a not-yet-started shift used to sit ABOVE the link lookup, so
+// it answered before anyone asked whether a token existed. That is the right
+// answer for a MINT and the wrong one for a RE-SEND, and the two were being
+// decided together.
+//
+// The mint reasoning still holds exactly as it did: a shift whose link has not
+// been minted yet must not be sent early, because the token this module would
+// create is the one the scheduled issuer is about to create for itself
+// (LEAD_HOURS = 15 in issue-timesheet-links), and the caregiver would end up
+// holding the dead half of a pair. So no link + not due = still refused, and the
+// refusal now says WHEN the automatic send happens rather than only that it will.
+//
+// The re-send has none of that exposure. It writes nothing, mints nothing and
+// revokes nothing — it puts the token she was already issued back in her inbox —
+// so it cannot collide with the cron whatever the clock says. A caregiver whose
+// shift is TODAY, whose 4 PM email yesterday never arrived, is the case the
+// button exists for; refusing her because the shift has not ended yet sent the
+// office to SQL, and SQL is what revokes working links.
+//
+// The gate is therefore on WHETHER A REUSABLE LINK EXISTS, not on how far off
+// the shift is. Cancelled, orphan, closed-period and already-submitted are
+// unchanged and still answer first.
+//
 // ── NO EDGE FUNCTION IS TOUCHED ─────────────────────────────────────────────
 // Nothing here changes issue-timesheet-links, token generation, valid_until,
 // the grace trigger or the reminder cron, and no migration is added. The MINT
@@ -128,6 +152,26 @@ export function chooseResendLink(links, { staffId = null, nowMs = Date.now() } =
   if (newest.status === 'used') return { link: null, why: 'submitted' };
   if (newest.status === 'revoked') return { link: null, why: 'revoked' };
   return { link: null, why: 'expired' };
+}
+
+// The screen's copy of the same question, so /timesheets can shape the button
+// before anything is sent: does this row hold a token that could simply be
+// mailed again? Deliberately the SAME decision — one function, so a row that
+// offers "Resend link" and the send that follows it can never disagree.
+//
+// The screen holds ONE link per row (pickLink in lib/timesheetsData.js), so this
+// is answered off a single row; resendTimesheetLink re-asks it against every
+// link on the shift, read fresh. When the two differ the send wins — a stale
+// screen may under-offer, and under-offering costs a refusal message rather than
+// a wrong send.
+export function hasReusableLink(links, opts = {}) {
+  return !!chooseResendLink(links, opts).link;
+}
+
+// Row-shaped convenience for the screen: the /timesheets row carries `link`
+// (already scoped to this row's caregiver) and `staffId`.
+export function rowHasReusableLink(row, nowMs = Date.now()) {
+  return hasReusableLink(row?.link ? [row.link] : [], { staffId: row?.staffId || null, nowMs });
 }
 
 // ── WHAT THE DISPATCHER WILL REFUSE TO MINT AROUND ───────────────────
@@ -258,6 +302,36 @@ export function resendOutcomeMessage({ mode, why, hadPriorSend = true, priorHold
 export function resendOutcomeTitle({ mode, docNoun = 'Timesheet' } = {}) {
   const noun = trimmed(docNoun) || 'Timesheet';
   return mode === 'reused' ? `${noun} link sent again` : `New ${noun} link sent`;
+}
+
+// ── AND WHEN THERE IS NOTHING TO RE-SEND AND NOTHING YET TO MINT ────────────
+//
+// LEAD_HOURS in supabase/functions/issue-timesheet-links/index.ts, mirrored here
+// only to say WHEN — never to decide anything. The issuer owns the window; this
+// number turns "it goes out automatically" into a time the office can repeat to
+// a caregiver on the phone, which is the difference between an answer and a
+// brush-off.
+export const LINK_LEAD_HOURS = 15;
+
+// The job runs hourly, so the first run that can see a shift is the top of the
+// hour at or after (start − 15 h). For the 7 AM starts the homes actually run,
+// that lands on 4:00 PM the day before — the sentence the office already says
+// out loud. It is computed rather than hardcoded so a 3 PM start is not told
+// something false about its own link.
+export function autoIssueAt(shiftStart) {
+  const t = shiftStart ? new Date(shiftStart).getTime() : NaN;
+  if (Number.isNaN(t)) return null;
+  const earliest = t - LINK_LEAD_HOURS * 3600 * 1000;
+  return new Date(Math.ceil(earliest / 3600000) * 3600000).toISOString();
+}
+
+// Said the same way at the button and at the send call, because they are the
+// same fact. NOT "that shift hasn't started yet" — the office already knows
+// that; what they do not know is that a link is coming and roughly when.
+export function notDueYetRefusalMessage(shiftStart) {
+  const at = autoIssueAt(shiftStart);
+  const when = at ? ` For this shift that is around ${fmtDayTime(at)}.` : '';
+  return `No link has been issued yet — it sends automatically at 4:00 PM the day before the shift.${when} Nothing was sent, and nothing was changed.`;
 }
 
 // ── DID THE EMAIL ACTUALLY LEAVE? ───────────────────────────────────────────
@@ -457,19 +531,14 @@ export async function resendTimesheetLink(row) {
   const { shift, facility, sender, staff } = ctx;
 
   // ── THE REFUSALS, RE-CHECKED AGAINST THE DATABASE ─────────────────────────
-  // /timesheets guards cancelled and not-yet-started at the button too, and
-  // deliberately so. These are the same two rules read off the CURRENT
-  // schedule_assignment rather than a cached screen row, so a shift cancelled
-  // since the page loaded cannot be mailed a link.
+  // /timesheets guards cancelled at the button too, and deliberately so: this is
+  // the same rule read off the CURRENT schedule_assignment rather than a cached
+  // screen row, so a shift cancelled since the page loaded cannot be mailed a
+  // link. (The not-yet-started rule is the same shape but has to wait until the
+  // links are known — see below.)
   if (isCancelledShift(shift)) {
     return refuse('shift_cancelled',
       `That shift was cancelled, so no ${docNoun.toLowerCase()} is owed for it and no link was sent.`);
-  }
-  const dueRow = { scheduledStart: shift.shift_start, scheduledEnd: shift.shift_end, workDate: shift.service_date };
-  if (shiftDueState(dueRow) === DUE_NOT_YET) {
-    return refuse('not_due_yet',
-      `That shift hasn't started yet. Her link goes out automatically about 15 hours before it begins${
-        shift.shift_start ? ` (starts ${fmtDayTime(shift.shift_start)})` : ''}.`);
   }
 
   // A locked or finalized period must never be re-opened by a link — the same
@@ -492,6 +561,23 @@ export async function resendTimesheetLink(row) {
     { schedule_assignment_id: assignmentId }, '-valid_until', 50,
   );
   const choice = chooseResendLink(links, { staffId: shift.staff_id });
+
+  // ── THE ONE REFUSAL THAT DEPENDS ON THE CLOCK ─────────────────────────────
+  // Below the link lookup, and only when the lookup came back empty. A shift
+  // that has not started and has NO token yet must wait for the issuer: minting
+  // here would hand her a token the scheduled run then supersedes, which is the
+  // dead-email-in-the-inbox problem this whole line of work removes. A shift
+  // that has not started and DOES hold a live token has no such exposure — the
+  // re-send below writes nothing — so it falls through and is re-sent.
+  //
+  // Read off the CURRENT schedule_assignment, not the cached screen row, for the
+  // same reason the cancelled check above is.
+  if (!choice.link) {
+    const dueRow = { scheduledStart: shift.shift_start, scheduledEnd: shift.shift_end, workDate: shift.service_date };
+    if (shiftDueState(dueRow) === DUE_NOT_YET) {
+      return refuse('not_due_yet', notDueYetRefusalMessage(shift.shift_start));
+    }
+  }
 
   // ── REUSE ─────────────────────────────────────────────────────────────────
   if (choice.link) {
