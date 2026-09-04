@@ -104,7 +104,16 @@ GRANT EXECUTE ON FUNCTION public.payments_ui_category_id(text)     TO authentica
 -- renders the message inline, and a caught exception cannot say which of eight
 -- checks failed. Authorization is the one exception — that is a security
 -- boundary and it RAISES, exactly as mark_disbursement_entry_paid does.
-CREATE OR REPLACE FUNCTION public.record_contractor_payment(
+-- CREATE OR REPLACE cannot change a function's return type, and a changed
+-- argument list makes an OVERLOAD rather than a replacement. All three
+-- functions are dropped by their exact signature first so this migration is
+-- re-runnable — the same reason 20260902130200 drops before it creates.
+-- Dropping also drops the ACL, which is why section 6 issues the grants.
+DROP FUNCTION IF EXISTS public.record_contractor_payment(uuid, text, date, date, date, text, text, uuid, numeric, uuid[], uuid, numeric, text, text, text, boolean, boolean);
+DROP FUNCTION IF EXISTS public.void_contractor_payment(uuid, text);
+DROP FUNCTION IF EXISTS public.get_outstanding_payouts(text, uuid);
+
+CREATE FUNCTION public.record_contractor_payment(
   p_staff_id            uuid,
   p_llc_id              text,
   p_period_start        date,
@@ -527,7 +536,7 @@ COMMENT ON FUNCTION public.record_contractor_payment(uuid, text, date, date, dat
 -- split payout's sibling check is untouched. Voiding the register row cascades
 -- to the ledger row through trg_check_register_void_cascade; the ledger update
 -- here is belt-and-braces for a payment whose register row went missing.
-CREATE OR REPLACE FUNCTION public.void_contractor_payment(
+CREATE FUNCTION public.void_contractor_payment(
   p_payment_id uuid,
   p_reason     text
 ) RETURNS jsonb
@@ -648,7 +657,7 @@ COMMENT ON FUNCTION public.void_contractor_payment(uuid, text) IS
 -- exactly that way. The rate is therefore aggregated to ONE row per
 -- (staff, facility) in its own CTE BEFORE anything joins to it. Do not replace
 -- rate_at_home with an inline join.
-CREATE OR REPLACE FUNCTION public.get_outstanding_payouts(
+CREATE FUNCTION public.get_outstanding_payouts(
   p_llc_id   text DEFAULT NULL,
   p_staff_id uuid DEFAULT NULL
 ) RETURNS TABLE (
@@ -666,7 +675,14 @@ CREATE OR REPLACE FUNCTION public.get_outstanding_payouts(
   est_net               numeric,
   payment_method        text,
   ach_status            text,
-  days_unsettled        int
+  days_unsettled        int,
+  -- APPENDED, after every column the screen reads by name. The Outstanding tab
+  -- needs a "Worked At" column and a tooltip that NAMES the open days rather
+  -- than only counting them — "3 days unsettled" tells an operator nothing they
+  -- can act on. New columns go on the end, the same convention
+  -- get_period_payout_preview follows.
+  worked_at             text,
+  unsettled_dates       date[]
 )
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO 'public'
 AS $function$
@@ -689,6 +705,7 @@ tc AS (
          COALESCE(st.payout_llc_override, f.llc_id) AS llc_id,
          p.period_start, p.period_end,
          t.pay_days,
+         COALESCE(NULLIF(btrim(f.display_name), ''), f.name) AS home,
          COALESCE(r.pay_rate, st.pay_rate) AS eff_rate
     FROM timecard t
     JOIN facility f  ON f.id  = t.facility_id
@@ -704,7 +721,10 @@ earned AS (
          SUM(tc.pay_days)                                  AS days,
          SUM(tc.pay_days * tc.eff_rate)                    AS gross,
          count(DISTINCT tc.eff_rate)                       AS rate_variants,
-         min(tc.eff_rate)                                  AS one_rate
+         min(tc.eff_rate)                                  AS one_rate,
+         -- The homes behind those days. A worker who covered two homes for the
+         -- same paying company reads as both, not as one of them.
+         string_agg(DISTINCT tc.home, ', ' ORDER BY tc.home) AS worked_at
     FROM tc
    GROUP BY tc.staff_id, tc.llc_id, tc.period_start, tc.period_end
 ),
@@ -769,7 +789,8 @@ unsettled AS (
   SELECT sa.staff_id,
          COALESCE(st.payout_llc_override, f.llc_id) AS llc_id,
          p.period_start, p.period_end,
-         count(DISTINCT (sa.facility_id, sa.service_date))::int AS n
+         count(DISTINCT (sa.facility_id, sa.service_date))::int AS n,
+         array_agg(DISTINCT sa.service_date ORDER BY sa.service_date) AS dates
     FROM schedule_assignment sa
     JOIN facility f ON f.id = sa.facility_id
     JOIN staff st   ON st.id = sa.staff_id
@@ -803,7 +824,9 @@ SELECT b.staff_id,
        COALESCE(e.gross, 0) + COALESCE(a.amt, 0) - COALESCE(l.amt, 0) AS est_net,
        st.payment_method,
        ach.status AS ach_status,
-       COALESCE(u.n, 0) AS days_unsettled
+       COALESCE(u.n, 0) AS days_unsettled,
+       e.worked_at,
+       u.dates AS unsettled_dates
   FROM base b
   JOIN staff st ON st.id = b.staff_id
   LEFT JOIN earned e ON e.staff_id = b.staff_id AND e.llc_id = b.llc_id
@@ -828,7 +851,8 @@ COMMENT ON FUNCTION public.get_outstanding_payouts(text, uuid) IS
   'days at that company in that period with no approved/paid timecard behind '
   'them — the do-not-pay-yet signal. The pay rate is aggregated to one row per '
   '(staff, facility) BEFORE it is joined: staff_role_assignment has duplicate '
-  'active rows and joining it directly fans out the day count.';
+  'active rows and joining it directly fans out the day count. worked_at and '
+  'unsettled_dates are appended after the columns the screen reads by name.';
 
 -- ---------------------------------------------------------------------------
 -- 6. Grants

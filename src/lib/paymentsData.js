@@ -1,0 +1,275 @@
+// Data layer for the Payments screen, the Loans card and RecordPaymentDialog.
+//
+// Every WRITE goes through record_contractor_payment / void_contractor_payment.
+// Nothing here writes contractor_payment, check_register, timecard,
+// staff_payroll_adjustment or staff_loan_installment directly, for the same
+// reason payoutRunsData.js does not: recording a payment is ONE transaction
+// that writes the ledger row AND settles the timecards AND applies the
+// adjustments AND takes the loan installment. A direct table write from the
+// client is the hand-edit this feature exists to replace.
+//
+// The one exception is addStaffLoan below, which creates a staff_loan row. A
+// loan is not a payment — nothing moves, nothing settles — so it has no
+// transaction to be part of.
+
+import { supabase } from '@/lib/supabaseClient';
+
+/** Payment methods, in the ledger's own vocabulary (contractor_payment.method). */
+export const PAYMENT_METHODS = [
+  { value: 'ach',   label: 'ACH / Direct deposit', referenceLabel: 'Reference / trace #', referenceRequired: true },
+  { value: 'check', label: 'Check',               referenceLabel: 'Check #',              referenceRequired: true },
+  { value: 'zelle', label: 'Zelle',               referenceLabel: 'Reference',            referenceRequired: false },
+  { value: 'cash',  label: 'Cash',                referenceLabel: 'Reference',            referenceRequired: false },
+  { value: 'other', label: 'Other',               referenceLabel: 'Reference',            referenceRequired: false },
+];
+
+export const PAYMENT_TYPES = [
+  { value: 'contractor_payout', label: 'Contractor payout' },
+  { value: 'rate_correction',   label: 'Rate correction' },
+  { value: 'bonus',             label: 'Bonus' },
+  { value: 'extra_days',        label: 'Extra days' },
+  { value: 'transportation',    label: 'Transportation' },
+  { value: 'loan_advance',      label: 'Loan advance (not 1099 income)' },
+  { value: 'loan_repayment',    label: 'Loan repayment' },
+  { value: 'reimbursement',     label: 'Reimbursement' },
+  { value: 'other',             label: 'Other' },
+];
+
+export function methodConfig(value) {
+  return PAYMENT_METHODS.find((m) => m.value === value)
+    || { value, label: value || '—', referenceLabel: 'Reference', referenceRequired: false };
+}
+
+export function methodLabel(value) {
+  return methodConfig(value).label;
+}
+
+export function paymentTypeLabel(value) {
+  return PAYMENT_TYPES.find((t) => t.value === value)?.label || value || '—';
+}
+
+/**
+ * Everything still owed, ALL-TIME — not scoped to the period on screen. Every
+ * (worker, paying LLC, pay period) back to 2026-06-27 with approved unpaid
+ * timecards or unapplied adjustments.
+ */
+export async function getOutstandingPayouts({ llcId = null, staffId = null } = {}) {
+  const { data, error } = await supabase.rpc('get_outstanding_payouts', {
+    p_llc_id: llcId,
+    p_staff_id: staffId,
+  });
+  if (error) throw error;
+  return data || [];
+}
+
+/**
+ * Record one payment. ALWAYS called twice by the dialog: once with dryRun true
+ * to show the operator what will happen, then once with dryRun false on
+ * confirm. The RPC itself defaults to a dry run, so a call that forgets the
+ * flag writes nothing.
+ *
+ * Returns the RPC's jsonb verbatim. A validation failure comes back as
+ * { ok: false, error } — a rendered message, NOT a thrown error, so the dialog
+ * can put it next to the field that caused it.
+ */
+export async function recordContractorPayment({
+  staffId, llcId, periodStart, periodEnd, payDate, method, reference,
+  bankAccountId, gross, adjustmentIds = [], loanId = null, loanAmount = 0,
+  paymentType = 'contractor_payout', notes = null, enteredBy = null,
+  markTimecardsPaid = true, dryRun = true,
+}) {
+  const { data, error } = await supabase.rpc('record_contractor_payment', {
+    p_staff_id: staffId,
+    p_llc_id: llcId,
+    // Pay-period and pay dates are DATE columns and are carried as the
+    // 'YYYY-MM-DD' strings they already are. Never round-tripped through a JS
+    // Date, which would reinterpret them in UTC and shift the day (CLAUDE.md §3.10).
+    p_period_start: periodStart || null,
+    p_period_end: periodEnd || null,
+    p_pay_date: payDate,
+    p_method: method,
+    p_reference: reference || null,
+    p_bank_account_id: bankAccountId || null,
+    p_gross: gross,
+    p_adjustment_ids: adjustmentIds,
+    p_loan_id: loanId,
+    p_loan_amount: loanAmount || 0,
+    p_payment_type: paymentType,
+    p_notes: notes || null,
+    p_entered_by: enteredBy || null,
+    p_mark_timecards_paid: markTimecardsPaid,
+    p_dry_run: dryRun,
+  });
+  if (error) throw error;
+  return data;
+}
+
+/** Unwind one recorded payment. The reason is required by the RPC, not just the UI. */
+export async function voidContractorPayment(paymentId, reason) {
+  const { data, error } = await supabase.rpc('void_contractor_payment', {
+    p_payment_id: paymentId,
+    p_reason: reason,
+  });
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * The payment history table on the Payments screen. Reads contractor_payment
+ * directly (finance-only RLS) with the LLC and worker names resolved — the
+ * staff file's get_staff_payment_history is per-person and cannot serve this.
+ *
+ * The LLC name is joined CLIENT-SIDE, not embedded: contractor_payment.llc_id
+ * is a bare text column with no foreign key to llc, so PostgREST has no
+ * relationship to traverse and an embed would 400.
+ */
+export async function getPaymentHistory({ limit = 500 } = {}) {
+  const [{ data, error }, llcs] = await Promise.all([
+    supabase
+      .from('contractor_payment')
+      .select('id, staff_id, llc_id, facility_id, period_start, period_end, pay_date, '
+        + 'method, reference, days, rate, gross, adjustments_total, loan_deduction, '
+        + 'net_amount, payment_type, taxable_1099, status, source, notes, entered_by, '
+        + 'staff:staff_id (first_name, last_name)')
+      .order('pay_date', { ascending: false })
+      .order('created_at', { ascending: false })
+      .limit(limit),
+    getLlcs(),
+  ]);
+  if (error) throw error;
+  const llcName = new Map(llcs.map((l) => [l.llc_id, l.name]));
+  return (data || []).map((r) => ({
+    ...r,
+    worker: r.staff ? `${r.staff.first_name || ''} ${r.staff.last_name || ''}`.trim() : '—',
+    llcName: llcName.get(r.llc_id) || r.llc_id,
+  }));
+}
+
+/** Active companies, by NAME. The screen never renders a bare LLC-00NN. */
+export async function getLlcs() {
+  const { data, error } = await supabase
+    .from('llc')
+    .select('llc_id, name')
+    .eq('status', 'active')
+    .order('name');
+  if (error) throw error;
+  return data || [];
+}
+
+/** Bank accounts for one company. Empty when the company has none on file. */
+export async function getBankAccounts(llcId) {
+  if (!llcId) return [];
+  const { data, error } = await supabase
+    .from('bank_account')
+    .select('id, account_name, bank_name, last_four')
+    .eq('llc_id', llcId)
+    .eq('active', true)
+    .order('account_name');
+  if (error) throw error;
+  return data || [];
+}
+
+/**
+ * This worker's UNAPPLIED adjustments at one company. Applied rows are excluded
+ * here as well as refused by the RPC — an adjustment that has already been paid
+ * should not be offerable in the first place.
+ */
+export async function getUnappliedAdjustments(staffId, llcId) {
+  if (!staffId) return [];
+  let q = supabase
+    .from('staff_payroll_adjustment')
+    .select('id, period_start, period_end, adjustment_type, amount, description, llc_id')
+    .eq('staff_id', staffId)
+    .eq('applied', false)
+    .order('period_start', { ascending: false });
+  if (llcId) q = q.eq('llc_id', llcId);
+  const { data, error } = await q;
+  if (error) throw error;
+  return data || [];
+}
+
+/** This worker's loans, newest first, with their installment history. */
+export async function getStaffLoans(staffId) {
+  if (!staffId) return [];
+  const { data, error } = await supabase
+    .from('staff_loan')
+    .select('id, description, original_principal, installment_amount, total_installments, '
+      + 'installments_paid, balance_remaining, status, llc_id, notes, created_at, '
+      + 'installments:staff_loan_installment (id, period_start, period_end, amount, taken_on, notes)')
+    .eq('staff_id', staffId)
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  return (data || []).map((l) => ({
+    ...l,
+    installments: [...(l.installments || [])].sort(
+      (a, b) => String(b.taken_on).localeCompare(String(a.taken_on)),
+    ),
+  }));
+}
+
+/**
+ * Create a loan. NOTHING is deducted by writing this row — an installment is
+ * only taken when a payment is recorded against the loan. The dialog says so
+ * out loud, because a loan that silently deducted itself would be the opposite
+ * of what this system does.
+ */
+export async function addStaffLoan({
+  staffId, llcId, description, principal, installmentAmount, totalInstallments, notes,
+}) {
+  const { data, error } = await supabase
+    .from('staff_loan')
+    .insert({
+      staff_id: staffId,
+      llc_id: llcId || null,
+      description: description || null,
+      original_principal: principal,
+      installment_amount: installmentAmount,
+      total_installments: totalInstallments,
+      installments_paid: 0,
+      balance_remaining: principal,
+      status: 'active',
+      notes: notes || null,
+    })
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * Payments already recorded for one (worker, company, period) — the duplicate
+ * check the dialog WARNS on. It is deliberately not a block: a single period
+ * legitimately goes out as two checks (John Conteh's 08/08–08/21 Vita Bella
+ * payout did), and the database has no unique constraint here for that reason.
+ */
+export async function getPaymentsForPeriod({ staffId, llcId, periodStart, periodEnd }) {
+  if (!staffId || !llcId || !periodStart || !periodEnd) return [];
+  const { data, error } = await supabase
+    .from('contractor_payment')
+    .select('id, pay_date, method, reference, net_amount, status')
+    .eq('staff_id', staffId)
+    .eq('llc_id', llcId)
+    .eq('period_start', periodStart)
+    .eq('period_end', periodEnd)
+    .neq('status', 'voided')
+    .order('pay_date', { ascending: false });
+  if (error) throw error;
+  return data || [];
+}
+
+/**
+ * Active workers, for the dialog's Worker picker when it was NOT opened from a
+ * row. Ordered by name so the list reads the way an operator scans it.
+ */
+export async function getActiveStaff() {
+  const { data, error } = await supabase
+    .from('staff')
+    .select('id, first_name, last_name, payment_method, payout_llc_override')
+    .eq('status', 'active')
+    .order('last_name');
+  if (error) throw error;
+  return (data || []).map((s) => ({
+    ...s,
+    name: `${s.first_name || ''} ${s.last_name || ''}`.trim(),
+  }));
+}

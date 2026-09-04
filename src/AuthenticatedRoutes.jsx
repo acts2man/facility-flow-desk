@@ -47,6 +47,7 @@ import StaffDataHealth from '@/pages/StaffDataHealth';
 import PayrollDashboard from '@/pages/PayrollDashboard';
 import ContractorDisbursementExport from '@/pages/ContractorDisbursementExport';
 import PayoutPreview from '@/pages/PayoutPreview';
+import Payments from '@/pages/Payments';
 import PayoutRuns from '@/pages/PayoutRuns';
 import PayoutSummary from '@/pages/PayoutSummary';
 import Contractors from '@/pages/Contractors';
@@ -394,6 +395,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/staff-data-health" element={<StaffDataHealth />} />
         <Route path="/payroll-dashboard" element={<PayrollDashboard />} />
         <Route path="/contractor-disbursement-export" element={<ContractorDisbursementExport />} />
+        <Route path="/payments" element={<Payments />} />
         <Route path="/payout-preview" element={<PayoutPreview />} />
         <Route path="/payout-runs" element={<PayoutRuns />} />
         <Route path="/payout-summary" element={<PayoutSummary />} />

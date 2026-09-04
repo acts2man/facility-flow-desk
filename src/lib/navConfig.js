@@ -88,6 +88,11 @@ export const ALL_NAV_ITEMS = [
   { group: "Workforce", label: "Attendance Exceptions", path: "/attendance-exceptions",          icon: AlertTriangle },
   { group: "Workforce", label: "Attendance Alerts",     path: "/attendance-alerts",              icon: Bell, attendanceBadge: true },
   { group: "Workforce", label: "Staff Data Health",     path: "/staff-data-health",              icon: Stethoscope },
+  // Recording contractor money. Grouped with Workforce because that is where
+  // the office is when a caregiver needs paying, but gated with the rest of
+  // the pay-rate tier: /payments is in PAYROLL_PATHS and the page itself sits
+  // behind PayrollAccessGuard, so a scheduler never sees the entry at all.
+  { group: "Workforce", label: "Payments",              path: "/payments",                       icon: Banknote },
 
   // ── Payroll (pay-rate tier only — gated by canViewPayRates / PAYROLL_PATHS) ──
   // Moved out of Workforce so pay data is a distinct, role-locked section.
