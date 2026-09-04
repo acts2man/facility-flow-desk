@@ -14,7 +14,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { AlertTriangle, Loader2, Building2, ChevronDown, ChevronUp, Pencil, X } from "lucide-react";
+import { AlertTriangle, Loader2, Building2, ChevronDown, ChevronUp, KeyRound, Pencil, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { roleDisplayName } from "@/lib/permissions";
 
@@ -118,6 +118,7 @@ export default function AdminUsers() {
   const [isLoading, setIsLoading] = useState(true);
   const [editingUser, setEditingUser] = useState(null);
   const [editForm, setEditForm] = useState({ first_name: "", last_name: "" });
+  const [resetPinUser, setResetPinUser] = useState(null);
 
   useEffect(() => {
     const loadData = async () => {
@@ -251,12 +252,42 @@ export default function AdminUsers() {
     }
   };
 
+  // Exec-only: clears the target user's SSN access PIN and their lockout. The
+  // RPC is gated on is_exec() and reports refusal as data.error, not a throw.
+  const handleResetSSNPin = async (u) => {
+    const key = `pin_${u.id}`;
+    setSavingStatus(prev => ({ ...prev, [key]: true }));
+    try {
+      const res = await base44.functions.invoke('adminResetSSNPin', { user_id: u.id });
+      const data = res?.data || {};
+      if (data.error === 'not_authorized') {
+        showFeedback("Not authorized to reset PINs", "error");
+      } else if (data.error === 'user_not_found') {
+        showFeedback("User not found", "error");
+      } else if (data.error) {
+        showFeedback(data.error, "error");
+      } else if (data.success && data.had_pin) {
+        showFeedback(`✓ PIN cleared for ${data.email} — they'll set a new one on next SSN access`);
+      } else if (data.success) {
+        showFeedback(`${data.email} had no PIN set; lockout cleared`);
+      }
+    } catch (error) {
+      showFeedback(error.message, "error");
+    } finally {
+      setSavingStatus(prev => ({ ...prev, [key]: false }));
+      setResetPinUser(null);
+    }
+  };
+
   if (isLoading) {
     return <div className="flex items-center justify-center h-64"><div className="w-8 h-8 border-4 border-slate-200 border-t-slate-800 rounded-full animate-spin"></div></div>;
   }
 
   const userAssignment = assignments.find(a => a.user_email === user?.email);
   const isAppManager = userAssignment?.assigned_role === "app_manager" || user?.role === "admin";
+  // Mirrors the server's is_exec() gate so the Reset PIN control is never shown
+  // to someone the RPC would refuse. Deliberately narrower than isAppManager.
+  const isExec = user?.role === "admin";
 
   if (!user || !isAppManager) {
     return (
@@ -333,6 +364,34 @@ export default function AdminUsers() {
         </Dialog>
       )}
 
+      {resetPinUser && (
+        <Dialog open={!!resetPinUser} onOpenChange={() => setResetPinUser(null)}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Reset SSN access PIN</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-4">
+              <p className="text-sm text-muted-foreground">
+                This clears {`${resetPinUser.first_name || ""} ${resetPinUser.last_name || ""}`.trim() || resetPinUser.email}'s
+                {" "}SSN access PIN and unlocks their account. They will be asked to set a new PIN the
+                next time they open an SSN. You will not see their old or new PIN.
+              </p>
+              <div className="flex gap-2 justify-end">
+                <Button variant="outline" onClick={() => setResetPinUser(null)}>Cancel</Button>
+                <Button
+                  variant="destructive"
+                  onClick={() => handleResetSSNPin(resetPinUser)}
+                  disabled={savingStatus[`pin_${resetPinUser.id}`]}
+                >
+                  {savingStatus[`pin_${resetPinUser.id}`] && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
+                  Reset PIN
+                </Button>
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+
       <Card>
         <CardHeader>
           <CardTitle>Users</CardTitle>
@@ -348,6 +407,7 @@ export default function AdminUsers() {
                   <TableHead>Functional Role</TableHead>
                   <TableHead>Additional Roles</TableHead>
                   <TableHead>Facility Access</TableHead>
+                  {isExec && <TableHead>SSN PIN</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -463,6 +523,22 @@ export default function AdminUsers() {
                           <Badge variant="outline" className="text-xs text-muted-foreground">All Facilities</Badge>
                         )}
                       </TableCell>
+                      {isExec && (
+                        <TableCell>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="text-xs"
+                            onClick={() => setResetPinUser(u)}
+                            disabled={savingStatus[`pin_${u.id}`]}
+                          >
+                            {savingStatus[`pin_${u.id}`]
+                              ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                              : <KeyRound className="w-3.5 h-3.5 mr-1.5" />}
+                            Reset PIN
+                          </Button>
+                        </TableCell>
+                      )}
                     </TableRow>
                   );
                 })}
