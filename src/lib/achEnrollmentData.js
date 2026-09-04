@@ -278,7 +278,7 @@ export function groupByPerson(rows, lookups) {
 //
 // check_ach_enrollment_gaps raises a system_alert per gap, and
 // promote_alerts_to_tasks turns each one into a task in someone's duty list.
-// Since 20260904130000 a trigger on staff_llc_ach_enrollment keeps that task in
+// Since 20260904133000 a trigger on staff_llc_ach_enrollment keeps that task in
 // step with what happens here, so the two can never disagree. What was still
 // missing was the LINK being visible: without it somebody reads the task, comes
 // to this screen, and has no way to tell it is the same item.

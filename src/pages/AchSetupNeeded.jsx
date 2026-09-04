@@ -54,7 +54,7 @@ import {
  *
  * THE TASK LINE UNDER EACH ROW
  * Every gap here also exists as an alert, and promote_alerts_to_tasks turns that
- * alert into a task in somebody's duty list. Since 20260904130000 the enrollment
+ * alert into a task in somebody's duty list. Since 20260904133000 the enrollment
  * write here keeps that task in step automatically, so the two can no longer
  * disagree — but only if the person working this screen can SEE that the task
  * and the row are the same item. Hence the muted "Task: due … · assigned to …"

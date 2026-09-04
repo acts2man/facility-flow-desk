@@ -1889,7 +1889,7 @@ export function humaniseAlertType(alertType) {
 // dedicated to it.
 //
 // ACH enrollment gaps are the case that matters: the work belongs on ACH Setup
-// Needed, and since 20260904130000 a trigger on staff_llc_ach_enrollment keeps
+// Needed, and since 20260904133000 a trigger on staff_llc_ach_enrollment keeps
 // this task in step with what happens there. The task is only a NOTIFICATION
 // that the screen was missed — so this is a POINTER and nothing else. The chip
 // deliberately gains no action of its own; adding one would make the task a
