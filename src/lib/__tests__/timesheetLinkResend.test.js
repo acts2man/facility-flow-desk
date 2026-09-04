@@ -74,8 +74,12 @@ vi.mock('@/lib/timesheetLinkSend', async (importOriginal) => {
 import {
   resendTimesheetLink,
   chooseResendLink,
+  hasReusableLink,
+  rowHasReusableLink,
   classifyMintBlockers,
   resendOutcomeMessage,
+  notDueYetRefusalMessage,
+  autoIssueAt,
   providerMessageId,
 } from '@/lib/timesheetLinkResend';
 
@@ -95,6 +99,28 @@ const shiftRow = (over = {}) => ({
   shift_end: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
   status: 'scheduled',
   ...over,
+});
+
+// A shift that is HAPPENING — started three hours ago, ends in five. This is
+// Manoa's 09/04 case: not past due, so the Past due tab never listed it, and the
+// office had no way to re-send the link that was already in his inbox.
+const inProgressShift = (over = {}) => shiftRow({
+  shift_start: new Date(Date.now() - 3 * 3600 * 1000).toISOString(),
+  shift_end: new Date(Date.now() + 5 * 3600 * 1000).toISOString(),
+  ...over,
+});
+
+// A shift TOMORROW — not due. The mint must still be refused here; a re-send of
+// a token that already exists must not be.
+const futureShift = (over = {}) => shiftRow({
+  shift_start: new Date(Date.now() + 20 * 3600 * 1000).toISOString(),
+  shift_end: new Date(Date.now() + 28 * 3600 * 1000).toISOString(),
+  service_date: '2026-08-26',
+  ...over,
+});
+
+const liveLink = (over = {}) => ({
+  id: 'l-1', token: 't-live', status: 'issued', valid_until: FUTURE, staff_id: STAFF, sent_at: PAST, ...over,
 });
 
 const row = { assignmentId: ASSIGNMENT, caregiverName: 'Hellen Conteh', docNoun: 'Service Log' };
@@ -247,6 +273,52 @@ describe('providerMessageId — sent_at without a provider id is not a send', ()
 });
 
 // ── end to end ──────────────────────────────────────────────────────────────
+// ── what the SCREEN is allowed to decide ────────────────────────────────────
+// The button's affordance and the send must answer "is there a token to re-send?"
+// the same way, or a row offers a press that always refuses.
+describe('hasReusableLink / rowHasReusableLink — the button and the send agree', () => {
+  const live = { token: 't-live', status: 'issued', valid_until: FUTURE, staff_id: STAFF, sent_at: PAST };
+
+  it('is true for a live unused token, whatever the shift clock says', () => {
+    expect(hasReusableLink([live], { staffId: STAFF })).toBe(true);
+    expect(rowHasReusableLink({ staffId: STAFF, link: live })).toBe(true);
+  });
+
+  it('is false with no link, a lapsed link or another caregiver’s link', () => {
+    expect(rowHasReusableLink({ staffId: STAFF, link: null })).toBe(false);
+    expect(rowHasReusableLink({ staffId: STAFF, link: { ...live, valid_until: PAST } })).toBe(false);
+    expect(rowHasReusableLink({ staffId: STAFF, link: { ...live, staff_id: 'someone-else' } })).toBe(false);
+  });
+
+  it('is false for a used link — that shift has a submission, not a missing email', () => {
+    expect(rowHasReusableLink({ staffId: STAFF, link: { ...live, status: 'used' } })).toBe(false);
+  });
+});
+
+// ── the wait, said out loud ─────────────────────────────────────────────────
+describe('notDueYetRefusalMessage — a time the office can repeat on the phone', () => {
+  it('says a link is coming, not merely that the shift has not started', () => {
+    const msg = notDueYetRefusalMessage('2026-09-05T14:00:00.000Z');
+    expect(msg).toContain('No link has been issued yet');
+    expect(msg).toContain('4:00 PM the day before the shift');
+    expect(msg).toContain('Nothing was sent');
+  });
+
+  it('derives the send time from THIS shift — 15 h ahead, on the hour', () => {
+    // 7:00 AM Pacific on 09/05 = 14:00Z. 15 h earlier = 23:00Z on 09/04, which
+    // is 4:00 PM Pacific the day before.
+    expect(autoIssueAt('2026-09-05T14:00:00.000Z')).toBe('2026-09-04T23:00:00.000Z');
+    // The job runs hourly, so a start that does not divide evenly waits for the
+    // next run rather than claiming an earlier one.
+    expect(autoIssueAt('2026-09-05T14:30:00.000Z')).toBe('2026-09-05T00:00:00.000Z');
+  });
+
+  it('still answers when the shift has no start time on file', () => {
+    expect(notDueYetRefusalMessage(null)).toContain('No link has been issued yet');
+    expect(autoIssueAt(null)).toBeNull();
+  });
+});
+
 describe('resendTimesheetLink', () => {
   it('RE-SENDS the live token: same url, no mint, nothing revoked', async () => {
     mock.links.mockResolvedValue([
@@ -342,13 +414,116 @@ describe('resendTimesheetLink', () => {
   });
 
   it('refuses a shift that has not started yet', async () => {
-    const start = new Date(Date.now() + 20 * 3600 * 1000).toISOString();
-    const end = new Date(Date.now() + 44 * 3600 * 1000).toISOString();
-    mock.assignment.mockResolvedValue([shiftRow({ shift_start: start, shift_end: end, service_date: '2026-08-26' })]);
+    mock.assignment.mockResolvedValue([futureShift()]);
     const res = await resendTimesheetLink(row);
     expect(res.ok).toBe(false);
     expect(res.reason).toBe('not_due_yet');
     expect(mock.invoke).not.toHaveBeenCalled();
+    // And nothing was minted either — the whole point of the refusal.
+    expect(mock.sendLinkNow).not.toHaveBeenCalled();
+  });
+
+  // ── THE CHANGE: the clock stopped deciding whether a token can be re-sent ──
+  //
+  // Manoa Namusudroko, 09/04, #27 Legacy Senior Care II: link issued, delivered,
+  // unused, valid to 09/06, shift IN PROGRESS. Every fact says "send it again",
+  // and the only reason it could not be was that the shift was not past due.
+  it('RE-SENDS on a shift that is IN PROGRESS — the case the office rings about', async () => {
+    mock.assignment.mockResolvedValue([inProgressShift()]);
+    mock.links.mockResolvedValue([liveLink()]);
+
+    const res = await resendTimesheetLink(row);
+
+    expect(res.ok).toBe(true);
+    expect(res.mode).toBe('reused');
+    expect(res.message).toBe('Sent again — the earlier email still works too.');
+    // The SAME token. Her original email keeps opening the portal.
+    expect(mock.invoke.mock.calls[0][1].body_html).toContain('https://golden.example/t/t-live');
+    // Nothing minted, nothing revoked.
+    expect(mock.sendLinkNow).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  // #671 suppressed Resend on not-due rows to stop an early MINT racing the
+  // scheduled issuer. That reasoning is about minting, and a re-send mints
+  // nothing — so a not-due shift holding a live token is re-sent, not refused.
+  it('RE-SENDS on a NOT-DUE shift that already holds a live token', async () => {
+    mock.assignment.mockResolvedValue([futureShift()]);
+    mock.links.mockResolvedValue([liveLink()]);
+
+    const res = await resendTimesheetLink(row);
+
+    expect(res.ok).toBe(true);
+    expect(res.mode).toBe('reused');
+    expect(mock.invoke.mock.calls[0][1].body_html).toContain('https://golden.example/t/t-live');
+    expect(mock.sendLinkNow).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  // The other half of #671, intact: no token yet on a shift that has not started
+  // means the cron is about to create one, and minting here would supersede it.
+  it('still refuses to MINT on a not-due shift, and says when the link goes out', async () => {
+    const shift = futureShift();
+    mock.assignment.mockResolvedValue([shift]);
+    mock.links.mockResolvedValue([]);
+
+    const res = await resendTimesheetLink(row);
+
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe('not_due_yet');
+    expect(res.message).toContain('No link has been issued yet');
+    expect(res.message).toContain('4:00 PM the day before the shift');
+    expect(mock.sendLinkNow).not.toHaveBeenCalled();
+    expect(mock.invoke).not.toHaveBeenCalled();
+  });
+
+  // A DEAD link on a not-due shift is not a reusable one, so this is still the
+  // mint case and is still refused. The row would otherwise be minted early.
+  it('refuses a not-due shift whose only link has expired — dead is not reusable', async () => {
+    mock.assignment.mockResolvedValue([futureShift()]);
+    mock.links.mockResolvedValue([liveLink({ valid_until: PAST })]);
+
+    const res = await resendTimesheetLink(row);
+
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe('not_due_yet');
+    expect(mock.sendLinkNow).not.toHaveBeenCalled();
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  // In progress with nothing usable is a MINT, exactly as past due is — the
+  // shift is under way, so there is no scheduled send left to collide with.
+  it('MINTS on an IN-PROGRESS shift with no link at all', async () => {
+    mock.assignment.mockResolvedValue([inProgressShift()]);
+    mock.links.mockResolvedValue([]);
+
+    const res = await resendTimesheetLink(row);
+
+    expect(res.ok).toBe(true);
+    expect(res.mode).toBe('minted');
+    expect(mock.sendLinkNow).toHaveBeenCalledWith(ASSIGNMENT);
+  });
+
+  // The refusals that are NOT about the clock must not have been loosened by
+  // moving the one that is. Each keeps its own reason code and its own words.
+  it('keeps every other refusal on an in-progress shift', async () => {
+    mock.links.mockResolvedValue([liveLink()]);
+
+    mock.assignment.mockResolvedValue([inProgressShift({ status: 'cancelled' })]);
+    const cancelled = await resendTimesheetLink(row);
+    expect(cancelled.reason).toBe('shift_cancelled');
+
+    mock.assignment.mockResolvedValue([inProgressShift()]);
+    mock.timecard.mockResolvedValue([{ id: 'tc-1', status: 'submitted' }]);
+    const submitted = await resendTimesheetLink(row);
+    expect(submitted.reason).toBe('already_submitted');
+    mock.timecard.mockResolvedValue([]);
+
+    const orphan = await resendTimesheetLink({ ...row, noShift: true });
+    expect(orphan.reason).toBe('no_shift');
+
+    expect(mock.invoke).not.toHaveBeenCalled();
+    expect(mock.sendLinkNow).not.toHaveBeenCalled();
   });
 
   it('refuses a rejected timecard and points at Reject Again', async () => {
