@@ -649,11 +649,14 @@ GRANT EXECUTE ON FUNCTION public.revert_unbacked_paid_timecards(uuid[], text, bo
 -- its own alert on the next morning's run, and #730's resolve_alert_tasks then
 -- cancels the task it became.
 --
--- p_promote_warnings is the promotion gate. Alerts are ALWAYS raised for every
--- group; the flag only decides which of them are allowed to become tasks. It
--- defaults to false — critical only — because the backlog this finds on day one
--- is far larger than one person can be handed in a morning. Turning it on later
--- is a one-word change to the cron job.
+-- p_promote_warnings is the SECOND of two promotion gates, and today the first
+-- one is shut: the promoter does not allow-list this alert type at all (section
+-- 8), so nothing here becomes a task yet. Alerts are still raised for every
+-- group, and the Unreconciled tab is where the backlog gets worked.
+--
+-- This flag matters on the day the type IS allow-listed: it defaults to false,
+-- so even then only critical groups would mint tasks and warnings would stay on
+-- the alerts screen. Opening that up later is one word in the cron job below.
 DROP FUNCTION IF EXISTS public.check_unbacked_paid_timecards(boolean, boolean);
 CREATE FUNCTION public.check_unbacked_paid_timecards(
   p_dry_run           boolean DEFAULT true,
@@ -743,10 +746,10 @@ $function$;
 COMMENT ON FUNCTION public.check_unbacked_paid_timecards(boolean, boolean) IS
   'Finds timecards sitting at paid with no contractor_payment behind them, '
   'grouped by worker + paying company + pay period, and raises one system_alert '
-  'per group. p_dry_run defaults to true and writes nothing. p_promote_warnings '
-  'defaults to false so only critical groups are allowed to become tasks; '
-  'warnings stay on the alerts screen and the Unreconciled tab until the '
-  'backlog is worked down.';
+  'per group. p_dry_run defaults to true and writes nothing. No alert of this '
+  'type becomes a task today — promote_alerts_to_tasks does not allow-list it '
+  'while the backlog is large. p_promote_warnings marks which groups WOULD be '
+  'promotable when it is: critical only, by default.';
 
 REVOKE EXECUTE ON FUNCTION public.check_unbacked_paid_timecards(boolean, boolean) FROM public, anon;
 GRANT EXECUTE ON FUNCTION public.check_unbacked_paid_timecards(boolean, boolean) TO authenticated, service_role;
@@ -757,9 +760,11 @@ GRANT EXECUTE ON FUNCTION public.check_unbacked_paid_timecards(boolean, boolean)
 -- Re-emitted from 20260903130000 with exactly three changes, all of them
 -- visible in the diff against that file:
 --
---   1. 'paid_without_payment_record' joins the opt-in allow-list default;
---   2. the driving query honours system_alert.promotable;
---   3. the acceptance-criteria CASE gains a branch for the new type.
+--   1. the driving query honours system_alert.promotable;
+--   2. the acceptance-criteria CASE gains a branch for the new type, ready for
+--      the day it is allow-listed;
+--   3. the allow-list default is UNCHANGED, and carries a comment saying why
+--      'paid_without_payment_record' is deliberately not in it yet.
 --
 -- Everything else — the task_% feedback-loop guard, the assignee resolution,
 -- the priority mapping, the ACH due-date parsing, the dry-run rollback — is
@@ -768,8 +773,15 @@ create or replace function public.promote_alerts_to_tasks(
   p_dry_run     boolean default true,
   -- Opt-in allow-list; see the header. NULL means "every type except the
   -- task_% notification family", which is denied in the query regardless.
+  -- 'paid_without_payment_record' is DELIBERATELY NOT HERE. Its detector finds
+  -- 263 groups on the first run, 176 of them critical, and minting 176 tasks in
+  -- one morning would bury the 10 open ach_enrollment_gap tasks that have a real
+  -- 09/08 bank cutoff behind them — and teach the assignee to ignore the duty
+  -- list, which is the exact failure this work exists to prevent. The alerts are
+  -- still raised and the Payments screen's Unreconciled tab is the work surface
+  -- for that backlog. Add the type here once it is under ~20 open groups.
   p_alert_types text[] default array['ach_enrollment_gap', 'lost_timesheet_submission',
-                                    'pay_period_gap', 'paid_without_payment_record']
+                                    'pay_period_gap']
 )
 returns table (alert_id uuid, task_id uuid, assignee_email text, title text, action text)
 language plpgsql
@@ -983,8 +995,11 @@ grant execute on function public.promote_alerts_to_tasks(boolean, text[]) to ser
 --     promote-alerts-to-tasks           45 15 * * *   08:45 PT
 --     send-alert-task-emails            50 15 * * *   08:50 PT
 --
--- Slotted last among the detectors and five minutes ahead of the promoter, so
--- its critical alerts become tasks the same morning they are found.
+-- Slotted last among the detectors and ahead of the promoter, which is where it
+-- belongs for the day this type is allow-listed. TODAY IT IS NOT: the promoter
+-- skips 'paid_without_payment_record' entirely (see section 8), so this job
+-- raises alerts and nothing else. That is the intended state while the backlog
+-- is large — the Unreconciled tab is the work surface, not the duty list.
 create extension if not exists pg_cron;
 
 do $$
@@ -1013,7 +1028,9 @@ notify pgrst, 'reload schema';
 --   select llc_name, count(*) groups, sum(estimated) amount
 --     from public.check_unbacked_paid_timecards() group by 1 order by 3 desc;
 --
---   -- Open alerts and the task each became (null = warning, not promoted):
+--   -- Open alerts. task_id is null for all of them today: this type is not
+--   -- allow-listed by the promoter yet. `promotable` shows which ones WOULD
+--   -- mint a task on the day it is, and is the number to watch fall below ~20.
 --   select a.severity, a.promotable, a.title, t.assigned_to, t.status
 --     from system_alert a left join task t on t.id = a.task_id
 --    where a.alert_type = 'paid_without_payment_record' and a.resolved_at is null
