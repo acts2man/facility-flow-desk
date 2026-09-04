@@ -410,6 +410,12 @@ const SYSTEM_SETTINGS_PATHS = new Set([
 // (filtered vendor list that surfaces contractor pay).
 const PAYROLL_PATHS = new Set([
   "/payroll-dashboard",
+  // Payments records contractor money and voids it: the ledger row, the
+  // check-register row, the timecard settlement, the adjustment applied flags
+  // and the loan installment. Same pay-rate tier as the rest of the group, and
+  // can_run_payout() re-checks it in Postgres so the RPCs are not reachable by
+  // a typed URL. It sits in the Workforce nav group but is gated here.
+  "/payments",
   "/contractor-disbursement-export",
   "/payout-preview",
   // Payout Runs records the actual contractor payments (method, date,
