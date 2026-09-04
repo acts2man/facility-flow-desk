@@ -9,6 +9,7 @@
 // §0; base44/entities/ResidentDocument.jsonc is dead docs).
 export const SENSITIVE_DOC_TYPES = new Set([
   "cheema_packet",
+  "social_security_card",
 ]);
 
 export function isSensitiveDocType(type) {

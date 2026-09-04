@@ -8,7 +8,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
-import { Upload, FileText, Trash2, ExternalLink } from "lucide-react";
+import { Upload, FileText, Trash2, ExternalLink, Lock } from "lucide-react";
+import { isSensitiveDocType } from "@/lib/sensitiveDocTypes";
 import { useToast } from "@/components/ui/use-toast";
 import { format } from "date-fns";
 import SensitiveDocLink from "@/components/security/SensitiveDocLink";
@@ -48,6 +49,7 @@ const DOC_TYPE_LABELS = {
   optional_fees_and_services:    "Optional Fees and Services",
   rate_change_addendum:          "Rate Change Addendum",
   drivers_license:               "Driver's License/ID Card",
+  social_security_card:          "Social Security Card",
   other:                         "Other",
 };
 
@@ -102,6 +104,7 @@ const DOC_TYPE_GROUPS = [
       "face_sheet",
       "insurance_card",
       "drivers_license",
+      "social_security_card",
       "tb_test",
     ],
   },
@@ -142,6 +145,7 @@ const DOC_TYPE_COLORS = {
   optional_fees_and_services:    "bg-orange-100 text-orange-700",
   rate_change_addendum:          "bg-pink-100 text-pink-700",
   drivers_license:               "bg-cyan-100 text-cyan-700",
+  social_security_card:          "bg-red-100 text-red-700",
   calaim_contract:               "bg-green-100 text-green-700",
   other:                         "bg-gray-100 text-gray-600",
 };
@@ -232,7 +236,8 @@ export default function DocumentsSection({ residentId }) {
               <div key={doc.id} className="flex items-center gap-3 py-2 border-b last:border-0">
                 <FileText className="w-4 h-4 text-muted-foreground shrink-0" />
                 <div className="flex-1 min-w-0">
-                  <span className={`inline-block text-xs px-2 py-0.5 rounded-full font-medium ${DOC_TYPE_COLORS[doc.document_type] || "bg-gray-100 text-gray-600"}`}>
+                  <span className={`inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-medium ${DOC_TYPE_COLORS[doc.document_type] || "bg-gray-100 text-gray-600"}`}>
+                    {isSensitiveDocType(doc.document_type) && <Lock className="w-3 h-3" />}
                     {DOC_TYPE_LABELS[doc.document_type] || doc.document_type}
                   </span>
                   <p className="text-xs text-muted-foreground mt-0.5">

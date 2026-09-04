@@ -5,6 +5,7 @@ import { format } from "date-fns";
 import { base44 } from "@/api/base44Client";
 import MobileEmptyState from "@/components/mobile/MobileEmptyState";
 import MobileListSkeleton from "@/components/mobile/MobileListSkeleton";
+import SensitiveDocLink from "@/components/security/SensitiveDocLink";
 
 // Resident detail Documents tab — mobile.
 // The desktop ResidentDocumentsTab queries three entities:
@@ -19,6 +20,11 @@ import MobileListSkeleton from "@/components/mobile/MobileListSkeleton";
 function normalize(doc, source) {
   return {
     id: `${source}-${doc.id}`,
+    rawId: doc.id,
+    // Only resident-document rows carry a document_type; CareHomeFile and
+    // email attachments have none, so they stay undefined and SensitiveDocLink
+    // renders them as a plain anchor exactly as before.
+    documentType: source === "resident-document" ? doc.document_type : undefined,
     name: doc.file_name || doc.name || doc.title || "Document",
     url: doc.public_url || doc.file_url || doc.url || null,
     createdAt: doc.created_date || doc.uploaded_at || doc.created_at || null,
@@ -91,15 +97,16 @@ export default function DocumentsTab({ resident }) {
                   </p>
                 </div>
                 {doc.url ? (
-                  <a
-                    href={doc.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    aria-label={`Open ${doc.name}`}
+                  <SensitiveDocLink
+                    documentType={doc.documentType}
+                    documentId={doc.rawId}
+                    residentId={residentId}
+                    fileUrl={doc.url}
+                    title={`Open ${doc.name}`}
                     className="h-11 w-11 inline-flex items-center justify-center rounded-md text-muted-foreground hover:bg-accent"
                   >
                     <ExternalLink className="w-4 h-4" />
-                  </a>
+                  </SensitiveDocLink>
                 ) : null}
               </div>
             </li>
