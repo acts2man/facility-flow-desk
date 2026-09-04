@@ -1040,9 +1040,10 @@ const FUNCTION_ROUTES = {
   // UI reads res.data.can_access / has_pin / locked / locked_until / error /
   // attempts_remaining. A business { error: 'INVALID_PIN' | 'LOCKED' |
   // 'PIN_NOT_SET' } comes back inside data and is NOT thrown.
-  // (revealSSN / editSSN / saveStaffTaxId are routed to the deployed SSN-vault
-  // RPCs below; encryptSSN remains UNROUTED — every call to it throws, so no
-  // call site may depend on it.)
+  // (revealSSN / editSSN / saveStaffTaxId / saveVendorTaxId are routed to the
+  // deployed SSN-vault RPCs below; encryptSSN remains UNROUTED — every call to
+  // it throws, so no call site may depend on it. As of this change there are
+  // none left.)
   getSSNPinStatus: {
     rpc: 'get_ssn_pin_status',
     args: () => ({}),
@@ -1108,6 +1109,25 @@ const FUNCTION_ROUTES = {
     args: (p = {}) => ({
       p_pin: p.pin,
       p_staff_id: p.staff_id,
+      p_new_tax_id: p.tax_id,
+      p_tax_id_type: p.tax_id_type,
+    }),
+  },
+  // The vendor-side twin of saveStaffTaxId, for the 1099 payees that have no
+  // staff record at all (an LLC, a company) — the Vendors screen is the only
+  // place their number can be entered. Gated on BOTH _can_access_ssn() AND
+  // has_finance_access(); same PIN + 3-strike lockout, same ssn|itin|ein and
+  // 9-digit rules. Writes vendor.tax_id_encrypted / tax_id_last4 / tax_id_type
+  // and mirrors last4 + type to the linked staff row when vendor.staff_id is
+  // set. Returns { success, last4, staff_id, tax_id_type } or a business
+  // { error: 'not_authorized' | 'PIN_NOT_SET' | 'LOCKED' | 'INVALID_PIN' (with
+  // attempts_remaining) | 'tax_id_type_required' | 'vendor_not_found' |
+  // 'Tax ID must be exactly 9 digits' } INSIDE data — not thrown.
+  saveVendorTaxId: {
+    rpc: 'save_vendor_tax_id',
+    args: (p = {}) => ({
+      p_pin: p.pin,
+      p_vendor_id: p.vendor_id,
       p_new_tax_id: p.tax_id,
       p_tax_id_type: p.tax_id_type,
     }),

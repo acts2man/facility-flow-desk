@@ -18,40 +18,9 @@ import { findSimilarNames } from "@/lib/nameSimilarity";
 import SimilarNameWarning from "@/components/common/SimilarNameWarning";
 import SSNField from "@/components/security/SSNField";
 import PinPromptDialog from "@/components/security/PinPromptDialog";
+import { TAX_ID_DIGITS, VENDOR_REQUIRED_MSG, taxIdErrorMessage } from "@/lib/taxIdErrors";
 
 const SSN_LIKE_TYPES = new Set(["ssn", "itin"]);
-
-// Every tax id — SSN, ITIN and EIN alike — is exactly 9 digits.
-const TAX_ID_DIGITS = 9;
-
-// Shown both in the failure toast and inline next to the checkbox it refers to.
-const VENDOR_REQUIRED_MSG =
-  "Create the linked Vendor record first — the encrypted number is stored there.";
-
-/**
- * Turn a save_staff_tax_id() business error into something a human can act on.
- *
- * The RPC returns its failures INSIDE data (never thrown), so both tax-id entry
- * paths in this dialog branch on res.data.error and run it through here.
- */
-function taxIdErrorMessage(payload = {}) {
-  switch (payload.error) {
-    case "not_authorized":
-      return "You are not authorized to save tax IDs.";
-    case "PIN_NOT_SET":
-      return "Set your SSN access PIN in your profile before saving a tax ID.";
-    case "LOCKED":
-      return "Locked after too many failed PIN attempts. Try again in 15 minutes.";
-    case "INVALID_PIN":
-      return `Incorrect PIN. ${payload.attempts_remaining ?? 0} attempts remaining.`;
-    case "tax_id_type_required":
-      return "Select an ID type before saving a tax ID.";
-    case "no_linked_vendor":
-      return VENDOR_REQUIRED_MSG;
-    default:
-      return payload.error || "The tax ID could not be saved.";
-  }
-}
 
 // Stable client-side group keys (UI only — never persisted).
 let _groupSeq = 0;
