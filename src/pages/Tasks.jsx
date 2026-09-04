@@ -1904,6 +1904,39 @@ function AutoChip({ task }) {
   );
 }
 
+// Where a detector's work is actually DONE. A system-raised task lands in
+// somebody's list overnight with no context, and "go and look at the Payments
+// screen" is an instruction the reader has to translate; a chip that opens the
+// exact tab is not.
+//
+// Keyed on task_type, which carries the detector's alert_type (set by
+// promote_alerts_to_tasks). Only detectors with a real work surface appear
+// here — everything else keeps the plain Auto chip, which is the honest answer
+// when there is no single screen to send someone to.
+const DETECTOR_WORK_SURFACE = {
+  paid_without_payment_record_summary: {
+    to: "/payments?tab=unreconciled",
+    label: "Payments → Unreconciled",
+    title: "Open the unreconciled paid days this task covers",
+  },
+};
+
+function WorkSurfaceChip({ task }) {
+  if (task?.source !== "system_alert") return null;
+  const surface = DETECTOR_WORK_SURFACE[task?.task_type];
+  if (!surface) return null;
+  return (
+    <LinkChip
+      to={surface.to}
+      tone="bg-indigo-100 text-indigo-700"
+      hoverTone="hover:bg-indigo-200"
+      title={surface.title}
+    >
+      <Link2 className="w-3 h-3" /> {surface.label}
+    </LinkChip>
+  );
+}
+
 // Linked-record chips for a task's optional resident_id / facility_id. Each
 // navigates to the record it names. A home is shown by NAME ("Golden
 // Residence") — never "#21", never its LLC code. Names come from the page-level
@@ -2057,6 +2090,7 @@ function QueueCard({ task, coveringFor, focused, daysSinceActivity, onSubmit, on
               <ApprovalBadge task={task} />
               <SourceChip task={task} />
               <AutoChip task={task} />
+              <WorkSurfaceChip task={task} />
               <TaskLinkChips task={task} />
               <CoveringBadge coveringFor={coveringFor} />
               <SnoozedBadge task={task} />
@@ -2141,6 +2175,7 @@ function ReviewCard({
               <PriorityBadge priority={task.priority} />
               <SourceChip task={task} />
               <AutoChip task={task} />
+              <WorkSurfaceChip task={task} />
               <TaskLinkChips task={task} />
               <CoveringBadge coveringFor={coveringFor} />
               <SnoozedBadge task={task} />
@@ -3597,6 +3632,7 @@ function TaskDetailDialog({
             <ApprovalBadge task={task} />
             <SourceChip task={task} />
             <AutoChip task={task} />
+            <WorkSurfaceChip task={task} />
             <TaskLinkChips task={task} />
             <CoveringBadge coveringFor={coveringFor} />
             <SnoozedBadge task={task} />

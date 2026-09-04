@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Loader2, AlertTriangle, Search, Ban } from "lucide-react";
+import { Loader2, AlertTriangle, Search, Ban, FileWarning } from "lucide-react";
 import PayrollAccessGuard from "@/components/PayrollAccessGuard";
 import PageHeader from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -13,7 +14,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import RecordPaymentDialog from "@/components/payments/RecordPaymentDialog";
 import VoidContractorPaymentDialog from "@/components/payments/VoidContractorPaymentDialog";
 import {
-  getOutstandingPayouts, getPaymentHistory, getLlcs,
+  getOutstandingPayouts, getPaymentHistory, getLlcs, getUnbackedPaidTimecards,
   PAYMENT_METHODS, PAYMENT_TYPES, methodLabel, paymentTypeLabel,
 } from "@/lib/paymentsData";
 
@@ -41,9 +42,11 @@ const prettyStaffMethod = (m) => {
 /**
  * Payments — recording contractor money from the UI instead of by hand.
  *
- * Two tabs:
- *   Outstanding  what is still owed, ALL-TIME, from get_outstanding_payouts.
- *   History      every contractor_payment, newest first, each voidable.
+ * Three tabs:
+ *   Outstanding   what is still owed, ALL-TIME, from get_outstanding_payouts.
+ *   Unreconciled  days already marked paid with NO payment on record — the
+ *                 backlog the daily detector raises one standing task for.
+ *   History       every contractor_payment, newest first, each voidable.
  *
  * THE HOUSE RULE, enforced on the Outstanding tab: nobody is payable until
  * every scheduled day of theirs at that company in that period is settled. A
@@ -59,8 +62,32 @@ export default function Payments() {
   );
 }
 
+export const PAYMENTS_TABS = ["outstanding", "unreconciled", "history"];
+
+/**
+ * Which tab a ?tab= value selects. Exported so the deep link is covered by a
+ * test rather than by hope: /payments?tab=unreconciled is the work surface the
+ * paid_without_payment_record_summary task points at, and a link that quietly
+ * landed on Outstanding would leave the reader hunting for the backlog the task
+ * just told them about. Anything unrecognised — absent, misspelt, a stale
+ * bookmark — falls back to Outstanding rather than rendering an empty screen.
+ */
+export function resolvePaymentsTab(requested) {
+  return PAYMENTS_TABS.includes(requested) ? requested : "outstanding";
+}
+
 function PaymentsContent() {
-  const [tab, setTab] = useState("outstanding");
+  // The tab lives in the URL, so the task's deep link can name one.
+  const [params, setParams] = useSearchParams();
+  const tab = resolvePaymentsTab(params.get("tab"));
+
+  const setTab = (next) => {
+    const p = new URLSearchParams(params);
+    p.set("tab", next);
+    // replace, not push: flipping tabs should not stack history entries between
+    // the reader and wherever they came from.
+    setParams(p, { replace: true });
+  };
 
   return (
     <div className="space-y-4 p-4 md:p-6">
@@ -71,9 +98,11 @@ function PaymentsContent() {
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           <TabsTrigger value="outstanding">Outstanding</TabsTrigger>
+          <TabsTrigger value="unreconciled">Unreconciled</TabsTrigger>
           <TabsTrigger value="history">History</TabsTrigger>
         </TabsList>
         <TabsContent value="outstanding" className="mt-4"><OutstandingTab /></TabsContent>
+        <TabsContent value="unreconciled" className="mt-4"><UnreconciledTab /></TabsContent>
         <TabsContent value="history" className="mt-4"><HistoryTab /></TabsContent>
       </Tabs>
     </div>
@@ -352,6 +381,218 @@ function OutstandingTab() {
         )}
       </div>
     </TooltipProvider>
+  );
+}
+
+/* ───────────────────────────── Unreconciled ─────────────────────────────── */
+
+/**
+ * The reconciliation backlog: days already marked 'paid' with no
+ * contractor_payment behind them.
+ *
+ * These rows are NOT a second Outstanding tab. Outstanding is money still owed;
+ * this is money that may well have gone out — by hand, before this screen
+ * existed — with nothing written down about how. Every row ends one of two
+ * ways: a payment gets recorded against the period, or the days go back to
+ * 'approved' because they were never actually paid. There is no third answer,
+ * which is why the standing task's acceptance criteria names both and then says
+ * "backlog is zero".
+ *
+ * Same server-side definition the daily detector uses (get_unbacked_paid_
+ * timecards wraps the function it reads), so the count in the alert and the
+ * count on this tab cannot drift.
+ */
+function UnreconciledTab() {
+  const qc = useQueryClient();
+  const [llcFilter, setLlcFilter] = useState("all");
+  const [search, setSearch] = useState("");
+  const [dialogRow, setDialogRow] = useState(null);
+
+  const q = useQuery({
+    queryKey: ["unbacked-paid-timecards"],
+    queryFn: () => getUnbackedPaidTimecards(),
+  });
+  const llcQ = useQuery({ queryKey: ["payments-llcs"], queryFn: getLlcs, staleTime: 5 * 60 * 1000 });
+
+  const rows = q.data || [];
+  const keyOf = (r) => `${r.staff_id}|${r.llc_id}|${r.period_start || "no-period"}`;
+
+  const filtered = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (llcFilter !== "all" && r.llc_id !== llcFilter) return false;
+      if (term && !(r.worker || "").toLowerCase().includes(term)) return false;
+      return true;
+    });
+  }, [rows, llcFilter, search]);
+
+  // Grouped by paying company, named in full — a bare LLC-0005 never reaches
+  // the screen, the same rule the Outstanding tab and the alerts follow.
+  const groups = useMemo(() => {
+    const map = new Map();
+    filtered.forEach((r) => {
+      if (!map.has(r.llc_id)) map.set(r.llc_id, { llcId: r.llc_id, name: r.llc_name || r.llc_id, list: [] });
+      map.get(r.llc_id).list.push(r);
+    });
+    return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }, [filtered]);
+
+  const totalDays = filtered.reduce((s, r) => s + (Number(r.days) || 0), 0);
+  const totalEst = filtered.reduce((s, r) => s + (Number(r.est_amount) || 0), 0);
+  const people = new Set(filtered.map((r) => r.staff_id)).size;
+
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["unbacked-paid-timecards"] });
+    qc.invalidateQueries({ queryKey: ["outstanding-payouts"] });
+    qc.invalidateQueries({ queryKey: ["payment-history"] });
+  };
+
+  if (q.isLoading) {
+    return (
+      <div className="flex items-center gap-2 p-6 text-sm text-muted-foreground">
+        <Loader2 className="h-4 w-4 animate-spin" /> Loading the reconciliation backlog…
+      </div>
+    );
+  }
+  if (q.error) {
+    return (
+      <div className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-800">
+        Failed to load unreconciled paid days: {q.error.message || String(q.error)}
+      </div>
+    );
+  }
+
+  return (
+    <TooltipProvider delayDuration={150}>
+      <div className="space-y-3">
+        <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+          <div className="flex items-start gap-2">
+            <FileWarning className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              These days are marked <strong>paid</strong> but no payment is recorded against them.
+              Either record the payment that settled them, or send the days back to{" "}
+              <strong>approved</strong> if they were never paid. The estimate is days × the rate on
+              file — it is not a ledger figure.
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-end gap-3">
+          <div>
+            <Label className="text-xs">Company</Label>
+            <Select value={llcFilter} onValueChange={setLlcFilter}>
+              <SelectTrigger className="w-[240px]"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All companies</SelectItem>
+                {(llcQ.data || []).map((l) => (
+                  <SelectItem key={l.llc_id} value={l.llc_id}>{l.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div>
+            <Label className="text-xs">Worker</Label>
+            <div className="relative">
+              <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Input
+                className="w-[220px] pl-8"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search a name…"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="text-sm text-muted-foreground">
+          {filtered.length} group{filtered.length === 1 ? "" : "s"} ·{" "}
+          <span className="font-semibold text-foreground">{totalDays}</span> paid day
+          {totalDays === 1 ? "" : "s"} across {people} {people === 1 ? "person" : "people"} ·{" "}
+          <span className="font-semibold text-foreground">{money(totalEst)}</span> estimated
+        </div>
+
+        {filtered.length === 0 ? (
+          <div className="rounded-lg border border-border p-6 text-center text-sm text-muted-foreground">
+            Nothing unreconciled. Every paid day has a payment on record.
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-lg border border-border">
+            <table className="w-full border-collapse text-sm">
+              <thead>
+                <tr className="bg-muted/60 text-left">
+                  <th className="p-2">Worker</th>
+                  <th className="p-2">Worked At</th>
+                  <th className="p-2">Period</th>
+                  <th className="p-2 text-right">Days</th>
+                  <th className="p-2 text-right">Est. Amount</th>
+                  <th className="p-2">Days Marked Paid</th>
+                  <th className="p-2" />
+                </tr>
+              </thead>
+              <tbody>
+                {groups.map((g) => (
+                  <React.Fragment key={g.llcId}>
+                    <tr className="bg-muted/40">
+                      <td colSpan={7} className="p-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        {g.name}
+                      </td>
+                    </tr>
+                    {g.list.map((r) => (
+                      <tr key={keyOf(r)} className="border-t border-border">
+                        <td className="p-2 font-medium">{r.worker}</td>
+                        <td className="p-2">{r.worked_at || "—"}</td>
+                        <td className="p-2 whitespace-nowrap">{fmtPeriod(r.period_start, r.period_end)}</td>
+                        <td className="p-2 text-right tabular-nums">{r.days ?? 0}</td>
+                        <td className="p-2 text-right font-medium tabular-nums">{money(r.est_amount)}</td>
+                        <td className="p-2"><WorkDates dates={r.work_dates} /></td>
+                        <td className="p-2 text-right">
+                          <Button size="sm" variant="outline" onClick={() => setDialogRow(r)}>
+                            Record payment
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </React.Fragment>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {dialogRow && (
+          <RecordPaymentDialog
+            // est_amount stands in for gross: it is days × the rate on file,
+            // which is the figure the operator is reconciling against. It is
+            // editable in the dialog, as every gross is.
+            row={{ ...dialogRow, gross: dialogRow.est_amount }}
+            onClose={() => setDialogRow(null)}
+            onRecorded={() => { refresh(); setDialogRow(null); }}
+          />
+        )}
+      </div>
+    </TooltipProvider>
+  );
+}
+
+/**
+ * The individual dates behind a row. Naming them matters: "7 days" tells an
+ * operator nothing they can check against a bank statement, and the whole
+ * failure being cleaned up here is days that moved without a record.
+ */
+function WorkDates({ dates }) {
+  const list = Array.isArray(dates) ? dates : [];
+  if (list.length === 0) return <span className="text-muted-foreground">—</span>;
+  const shown = list.slice(0, 6).map((d) => fmtDate(d).slice(0, 5)).join(", ");
+  const label = list.length > 6 ? `${shown} +${list.length - 6} more` : shown;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="cursor-help whitespace-nowrap text-xs text-muted-foreground">{label}</span>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-[320px]">
+        <span className="text-xs">{list.map((d) => fmtDate(d)).join(", ")}</span>
+      </TooltipContent>
+    </Tooltip>
   );
 }
 

@@ -63,6 +63,27 @@ export async function getOutstandingPayouts({ llcId = null, staffId = null } = {
 }
 
 /**
+ * The reconciliation backlog: every day marked paid with no payment recorded
+ * against it, grouped by (worker, paying company, pay period), biggest exposure
+ * first.
+ *
+ * Same server-side definition the daily detector uses — this calls the function
+ * that wraps _unbacked_paid_timecards(), so what the tab shows and what the
+ * alert counts can never drift apart. SECURITY DEFINER for the same reason
+ * getOutstandingPayouts is: contractor_payment is finance-only at the RLS layer
+ * and a direct select would hand a payroll-tier caller an empty table, which
+ * reads as "the backlog is clear".
+ */
+export async function getUnbackedPaidTimecards({ llcId = null, staffId = null } = {}) {
+  const { data, error } = await supabase.rpc('get_unbacked_paid_timecards', {
+    p_llc_id: llcId,
+    p_staff_id: staffId,
+  });
+  if (error) throw error;
+  return data || [];
+}
+
+/**
  * Record one payment. ALWAYS called twice by the dialog: once with dryRun true
  * to show the operator what will happen, then once with dryRun false on
  * confirm. The RPC itself defaults to a dry run, so a call that forgets the
