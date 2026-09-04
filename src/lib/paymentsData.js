@@ -269,3 +269,77 @@ export async function getActiveStaff() {
     name: `${s.first_name || ''} ${s.last_name || ''}`.trim(),
   }));
 }
+
+/**
+ * The Unreconciled tab: paid days with no payment on record, grouped by worker
+ * + paying company + pay period, biggest amount first.
+ *
+ * SECURITY DEFINER on the Postgres side for the same reason getPaymentHistory
+ * is — the screen is payroll-tier, contractor_payment is finance-only at the
+ * RLS layer — and it raises rather than returning an empty list to anyone
+ * outside both tiers, because "nothing is unreconciled" is a dangerous thing to
+ * say by accident.
+ */
+export async function getUnbackedPaid({ llcId = null, periodStart = null } = {}) {
+  const { data, error } = await supabase.rpc('get_unbacked_paid_timecards', {
+    p_llc_id: llcId,
+    p_period_start: periodStart,
+  });
+  if (error) throw error;
+  return data || [];
+}
+
+/**
+ * Send unbacked paid days back to 'approved' so they show as owed again.
+ *
+ * Called TWICE like every other write on this screen — dryRun true to show what
+ * changes, then dryRun false on confirm — and the RPC itself defaults to a dry
+ * run, so a call that forgets the flag changes nothing. The reason is required
+ * by the RPC, not just the UI: it is appended to each timecard's notes and is
+ * the only record of why the days went back.
+ *
+ * It refuses any day that HAS a payment behind it. Undoing a real payment is a
+ * void, and a void has to reverse the ledger row, the check register, the
+ * adjustments and the loan installment too — voidContractorPayment does that.
+ */
+export async function revertUnbackedPaid(timecardIds, reason, { dryRun = true } = {}) {
+  const { data, error } = await supabase.rpc('revert_unbacked_paid_timecards', {
+    p_timecard_ids: timecardIds,
+    p_reason: reason,
+    p_dry_run: dryRun,
+  });
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * Staff for the CSV importer's name matching, WITH their aliases. A bank
+ * statement says whatever the person is called at the bank, and aka_names is
+ * how the payout preview already tells "Donnovan Williams" from "Donovan
+ * Williams" — the importer resolves names against the same column rather than
+ * inventing a second notion of who somebody is.
+ */
+export async function getStaffForMatching() {
+  const { data, error } = await supabase
+    .from('staff')
+    .select('id, first_name, last_name, aka_names, payment_method, payout_llc_override, status')
+    .order('last_name');
+  if (error) throw error;
+  return (data || []).map((s) => ({
+    ...s,
+    name: `${s.first_name || ''} ${s.last_name || ''}`.trim(),
+  }));
+}
+
+/**
+ * Companies for the importer, including dba_name — a statement is as likely to
+ * carry the trading name as the registered one.
+ */
+export async function getLlcsForMatching() {
+  const { data, error } = await supabase
+    .from('llc')
+    .select('llc_id, name, dba_name')
+    .order('name');
+  if (error) throw error;
+  return data || [];
+}

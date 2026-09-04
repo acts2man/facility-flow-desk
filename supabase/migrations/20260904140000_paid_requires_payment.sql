@@ -466,8 +466,17 @@ FROM public.timecard t
 JOIN public.facility f ON f.id = t.facility_id
 JOIN public.staff    s ON s.id = t.staff_id
 JOIN public.llc      l ON l.llc_id = COALESCE(s.payout_llc_override, f.llc_id)
-LEFT JOIN public.pay_period p
-       ON t.work_date BETWEEN p.period_start AND p.period_end
+-- LATERAL ... LIMIT 1, not a plain join. pay_period has no constraint stopping
+-- two rows from overlapping (none do today, and this was checked), and a plain
+-- join against an overlap would emit the same timecard twice — doubling the day
+-- count and the money on a queue whose entire purpose is to be counted.
+LEFT JOIN LATERAL (
+  SELECT pp.period_start, pp.period_end
+    FROM public.pay_period pp
+   WHERE t.work_date BETWEEN pp.period_start AND pp.period_end
+   ORDER BY pp.period_start
+   LIMIT 1
+) p ON true
 WHERE t.status = 'paid'
   AND t.contractor_payment_id IS NULL
   AND COALESCE(t.is_time_off, false) = false
@@ -479,7 +488,12 @@ COMMENT ON VIEW public.v_unbacked_paid_timecard IS
   'check_unbacked_paid_timecards, get_unbacked_paid_timecards and the Payments '
   'screen''s Unreconciled tab.';
 
-REVOKE ALL ON public.v_unbacked_paid_timecard FROM public, anon;
+-- Revoked from authenticated as well as anon. Supabase grants SELECT on new
+-- objects in public by default, and the view runs with its owner's privileges,
+-- so leaving that grant would let any signed-in user read pay rates straight
+-- past the payroll tier. The two functions below are the only way in, and they
+-- check the caller themselves.
+REVOKE ALL ON public.v_unbacked_paid_timecard FROM public, anon, authenticated;
 
 -- ── The reader behind the Unreconciled tab ──────────────────────────────────
 -- SECURITY DEFINER for the same reason get_contractor_payments is: the screen
