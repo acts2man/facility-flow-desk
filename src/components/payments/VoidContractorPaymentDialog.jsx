@@ -27,13 +27,29 @@ export default function VoidContractorPaymentDialog({ payment, onClose, onDone }
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const [preview, setPreview] = useState(null); // the dry-run result
+
+  // What a void WOULD unwind, from Postgres rather than from a guess here. The
+  // counts on the confirm step are the counts the reversal will actually make.
+  async function runDryRun() {
+    const text = reason.trim();
+    if (!text) return;
+    setBusy(true); setError(null);
+    try {
+      const res = await voidContractorPayment(payment.id, text, { dryRun: true });
+      if (res?.ok) setPreview(res);
+      else setError(res?.error || "The void could not be checked.");
+    } catch (e) {
+      setError(e?.message || String(e));
+    } finally { setBusy(false); }
+  }
 
   async function handleVoid() {
     const text = reason.trim();
     if (!text) return;
     setBusy(true); setError(null);
     try {
-      const res = await voidContractorPayment(payment.id, text);
+      const res = await voidContractorPayment(payment.id, text, { dryRun: false });
       if (!res?.ok) { setError(res?.error || "The payment could not be voided."); return; }
       toast({
         title: `Payment voided · ${money(res.net_reversed)}`,
@@ -67,14 +83,34 @@ export default function VoidContractorPaymentDialog({ payment, onClose, onDone }
 
           <div className="rounded-md border border-amber-400 bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
             <div className="flex items-center gap-1.5 font-semibold">
-              <AlertTriangle className="h-3.5 w-3.5" /> Voiding this will also:
+              <AlertTriangle className="h-3.5 w-3.5" />
+              {preview ? "Voiding this will:" : "Voiding this will also:"}
             </div>
-            <ul className="mt-1 list-disc pl-5">
-              <li>void the matching check-register row</li>
-              <li>put the days this payment settled back to approved, payable again</li>
-              <li>make the adjustments it applied available again</li>
-              <li>reverse any loan installment it took and restore the balance</li>
-            </ul>
+            {preview ? (
+              <ul className="mt-1 list-disc pl-5">
+                <li>void the matching check-register row</li>
+                <li>
+                  put <span className="font-semibold">{preview.timecards_reverted}</span> day
+                  {preview.timecards_reverted === 1 ? "" : "s"} back to approved, payable again
+                </li>
+                <li>
+                  make <span className="font-semibold">{preview.adjustments_unapplied}</span> adjustment
+                  {preview.adjustments_unapplied === 1 ? "" : "s"} available again
+                </li>
+                <li>
+                  {preview.loan_installment_reversed
+                    ? `restore ${money(preview.loan_amount_restored)} to the loan balance`
+                    : "leave the loan balance alone — this payment took no installment"}
+                </li>
+              </ul>
+            ) : (
+              <ul className="mt-1 list-disc pl-5">
+                <li>void the matching check-register row</li>
+                <li>put the days this payment settled back to approved, payable again</li>
+                <li>make the adjustments it applied available again</li>
+                <li>reverse any loan installment it took and restore the balance</li>
+              </ul>
+            )}
             <p className="mt-1">
               Only what THIS payment touched. A second check covering the same period is untouched.
             </p>
@@ -84,7 +120,7 @@ export default function VoidContractorPaymentDialog({ payment, onClose, onDone }
             <Label className="text-xs">Reason <span className="text-red-600">*</span></Label>
             <Textarea
               value={reason}
-              onChange={(e) => setReason(e.target.value)}
+              onChange={(e) => { setReason(e.target.value); setPreview(null); }}
               rows={3}
               placeholder="Why is this being voided?"
             />
@@ -104,10 +140,17 @@ export default function VoidContractorPaymentDialog({ payment, onClose, onDone }
 
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button variant="destructive" onClick={handleVoid} disabled={busy || !reason.trim()}>
-            {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            Void payment
-          </Button>
+          {preview ? (
+            <Button variant="destructive" onClick={handleVoid} disabled={busy || !reason.trim()}>
+              {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Void {money(preview.net_reversed)}
+            </Button>
+          ) : (
+            <Button onClick={runDryRun} disabled={busy || !reason.trim()}>
+              {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Review
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

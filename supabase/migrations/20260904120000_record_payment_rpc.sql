@@ -110,7 +110,11 @@ GRANT EXECUTE ON FUNCTION public.payments_ui_category_id(text)     TO authentica
 -- re-runnable — the same reason 20260902130200 drops before it creates.
 -- Dropping also drops the ACL, which is why section 6 issues the grants.
 DROP FUNCTION IF EXISTS public.record_contractor_payment(uuid, text, date, date, date, text, text, uuid, numeric, uuid[], uuid, numeric, text, text, text, boolean, boolean);
+-- Both signatures: the two-argument form existed in an earlier build of this
+-- migration, and leaving it behind would make void_contractor_payment(uuid, text)
+-- an ambiguous OVERLOAD rather than a replacement.
 DROP FUNCTION IF EXISTS public.void_contractor_payment(uuid, text);
+DROP FUNCTION IF EXISTS public.void_contractor_payment(uuid, text, boolean);
 DROP FUNCTION IF EXISTS public.get_outstanding_payouts(text, uuid);
 
 CREATE FUNCTION public.record_contractor_payment(
@@ -538,7 +542,13 @@ COMMENT ON FUNCTION public.record_contractor_payment(uuid, text, date, date, dat
 -- here is belt-and-braces for a payment whose register row went missing.
 CREATE FUNCTION public.void_contractor_payment(
   p_payment_id uuid,
-  p_reason     text
+  p_reason     text,
+  -- Defaults TRUE, exactly like record_contractor_payment. A bare call shows
+  -- what a void WOULD unwind — how many days go back to approved, which
+  -- adjustments become payable again, how much returns to the loan balance —
+  -- and writes nothing. A void is as destructive as the payment it reverses;
+  -- it gets the same brake.
+  p_dry_run    boolean DEFAULT true
 ) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public'
 AS $function$
@@ -549,6 +559,7 @@ DECLARE
   v_adj_unapplied int := 0;
   v_inst_amount  numeric;
   v_inst_removed boolean := false;
+  v_result       jsonb;
 BEGIN
   IF NOT public.can_run_payout() THEN
     RAISE EXCEPTION 'Not authorized to void contractor payments';
@@ -568,6 +579,7 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'error', 'That payment is already voided.');
   END IF;
 
+  BEGIN
   -- 1. The bank side. The cascade trigger marks the ledger row voided too.
   IF v_pay.check_register_id IS NOT NULL THEN
     UPDATE check_register
@@ -622,25 +634,39 @@ BEGIN
     END IF;
   END IF;
 
-  RETURN jsonb_build_object(
-    'ok', true,
-    'payment_id', p_payment_id,
-    'check_register_id', v_pay.check_register_id,
-    'reason', v_reason,
-    'net_reversed', v_pay.net_amount,
-    'timecards_reverted', v_tc_reverted,
-    'adjustments_unapplied', v_adj_unapplied,
-    'loan_installment_reversed', v_inst_removed,
-    'loan_amount_restored', COALESCE(v_inst_amount, 0));
+    v_result := jsonb_build_object(
+      'ok', true,
+      'dry_run', p_dry_run,
+      'action', CASE WHEN p_dry_run THEN 'would void' ELSE 'voided' END,
+      'payment_id', p_payment_id,
+      'check_register_id', v_pay.check_register_id,
+      'reason', v_reason,
+      'net_reversed', v_pay.net_amount,
+      'timecards_reverted', v_tc_reverted,
+      'adjustments_unapplied', v_adj_unapplied,
+      'loan_installment_reversed', v_inst_removed,
+      'loan_amount_restored', COALESCE(v_inst_amount, 0));
+
+    IF p_dry_run THEN
+      RAISE EXCEPTION USING errcode = 'PAYUI', message = 'dry_run_rollback';
+    END IF;
+  EXCEPTION
+    WHEN sqlstate 'PAYUI' THEN
+      -- Every write above is rolled back. v_result survives to be returned.
+      NULL;
+  END;
+
+  RETURN v_result;
 END;
 $function$;
 
-COMMENT ON FUNCTION public.void_contractor_payment(uuid, text) IS
+COMMENT ON FUNCTION public.void_contractor_payment(uuid, text, boolean) IS
   'Unwinds one recorded payment: voids the ledger row and its check_register row, '
   'reverts the timecards it settled to approved, un-applies the adjustments it '
   'applied and reverses the loan installment it wrote. Uses the id arrays the '
   'payment stored, so a split payout''s sibling check is never touched. Requires '
-  'a typed reason.';
+  'a typed reason. p_dry_run DEFAULTS TO TRUE and returns the same shape '
+  'describing what WOULD be unwound.';
 
 -- ---------------------------------------------------------------------------
 -- 5. get_outstanding_payouts — everything still owed, ALL-TIME
@@ -862,11 +888,11 @@ COMMENT ON FUNCTION public.get_outstanding_payouts(text, uuid) IS
 -- money-writing functions. Both re-check can_run_payout() in Postgres anyway,
 -- so a typed URL gets nowhere either.
 REVOKE EXECUTE ON FUNCTION public.record_contractor_payment(uuid, text, date, date, date, text, text, uuid, numeric, uuid[], uuid, numeric, text, text, text, boolean, boolean) FROM public, anon;
-REVOKE EXECUTE ON FUNCTION public.void_contractor_payment(uuid, text) FROM public, anon;
+REVOKE EXECUTE ON FUNCTION public.void_contractor_payment(uuid, text, boolean) FROM public, anon;
 REVOKE EXECUTE ON FUNCTION public.get_outstanding_payouts(text, uuid) FROM public, anon;
 
 GRANT EXECUTE ON FUNCTION public.record_contractor_payment(uuid, text, date, date, date, text, text, uuid, numeric, uuid[], uuid, numeric, text, text, text, boolean, boolean) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.void_contractor_payment(uuid, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.void_contractor_payment(uuid, text, boolean) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.get_outstanding_payouts(text, uuid) TO authenticated;
 
 NOTIFY pgrst, 'reload schema';

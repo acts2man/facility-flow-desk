@@ -104,11 +104,17 @@ export async function recordContractorPayment({
   return data;
 }
 
-/** Unwind one recorded payment. The reason is required by the RPC, not just the UI. */
-export async function voidContractorPayment(paymentId, reason) {
+/**
+ * Unwind one recorded payment. The reason is required by the RPC, not just the
+ * UI. Like recordContractorPayment this is called TWICE — dryRun true to show
+ * what will be reversed, then dryRun false on confirm — and the RPC itself
+ * defaults to a dry run, so a call that forgets the flag reverses nothing.
+ */
+export async function voidContractorPayment(paymentId, reason, { dryRun = true } = {}) {
   const { data, error } = await supabase.rpc('void_contractor_payment', {
     p_payment_id: paymentId,
     p_reason: reason,
+    p_dry_run: dryRun,
   });
   if (error) throw error;
   return data;
