@@ -36,6 +36,7 @@ const RD_TYPE_LABELS = {
   optional_fees_and_services:    "Optional Fees and Services",
   rate_change_addendum:          "Rate Change Addendum",
   drivers_license:               "Driver's License/ID Card",
+  social_security_card:          "Social Security Card",
   calaim_contract:               "CalAIM Contract",
   other:                         "Other",
 };
