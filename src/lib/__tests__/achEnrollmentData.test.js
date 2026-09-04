@@ -4,6 +4,9 @@ import {
   resolveGapIds,
   groupByCompany,
   groupByPerson,
+  parseAchGapContextKey,
+  addBusinessDays,
+  recheckDate,
 } from '@/lib/achEnrollmentData';
 
 // Lookups shaped exactly as fetchAchLookups builds them: keys are the two
@@ -108,5 +111,76 @@ describe('groupByPerson', () => {
   it('leaves contact details null when the person cannot be matched', () => {
     const people = groupByPerson([row({ worker: 'Twin Name', note: 'NO ACCOUNT ANYWHERE - x' })], lookups);
     expect(people[0]).toMatchObject({ contact_email: null, contact_phone: null });
+  });
+});
+
+// ── The alert → task link ───────────────────────────────────────────────────
+// These back the muted "Task: due … · assigned to …" label on the worklist and
+// the Auto-chip deep link from Tasks. The ids come out of the detector's own
+// context_key, never out of a title or a name match.
+
+describe('parseAchGapContextKey', () => {
+  it('pulls the ids out of the key check_ach_enrollment_gaps writes', () => {
+    expect(parseAchGapContextKey('ach_gap:f80c75f9-6e42-4280-a120-90da4a75cbbd:LLC-0011')).toEqual({
+      staff_id: 'f80c75f9-6e42-4280-a120-90da4a75cbbd',
+      llc_id: 'LLC-0011',
+    });
+  });
+
+  it('refuses anything that is not that key', () => {
+    expect(parseAchGapContextKey('task_comment_abc_def')).toBeNull();
+    expect(parseAchGapContextKey('ach_gap:only-one-part')).toBeNull();
+    expect(parseAchGapContextKey('ach_gap::LLC-0011')).toBeNull();
+    expect(parseAchGapContextKey('ach_gap:staff-1:')).toBeNull();
+    expect(parseAchGapContextKey('')).toBeNull();
+    expect(parseAchGapContextKey(null)).toBeNull();
+  });
+});
+
+describe('addBusinessDays', () => {
+  // The client twin of public.add_business_days. Weekends only — this repo has
+  // no holiday calendar, so a bank holiday makes both sides optimistic by a day.
+  it('skips the weekend', () => {
+    expect(addBusinessDays('2026-09-04', 3)).toBe('2026-09-09'); // Fri -> Wed
+    expect(addBusinessDays('2026-09-03', 3)).toBe('2026-09-08'); // Thu -> Tue
+    expect(addBusinessDays('2026-09-07', 3)).toBe('2026-09-10'); // Mon -> Thu
+    expect(addBusinessDays('2026-09-05', 1)).toBe('2026-09-07'); // Sat -> Mon
+  });
+
+  it('is a no-op for zero and safe for junk', () => {
+    expect(addBusinessDays('2026-09-05', 0)).toBe('2026-09-05');
+    expect(addBusinessDays(null, 3)).toBeNull();
+    expect(addBusinessDays('not-a-date', 3)).toBeNull();
+  });
+
+  it('crosses a month and a year end', () => {
+    expect(addBusinessDays('2026-12-31', 1)).toBe('2027-01-01'); // Thu -> Fri
+    expect(addBusinessDays('2026-10-30', 1)).toBe('2026-11-02'); // Fri -> Mon
+  });
+});
+
+describe('recheckDate', () => {
+  const today = '2026-09-04';
+
+  it('uses the task due date the trigger already settled', () => {
+    // The screen must never name a different day than the duty list does.
+    expect(recheckDate({ submitted_on: today, setup_by: '2026-09-30' }, { due_date: '2026-09-09' }, today))
+      .toBe('2026-09-09');
+  });
+
+  it('falls back to three business days when there is no task', () => {
+    expect(recheckDate({ submitted_on: today, setup_by: '2026-09-30' }, null, today)).toBe('2026-09-09');
+  });
+
+  it('never points past the bank cutoff', () => {
+    expect(recheckDate({ submitted_on: today, setup_by: '2026-09-08' }, null, today)).toBe('2026-09-08');
+  });
+
+  it('never points into the past', () => {
+    expect(recheckDate({ submitted_on: '2026-08-10', setup_by: '2026-08-25' }, null, today)).toBe(today);
+  });
+
+  it('is null when nothing was submitted', () => {
+    expect(recheckDate({ submitted_on: null, setup_by: '2026-09-08' }, null, today)).toBeNull();
   });
 });

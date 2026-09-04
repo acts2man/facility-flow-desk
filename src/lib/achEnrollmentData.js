@@ -17,14 +17,21 @@
  * parameter for it, deliberately, so no call site can get this wrong.
  *
  * RESOLVING IDS FOR THE WRITE
- * The RPC returns display strings (worker name, company DBA name) and no ids,
- * and we are not changing the RPC. So we rebuild the exact two expressions it
- * selects and use them as lookup keys:
+ * The RPC returns display strings (worker name, company DBA name), and we are
+ * not changing the RPC. So we rebuild the exact two expressions it selects and
+ * use them as lookup keys:
  *   worker   = staff.first_name || ' ' || staff.last_name   (status = 'active')
  *   llc_name = coalesce(llc.dba_name, llc.name)
  * See resolveGapIds() for the ambiguity rules. A row we cannot resolve to
  * exactly one (staff_id, llc_id) is rendered without action buttons — we never
  * guess which person or which company a write lands on.
+ *
+ * (The deployed function does now also return staff_id and llc_id columns.
+ * Switching the write path onto them would delete resolveGapIds entirely, but
+ * it is a change to how money-affecting writes are addressed and belongs in its
+ * own PR, not smuggled into a display change. Until then every consumer keeps
+ * using the SAME resolved ids the buttons write with, so a label can never name
+ * a different person than the button beside it would act on.)
  */
 
 import { supabase } from "@/lib/supabaseClient";
@@ -264,4 +271,206 @@ export function groupByPerson(rows, lookups) {
       };
     })
     .sort((a, b) => b.exposure - a.exposure);
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// The task this screen's work already has
+//
+// check_ach_enrollment_gaps raises a system_alert per gap, and
+// promote_alerts_to_tasks turns each one into a task in someone's duty list.
+// Since 20260904130000 a trigger on staff_llc_ach_enrollment keeps that task in
+// step with what happens here, so the two can never disagree. What was still
+// missing was the LINK being visible: without it somebody reads the task, comes
+// to this screen, and has no way to tell it is the same item.
+//
+// So this screen shows the task as a LABEL — due date and assignee, no button.
+// The work is done here; Tasks only ever points back at this screen.
+// ────────────────────────────────────────────────────────────────────────────
+
+/** alert_type the ACH gap detector writes. */
+export const ACH_GAP_ALERT_TYPE = "ach_enrollment_gap";
+
+/** Task statuses that still want somebody's attention. */
+const OPEN_TASK_STATUSES = new Set(["pending", "submitted", "rework"]);
+
+/** The (staff, company) pair key used to line rows up with alerts and tasks. */
+export function achPairKey(staff_id, llc_id) {
+  return `${staff_id}::${llc_id}`;
+}
+
+/**
+ * Pull the ids back out of the detector's own context_key.
+ *
+ * check_ach_enrollment_gaps writes `ach_gap:<staff_id>:<llc_id>` on every alert
+ * it raises, and system_alert_open_context_key_uidx makes that unique among
+ * open alerts. It is a structured key, not prose — the ids are exact, and no
+ * title or description is ever parsed to find them.
+ *
+ * @param {string} contextKey
+ * @returns {{staff_id:string, llc_id:string}|null}
+ */
+export function parseAchGapContextKey(contextKey) {
+  const parts = String(contextKey || "").split(":");
+  // Exactly three segments, the first the known prefix. An llc_id never
+  // contains a colon (it is the LLC-NNNN code), so anything else is not ours.
+  if (parts.length !== 3 || parts[0] !== "ach_gap") return null;
+  const [, staff_id, llc_id] = parts;
+  if (!staff_id || !llc_id) return null;
+  return { staff_id, llc_id };
+}
+
+/**
+ * Every ACH-gap alert that has been promoted into a task, keyed both by the
+ * (staff, company) pair and by alert id.
+ *
+ * Three plain queries rather than one nested select: the embedding would have
+ * to walk system_alert → task → user_profile, and a relationship-name change
+ * anywhere on that path fails at runtime with a message an operator cannot act
+ * on. These tables are tiny (one row per open gap).
+ *
+ * @returns {Promise<{byPair:Map<string,object>, byAlertId:Map<string,object>}>}
+ */
+export async function fetchAchGapTasks() {
+  const alertsRes = await supabase
+    .from("system_alert")
+    .select("id, context_key, task_id, resolved_at")
+    .eq("alert_type", ACH_GAP_ALERT_TYPE)
+    .not("task_id", "is", null);
+  if (alertsRes.error) throw alertsRes.error;
+
+  const alerts = (alertsRes.data || []).filter(a => parseAchGapContextKey(a.context_key));
+  const taskIds = [...new Set(alerts.map(a => a.task_id).filter(Boolean))];
+
+  let tasks = [];
+  if (taskIds.length > 0) {
+    const taskRes = await supabase
+      .from("task")
+      .select("id, status, due_date, assigned_to")
+      .in("id", taskIds);
+    if (taskRes.error) throw taskRes.error;
+    tasks = taskRes.data || [];
+  }
+
+  const assigneeIds = [...new Set(tasks.map(t => t.assigned_to).filter(Boolean))];
+  let profiles = [];
+  if (assigneeIds.length > 0) {
+    const profRes = await supabase
+      .from("user_profile")
+      .select("id, display_name, first_name, last_name, email")
+      .in("id", assigneeIds);
+    if (profRes.error) throw profRes.error;
+    profiles = profRes.data || [];
+  }
+
+  const nameById = new Map(profiles.map(p => [p.id, profileName(p)]));
+  const taskById = new Map(tasks.map(t => [t.id, t]));
+
+  const byPair = new Map();
+  const byAlertId = new Map();
+  for (const alert of alerts) {
+    const ids = parseAchGapContextKey(alert.context_key);
+    const task = taskById.get(alert.task_id) || null;
+    const entry = {
+      alert_id: alert.id,
+      alert_open: alert.resolved_at == null,
+      staff_id: ids.staff_id,
+      llc_id: ids.llc_id,
+      task_id: alert.task_id,
+      status: task?.status || null,
+      due_date: task?.due_date || null,
+      assignee_name: task?.assigned_to ? nameById.get(task.assigned_to) || null : null,
+      // The label only claims a task is outstanding when it actually is. A
+      // cancelled or approved task is history and must not read as live work.
+      open: alert.resolved_at == null && OPEN_TASK_STATUSES.has(task?.status),
+    };
+    byAlertId.set(alert.id, entry);
+    // Newest alert wins for a pair: an older resolved one must not mask the
+    // live task. Open beats resolved regardless of insertion order.
+    const existing = byPair.get(achPairKey(ids.staff_id, ids.llc_id));
+    if (!existing || (entry.open && !existing.open)) {
+      byPair.set(achPairKey(ids.staff_id, ids.llc_id), entry);
+    }
+  }
+  return { byPair, byAlertId };
+}
+
+/** Same name resolution the Tasks screen uses. */
+function profileName(p) {
+  return (
+    p?.display_name ||
+    [p?.first_name, p?.last_name].filter(Boolean).join(" ") ||
+    p?.email ||
+    null
+  );
+}
+
+/**
+ * The enrollment records themselves, keyed by (staff, company).
+ *
+ * The sweep reports `submitted_on` only inside its prose note; the row needs
+ * the date itself to say when to come back, so read it from the table. Small
+ * table — one row per person per company they have ever been set up at.
+ *
+ * @returns {Promise<Map<string,{status:string, submitted_on:string|null, approved_on:string|null}>>}
+ */
+export async function fetchAchEnrollments() {
+  const { data, error } = await supabase
+    .from(TABLE)
+    .select("staff_id, llc_id, status, submitted_on, approved_on");
+  if (error) throw error;
+  return new Map(
+    (data || []).map(r => [achPairKey(r.staff_id, r.llc_id), r]),
+  );
+}
+
+/**
+ * `dateStr` plus `n` business days, skipping Saturday and Sunday.
+ *
+ * The client-side twin of public.add_business_days(date, int). Same rule and
+ * same limitation: NO holiday calendar (this repo has no holiday table), so a
+ * bank holiday inside the window makes the answer optimistic by a day. The
+ * detector computes its own cutoff on the same weekdays-only basis.
+ *
+ * Arithmetic is done in UTC on a date-only value so it never crosses a DST
+ * boundary and never depends on the browser's zone.
+ *
+ * @param {string} dateStr 'YYYY-MM-DD'
+ * @param {number} n
+ * @returns {string|null}
+ */
+export function addBusinessDays(dateStr, n) {
+  if (!dateStr) return null;
+  const [y, m, d] = String(dateStr).slice(0, 10).split("-").map(Number);
+  if (!y || !m || !d) return null;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  let left = Math.max(Number(n) || 0, 0);
+  while (left > 0) {
+    dt.setUTCDate(dt.getUTCDate() + 1);
+    const dow = dt.getUTCDay(); // 0 = Sunday, 6 = Saturday
+    if (dow !== 0 && dow !== 6) left -= 1;
+  }
+  const pad = (v) => String(v).padStart(2, "0");
+  return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())}`;
+}
+
+/**
+ * When to look at this row again after submitting it to the bank.
+ *
+ * The task's due date is the answer whenever there is one: the trigger already
+ * settled it (three business days, capped at the bank cutoff, never in the
+ * past) and the screen must not tell her a different day than her duty list
+ * does. The computation below is the fallback for a row with no promoted task,
+ * and applies the identical rule.
+ *
+ * @param {{submitted_on?:string|null, setup_by?:string|null}} args
+ * @param {{due_date?:string|null}|null} task
+ * @param {string} today  'YYYY-MM-DD' (Pacific)
+ * @returns {string|null}
+ */
+export function recheckDate({ submitted_on, setup_by }, task, today = todayLA()) {
+  if (task?.due_date) return task.due_date;
+  const recheck = addBusinessDays(submitted_on, 3);
+  if (!recheck) return null;
+  const capped = setup_by && recheck > setup_by ? setup_by : recheck;
+  return capped < today ? today : capped;
 }

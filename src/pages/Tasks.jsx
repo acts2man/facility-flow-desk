@@ -40,6 +40,7 @@ import { useToast } from "@/components/ui/use-toast";
 import {
   displayRoleFor, canEditTask, canCancelTask, canDeleteTask, canEscalateTask,
   canAccess, canManageCoverage, canActOnApproval, canDecideApproval,
+  canAccessAchSetup, ACH_SETUP_PATH,
 } from "@/lib/permissions";
 import { makeUserVisibility } from "@/lib/userVisibility";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
@@ -1884,6 +1885,25 @@ export function humaniseAlertType(alertType) {
   return [head, ...rest].join(" ");
 }
 
+// Where an auto-raised task's work is actually done, when the app has a screen
+// dedicated to it.
+//
+// ACH enrollment gaps are the case that matters: the work belongs on ACH Setup
+// Needed, and since 20260904130000 a trigger on staff_llc_ach_enrollment keeps
+// this task in step with what happens there. The task is only a NOTIFICATION
+// that the screen was missed — so this is a POINTER and nothing else. The chip
+// deliberately gains no action of its own; adding one would make the task a
+// second place to do the same job, which is exactly what was being fixed.
+//
+// The alert id rides on source_entity_id (promote_alerts_to_tasks writes it), and
+// the ACH screen resolves it back to the exact person and company through the
+// detector's own context_key — no name matching anywhere.
+function autoTaskWorkHref(task) {
+  if (task?.task_type !== "ach_enrollment_gap") return null;
+  if (task?.source_entity_type !== "system_alert" || !task?.source_entity_id) return null;
+  return `${ACH_SETUP_PATH}?alert=${encodeURIComponent(task.source_entity_id)}`;
+}
+
 // "Auto" chip for a task the system raised from a system_alert, rather than a
 // person typing it in. The detector's alert_type rides along on task_type (set by
 // promote_alerts_to_tasks), so naming the detector costs no extra query.
@@ -1892,14 +1912,35 @@ export function humaniseAlertType(alertType) {
 // nobody's name attached to the decision. The chip is the answer to "where did
 // this come from?", and the tooltip says which check produced it.
 function AutoChip({ task }) {
+  const { user } = useAuth();
   if (task?.source !== "system_alert") return null;
   const detector = humaniseAlertType(task?.task_type);
+  const base = "border-0 bg-amber-100 text-amber-800 gap-1 inline-flex items-center";
+  const inner = (
+    <>
+      <Bot className="w-3 h-3" /> Auto
+    </>
+  );
+
+  // Gated on the same predicate that guards the route itself, so the chip never
+  // offers a seat a link straight into an Access Denied panel.
+  const href = canAccessAchSetup(user?.role) ? autoTaskWorkHref(task) : null;
+  if (href) {
+    return (
+      <Link to={href} className="no-underline" onClick={(e) => e.stopPropagation()}>
+        <Badge className={`${base} hover:bg-amber-200`} title="Open this worker on ACH Setup Needed — the screen where this is actioned">
+          {inner}
+        </Badge>
+      </Link>
+    );
+  }
+
   return (
     <Badge
-      className="border-0 bg-amber-100 text-amber-800 gap-1 inline-flex items-center"
+      className={base}
       title={detector ? `Raised automatically by the ${detector} check` : "Raised automatically by a system check"}
     >
-      <Bot className="w-3 h-3" /> Auto
+      {inner}
     </Badge>
   );
 }
