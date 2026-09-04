@@ -1062,6 +1062,14 @@ const FUNCTION_ROUTES = {
       p_vendor_id: p.vendor_id ?? null,
     }),
   },
+  // Exec-only PIN reset. This CLEARS the target user's PIN (and their attempt
+  // counter / lockout) — it does NOT set one, so no PIN value crosses the wire.
+  // Gated on is_exec() server-side; a caller who fails that gets a business
+  // { error: 'not_authorized' } inside data rather than a thrown error.
+  adminResetSSNPin: {
+    rpc: 'admin_reset_ssn_pin',
+    args: (p = {}) => ({ p_user_id: p.user_id }),
+  },
   revealSSN: {
     rpc: 'reveal_ssn',
     args: (p = {}) => ({
