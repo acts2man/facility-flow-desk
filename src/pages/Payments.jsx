@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
 import { Loader2, AlertTriangle, Search, Ban } from "lucide-react";
 import PayrollAccessGuard from "@/components/PayrollAccessGuard";
 import PageHeader from "@/components/PageHeader";
@@ -11,9 +12,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import RecordPaymentDialog from "@/components/payments/RecordPaymentDialog";
+import UnreconciledTab from "@/components/payments/UnreconciledTab";
 import VoidContractorPaymentDialog from "@/components/payments/VoidContractorPaymentDialog";
 import {
-  getOutstandingPayouts, getPaymentHistory, getLlcs,
+  getOutstandingPayouts, getPaymentHistory, getLlcs, getUnbackedPaid,
   PAYMENT_METHODS, PAYMENT_TYPES, methodLabel, paymentTypeLabel,
 } from "@/lib/paymentsData";
 
@@ -41,9 +43,11 @@ const prettyStaffMethod = (m) => {
 /**
  * Payments — recording contractor money from the UI instead of by hand.
  *
- * Two tabs:
- *   Outstanding  what is still owed, ALL-TIME, from get_outstanding_payouts.
- *   History      every contractor_payment, newest first, each voidable.
+ * Three tabs:
+ *   Outstanding   what is still owed, ALL-TIME, from get_outstanding_payouts.
+ *   History       every contractor_payment, newest first, each voidable.
+ *   Unreconciled  days marked paid with no payment behind them — the backlog
+ *                 left by treating 'paid' as a flag, and the tools to clear it.
  *
  * THE HOUSE RULE, enforced on the Outstanding tab: nobody is payable until
  * every scheduled day of theirs at that company in that period is settled. A
@@ -59,8 +63,23 @@ export default function Payments() {
   );
 }
 
+const TABS = ["outstanding", "history", "unreconciled"];
+
 function PaymentsContent() {
-  const [tab, setTab] = useState("outstanding");
+  // The unbacked-paid alerts link straight here with ?tab=unreconciled, so the
+  // person reading "Nina shows 14 paid days with no payment on record" lands on
+  // the queue that clears it rather than on Outstanding.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requested = searchParams.get("tab");
+  const tab = TABS.includes(requested) ? requested : "outstanding";
+  const setTab = (v) => setSearchParams(v === "outstanding" ? {} : { tab: v }, { replace: true });
+
+  const unreconciledQ = useQuery({
+    queryKey: ["unbacked-paid"],
+    queryFn: () => getUnbackedPaid(),
+    staleTime: 60 * 1000,
+  });
+  const unreconciledCount = (unreconciledQ.data || []).length;
 
   return (
     <div className="space-y-4 p-4 md:p-6">
@@ -72,9 +91,18 @@ function PaymentsContent() {
         <TabsList>
           <TabsTrigger value="outstanding">Outstanding</TabsTrigger>
           <TabsTrigger value="history">History</TabsTrigger>
+          <TabsTrigger value="unreconciled">
+            Unreconciled
+            {unreconciledCount > 0 && (
+              <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-900 dark:bg-amber-950/60 dark:text-amber-200">
+                {unreconciledCount}
+              </span>
+            )}
+          </TabsTrigger>
         </TabsList>
         <TabsContent value="outstanding" className="mt-4"><OutstandingTab /></TabsContent>
         <TabsContent value="history" className="mt-4"><HistoryTab /></TabsContent>
+        <TabsContent value="unreconciled" className="mt-4"><UnreconciledTab /></TabsContent>
       </Tabs>
     </div>
   );
