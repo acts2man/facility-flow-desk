@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Run the loan migrations and their behavioural proof against a throwaway
+# PostgreSQL cluster. Nothing here touches the live database.
+#
+#   ./scripts/verify-loan-sql.sh
+#
+# Requires a local PostgreSQL 15+ (`initdb`, `pg_ctl`, `psql`). The cluster is
+# created under a temporary directory and removed on exit.
+set -euo pipefail
+
+# Debian/Ubuntu keep the server binaries out of PATH.
+for d in /usr/lib/postgresql/*/bin; do
+  [ -x "$d/initdb" ] && PATH="$d:$PATH"
+done
+export PATH
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+WORK="$(mktemp -d)"
+PORT="${PGPORT:-55432}"
+trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
+
+initdb -U postgres -A trust -D "$WORK/data" >/dev/null
+mkdir -p "$WORK/run"
+pg_ctl -D "$WORK/data" -o "-k $WORK/run -p $PORT -c listen_addresses=''" \
+       -l "$WORK/data/log" start >/dev/null
+sleep 2
+
+run() { psql -h "$WORK/run" -p "$PORT" -U postgres -v ON_ERROR_STOP=1 "$@"; }
+
+echo "→ fixture"
+run -q -f "$REPO/supabase/tests/loans/01_fixture.sql" >/dev/null
+
+for m in 20260905120000_staff_loan_lifecycle \
+         20260905120100_staff_loan_operations \
+         20260905120200_loan_deduction_caps; do
+  echo "→ $m"
+  run -q -f "$REPO/supabase/migrations/$m.sql" >/dev/null
+done
+
+echo "→ behaviour"
+run -f "$REPO/supabase/tests/loans/02_behaviour.sql" 2>&1 |
+  grep -v '^INSERT\|^UPDATE\|^SET\|^$'

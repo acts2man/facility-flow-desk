@@ -8,9 +8,8 @@
 // adjustments AND takes the loan installment. A direct table write from the
 // client is the hand-edit this feature exists to replace.
 //
-// The one exception is addStaffLoan below, which creates a staff_loan row. A
-// loan is not a payment — nothing moves, nothing settles — so it has no
-// transaction to be part of.
+// Loans are no longer written from here at all — see the note where
+// addStaffLoan used to be, and src/lib/loansData.js for what replaced it.
 
 import { supabase } from '@/lib/supabaseClient';
 
@@ -202,34 +201,11 @@ export async function getStaffLoans(staffId) {
   }));
 }
 
-/**
- * Create a loan. NOTHING is deducted by writing this row — an installment is
- * only taken when a payment is recorded against the loan. The dialog says so
- * out loud, because a loan that silently deducted itself would be the opposite
- * of what this system does.
- */
-export async function addStaffLoan({
-  staffId, llcId, description, principal, installmentAmount, totalInstallments, notes,
-}) {
-  const { data, error } = await supabase
-    .from('staff_loan')
-    .insert({
-      staff_id: staffId,
-      llc_id: llcId || null,
-      description: description || null,
-      original_principal: principal,
-      installment_amount: installmentAmount,
-      total_installments: totalInstallments,
-      installments_paid: 0,
-      balance_remaining: principal,
-      status: 'active',
-      notes: notes || null,
-    })
-    .select()
-    .single();
-  if (error) throw error;
-  return data;
-}
+// addStaffLoan() USED TO LIVE HERE, and inserted straight into staff_loan from
+// the browser. It is gone: creating a loan now goes through staff_loan_create
+// (src/lib/loansData.js), which requires the lending company, validates the
+// plan and records who created it. A direct table insert could do none of those
+// things — and it is the reason the four live loans have no creator on record.
 
 /**
  * Payments already recorded for one (worker, company, period) — the duplicate
