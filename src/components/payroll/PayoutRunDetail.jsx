@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ArrowLeft, Loader2, AlertTriangle, CheckCircle2, Clock, Lock, Banknote, Archive, Trash2,
+  ArrowLeft, Loader2, AlertTriangle, Lock, Banknote, Archive, Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -12,6 +12,7 @@ import MarkPaidDialog from "@/components/payroll/MarkPaidDialog";
 import VoidPaymentDialog from "@/components/payroll/VoidPaymentDialog";
 import DiscardDraftRunDialog from "@/components/payroll/DiscardDraftRunDialog";
 import RecordPaymentDialog from "@/components/payments/RecordPaymentDialog";
+import DayConfirmationSummary from "@/components/payroll/DayConfirmationSummary";
 import { getPayoutPreview } from "@/lib/schedulingData";
 import {
   getPayoutRuns, getPayoutRunEntries, openPayoutRun, approvePayoutRun, closePayoutRun,
@@ -24,6 +25,7 @@ import {
   canVoid, isVoided, entryWarnings, canMarkPaid,
   runDayShortfall, openDaysByEntry, isBulkSelectable,
 } from "@/lib/payoutRun";
+import { dayConfirmationTotals, payoutBlockReason } from "@/lib/payoutDayConfirmation";
 
 const money = (v) =>
   `$${(Number(v) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -137,17 +139,14 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
     [bulkable, selected],
   );
 
-  const dayStats = useMemo(() => {
-    const s = { total: 0, confirmed: 0, projected: 0, mixed: 0 };
-    previewRows.forEach((r) => {
-      const d = Number(r.days) || 0;
-      s.total += d;
-      if (r.day_source === "timecard") s.confirmed += d;
-      else if (r.day_source === "mixed") s.mixed += d;
-      else s.projected += d;
-    });
-    return s;
-  }, [previewRows]);
+  // The day-confirmation counts for THIS company, read straight off the preview
+  // rows. Same helper the Payout Preview screen uses, so the two screens cannot
+  // report the same period differently.
+  const dayTotals = useMemo(() => dayConfirmationTotals(previewRows), [previewRows]);
+  // Non-null ONLY when app_config.payout_require_approved_timecard is on AND
+  // this company has scheduled days with no signed report. With the flag off it
+  // is always null and the run behaves exactly as it does today.
+  const blockReason = useMemo(() => payoutBlockReason(dayTotals), [dayTotals]);
 
   const companyName = llcLabelFor(llcId) || run?.llc_name || llcId;
 
@@ -228,60 +227,63 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
         </span>
       </div>
 
-      {/* Counts, not blocks. Unconfirmed days and unapproved reports are
-          surfaced so the operator knows what they are approving; neither one
-          stops the run or changes a single amount. */}
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-lg border border-border bg-muted/40 p-3 text-sm">
-        <span className="flex items-center gap-1.5 font-semibold">
-          <CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400" />
-          {dayStats.confirmed} of {dayStats.total} days confirmed by a time report
-        </span>
-        {dayStats.projected + dayStats.mixed > 0 && (
-          <span className="flex items-center gap-1.5 text-amber-800 dark:text-amber-300">
-            <Clock className="h-4 w-4" />
-            {dayStats.projected} projected from the schedule board
-            {dayStats.mixed > 0 ? ` · ${dayStats.mixed} mixed` : ""}
-          </span>
-        )}
-        {Number(run?.unapproved_reports) > 0 && (
-          <span className="flex items-center gap-1.5 text-amber-800 dark:text-amber-300">
-            <Clock className="h-4 w-4" />
-            {run.unapproved_reports} time report{Number(run.unapproved_reports) === 1 ? "" : "s"} still waiting on approval
-          </span>
-        )}
-        {/* §2 — the days the build dropped. Correct to drop them; not correct to
-            drop them silently. An operator seeing 1 day for somebody who worked
-            4 has no way to tell whether the schedule, the rate, or the approval
-            queue is what is wrong. */}
-        {started && shortfall.totalMissing > 0 && (
-          <span className="flex items-center gap-1.5 font-medium text-amber-800 dark:text-amber-300">
-            <AlertTriangle className="h-4 w-4" />
-            {shortfall.totalMissing} day{shortfall.totalMissing === 1 ? "" : "s"} excluded from this
-            run — no signed timesheet yet.
-            {shortfall.absentWorkers.length > 0 && (
-              <span className="font-normal">
-                {" "}({shortfall.absentWorkers.map((w) => w.worker).join(", ")}{" "}
-                {shortfall.absentWorkers.length === 1 ? "has" : "have"} no line on this run at all.)
-              </span>
-            )}
-          </span>
-        )}
-        {Number(run?.llc_unassigned_rows) > 0 && (
-          <span className="flex items-center gap-1.5 text-amber-800 dark:text-amber-300">
-            <AlertTriangle className="h-4 w-4" />
-            {run.llc_unassigned_rows} row{Number(run.llc_unassigned_rows) === 1 ? "" : "s"} carrying an adjustment or loan
-            with no company set — lending company not set
-          </span>
-        )}
-      </div>
+      {/* Total days, signed and approved, unconfirmed, awaiting approval — and
+          the offending days named, worker by home by date. Whether any of it
+          BLOCKS is the flag's business, not this component's: with the flag off
+          these are counts and the run proceeds exactly as it always has. */}
+      <DayConfirmationSummary rows={previewRows} />
+
+      {/* What was already reported here, kept: these are about the RUN rather
+          than the period's days, and neither one blocks. */}
+      {(started && shortfall.totalMissing > 0) || Number(run?.llc_unassigned_rows) > 0 ? (
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-lg border border-border bg-muted/40 p-3 text-sm">
+          {/* §2 — the days the build dropped. Correct to drop them; not correct
+              to drop them silently. An operator seeing 1 day for somebody who
+              worked 4 has no way to tell whether the schedule, the rate, or the
+              approval queue is what is wrong. */}
+          {started && shortfall.totalMissing > 0 && (
+            <span className="flex items-center gap-1.5 font-medium text-amber-800 dark:text-amber-300">
+              <AlertTriangle className="h-4 w-4" />
+              {shortfall.totalMissing} day{shortfall.totalMissing === 1 ? "" : "s"} excluded from this
+              run — no signed timesheet yet.
+              {shortfall.absentWorkers.length > 0 && (
+                <span className="font-normal">
+                  {" "}({shortfall.absentWorkers.map((w) => w.worker).join(", ")}{" "}
+                  {shortfall.absentWorkers.length === 1 ? "has" : "have"} no line on this run at all.)
+                </span>
+              )}
+            </span>
+          )}
+          {Number(run?.llc_unassigned_rows) > 0 && (
+            <span className="flex items-center gap-1.5 text-amber-800 dark:text-amber-300">
+              <AlertTriangle className="h-4 w-4" />
+              {run.llc_unassigned_rows} row{Number(run.llc_unassigned_rows) === 1 ? "" : "s"} carrying an adjustment or loan
+              with no company set — lending company not set
+            </span>
+          )}
+        </div>
+      ) : null}
 
       {/* ── The single next action for this state ───────────────────────────── */}
       <div className="flex flex-wrap items-center gap-2">
+        {/* Starting the run is what the flag gates. Blocked ONLY when
+            app_config.payout_require_approved_timecard is on and this company
+            has scheduled days with no signed time report; the reason is stated
+            in full above the button, never left as a dead control the operator
+            has to guess at. A run already in flight is not retro-blocked — it
+            is built from approved timecards either way. */}
         {!started && (
-          <Button onClick={handleBuild} disabled={busy}>
-            {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-            Build draft run for {companyName}
-          </Button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span>
+                <Button onClick={handleBuild} disabled={busy || !!blockReason}>
+                  {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+                  Build draft run for {companyName}
+                </Button>
+              </span>
+            </TooltipTrigger>
+            {blockReason && <TooltipContent className="max-w-sm">{blockReason}</TooltipContent>}
+          </Tooltip>
         )}
         {status === "draft" && (
           <>
