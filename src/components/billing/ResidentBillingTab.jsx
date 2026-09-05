@@ -18,6 +18,7 @@ import RecoupDaysPanel from "./RecoupDaysPanel";
 import HoldHistory from "./HoldHistory.jsx";
 import WrapPacketSection from "./WrapPacketSection";
 import SbaReceivedDateSection from "./SbaReceivedDateSection";
+import ResidentIncomeSection from "./ResidentIncomeSection";
 import IncomeSetupSection from "./IncomeSetupSection";
 import DischargePendingBanner from "./DischargePendingBanner";
 import ResidentCollectionsTab from "./ResidentCollectionsTab";
@@ -320,6 +321,13 @@ export default function ResidentBillingTab({ resident, focusSubTab, onFocusSubTa
           }}
         />
       )}
+
+      {/* What the resident actually receives each month — reference data for
+          collections, shown for every resident. Never a billing input. */}
+      <ResidentIncomeSection
+        resident={resident}
+        onResidentUpdated={() => qc.invalidateQueries({ queryKey: ["residents"] })}
+      />
 
       {/* Income Setup — self-gates to charity-secondary residents */}
       <IncomeSetupSection

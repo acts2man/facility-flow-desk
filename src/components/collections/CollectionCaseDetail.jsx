@@ -22,6 +22,7 @@ import AddPTPDialog from "./AddPTPDialog";
 import EditFollowUpDialog from "./EditFollowUpDialog";
 import RecordArrangementDialog from "./RecordArrangementDialog";
 import ArrangementCard from "./ArrangementCard";
+import ResidentIncomeLine from "./ResidentIncomeLine";
 import { useCaseArrangement, useArrangementMutations } from "@/hooks/usePaymentArrangements";
 
 const STATUS_LABELS = {
@@ -170,6 +171,10 @@ export default function CollectionCaseDetail({ collectionCase, resident }) {
                 <strong className="text-foreground font-semibold">${(collectionCase.balance_due || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</strong>
                 {isCurrentBucket(collectionCase.aging_bucket) ? " balance (not yet due)" : " balance"}
               </span>
+              {/* What the resident receives each month, where the claim that
+                  there is none gets made. Reference only — never a rate. The
+                  resident row is already loaded here, so this costs no fetch. */}
+              <ResidentIncomeLine resident={resident} />
               <span>Last contact: <strong className="text-foreground">{lastContactLabel}</strong></span>
               <span>Next follow-up: <strong className="text-foreground">{followUpLabel}</strong></span>
               {collectionCase.attempt_count > 0 && <span>{collectionCase.attempt_count} attempt{collectionCase.attempt_count === 1 ? "" : "s"}</span>}
