@@ -66,91 +66,108 @@ describe('the paying company is one expression, not two', () => {
   });
 });
 
-describe('the run builder groups by the company that actually pays', () => {
-  const fn = functionBody(FIX, 'generate_disbursement_batch');
+describe('the three wrong functions are PATCHED, never re-emitted', () => {
+  // ── WHY THIS MATTERS MORE THAN IT LOOKS ───────────────────────────────────
+  // The first draft of this migration re-emitted all three functions in full,
+  // reconstructed from the migration files in this repo. The repo text is NOT
+  // what is running: live prosrc matched no committed version of any of them.
+  // Re-emitting would have deleted an entire live feature from
+  // generate_disbursement_batch (PASS 3 adjustment-only lines) and rewritten
+  // mark_disbursement_entry_paid into a version that names a contractor_payment
+  // column that does not exist — applying cleanly and failing on the first
+  // payment, mid-payroll.
+  //
+  // So the assertions here are mostly NEGATIVE: what this migration must never
+  // do again.
+  const patch = FIX.slice(FIX.indexOf('DO $patch$'), FIX.indexOf('$patch$;'));
 
-  it('resolves the LLC through payout_paying_llc in BOTH passes', () => {
-    const hits = fn.match(/v_llc := public\.payout_paying_llc\(rec\.staff_id, rec\.facility_id\);/g) || [];
-    expect(hits.length, 'PASS 1 (daily) and PASS 2 (monthly)').toBe(2);
+  it('does not contain a CREATE for any of the three', () => {
+    for (const fn of ['generate_disbursement_batch', 'mark_disbursement_entry_paid',
+                      'get_payout_run_entries']) {
+      expect(code(FIX), `${fn} must be patched, not re-emitted`)
+        .not.toMatch(new RegExp(`CREATE (OR REPLACE )?FUNCTION public\\.${fn}\\(`));
+    }
   });
 
-  it('no longer reads facility.llc_id into the paying company', () => {
-    // The defect, verbatim: `select f.llc_id, f.name into v_llc, v_facname`.
-    expect(code(fn)).not.toMatch(/into\s+v_llc\s*,\s*v_facname/i);
-    expect(code(fn)).not.toMatch(/select\s+f\.llc_id[^;]*into\s+v_llc/i);
+  it('patches each function\'s OWN live definition', () => {
+    // The text being executed is the function's own pg_get_functiondef output,
+    // which is what preserves every other byte — plus its comment, ACL, owner,
+    // volatility, SECURITY DEFINER flag and search_path.
+    expect(patch).toContain('v_def := pg_get_functiondef(v_oid);');
+    expect(patch).toContain('v_new := replace(v_def, r.needle, r.replacement);');
+    expect(patch).toContain('EXECUTE v_new;');
   });
 
-  it('filters on the override-aware company, which is the whole fix', () => {
-    // v_llc is now the overridden company, so this line is what moves Sera
-    // Nakalevu's Vita Bella days onto the Golden Legacy run.
-    const hits = fn.match(/if p_llc_id is not null and coalesce\(v_llc,''\) <> p_llc_id then continue; end if;/g) || [];
-    expect(hits.length).toBe(2);
+  it('names each function by its identity arguments, so no overload is hit', () => {
+    expect(patch).toContain("AND pg_get_function_identity_arguments(p.oid) = r.args");
+    expect(patch).toContain("'p_period_start date, p_period_end date, p_llc_id text, p_mark_paid boolean, p_dry_run boolean'");
+    expect(patch).toContain("'p_entry_id uuid, p_payment_method text, p_payment_reference text, p_paid_date date, p_bank_account_id uuid, p_category_id uuid, p_memo_note text, p_payment_status text'");
+    expect(patch).toContain("'p_batch_id uuid'");
   });
 
-  it('does not change how days are counted', () => {
-    // Whether an unconfirmed day should pay at all is a separate decision. PASS
-    // 1 still reads approved timecards only, and still sums pay_days.
-    expect(fn).toContain("where t.status='approved' and t.is_time_off=false and coalesce(t.pay_code,'regular')='regular'");
-    expect(fn).toContain('sum(coalesce(t.pay_days, 1.0))::numeric as days');
+  it('replaces exactly the two builder lines and nothing else', () => {
+    // Verified against live: this text occurs exactly twice in
+    // generate_disbursement_batch (PASS 1 and PASS 2).
+    expect(patch).toContain("'select f.llc_id, f.name into v_llc, v_facname from facility f where f.id = rec.facility_id;'");
+    expect(patch).toContain("'select public.payout_paying_llc(rec.staff_id, rec.facility_id), f.name into v_llc, v_facname from facility f where f.id = rec.facility_id;'");
   });
 
-  it('does not change the gross, the net, or the adjustment matching', () => {
-    expect(fn).toContain('v_gross := round(coalesce(v_rate,0) * rec.days, 2);');
-    expect(fn).toContain('net_disbursement  = round(gross_disbursement + v_adj_sum, 2)');
-    expect(fn).toContain('and a.llc_id   = arec.llc');
-  });
-});
-
-describe('the two remaining bare facility.llc_id fallbacks', () => {
-  it('mark_disbursement_entry_paid resolves its last resort through the helper', () => {
-    const fn = functionBody(FIX, 'mark_disbursement_entry_paid');
-    expect(fn).toContain('v_facility_llc := public.payout_paying_llc(v_entry.staff_id, v_entry.facility_id);');
-    expect(fn).toContain('v_llc := COALESCE(v_entry.llc_id, v_batch.llc_id, v_facility_llc);');
-    // The defect: SELECT f.llc_id INTO v_facility_llc FROM facility f ...
-    expect(code(fn)).not.toMatch(/SELECT\s+f\.llc_id\s+INTO\s+v_facility_llc/i);
+  it('leaves the adjustment-only pass alone', () => {
+    // PASS 3 creates a zero-work line so money owed at an LLC with no approved
+    // days is not dropped. It reads `select f.id, f.name into v_fac, v_facname`
+    // and takes its LLC from the adjustment's own llc_id, so the needle cannot
+    // match it. This is the feature the re-emission would have deleted.
+    // Asserted on the CODE: the comments above the VALUES list quote PASS 3's
+    // own line precisely so the next reader knows why it does not match.
+    expect(code(patch)).not.toContain('select f.id, f.name into v_fac');
+    expect(code(patch)).not.toContain('adjustment_only');
+    // And the needle is anchored on the two tokens PASS 3 does not have.
+    expect(patch).toContain('into v_llc, v_facname from facility f where f.id = rec.facility_id;');
   });
 
-  it('mark_disbursement_entry_paid changes NOTHING about writing the payment', () => {
-    // The brief allows the LLC-resolution fix and nothing else. These are the
-    // lines that move money; every one of them is carried over verbatim.
-    const fn = functionBody(FIX, 'mark_disbursement_entry_paid');
-    expect(fn).toContain('v_amount := v_entry.net_disbursement;');
-    expect(fn).toContain("RAISE EXCEPTION 'Net payout is % — there is nothing to pay', COALESCE(v_amount, 0);");
-    expect(fn).toContain('INSERT INTO check_register');
-    expect(fn).toContain('INSERT INTO contractor_payment');
-    expect(fn).toContain("RAISE EXCEPTION 'A live check needs its check number';");
-    // matched_bank_transaction_id is the matcher's, and stays untouched.
-    expect(fn).not.toContain('matched_bank_transaction_id');
+  it('replaces the one payment-writer line and nothing else', () => {
+    expect(patch).toContain("'SELECT f.llc_id INTO v_facility_llc FROM facility f WHERE f.id = v_entry.facility_id;'");
+    expect(patch).toContain("'v_facility_llc := public.payout_paying_llc(v_entry.staff_id, v_entry.facility_id);'");
+    // Nothing that writes money may appear anywhere in this migration.
+    for (const t of ['check_register', 'contractor_payment', 'gross_amount',
+                     'net_amount', 'taxable_1099', 'payout_check_memo']) {
+      // check_register appears only in the discard's guards, never in an INSERT.
+      expect(code(FIX)).not.toMatch(new RegExp(`INSERT INTO\\s+${t}`, 'i'));
+    }
+    expect(code(FIX)).not.toContain('gross_amount');
   });
 
-  it('get_payout_run_entries resolves bank accounts through the helper, twice', () => {
-    const fn = functionBody(FIX, 'get_payout_run_entries');
-    const hits = fn.match(/public\.payout_paying_llc\(de\.staff_id, de\.facility_id\)/g) || [];
-    expect(hits.length, 'the account list, and the default account').toBe(2);
-    expect(code(fn)).not.toContain('COALESCE(de.llc_id, db.llc_id, f.llc_id)');
+  it('replaces both bank-account fallbacks in the entries reader', () => {
+    expect(patch).toContain("'COALESCE(de.llc_id, db.llc_id, f.llc_id)'");
+    expect(patch).toContain("'COALESCE(de.llc_id, db.llc_id, public.payout_paying_llc(de.staff_id, de.facility_id))'");
   });
 
-  it('get_payout_run_entries keeps every column, in order', () => {
-    // PayoutRunDetail reads these by name and the payout dialog reads
-    // bank_accounts. A reorder or a rename is a silently blank column.
-    const sig = FIX.slice(
-      FIX.indexOf('FUNCTION public.get_payout_run_entries(p_batch_id uuid)'),
-      FIX.indexOf(') LANGUAGE plpgsql STABLE SECURITY DEFINER'),
-    );
-    const cols = [
-      'entry_id', 'staff_id', 'staff_name', 'facility_name', 'llc_id', 'llc_name',
-      'pay_basis', 'rate', 'days_worked', 'gross_disbursement', 'adjustments_total',
-      'net_disbursement', 'default_method', 'payment_method', 'paid_date',
-      'payment_reference', 'payment_status', 'payment_note', 'paid_at', 'paid_by_name',
-      'vendor_id', 'vendor_name', 'facility_id', 'voided_at', 'voided_reason',
-      'reissued_from_entry_id', 'check_register_id', 'check_number', 'check_status',
-      'contractor_payment_id', 'bank_account_id', 'bank_account_label', 'bank_accounts',
-    ];
-    let cursor = -1;
-    for (const c of cols) {
-      const at = sig.indexOf(`  ${c} `);
-      expect(at, `${c} must still be in the result, in order`).toBeGreaterThan(cursor);
-      cursor = at;
+  it('REFUSES to patch when the live text is not what it expects', () => {
+    // The whole safety property. A wrong match count means the live function is
+    // not what this migration was written against, and the correct outcome is a
+    // raise that rolls the migration back — not a rewrite.
+    expect(patch).toContain('IF v_n_old <> r.expected THEN');
+    expect(patch).toContain('Refusing to patch public.%');
+    expect(patch).toContain('does not exist — refusing to patch a function that is not there');
+  });
+
+  it('verifies its own edit afterwards, including the length arithmetic', () => {
+    expect(patch).toContain('left the old expression behind');
+    expect(patch).toContain('did not produce % replacement(s)');
+    expect(patch).toContain('changed the definition length unexpectedly');
+  });
+
+  it('is re-runnable: an already-patched function is left alone', () => {
+    expect(patch).toContain('IF v_n_old = 0 AND v_n_new = r.expected THEN');
+    expect(patch).toContain('is already patched');
+    expect(patch).toContain('CONTINUE;');
+  });
+
+  it('re-grants nothing, because it drops nothing', () => {
+    for (const fn of ['generate_disbursement_batch', 'mark_disbursement_entry_paid',
+                      'get_payout_run_entries']) {
+      expect(code(FIX)).not.toMatch(new RegExp(`DROP FUNCTION[^;]*${fn}`));
+      expect(code(FIX)).not.toMatch(new RegExp(`GRANT EXECUTE[^;]*${fn}`));
     }
   });
 });
