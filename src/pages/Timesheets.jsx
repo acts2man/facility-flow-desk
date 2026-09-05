@@ -29,6 +29,7 @@ import TimecardDetailModal from '@/components/timesheets/TimecardDetailModal';
 import {
   StatusBadge, CancelledBadge, CHIP_TONE, ATTENTION_FLAGS, attentionFlagsFor, attentionSeverity,
   nameToneClass, AttentionChips, fmtDuration, TimesheetDrawer, SourceCell,
+  BoardBlockNotice,
 } from '@/components/timesheets/timesheetView';
 // The office's "Resend link". It RE-SENDS the token the caregiver already has
 // whenever that link is still live, and mints a new one (through the same
@@ -1256,7 +1257,17 @@ export default function Timesheets() {
 
   const refetch = () => qc.invalidateQueries({ queryKey: ['timesheets_period'] });
 
-  const approvableId = (r) => (r.tc && (r.statusKey === 'submitted' || r.statusKey === 'admin_manual') ? r.tc.id : null);
+  // A card the schedule board does not place at this home on this date is NOT
+  // approvable — the database refuses it (see lib/timecardBoardGuard.js). Ruling
+  // it out HERE is what keeps it out of "Approve selected": a bulk approve is
+  // exactly where a wrong-home card gets waved through, and one refused row in a
+  // batch would otherwise fail the whole call with a message about a caregiver
+  // the reviewer never consciously picked.
+  const approvableId = (r) => (
+    r.tc && !r.boardCheck?.blocked && (r.statusKey === 'submitted' || r.statusKey === 'admin_manual')
+      ? r.tc.id
+      : null
+  );
   const selectableRows = useMemo(() => filtered.filter(r => approvableId(r)), [filtered]);
 
   // Keep the selection honest to the CURRENT filtered view: drop any id that is
@@ -1280,6 +1291,17 @@ export default function Timesheets() {
   };
 
   const doStatus = async (tcId, status) => {
+    // Second latch. The Approve control is already withheld on a blocked row and
+    // such rows never enter the bulk selection; this catches the stale-row case
+    // (approved from the preview drawer, or a board edited in another tab) so the
+    // refusal reads the same wherever it is hit. The database refuses it anyway.
+    if (status === 'approved') {
+      const blocked = rows.find((x) => x.tc?.id === tcId)?.boardCheck;
+      if (blocked?.blocked) {
+        toast({ title: 'Cannot approve', description: blocked.message, variant: 'destructive' });
+        return;
+      }
+    }
     try {
       await api.setTimecardStatus(tcId, status, user);
       toast({ title: status === 'approved' ? 'Approved' : 'Rejected' });
@@ -2105,6 +2127,9 @@ function GridTable({ rows, isLoading, now = Date.now(), selectable, selected, on
               <HomeHeadingRow group={g} colSpan={colCount} />
               {g.rows.map(r => {
                 const tcId = r.tc && (r.statusKey === 'submitted' || r.statusKey === 'admin_manual') ? r.tc.id : null;
+                // The board does not put this caregiver at this home on this
+                // date. Approve is withheld and the reason renders on the row.
+                const boardBlocked = !!r.boardCheck?.blocked;
                 return (
                   <TableRow key={r.rowKey} className={attentionSeverity(r.attention) >= 2 ? 'bg-red-50/50 dark:bg-red-950/15' : r.attention ? 'bg-amber-50/40 dark:bg-amber-950/10' : ''}>
                     {selectable && <TableCell>{tcId ? <Checkbox checked={selected.has(tcId)} onCheckedChange={() => onToggleRow(tcId)} aria-label="Select row" /> : null}</TableCell>}
@@ -2120,6 +2145,9 @@ function GridTable({ rows, isLoading, now = Date.now(), selectable, selected, on
                       </button>
                       {r.tc?.double_shift && <div className="mt-1"><DoubleShiftBadge tc={r.tc} /></div>}
                       {r.attention && <div className="mt-1"><AttentionChips attention={r.attention} /></div>}
+                      {/* One line in the grid; the full sentence is the button's
+                          tooltip and the drawer's red panel. */}
+                      <BoardBlockNotice boardCheck={r.boardCheck} compact />
                     </TableCell>
                     <TableCell className="break-words">{r.llcName || '—'}</TableCell>
                     <TableCell className="whitespace-nowrap">{api.fmtDate(r.workDate)}</TableCell>
@@ -2206,7 +2234,7 @@ function GridTable({ rows, isLoading, now = Date.now(), selectable, selected, on
                         && api.shiftDueState(r, now) !== api.DUE_PAST
                         && <ResendLinkButton row={r} resending={resending} resentOk={resentOk} onResend={onResendLink} className="" />}
                       {tcId && <>
-                        <Button size="sm" variant="ghost" className="text-green-700 dark:text-green-400" onClick={() => onApprove(tcId)}><CheckCircle2 className="w-4 h-4" /></Button>
+                        <Button size="sm" variant="ghost" className="text-green-700 dark:text-green-400" onClick={() => onApprove(tcId)} disabled={boardBlocked} title={boardBlocked ? r.boardCheck.message : undefined} aria-label={boardBlocked ? `Cannot approve: ${r.boardCheck.message}` : 'Approve'}><CheckCircle2 className="w-4 h-4" /></Button>
                         <Button size="sm" variant="ghost" className="text-red-700 dark:text-red-400" onClick={() => onReject(tcId)}><XCircle className="w-4 h-4" /></Button>
                       </>}
                       {r.tc && <Button size="sm" variant="ghost" onClick={() => onEdit(r)}><PenLine className="w-4 h-4" /></Button>}
@@ -2264,6 +2292,7 @@ function AttentionCard({ row, onApprove, onReject, onOpenPreview, onEdit, onDown
   const a = row.attention;
   const tc = row.tc || {};
   const tcId = row.tc && (row.statusKey === 'submitted' || row.statusKey === 'admin_manual') ? row.tc.id : null;
+  const boardBlocked = !!row.boardCheck?.blocked;
   // Routed through the same helper as the grid and the drawer, so all three name
   // a row the same way. An attention row always carries a timecard, so in
   // practice this returns the timecard status — the shared call is what keeps it
@@ -2281,11 +2310,14 @@ function AttentionCard({ row, onApprove, onReject, onOpenPreview, onEdit, onDown
               <span className="text-muted-foreground font-normal"> · {api.homeLabel(row)}{row.llcName ? ` · ${row.llcName}` : ''} · {api.fmtDate(row.workDate)}</span>
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-1"><DoubleShiftBadge tc={row.tc} /><AttentionChips attention={a} /></div>
+            {/* The attention card has room for the whole message, and this is
+                the tab a blocked row lands on. */}
+            {boardBlocked && <div className="mt-2 max-w-2xl"><BoardBlockNotice boardCheck={row.boardCheck} /></div>}
           </div>
           <div className="flex items-center gap-1">
             <StatusBadge statusKey={st.key} label={st.label} />
             {tcId && <>
-              <Button size="sm" variant="outline" onClick={() => onApprove(tcId)}>Approve</Button>
+              <Button size="sm" variant="outline" onClick={() => onApprove(tcId)} disabled={boardBlocked} title={boardBlocked ? row.boardCheck.message : undefined}>Approve</Button>
               <Button size="sm" variant="outline" onClick={() => onReject(tcId)}>Reject</Button>
             </>}
             {row.tc && <Button size="sm" variant="ghost" onClick={() => onEdit(row)}><PenLine className="w-4 h-4" /></Button>}
