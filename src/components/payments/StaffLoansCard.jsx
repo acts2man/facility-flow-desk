@@ -1,45 +1,46 @@
 import React, { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Loader2, Plus, Info } from "lucide-react";
+import { Loader2, Plus, AlertTriangle, ChevronDown, ChevronRight } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import AddLoanDialog from "@/components/payments/AddLoanDialog";
-import { getStaffLoans, getLlcs } from "@/lib/paymentsData";
-
-const money = (v) =>
-  `$${(Number(v) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-const fmtDate = (iso) => {
-  if (!iso) return "—";
-  const [y, m, d] = String(iso).split("-");
-  return `${m}/${d}/${y}`;
-};
+import LoanFormDialog from "@/components/loans/LoanFormDialog";
+import LoanDetail from "@/components/loans/LoanDetail";
+import { getStaffLoansDetail } from "@/lib/loansData";
+import {
+  formatMoney, loanStatusLabel, loanStatusTone, loanDiscrepancies, nextDeductionSentence,
+} from "@/lib/loanDisplay";
 
 /**
- * Loans — the repayable advances this worker owes, and every installment
- * already taken against them.
+ * Loans — the repayable advances this worker owes.
  *
- * Payroll-restricted, like the Payout History card it sits beside. Read-only
- * apart from "Add loan": an installment is never created here, only by
- * recording a payment against the loan, so there is no edit control that could
- * move a balance without a payment behind it.
+ * This is the Loans section of the staff file. Each loan collapses to a summary
+ * line and opens to its full repayment schedule, its reconciliation and the
+ * actions (pause, resume, change the installment, record an outside payment,
+ * write off). It sits beside Payout History because the two are read together:
+ * what went out, and what is still owed back.
+ *
+ * Payroll-restricted, like Payout History — StaffDetail only mounts it when
+ * canAccessPayroll passes, and every write behind it goes through an RPC that
+ * re-checks finance access in Postgres.
  */
 export default function StaffLoansCard({ staffId, staffName }) {
   const qc = useQueryClient();
   const [adding, setAdding] = useState(false);
+  const [openId, setOpenId] = useState(null);
 
   const q = useQuery({
-    queryKey: ["staff-loans", staffId],
-    queryFn: () => getStaffLoans(staffId),
+    queryKey: ["staff-loans-detail", staffId],
+    queryFn: () => getStaffLoansDetail(staffId),
     enabled: !!staffId,
   });
-  const llcQ = useQuery({ queryKey: ["payments-llcs"], queryFn: getLlcs, staleTime: 5 * 60 * 1000 });
-  const llcName = (id) => (llcQ.data || []).find((l) => l.llc_id === id)?.name || id || "—";
 
   const loans = q.data || [];
-  const active = loans.filter((l) => l.status === "active");
-  const closed = loans.filter((l) => l.status !== "active");
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["staff-loans-detail", staffId] });
+    // The Payments screen and the payout preview both read loan balances.
+    qc.invalidateQueries({ queryKey: ["staff-loans", staffId] });
+    qc.invalidateQueries({ queryKey: ["loans-overview"] });
+  };
 
   return (
     <Card className="mb-4">
@@ -49,7 +50,7 @@ export default function StaffLoansCard({ staffId, staffName }) {
           <Plus className="mr-1 h-3.5 w-3.5" /> Add loan
         </Button>
       </CardHeader>
-      <CardContent className="space-y-4">
+      <CardContent className="space-y-3">
         {q.isLoading && (
           <div className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" /> Loading loans…
@@ -60,97 +61,66 @@ export default function StaffLoansCard({ staffId, staffName }) {
             Failed to load loans: {q.error.message || String(q.error)}
           </div>
         )}
-
         {!q.isLoading && !q.error && loans.length === 0 && (
           <p className="py-4 text-center text-sm text-muted-foreground">No loans on file.</p>
         )}
 
-        {[...active, ...closed].map((l) => {
-          const paid = Number(l.installments_paid) || 0;
-          const total = Number(l.total_installments) || 0;
+        {loans.map((l) => {
+          const open = openId === l.id;
+          const problems = loanDiscrepancies(l).filter((p) => p.severity === "error");
           return (
-            <div key={l.id} className="rounded-lg border border-border p-3">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <div>
-                  <span className="font-medium">{l.description || "Loan"}</span>
-                  <span className="ml-2 text-xs text-muted-foreground">{llcName(l.llc_id)}</span>
-                  {l.status !== "active" && (
-                    <span className="ml-2 rounded border border-border px-1 text-[10px] uppercase text-muted-foreground">
-                      {l.status.replace(/_/g, " ")}
+            <div key={l.id} className="rounded-lg border border-border">
+              <button
+                type="button"
+                className="flex w-full flex-wrap items-center justify-between gap-2 p-3 text-left hover:bg-muted/40"
+                onClick={() => setOpenId(open ? null : l.id)}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  {open ? <ChevronDown className="h-4 w-4 shrink-0" /> : <ChevronRight className="h-4 w-4 shrink-0" />}
+                  <span className="min-w-0">
+                    <span className="block truncate font-medium">{l.description || "Worker advance"}</span>
+                    <span className="block text-xs text-muted-foreground">
+                      {l.llc_id
+                        ? l.llc_name
+                        : <span className="text-red-700 dark:text-red-400">No lending company</span>}
+                      {" · "}{nextDeductionSentence(l)}
+                    </span>
+                  </span>
+                </span>
+                <span className="flex items-center gap-3">
+                  {problems.length > 0 && (
+                    <span className="inline-flex items-center gap-1 text-xs font-medium text-red-700 dark:text-red-400">
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                      {problems.length === 1 ? "1 thing does not add up" : `${problems.length} things do not add up`}
                     </span>
                   )}
+                  <span className={`inline-flex items-center rounded border px-2 py-0.5 text-xs font-semibold ${loanStatusTone(l.status)}`}>
+                    {loanStatusLabel(l.status)}
+                  </span>
+                  <span className="text-right">
+                    <span className="block text-base font-semibold tabular-nums">
+                      {formatMoney(l.balance_remaining)}
+                    </span>
+                    <span className="block text-[10px] text-muted-foreground">of {formatMoney(l.original_principal)}</span>
+                  </span>
+                </span>
+              </button>
+              {open && (
+                <div className="border-t border-border p-3">
+                  <LoanDetail loan={l} onChanged={refresh} />
                 </div>
-                <div className="text-right">
-                  <div className="text-lg font-semibold tabular-nums">{money(l.balance_remaining)}</div>
-                  <div className="text-xs text-muted-foreground">still owed</div>
-                </div>
-              </div>
-
-              <dl className="mt-2 grid grid-cols-3 gap-2 text-xs">
-                <div>
-                  <dt className="text-muted-foreground">Principal</dt>
-                  <dd className="tabular-nums">{money(l.original_principal)}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground">Installment</dt>
-                  <dd className="tabular-nums">{money(l.installment_amount)}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted-foreground">Paid</dt>
-                  <dd className="tabular-nums">{paid} of {total}</dd>
-                </div>
-              </dl>
-
-              {(l.installments || []).length > 0 ? (
-                <div className="mt-3 border-t border-border pt-2">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead className="text-xs">Taken</TableHead>
-                        <TableHead className="text-xs">Period</TableHead>
-                        <TableHead className="text-right text-xs">Amount</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {l.installments.map((i) => (
-                        <TableRow key={i.id}>
-                          <TableCell className="text-sm whitespace-nowrap">{fmtDate(i.taken_on)}</TableCell>
-                          <TableCell className="text-sm whitespace-nowrap text-muted-foreground">
-                            {fmtDate(i.period_start)} – {fmtDate(i.period_end)}
-                          </TableCell>
-                          <TableCell className="text-right text-sm tabular-nums">{money(i.amount)}</TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-              ) : (
-                <p className="mt-2 text-xs text-muted-foreground">
-                  No installments taken yet.
-                </p>
               )}
             </div>
           );
         })}
-
-        {loans.length > 0 && (
-          <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
-            <Info className="mt-0.5 h-3 w-3 shrink-0" />
-            Installments are never taken automatically — one is written only when a payment is
-            recorded against the loan.
-          </p>
-        )}
       </CardContent>
 
       {adding && (
-        <AddLoanDialog
+        <LoanFormDialog
           staffId={staffId}
           staffName={staffName}
           onClose={() => setAdding(false)}
-          onCreated={() => {
-            qc.invalidateQueries({ queryKey: ["staff-loans", staffId] });
-            qc.invalidateQueries({ queryKey: ["payments-loans", staffId] });
-          }}
+          onCreated={refresh}
         />
       )}
     </Card>
