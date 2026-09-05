@@ -1,19 +1,24 @@
-// The date rules behind the "Revised SBA needed after transfer" Resolve flow.
+// The rules behind the "Revised SBA needed after transfer" Resolve flow.
 //
 // These exist because the alert is RE-DERIVED daily by sync_revised_sba_alerts()
-// rather than stored: it re-raises whenever
-//   move_history.move_in_date > resident.sba_received_at::date
-// and auto-resolves only when sba_received_at::date > move_in_date. Every
-// assertion below pins one half of the round-trip that has to line up with that
-// SQL, so a "resolved" alert actually stays resolved.
+// rather than stored. A revised SBA carries the SAME authorization date as the
+// original, so no date proves one exists — the function gates on
+// `resident.sba_revised_for_move_in`, the move_in_date the on-file revised SBA
+// covers:
+//   RAISE   COALESCE(sba_revised_for_move_in,'1900-01-01') < MAX(move_in_date)
+//   RESOLVE sba_revised_for_move_in >= MAX(move_in_date)
+//           OR sba_transfer_waived_at::date >= MAX(move_in_date)
+// Every assertion below pins one half of the round-trip that has to line up
+// with that SQL, so a "resolved" alert actually stays resolved.
 
 import { describe, it, expect } from "vitest";
 import {
   lastMoveInDate,
-  sbaReceivedTimestamp,
   formatSbaDate,
-  validateRevisedSbaDate,
+  revisedSbaStatus,
   revisedSbaResolveNotes,
+  revisedSbaWaiverNotes,
+  sortSbaDocuments,
 } from "@/lib/revisedSba";
 
 describe("lastMoveInDate", () => {
@@ -35,78 +40,89 @@ describe("lastMoveInDate", () => {
   });
 });
 
-describe("sbaReceivedTimestamp", () => {
-  // The whole point of noon UTC: the UTC calendar day (what the SQL compares)
-  // and the Pacific calendar day (what the UI shows) are the SAME day. Midnight
-  // would put Pacific a day early.
-  it("anchors at noon UTC so UTC and Pacific agree on the day", () => {
-    const ts = sbaReceivedTimestamp("2026-09-01");
-    expect(ts).toBe("2026-09-01T12:00:00.000Z");
-
-    const d = new Date(ts);
-    expect(d.toISOString().startsWith("2026-09-01")).toBe(true);
-    const pacific = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit",
-    }).format(d);
-    expect(pacific).toBe("2026-09-01");
-  });
-
-  it("holds across a DST boundary in both directions", () => {
-    for (const day of ["2026-01-15", "2026-07-15", "2026-03-08", "2026-11-01"]) {
-      const d = new Date(sbaReceivedTimestamp(day));
-      const pacific = new Intl.DateTimeFormat("en-CA", {
-        timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit",
-      }).format(d);
-      expect(pacific).toBe(day);
-      expect(d.toISOString().startsWith(day)).toBe(true);
-    }
-  });
-
-  it("returns null for empty or malformed input", () => {
-    expect(sbaReceivedTimestamp("")).toBeNull();
-    expect(sbaReceivedTimestamp(null)).toBeNull();
-    expect(sbaReceivedTimestamp("09/01/2026")).toBeNull();
-  });
-});
-
-describe("validateRevisedSbaDate", () => {
+describe("revisedSbaStatus", () => {
   const lastMoveIn = "2026-08-19";
 
-  it("rejects an empty date", () => {
-    const r = validateRevisedSbaDate({ receivedDate: "", lastMoveIn });
-    expect(r.ok).toBe(false);
-    expect(r.error).toMatch(/Enter the date/);
+  it("says nothing about revisions for a resident who never transferred", () => {
+    expect(revisedSbaStatus({ sba_revised_for_move_in: null }, null)).toBe("not_transferred");
   });
 
-  it("rejects a date before the transfer, naming the transfer date", () => {
-    const r = validateRevisedSbaDate({ receivedDate: "2026-08-18", lastMoveIn });
-    expect(r.ok).toBe(false);
-    expect(r.error).toBe("The revised SBA must be dated on or after the transfer date (Aug 19, 2026).");
+  it("is 'needed' when no revised SBA has been linked", () => {
+    expect(revisedSbaStatus({ sba_revised_for_move_in: null }, lastMoveIn)).toBe("needed");
   });
 
-  it("accepts a date after the transfer", () => {
-    expect(validateRevisedSbaDate({ receivedDate: "2026-08-20", lastMoveIn }).ok).toBe(true);
+  it("is 'needed' when the linked SBA covers an EARLIER transfer", () => {
+    expect(revisedSbaStatus({ sba_revised_for_move_in: "2026-03-04" }, lastMoveIn)).toBe("needed");
   });
 
-  // Equality is safe: the alert re-raises on move_in_date > sba::date, which is
-  // false when the two match, so the alert will not come back.
-  it("accepts a date equal to the transfer date", () => {
-    expect(validateRevisedSbaDate({ receivedDate: "2026-08-19", lastMoveIn }).ok).toBe(true);
+  // Equality is the resolve case in the SQL (>=), not the raise case (<).
+  it("is 'on_file' when the linked SBA covers exactly this transfer", () => {
+    expect(revisedSbaStatus({ sba_revised_for_move_in: lastMoveIn }, lastMoveIn)).toBe("on_file");
   });
 
-  it("accepts any date when the resident has no move history", () => {
-    expect(validateRevisedSbaDate({ receivedDate: "2020-01-01", lastMoveIn: null }).ok).toBe(true);
+  it("is 'on_file' when the linked SBA covers a later transfer", () => {
+    expect(revisedSbaStatus({ sba_revised_for_move_in: "2026-09-01" }, lastMoveIn)).toBe("on_file");
+  });
+
+  it("is 'waived' when the transfer was waived on or after the move-in", () => {
+    expect(revisedSbaStatus({}, lastMoveIn, "2026-08-19")).toBe("waived");
+    expect(revisedSbaStatus({}, lastMoveIn, "2026-08-25")).toBe("waived");
+  });
+
+  it("ignores a waiver that predates the transfer — a new transfer re-raises", () => {
+    expect(revisedSbaStatus({}, lastMoveIn, "2026-05-01")).toBe("needed");
+  });
+
+  it("prefers a document on file over a waiver", () => {
+    expect(revisedSbaStatus({ sba_revised_for_move_in: lastMoveIn }, lastMoveIn, "2026-08-25")).toBe("on_file");
+  });
+
+  // sba_received_at is the ORIGINAL authorization date and gates nothing now.
+  it("never treats sba_received_at as proof of a revised SBA", () => {
+    expect(revisedSbaStatus(
+      { sba_received_at: "2026-09-01T12:00:00.000Z", sba_revised_for_move_in: null },
+      lastMoveIn,
+    )).toBe("needed");
   });
 });
 
 describe("revisedSbaResolveNotes", () => {
   it("uses the typed note when there is one", () => {
-    expect(revisedSbaResolveNotes("2026-08-20", "  Faxed by Denise  ")).toBe("Faxed by Denise");
+    expect(revisedSbaResolveNotes("SBA-signed.pdf", "  Faxed by Denise  ")).toBe("Faxed by Denise");
   });
 
-  it("falls back to a self-describing default when blank", () => {
-    expect(revisedSbaResolveNotes("2026-08-20", "   ")).toBe("Revised SBA recorded Aug 20, 2026");
-    expect(revisedSbaResolveNotes("2026-08-20", undefined)).toBe("Revised SBA recorded Aug 20, 2026");
+  it("falls back to naming the document when blank, so notes are never null", () => {
+    expect(revisedSbaResolveNotes("SBA-signed.pdf", "   ")).toBe("Revised SBA uploaded: SBA-signed.pdf");
+    expect(revisedSbaResolveNotes("SBA-signed.pdf", undefined)).toBe("Revised SBA uploaded: SBA-signed.pdf");
+  });
+});
+
+describe("revisedSbaWaiverNotes", () => {
+  it("labels the waiver with the required explanation", () => {
+    expect(revisedSbaWaiverNotes("  MasterCare confirmed  "))
+      .toBe("No revised SBA needed — MasterCare confirmed");
+  });
+});
+
+describe("sortSbaDocuments", () => {
+  it("orders newest first and falls back to created_date", () => {
+    const sorted = sortSbaDocuments([
+      { id: "a", uploaded_at: "2026-01-02T00:00:00Z" },
+      { id: "b", created_date: "2026-08-19T00:00:00Z" },
+      { id: "c", uploaded_at: "2026-05-05T00:00:00Z" },
+    ]);
+    expect(sorted.map(d => d.id)).toEqual(["b", "c", "a"]);
+  });
+
+  it("does not mutate its input", () => {
+    const input = [{ id: "a", uploaded_at: "2026-01-02" }, { id: "b", uploaded_at: "2026-08-19" }];
+    sortSbaDocuments(input);
+    expect(input.map(d => d.id)).toEqual(["a", "b"]);
+  });
+
+  it("tolerates an empty or missing list", () => {
+    expect(sortSbaDocuments([])).toEqual([]);
+    expect(sortSbaDocuments(undefined)).toEqual([]);
   });
 });
 
