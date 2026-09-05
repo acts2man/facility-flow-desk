@@ -14,6 +14,10 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
 import { markDayAsSplit, clearSplit } from "@/lib/schedulingData";
+// The travel gap is defined ONCE, in the pure intent module, and imported by
+// every dialog and every write that enforces it — so the button this dialog
+// disables and the refusal markDayAsSplit throws can no longer disagree.
+import { MIN_TRAVEL_MINUTES } from "@/lib/scheduleIntent";
 
 // timestamptz → Pacific "HH:MM" (24h) for prefilling the time inputs.
 function laHM(ts) {
@@ -32,10 +36,6 @@ function hmMinutes(hhmm) {
   return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
 }
 
-// A caregiver needs at least this many minutes to travel between homes, so the
-// arrival at the second home must be at least this far after leaving the first.
-// (Mirrors the same guard in markDayAsSplit — keep the two in step.)
-const MIN_TRAVEL_MINUTES = 15;
 
 /**
  * Mark a caregiver's day as a SPLIT across two homes (BUILD 1 + BUILD 4).
